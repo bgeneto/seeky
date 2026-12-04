@@ -890,6 +890,86 @@ fn ocr_reloads_when_the_gpu_policy_changes_its_provider() {
     assert_eq!(again.policy, on.policy);
 }
 
+// SPEC-0012-R58: a paused indexer builds no indexing session, not even a CPU
+// one, so a paused embedder holds no accelerator memory while `Auto` has
+// already decided that indexing belongs on the pack.
+#[test]
+fn paused_indexing_builds_no_accelerator_session() {
+    let decision = decide(
+        &ProviderSettings::default(),
+        ProviderPolicy::Auto,
+        &profile(vec![discrete_intel()], PowerState::Ac),
+        &measured_webgpu(),
+        &mixed_webgpu_table(),
+        GovernorHint::default(),
+        ComponentWorkloads::QueryAndIndexing,
+    );
+    assert_eq!(
+        decision.session_policies(false),
+        (
+            ProviderPolicy::Explicit(ProviderKind::Cpu),
+            Some(ProviderPolicy::Explicit(ProviderKind::WebGpu))
+        ),
+        "running, the indexing session takes the measured pack"
+    );
+    assert_eq!(
+        decision.session_policies(true),
+        (ProviderPolicy::Explicit(ProviderKind::Cpu), None),
+        "paused, no indexing session is built at all"
+    );
+}
+
+// SPEC-0012-R58: a speed test run while paused takes effect on resume. The
+// selection is not hidden by the pause (the diagnostics show the measured
+// winner), and the resumed session carries the measured provider, so no restart
+// is needed.
+#[test]
+fn paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing() {
+    let measured = decide(
+        &ProviderSettings::default(),
+        ProviderPolicy::Auto,
+        &profile(vec![discrete_intel()], PowerState::Ac),
+        &measured_webgpu(),
+        &mixed_webgpu_table(),
+        GovernorHint::default(),
+        ComponentWorkloads::QueryAndIndexing,
+    );
+    // While paused the indexing workload is still selected and reported.
+    let indexing = measured
+        .selections
+        .iter()
+        .find(|(workload, _)| *workload == Workload::Indexing)
+        .map(|(_, selection)| selection.chosen)
+        .expect("the paused decision still selects indexing");
+    assert_eq!(indexing, webgpu(), "the measurement says the pack wins");
+    assert_eq!(
+        measured.session_policies(true).1,
+        None,
+        "but no indexing session exists while paused"
+    );
+
+    // Resuming asks the same decision for its running policies; this is what the
+    // rebuilt session takes, with no new measurement and no restart.
+    let (_, resumed) = measured.session_policies(false);
+    assert_eq!(
+        resumed,
+        Some(ProviderPolicy::Explicit(ProviderKind::WebGpu)),
+        "the resumed session serves indexing on the measured pack"
+    );
+
+    // A decision made while paused is identical: the pause never enters the
+    // measurement or the selection.
+    assert_eq!(measured.selections.len(), 2);
+    assert!(
+        !measured
+            .refusals
+            .iter()
+            .any(|(_, _, reason)| *reason == ProviderRefusal::NotMeasured),
+        "a measurement exists, so nothing is refused for want of one: {:?}",
+        measured.refusals
+    );
+}
+
 // SPEC-0012-R11: diagnostics are bounded, newest kept, oldest dropped.
 #[test]
 fn provider_diagnostics_are_bounded() {

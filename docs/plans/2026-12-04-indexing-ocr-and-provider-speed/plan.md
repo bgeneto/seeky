@@ -1,7 +1,7 @@
 # Indexing responsiveness, OCR scheduling, status UX, and provider speed test
 
 - **Status:** in progress
-- **Owner:** unassigned
+- **Owner:** mistral-vibe
 - **Approved:** llm:claude-opus-5-5@2ec1c841, 2026-12-04
 - **Updated:** 2026-12-04
 - **Branch:** `plan/2026-12-04-indexing-ocr-and-provider-speed`
@@ -9,14 +9,12 @@
 
 ## Current state
 
-- **Next:** S3.2, the paused hybrid for `QueryAndIndexing`
-  (`paused_indexing_builds_no_accelerator_session`,
-  `paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing`):
-  select `Indexing` while paused, build no accelerator indexing session until
-  the indexer runs, and rebuild on resume or on a `FullSpeed` change. S3.1
-  left the paused embedder on `QueryOnly`, so its `indexing_policy` is `None`
-  (no indexing session) but nothing is selected for `Indexing` either.
-  `embedder_workloads(state)` in `engine.rs` is the one place to change.
+- **Next:** S3.3, the measurement harness: `measure_median_ms(spec, f)`
+  replaces `time_mean_ms(warmup, runs, f)` with `MeasureSpec` cap precedence,
+  the median, p25/p75, `samples`, and `capped` in the measurement record (old
+  records still load; a file that fails to parse means "not measured", never a
+  startup error), and the ADR-0061 tie rule in `Auto` (IQR overlap or below
+  `auto_min_improvement` keeps CPU).
 - **Wave 3 PR (after S3.7):** it must carry the shared-file edits for the
   merger (AGENTS.md §4.6): the SPEC-0012 index row (0.11; R49 Superseded, R55
   implemented), a `CHANGELOG.md` line, and the S3.7 hardware items in
@@ -377,7 +375,7 @@ a database escalated by earlier builds is repaired once.
 ### Wave 3 — `Auto` selection and a reliable speed test (WS-2, WS-3)
 
 - [x] S3.1 `ComponentWorkloads` in `session_decision`; OCR as `IndexingOnly` with the governor hint; reload OCR on GPU-policy and `FullSpeed` changes.
-- [ ] S3.2 Paused hybrid for `QueryAndIndexing`: select while paused, build on run, rebuild on resume or `FullSpeed`.
+- [x] S3.2 Paused hybrid for `QueryAndIndexing`: select while paused, build on run, rebuild on resume or `FullSpeed`.
 - [ ] S3.3 `measure_median_ms` with `MeasureSpec` cap precedence; median, IQR, `samples`, `capped` in the measurement record (old records still load; confirm a measurement-file parse failure means "not measured", never a startup error); the tie rule in `Auto` (ADR-0061).
 - [ ] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font (provenance per WS-3 item 2) and the 10-line warmup check.
 - [ ] S3.5 `BenchmarkQuiesceGuard`: lanes stop claiming, OCR stops between pages as a counted partial (commits the pages done), embedding yields between windows; `benchmark_contended` on timeout.
@@ -524,6 +522,25 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 | Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | **Answered (D12):** hidden, clamped to 1,000–120,000 ms, until the S4.5 report says a single default does not fit | S4.2 |
 
 ## Decisions
+
+### D26 — A resume rebuilds the text session only when a model is installed (2026-12-04, S3.2)
+
+- Context: the paused hybrid keeps both workloads *selected* while paused so the
+  diagnostics show the measured winner, but builds no indexing session
+  (`SessionDecision::session_policies(paused)`). Resuming must therefore replace
+  the cached embedder, and the established pattern
+  (`set_use_gpu_for_background_indexing`) drops the cached session and lets the
+  next claim rebuild it.
+- Chosen: the governor-mode hook drops the cached text session and wakes the
+  lanes, then reloads an installed OCR session — but only when
+  `text_model_dir(state)` resolves. A missing model would otherwise leave the
+  app without the embedder it was already serving queries with, and the S2.5
+  harness injects an embedder with no model to rebuild from (dropping it made
+  the restart test's 20 OCR jobs defer as `model_unavailable` until the 10 s
+  deadline, which is how the guard was found).
+- Rejected: an `injected_embedder` flag on `Inner` (a second test-only knob next
+  to `test_lexical`); rebuilding eagerly inside the hook (a ~1 s ONNX load on
+  the caller's thread, where dropping plus a wake keeps the resume cheap).
 
 ### D25 — `ComponentWorkloads` retires the shared-session refusal (2026-12-04, S3.1)
 
@@ -916,3 +933,4 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — mistral-vibe — S2.5: `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr` (`crates/seeky-engine/tests/ocr_integration.rs`): an earlier session indexes 100 text files and 20 image-only scans with no OCR pack, the restart's durable state is 100 pending `BulkScan` text jobs with the indexer paused (`index.paused`), the install re-enqueues the 20 scans at `OcrBackfill`, and the semantic `JobFinished` stream reports the 100 text jobs before the first OCR job (D24); SPEC-0007-R46 Implemented. Wave 2 done; the Wave 2 PR carries the shared-file rows for the merger. Next: S3.1.
 - 2026-12-04 — mistral-vibe — S3.1: `ComponentWorkloads` (`QueryOnly` reranker, `IndexingOnly` OCR, `QueryAndIndexing` embedder) replaces `session_decision`'s `indexing_running` flag; OCR loads through `session_config_with_hint` and no longer refuses WebGPU with `NotMeasured` for the query workload it does not serve; the shared-session machinery and its three R49 tests are removed (D25, SPEC-0012-R55/R49); a mode-change hook rebuilds an installed OCR session and the background-GPU setting reloads it. Tests `ocr_indexing_only_auto_selects_webgpu_when_measured_faster`, `ocr_indexing_only_auto_respects_battery_and_background_gpu_policy`, `reranker_query_only_auto_never_evaluates_indexing`, `ocr_cpu_session_takes_the_governor_indexing_threads`, `ocr_reloads_when_the_gpu_policy_changes_its_provider`, `auto_divergent_workloads_keep_independent_sessions`. Next: S3.2.
 - 2026-12-04 — mistral-vibe — stopping at a clean boundary: Wave 2 is complete and its PR (bgeneto/seeky#176) is open for review, S3.1 is committed and pushed, the tree is clean. Owner set to `unassigned` per AGENTS.md §4.7; resume at S3.2 (`embedder_workloads`), and the Wave 3 PR carries the SPEC-0012 index row, the changelog line, and the S3.7 hardware queue items.
+- 2026-12-04 — mistral-vibe — resumed by mistral-vibe at S3.2. S3.2: `SessionDecision::session_policies(paused)` keeps both workloads selected while paused (the diagnostics show the measured winner) and builds no indexing session; `ensure_engine` applies it; the governor-mode hook drops the cached text session and reloads an installed OCR session, but only when a model can replace it (D26). Tests `paused_indexing_builds_no_accelerator_session`, `paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing`. Next: S3.3.

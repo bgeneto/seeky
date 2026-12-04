@@ -910,13 +910,25 @@ fn load_installed_ocr(state: &Arc<Inner>, reload: bool) -> Result<bool> {
     Ok(true)
 }
 
-/// Rebuild the installed OCR session after a governor mode change, so leaving
-/// or entering full speed takes effect without a restart (SPEC-0012-R55).
-fn reload_ocr_for_governor_mode(state: &Arc<Inner>) {
-    if state.ocr.active_identity().is_none() {
-        return;
+/// Rebuild the sessions a governor mode change can move (SPEC-0012-R55, R58).
+///
+/// A pause or a resume changes whether the text embedder holds an indexing
+/// session at all, and full speed changes the hint both components read, so the
+/// cached text session is dropped (the next claim rebuilds it) and an installed
+/// OCR session is reloaded. Nothing here persists a mode.
+fn rebuild_sessions_for_governor_mode(state: &Arc<Inner>) {
+    // Only when an installed model can replace the session: a missing model must
+    // not cost the app the embedder it already serves queries with, and a test
+    // harness injects one that has nothing to reload from.
+    if text_model_dir(state).is_ok() {
+        if let Ok(mut slot) = state.engine.lock() {
+            *slot = None;
+        }
+        state.control.wake();
     }
-    let _ = load_installed_ocr(state, true);
+    if state.ocr.active_identity().is_some() {
+        let _ = load_installed_ocr(state, true);
+    }
 }
 
 /// A session configuration that carries the governor's indexing hint
@@ -1191,17 +1203,6 @@ fn session_decision_for(
     )
 }
 
-/// The workloads the text embedder serves while the indexer runs: both, from
-/// independent sessions (SPEC-0012-R52), unless the indexer is paused, where it
-/// serves queries only and builds no indexing session (SPEC-0012-R58).
-fn embedder_workloads(state: &Inner) -> ComponentWorkloads {
-    if state.control.mode().mode == seeky_core::GovernorMode::Paused {
-        ComponentWorkloads::QueryOnly
-    } else {
-        ComponentWorkloads::QueryAndIndexing
-    }
-}
-
 fn effective_power(
     governor_power: seeky_core::PowerSource,
     profile_power: seeky_core::PowerState,
@@ -1348,14 +1349,19 @@ fn ensure_engine(state: &Inner) -> Result<()> {
         backend,
         &key.revision,
         &key.variant_id,
-        embedder_workloads(state),
+        ComponentWorkloads::QueryAndIndexing,
     );
     // The text embedder serves each workload from its own session (R52), so
     // a split selection is not a refusal here.
     report_provider_refusals(state, &decision.refusals, &key);
     let hint = state.control.status().governor.hint();
-    let mut config = session_config_with_hint(decision.policy, hint);
-    config.indexing_provider_policy = decision.indexing_policy;
+    // Both workloads are selected even while paused, so the diagnostics show the
+    // measured winner; the indexing session exists only while the indexer runs
+    // (SPEC-0012-R58).
+    let paused = state.control.mode().mode == seeky_core::GovernorMode::Paused;
+    let (policy, indexing_policy) = decision.session_policies(paused);
+    let mut config = session_config_with_hint(policy, hint);
+    config.indexing_provider_policy = indexing_policy;
     let embedder = match registry.load_text_embedder(&manifest, &config) {
         Ok(embedder) => embedder,
         Err(error) => {
@@ -2066,7 +2072,7 @@ impl Engine {
             let weak = Arc::downgrade(&engine.inner);
             engine.inner.control.set_mode_change_hook(Arc::new(move || {
                 if let Some(state) = weak.upgrade() {
-                    reload_ocr_for_governor_mode(&state);
+                    rebuild_sessions_for_governor_mode(&state);
                 }
             }));
         }

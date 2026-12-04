@@ -282,6 +282,27 @@ pub(crate) struct SessionDecision {
     pub(crate) refusals: Vec<(Workload, ProviderId, ProviderRefusal)>,
 }
 
+impl SessionDecision {
+    /// The policies a component's session configuration takes, given whether the
+    /// indexer is running (SPEC-0012-R58).
+    ///
+    /// `Auto` selects both workloads even while the indexer is paused, so the
+    /// diagnostics show the provider the measurement really chose; but a paused
+    /// indexer builds no indexing session, so a paused embedder holds no
+    /// accelerator memory. Resuming, or a governor mode change, re-decides and
+    /// rebuilds the session with the indexing policy this returns.
+    pub(crate) fn session_policies(
+        &self,
+        paused: bool,
+    ) -> (ProviderPolicy, Option<ProviderPolicy>) {
+        if paused {
+            (self.policy, None)
+        } else {
+            (self.policy, self.indexing_policy)
+        }
+    }
+}
+
 /// The scoped `ProviderRefused` events of one load decision (SPEC-0012-R47).
 ///
 /// `model_id`, `revision`, and `component` name the component about to load
