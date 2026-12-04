@@ -1,6 +1,6 @@
 # Plan-driven change process
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** claude-opus-5-5
 - **Approved:** maintainer, 2026-12-04 (Q1–Q4 as recommended; D2–D5)
 - **Updated:** 2026-12-04
@@ -9,15 +9,14 @@
 
 ## Current state
 
-- **Next:** S5.1 — move `docs/plans/indexing-ocr-and-provider-speed-plan.md` to `docs/plans/2026-12-04-indexing-ocr-and-provider-speed/plan.md` and reshape it onto the template (Wave 5).
+- **Next:** none; the plan is done. Open work lives in its own plans
+  (`python tools/plan-status/plan_status.py --open`).
 - **Work in progress:** none.
-- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
-  and `python -m unittest discover -s tools/plan-status/tests`
+- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
-  - `AGENTS.md` is the new manual; `python tools/plan-status/plan_status.py
-    plan-driven` shows this plan's steps with their commits.
-  - `docs/plans/indexing-ocr-and-provider-speed-plan.md` stays where it is
-    until Wave 5.
+  - The OCR/provider plan is now
+    `docs/plans/2026-12-04-indexing-ocr-and-provider-speed/plan.md`, status
+    `draft`, waiting for review.
   - Eight links inside the archived files were already broken before the
     move (wrong file names); they are left as history.
 
@@ -223,14 +222,14 @@ step of this plan to its commit.
 
 ### Wave 5 — Convert the open OCR/provider plan
 
-- [ ] S5.1 `git mv docs/plans/indexing-ocr-and-provider-speed-plan.md
+- [x] S5.1 `git mv docs/plans/indexing-ocr-and-provider-speed-plan.md
       docs/plans/2026-12-04-indexing-ocr-and-provider-speed/plan.md` and
       reshape it onto the template: header, waves as checklists with
       acceptance and tests (its current Waves 1–6), affected files, risks
       and rollback, open questions, Decisions, Log. Its WS-1 "plan WPs in
       §15.3" step is removed; its OCR-pass ADR becomes ADR-0060 (ADR-0059 is
       this process ADR).
-- [ ] S5.2 Status `draft`, ready for review.
+- [x] S5.2 Status `draft`, ready for review.
 
 **Acceptance:** `plan_status.py --check` passes on it.
 **Tests:** the Wave 4 checker.
@@ -372,3 +371,4 @@ None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
 - 2026-12-04 — claude-opus-5-5 — S4.1–S4.4, S4.6, S4.7: `tools/plan-status` rewritten for plan folders (listing, --open, --json, --check, resume view, stale flag, maintainer queue) with 24 tests on fixture plans and a throwaway git repo. Running it on this plan found that git ignores Plan:/Step: trailers separated from Co-Authored-By by a blank line; the tool reads them from the whole message instead (D9). Next: S4.5.
 - 2026-12-04 — claude-opus-5-5 — S4.5: CI runs `plan_status.py --check` and the tool's tests; temporary notes removed from `AGENTS.md` §2 and `docs/plans/README.md`; CONTRIBUTING checks and a changelog line added. Wave 4 done: the tool lists this plan and maps all 20 ticked steps to commits with no mismatches. Next: S5.1.
 - 2026-12-04 — claude-opus-5-5 — fix after S4.5: the resume view read a prose line starting "Plan:/Step:" in `ddb17a8a`'s body as its trailer, so S4.1–S4.7 showed as unmatched; `Plan:`/`Step:` now match only a dated slug or a step-id list on their own line (regression test added). All 20 ticked steps map to commits. Next: S5.1.
+- 2026-12-04 — claude-opus-5-5 — S5.1, S5.2: the OCR/provider plan moved to `docs/plans/2026-12-04-indexing-ocr-and-provider-speed/plan.md` and reshaped onto the template (26 steps in 6 waves with acceptance and named tests; decisions D1–D6 in the plan; the decision-log and work-package steps dropped); status `draft`. `plan_status.py --check` passes on both plans. Plan done.

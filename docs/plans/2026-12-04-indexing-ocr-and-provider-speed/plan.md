@@ -1,0 +1,514 @@
+# Indexing responsiveness, OCR scheduling, status UX, and provider speed test
+
+- **Status:** draft
+- **Owner:** unassigned
+- **Approved:**
+- **Updated:** 2026-12-04
+- **Branch:** `plan/2026-12-04-indexing-ocr-and-provider-speed`
+- **Records:** ADR-0060 (new, supersedes ADR-0058's OCR per-pass default); SPEC-0007 §5.2/R11, §5.3, `LaneStatus.activity`; SPEC-0009 R14, §4.5/R18/R22/R25, Q9; SPEC-0012 R49, R50/R55, R52; SPEC-0014 v2 status bar; a later ADR for the `DEFAULT` thread ceiling only if Wave 6 supports it
+
+## Current state
+
+- **Next:** acceptance review of this plan (maintainer or a delegated
+  reviewer, ADR-0029), then S1.1: write ADR-0060.
+- **Work in progress:** none.
+- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
+- **Notes for the next agent:** the field evidence was measured at baseline
+  commit `716b0236`; recheck the cited `file:line` references against the
+  current tree before editing, as the code has moved since. Hardware checks
+  (RTX 3090 repeatability, live two-root restart, both themes × locales) need
+  a person: queue them in [`maintainer-queue.md`](../maintainer-queue.md),
+  do not block on them.
+
+## Context and goal
+
+Field investigation of a populated two-root Windows workstation (20 logical
+cores, 64 GiB RAM, RTX 3090 24 GB, 6,199 indexed files, 145,407 passages,
+167 image-only PDFs), from the app log (`%LOCALAPPDATA%\ai.seeky.desktop\logs\`)
+and the provider measurement cache
+(`%APPDATA%\ai.seeky.desktop\cache\providers\measurements.json`), found two
+coupled groups of defects. Line numbers are at `716b0236`.
+
+### Group A — startup indexing stall, high CPU, `0/s`, stuck footer
+
+| Symptom | Root cause | Evidence |
+|---|---|---|
+| High CPU on every restart while semantic embedding looks stuck for 3–4 min, then accelerates | **OCR priority inversion on every startup.** `activate_installed_ocr()` → `install_ocr_engine()` → `reenqueue_ocr_candidates()` (`crates/seeky-engine/src/indexing/scheduler.rs:432-473`) re-enqueues all remaining image-only PDFs with `JobTrigger::CapabilityReady` (`BAND_RECONCILE = 3`, `aging_floor = BAND_USER_OPEN = 0`). Coalescing (`crates/seeky-store/src/jobs.rs:60-81`) rewrites each pending row's trigger from `BulkScan` to `CapabilityReady` and its priority to `min(old, 3)`, keeping the old `enqueued_at`, so every OCR PDF ages straight to priority 0, ahead of ~4,900 text `BulkScan` files (floored at 1). Compounding it, `claim()` (`scheduler.rs:1413-1460`) fetches a 64-row ready window ordered by **stored** priority and ages only in memory, so 167 rows at stored priority 3 fill the window and no stored-priority-4 text row is a candidate. | Log 15:42–15:45Z: coverage crawled `17,680/145,407 → 17,958/145,685`, numerator and denominator growing together at 0.15–0.23 files/s from CPU OCR. Once OCR drained at 15:45Z, text embedding ran at **6.72 files/s, ~77 passages/s**. |
+| Speed `0/s` and coverage frozen for minutes while `1 in flight` pegs CPU | **All-or-nothing 500-page OCR passes, a job-only 10 s rate meter, no OCR visibility.** `OcrPass::run()` (`crates/seeky-engine/src/indexing/ocr.rs:814-945`) processes up to 500 pages at 300 DPI before writing one passage. `RateMeter` (`indexing/rate.rs:20, 88-112`) counts completed files in a 10 s window, so any file over 10 s shows `0/s` with no sign that OCR runs. | Screenshot: `Semantic: 4,968 pending · 1 in flight · 0 failed · 0/s`, `5,077 of 132,804 embedded (3.8%)`. |
+| Footer says `"Watching · applying changes…"` until the whole backlog is 0 | **Unwired v1→v2 status bar fallback.** `App.tsx:455, 706-715` takes the busy branch whenever `health.indexing` is true (v2 `lanes_active`), but the v2 scheduler never emits `index-progress` (only the explicit root reindex at `engine.rs:3181, 3218` does), and `health.current_file` is never set to `Some(...)` (`engine.rs:3169, 3198, 3233` only clear it). | `rg "current_file\|index_progress"`: no scheduler emitter. |
+| Heavy background CPU even in `DEFAULT` mode | `default_indexing_threads()` (`crates/seeky-core/src/infer.rs:720-730`) is `available_parallelism() / 2`, and OCR loads with `session_config_for()` (`engine.rs:2651`) instead of the governor hint. | Log 15:42:16Z: OCR and embedder both on CPU with 10 threads. |
+
+### Group B — unreliable "Test speed (CPU vs GPU)" and broken `Auto` GPU selection
+
+| Symptom | Root cause | Evidence |
+|---|---|---|
+| OCR **never** uses WebGPU under `Auto`, even when GPU wins by 43% | **An indexing-only component evaluated as dual-workload.** `load_installed_ocr_inner()` (`engine.rs:2639-2652`) calls `session_decision_for()` + `decision.shared_policy()`. `session_decision()` (`crates/seeky-engine/src/provider.rs:361-405`) always evaluates `Workload::Query` first; OCR never measures `Query`, so `Query` refuses WebGPU with `NotMeasured` and picks CPU. `shared_policy()` then returns CPU both when paused and when running (`Query = CPU ≠ Indexing = WebGPU` is a split). OCR cannot select WebGPU under `Auto`. | `measurements.json`: OCR WebGPU 43.90/s vs CPU 30.63/s. Log: `provider refused ... model_id="ocr/ppocrv6-tiny" reason=NotMeasured workload=Query` → `cpu/native/0`. |
+| A speed test run while paused forces the embedder's indexing session to CPU even when WebGPU wins | `session_decision_for()` (`engine.rs:1102`) sets `indexing_running = (mode != Paused)`; paused, it skips `Workload::Indexing` and installs a CPU placeholder, and `IndexControl::set_mode()` (`indexing/control.rs:40-60`) never rebuilds the embedder on resume. | Right after a run reported `Indexing: WebGPU (+50%)`, `bekko-a8m` loaded `Indexing` on `cpu/native/0`. |
+| OCR speed test understates the GPU | **Blank white 640×480 probe.** `benchmark.rs:335-342` passes `vec![255u8; 640 * 480 * 3]`; the detector finds 0 boxes, so the recognizer (most of real OCR compute) never runs. | `crates/seeky-infer/src/benchmark.rs:337`; `ocr_detrec/mod.rs:256-274`. |
+| Embedder indexing test makes the GPU look 3× slower than CPU | **8 short sentences** (`PROBE_PASSAGES`, `benchmark.rs:23-32`, ~9 ms on CPU). At that size WebGPU launch and readback latency (~20 ms) dominates. | CPU 892.9/s (8.96 ms) vs WebGPU 285.5/s (28.0 ms). |
+| Back-to-back tests swing 2.25–3× (`CPU +49%` → `WebGPU +50%`; rerank `GPU +152%` → `CPU +17%`; OCR `GPU +43%` → `CPU +70%`) | **`warmup = 1`, 2–3 runs, arithmetic mean over 15–45 ms, background indexing still running.** Fresh WebGPU sessions, the GPU P8→P0 clock ramp, and single-run jitter dominate a 2-run mean. | `benchmark.rs:106-120, 166, 215, 273, 301, 345, 370`; `engine.rs:2308-2365`. |
+
+**Goal.** On restart, text semantic embedding starts within seconds while OCR
+backfill waits; OCR commits progress every few seconds with visible page
+progress; the footer tells the truth; back-to-back speed tests agree; and
+`Auto` uses the GPU for OCR when the measurement says it wins outside the
+tie band.
+
+## Scope and non-scope
+
+- In scope: the provider-decision model (per-component workloads, paused
+  hybrid, resume rebuild); the speed-test harness, probes, isolation, and tie
+  rule; OCR backfill scheduling (new trigger, aged-priority ready window,
+  idempotent re-enqueue, one-time repair); incremental OCR passes with a
+  resume cursor; path-free lane activity; the v2 status bar; the ADR and spec
+  amendments that authorize them.
+- In scope, last and separately gated: batched OCR `rec` inference and a
+  `DEFAULT` thread-ceiling bake-off (Wave 6). It may be split into its own
+  plan at review (Q2).
+- Not in scope: changing `throughput_per_s` units (stays jobs/s, SPEC-0007
+  R43/R44); new OCR models or engines; NPU providers; any change to the
+  query path's provider choice other than the tie rule.
+
+## Approach and rejected alternatives
+
+### WS-2 — `Auto` selection per component workload (Wave 3)
+
+Files: `crates/seeky-engine/src/provider.rs`, `engine.rs`,
+`indexing/control.rs`.
+
+1. A `ComponentWorkloads` enum replaces the `indexing_running: bool`
+   overload of `session_decision(...)`:
+   ```rust
+   #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+   pub(crate) enum ComponentWorkloads {
+       QueryOnly,        // reranker
+       IndexingOnly,     // OCR
+       QueryAndIndexing, // text embedder
+   }
+   ```
+   - `QueryOnly` evaluates only `Workload::Query`; `indexing_policy = None`;
+     never emits `Indexing` refusals or `WorkloadSplit`.
+   - `IndexingOnly` evaluates only `Workload::Indexing`, also while paused,
+     with the usual battery and `use_gpu_for_background_indexing` rules;
+     `policy = indexing_policy = Explicit(indexing.chosen.kind)`. Never
+     evaluates `Query`, never emits `NotMeasured` for it or `WorkloadSplit`.
+   - `QueryAndIndexing` evaluates both independently (R52), with the
+     **paused hybrid**: select `Indexing` while paused (diagnostics show the
+     real winner), build no accelerator indexing session while paused (a
+     paused indexer holds no GPU memory), and on `Paused → Default |
+     FullSpeed` or any change to `FullSpeed` re-run the decision and rebuild
+     the indexing session (embedder and OCR) when its provider differs,
+     before the next claim.
+2. OCR loads with `session_config_with_hint(decision.policy,
+   governor.hint())`, so CPU OCR honors `indexing_threads`.
+3. `load_installed_ocr_inner` uses `IndexingOnly`, reports
+   `decision.refusals` directly, and OCR reloads on
+   `set_use_gpu_for_background_indexing`, `set_provider_policy`, or a
+   `FullSpeed` toggle.
+
+Rejected: building the accelerator indexing session while paused (holds GPU
+memory for nothing); keeping today's skip-while-paused (the speed test then
+cannot take effect until restart); keeping one shared policy for OCR (it is
+the bug).
+
+### WS-3 — a representative, isolated, stable speed test (Wave 3)
+
+Files: `crates/seeky-infer/src/benchmark.rs`, `crates/seeky-engine/src/engine.rs`,
+`indexing/scheduler.rs` or `control.rs`, optionally
+`crates/seeky-core/src/provider.rs`, `apps/desktop/src/settings/SettingsView.tsx`,
+the en/pt catalogs.
+
+1. **Isolation.** An internal RAII `BenchmarkQuiesceGuard` on the scheduler
+   or governor, separate from `paused_by_user` (never persisted, no "Paused
+   by user" UI). While held, lanes claim nothing; `benchmark_providers()`
+   waits up to ~2,000 ms for in-flight windows to yield. `OcrPass::run`
+   checks the guard between pages and defers with a counted partial (as for
+   `Paused`, `ocr.rs:821`); an embedding job checks it between windows. If
+   the wait expires the test runs anyway and logs
+   `benchmark_contended = true`. Dropping the guard wakes the lanes.
+2. **Probes** (synthetic, no user data, no files, no new dependencies):
+   - Embedder `Indexing`: 32 en/pt passages of ~160–220 words built
+     deterministically from a few synthetic paragraphs (~8–10k tokens per
+     call). `Query` stays batch-1.
+   - Reranker `Query`: 16 passages of ~120–160 words, `max_pair_tokens:
+     192`, production micro-batches (CPU 4, GPU 16).
+   - OCR `Indexing`: a deterministic 1,200 × 1,600 RGB8 page with 24 dark
+     lines of synthetic en/pt text drawn from an embedded 5×7 bitmap font
+     (~500 bytes of `const`, ADR-0022 clean) at 3× scale. The warmup run
+     must return at least 10 lines (logged as `ocr_probe_lines`), so the
+     probe cannot degrade to a 0-box no-op.
+3. **Harness.** `measure_median_ms(spec, f)` replaces
+   `time_mean_ms(warmup, runs, f)`:
+   ```rust
+   struct MeasureSpec {
+       min_warmup_runs: usize, // 3
+       min_warmup_ms: u64,     // 250 (GPU clock ramp, pipeline compile)
+       max_warmup_ms: u64,     // 1_500
+       min_samples: usize,     // 5
+       min_measure_ms: u64,    // 400
+       max_samples: usize,     // 15
+       max_measure_ms: u64,    // 2_500
+   }
+   ```
+   Time caps win: warmup stops at `max_warmup_ms` after one run;
+   measurement stops at `max_measure_ms` or `max_samples` after at least
+   **3** samples, so a slow probe overruns by at most 3 iterations (CPU OCR
+   at ADR-0058's 1.34 s/page gets 3 samples). The result carries the median,
+   p25/p75, `samples`, and `capped`; a record with fewer than `min_samples`
+   is stored and flagged.
+4. **Tie rule** (a difference inside the spread is a tie): `Auto` keeps CPU
+   (P1) when medians differ by less than `auto_min_improvement` **or** the
+   IQRs overlap; Settings shows "about the same" for a tie.
+5. **Transparency.** One privacy-safe `tracing::info!` per component with
+   medians, IQRs, sample counts, `speedup_ratio` (and `ocr_lines`); the
+   Settings copy says `Auto` decides per component and workload, not from
+   the headline.
+6. The full test takes roughly 15–25 s on a workstation and up to ~45 s on a
+   4-core laptop; the real totals are measured and reported, not promised.
+
+Rejected: more runs of the arithmetic mean (still skewed by one spike);
+excluding indexing by pausing it through the user pause (persists and lies
+in the UI).
+
+### WS-4 — OCR backfill behind text embedding (Wave 2)
+
+Files: `crates/seeky-core/src/indexing.rs`, `crates/seeky-store/src/ocr.rs`,
+`crates/seeky-store/src/jobs.rs`, a schema step, `crates/seeky-engine/src/indexing/scheduler.rs`.
+
+1. **Idempotent re-enqueue.** `reocr_candidates` (`seeky-store/src/ocr.rs:177-207`)
+   excludes files that already have a pending semantic job in the active
+   generation; it only enqueues files whose semantic row is absent or
+   terminal while OCR provenance is missing or stale.
+2. **A new persisted trigger `JobTrigger::OcrBackfill`** (string
+   `"OcrBackfill"`), band `BAND_OCR_BACKFILL = 5`, aging floor
+   `BAND_BULK = 4`: it runs after pending `BulkScan` text jobs (which age to
+   1), ages among its own rows, and never starves once text drains.
+   `reenqueue_ocr_candidates` uses it; `CapabilityReady` stays for
+   `reenqueue_model_failures`. Coalescing treats `OcrBackfill` as the
+   weakest trigger, so it never escalates a row. A `UserOpened`,
+   `UserReindex`, or `Watcher` change on a scanned PDF keeps its own band
+   (0–2), so a newly dropped scan is still OCR'd promptly.
+3. **One-time repair** (schema step, one transaction, idempotent): pending
+   semantic rows with `trigger = 'CapabilityReady'` whose file is a current
+   OCR candidate become `OcrBackfill`, priority 5; model-failure retries are
+   untouched.
+4. **Aged-priority ready window.** `ready`/`ready_semantic` order by
+   `MAX(priority - (:now - enqueued_at) / :aging_ms, <floor by trigger>)`,
+   the floor a `CASE` generated from `JobTrigger::aging_floor` so the two
+   cannot drift; `claim()` keeps its in-memory sort as the tie-break. This
+   fixes a general SPEC-0007-R11 weakness: more than 64 rows at a lower
+   stored priority hide rows that aging would promote. Check the query
+   plan; if the computed order defeats the index, fall back to a per-band
+   `UNION ALL` of small windows.
+
+Rejected: SPEC-0009 Q9's "priority value only, no new field" — the aging
+floor comes from the persisted trigger, so a band-5 row with trigger
+`CapabilityReady` still ages to 0; fixing the window alone or the trigger
+alone leaves the other half of the inversion.
+
+### WS-5 — incremental OCR passes and lane activity (Wave 4)
+
+Files: `crates/seeky-core/src/indexing.rs`, `crates/seeky-engine/src/indexing/{ocr,lanes,scheduler}.rs`,
+`crates/seeky-store/src/ocr.rs`, `apps/desktop/src/api/types.ts`,
+`apps/desktop/src/indexing/{status.ts,FoldersView.tsx}`, the en/pt catalogs.
+
+1. **Resume cursor first.** Today reuse of a committed page first
+   re-rasterizes it at 300 DPI to compute `raster_sha256` (`ocr.rs:829-850`),
+   so with a small per-pass cap a 500-page PDF at 16 pages per pass costs
+   ~8,000 renders instead of 500. Within one OCR identity (engine id,
+   revision, preprocessing version) and one file content hash, a resumed
+   pass starts at the first page without stored provenance and folds the
+   stored outcomes from `ocr_pages` without rasterizing them. Raster-hash
+   reuse stays for a full re-OCR after an identity or content change (R20).
+2. **Then a pass budget.** `ocr.max_pass_ms` (provisional `10_000`): the pass
+   stops before the next page once spent, after at least one page;
+   `max_ocr_pages_per_pass` stays as a ceiling. The counted-partial path is
+   unchanged (`pages_deferred > 0` → `PartialOcred` → `commit_progress`),
+   and the pass's passages are embedded at once. `OcrPass::run` also yields
+   to active queries between pages.
+3. **`LaneActivity`**, an optional path-free field on `LaneStatus`
+   (`#[serde(default, skip_serializing_if = "Option::is_none")]`):
+   ```rust
+   #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+   #[serde(tag = "stage", rename_all = "snake_case")]
+   pub enum LaneActivity {
+       Extracting,
+       Embedding { done: u32, total: u32 },
+       Ocr { page: u32, total_pages: u32 },
+   }
+   ```
+   Held in memory per lane (no SQLite writes, no paths, no text); set before
+   each OCR page and each embedding window, cleared when the job finishes or
+   yields; picked up by the 2 s status poll. `throughput_per_s` stays jobs/s.
+4. **Folders view**: when `lane.activity` is present, a secondary line —
+   en `Running OCR · page {page} of {total}` / `Embedding passages · {done}
+   of {total}`; pt `Executando OCR · página {page} de {total}` / `Gerando
+   vetores · {done} de {total}`. No fabricated ETA; the real `0/s` stays.
+
+Rejected: lowering the page cap alone (e.g. 16) — quadratic re-rasterizing;
+changing `throughput_per_s` to passages/s (breaks R43/R44 consistency with
+`pending` and `eta_s`).
+
+### WS-6 — the v2 status bar (Wave 5)
+
+A pure `statusBarView(input)` in `apps/desktop/src/indexing/status.ts`,
+driven by `IndexStatus`, `RootCoverage[]`, `GovernorStatus`, and
+`IndexHealth`, replaces the legacy `progress` / `health.current_file`
+fallback in `App.tsx` (lines 703–728 at baseline):
+
+| Engine state | Dot | Footer (en) | Footer (pt) | Bar |
+|---|---|---|---|---|
+| Explicit root reindex (v1 `index-progress`) | busy | `Reindexing {folder}` (root display name only) | `Reindexando {folder}` | existing phase bar |
+| Governor paused, pending > 0 | neutral | `Indexing paused · {count} remaining` | `Indexação pausada · {count} pendentes` | none |
+| `reconcile === walking` | busy | `Scanning folders · {scanned} checked` | `Verificando pastas · {scanned} verificados` | none |
+| Fast lane active | busy | `Indexing files · {pending} remaining` | `Indexando arquivos · {pending} pendentes` | none |
+| Semantic lane in `Ocr` activity | busy | `Running OCR · page {page}/{total} ({pending} files left)` | `Executando OCR · página {page}/{total} ({pending} arquivos restantes)` | optional coverage |
+| Semantic lane embedding | busy | `Embedding · {pct}% ({pending} files left)`, or without `{pct}` when coverage is not measurable | `Indexação semântica · {pct}% ({pending} arquivos restantes)` | `displayRatio` |
+| Idle with an index issue | issue | existing `status.indexIssue` | existing | none |
+| Idle, caught up | ready | existing `status.filesSearchable` | existing | none |
+
+Coverage uses `displayRatio` (truncated, never rounded up to 100%,
+SPEC-0014-R32). No logic in `App.tsx`.
+
+### WS-7 — follow-up performance (Wave 6)
+
+1. **Batched `rec`.** `DetRecOcrEngine::recognize_page_detailed`
+   (`ocr_detrec/mod.rs:260-274`) recognizes one line per call (30–80 GPU
+   round-trips per page). Sort crops by resized width, group into micro-
+   batches of 8–16 right-padded to the batch's width, one `rec` call each.
+2. **`DEFAULT` thread ceiling.** Bench `(cores / 4).clamp(1, 4)` in
+   `DEFAULT` vs `(cores * 3 / 4).max(2)` in `FULL_SPEED`, reporting
+   throughput and S5 search interference; lock by ADR only if the results
+   support it.
+
+## Waves
+
+Step states and rules: [`_template.md`](../_template.md). Each step is one
+green commit with `Plan: 2026-12-04-indexing-ocr-and-provider-speed` and
+`Step:` lines.
+
+### Wave 1 — Records: ADR-0060 and spec amendments
+
+- [ ] S1.1 Write ADR-0060 "Incremental OCR passes" (supersedes ADR-0058's OCR per-pass default only; `ocr.max_pass_ms` provisional 10_000 with at least one page; page cap kept as a ceiling; resume at the first page without stored provenance; values confirmed by the S4.4 bench report); add it to the ADR index; ADR-0058's status line gets "Superseded in part by ADR-0060".
+- [ ] S1.2 Amend SPEC-0012: R49 per-component workloads (`QueryOnly`, `IndexingOnly`, `QueryAndIndexing`; only a shared-session dual-workload component can produce `WorkloadSplit`); R52 paused hybrid and resume rebuild; R50 or a new R55 for probe representativeness, warmup/median with cap precedence, lane isolation, and the tie rule. §6.1 test names from Wave 3.
+- [ ] S1.3 Amend SPEC-0007: §5.2/R11 `JobTrigger::OcrBackfill` (band 5, aging floor 4) and the repair of escalated rows; §5.3 ready window ordered by aged priority; optional path-free `LaneStatus.activity`. R43/R44 unchanged. §6.1 test names from Waves 2 and 4.
+- [ ] S1.4 Amend SPEC-0009: R14 idempotent re-enqueue without escalation; §4.5/R18/R25 per ADR-0060; R22 a pass also stops between pages while the benchmark guard is held; Q9 resolved by `OcrBackfill`.
+- [ ] S1.5 Amend SPEC-0014: the v2 status bar projection (states of WS-6, en/pt, no fabricated counts, never a file path; the explicit root reindex names the root only).
+- [ ] S1.6 Acceptance review of ADR-0060 and the four amendments by a separate session (ADR-0029); record the verdict in Decisions and set the records to Accepted.
+
+**Acceptance:** ADR-0060 and the amendments Accepted; every new requirement
+names its tests in §6.1 with status Specified, so implementation waves can
+mark them Implemented.
+**Tests:** `python tools/spec-tests/spec_tests.py --check`,
+`python tools/plan-status/plan_status.py --check`.
+
+### Wave 2 — OCR backfill behind text embedding (WS-4)
+
+- [ ] S2.1 Add `JobTrigger::OcrBackfill` and `BAND_OCR_BACKFILL` with its string form and aging floor.
+- [ ] S2.2 Make `reocr_candidates` skip files already pending in the active generation; enqueue OCR backfill with `OcrBackfill`; coalescing never escalates with it.
+- [ ] S2.3 Order the ready window by aged priority in SQL, floors generated from `JobTrigger::aging_floor`; check the query plan.
+- [ ] S2.4 Schema step: demote escalated OCR rows to `OcrBackfill`, keep model-failure retries.
+- [ ] S2.5 Engine integration test of a restart with text and OCR backlogs; queue the live two-root restart check for the maintainer.
+
+**Acceptance:** with 100 text files and 20 image-only PDFs pending, a
+restart that installs OCR embeds the text files first and OCR afterwards;
+a database escalated by earlier builds is repaired once.
+**Tests:** `ocr_backfill_band_ranks_below_bulk_text_even_after_aging`,
+`ocr_backfill_trigger_round_trips_through_its_string_form` (seeky-core);
+`reocr_candidates_skips_files_already_pending_in_active_generation`,
+`coalescing_never_escalates_with_ocr_backfill`,
+`migration_demotes_escalated_ocr_rows_and_keeps_model_retries`,
+`ready_window_orders_by_aged_priority_past_a_full_window_of_lower_stored_priority`
+(seeky-store, plus the schema upgrade and idempotence tests);
+`startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr`
+(seeky-engine, fake clock, OCR, and embedder).
+
+### Wave 3 — `Auto` selection and a reliable speed test (WS-2, WS-3)
+
+- [ ] S3.1 `ComponentWorkloads` in `session_decision`; OCR as `IndexingOnly` with the governor hint; reload OCR on GPU-policy and `FullSpeed` changes.
+- [ ] S3.2 Paused hybrid for `QueryAndIndexing`: select while paused, build on run, rebuild on resume or `FullSpeed`.
+- [ ] S3.3 `measure_median_ms` with `MeasureSpec` cap precedence; median, IQR, `samples`, `capped` in the measurement record (old records still load); the tie rule in `Auto`.
+- [ ] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font and the 10-line warmup check.
+- [ ] S3.5 `BenchmarkQuiesceGuard`: lanes stop claiming, OCR defers between pages, embedding yields between windows; `benchmark_contended` on timeout.
+- [ ] S3.6 Structured per-component speed-test log line; Settings breakdown copy and "about the same" for ties, en/pt.
+- [ ] S3.7 Queue the RTX 3090 repeatability check (5 back-to-back runs) and the `hw-tests` OCR probe run for the maintainer.
+
+**Acceptance:** OCR selects WebGPU under `Auto` when measured faster
+outside the tie band, with no `NotMeasured` or `WorkloadSplit` refusal; a
+speed test run while paused takes effect on resume without restart; on the
+hardware check, 5/5 runs give the same verdict per component (a switch
+between a winner and "tie" only within `auto_min_improvement` of the
+threshold) and medians stay within ±10%.
+**Tests:** `ocr_indexing_only_auto_selects_webgpu_when_measured_faster`,
+`ocr_indexing_only_auto_respects_battery_and_background_gpu_policy`,
+`paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing`,
+`paused_indexing_builds_no_accelerator_session`,
+`reranker_query_only_auto_never_evaluates_indexing` (seeky-engine);
+`measure_median_ms_ignores_single_outlier_spike`,
+`measure_median_ms_honors_warmup_and_budget_caps`,
+`measure_median_ms_keeps_three_samples_when_time_cap_hits_first`,
+`auto_treats_overlapping_iqrs_as_a_cpu_tie`,
+`synthetic_ocr_probe_page_has_high_contrast_text_bands` (seeky-infer);
+`benchmark_providers_quiesces_and_restores_scheduler_without_persisting_user_pause`,
+`ocr_pass_defers_between_pages_while_benchmark_guard_is_held` (seeky-engine);
+`ocr_probe_page_triggers_both_detector_and_recognizer` (`hw-tests`); a
+measurement-file upgrade test from the previous format.
+
+### Wave 4 — Incremental OCR passes and lane activity (WS-5)
+
+- [ ] S4.1 Resume cursor: a resumed pass starts at the first page without stored provenance and never rasterizes committed pages; raster-hash reuse only after an identity or content change.
+- [ ] S4.2 `ocr.max_pass_ms` pass budget (at least one page, page cap as ceiling); yield to queries between pages; the setting loads from old settings files.
+- [ ] S4.3 `LaneActivity` on `LaneStatus`, set per OCR page and embedding window; TypeScript types, `laneView`, Folders secondary line, en/pt strings.
+- [ ] S4.4 `seeky-bench` before/after report on the image-only PDF set for the ADR-0060 gate; confirm or change the provisional values through ADR-0060's follow-up.
+
+**Acceptance:** a large scanned PDF commits passages about every 10 s with
+visible page progress; each page is rasterized once across passes; total OCR
+wall time per file does not regress beyond the CI and time to the first
+committed page drops (report in `docs/benchmarks/results/`).
+**Tests:** `ocr_pass_commits_incrementally_at_time_budget_and_resumes_without_redoing_pages`,
+`resumed_ocr_pass_never_rasterizes_committed_pages` (counting fake raster
+source), `changed_identity_or_content_falls_back_to_raster_hash_reuse`,
+`lane_status_reports_ocr_and_embedding_activity_without_paths`
+(seeky-engine); `laneView` maps `ocr` and `embedding` activity
+(`apps/desktop/tests/unit/`); `npm run i18n:check`.
+
+### Wave 5 — The v2 status bar (WS-6)
+
+- [ ] S5.1 Pure `statusBarView` in `indexing/status.ts` with a unit test per state of the WS-6 table.
+- [ ] S5.2 Wire it into `App.tsx`, removing the legacy fallback; en/pt strings; queue the manual check in both themes and locales.
+
+**Acceptance:** the footer never sticks on "Watching · applying changes…"
+during bulk indexing; it shows paused, scanning, fast, OCR, and embedding
+states and switches to "N files searchable" when caught up.
+**Tests:** `statusBarView` table tests (`apps/desktop/tests/unit/`);
+`npm run build`, `format:check`, `theme:check`, `i18n:check`, `test:unit`.
+
+### Wave 6 — Follow-up performance (WS-7)
+
+- [ ] S6.1 Batched `rec` inference by width-sorted micro-batches, with a CPU/WebGPU text-parity test and a batch-1 vs batched bench report.
+- [ ] S6.2 `DEFAULT` vs `FULL_SPEED` thread-ceiling bake-off report; a new ADR only if it supports changing the default.
+
+**Acceptance:** text parity holds; each claim has a committed report under
+`docs/benchmarks/results/`; no default changes without an Accepted ADR.
+**Tests:** the parity test (`hw-tests`); `seeky-bench` before/after reports.
+
+## Affected files and modules
+
+- `crates/seeky-core`: `indexing.rs` (`JobTrigger`, bands, `LaneStatus`,
+  `LaneActivity`), `infer.rs` (Wave 6), optionally `provider.rs`.
+- `crates/seeky-store`: `jobs.rs`, `ocr.rs`, a schema step.
+- `crates/seeky-infer`: `benchmark.rs`, `ocr_detrec/mod.rs` (Wave 6).
+- `crates/seeky-engine`: `provider.rs`, `engine.rs`,
+  `indexing/{scheduler,control,ocr,lanes,rate}.rs`.
+- `apps/desktop/src`: `api/types.ts`, `indexing/{status.ts,FoldersView.tsx}`,
+  `App.tsx`, `settings/SettingsView.tsx`, `i18n/locales/{en,pt}.json`;
+  `apps/desktop/tests/unit/`.
+- Docs: ADR-0060 and the ADR index, ADR-0058's status line;
+  SPEC-0007, SPEC-0009, SPEC-0012, SPEC-0014; `docs/benchmarks/results/`.
+
+Public contracts (AGENTS.md §4.2) and compatibility:
+
+- **`JobTrigger` persisted enum** gains `OcrBackfill`. An existing database
+  upgrades through the repair step; a downgraded binary would meet an
+  unknown trigger string, so S2.1 checks how `parse` fails and makes an
+  unknown trigger fall back to a safe band rather than an error.
+- **SQLite schema**: one new step (data repair only, no new column).
+- **`LaneStatus`** event payload: additive optional `activity`; older UI
+  builds ignore it.
+- **Settings**: new key `ocr.max_pass_ms` with a default; an old settings
+  file loads unchanged.
+- **Provider measurement file**: new fields (`samples`, `capped`, IQR) with
+  defaults; an old file still loads, and its records count as unflagged.
+- No Tauri command name or argument changes.
+
+## Risks and rollback
+
+| Risk | How it shows | Rollback |
+|---|---|---|
+| The aged-priority `ORDER BY` defeats the jobs index | `claim()` latency rises on large queues | Per-band `UNION ALL` windows (S2.3); else revert S2.3 alone |
+| The repair step misclassifies a model-retry row | A model retry waits behind text | The step is narrow (current OCR candidates only) and tested; revert the step, rows re-escalate on next retry |
+| OCR backfill starves | OCR never runs while text arrives continuously | Aging among band-5 rows; bulk text drains; covered by the S2.5 test |
+| Paused hybrid rebuilds sessions too often | Session reload churn on mode toggles | Rebuild only when the provider differs; revert S3.2 |
+| Larger probes lengthen the speed test | Users wait 25–45 s | Per-component progress; caps in `MeasureSpec` |
+| The pass budget slows total OCR | Bench report shows a regression beyond the CI | Raise `ocr.max_pass_ms` or keep the page cap as the bound via ADR-0060's follow-up; revert S4.2 |
+| The quiesce guard leaks | Lanes stay idle after a test | RAII drop on every path, tested; revert S3.5 |
+
+Each wave lands as its own PR from the plan branch and reverts on its own.
+
+## Open questions
+
+| # | Question | Options | Recommendation | Blocks |
+|---|---|---|---|---|
+| Q1 | Who accepts ADR-0060 and the spec amendments? | maintainer; delegated reviewer (ADR-0029) | Delegated reviewer of another model family; none of it touches a hard stop | S1.6 |
+| Q2 | Keep Wave 6 in this plan or split it out? | keep; separate plan after Wave 5 | Keep, gated last; split only if the review asks | Wave 6 |
+| Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | Hidden until the S4.4 report says a single default does not fit | S4.2 |
+
+## Decisions
+
+### D6 — Reshaped onto the plan template (2026-12-04)
+
+- By: claude-opus-5-5
+- Options: keep the flat design note driving work packages in the archived
+  implementation plan; make it a plan of its own under ADR-0059
+- Chosen: a plan of its own. The former WS-1 steps "record decisions in the
+  decision log" and "add a work package per workstream to the
+  implementation plan" are dropped: those documents are archived, decisions
+  live here, and the waves are the work. ADR number 0060 is free (ADR-0059
+  is the plan process).
+- Revert: none needed; the design content is unchanged.
+
+### D5 — Incremental OCR passes and lane activity (2026-12-04)
+
+- By: plan author (revision 2)
+- Options: lower the page cap; wall-clock pass budget with a resume cursor
+- Chosen: resume cursor first, then a wall-clock budget (ADR-0060), plus a
+  path-free `LaneActivity` and the v2 status bar, because a page cap alone
+  makes re-rasterizing quadratic (P4).
+- Revert: ADR-0060's follow-up restores the page cap as the bound.
+
+### D4 — OCR scheduling priority (2026-12-04)
+
+- By: plan author (revision 2)
+- Options: change the priority value only (SPEC-0009 Q9); a new persisted
+  trigger with its own aging floor
+- Chosen: `JobTrigger::OcrBackfill`, the aged-priority ready window,
+  idempotent re-enqueue, and a one-time repair, because the aging floor is
+  derived from the trigger, so a priority value alone still ages to 0.
+- Revert: map `OcrBackfill` back to `CapabilityReady` in a later schema step.
+
+### D3 — Speed-test methodology (2026-12-04)
+
+- By: plan author (revision 2)
+- Options: more runs of the mean; isolated, representative probes with a
+  time-bounded warmup, median, and a tie rule
+- Chosen: the latter, because a difference inside the measured spread is a
+  tie (AGENTS.md §6) and the CPU wins ties (P1).
+- Revert: restore `time_mean_ms`; measurement records keep loading.
+
+### D2 — Paused selection and resume rebuild (2026-12-04)
+
+- By: plan author (revision 2)
+- Options: skip `Indexing` while paused (today); build the accelerator
+  session while paused; select while paused and build on run
+- Chosen: select while paused, build on run, rebuild on resume or
+  `FullSpeed` when the provider differs, because diagnostics stay truthful
+  and a paused indexer holds no GPU memory.
+- Revert: revert S3.2.
+
+### D1 — Component workload classification (2026-12-04)
+
+- By: plan author (revision 2)
+- Options: one shared decision for every component; per-component workloads
+- Chosen: `Reranker = QueryOnly`, `Ocr = IndexingOnly`,
+  `TextEmbedder = QueryAndIndexing`, because OCR never runs a query and a
+  shared policy makes WebGPU unreachable for it (SPEC-0012 R49 amended).
+- Revert: revert S3.1.
+
+## Log
+
+- 2026-12-04 — plan author — design note written at baseline `716b0236`
+  (revision 1), revised after code review (revision 2).
+- 2026-12-04 — claude-opus-5-5 — moved to
+  `docs/plans/2026-12-04-indexing-ocr-and-provider-speed/` and reshaped onto
+  the plan template (process plan step S5.1); status `draft`, ready for
+  review.
