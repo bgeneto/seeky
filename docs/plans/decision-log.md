@@ -22,6 +22,21 @@ Entry format:
 
 ## Entries
 
+### D-0217 - Check the embedded-manifest distribution path in the release audit (2026-12-03)
+
+- By: Codex, local release audit, SPEC-0013 R15/R32 and SPEC-0015 R5.
+- Question: NOTICE and the plan described a remote bucket or an unpublished
+  asset set, while ADR-0042 requires a public, pinned GitHub release.
+- Chosen: follow ADR-0042 and correct the two records. Anonymous requests for
+  the Windows x64 assets in `assets-stable-2026.12.01` returned the pinned
+  bytes. The Linux x64 deb payload provisioned its default set and answered a
+  CPU semantic query after restart in a loopback-only network namespace.
+- The Linux AppImage built on the audit's Debian WSL runner measured
+  118,639,096 bytes against 25,000,000 bytes (D1). The existing AppImage
+  maintainer decision remains open. Clean-machine evidence is still WP-6.6.
+- Links: [Public asset release](https://github.com/bgeneto/seeky/releases/tag/assets-stable-2026.12.01),
+  [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md).
+
 ### D-0216 - Partial coverage is visible through additive optional fields (2026-12-03)
 - By: deepseek-v4.1-flash, WP-3.10
 - Question: ADR-0058 decision 9 requires health and result-level visibility of

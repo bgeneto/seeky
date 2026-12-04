@@ -94,11 +94,34 @@ What this does:
 - Tauri downloads WiX and NSIS on the first bundle build. Their failure is
   almost always a network or proxy problem.
 
-For a reproducible timestamp, the release workflow sets `SOURCE_DATE_EPOCH` from
-the commit time. A local build does not need it:
+When preparing a candidate for distribution, generate the third-party notices
+from the locked dependency graph and the embedded asset manifest. Run these
+commands from the repository root:
+
+```powershell
+$metadataFile = Join-Path ([IO.Path]::GetTempPath()) ("seeky-metadata-" + [guid]::NewGuid() + ".json")
+cargo metadata --locked --format-version 1 > $metadataFile
+cargo run --locked -p seeky-publish --bin seeky-notices -- `
+    --manifest crates/seeky-provision/manifests/stable.json `
+    --metadata $metadataFile `
+    --output apps/desktop/src-tauri/resources/notices.md
+```
+
+Set the release workflow's commit timestamp and Rust path remapping from the
+repository root, then build with the configuration that bundles the notices:
 
 ```powershell
 $env:SOURCE_DATE_EPOCH = git log -1 --format=%ct
+$repoRoot = (Get-Location).Path
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else {
+    Join-Path ([Environment]::GetFolderPath('UserProfile')) '.cargo'
+}
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+    "--remap-path-prefix=$repoRoot=/src"
+    "--remap-path-prefix=$cargoHome=/cargo"
+) -join [char]31
+Set-Location apps/desktop
+npm run tauri -- build --ci --config src-tauri/tauri.release.conf.json
 ```
 
 Build output, relative to the repository root:

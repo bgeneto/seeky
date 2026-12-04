@@ -273,6 +273,9 @@ roadmap (§6), with the date.
 - The v1 indexing path can build a lexical index before a model or runtime is
   installed. Provisioning checks each redirect before following it
   (SPEC-0013 R15/R17/R24).
+- Release bundle builds carry the generated third-party notices and remap the
+  checkout and Cargo dependency paths in compiled Rust diagnostics
+  (SPEC-0015 R2/R11/R25).
 
 - In Settings, Auto confirms automatic runtime selection. The CPU vs. GPU
   speed test can use a text model installed during the current session, shows
