@@ -1,8 +1,8 @@
 # Release scope and D1 budget for 1.0
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** deepseek-ultrafast
+- **Approved:** maintainer (bgeneto), 2026-12-04
 - **Updated:** 2026-12-04
 - **Branch:** `plan/2026-12-04-release-scope-and-budget`
 - **Records:** ADR-0062 (new, supersedes ADR-0040's D1 value only); ADR-0063
@@ -14,14 +14,10 @@
 
 ## Current state
 
-- **Next:** S1.1 — ADR-0062 and ADR-0063 are drafted at
-  [`docs/adr/0062-installer-budget-200-mb.md`](../../adr/0062-installer-budget-200-mb.md)
-  and [`docs/adr/0063-linux-minimum-ubuntu-24-04.md`](../../adr/0063-linux-minimum-ubuntu-24-04.md);
-  review them, then amend SPEC-0015 to v0.6 (S1.2).
-- **Work in progress:** none. This plan is `draft`: nothing may be implemented
-  until a maintainer or a delegated reviewer sets `Status: approved` and fills
-  the `Approved:` line (AGENTS.md §4.3). The five questions asked on 2026-12-04
-  are answered; the choices are in Decisions D5–D9.
+- **Next:** S1.2 — amend SPEC-0015 to v0.6 with the scripted edit set already
+  applied in the working tree; run `spec_tests.py --check`, then commit.
+- **Work in progress:** none. The plan is approved and in progress; ADR-0062 and
+  ADR-0063 are written and wait for the acceptance step S1.4.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
   and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
@@ -182,7 +178,7 @@ Rejected alternatives:
 
 ### Wave 1 — Records: ADR-0062 and the spec amendments
 
-- [ ] S1.1 Write ADR-0062 "D1 installer budget becomes 200 MB" (supersedes
+- [x] S1.1 Write ADR-0062 "D1 installer budget becomes 200 MB" (supersedes
   ADR-0040 decision 1 for D1 only, states 200,000,000 decimal bytes per
   artifact, keeps D2, keeps the AppImage) and ADR-0063 "The Linux minimum is
   Ubuntu 24.04 (glibc 2.39)" (keeps the 24.04 builder, drops the 22.04 claim).
@@ -418,3 +414,6 @@ maintainer:
   Linux minimum raised to Ubuntu 24.04 by ADR-0063; D2 doc corrected to 350 MB.
   ADR-0063 written; plan waves, scope, risks, and affected files updated; still
   `draft`, nothing approved.
+- 2026-12-04 — deepseek-ultrafast — maintainer approved the plan ("lets do
+  this") and it is now `in progress` at S1.1: ADR-0062 and ADR-0063 written,
+  acceptance deferred to S1.4. Next: SPEC-0015 v0.6 (S1.2).
