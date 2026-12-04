@@ -9,13 +9,16 @@
 
 ## Current state
 
-- **Next:** S1.3: amend SPEC-0012 (R49 per-component workloads, R52 paused
-  hybrid, R50 or a new R55 for ADR-0061, and the IQR condition in R4, R43,
-  R48), with §6.1 test names from Wave 3.
-- **Work in progress:** none. ADR-0060 and ADR-0061 are written with status
-  `Proposed`; S1.7 accepts them and then puts their status, their ADR index
-  rows, and the notes on ADR-0058 and ADR-0053 ("proposed to be ...") in
-  final form.
+- **Next:** S1.4: amend SPEC-0007 (§5.2/R11 `JobTrigger::OcrBackfill` and the
+  repair of escalated rows, §5.3 aged-priority ready window, optional
+  `LaneStatus.activity`), with §6.1 test names from Waves 2 and 4, in the
+  same shape as SPEC-0012 v0.11.
+- **Work in progress:** none. ADR-0060, ADR-0061, and SPEC-0012 v0.11
+  (R55–R60, Open) are Proposed; S1.7 accepts them and then puts their
+  status lines, the ADR index rows, the notes on ADR-0058 and ADR-0053, and
+  SPEC-0012's R49/R52 "on acceptance" notes in final form. The specs index
+  row for SPEC-0012 (version 0.11) is a shared file (AGENTS.md §4.6): propose
+  it in the Wave 1 PR description, do not edit it on the plan branch.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the field evidence was measured at baseline
   commit `716b0236`; the acceptance review ([`review-1.md`](review-1.md) §2)
@@ -308,7 +311,7 @@ green commit with `Plan: 2026-12-04-indexing-ocr-and-provider-speed` and
 
 - [x] S1.1 Write ADR-0060 "Incremental OCR passes" (supersedes ADR-0058's OCR per-pass default only; hidden setting `ocr.max_pass_ms` provisional 10_000, clamped to 1_000–120_000, with at least one page; page cap kept as a ceiling; the resume cursor is ADR-0058 item 7 conformance, cited not re-decided; values confirmed by the S4.5 bench report); add it to the ADR index; ADR-0058's status line gets "Superseded in part by ADR-0060".
 - [x] S1.2 Write ADR-0061 "Speed-test methodology and the `Auto` tie rule" (refines ADR-0053 item 7 / ADR-0025 item 1: time-bounded warmup, median of at least 3 samples, IQR-overlap or below-`auto_min_improvement` is a tie, CPU wins ties); add it to the ADR index and a "Refined by ADR-0061" note on ADR-0053. Use the next free numbers if 0060/0061 are taken.
-- [ ] S1.3 Amend SPEC-0012: R49 per-component workloads (`QueryOnly`, `IndexingOnly`, `QueryAndIndexing`; only a shared-session dual-workload component can produce `WorkloadSplit`); R52 paused hybrid and resume rebuild; R50 or a new R55 for probe representativeness, warmup/median with cap precedence, lane isolation, and the tie rule per ADR-0061. §6.1 test names from Wave 3.
+- [x] S1.3 Amend SPEC-0012: R49 per-component workloads (`QueryOnly`, `IndexingOnly`, `QueryAndIndexing`; only a shared-session dual-workload component can produce `WorkloadSplit`); R52 paused hybrid and resume rebuild; R50 or a new R55 for probe representativeness, warmup/median with cap precedence, lane isolation, and the tie rule per ADR-0061. §6.1 test names from Wave 3.
 - [ ] S1.4 Amend SPEC-0007: §5.2/R11 `JobTrigger::OcrBackfill` (band 5, aging floor 4) and the repair of escalated rows; §5.3 ready window ordered by aged priority; optional path-free `LaneStatus.activity`. R43/R44 unchanged. §6.1 test names from Waves 2 and 4.
 - [ ] S1.5 Amend SPEC-0009: R14 idempotent re-enqueue without escalation; §4.5/R18/R25 per ADR-0060; R22 a pause or the benchmark guard stops a pass between pages as a counted partial (pages done are committed; cancellation still discards); Q9 resolved by `OcrBackfill`.
 - [ ] S1.6 Amend SPEC-0014: the v2 status bar projection (states of WS-6, en/pt, no fabricated counts, never a file path; the explicit root reindex names the root only).
@@ -363,16 +366,26 @@ threshold) and medians stay within ±10%.
 `ocr_indexing_only_auto_respects_battery_and_background_gpu_policy`,
 `paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing`,
 `paused_indexing_builds_no_accelerator_session`,
-`reranker_query_only_auto_never_evaluates_indexing` (seeky-engine);
+`reranker_query_only_auto_never_evaluates_indexing`,
+`ocr_cpu_session_takes_the_governor_indexing_threads`,
+`ocr_reloads_when_the_gpu_policy_changes_its_provider` (seeky-engine);
 `measure_median_ms_ignores_single_outlier_spike`,
 `measure_median_ms_honors_warmup_and_budget_caps`,
 `measure_median_ms_keeps_three_samples_when_time_cap_hits_first`,
 `auto_treats_overlapping_iqrs_as_a_cpu_tie`,
-`synthetic_ocr_probe_page_has_high_contrast_text_bands` (seeky-infer);
+`record_without_spread_is_judged_by_threshold_only`,
+`measurement_file_without_spread_still_loads`,
+`unparseable_measurement_file_means_not_measured`,
+`synthetic_ocr_probe_page_has_high_contrast_text_bands`,
+`ocr_probe_with_too_few_lines_records_nothing` (seeky-infer or
+seeky-core, where the code lives);
 `benchmark_providers_quiesces_and_restores_scheduler_without_persisting_user_pause`,
-`ocr_pass_commits_completed_pages_when_benchmark_guard_is_taken` (seeky-engine);
-`ocr_probe_page_triggers_both_detector_and_recognizer` (`hw-tests`); a
-measurement-file upgrade test from the previous format.
+`ocr_pass_commits_completed_pages_when_benchmark_guard_is_taken`,
+`speed_test_runs_contended_after_the_wait_bound`,
+`provider_report_marks_a_tie_per_workload`,
+`speed_test_log_carries_counts_and_timings_only` (seeky-engine);
+`ocr_probe_page_triggers_both_detector_and_recognizer` (`hw-tests`).
+The names are SPEC-0012 v0.11 §6.1 (R55–R60).
 
 ### Wave 4 — Incremental OCR passes and lane activity (WS-5)
 
@@ -468,6 +481,22 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 | Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | **Answered (D12):** hidden, clamped to 1,000–120,000 ms, until the S4.5 report says a single default does not fit | S4.2 |
 
 ## Decisions
+
+### D16 — SPEC-0012 v0.11 shape (2026-12-04)
+
+- By: claude-opus-5-5
+- Options: edit the text of Implemented R4, R43, R48, R49, R52; add new
+  requirements that supersede or refine them
+- Chosen: new R55–R60 (Open), as v0.10 did for R52–R54. Editing an
+  Implemented row's text would make it claim behavior the code does not
+  have yet. R49 is marked superseded by R55 and R52's paused sentence by
+  R56, "on acceptance"; R4/R43/R48 keep their text and R58 adds the IQR
+  condition. Nine test names were added to Wave 3 where the plan named
+  none (governor threads, OCR reload, spread-less records, unparseable file,
+  log privacy, report tie, short OCR probe, contended run); the guard test
+  keeps the reviewer's name
+  `ocr_pass_commits_completed_pages_when_benchmark_guard_is_taken`.
+- Revert: drop the v0.11 section and the two status notes before S1.7.
 
 ### D15 — ADR-0061 details beyond the plan (2026-12-04)
 
@@ -640,3 +669,4 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
   S4.3 split); Q1–Q3 answered; status `approved`.
 - 2026-12-04 — claude-opus-5-5 — took ownership; S1.1: ADR-0060 "An OCR pass ends at a wall-clock budget" written (Proposed), ADR index row added, ADR-0058 status line notes the proposed partial supersession (D14). Next: S1.2.
 - 2026-12-04 — claude-opus-5-5 — S1.2: ADR-0061 "Provider speed tests measure a stable median, and a tie keeps CPU" written (Proposed), ADR index row added, ADR-0053 status line notes the proposed refinement (D15). Next: S1.3.
+- 2026-12-04 — claude-opus-5-5 — S1.3: SPEC-0012 v0.11 proposed: R55–R60 (component workloads, paused selection, ADR-0061 harness and tie rule, probes, lane guard), R49 and R52's paused sentence marked superseded on acceptance, §5.3/§5.16 notes, 22 §6.1 rows, changelog (D16). Next: S1.4.
