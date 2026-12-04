@@ -346,6 +346,33 @@
     "other": "{count} arquivos pesquisáveis"
   },
   "status.indexingFolder": "Indexando {folder}",
+  "status.reindexingFolder": "Reindexando {folder}",
+  "status.reindexing": "Reindexando",
+  "status.indexingPaused": {
+    "one": "Indexação pausada · {count} pendente",
+    "other": "Indexação pausada · {count} pendentes"
+  },
+  "status.scanningFolders": {
+    "one": "Verificando pastas · {scanned} verificado",
+    "other": "Verificando pastas · {scanned} verificados"
+  },
+  "status.scanningFoldersNoCount": "Verificando pastas",
+  "status.indexingFiles": {
+    "one": "Indexando arquivos · {pending} pendente",
+    "other": "Indexando arquivos · {pending} pendentes"
+  },
+  "status.runningOcr": {
+    "one": "Executando OCR · página {page}/{total} ({pending} arquivo restante)",
+    "other": "Executando OCR · página {page}/{total} ({pending} arquivos restantes)"
+  },
+  "status.embedding": {
+    "one": "Indexação semântica · {pct} ({pending} arquivo restante)",
+    "other": "Indexação semântica · {pct} ({pending} arquivos restantes)"
+  },
+  "status.embeddingPending": {
+    "one": "Indexação semântica · {pending} arquivo restante",
+    "other": "Indexação semântica · {pending} arquivos restantes"
+  },
   "status.watching": "Monitorando",
   "status.openFolders": "Abrir Arquivos locais",
   "status.indexIssue": "A indexação precisa de atenção",
