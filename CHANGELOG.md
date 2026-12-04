@@ -31,3 +31,6 @@ lines, the oldest released versions move to
   resume it ([ADR-0059](docs/adr/0059-plan-driven-change-process.md)).
 - The changelog was archived and restarted with a size rule; older entries
   are in `docs/archive/changelog/`.
+- ADR-0060 (wall-clock OCR pass budget) and ADR-0061 (stable speed-test
+  median; a tie keeps CPU) accepted, with SPEC-0007 v0.13, SPEC-0009 v0.7,
+  SPEC-0012 v0.11, and SPEC-0014 v0.18; implementation follows in Waves 2–5.
