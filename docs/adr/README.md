@@ -85,3 +85,4 @@ Template: [`_template.md`](_template.md).
 | [0060](0060-incremental-ocr-passes.md) | An OCR pass ends at a wall-clock budget (supersedes in part 0058 decisions 2 and 7) | Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029) |
 | [0061](0061-speed-test-methodology-and-auto-tie-rule.md) | Provider speed tests measure a stable median, and a tie keeps CPU (refines 0053 decision 7, 0025 decision 1) | Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029) |
 | [0062](0062-installer-budget-200-mb.md) | D1 installer budget becomes 200 MB (supersedes 0040's D1 value only) | Proposed |
+| [0063](0063-linux-minimum-ubuntu-24-04.md) | The Linux minimum is Ubuntu 24.04 (glibc 2.39) | Proposed |

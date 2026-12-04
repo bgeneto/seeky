@@ -5,19 +5,23 @@
 - **Approved:**
 - **Updated:** 2026-12-04
 - **Branch:** `plan/2026-12-04-release-scope-and-budget`
-- **Records:** ADR-0062 (new, supersedes ADR-0040's D1 value only); SPEC-0015
-  v0.6 (R5, R6, R13's §6.4 reference, R16, §4.1, §4.2, §4.8, §5.5, §5.9, §6.2,
-  §6.3, §6.4, Q1, Q3, Q6); SPEC-0013 (R6, §6.2, header, changelog);
-  [methodology](../benchmarks/methodology.md) §5.3; no public contract changes
+- **Records:** ADR-0062 (new, supersedes ADR-0040's D1 value only); ADR-0063
+  (new, Linux minimum Ubuntu 24.04 / glibc 2.39); SPEC-0015 v0.6 (R1, R5, R6,
+  R10, R13's §6.4 reference, R16, §4.1, §4.2, §4.8, §5.5, §5.9, §6.2, §6.3,
+  §6.4, Q1, Q3, Q6; removes the Windows ARM64 artifact); SPEC-0013 (R6, §6.2,
+  header, changelog); [methodology](../benchmarks/methodology.md) §5.3; no
+  public contract changes beyond the release matrix
 
 ## Current state
 
-- **Next:** S1.1 — ADR-0062 is already drafted at
-  [`docs/adr/0062-installer-budget-200-mb.md`](../../adr/0062-installer-budget-200-mb.md);
-  review it, then amend SPEC-0015 to v0.6 (S1.2).
+- **Next:** S1.1 — ADR-0062 and ADR-0063 are drafted at
+  [`docs/adr/0062-installer-budget-200-mb.md`](../../adr/0062-installer-budget-200-mb.md)
+  and [`docs/adr/0063-linux-minimum-ubuntu-24-04.md`](../../adr/0063-linux-minimum-ubuntu-24-04.md);
+  review them, then amend SPEC-0015 to v0.6 (S1.2).
 - **Work in progress:** none. This plan is `draft`: nothing may be implemented
   until a maintainer or a delegated reviewer sets `Status: approved` and fills
-  the `Approved:` line (AGENTS.md §4.3).
+  the `Approved:` line (AGENTS.md §4.3). The five questions asked on 2026-12-04
+  are answered; the choices are in Decisions D5–D9.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
   and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
@@ -30,8 +34,8 @@
     certificates and notarize before GA (see Decision D1).
   - `docs/user/getting-started.md` also carries a stale D2 figure (250 MB against
     the locked 350 MB, ADR-0037). Fix both numbers in S2.3 while the file is open.
-  - Archived benchmark reports and `docs/archive/` keep their 25 MB figures. They
-    are history and are not edited.
+  - Archived benchmark reports and `docs/archive/` keep their 25 MB figures and
+    their Ubuntu 22.04 notes. They are history and are not edited.
 
 ## Context and goal
 
@@ -39,7 +43,7 @@ The 1.0 release path exists: SPEC-0015 (Accepted v0.5) fixes the artifact
 matrix, the release record, the checklist, and the gate; `tools/seeky-release`
 implements it, `.github/workflows/release-bundles.yml` builds the matrix, and the
 2026-11-30 distribution run measured every artifact
-([summary](../benchmarks/results/2026-11-30-distribution/summary.md)). Three
+([summary](../benchmarks/results/2026-11-30-distribution/summary.md)). Four
 release decisions have sat in
 [`maintainer-queue.md`](../maintainer-queue.md) as blockers, and the maintainer
 resolved them on 2026-12-04:
@@ -52,15 +56,24 @@ resolved them on 2026-12-04:
 3. **D1 rises from 25 MB to 200 MB.** The Linux AppImage measures
    89,856,504 B because `linuxdeploy` bundles the WebKitGTK/GTK closure; the
    budget is the only reason it fails.
+4. **Windows ARM64 NSIS is dropped from the 1.0 matrix.** It was configured but
+   never built or verified; without a clean-machine check it would ship
+   untested, so 1.0 targets Windows x64 only.
 
-A fourth item, the **Linux glibc floor**, is unrelated to the three decisions but
-belongs to the same release work: `.github/workflows/release-bundles.yml:98`
-builds Linux on `ubuntu-24.04`, while SPEC-0015 §4.1 declares Ubuntu 22.04 /
-glibc 2.35 as the minimum. A binary built on 24.04 records glibc 2.39 symbols
-and refuses to start on 22.04. The distribution report records that an earlier
-run on `ubuntu-22.04` built both Linux formats successfully
-([summary](../benchmarks/results/2026-11-30-distribution/summary.md) §3, threats
-to validity).
+Two more release-scope items came out of the same review:
+
+- **The Linux minimum rises to Ubuntu 24.04 / glibc 2.39** (ADR-0063).
+  `.github/workflows/release-bundles.yml:98` builds Linux on `ubuntu-24.04`,
+  while SPEC-0015 §4.1 declares Ubuntu 22.04 / glibc 2.35. A binary built on
+  24.04 records glibc 2.39 symbols and refuses to start on 22.04. The
+  distribution report records that an earlier run on `ubuntu-22.04` built both
+  formats successfully
+  ([summary](../benchmarks/results/2026-11-30-distribution/summary.md) §3,
+  threats to validity), so pinning was viable; the maintainer chose to declare
+  24.04 instead, and 22.04 is no longer supported in 1.0.
+- **The maintainer confirmed the theme × locale manual check** on 2026-12-04
+  ([record](../validation/2026-12-04-theme-locale-manual-check.md)); that is not
+  part of this plan but removes one manual-check item from the release path.
 
 Current binding text that says otherwise:
 
@@ -74,18 +87,32 @@ Current binding text that says otherwise:
   reference.
 - Clean-VM as the verifier of the minimum OS: SPEC-0015 §4.1 note (lines
   211–216), §6.4 item 6 (lines 878–880), Q1 (line 897).
+- The Linux minimum: SPEC-0015 §4.1 Linux row (line 209) and §4.2 example
+  (line 281), `tools/seeky-release/seeky_release.py:160` (`minimum_os`
+  `ubuntu-22.04`), the user docs' supported-system statements, and the
+  `release-bundles.yml` comment that says a 22.04-minimum release must pin
+  `ubuntu-22.04`.
+- Windows ARM64 in the matrix: SPEC-0015-R1 (line 124), R10 (line 138), the §4.1
+  Windows ARM64 row (line 206) and its gating note (lines 214–216), the
+  optional include in `release-bundles.yml` (lines 19, 52, 104–118), the
+  `windows-aarch64` catalog entry in `seeky_release.py` (lines 181–189), the
+  release-tool fixtures in `tests/support.py`, and
+  `docs/user/build-and-install-windows.md:13`.
 
-**Done when:** the records above agree on 200 MB and on unsigned-by-default with
-no clean-VM gate; the release tool's gate passes the measured AppImage; the Linux
-artifact is built on the declared minimum; the three maintainer-queue rows are
-closed; and every hardware-free check is green.
+**Done when:** the records above agree on 200 MB, on unsigned-by-default with no
+clean-VM gate, on Ubuntu 24.04 as the Linux minimum, and on a four-target matrix
+without Windows ARM64; the release tool's gate passes the measured AppImage; the
+Windows ARM64 build path and its catalog entry are gone; the maintainer-queue
+rows for signing, clean-VM, AppImage size, and the glibc floor are closed; and
+every hardware-free check is green.
 
 ## Scope and non-scope
 
-- **In scope:** ADR-0062; the SPEC-0015 v0.6 amendment (signing obligation,
-  clean-VM dependency, D1); SPEC-0013 and methodology alignment; the release
-  tool's config and tests; the two user-doc locales; the glibc runner pin; the
-  maintainer-queue rows.
+- **In scope:** ADR-0062 and ADR-0063; the SPEC-0015 v0.6 amendment (signing
+  obligation, clean-VM dependency, D1, Linux minimum, Windows ARM64 removal);
+  SPEC-0013 and methodology alignment; the release tool's config, catalog, and
+  tests; the two user-doc locales; the release workflow's Linux comment and its
+  Windows ARM64 include; the maintainer-queue rows.
 - **Not in scope:**
   - Publishing, tagging, uploading artifacts, or creating a release. Still a
     maintainer-only action (SPEC-0015-R33, AGENTS.md §4.5).
@@ -94,8 +121,12 @@ closed; and every hardware-free check is green.
     AppImage ships as it is, which is the point of ADR-0062.
   - macOS/Windows signing as a future feature. It can return by amending
     SPEC-0015 again; nothing here forbids it.
-  - Windows ARM64 and macOS x86_64 verification. Without a clean-VM gate they
-    ship declared but unverified; that is open question 3.
+  - Supporting Ubuntu 22.04. ADR-0063 drops it; a compatibility shim is a
+    separate decision.
+  - macOS x86_64 verification. It is a cross-build and ships declared but
+    unverified without the clean-VM gate.
+  - Re-adding Windows ARM64. It can return with a verification plan; nothing
+    here forbids it.
   - The visual retrieval pack and the legacy golden fixture; they have their own
     plan/queue items.
 
@@ -123,11 +154,16 @@ as `declared, unverified` rather than waiting on a VM run. Q1's
 WebView2-on-a-fresh-image question becomes a user report rather than a release
 gate.
 
-**glibc.** Pin the Linux release leg to `ubuntu-22.04`, which restores the
-minimum SPEC-0015 already declares. This is a direct fix, not an ADR: it changes
-no rule, only the builder, and the distribution report records that the older
-image builds both formats. If GitHub retires the 22.04 runner, the durable
-variant is an `ubuntu:22.04` container build; that decision is open question 4.
+**Linux minimum.** Raise the declaration to Ubuntu 24.04 / glibc 2.39 through
+ADR-0063, so the builder and the promise agree, and remove the 22.04 claim. The
+release leg keeps building on `ubuntu-24.04`; the alternative (pin 22.04) works
+today but depends on a runner GitHub will retire and separates the release
+distro from CI.
+
+**Windows ARM64.** Remove it from the matrix. It was configured but never built
+or verified, and with the clean-VM gate gone there is no path to verify it; a
+four-target matrix (Windows x64, macOS arm64/x64, Linux x64) is what 1.0
+actually ships.
 
 Rejected alternatives:
 
@@ -138,7 +174,8 @@ Rejected alternatives:
 | Keep clean-VM as a 1.0 gate | It needs a person and a VM and blocks the release; the maintainer accepts an unverified minimum instead. |
 | Drop the AppImage instead of raising D1 | Loses the portable Linux format for a bundler packaging choice (ADR-0062 alternatives). |
 | Per-format budget or a library-exclusion ADR | More rules and a fragile runtime-dependency list for the same outcome as one 200 MB ceiling. |
-| Raise the Linux minimum to Ubuntu 24.04 | Contradicts SPEC-0015 §4.1 and excludes 22.04 LTS users, while the 22.04 build is known to work. |
+| Pin the Linux build to `ubuntu-22.04` | Works today, but depends on a runner GitHub will retire and builds the release on a different distro than CI (ADR-0063 alternatives). |
+| Keep Windows ARM64 configured but unverified, or verify it | Shipping an untested installer doubles the untested surface; verifying it needs a Windows-on-ARM machine and a plan of its own. |
 | Edit ADR-0040 in place | Accepted ADRs are immutable; only a superseding ADR is allowed (AGENTS.md §3, ADR index rules). |
 
 ## Waves
@@ -147,28 +184,31 @@ Rejected alternatives:
 
 - [ ] S1.1 Write ADR-0062 "D1 installer budget becomes 200 MB" (supersedes
   ADR-0040 decision 1 for D1 only, states 200,000,000 decimal bytes per
-  artifact, keeps D2, keeps the AppImage). Draft already exists; review and
-  finalize it.
-- [ ] S1.2 Amend SPEC-0015 to v0.6: R5 default `200,000,000`; R6 records the
-  minimum OS as declared and explicitly unverified in 1.0; R16 keeps
-  performed-or-absent recording and certificate expiry rules without implying
-  notarization is expected; R13's `[human] §6.4 items 1–4` reference follows the
-  renumbering; §4.1 signature column and minimum-OS note; §4.2 example becomes
-  an unsigned artifact with a reason; §4.8 `installer_budget_bytes` and
-  `notarize_macos`; §5.5 normal-1.0-state table; §5.9 custody procedure marked
-  optional; §6.2 D1 row and status paragraph; §6.3 conditional signing
-  inspection; §6.4 removes the certificate, notarization and clean-VM steps and
-  renumbers the rest; Q1, Q3, Q6; §8 changelog row and the header status/version
-  lines.
+  artifact, keeps D2, keeps the AppImage) and ADR-0063 "The Linux minimum is
+  Ubuntu 24.04 (glibc 2.39)" (keeps the 24.04 builder, drops the 22.04 claim).
+  Both drafts exist; review and finalize them.
+- [ ] S1.2 Amend SPEC-0015 to v0.6: R1 and R10 drop `windows-aarch64`; R5 default
+  `200,000,000`; R6 records the minimum OS as declared and explicitly unverified
+  in 1.0; R16 keeps performed-or-absent recording and certificate expiry rules
+  without implying notarization is expected; the `[human] §6.4 item 6`
+  references in R1 and R13 follow the renumbering; §4.1 removes the Windows
+  ARM64 row, sets the Linux minimum to Ubuntu 24.04 / glibc 2.39, and rewrites
+  the signature column and the minimum-OS note; §4.2 example becomes an unsigned
+  artifact with a reason and `minimum_os` `ubuntu-24.04`; §4.8
+  `installer_budget_bytes` and `notarize_macos`; §5.5 normal-1.0-state table;
+  §5.9 custody procedure marked optional; §6.2 D1 row and status paragraph;
+  §6.3 conditional signing inspection; §6.4 removes the certificate,
+  notarization and clean-VM steps and renumbers the rest; Q1, Q3, Q6; §8
+  changelog row and the header status/version lines.
 - [ ] S1.3 Align the documents that cite D1: SPEC-0013 header, R6 and §6.2 table
   (200 MB); methodology §5.3 (200,000,000 bytes, citing ADR-0062).
-- [ ] S1.4 Delegated acceptance review of ADR-0062 and both amendments by a
-  session that did not write them (ADR-0029); set `Status: approved` and the
-  `Approved:` line only after that review.
+- [ ] S1.4 Delegated acceptance review of ADR-0062, ADR-0063, and both
+  amendments by a session that did not write them (ADR-0029); set
+  `Status: approved` and the `Approved:` line only after that review.
 - [ ] S1.5 When ADR-0062 is Accepted: set ADR-0040's status line to
-  `Accepted (D1 superseded by ADR-0062)` and add the ADR and spec index rows.
-  Those are shared files, so the rows are proposed in the PR description
-  (AGENTS.md §4.6).
+  `Accepted (D1 superseded by ADR-0062)` and finalize the ADR and spec index
+  rows for 0062 and 0063. Those are shared files, so the rows are proposed in
+  the PR description (AGENTS.md §4.6).
 
 **Acceptance:** a reader of SPEC-0015 finds no obligation to obtain a
 certificate, notarize, or run a clean VM for 1.0; every live mention of D1 reads
@@ -187,36 +227,52 @@ wave.
   `appimage_at_measured_size_passes_d1`, which feeds the recorded 89,856,504 B
   AppImage through `d1_verdicts` and expects `pass` (regression test for
   ADR-0062).
-- [ ] S2.2 Pin the Linux release leg to `ubuntu-22.04` in
-  `.github/workflows/release-bundles.yml` (matrix entry and its comment), so the
-  artifact matches SPEC-0015 §4.1's declared glibc 2.35 minimum.
+- [ ] S2.2 Remove the Windows ARM64 build path from
+  `.github/workflows/release-bundles.yml`: the `include_windows_aarch64` input
+  and env, and the conditional matrix block. Rewrite the Linux comment so it
+  states Ubuntu 24.04 as the declared minimum and keeps the 24.04 runner
+  (ADR-0063).
 - [ ] S2.3 User docs, both locales: `docs/user/getting-started.md` (en, line 86)
   and `docs/user/pt/getting-started.md` (pt, line 96) state installer ≤ 200 MB;
   correct the stale first-run download figure to the locked 350 MB (ADR-0037);
-  state that 1.0 artifacts are unsigned and what the OS will ask the user.
-- [ ] S2.4 Remove the **Signing certificates and notarization** and
-  **Clean-machine validation** rows from `docs/plans/maintainer-queue.md`,
-  rewrite the **AppImage size** row as resolved by ADR-0062, and record the
-  outcome in this plan's Log. Only after Wave 1 is Accepted.
+  state that 1.0 artifacts are unsigned and what the OS will ask the user; state
+  the supported systems as Windows 10/11 x64, macOS 12 arm64/x64, and Ubuntu
+  24.04 or newer; remove the "Windows ARM64 (configured but unverified)" row in
+  `docs/user/build-and-install-windows.md:13` and the "signed installers" claim
+  in `docs/user/README.md` and `docs/user/getting-started.md`.
+- [ ] S2.4 Remove the **Signing certificates and notarization**,
+  **Clean-machine validation**, and **Linux glibc floor** rows from
+  `docs/plans/maintainer-queue.md`, rewrite the **AppImage size** row as resolved
+  by ADR-0062, and record the outcome in this plan's Log. Only after Wave 1 is
+  Accepted.
 - [ ] S2.5 Full green: `cargo fmt --all --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --workspace`,
   `python -m unittest discover -s tools/seeky-release/tests`,
   `python tools/spec-tests/spec_tests.py --check`,
   `python tools/plan-status/plan_status.py --check`, and a guard grep proving that
-  `25 MB`, `25_000_000`, and `25000000` survive only in `docs/archive/`,
-  `docs/benchmarks/results/`, and this plan's history.
-- [ ] S2.6 Re-run the `release-bundles` workflow on the pinned Linux leg (no
-  secrets, no publishing) and record the D1 verdicts and the glibc floor in this
-  plan's Log. This needs a CI run, not a person.
+  `25 MB`, `25_000_000`, `25000000`, `ubuntu-22.04`, and `windows-aarch64`
+  survive only in `docs/archive/`, `docs/benchmarks/results/`, and this plan's
+  history.
+- [ ] S2.6 Re-run the `release-bundles` workflow on the current Linux leg (no
+  secrets, no publishing) and record the D1 verdicts, the artifact's glibc
+  requirement, and the built target list in this plan's Log. This needs a CI
+  run, not a person.
+- [ ] S2.7 Remove `windows-aarch64` from the release tool: the `Target` entry in
+  `tools/seeky-release/seeky_release.py` (lines 181–189), the fixture maps in
+  `tests/support.py`, and any test that enumerates builds; confirm a four-build
+  record still validates and that a record naming `windows-aarch64` now fails.
 
 **Acceptance:** the release tool's D1 gate passes the measured AppImage and still
-reports exact bytes; the Linux artifact is built on Ubuntu 22.04; both user-doc
-locales agree with the locked budgets; the queue holds no release blocker for
-signing, clean-VM, or AppImage size; the full hardware-free suite is green.
+reports exact bytes; the matrix is four targets with no Windows ARM64 build path;
+the Linux artifact is built on Ubuntu 24.04 and the records declare it; both
+user-doc locales agree with the locked budgets and supported systems; the queue
+holds no release blocker for signing, clean-VM, AppImage size, or the glibc
+floor; the full hardware-free suite is green.
 **Tests:** `appimage_at_measured_size_passes_d1` (new);
 `installer_budget_uses_the_release_key` and
 `installer_size_gate_reports_exact_bytes` (updated constants);
+`builds_cover_every_target_and_every_artifact` (four targets);
 `release_record_separates_artifact_signature_from_asset_trust` and
 `notarization_and_timestamp_are_recorded_not_assumed` (unchanged, must stay
 green); the whole `tools/seeky-release/tests` suite.
@@ -225,19 +281,23 @@ green); the whole `tools/seeky-release/tests` suite.
 
 ```text
 docs/adr/0062-installer-budget-200-mb.md      new
-docs/adr/README.md                            index row (shared, PR description)
+docs/adr/0063-linux-minimum-ubuntu-24-04.md   new
+docs/adr/README.md                            index rows (shared, PR description)
 docs/adr/0040-locked-budgets-v1.md            status line only, after acceptance
 docs/specs/SPEC-0015-release-packaging-and-signing.md   v0.6 amendment
 docs/specs/SPEC-0013-provisioning-and-distribution.md   D1 alignment
 docs/specs/README.md                          index row (shared, PR description)
 docs/benchmarks/methodology.md                §5.3 D1 row
-docs/plans/maintainer-queue.md                three rows (shared, PR description)
-docs/user/getting-started.md                  en
-docs/user/pt/getting-started.md               pt
+docs/plans/maintainer-queue.md                four rows (shared, PR description)
+docs/user/getting-started.md                  en: budgets, unsigned, supported systems
+docs/user/pt/getting-started.md               pt: same
+docs/user/build-and-install-windows.md        ARM64 row
+docs/user/README.md                           signed-installer claim
 tools/seeky-release/release.config.json       D1 default
+tools/seeky-release/seeky_release.py          Target catalog: minimum_os, drop windows-aarch64
 tools/seeky-release/tests/test_record.py      expectation + new test
-tools/seeky-release/tests/support.py          fixture threshold
-.github/workflows/release-bundles.yml         Linux runner pin
+tools/seeky-release/tests/support.py          fixture threshold and build maps
+.github/workflows/release-bundles.yml         ARM64 include removed, Linux comment
 CHANGELOG.md                                  one entry (shared, PR description)
 ```
 
@@ -253,21 +313,65 @@ published target, so the user documentation must match it.
 | Unsigned installers trigger SmartScreen and Gatekeeper prompts | users report a blocked or "unidentified developer" install | install notes in both locales say so and give the OS steps; this is the accepted cost of the decision |
 | A 200 MB ceiling stops catching accidental payload growth | an artifact jumps by tens of MB and still passes | per-artifact bytes stay in the record and report; D2 still bounds the first-run download; the checklist prints measured values |
 | The declared minimum OS is wrong somewhere | a user on the oldest supported system cannot start the app | the record marks it `declared, unverified`; a report becomes a doc/record correction, not a release failure |
-| GitHub retires the `ubuntu-22.04` runner | the release workflow fails to schedule | fall back to an `ubuntu:22.04` container build (open question 4) |
-| A live document keeps 25 MB | contradictory promise | S2.5's guard grep; the archive is the only allowed home for the old number |
+| Ubuntu 22.04 users cannot run 1.0 | a user on 22.04 LTS reports a glibc error | support statement says 24.04; building from source remains possible; a compatibility shim is a separate decision |
+| Windows-on-ARM users cannot run 1.0 | a Surface/ARM user finds no installer | the matrix says Windows x64 only; re-adding it needs a verification plan, not a flag |
+| A live document still claims 22.04, ARM64, 25 MB, or signed installers | contradictory promise | S2.5's guard grep; the archive is the only allowed home for the old claims |
 | Rollback | | revert the config and docs to 25 MB and re-require signing by a further SPEC-0015 amendment; ADR-0062 is superseded by a new ADR, never edited |
 
 ## Open questions
 
-| # | Question | Options | Recommendation | Blocks |
-|---|---|---|---|---|
-| 1 | Exact D1 byte value | 200,000,000 decimal; 209,715,200 binary | 200,000,000, matching the convention SPEC-0015 Q6 fixed and ADR-0037's decimal D2 | S2.1 |
-| 2 | What happens to `release.notarize_macos` | remove the key; keep it at `false` | keep it at `false`, documented as unused in 1.0, so a future signed release needs no new key | S1.2 |
-| 3 | Does Windows ARM64 NSIS stay in the 1.0 matrix without a clean-VM check? | keep, built only on request; drop from 1.0 | keep it built only on request and declare it unverified; dropping it is a scope change the maintainer did not ask for | S1.2 |
-| 4 | glibc when `ubuntu-22.04` retires | container build; raise the minimum by ADR | pin 22.04 now, container later; raising the minimum is a separate decision | S2.2 |
-| 5 | The user docs' D2 figure (250 MB) is stale | correct to 350 MB; leave it | correct it in S2.3; it contradicts the locked budget | S2.3 |
+None open. The five questions asked on 2026-12-04 were answered by the
+maintainer:
+
+| # | Answer | Recorded as |
+|---|---|---|
+| 1 | D1 is 200,000,000 decimal bytes | confirmation of D2 |
+| 2 | `release.notarize_macos` stays at `false` | D7 |
+| 3 | Windows ARM64 NSIS is dropped from 1.0 | D5 |
+| 4 | The Linux minimum rises to Ubuntu 24.04 by ADR-0063 | D6 |
+| 5 | The user-docs D2 figure is corrected to 350 MB | D8 |
 
 ## Decisions
+
+### D9 — D1 stays 200,000,000 decimal (2026-12-04)
+
+- By: maintainer
+- Options: 200,000,000 decimal; 209,715,200 binary
+- Chosen: 200,000,000, the convention SPEC-0015 Q6 fixed and D2 already uses;
+  this confirms D2 rather than reversing it
+- Revert: supersede ADR-0062
+
+### D8 — The user-docs D2 figure is corrected to 350 MB (2026-12-04)
+
+- By: maintainer
+- Options: correct it; leave it
+- Chosen: correct it in S2.3, because 250 MB contradicts the locked D2
+  (ADR-0037)
+- Revert: revert the doc line
+
+### D7 — `release.notarize_macos` stays at `false` (2026-12-04)
+
+- By: maintainer
+- Options: remove the key; keep it at `false`
+- Chosen: keep it at `false`, documented as unused in 1.0, so a future signed
+  release needs no new key
+- Revert: remove the key in a SPEC-0015 amendment
+
+### D6 — The Linux minimum becomes Ubuntu 24.04 / glibc 2.39 (2026-12-04)
+
+- By: maintainer
+- Options: pin the release leg to 22.04; raise the minimum by ADR
+- Chosen: raise the minimum through ADR-0063, which reverses D3's runner pin;
+  Ubuntu 22.04 is no longer supported in 1.0
+- Revert: supersede ADR-0063 and pin the release leg to `ubuntu-22.04`
+
+### D5 — Windows ARM64 NSIS is dropped from 1.0 (2026-12-04)
+
+- By: maintainer
+- Options: keep it built only on request; drop it from the matrix
+- Chosen: drop it, because it was never built or verified and the removed
+  clean-VM gate leaves no path to verify it; 1.0 targets Windows x64
+- Revert: amend SPEC-0015 to restore R1/R10 and the workflow include
 
 ### D4 — The queue rows go only after the records are Accepted (2026-12-04)
 
@@ -309,3 +413,8 @@ published target, so the user documentation must match it.
 - 2026-12-04 — deepseek-ultrafast — plan and ADR-0062 written as drafts after the
   maintainer's 2026-12-04 decisions (no signing/notarization, no clean-VM gate,
   D1 200 MB) and the glibc finding; no implementation started, nothing approved.
+- 2026-12-04 — deepseek-ultrafast — maintainer answered the five questions:
+  D1 200,000,000 decimal; `notarize_macos` at `false`; Windows ARM64 dropped;
+  Linux minimum raised to Ubuntu 24.04 by ADR-0063; D2 doc corrected to 350 MB.
+  ADR-0063 written; plan waves, scope, risks, and affected files updated; still
+  `draft`, nothing approved.
