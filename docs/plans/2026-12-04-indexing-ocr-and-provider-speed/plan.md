@@ -1,7 +1,7 @@
 # Indexing responsiveness, OCR scheduling, status UX, and provider speed test
 
 - **Status:** in progress
-- **Owner:** claude-opus-5-5
+- **Owner:** mistral-vibe
 - **Approved:** llm:claude-opus-5-5@2ec1c841, 2026-12-04
 - **Updated:** 2026-12-04
 - **Branch:** `plan/2026-12-04-indexing-ocr-and-provider-speed`
@@ -841,3 +841,4 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — claude-opus-5-5 — S2.2: schema step v7 → v8 (`migrate_v7_to_v8`) demotes pending semantic `CapabilityReady` jobs of OCR files to `OcrBackfill` at band 5 in one transaction; tests `migration_demotes_escalated_ocr_rows_and_keeps_model_retries`, `ocr_backfill_repair_is_idempotent`, `previous_schema_upgrades_through_the_ocr_backfill_step`; SPEC-0007-R47 Implemented; SPEC-0006 step-list gap noted for the merger (D21). Next: S2.3.
 - 2026-12-04 — claude-opus-5-5 — SPEC-0006 v0.8 records schema steps 7 and 8 at the maintainer's request (D21). S2.3: OCR re-enqueue writes `OcrBackfill`; `reocr_candidates` skips files pending in the active generation; an `OcrBackfill` enqueue onto a pending row is a no-op (D22); tests `reocr_candidates_skips_files_already_pending_in_active_generation`, `repeated_capability_ready_rewrites_no_pending_row`, `coalescing_never_escalates_with_ocr_backfill`, `user_open_escalates_a_pending_ocr_backfill_row`; SPEC-0009-R31 Implemented. Next: S2.4.
 - 2026-12-04 — claude-opus-5-5 — S2.4: aged ready window (SPEC-0007-R48) by `(priority, trigger)` partition over schema step 9's `idx_jobs_ready_trigger`, merged with `aged_priority` (D23); `JobTrigger::ALL`; tests `ready_window_orders_by_aged_priority_past_a_full_window_of_lower_stored_priority`, `ready_window_top_k_equals_full_aged_sort` (property, 96 cases), `ready_window_index_exists_on_new_and_upgraded_stores`, `job_trigger_all_lists_every_trigger_once`. Microbenchmark `claim_window_microbenchmark_at_100k_pending_rows` (release, 100,000 pending semantic rows plus 20,000 pending fast rows, no ANALYZE), p50/p95: before 0.110/0.152 ms (stored-priority window), after 0.286/0.389 ms raw, 0.341/0.384 ms through the store. SPEC-0007-R48 Implemented; SPEC-0006 v0.9. Next: S2.5.
+- 2026-12-04 — mistral-vibe — resumed by mistral-vibe at S2.5: read the header, Current state, D20–D23, and review-1 §2 "New facts"; `cargo test -p seeky-store --test ready_window --test jobs` green (13 + 3 passed, 1 ignored microbenchmark); S2.1–S2.4 confirmed by their commits, no mismatch. Next: S2.5.
