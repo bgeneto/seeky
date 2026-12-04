@@ -1,6 +1,6 @@
 # ADR-0040 — Locked budgets v1
 
-- **Status:** Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029)
+- **Status:** Accepted (D1 superseded by [ADR-0062](0062-installer-budget-200-mb.md); delegated: llm:deepseek-flash@2026-11-30, ADR-0029)
 - **Date:** 2026-11-30
 - **Related:** [methodology](../benchmarks/methodology.md) §5;
   [B0 performance report](../benchmarks/results/2026-11-30-baseline-b0/report.md);

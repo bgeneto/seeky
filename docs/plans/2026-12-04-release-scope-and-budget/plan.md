@@ -14,10 +14,12 @@
 
 ## Current state
 
-- **Next:** S1.5 — set ADR-0040's status line to record the D1 supersession and
-  refresh the spec index rows for SPEC-0015 (v0.6) and SPEC-0013 (v0.9).
-- **Work in progress:** none. ADR-0062 and ADR-0063 are Accepted; Wave 1 is one
-  step from complete.
+- **Next:** S2.1 — `release.config.json` `installer_budget_bytes` →
+  `200000000`; update the three test expectations and add
+  `appimage_at_measured_size_passes_d1`.
+- **Work in progress:** none. Wave 1 is complete: ADR-0062 and ADR-0063 are
+  Accepted, SPEC-0015 is v0.6, SPEC-0013 is v0.9, methodology §5.3 agrees,
+  ADR-0040 is marked superseded for D1, and the index rows are updated.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
   and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
@@ -201,10 +203,10 @@ Rejected alternatives:
 - [x] S1.4 Acceptance of ADR-0062, ADR-0063, and both amendments, satisfied by
   the maintainer's approval of 2026-12-04 (ADR-0029 allows the maintainer to
   accept without a delegated review); both ADRs read Accepted.
-- [ ] S1.5 When ADR-0062 is Accepted: set ADR-0040's status line to
+- [x] S1.5 When ADR-0062 is Accepted: set ADR-0040's status line to
   `Accepted (D1 superseded by ADR-0062)` and finalize the ADR and spec index
-  rows for 0062 and 0063. Those are shared files, so the rows are proposed in
-  the PR description (AGENTS.md §4.6).
+  rows for 0062 and 0063. Those are shared files; the rows are on this branch
+  and must be re-applied by the merger in one commit (AGENTS.md §4.6).
 
 **Acceptance:** a reader of SPEC-0015 finds no obligation to obtain a
 certificate, notarize, or run a clean VM for 1.0; every live mention of D1 reads
@@ -428,3 +430,7 @@ maintainer:
   changelog) and methodology §5.3 reads D1 ≤ 200 MB citing ADR-0062. Next: S1.4.
 - 2026-12-04 — deepseek-ultrafast — S1.4: ADR-0062 and ADR-0063 are Accepted by
   the maintainer's approval of 2026-12-04; the ADR index rows follow. Next: S1.5.
+- 2026-12-04 — deepseek-ultrafast — S1.5: ADR-0040 reads `Accepted (D1
+  superseded by ADR-0062)` and the spec index rows for SPEC-0013 v0.9 and
+  SPEC-0015 v0.6 are in. **Wave 1 complete**; `spec_tests.py --check` and
+  `plan_status.py --check` green. Next: S2.1.
