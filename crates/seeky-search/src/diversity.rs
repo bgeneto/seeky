@@ -401,30 +401,44 @@ fn document_shingles(document: &DocumentGroup, texts: &BTreeMap<i64, &str>) -> B
 
 fn passage_shingles(text: &str) -> BTreeSet<u64> {
     let folded = normalize::fold(text);
-    let words: Vec<&str> = folded
+    let mut words = folded
         .split(|character: char| !character.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
+        .filter(|word| !word.is_empty());
     let mut shingles = BTreeSet::new();
-    if words.is_empty() {
+    let Some(mut w0) = words.next() else {
         return shingles;
-    }
-    if words.len() < 3 {
-        shingles.insert(fnv1a(words.join(" ").as_bytes()));
+    };
+    let Some(mut w1) = words.next() else {
+        shingles.insert(fnv1a_words(&[w0]));
         return shingles;
-    }
-    for window in words.windows(3) {
-        shingles.insert(fnv1a(window.join(" ").as_bytes()));
+    };
+    let Some(mut w2) = words.next() else {
+        shingles.insert(fnv1a_words(&[w0, w1]));
+        return shingles;
+    };
+    shingles.insert(fnv1a_words(&[w0, w1, w2]));
+    for next in words {
+        w0 = w1;
+        w1 = w2;
+        w2 = next;
+        shingles.insert(fnv1a_words(&[w0, w1, w2]));
     }
     shingles
 }
 
-/// Deterministic 64-bit FNV-1a hash for shingle identity.
-fn fnv1a(bytes: &[u8]) -> u64 {
+/// Deterministic 64-bit FNV-1a hash over space-separated words with no
+/// intermediate string allocation.
+fn fnv1a_words(words: &[&str]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    for (index, word) in words.iter().enumerate() {
+        if index > 0 {
+            hash ^= u64::from(b' ');
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        for byte in word.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
     }
     hash
 }
