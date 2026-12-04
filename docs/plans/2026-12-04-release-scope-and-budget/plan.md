@@ -14,10 +14,10 @@
 
 ## Current state
 
-- **Next:** S1.2 — amend SPEC-0015 to v0.6 with the scripted edit set already
-  applied in the working tree; run `spec_tests.py --check`, then commit.
-- **Work in progress:** none. The plan is approved and in progress; ADR-0062 and
-  ADR-0063 are written and wait for the acceptance step S1.4.
+- **Next:** S1.3 — align SPEC-0013 (header, R6, §6.2 table) and methodology §5.3
+  with D1 = 200,000,000 bytes.
+- **Work in progress:** none. SPEC-0015 is at v0.6; ADR-0062 and ADR-0063 wait
+  for the acceptance step S1.4.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
   and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
@@ -183,7 +183,7 @@ Rejected alternatives:
   artifact, keeps D2, keeps the AppImage) and ADR-0063 "The Linux minimum is
   Ubuntu 24.04 (glibc 2.39)" (keeps the 24.04 builder, drops the 22.04 claim).
   Both drafts exist; review and finalize them.
-- [ ] S1.2 Amend SPEC-0015 to v0.6: R1 and R10 drop `windows-aarch64`; R5 default
+- [x] S1.2 Amend SPEC-0015 to v0.6: R1 and R10 drop `windows-aarch64`; R5 default
   `200,000,000`; R6 records the minimum OS as declared and explicitly unverified
   in 1.0; R16 keeps performed-or-absent recording and certificate expiry rules
   without implying notarization is expected; the `[human] §6.4 item 6`
@@ -417,3 +417,10 @@ maintainer:
 - 2026-12-04 — deepseek-ultrafast — maintainer approved the plan ("lets do
   this") and it is now `in progress` at S1.1: ADR-0062 and ADR-0063 written,
   acceptance deferred to S1.4. Next: SPEC-0015 v0.6 (S1.2).
+- 2026-12-04 — deepseek-ultrafast — S1.2: SPEC-0015 is v0.6. D1 reads
+  200,000,000; R1/R10 and §4.1 drop Windows ARM64; Linux minimum is Ubuntu
+  24.04 / glibc 2.39 (ADR-0063); signing and notarization are no longer required
+  and §6.4 loses the certificate, notarization, and clean-VM steps (renumbered
+  references in R1/R3/R4/R13/R16); §4.2 example, §5.1 step 3, §5.5, §5.9, §6.2,
+  §6.3, Q1, Q3, Q6, C4 updated; §8 has the v0.6 row. `spec_tests.py --check`
+  green. Next: S1.3.
