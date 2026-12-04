@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.3 — create `docs/plans/maintainer-queue.md` with the still-real hard stops (D4).
+- **Next:** S3.4 — rewrite the workflow in `CONTRIBUTING.md`, the status and documentation sections of `README.md`, and the process text of `docs/specs/README.md`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
   and `python -m unittest discover -s tools/plan-status/tests`
@@ -164,7 +164,7 @@ archive hits).
       proposal copy.
 - [x] S3.2 Commit `docs/plans/_template.md`; rewrite `docs/plans/README.md`
       (the convention, the status values, how to run `plan-status`).
-- [ ] S3.3 Create `docs/plans/maintainer-queue.md` with the still-real hard
+- [x] S3.3 Create `docs/plans/maintainer-queue.md` with the still-real hard
       stops: signing certificates and notarization; clean-machine VM
       validation; AppImage size (25 MB budget vs ~90 MB) and the Linux glibc
       floor; the legacy `golden_hybrid_cpu` fixture; repository settings
@@ -332,3 +332,4 @@ None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
 - 2026-12-04 — claude-opus-5-5 — S2.4: links to the five archived files rewritten in 36 live documents and inside the archive; `docs/archive/README.md` lists them; `docs/plans/README.md` is an interim stub; `plan-status` repointed to the archive. Wave 2 done; the OCR plan stays in `docs/plans/` until Wave 5. Next: S3.1.
 - 2026-12-04 — claude-opus-5-5 — S3.1: `AGENTS.md` replaced by the approved proposal (moved, so the proposal copy is gone), with a temporary note that `plan-status` is rewritten in Wave 4. Next: S3.2.
 - 2026-12-04 — claude-opus-5-5 — S3.2: `docs/plans/README.md` rewritten (layout, statuses, steps and trailers, history). Next: S3.3.
+- 2026-12-04 — claude-opus-5-5 — S3.3: `docs/plans/maintainer-queue.md` created with nine still-real hard stops (D4); version scheme and R19 runner measurement left out as agent work. Next: S3.4.
