@@ -516,10 +516,10 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
   §4.2 lists the steps only up to 6 (`file_coverage`): step 7, the query
   indexes, was never recorded there. SPEC-0006 is outside this plan's
   affected files (AGENTS.md §4.6).
-- Chosen: leave SPEC-0006 unedited on the plan branch and ask the merger, in
-  the Wave 2 PR, to add one doc-correction line to its §4.2 list ("7 = the
-  hot-path query indexes, 8 = the OCR backfill repair, SPEC-0007-R47") and a
-  changelog row. SPEC-0007-R47 is marked Implemented here (a plan record);
+- Chosen: first, leave SPEC-0006 to the merger. The maintainer then asked
+  for it on the plan branch (2026-12-04), so SPEC-0006 v0.8 records steps 7
+  and 8 in §4.2 and §6.1 as a doc correction; SPEC-0006 joins this plan's
+  affected files for that edit only. SPEC-0007-R47 is marked Implemented here (a plan record);
   the specs index count for SPEC-0007 is a shared file and goes in the PR.
 
 ### D20 — Wave 1 records accepted with fixes (2026-12-04, S1.7)
