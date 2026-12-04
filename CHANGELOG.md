@@ -89,6 +89,12 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- The first-run welcome tour uses clearer copy. It now says Seeky finds
+  documents by what is inside them even when the filename is forgotten, calls
+  the privacy point "Private and local" and spells out that there is no
+  account, cloud upload, or usage tracking, and says a dedicated graphics card
+  is not required while a GPU can speed things up. English and Portuguese
+  catalogs both updated.
 - Large documents are no longer dropped by a global 25 MiB guard. The engine
   applies the per-format cap (PDF 512 MiB, Office/e-book 128 MiB, mail 256 MiB,
   text 32 MiB), reads only a bounded PDF prefix and tail before PDFium loads the
