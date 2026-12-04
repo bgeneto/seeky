@@ -659,11 +659,12 @@ impl ReadSnapshot {
         })
     }
 
-    /// Ready jobs of one lane, oldest-priority first (SPEC-0007 §4.6, R21).
+    /// Ready jobs of one lane by stored priority, then age (SPEC-0007 §4.6,
+    /// R21), with no aging applied; the scheduler uses
+    /// [`Self::ready_jobs_aged`].
     ///
     /// `generation` selects one generation's semantic backlog; `None` returns
     /// the rows that carry no generation (the "bind on claim" semantic rows).
-    /// The caller applies aging and may fetch a window larger than its batch.
     ///
     /// # Errors
     ///
@@ -675,10 +676,35 @@ impl ReadSnapshot {
         limit: usize,
     ) -> Result<Vec<seeky_core::IndexJob>> {
         let now = crate::schema::now_ms();
-        self.with(|connection| crate::jobs::ready(connection, lane, generation, now, limit))
+        self.ready_jobs_aged(lane, generation, now, 0, limit)
     }
 
-    /// Ready semantic jobs whose fast-lane sibling is not pending (SPEC-0007 §5.3).
+    /// Ready jobs of one lane, the top `limit` by aged priority over every
+    /// ready job of the lane, in [`seeky_core::IndexJob::sort_key`] order at
+    /// `now_ms` with `aging_ms` per band (SPEC-0007-R48). `aging_ms <= 0`
+    /// orders by stored priority. Backoff is gated on the store's clock.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn ready_jobs_aged(
+        &self,
+        lane: seeky_core::Lane,
+        generation: Option<GenerationId>,
+        now_ms: i64,
+        aging_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<seeky_core::IndexJob>> {
+        let ready_at = crate::schema::now_ms();
+        let aging = crate::jobs::Aging { now_ms, aging_ms };
+        self.with(|connection| {
+            crate::jobs::ready(connection, lane, generation, ready_at, aging, limit)
+        })
+    }
+
+    /// Ready semantic jobs whose fast-lane sibling is not pending (SPEC-0007
+    /// §5.3), by stored priority with no aging; the scheduler uses
+    /// [`Self::ready_semantic_jobs_aged`].
     ///
     /// # Errors
     ///
@@ -689,7 +715,28 @@ impl ReadSnapshot {
         limit: usize,
     ) -> Result<Vec<seeky_core::IndexJob>> {
         let now = crate::schema::now_ms();
-        self.with(|connection| crate::jobs::ready_semantic(connection, generation, now, limit))
+        self.ready_semantic_jobs_aged(generation, now, 0, limit)
+    }
+
+    /// Ready semantic jobs whose fast-lane sibling is not pending (SPEC-0007
+    /// §5.3), the top `limit` by aged priority (R48), as
+    /// [`Self::ready_jobs_aged`].
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn ready_semantic_jobs_aged(
+        &self,
+        generation: Option<GenerationId>,
+        now_ms: i64,
+        aging_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<seeky_core::IndexJob>> {
+        let ready_at = crate::schema::now_ms();
+        let aging = crate::jobs::Aging { now_ms, aging_ms };
+        self.with(|connection| {
+            crate::jobs::ready_semantic(connection, generation, ready_at, aging, limit)
+        })
     }
 
     /// Ready semantic companion jobs joined with their committed `FileId`,

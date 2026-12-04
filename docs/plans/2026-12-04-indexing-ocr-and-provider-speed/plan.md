@@ -9,15 +9,13 @@
 
 ## Current state
 
-- **Next:** S2.4 (SPEC-0007-R48) in `crates/seeky-store/src/jobs.rs`
-  (`ready`, `ready_semantic`) and the scheduler's `claim()`: order the ready
-  window by aged priority in SQL, the floor a `CASE` generated from
-  `JobTrigger::aging_floor`; check the query plan against `idx_jobs_ready`
-  and fall back to the partitioned `UNION ALL` window if it is defeated
-  (D10). Write
-  `ready_window_orders_by_aged_priority_past_a_full_window_of_lower_stored_priority`
-  and the property test `ready_window_top_k_equals_full_aged_sort` first,
-  and a `claim()` microbenchmark at 100,000 pending rows, before and after.
+- **Next:** S2.5, an engine integration test,
+  `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr`
+  (fake clock, OCR, and embedder): 100 text files and 20 image-only PDFs
+  pending, a restart that installs OCR embeds the text first and OCR after.
+  It closes SPEC-0007-R46. Queue the live two-root restart check in
+  `maintainer-queue.md` (a shared file: propose it in the Wave 2 PR). Then
+  open the Wave 2 PR.
 - **Work in progress:** none. Wave 1 is merged (PR bgeneto/seeky#174,
   `b862c7d7`; specs index and changelog rows `51ac8996`). S2.1 added
   `JobTrigger::OcrBackfill` (string `"OcrBackfill"`, band
@@ -29,8 +27,13 @@
   S2.3: the OCR re-enqueue writes `OcrBackfill`, `reocr_candidates` takes the
   active generation and skips files pending in it, and an `OcrBackfill`
   enqueue onto a pending row is a no-op (D22). SPEC-0009-R31 is Implemented;
-  SPEC-0007-R46 waits for S2.5's integration test.
-- **Verify before continuing:** `cargo test -p seeky-store --test jobs --test ocr_backfill_enqueue`
+  SPEC-0007-R46 waits for S2.5's integration test. S2.4: the scheduler's
+  windows are the top `k` by aged priority (`ready_jobs_aged`,
+  `ready_semantic_jobs_aged`), read per `(priority, trigger)` partition over
+  schema step 9's `idx_jobs_ready_trigger` and merged with `aged_priority`
+  (D23); `JobTrigger::ALL` lists the triggers; SPEC-0007-R48 is Implemented,
+  SPEC-0006 v0.9 records step 9.
+- **Verify before continuing:** `cargo test -p seeky-store --test ready_window --test jobs`
 - **Notes for the next agent:** the field evidence was measured at baseline
   commit `716b0236`; the acceptance review ([`review-1.md`](review-1.md) §2)
   re-located every cited root cause in the tree at `2ec1c841`; line numbers
@@ -341,7 +344,7 @@ mark them Implemented.
 - [x] S2.1 Add `JobTrigger::OcrBackfill` and `BAND_OCR_BACKFILL` with its string form and aging floor (no writer yet).
 - [x] S2.2 Schema step (bumps `user_version`): demote escalated OCR rows to `OcrBackfill`, keep model-failure retries; upgrade and idempotence tests. It must land before any code writes `'OcrBackfill'` (D7).
 - [x] S2.3 Make `reocr_candidates` skip files already pending in the active generation; enqueue OCR backfill with `OcrBackfill`; coalescing never escalates with it.
-- [ ] S2.4 Order the ready window by aged priority in SQL, floors generated from `JobTrigger::aging_floor`; check the query plan; property test and a `claim()` microbenchmark at 100k pending rows, before/after (D10).
+- [x] S2.4 Order the ready window by aged priority in SQL, floors generated from `JobTrigger::aging_floor`; check the query plan; property test and a `claim()` microbenchmark at 100k pending rows, before/after (D10).
 - [ ] S2.5 Engine integration test of a restart with text and OCR backlogs; queue the live two-root restart check for the maintainer.
 
 **Acceptance:** with 100 text files and 20 image-only PDFs pending, a
@@ -512,6 +515,31 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 | Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | **Answered (D12):** hidden, clamped to 1,000–120,000 ms, until the S4.5 report says a single default does not fit | S4.2 |
 
 ## Decisions
+
+### D23 — The aged window reads `(priority, trigger)` partitions over a new index (2026-12-04, S2.4)
+
+- Context: D10 planned a `UNION ALL` of windows partitioned by stored
+  priority and aging-floor class over `idx_jobs_ready`. Measured at 100,000
+  pending rows (release, `claim_window_microbenchmark_at_100k_pending_rows`):
+  a floor-class filter is not in that index, so a class with no rows at a
+  busy priority scans the whole priority (33 ms per claim); one partition per
+  `(priority, trigger)` over a new index cut that to 2.9 ms, but 48 mostly
+  empty partitions in one statement still cost about 2 ms; a row-value
+  `(priority, trigger) >` seek cost 4 ms.
+- Chosen: schema step 9 adds `idx_jobs_ready_trigger(lane, state,
+  generation_id, priority, trigger, enqueued_at, id)`. The store walks the
+  `(priority, trigger)` pairs that have pending rows (one seek per pair, by
+  "next trigger at this priority" or "next priority"), reads each pair's
+  oldest `k` ready rows, and merges them in Rust with `IndexJob::sort_key`,
+  so the aging rule exists once, in `seeky-core`. Exact: within one priority
+  and trigger the floor is fixed and the aged priority only falls with age.
+  `idx_jobs_ready` stays for the companion query. Result: 0.11 → 0.29 ms p50
+  per window read (0.34 ms through the store snapshot), about 0.2 ms per
+  claim against a semantic job of about 150 ms.
+- A new schema step rather than editing step 8, which was already pushed.
+- Revert: revert S2.4 before it ships. After it ships, a store at v9 is
+  refused by an older build (SPEC-0006-R6), as for any schema step, so a
+  rollback ships a fix forward instead.
 
 ### D22 — An `OcrBackfill` enqueue onto a pending row is a no-op (2026-12-04, S2.3)
 
@@ -812,3 +840,4 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — claude-opus-5-5 — Wave 1 merged (bgeneto/seeky#174); specs index rows and changelog line added on `main` (`51ac8996`). S2.1: `JobTrigger::OcrBackfill`, `BAND_OCR_BACKFILL`, string form, aging floor; tests `ocr_backfill_band_ranks_below_bulk_text_even_after_aging`, `ocr_backfill_trigger_round_trips_through_its_string_form`; no writer yet. Next: S2.2.
 - 2026-12-04 — claude-opus-5-5 — S2.2: schema step v7 → v8 (`migrate_v7_to_v8`) demotes pending semantic `CapabilityReady` jobs of OCR files to `OcrBackfill` at band 5 in one transaction; tests `migration_demotes_escalated_ocr_rows_and_keeps_model_retries`, `ocr_backfill_repair_is_idempotent`, `previous_schema_upgrades_through_the_ocr_backfill_step`; SPEC-0007-R47 Implemented; SPEC-0006 step-list gap noted for the merger (D21). Next: S2.3.
 - 2026-12-04 — claude-opus-5-5 — SPEC-0006 v0.8 records schema steps 7 and 8 at the maintainer's request (D21). S2.3: OCR re-enqueue writes `OcrBackfill`; `reocr_candidates` skips files pending in the active generation; an `OcrBackfill` enqueue onto a pending row is a no-op (D22); tests `reocr_candidates_skips_files_already_pending_in_active_generation`, `repeated_capability_ready_rewrites_no_pending_row`, `coalescing_never_escalates_with_ocr_backfill`, `user_open_escalates_a_pending_ocr_backfill_row`; SPEC-0009-R31 Implemented. Next: S2.4.
+- 2026-12-04 — claude-opus-5-5 — S2.4: aged ready window (SPEC-0007-R48) by `(priority, trigger)` partition over schema step 9's `idx_jobs_ready_trigger`, merged with `aged_priority` (D23); `JobTrigger::ALL`; tests `ready_window_orders_by_aged_priority_past_a_full_window_of_lower_stored_priority`, `ready_window_top_k_equals_full_aged_sort` (property, 96 cases), `ready_window_index_exists_on_new_and_upgraded_stores`, `job_trigger_all_lists_every_trigger_once`. Microbenchmark `claim_window_microbenchmark_at_100k_pending_rows` (release, 100,000 pending semantic rows plus 20,000 pending fast rows, no ANALYZE), p50/p95: before 0.110/0.152 ms (stored-priority window), after 0.286/0.389 ms raw, 0.341/0.384 ms through the store. SPEC-0007-R48 Implemented; SPEC-0006 v0.9. Next: S2.5.

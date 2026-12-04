@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Implemented (Accepted 2026-11-27, gate H7; schema steps 7 and 8 recorded in v0.8; `file_coverage` schema step added in v0.7; §4.5 amended in v0.3; schema step 4 added in v0.4; §4.6 amended in v0.5; all 40 requirements Implemented) |
-| Version | 0.8 |
+| Status | Implemented (Accepted 2026-11-27, gate H7; schema step 9 added in v0.9; schema steps 7 and 8 recorded in v0.8; `file_coverage` schema step added in v0.7; §4.5 amended in v0.3; schema step 4 added in v0.4; §4.6 amended in v0.5; all 40 requirements Implemented) |
+| Version | 0.9 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2 — WP-2.4, WP-2.5, WP-2.13 (storage side; SPEC-0005 owns the manifest and `Embedder` side); Phase 3 — WP-3.7 |
 | Crates touched | `seeky-core` (IDs, index traits, generation and channel types, `IndexError`), `seeky-store` (schema, migrations, writer actor, reader pool, as-built backends, generations, embedding-cache table), `seeky-search` (retrieval through the traits; fusion over N rankings), `seeky-engine` (generation manager, wiring) |
@@ -201,7 +201,8 @@ as built. `user_version`: 0 = empty or PoC (distinguished by fingerprint),
 (SPEC-0007 v0.4 §4.6), 4 = `search_history` (SPEC-0002 §11.4.3), 5 = the OCR
 provenance tables (v0.4, below), 6 = `file_coverage` (ADR-0058, below), 7 =
 the hot-path query indexes, 8 = the OCR backfill repair (SPEC-0007-R47)
-(both v0.8, below). Later
+(both v0.8, below), 9 = the trigger-ordered ready index (SPEC-0007-R48, v0.9,
+below). Later
 specs add columns and tables only through numbered migrations (R3). A fresh
 database is created directly at the latest version; an older one walks the
 forward steps.
@@ -484,6 +485,23 @@ Migration rules (R3): one `IMMEDIATE` transaction from 7 to 8; idempotent (a
 second run matches no row); every other row unchanged. The version bump is the
 point: a binary that supports at most v7 refuses a v8 store with R6's
 `SchemaTooNew` instead of reading a job trigger it does not know.
+
+#### Schema step 9 — trigger-ordered ready index (v8 → v9)
+
+Added for [SPEC-0007-R48](SPEC-0007-indexing-pipeline.md) (plan
+`2026-12-04-indexing-ocr-and-provider-speed`, step S2.4, D23). The aged ready
+window reads one partition per stored priority and trigger in
+`enqueued_at, id` order; this index makes each partition, and the walk from one
+`(priority, trigger)` pair to the next, a single seek. `idx_jobs_ready` stays:
+the companion query orders by priority, then age.
+
+```sql
+CREATE INDEX IF NOT EXISTS idx_jobs_ready_trigger
+  ON jobs(lane, state, generation_id, priority, trigger, enqueued_at, id);
+```
+
+Migration rules (R3): forward-only and additive, one `IMMEDIATE` transaction
+from 8 to 9, `CREATE INDEX IF NOT EXISTS` only, no data rewrite, no reindex.
 
 PoC → v2 mapping (R4, R5): `roots` → `roots`; `documents` → `files`
 (`doc_id` = old `id`, `rel_path` computed from the root path, `file_class`
@@ -927,6 +945,7 @@ tests in `crates/seeky-store/tests/` and say so in their doc comment.
 | `ocr_step_adds_tables_and_leaves_existing_rows_unchanged` (v3 fixture → v4, row counts and file hashes of untouched tables compared), `v5_binary_refuses_a_v6_store` (R6 `SchemaTooNew` one step past the latest version, database file hash unchanged) | integration / unit | R2, R3, R6 (v0.4 step 4) |
 | `file_coverage_round_trips_and_segment_merges`, `v5_binary_refuses_a_v6_store` | integration / unit | R2, R3, R6 (v0.7 step 6) |
 | `hot_queries_use_covering_indexes_not_full_table_scans` | integration | R3 (v0.8 step 7) |
+| `ready_window_index_exists_on_new_and_upgraded_stores` | integration | R2, R3 (v0.9 step 9; SPEC-0007-R48) |
 | `migration_demotes_escalated_ocr_rows_and_keeps_model_retries`, `ocr_backfill_repair_is_idempotent`, `previous_schema_upgrades_through_the_ocr_backfill_step` | integration | R2, R3 (v0.8 step 8; SPEC-0007-R47) |
 
 Concurrency tests synchronize with barriers and channels, never sleeps
@@ -999,6 +1018,7 @@ progressive activation (Q2).
 
 | Version | Date | Change |
 |---|---|---|
+| 0.9 | 2026-12-04 | Adds schema step 9 (`idx_jobs_ready_trigger`, v8 → v9), the index SPEC-0007-R48's aged ready window seeks (plan `2026-12-04-indexing-ocr-and-provider-speed`, S2.4, D23). Additive; no requirement text or status changed. |
 | 0.8 | 2026-12-04 | Doc correction, approved by the maintainer (plan `2026-12-04-indexing-ocr-and-provider-speed`, D21): §4.2 records schema step 7 (the hot-path query indexes, v6 → v7), which the code already had, and step 8 (the OCR backfill repair, v7 → v8, SPEC-0007-R47). §6.1 names their tests. No requirement text or status changed. |
 | 0.7 | 2026-12-03 | **ADR-0058 accepted (D-0213).** Adds schema step 6 (`file_coverage`, v5 → v6), the counts-only coverage row used by the fast lane; `user_version` 4 is recorded as `search_history` and 5 as OCR so the numbering matches the code. No requirement text changed; R2/R3 own the migration and refusal behavior. |
 | 0.6 | 2026-12-03 | Doc correction (D-0203): the §6.1 row for schema step 4 named `v3_binary_refuses_a_v4_store`, which was never written; the refusal test that exists is `v4_binary_refuses_a_v5_store` (`SchemaTooNew` one step past the latest version), so the row names it. No requirement text or status changed. |

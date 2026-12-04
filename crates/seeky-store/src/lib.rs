@@ -95,6 +95,37 @@ pub use writer::{Pending, WriteCommand, WriterHandle, document_simhash};
 /// Most recent schema version this build writes (SPEC-0006 section 4.2).
 pub const LATEST_SCHEMA_VERSION: u32 = schema::LATEST_SCHEMA;
 
+/// The ready-semantic window's partition query (SPEC-0007-R48), for
+/// `EXPLAIN QUERY PLAN` in tests and benchmarks.
+#[doc(hidden)]
+#[must_use]
+pub fn ready_semantic_window_sql_for_test() -> &'static str {
+    jobs::ready_semantic_sql()
+}
+
+/// The aged ready-semantic window (SPEC-0007-R48) on a caller's connection,
+/// so a microbenchmark can time it without a store snapshot.
+///
+/// # Errors
+///
+/// Typed store errors only.
+#[doc(hidden)]
+pub fn ready_semantic_window_for_test(
+    conn: &rusqlite::Connection,
+    generation: seeky_core::GenerationId,
+    now_ms: i64,
+    aging_ms: i64,
+    limit: usize,
+) -> Result<Vec<seeky_core::IndexJob>> {
+    jobs::ready_semantic(
+        conn,
+        Some(generation),
+        now_ms,
+        jobs::Aging { now_ms, aging_ms },
+        limit,
+    )
+}
+
 /// Input-recipe version of the as-built embedding input (heading path + text).
 pub const TEXT_INPUT_RECIPE_VERSION: u32 = schema::TEXT_INPUT_RECIPE_VERSION;
 

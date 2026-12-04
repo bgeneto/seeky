@@ -9,8 +9,9 @@ use common::*;
 use seeky_core::{BAND_OCR_BACKFILL, JobTrigger};
 use seeky_store::Store;
 
-/// The schema version just before the repair step.
-const PREVIOUS: u32 = seeky_store::LATEST_SCHEMA_VERSION - 1;
+/// The schema version just before the repair step (v7 -> v8). Rewinding a
+/// newer store to it replays the repair and every later additive step.
+const PREVIOUS: u32 = 7;
 
 fn user_version(connection: &rusqlite::Connection) -> u32 {
     let version: i64 = connection

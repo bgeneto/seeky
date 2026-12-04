@@ -37,8 +37,12 @@ pub(crate) const QUERY_INDEXES_SCHEMA: u32 = 7;
 /// of reading a trigger it does not know.
 pub(crate) const OCR_BACKFILL_SCHEMA: u32 = 8;
 
+/// `user_version` at which `idx_jobs_ready_trigger` exists: the index the aged
+/// ready window seeks per stored priority and trigger (SPEC-0007-R48).
+pub(crate) const READY_TRIGGER_INDEX_SCHEMA: u32 = 9;
+
 /// Newest schema version this build writes.
-pub(crate) const LATEST_SCHEMA: u32 = OCR_BACKFILL_SCHEMA;
+pub(crate) const LATEST_SCHEMA: u32 = READY_TRIGGER_INDEX_SCHEMA;
 
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
@@ -573,6 +577,7 @@ pub(crate) fn create_latest_schema(
         migrate_v5_to_v6(conn)?;
         migrate_v6_to_v7(conn)?;
         migrate_v7_to_v8(conn)?;
+        migrate_v8_to_v9(conn)?;
         set_user_version(conn, LATEST_SCHEMA)?;
         bootstrap(conn, defaults)?;
         Ok(())
@@ -637,6 +642,11 @@ pub(crate) const MIGRATIONS: &[MigrationStep] = &[
         to: OCR_BACKFILL_SCHEMA,
         apply: migrate_v7_to_v8,
     },
+    MigrationStep {
+        from: OCR_BACKFILL_SCHEMA,
+        to: READY_TRIGGER_INDEX_SCHEMA,
+        apply: migrate_v8_to_v9,
+    },
 ];
 
 /// Migration v3 → v4: the `search_history` table and its index, and nothing
@@ -699,6 +709,23 @@ fn migrate_v7_to_v8(conn: &Connection) -> Result<()> {
     .map(|_| ())
     .map_err(sqlite_to_store_error)
 }
+
+/// Migration v8 -> v9: the trigger-ordered ready index (SPEC-0007-R48).
+/// Forward-only and additive. The aged ready window reads one partition per
+/// stored priority and trigger in `enqueued_at, id` order; with `trigger`
+/// after `priority`, each partition is one index seek instead of a scan of
+/// the whole priority. `idx_jobs_ready` stays for the companion query, which
+/// orders by priority then age.
+fn migrate_v8_to_v9(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_READY_TRIGGER_INDEX)
+        .map_err(sqlite_to_store_error)
+}
+
+/// The index added in schema v9.
+pub(crate) const SCHEMA_READY_TRIGGER_INDEX: &str = "
+CREATE INDEX IF NOT EXISTS idx_jobs_ready_trigger
+  ON jobs(lane, state, generation_id, priority, trigger, enqueued_at, id);
+";
 
 /// Covering secondary indexes added in schema v7.
 pub(crate) const SCHEMA_QUERY_INDEXES: &str = r#"

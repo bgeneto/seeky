@@ -246,83 +246,232 @@ const JOB_SELECT: &str = "SELECT id, root_id, rel_path, lane, state, trigger, pr
         generation_id, attempts, not_before, last_error_kind, enqueued_at
      FROM jobs";
 
-/// Ready jobs of one lane, oldest-priority first (SPEC-0007 §4.6, R21).
+/// The columns [`job_from_row`] decodes, over alias `j`.
+const JOB_COLUMNS: &str = "j.id, j.root_id, j.rel_path, j.lane, j.state, j.trigger, j.priority,
+        j.generation_id, j.attempts, j.not_before, j.last_error_kind, j.enqueued_at";
+
+/// Every pending row of one lane and generation, as an `idx_jobs_ready_trigger`
+/// prefix.
+const PENDING_PREFIX: &str =
+    "j.lane = :lane AND j.state = 'pending' AND j.generation_id = :generation";
+
+/// The first `(priority, trigger)` pair of the pending rows (one index seek).
+const FIRST_PAIR_SQL: &str = "SELECT j.priority, j.trigger
+     FROM jobs j INDEXED BY idx_jobs_ready_trigger
+     WHERE j.lane = :lane AND j.state = 'pending' AND j.generation_id = :generation
+     ORDER BY j.priority, j.trigger LIMIT 1";
+
+/// The next trigger at the same priority after `:trigger` (one index seek).
+/// A row-value `(priority, trigger) >` comparison is not used: SQLite plans
+/// it as a seek but filters most of the range, which costs milliseconds at
+/// 100,000 rows.
+const NEXT_TRIGGER_SQL: &str = "SELECT j.priority, j.trigger
+     FROM jobs j INDEXED BY idx_jobs_ready_trigger
+     WHERE j.lane = :lane AND j.state = 'pending' AND j.generation_id = :generation
+       AND j.priority = :priority AND j.trigger > :trigger
+     ORDER BY j.trigger LIMIT 1";
+
+/// The first pair of the next priority after `:priority` (one index seek).
+const NEXT_PRIORITY_SQL: &str = "SELECT j.priority, j.trigger
+     FROM jobs j INDEXED BY idx_jobs_ready_trigger
+     WHERE j.lane = :lane AND j.state = 'pending' AND j.generation_id = :generation
+       AND j.priority > :priority
+     ORDER BY j.priority, j.trigger LIMIT 1";
+
+/// The ready-row filter of one window: backoff, and for the semantic lane the
+/// fast-lane gate of SPEC-0007 §5.3.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReadyFilter {
+    /// Backoff only.
+    Lane,
+    /// Backoff, and no pending fast-lane sibling.
+    SemanticGated,
+}
+
+fn partition_sql(filter: ReadyFilter) -> &'static str {
+    static LANE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static GATED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let (cell, gate) = match filter {
+        ReadyFilter::Lane => (&LANE, ""),
+        ReadyFilter::SemanticGated => (
+            &GATED,
+            "AND NOT EXISTS (
+                 SELECT 1 FROM jobs f
+                 WHERE f.root_id = j.root_id AND f.rel_path = j.rel_path
+                   AND f.lane = 'fast' AND f.generation_id = 0 AND f.state = 'pending')",
+        ),
+    };
+    cell.get_or_init(|| {
+        format!(
+            "SELECT {JOB_COLUMNS}
+             FROM jobs j INDEXED BY idx_jobs_ready_trigger
+             WHERE {PENDING_PREFIX} AND j.priority = :priority AND j.trigger = :trigger
+               AND (j.not_before IS NULL OR j.not_before <= :ready_at)
+               {gate}
+             ORDER BY j.enqueued_at, j.id
+             LIMIT :limit"
+        )
+    })
+}
+
+/// The partition query of the semantic window, for `EXPLAIN QUERY PLAN` in
+/// tests and benchmarks.
+pub(crate) fn ready_semantic_sql() -> &'static str {
+    partition_sql(ReadyFilter::SemanticGated)
+}
+
+/// How a ready window is ordered: aging is measured at `now_ms` with one band
+/// per `aging_ms` waited; `aging_ms <= 0` orders by stored priority.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Aging {
+    pub(crate) now_ms: i64,
+    pub(crate) aging_ms: i64,
+}
+
+/// The top `limit` ready rows of one lane and generation by aged priority,
+/// then `enqueued_at`, then `id`: [`IndexJob::sort_key`] order (SPEC-0007-R48,
+/// §5.2).
 ///
-/// Rows are ordered by the stored priority, enqueue instant, and id. Aging is
-/// applied by the caller, which fetches a window and re-sorts with
-/// [`seeky_core::IndexJob::sort_key`]. `generation` selects one generation's
-/// semantic backlog; `None` returns the rows that carry no generation (the
-/// "bind on claim" semantic rows).
+/// A computed `ORDER BY` would sort the whole backlog on each claim, so the
+/// window is read by partition (plan D10, D23). Within one stored priority and
+/// one trigger the aging floor is fixed, so the aged priority only falls with
+/// age, and the partition's oldest `limit` rows, one seek of
+/// `idx_jobs_ready_trigger` in `enqueued_at, id` order, contain its share of
+/// the global top `limit`. The partitions that exist are found by a loose
+/// index scan, one seek per `(priority, trigger)` pair present, and the
+/// candidates are merged with [`seeky_core::aged_priority`] itself, so the
+/// store and the scheduler share one aging rule. A row with an unknown trigger
+/// fails to decode, as before.
+fn aged_window(
+    conn: &Connection,
+    lane: &str,
+    generation: i64,
+    filter: ReadyFilter,
+    ready_at_ms: i64,
+    aging: Aging,
+    limit: usize,
+) -> Result<Vec<IndexJob>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let limit_sql = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut first = conn
+        .prepare_cached(FIRST_PAIR_SQL)
+        .map_err(sqlite_to_store_error)?;
+    let mut next_trigger = conn
+        .prepare_cached(NEXT_TRIGGER_SQL)
+        .map_err(sqlite_to_store_error)?;
+    let mut next_priority = conn
+        .prepare_cached(NEXT_PRIORITY_SQL)
+        .map_err(sqlite_to_store_error)?;
+    let mut partition = conn
+        .prepare_cached(partition_sql(filter))
+        .map_err(sqlite_to_store_error)?;
+    let mut candidates: Vec<IndexJob> = Vec::new();
+    let mut pair: Option<(i64, String)> = first
+        .query_row(
+            rusqlite::named_params! { ":lane": lane, ":generation": generation },
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    while let Some((priority, trigger)) = pair {
+        let rows = partition
+            .query_map(
+                rusqlite::named_params! {
+                    ":lane": lane,
+                    ":generation": generation,
+                    ":priority": priority,
+                    ":trigger": trigger,
+                    ":ready_at": ready_at_ms,
+                    ":limit": limit_sql,
+                },
+                job_from_row,
+            )
+            .map_err(sqlite_to_store_error)?;
+        for row in rows {
+            candidates.push(row.map_err(sqlite_to_store_error)?);
+        }
+        pair = next_trigger
+            .query_row(
+                rusqlite::named_params! {
+                    ":lane": lane,
+                    ":generation": generation,
+                    ":priority": priority,
+                    ":trigger": trigger,
+                },
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(sqlite_to_store_error)?;
+        if pair.is_none() {
+            pair = next_priority
+                .query_row(
+                    rusqlite::named_params! {
+                        ":lane": lane,
+                        ":generation": generation,
+                        ":priority": priority,
+                    },
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(sqlite_to_store_error)?;
+        }
+    }
+    candidates.sort_by_cached_key(|job| job.sort_key(aging.now_ms, aging.aging_ms));
+    candidates.truncate(limit);
+    Ok(candidates)
+}
+
+/// Ready jobs of one lane, top `limit` by aged priority (SPEC-0007 §4.6, R21,
+/// R48), in [`IndexJob::sort_key`] order.
+///
+/// `ready_at_ms` gates backoff (`not_before`). `generation` selects one
+/// generation's semantic backlog; `None` returns the rows that carry no
+/// generation (the "bind on claim" semantic rows).
 pub(crate) fn ready(
     conn: &Connection,
     lane: Lane,
     generation: Option<GenerationId>,
-    now_ms: i64,
+    ready_at_ms: i64,
+    aging: Aging,
     limit: usize,
 ) -> Result<Vec<IndexJob>> {
     let generation = generation.map(|generation| generation.0).unwrap_or(0);
-    let mut statement = conn
-        .prepare_cached(&format!(
-            "{JOB_SELECT}
-             WHERE lane = ?1 AND state = 'pending' AND generation_id = ?2
-               AND (not_before IS NULL OR not_before <= ?3)
-             ORDER BY priority, enqueued_at, id
-             LIMIT ?4"
-        ))
-        .map_err(sqlite_to_store_error)?;
-    let jobs = statement
-        .query_map(
-            params![
-                lane.as_str(),
-                generation,
-                now_ms,
-                i64::try_from(limit).unwrap_or(i64::MAX)
-            ],
-            job_from_row,
-        )
-        .map_err(sqlite_to_store_error)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(sqlite_to_store_error)?;
-    Ok(jobs)
+    aged_window(
+        conn,
+        lane.as_str(),
+        generation,
+        ReadyFilter::Lane,
+        ready_at_ms,
+        aging,
+        limit,
+    )
 }
 
-/// Ready semantic jobs whose fast-lane sibling is not pending (SPEC-0007 §5.3).
+/// Ready semantic jobs whose fast-lane sibling is not pending (SPEC-0007 §5.3),
+/// top `limit` by aged priority (R48).
 ///
 /// Filters out semantic rows still gated by a pending fast job inside SQL using
-/// `idx_jobs_ready` and `UNIQUE(root_id, rel_path, lane, generation_id)`, avoiding
-/// per-candidate `job_row` N+1 probes in the scheduler.
+/// `UNIQUE(root_id, rel_path, lane, generation_id)`, avoiding per-candidate
+/// `job_row` N+1 probes in the scheduler.
 pub(crate) fn ready_semantic(
     conn: &Connection,
     generation: Option<GenerationId>,
-    now_ms: i64,
+    ready_at_ms: i64,
+    aging: Aging,
     limit: usize,
 ) -> Result<Vec<IndexJob>> {
     let generation = generation.map(|generation| generation.0).unwrap_or(0);
-    let mut statement = conn
-        .prepare_cached(
-            "SELECT j.id, j.root_id, j.rel_path, j.lane, j.state, j.trigger, j.priority,
-                    j.generation_id, j.attempts, j.not_before, j.last_error_kind, j.enqueued_at
-             FROM jobs j
-             WHERE j.lane = 'semantic' AND j.state = 'pending' AND j.generation_id = ?1
-               AND (j.not_before IS NULL OR j.not_before <= ?2)
-               AND NOT EXISTS (
-                   SELECT 1 FROM jobs f
-                   WHERE f.root_id = j.root_id AND f.rel_path = j.rel_path
-                     AND f.lane = 'fast' AND f.generation_id = 0 AND f.state = 'pending'
-               )
-             ORDER BY j.priority, j.enqueued_at, j.id
-             LIMIT ?3",
-        )
-        .map_err(sqlite_to_store_error)?;
-    let jobs = statement
-        .query_map(
-            params![generation, now_ms, i64::try_from(limit).unwrap_or(i64::MAX)],
-            job_from_row,
-        )
-        .map_err(sqlite_to_store_error)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(sqlite_to_store_error)?;
-    Ok(jobs)
+    aged_window(
+        conn,
+        Lane::Semantic.as_str(),
+        generation,
+        ReadyFilter::SemanticGated,
+        ready_at_ms,
+        aging,
+        limit,
+    )
 }
 
 /// Ready semantic companion jobs joined directly with their committed `files.id`,

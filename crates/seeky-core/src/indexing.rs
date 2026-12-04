@@ -184,6 +184,20 @@ pub enum JobTrigger {
 }
 
 impl JobTrigger {
+    /// Every trigger, in declaration order. The store generates its aged
+    /// ready-window query from this list and [`Self::aging_floor`]
+    /// (SPEC-0007-R48), so a new trigger must be added here.
+    pub const ALL: [Self; 8] = [
+        Self::UserOpened,
+        Self::UserReindex,
+        Self::Watcher,
+        Self::Reconcile,
+        Self::BulkScan,
+        Self::GenerationBuild,
+        Self::CapabilityReady,
+        Self::OcrBackfill,
+    ];
+
     /// Store representation.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -1420,6 +1434,25 @@ mod tests {
     }
 
     #[test]
+    fn job_trigger_all_lists_every_trigger_once() {
+        // The match fails to compile when a variant is added, as a reminder
+        // to list it in `ALL`.
+        let index = |trigger: JobTrigger| match trigger {
+            JobTrigger::UserOpened => 0,
+            JobTrigger::UserReindex => 1,
+            JobTrigger::Watcher => 2,
+            JobTrigger::Reconcile => 3,
+            JobTrigger::BulkScan => 4,
+            JobTrigger::GenerationBuild => 5,
+            JobTrigger::CapabilityReady => 6,
+            JobTrigger::OcrBackfill => 7,
+        };
+        for (position, trigger) in JobTrigger::ALL.into_iter().enumerate() {
+            assert_eq!(index(trigger), position);
+        }
+    }
+
+    #[test]
     fn only_per_generation_lanes_carry_a_generation() {
         assert!(!Lane::Fast.is_per_generation());
         assert!(Lane::Semantic.is_per_generation());
@@ -1427,16 +1460,7 @@ mod tests {
         for lane in Lane::ALL {
             assert_eq!(Lane::parse(lane.as_str()), Some(lane));
         }
-        for trigger in [
-            JobTrigger::UserOpened,
-            JobTrigger::UserReindex,
-            JobTrigger::Watcher,
-            JobTrigger::Reconcile,
-            JobTrigger::BulkScan,
-            JobTrigger::GenerationBuild,
-            JobTrigger::CapabilityReady,
-            JobTrigger::OcrBackfill,
-        ] {
+        for trigger in JobTrigger::ALL {
             assert_eq!(JobTrigger::parse(trigger.as_str()), Some(trigger));
         }
         for state in [
