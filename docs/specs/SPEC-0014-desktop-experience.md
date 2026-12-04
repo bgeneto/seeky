@@ -112,7 +112,7 @@ a surface that an accepted spec already defines (SPEC-0002 §10, SPEC-0007 §4.4
     forbidden (ADR-0025);
   - additional locales, a theme editor, or a third theme → v1 §2 stays in force.
 
-Work-package numbering follows [plan §7](../plans/seeky-implementation-plan.md#phase-7--desktop-experience-parallel-track)
+Work-package numbering follows [plan §7](../archive/plans/seeky-implementation-plan.md#phase-7--desktop-experience-parallel-track)
 and the consumer map at the end of [SPEC-0002 §10.3](SPEC-0002-engine-api.md#103-requirements-ears):
 WP-7.4 Folders, WP-7.5 filters, WP-7.6 Settings, WP-7.7 preview. §7.4 Q1 records
 that this is the binding numbering: the plan (precedence level 5) and the

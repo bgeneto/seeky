@@ -9,7 +9,7 @@ Seeky uses **Spec-Driven Development** plus **Benchmark-Driven Development
 (BmDD)** ([ADR-0017](docs/adr/0017-spec-and-benchmark-driven-development.md)):
 
 1. Pick a work package from the
-   [implementation plan](docs/plans/seeky-implementation-plan.md).
+   [implementation plan](docs/archive/plans/seeky-implementation-plan.md).
 2. Implement against an **Accepted** spec in [`docs/specs/`](docs/specs/README.md);
    write one first if it does not exist.
 3. Write tests first; reference requirement IDs. A bug fix needs a regression
@@ -19,7 +19,7 @@ Seeky uses **Spec-Driven Development** plus **Benchmark-Driven Development
    ([methodology](docs/benchmarks/methodology.md)).
 5. Record decisions as ADRs in [`docs/adr/`](docs/adr/README.md).
 6. Record progress in the same commit as the work: the work package's row in
-   the plan's [§15.3](docs/plans/seeky-implementation-plan.md#153-work-packages),
+   the plan's [§15.3](docs/archive/plans/seeky-implementation-plan.md#153-work-packages),
    the spec's requirement status, and `CHANGELOG.md` (full checklist:
    [`AGENTS.md`](AGENTS.md#4-how-to-work-the-sdd--bmdd-loop) §4 step 8).
 

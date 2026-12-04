@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Date | 2026-11-27 |
-| Scope | `apps/seeky` 0.1.0 PoC (Rust backend, React UI, Tauri configuration) against the Accepted ADRs, the [implementation plan](../plans/seeky-implementation-plan.md), and [`AGENTS.md`](../../AGENTS.md) engineering rules |
+| Scope | `apps/seeky` 0.1.0 PoC (Rust backend, React UI, Tauri configuration) against the Accepted ADRs, the [implementation plan](../archive/plans/seeky-implementation-plan.md), and [`AGENTS.md`](../../AGENTS.md) engineering rules |
 | Method | Code reading; `cargo fmt --check`, `cargo clippy --all-targets`, `cargo test --lib`, `npm run build` on the development workstation (tier T2) |
 | Status | Phase 0 pre-flight fixes applied; open deviations tracked below with the work package (WP) that closes each one |
 

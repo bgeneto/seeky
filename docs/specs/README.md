@@ -60,7 +60,7 @@ engine shall update its path without computing any new embedding.*
 ## Index
 
 Specs are written just-in-time, as the first task of their phase (see the
-[implementation plan](../plans/seeky-implementation-plan.md)). Status is
+[implementation plan](../archive/plans/seeky-implementation-plan.md)). Status is
 `Not written` until the spec file exists, then follows the lifecycle above.
 
 | Spec | Title | Phase | Work packages | Status |

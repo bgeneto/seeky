@@ -9,15 +9,22 @@
 
 ## Current state
 
-- **Next:** S2.4 — list the archived files in `docs/archive/README.md` and fix every live link to their old `docs/plans/` paths.
+- **Next:** S3.1 — replace `AGENTS.md` with `AGENTS.proposed.md` (this
+  folder) and delete the proposal copy; then S3.2–S3.5.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
-- **Notes for the next agent:** between S2.3 and S2.4 live documents still
-  link to the old `docs/plans/` paths; S2.4 fixes them.
-- **Earlier notes:** the old `AGENTS.md` stays in force until S3.1
-  swaps in `AGENTS.proposed.md`; until then this plan follows the new rules
-  voluntarily. `docs/plans/indexing-ocr-and-provider-speed-plan.md` is
-  waiting for Wave 5; do not start it under the old WP rules.
+  and `python -m unittest discover -s tools/plan-status/tests`
+- **Notes for the next agent:**
+  - The old `AGENTS.md` is still in force and still describes work packages;
+    its links now point at `docs/archive/plans/`. Do not follow its WP rules
+    for new work.
+  - `tools/plan-status` temporarily reads the archived plan (`DEFAULT_PLAN`)
+    so its tests stay green; Wave 4 rewrites it.
+  - `docs/plans/README.md` is an interim stub; S3.2 rewrites it.
+  - `docs/plans/indexing-ocr-and-provider-speed-plan.md` stays where it is
+    until Wave 5.
+  - Eight links inside the archived files were already broken before the
+    move (wrong file names); they are left as history.
 
 ## Context and goal
 
@@ -144,7 +151,7 @@ in **Decisions**.
       and every `Not started` row to `Dropped (closed 2026-12-04, ADR-0059)`
       (D7) in one mechanical edit, so the archived record is consistent;
       `Deferred`, `Cancelled`, `Not triggered` rows stay.
-- [ ] S2.4 `docs/archive/README.md` lists them; fix links that pointed at
+- [x] S2.4 `docs/archive/README.md` lists them; fix links that pointed at
       the old paths (`rg "seeky-implementation-plan|decision-log|agent-briefs"`)
       in specs, ADRs, architecture docs, `README.md`, `CONTRIBUTING.md`.
 
@@ -325,3 +332,4 @@ None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
   stale takeover; Wave 4 gains S4.6–S4.7. Next: S1.2.
 - 2026-12-04 — claude-opus-5-5 — S1.2: ADR-0059 Accepted (maintainer decision); ADR-0017/0029 status lines and the ADR index updated. Wave 1 done. Next: S2.1.
 - 2026-12-04 — claude-opus-5-5 — S2.1–S2.3: five files archived to `docs/archive/plans/` with closed headers; 45 In progress rows closed as Done, 15 Not started rows as Dropped (D7). Next: S2.4.
+- 2026-12-04 — claude-opus-5-5 — S2.4: links to the five archived files rewritten in 36 live documents and inside the archive; `docs/archive/README.md` lists them; `docs/plans/README.md` is an interim stub; `plan-status` repointed to the archive. Wave 2 done; the OCR plan stays in `docs/plans/` until Wave 5. Next: S3.1.

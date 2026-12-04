@@ -25,7 +25,7 @@ generate text. It is a search engine.
 Seeky is a Windows proof of concept, built and run from the repository.
 
 - **No signed installer exists yet.** Downloadable, signed installers are
-  planned (WP-9.1 in the [implementation plan](../plans/seeky-implementation-plan.md)).
+  planned (WP-9.1 in the [implementation plan](../archive/plans/seeky-implementation-plan.md)).
 - **Windows 10/11 x64 only.** macOS and Linux are targets for 1.0, not current
   builds.
 - **No provisioning screen yet.** The current build expects its inference model,
@@ -215,5 +215,5 @@ first place to look when semantic search or PDF extraction is unavailable.
 - [Troubleshooting](troubleshooting.md) — busy data directory, missing assets,
   PDF extraction, slow first index.
 - [Product vision](../product/vision.md) — scope and principles.
-- [Implementation plan](../plans/seeky-implementation-plan.md) — work-package
+- [Implementation plan](../archive/plans/seeky-implementation-plan.md) — work-package
   status.

@@ -26,7 +26,7 @@ tools/seeky-bench/   the harness (index, eval, perf, compare, report)
 ```
 
 These directories are created in Phase 0–1 of the
-[implementation plan](../plans/seeky-implementation-plan.md).
+[implementation plan](../archive/plans/seeky-implementation-plan.md).
 
 ## Workflow
 

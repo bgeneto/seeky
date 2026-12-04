@@ -108,7 +108,7 @@ memory figure is provisional and no requirement is Verified.
   reasoned rejection here plus the report's decision section — and the 5–6×
   quality gap becomes a known limitation of the product's Instant stage.
 - Known gaps and their owners (plan
-  [§15.3](../plans/seeky-implementation-plan.md#153-work-packages) rows): Stage
+  [§15.3](../archive/plans/seeky-implementation-plan.md#153-work-packages) rows): Stage
   B on T1, the `sdc-s` scale screen, and the paired test path stay with
   **WP-2.8**; `modified` in `FileChange` needs a SPEC-0006 amendment; the
   smoke-gate re-baseline is a maintainer-visible **WP-1.8** step;

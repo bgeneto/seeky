@@ -67,4 +67,4 @@ with CPU parity and fallback; it does not require that 1.0 ship an NPU speedup.
 
 - WP-0.6 gate report: `docs/benchmarks/results/2026-11-27-ort-gate/summary.md`
   (K3).
-- [D-0081](../plans/decision-log.md#d-0081--release-10-ships-cpu-only-2026-11-29).
+- [D-0081](../archive/plans/decision-log.md#d-0081--release-10-ships-cpu-only-2026-11-29).

@@ -68,5 +68,5 @@ choice, not a physical limit, and a locked budget changes only by ADR.
 - WP-0.6 gate report: `docs/benchmarks/results/2026-11-27-ort-gate/summary.md`
   (supplementary parity-passing rows).
 - Decision log D-0026 (miss reported), D-0076 (Stage B compact recommendation),
-  [D-0080](../plans/decision-log.md#d-0080--d2-raised-to-350-mb-2026-11-29)
+  [D-0080](../archive/plans/decision-log.md#d-0080--d2-raised-to-350-mb-2026-11-29)
   (this decision).

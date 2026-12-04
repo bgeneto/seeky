@@ -5,7 +5,7 @@ This file records the commands and observed results for the **0.1.0 PoC**
 Gety-provided assets are superseded by ADR-0016 and ADR-0019. Target contracts
 live in [`../product/vision.md`](../product/vision.md),
 [`../architecture/`](../architecture/README.md), and the
-[implementation plan](../plans/seeky-implementation-plan.md). Local user paths
+[implementation plan](../archive/plans/seeky-implementation-plan.md). Local user paths
 are normalized to `%APPDATA%`, `%LOCALAPPDATA%`, and `<repo>`.
 
 This validation shows that the PoC is runnable and that CPU, CUDA and NPU

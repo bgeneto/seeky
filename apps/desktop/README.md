@@ -91,4 +91,4 @@ acceptance and no reindex.
 - [`docs/product/vision.md`](../../docs/product/vision.md) — what Seeky is and is not.
 - [`docs/specs/SPEC-0014`](../../docs/specs/SPEC-0014-desktop-experience.md) — the desktop requirements (i18n, themes, filters, preview, settings, security).
 - [`docs/user/getting-started.md`](../../docs/user/getting-started.md) — the user guide.
-- [`docs/plans/seeky-implementation-plan.md`](../../docs/plans/seeky-implementation-plan.md) §15 — what is actually done.
+- [`docs/plans/seeky-implementation-plan.md`](../../docs/archive/plans/seeky-implementation-plan.md) §15 — what is actually done.

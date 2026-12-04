@@ -91,7 +91,7 @@ checks and the open §6.4 cases before changing any Phase 7 WP to Done. Test
 charger disconnect on a Windows laptop with a backlog. Any throughput claim
 requires the indexing benchmark protocol. The reference criteria are in
 [SPEC-0014 §6.4](../specs/SPEC-0014-desktop-experience.md#64-v2-ux-acceptance-criteria-per-work-package)
-and the [implementation plan](../plans/seeky-implementation-plan.md#16-immediate-next-actions).
+and the [implementation plan](../archive/plans/seeky-implementation-plan.md#16-immediate-next-actions).
 
 The raw captures are local. The first disposable profile also picked up a
 different root from the folder picker. After restarting, that profile indexed

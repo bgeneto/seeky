@@ -36,7 +36,7 @@ marks them as **planned** rather than describing them as working features.
 | Image search | Not available | Optional visual pack |
 
 The engineering status behind each row is tracked in the
-[implementation plan](../plans/seeky-implementation-plan.md).
+[implementation plan](../archive/plans/seeky-implementation-plan.md).
 
 ## Scope
 

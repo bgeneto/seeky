@@ -6,8 +6,8 @@
   [ADR-0022](0022-permissive-license-gate.md),
   [ADR-0026](0026-model-verified-evaluation-judgments.md),
   [`AGENTS.md`](../../AGENTS.md) §4 and §7,
-  [`agent-briefs.md`](../plans/agent-briefs.md),
-  [decision log](../plans/decision-log.md)
+  [`agent-briefs.md`](../archive/plans/agent-briefs.md),
+  [decision log](../archive/plans/decision-log.md)
 
 ## Context
 
@@ -52,7 +52,7 @@ every decision auditable and revertible.
    open decisions in plan §13), the agent:
    - chooses the option most consistent with the higher-precedence documents
      and the vision, preferring the reversible and conservative one;
-   - records the choice in the [decision log](../plans/decision-log.md):
+   - records the choice in the [decision log](../archive/plans/decision-log.md):
      the question, the options, the choice, why, and how to revert;
    - writes an ADR, delegated-accepted under decision 1, when the choice sets
      a rule or a default;
@@ -128,6 +128,6 @@ every decision auditable and revertible.
 
 ## Evidence
 
-Phase 1 gates H1–H7 in [`agent-briefs.md`](../plans/agent-briefs.md) and the
+Phase 1 gates H1–H7 in [`agent-briefs.md`](../archive/plans/agent-briefs.md) and the
 plan §15.3 history: every spec was accepted as drafted or with minor fixes,
 while the lanes behind each gate waited.

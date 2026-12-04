@@ -1,6 +1,6 @@
 # Indexing Responsiveness, OCR Scheduling, Status UX, and Provider Speed-Test Plan
 
-**Status:** Draft (revision 2, after code review) — supporting design note; each workstream becomes a work package in [`seeky-implementation-plan.md`](seeky-implementation-plan.md) §15.3, which stays the single active plan  
+**Status:** Draft (revision 2, after code review) — supporting design note; each workstream becomes a work package in [`seeky-implementation-plan.md`](../archive/plans/seeky-implementation-plan.md) §15.3, which stays the single active plan  
 **Date:** 2026-12-04  
 **Baseline Commit:** `716b0236` (`fix(provision): unify download progress across the desktop`)  
 **Scope:** Bug fixes and targeted spec amendments across `seeky-core`, `seeky-store`, `seeky-infer`, `seeky-engine`, and `apps/desktop`  
@@ -75,7 +75,7 @@ The following specs must be amended (Draft → Acceptance Review under ADR-0029 
 
 ### WS-1: Spec Amendments & Decision-Log Prerequisite
 
-1. Record decisions in [`docs/plans/decision-log.md`](decision-log.md):
+1. Record decisions in [`docs/plans/decision-log.md`](../archive/plans/decision-log.md):
    - **Component workload classification (`SPEC-0012`)**: `Reranker = QueryOnly`, `Ocr = IndexingOnly`, `TextEmbedder = QueryAndIndexing`.
    - **Paused selection and resume rebuild (`SPEC-0012-R52`)**: `Workload::Indexing` is evaluated while paused, its session is built only when indexing runs, and resuming from `Paused` or entering `FullSpeed` rebuilds an indexing session whose provider differs from the live decision.
    - **Speed-test methodology (`SPEC-0012`)**: isolated execution (lanes quiesced via internal guard, OCR checks it between pages), representative payloads (OCR synthetic text page exercising `det` + `rec`; realistic embedder indexing batch), time-bounded warmup + median aggregation with explicit cap precedence, and a tie rule for winners inside the measured spread.

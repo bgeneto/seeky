@@ -29,7 +29,7 @@ O Seeky é uma prova de conceito para Windows, compilada e executada a partir do
 repositório.
 
 - **Ainda não existe um instalador assinado.** Os instaladores assinados estão
-  previstos (WP-9.1 no [plano de implementação](../../plans/seeky-implementation-plan.md)).
+  previstos (WP-9.1 no [plano de implementação](../../archive/plans/seeky-implementation-plan.md)).
 - **Apenas Windows 10/11 x64.** macOS e Linux são objetivos para a versão 1.0,
   não compilações atuais.
 - **Ainda não existe ecrã de aprovisionamento.** A compilação atual espera que o
@@ -230,5 +230,5 @@ de PDF não estão disponíveis.
 - [Resolução de problemas](troubleshooting.md) — diretório ocupado, recursos em
   falta, extração de PDF, primeiro índice lento.
 - [Visão do produto](../../product/vision.md) — âmbito e princípios.
-- [Plano de implementação](../../plans/seeky-implementation-plan.md) — estado dos
+- [Plano de implementação](../../archive/plans/seeky-implementation-plan.md) — estado dos
   pacotes de trabalho.

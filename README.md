@@ -53,7 +53,7 @@ stages, and the two-speed indexer, and a Tauri shell drives them. What is
 missing before 1.0 is the release asset path (a release build cannot yet
 resolve its runtime, model, and PDFium from an installed asset set), OCR wiring,
 the history UI, and the measurement reports that close the remaining phases;
-[plan §15](docs/plans/seeky-implementation-plan.md) is the only place that says
+[plan §15](docs/archive/plans/seeky-implementation-plan.md) is the only place that says
 what is done, with the evidence for each work package.
 
 Model and runtime assets are provisioned, never committed: the repository holds
@@ -90,7 +90,7 @@ first-run checks): [`docs/user/build-and-install-windows.md`](docs/user/build-an
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | How AI agents and humans work in this repo (SDD + benchmark-driven) |
 | [`docs/product/vision.md`](docs/product/vision.md) | Vision, principles, scope, product decisions |
-| [`docs/plans/seeky-implementation-plan.md`](docs/plans/seeky-implementation-plan.md) | Phased plan, work packages, gates, status |
+| [`docs/plans/seeky-implementation-plan.md`](docs/archive/plans/seeky-implementation-plan.md) | Phased plan, work packages, gates, status |
 | [`docs/architecture/`](docs/architecture/README.md) | Engine architecture, indexing, retrieval, inference, provisioning |
 | [`docs/adr/`](docs/adr/README.md) | Architecture decision records |
 | [`docs/benchmarks/`](docs/benchmarks/README.md) | Benchmark methodology, budgets, candidates, results |

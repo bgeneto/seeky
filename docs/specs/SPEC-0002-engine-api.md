@@ -1963,7 +1963,7 @@ that still runs fusion and the document layer when the dense channel is disabled
 (its `Dense` stage reports `DisabledByConfig` and the capability is not ready).
 The architecture document is the lower-precedence document; the orchestrator
 should correct §3 and record the choice in the
-[decision log](../plans/decision-log.md). This spec's owned path cannot edit
+[decision log](../archive/plans/decision-log.md). This spec's owned path cannot edit
 either.
 
 ## 11. Local search history (Accepted, WP-7.10)

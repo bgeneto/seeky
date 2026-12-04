@@ -32,7 +32,7 @@ find:
 - a listed test that now exists, so the file can only shrink.
 
 `known-missing.txt` is the debt ledger for the C-S4 sweep in the
-[2026-12-01 audit](../../docs/plans/repo-audit-2026-12-01.md). Every line needs
+[2026-12-01 audit](../../docs/archive/plans/repo-audit-2026-12-01.md). Every line needs
 a reason, and one may name the closest existing test when the likeliest fix is
 to point the spec at a renamed test. Never add a line to make the check pass
 without a reason; never relax the check.

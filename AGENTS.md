@@ -33,14 +33,14 @@ Non-negotiable principles (full text: [`docs/product/vision.md`](docs/product/vi
 
 When documents disagree, the higher one wins. **Do not silently pick one.**
 Decide by precedence, record the conflict and your choice in the
-[decision log](docs/plans/decision-log.md), fix the lower document (usually
+[decision log](docs/archive/plans/decision-log.md), fix the lower document (usually
 an ADR or a doc correction), and continue (ADR-0029).
 
 1. [`docs/product/vision.md`](docs/product/vision.md) — product constitution.
 2. Accepted ADRs in [`docs/adr/`](docs/adr/README.md).
 3. Accepted specs in [`docs/specs/`](docs/specs/README.md).
 4. Architecture contracts in [`docs/architecture/`](docs/architecture/README.md).
-5. [`docs/plans/seeky-implementation-plan.md`](docs/plans/seeky-implementation-plan.md) — phases, work packages, status.
+5. [`docs/plans/seeky-implementation-plan.md`](docs/archive/plans/seeky-implementation-plan.md) — phases, work packages, status.
 6. [`docs/benchmarks/methodology.md`](docs/benchmarks/methodology.md) — budgets and gates (provisional until locked by ADR).
 7. Code and code comments.
 
@@ -130,7 +130,7 @@ the boundaries ([SPEC-0001](docs/specs/SPEC-0001-workspace-and-crate-boundaries.
 8. **Record it — in the same commit as the work**, so `main` never claims more
    or less than it contains. Check every item; skip only those that do not
    apply:
-   - **Plan** [§15.3](docs/plans/seeky-implementation-plan.md#153-work-packages):
+   - **Plan** [§15.3](docs/archive/plans/seeky-implementation-plan.md#153-work-packages):
      set the WP's status using the values in §15.1. **Done** lists the
      evidence (spec and version, test or report paths, ADR). **In progress**
      says what is done and what remains, precisely enough for the next session
@@ -162,7 +162,7 @@ conflicting documents, a missed budget, a change beyond the WP's named
 crates, a bake-off outcome, or an open decision in plan §13:
 - choose the option most consistent with the higher-precedence documents,
   preferring the reversible and conservative one;
-- record it in the [decision log](docs/plans/decision-log.md);
+- record it in the [decision log](docs/archive/plans/decision-log.md);
 - write an ADR when the choice sets a rule or a default;
 - continue.
 
@@ -225,7 +225,7 @@ they win for workers.
      the proposed records.
 
    Ready-made briefs for the current waves, the orchestrator prompt, and the
-   maintainer gates are in [`docs/plans/agent-briefs.md`](docs/plans/agent-briefs.md)
+   maintainer gates are in [`docs/plans/agent-briefs.md`](docs/archive/plans/agent-briefs.md)
    (operational, not binding; this file and the plan win).
 
 ## 5. Commands

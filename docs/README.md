@@ -9,7 +9,7 @@ corrected:
 2. [`adr/`](adr/README.md) — Accepted architecture decision records
 3. [`specs/`](specs/README.md) — Accepted specifications (Spec-Driven Development)
 4. [`architecture/`](architecture/README.md) — target architecture contracts
-5. [`plans/seeky-implementation-plan.md`](plans/seeky-implementation-plan.md) — phases, work packages, status
+5. [`plans/seeky-implementation-plan.md`](archive/plans/seeky-implementation-plan.md) — phases, work packages, status
 6. [`benchmarks/methodology.md`](benchmarks/methodology.md) — budgets, gates, evaluation protocol
 
 ## Directory guide

@@ -9,7 +9,7 @@ until a reviewer of a different model family verifies it (ADR-0026, ADR-0028).
 |---|---|---|---|---|
 | `sdc-v2/dev/` | `sdc-v2` (supersedes `sdc-v1`) | dev | `llm:thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`, brief v1 | draft complete 2026-11-30: 9,288 pairs, 0 missing, grades 0:4143 1:4406 2:448 3:291; review stopped at 109/302 on HTTP 402 (D-0115), rejects not applied (D-0116) |
 
-Decision and system choice: [decision log D-0104](../../../../docs/plans/decision-log.md).
+Decision and system choice: [decision log D-0104](../../../../docs/archive/plans/decision-log.md).
 
 Each directory holds:
 

@@ -38,7 +38,7 @@ descrever como funcionalidades disponíveis.
 | Pesquisa de imagens | Indisponível | Pacote visual opcional |
 
 O estado de engenharia de cada linha é acompanhado no
-[plano de implementação](../../plans/seeky-implementation-plan.md).
+[plano de implementação](../../archive/plans/seeky-implementation-plan.md).
 
 ## Âmbito
 

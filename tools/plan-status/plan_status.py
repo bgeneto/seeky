@@ -1,6 +1,6 @@
 """Report where Seeky development stands, from the implementation plan.
 
-Reads docs/plans/seeky-implementation-plan.md (stdlib only, offline):
+Reads docs/archive/plans/seeky-implementation-plan.md (stdlib only, offline):
 - §7 work-package tables: each WP's dependencies and its [human: ...] tag;
 - §15.2: phase status;
 - §15.3: each WP's status;
@@ -27,7 +27,11 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_PLAN = Path(__file__).resolve().parents[2] / "docs" / "plans" / "seeky-implementation-plan.md"
+# Archived by ADR-0059; Wave 4 of plan 2026-12-04-plan-driven-process rewrites
+# this tool for the per-plan folders.
+DEFAULT_PLAN = (
+    Path(__file__).resolve().parents[2] / "docs" / "archive" / "plans" / "seeky-implementation-plan.md"
+)
 _WP = re.compile(r"^\d+\.\d+$")
 _RANGE = re.compile(r"^(\d+)\.(\d+)\s*[–-]\s*(\d+)\.(\d+)$")
 _PHASE = re.compile(r"^Phase (\d+)$")

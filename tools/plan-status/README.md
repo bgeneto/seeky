@@ -1,7 +1,7 @@
 # plan-status
 
 Reports where Seeky development stands, read straight from
-[`docs/plans/seeky-implementation-plan.md`](../../docs/plans/seeky-implementation-plan.md).
+[`docs/plans/seeky-implementation-plan.md`](../../docs/archive/plans/seeky-implementation-plan.md).
 Stdlib Python 3.12, offline, read-only. Internal tooling, never shipped.
 
 ```powershell

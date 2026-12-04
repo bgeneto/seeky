@@ -128,4 +128,4 @@ tuning thresholds.
   `docs/benchmarks/results/2026-11-29-near-duplicates/report.md` §2.2, §3.1,
   §3.2 (residual by kind; literal versus family recall).
 - Maintainer decision recorded as
-  [D-0077](../plans/decision-log.md#d-0077---q4-gate-definition-versus-spec-0010-r29-2026-11-29).
+  [D-0077](../archive/plans/decision-log.md#d-0077---q4-gate-definition-versus-spec-0010-r29-2026-11-29).

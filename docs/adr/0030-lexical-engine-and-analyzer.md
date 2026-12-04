@@ -74,7 +74,7 @@ switches, and the measured challengers are one feature flag away.
   default; if the reviewer keeps FTS5, the closing record is an accepted
   status here plus the `Done` plan row, not a code change.
 - Known gaps to close before any adoption, with their owners (plan
-  [§15.3](../plans/seeky-implementation-plan.md#153-work-packages) rows):
+  [§15.3](../archive/plans/seeky-implementation-plan.md#153-work-packages) rows):
   Stage B on T1, the paired test path in the bake-off harness, and the
   document-level candidate-depth experiment stay with **WP-2.7**; per-language
   analyzer routing for a mixed pt/en corpus is **WP-3.9** (language ID and

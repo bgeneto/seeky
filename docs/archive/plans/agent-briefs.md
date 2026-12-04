@@ -4,7 +4,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Operational, not binding. [`AGENTS.md`](../../AGENTS.md), the [vision](../product/vision.md), ADRs, specs, and the [plan](seeky-implementation-plan.md) win over this file |
+| Status | Operational, not binding. [`AGENTS.md`](../../../AGENTS.md), the [vision](../../product/vision.md), ADRs, specs, and the [plan](seeky-implementation-plan.md) win over this file |
 | Owner | The orchestrator (AGENTS.md §4, Parallel agents); revised when a wave changes |
 | Base | `main` at `6f27beb` (2026-11-28): Phases 0 and 1 delivered except the maintainer's T1 measurements (WP-1.7) and the WP-1.8 activation; WP-7.1/7.2 done; SPEC-0005 v1.0 and SPEC-0006 v0.2 Accepted (H7); ADR-0029 (autonomous operation) in force |
 | Reach | Phase 2 implementation: WP-2.1 and the offline half of WP-2.2 in wave 1; WP-2.4, WP-2.2 integration, and WP-2.13 follow (§7) |
@@ -61,7 +61,7 @@ Before you start:
 | H3 | Approve the T1-emulated profile that lane E proposes, or provide a physical T1 laptop | WP-0.6 final measurements |
 | H4 | Approve the license exceptions and advisory ignores that lane B lists, if any | WP-0.4 Done |
 | H5 | Decide the WP-0.6 outcome: ADR-0019 stands, or WP-2.3 starts for the failing role | Phase 0 exit; SPEC-0005 |
-| H6 | Verify the LLM-drafted queries and judgments (lane J); since ADR-0026 a model reviewer with [`judgment-review-prompt.md`](../benchmarks/judgment-review-prompt.md) may do it | WP-1.4, then WP-1.7 (B0 on T1, also yours) |
+| H6 | Verify the LLM-drafted queries and judgments (lane J); since ADR-0026 a model reviewer with [`judgment-review-prompt.md`](../../benchmarks/judgment-review-prompt.md) may do it | WP-1.4, then WP-1.7 (B0 on T1, also yours) |
 | H7 | Accept SPEC-0005 and SPEC-0006 (lane N drafts). SPEC-0006 v0.2 Accepted 2026-11-27; SPEC-0005 v1.0 Accepted 2026-11-28 (Option A for Q1–Q5) | Phase 2 briefs (next revision of this file) |
 | — | Manual checks the agents cannot do: the app opens an existing index (SPEC-0001-R10, SPEC-0002-R16); a PDF result opens and a `.py` result is revealed in Explorer (SPEC-0002-R7) | Phase 0 exit evidence |
 
@@ -2377,7 +2377,7 @@ the model is supplied through `SEEKY_MODEL_DIR`.
 
 ## 10. WebGPU wave (maintainer direction, 2026-11-30, ADR-0053)
 
-[ADR-0053](../adr/0053-webgpu-replaces-cuda.md) replaces the CUDA wave with an
+[ADR-0053](../../adr/0053-webgpu-replaces-cuda.md) replaces the CUDA wave with an
 opt-in **WebGPU** acceleration pack: the **same** default models, on Windows x64
 (D3D12), Linux x64 (Vulkan), and macOS arm64 (Metal), through ONNX Runtime's
 native WebGPU execution provider. The plugin and ONNX Runtime are MIT and are

@@ -656,7 +656,7 @@ roadmap (§6), with the date.
   `G:\seeky-scratch\<branch>`, never on C:, and removes its worktree, branch
   (local and remote), target, and scratch directories once its PR is merged.
   The orchestrator checks this after every merge. See
-  [`agent-briefs.md`](docs/plans/agent-briefs.md) §1 and §3.
+  [`agent-briefs.md`](docs/archive/plans/agent-briefs.md) §1 and §3.
 - `npm run theme:check` is listed with the other checks in `AGENTS.md` §5 and
   `CONTRIBUTING.md`; CI already runs it.
 - Windows desktop manual validation for Phase 0 and WP-7.4, WP-7.5, and

@@ -40,7 +40,7 @@ Entry format:
   count or reason is derived twice (SPEC-0014-R48). R36 is amended accordingly.
 - Revert: restore the two reason paragraphs in `FoldersView` and remove the
   `settings.diagnostics.indexHealth*` section and keys.
-- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R36 v0.17,
+- Links: [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) R36 v0.17,
   `apps/desktop/tests/unit/folders-health.test.ts`,
   `apps/desktop/tests/unit/settings-view.test.ts`
 
@@ -57,7 +57,7 @@ Entry format:
   118,639,096 bytes against 25,000,000 bytes (D1). The existing AppImage
   maintainer decision remains open. Clean-machine evidence is still WP-6.6.
 - Links: [Public asset release](https://github.com/bgeneto/seeky/releases/tag/assets-stable-2026.12.01),
-  [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md).
+  [ADR-0042](../../adr/0042-pinned-asset-manifest-on-github-releases.md).
 
 ### D-0218 - Cancel indexing belongs with the indexing controls (2026-12-03)
 - By: deepseek-v4.1-flash, WP-7.4 (maintainer direction)
@@ -76,7 +76,7 @@ Entry format:
   and the state badge only (SPEC-0014-R36).
 - Revert: restore the `folders.health.action.cancel` button in the health
   header and remove the governor action.
-- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R35 v0.16,
+- Links: [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) R35 v0.16,
   `apps/desktop/tests/unit/folders-governor.test.ts`
 
 ### D-0217 - Health reports not-indexed files and OCR-complete coverage (2026-12-03)
@@ -104,10 +104,10 @@ Entry format:
 - Revert: remove `files_skipped`/`skipped_reasons`, restore the percentage
   condition, restore `IndexHealth`'s stale last-indexed path, and remove the
   OCR coverage write/read override.
-- Links: [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) v0.12,
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R29 v0.12,
-  [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R32/R36 v0.15,
-  [ADR-0058](../adr/0058-large-document-work-budgets.md) decisions 7 and 9
+- Links: [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md) v0.12,
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md) R29 v0.12,
+  [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) R32/R36 v0.15,
+  [ADR-0058](../../adr/0058-large-document-work-budgets.md) decisions 7 and 9
 
 ### D-0216 - Partial coverage is visible through additive optional fields (2026-12-03)
 - By: deepseek-v4.1-flash, WP-3.10
@@ -127,9 +127,9 @@ Entry format:
   possible richer surface but does not satisfy result-level visibility.
 - Revert: remove the two optional fields, the coverage projection, the badge,
   and the keys; restore the previous lower-coverage replacement path.
-- Links: [ADR-0058](../adr/0058-large-document-work-budgets.md) decisions 9-10,
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R29/R30 v0.10,
-  [plan](../plans/seeky-implementation-plan.md) WP-3.10
+- Links: [ADR-0058](../../adr/0058-large-document-work-budgets.md) decisions 9-10,
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md) R29/R30 v0.10,
+  [plan](seeky-implementation-plan.md) WP-3.10
 
 ### D-0215 - The R25 memory budget is soft at the document boundary (2026-12-03)
 - By: deepseek-v4.1-flash, WP-3.10
@@ -147,9 +147,9 @@ Entry format:
   D-0214's "hard cap in 1.0" outcome is thereby superseded for the soft path.
 - Revert: restore D-0214's hard `MemoryLimit` and remove the two memory tests;
   or implement C.
-- Links: [ADR-0058](../adr/0058-large-document-work-budgets.md) decision 2,
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R10/R25 v0.9,
-  [plan](../plans/seeky-implementation-plan.md) WP-3.10
+- Links: [ADR-0058](../../adr/0058-large-document-work-budgets.md) decision 2,
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md) R10/R25 v0.9,
+  [plan](seeky-implementation-plan.md) WP-3.10
 
 ### D-0214 - The memory half of R25 stays a hard cap in 1.0 (2026-12-03)
 - By: deepseek-v4.1-flash, WP-3.10
@@ -167,9 +167,9 @@ Entry format:
   limitation is recorded in the plan.
 - Revert: implement C, or implement A only for the retained-document part while
   keeping the native peak hard.
-- Links: [ADR-0058](../adr/0058-large-document-work-budgets.md) decision 2,
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R10/R25,
-  [plan](../plans/seeky-implementation-plan.md) WP-3.10
+- Links: [ADR-0058](../../adr/0058-large-document-work-budgets.md) decision 2,
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md) R10/R25,
+  [plan](seeky-implementation-plan.md) WP-3.10
 
 ### D-0213 - Accept ADR-0058 with a phased large-document implementation (2026-12-03)
 - By: maintainer, in chat ("mark ADR-0058 as accepted, then amend
@@ -181,7 +181,7 @@ Entry format:
   Open in the specs until partial coverage and backfill land; (C) accept it
   and implement every decision in one change.
 - Chosen: B. The accepted policy is per-format work budgets and explicit
-  partial coverage ([ADR-0058](../adr/0058-large-document-work-budgets.md));
+  partial coverage ([ADR-0058](../../adr/0058-large-document-work-budgets.md));
   the first slice removes the global 25 MiB guard, raises the PDF cap to
   512 MiB and the PDF memory budget to 1 GiB, probes PDFs lazily, and keeps
   filename entries for permanent skips. C was rejected because lowering 8M
@@ -192,10 +192,10 @@ Entry format:
 - Revert: supersede ADR-0058 and restore the 25 MiB engine guard, the 256 MiB
   PDF cap, the full-file PDF read, and the no-row permanent-skip behavior;
   remove the new requirements from SPEC-0008/0007/0009.
-- Links: [ADR-0058](../adr/0058-large-document-work-budgets.md),
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) v0.8,
-  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) v0.10,
-  [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md) v0.6; local probe
+- Links: [ADR-0058](../../adr/0058-large-document-work-budgets.md),
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md) v0.8,
+  [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md) v0.10,
+  [SPEC-0009](../../specs/SPEC-0009-ocr-asset-pack.md) v0.6; local probe
   2026-12-03 documented in the ADR (private fixture, not committed)
 
 ### D-0212 - Where the public landing page lives (2026-12-03)
@@ -212,8 +212,8 @@ Entry format:
   the top-level directory is a delivery surface, not a crate or tool.
 - Revert: delete `site/` and `.github/workflows/pages.yml`, then disable Pages
   in the repository settings.
-- Links: [`site/README.md`](../../site/README.md),
-  [`.github/workflows/pages.yml`](../../.github/workflows/pages.yml),
+- Links: [`site/README.md`](../../../site/README.md),
+  [`.github/workflows/pages.yml`](../../../.github/workflows/pages.yml),
   <https://bgeneto.github.io/seeky/>
 
 ### D-0211 — Full speed has no way back to the default speed (2026-12-03)
@@ -236,9 +236,9 @@ Entry format:
 - Revert: restore `disabled={governor.fullSpeedActive}`, drop
   `toggleFullSpeed` for `fullSpeed`, and restore the v0.13 R35 text and the
   previous `folders.governor.note.fullSpeedTemporary` copy in both locales.
-- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) v0.14 R35,
-  §5.9 item 5; [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) R4;
-  [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md)
+- Links: [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) v0.14 R35,
+  §5.9 item 5; [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md) R4;
+  [ADR-0025](../../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md)
   item 4; `apps/desktop/src/indexing/controller.ts`,
   `apps/desktop/src/indexing/FoldersView.tsx`
 
@@ -266,7 +266,7 @@ Entry format:
 - Revert: restore the five old names in the specs and list them in
   `known-missing.txt`.
 - Links: [PR #167](https://github.com/bgeneto/seeky/pull/167),
-  [`tools/spec-tests`](../../tools/spec-tests/README.md)
+  [`tools/spec-tests`](../../../tools/spec-tests/README.md)
 
 ### D-0209 — PR #168/#169/#170 review fixes and S5 interference confound (2026-12-03)
 - By: Antigravity, post-merge review follow-up (WP-3.2, WP-5.13, WP-1.6)
@@ -305,7 +305,7 @@ Entry format:
      linear-scan backend confounds S5 with index-size growth (penalizing faster
      indexers) until root-level scoping or WP-2.9 lands.
 - Revert: revert the single review-fix commit.
-- Links: PR #168, PR #169, PR #170, [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md), [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md), [2026-12-03 performance report](../benchmarks/results/2026-12-03-performance-plan/report.md).
+- Links: PR #168, PR #169, PR #170, [SPEC-0003](../../specs/SPEC-0003-evaluation-harness.md), [SPEC-0012](../../specs/SPEC-0012-execution-providers-and-npu.md), [2026-12-03 performance report](../../benchmarks/results/2026-12-03-performance-plan/report.md).
 
 ### D-0208 — Startup record OS/runtime fields and Windows RSS gauge (2026-12-03)
 - By: claude-opus-5-5 + antigravity, WP-8.6
@@ -330,8 +330,8 @@ Entry format:
      real working-set bytes.
 - Revert: remove `system_info.rs`, revert `build.rs`/`diagnostics.rs`/`extraction.rs`
   and the two SPEC-0001 §5.3 rows.
-- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md) R7,
-  R10; [SPEC-0001](../specs/SPEC-0001-workspace-and-crate-boundaries.md) §5.3;
+- Links: [SPEC-0017](../../specs/SPEC-0017-local-diagnostics-and-logging.md) R7,
+  R10; [SPEC-0001](../../specs/SPEC-0001-workspace-and-crate-boundaries.md) §5.3;
   D-0204
 
 ### D-0207 — Detailed logging, the logs block, and UI notices in the log (2026-12-03)
@@ -354,7 +354,7 @@ Entry format:
      as a follow-up, not added under this spec.
 - Revert: remove `apps/desktop/src-tauri/src/log_commands.rs`, the reload
   layer in `logging.rs`, and the Settings logs block.
-- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+- Links: [SPEC-0017](../../specs/SPEC-0017-local-diagnostics-and-logging.md)
   R4, R6, R14, R15, R16
 
 ### D-0206 — Engine diagnostics events: identities, cadence, and scope (2026-12-03)
@@ -381,7 +381,7 @@ Entry format:
      name a path, R4); disk-full and low-disk are logged when the pause
      begins, not on each retry.
 - Revert: remove the calls into `crates/seeky-engine/src/diagnostics.rs`.
-- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+- Links: [SPEC-0017](../../specs/SPEC-0017-local-diagnostics-and-logging.md)
   R8, R10, R11, R13
 
 ### D-0208 — Fit WP-5.12 to independent text sessions, and its open details (2026-12-03)
@@ -433,7 +433,7 @@ Entry format:
   v0.13; R32 stays Open.
 - Revert: drop the `not_indexed` state from `coverageView` and restore the
   v0.12 R32 text.
-- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R32;
+- Links: [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) R32;
   `apps/desktop/src/indexing/status.ts`; plan §16 F3
 
 ### D-0204 — Startup record with the fields the engine exposes (2026-12-03)
@@ -452,7 +452,7 @@ Entry format:
   hardware probe never delays the first window; `models` is one
   `role:id:backend:device:readiness` value.
 - Revert: remove `diagnostics::spawn_startup_record` from `lib.rs`.
-- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+- Links: [SPEC-0017](../../specs/SPEC-0017-local-diagnostics-and-logging.md)
   R7, §4.3; `apps/desktop/src-tauri/src/diagnostics.rs`
 
 ### D-0203 — Log filter syntax and writer without new crates (2026-12-03)
@@ -468,7 +468,7 @@ Entry format:
   no requirement's intent changes.
 - Revert: enable `env-filter`, parse `SEEKY_LOG` with `EnvFilter`, and amend
   §4.2 back.
-- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+- Links: [SPEC-0017](../../specs/SPEC-0017-local-diagnostics-and-logging.md)
   §4.2, §4.4; `apps/desktop/src-tauri/src/logging.rs`
 
 ### D-0202 — Accept SPEC-0017 local diagnostics (2026-12-03)
@@ -481,7 +481,7 @@ Entry format:
   The open questions keep their defaults (Q1 paths always tokens, Q2 no
   native minidumps, Q3 7 days / 50 MiB).
 - Revert: set SPEC-0017 back to Draft and remove the WP-8.6 rows.
-- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md),
+- Links: [SPEC-0017](../../specs/SPEC-0017-local-diagnostics-and-logging.md),
   [plan §15](seeky-implementation-plan.md)
 
 ### D-0201 — Timestamp the Instant emission in the startup benchmark (2026-12-03)
@@ -490,7 +490,7 @@ Entry format:
 - Options: retain the existing v1 full-search marker, or wait for a progressive Instant result before probing semantic readiness.
 - Chosen: use an Instant-only progressive session. The existing marker waited for the dense path and conflated R5 with R6. The thresholds are unchanged. The initial T2 sample retains its legacy startup readings with their scope labeled.
 - Revert: restore the full-search probe and relabel its first marker as end-to-end search readiness. Do not use it to establish R5.
-- Links: [Performance report](../benchmarks/results/2026-12-03-performance-plan/report.md), [SPEC-0003 R27](../specs/SPEC-0003-evaluation-harness.md).
+- Links: [Performance report](../../benchmarks/results/2026-12-03-performance-plan/report.md), [SPEC-0003 R27](../../specs/SPEC-0003-evaluation-harness.md).
 
 ### D-0200 — Complete whole companion jobs in one indexing transaction (2026-12-03)
 
@@ -498,7 +498,7 @@ Entry format:
 - Options: restore D-0182's cache-only companions, or amend SPEC-0007-R19 to allow the existing atomic co-commit with evidence.
 - Chosen: amend R19 to allow whole ready companions to commit with the head, superseding D-0182's cache-only rule. R22 still applies to each file. The reviewer approved v0.9 after the default micro-batch and pipeline-window bounds, memory-pressure pause, rollback, supersession and shared-commit tests were explicit. ADR-0056's 32/8,192 micro-batch and 128/32,768 window defaults remain binding. Provider-specific bounds may reduce the micro-batch.
 - Revert: restore the cache-only route and v0.8 of R19 together, then rerun the indexing gates.
-- Links: [SPEC-0007 v0.9](../specs/SPEC-0007-indexing-pipeline.md), [ADR-0056](../adr/0056-indexing-batch-window-default.md).
+- Links: [SPEC-0007 v0.9](../../specs/SPEC-0007-indexing-pipeline.md), [ADR-0056](../../adr/0056-indexing-batch-window-default.md).
 
 ### D-0199 — Let measured Auto choose text sessions independently (2026-12-03)
 
@@ -506,7 +506,7 @@ Entry format:
 - Options: collapse divergent workloads onto CPU under R49, or implement the per-workload selection in ADR-0025 and ADR-0053 through separate text sessions.
 - Chosen: accept SPEC-0012 v0.10 under ADR-0029. The reviewer required the same deployed graph and variant, preserved parity and power eligibility, actual assignments in diagnostics and measured winners in the speed-test panel, and explicit benchmark gates. The revised spec addresses all findings and supersedes R49 for text embedding. Locked budgets and the pack opt-in stay in force.
 - Revert: restore the shared text-session policy and v0.9 of the spec together.
-- Links: [SPEC-0012 v0.10](../specs/SPEC-0012-execution-providers-and-npu.md), [ADR-0053](../adr/0053-webgpu-replaces-cuda.md).
+- Links: [SPEC-0012 v0.10](../../specs/SPEC-0012-execution-providers-and-npu.md), [ADR-0053](../../adr/0053-webgpu-replaces-cuda.md).
 
 ### D-0198 — Index rows that outlive their passages, and passage id reuse (2026-12-02)
 - By: claude-opus-5-5, at the maintainer's request in chat (field report:
@@ -893,7 +893,7 @@ Entry format:
 - Evidence: (1) `U9`: `SEEKY_ANALYZER_POLICY=by-document-language` is byte-identical (`60.85`, `+0.00 [+0.00, +0.00]`) to `uniform` on mixed-language `sdc-s`; BM25 `k1`/`b` other than `1.2/0.75` fails closed on SQLite FTS5 per ADR-0046. (2) `U7` (B3 on `sdc-s`): ablating ADR-0054 fusion drops `−8.93 [−12.45, −5.74]` (`60.85 → 51.92`); ablating dedupe causes Q4 `CollapsibleDuplicateRate@10` to jump 9.2× from `0.60%` to `5.52%` (failing ≤ 5%) while `FamilyRecall@10` drops `58.49% → 57.76%`; turning MMR back on drops `−1.62 [−2.86, −0.66]` with no collapsible-duplicate benefit; ablating the document layer is `0.00` on short-doc `sdc-s` (1.03 chunks/doc).
 - Chosen: confirm the 1.0 progressive stack (ADR-0054 + ADR-0051 + dedupe + document layer; reranker opt-in `D-0177`) with Q1, Q2, and Q4 (`0.60% ≤ 5.0%`, higher family recall) all met on `sdc-v3` dev (`sdc-s`). `sdc-m` scale ablations remain a quiet-window PERF QUEUE item.
 - Revert: N/A (evidence record; no default changed).
-- Links: [`2026-12-01-u9-analyzer-bm25/report.md`](../benchmarks/results/2026-12-01-u9-analyzer-bm25/report.md), [`2026-12-01-u7-b3-ablations/report.md`](../benchmarks/results/2026-12-01-u7-b3-ablations/report.md), ADR-0036, ADR-0046, ADR-0051, ADR-0054.
+- Links: [`2026-12-01-u9-analyzer-bm25/report.md`](../../benchmarks/results/2026-12-01-u9-analyzer-bm25/report.md), [`2026-12-01-u7-b3-ablations/report.md`](../../benchmarks/results/2026-12-01-u7-b3-ablations/report.md), ADR-0036, ADR-0046, ADR-0051, ADR-0054.
 
 ### D-0177 — WP-4.8 (`U5`) reranker decision: default-off for 1.0, opt-in `10×1` pack in Settings (2026-12-01)
 - By: maintainer-directed U5 evaluation, WP-4.8
@@ -901,7 +901,7 @@ Entry format:
 - Evidence: `hs-rerank-1/6bc7caf4` (`cross_encoder-fp32`, CPU parity passed, ORT 1.32.0; fixed negative-logit rejection in `rerank_calibrate` in `aac313a`) measured on `0.00%`-unjudged `sdc-v3` dev (168 queries): `u5-rerank-5x2` scored `61.06` (`+0.22 [-1.44, +2.00]`, 380 ms/q avg); `u5-rerank-10x1` scored `61.73` (`+0.89 [-1.30, +3.19]`, 352 ms/q avg, `MRR@10` 70.32 vs 69.21, `cross_language` +6.37, `exploratory` +15.08). Neither clears Q6 (`≥ +3.0`, CI > 0); both fit well under S6 (1,500 ms), so WP-2.3 is not triggered.
 - Chosen: keep `rerank.enabled = false` in the 1.0 default (saving ~195 MB default download) and offer `hs-rerank-1` (`documents = 10, passages_per_document = 1, max_pairs = 10`) as an **opt-in** pack toggleable in Settings (per maintainer direction).
 - Revert: enable `rerank.enabled = true` by ADR if a stronger reranker clears Q6 on `sdc-v3` dev.
-- Links: [`2026-12-01-u5-reranker/report.md`](../benchmarks/results/2026-12-01-u5-reranker/report.md), ADR-0027, `aac313a`.
+- Links: [`2026-12-01-u5-reranker/report.md`](../../benchmarks/results/2026-12-01-u5-reranker/report.md), ADR-0027, `aac313a`.
 
 ### D-0176 — SPEC-0014's command inventory names the two first-run commands, editorially (2026-12-01)
 - By: `vibe:orchestrator`, WP-6.8/WP-7.4 records (audit B1)
@@ -922,8 +922,8 @@ Entry format:
   SPEC-0014 unable to find a command the app registers.
 - Revert: delete the paragraph and the changelog row; no requirement text
   changes either way.
-- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) §4.8.1;
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §5.1;
+- Links: [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) §4.8.1;
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md) §5.1;
   `apps/desktop/tests/unit/api-boundary.test.ts`;
   [PR #149](https://github.com/bgeneto/seeky/pull/149)
 
@@ -952,13 +952,13 @@ Entry format:
   R39's and R42's hardware rows.
 - Revert: set R39/R42 to `Implemented (WP-5.10 hardware-free rows…)` and close
   WP-5.10 in plan §15.3, and put the two names back in the ledger.
-- Links: [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md) §3, §6.1;
+- Links: [SPEC-0012](../../specs/SPEC-0012-execution-providers-and-npu.md) §3, §6.1;
   `tools/spec-tests/known-missing.txt`; [PR #150](https://github.com/bgeneto/seeky/pull/150);
   audit 2026-12-01 B5
 
 ### D-0175 — The 1.0 NPU surface is hidden, not deleted (2026-12-01)
 - By: `vibe:orchestrator`, WP-7.12/WP-5.10 (audit B6), under
-  [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)
+  [ADR-0038](../../adr/0038-release-1-0-cpu-only-npu-deferred.md)
 - Question: Settings still offers "NPU — Intel AI Boost · OpenVINO" and a
   diagnostics row for an OpenVINO IR path, although 1.0 registers no OpenVINO
   execution provider, ships no IR, and reports an empty `npu_model`. Hide the
@@ -979,15 +979,15 @@ Entry format:
   `pathRows` and delete the two hiding tests.
 - Links: `apps/desktop/src/settings/providers.ts`, `status.ts`;
   `apps/desktop/tests/unit/settings-npu.test.ts`;
-  [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R80-R86;
+  [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) R80-R86;
   [PR #150](https://github.com/bgeneto/seeky/pull/150); audit 2026-12-01 B6
 ### D-0173 — Propose ADR-0054 (`u0b-cand-b` query-class-weighted fusion default) after U0b wins on `sdc-v3` and `sdc-smoke-v1` (2026-12-01)
 - By: maintainer-directed U0b experiment, WP-4.7
 - Question: does query-class-weighted RRF resolve the `sdc-v3` cross-lingual RRF dilution (`D-0169`) and satisfy ADR-0035 decision 3?
 - Evidence: on `sdc-v3` dev (`0.00%` unjudged, 168 queries), `u0b-cand-b` (`conceptual: 3.0/1.0/0.1`, `identifier: 1.0/1.0/0.1`, `mixed/navigational: 1/1/1`, `MMR off`) scores **60.85** weighted nDCG@10: **`+8.93 [+5.74, +12.45]`** over `q1-mmr-off` (51.92), **`+16.23 [+12.21, +20.48]`** over BM25-only (44.62), **`+25.15 [+18.84, +31.43]`** over dense-only (35.70), with every language slice strictly positive (`cross_lingual` `+16.62 [+3.35, +32.42]`, `non_latin` `+13.55 [+1.65, +28.57]`) and zero significant category regressions. Confirmed on the second fixed `dev` set `sdc-smoke-v1` (`pt` +11.56, `en` +5.49, `cross_language` +7.12, `MRR@10` +16.52).
-- Chosen: commit the U0b report and propose [ADR-0054](../adr/0054-query-class-weighted-fusion-default.md) (`Proposed`) for independent acceptance review under ADR-0029 before flipping `FusionConfig::default()`.
+- Chosen: commit the U0b report and propose [ADR-0054](../../adr/0054-query-class-weighted-fusion-default.md) (`Proposed`) for independent acceptance review under ADR-0029 before flipping `FusionConfig::default()`.
 - Revert: reject ADR-0054 and keep `FusionKind::Rrf`.
-- Links: [`2026-12-01-u0b-fusion-crosslingual/report.md`](../benchmarks/results/2026-12-01-u0b-fusion-crosslingual/report.md), [ADR-0054](../adr/0054-query-class-weighted-fusion-default.md), D-0169.
+- Links: [`2026-12-01-u0b-fusion-crosslingual/report.md`](../../benchmarks/results/2026-12-01-u0b-fusion-crosslingual/report.md), [ADR-0054](../../adr/0054-query-class-weighted-fusion-default.md), D-0169.
 
 ### D-0172 — SPEC-0010-R8 stays in force while ADR-0041 is Proposed, so the tie-order rework waits for the RC (2026-12-01)
 - By: `vibe:orchestrator`, no work package: precedence and release scope, ADR-0029 (audit C-A1)
@@ -1038,8 +1038,8 @@ Entry format:
   `ocr_never_exceeds_the_configured_concurrency`) prove it.
 - Revert: amend SPEC-0007 to add a lane (a spec change with its own
   acceptance review); the brief alone can never add one.
-- Links: [SPEC-0009 v0.5](../specs/SPEC-0009-ocr-asset-pack.md) R22, §4.4,
-  §7 Q9; [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md);
+- Links: [SPEC-0009 v0.5](../../specs/SPEC-0009-ocr-asset-pack.md) R22, §4.4,
+  §7 Q9; [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md);
   `docs/plans/agent-briefs.md` §12 lane A2
 
 ### D-0170 — Lane A2 gains three unowned paths; the OCR tables become schema step 5; engine wiring waits for A1 (2026-12-01)
@@ -1079,9 +1079,9 @@ Entry format:
 - Revert: move the OCR tables to whatever step is free when the change is
   reverted, and return the three paths to the orchestrator; A1 is unaffected.
 - Links: `docs/plans/agent-briefs.md` §12 lanes A1, A2, A5; D-0057, D-0167;
-  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
-  §4.2; [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) A-3;
-  [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md) A-2
+  [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  §4.2; [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md) A-3;
+  [SPEC-0009](../../specs/SPEC-0009-ocr-asset-pack.md) A-2
 
 ### D-0169 — Publish `sdc-v3` dev pool (`pool_unjudged = 0` on 8,110-doc index) and isolate cross-lingual RRF dilution (2026-12-01)
 - By: maintainer-directed pool refresh, WP-1.4/WP-4.9
@@ -1089,7 +1089,7 @@ Entry format:
 - Evidence: pooled top-20 across 5 same-index runs (`new-lexical-only`, `new-dense-only`, `q1-mmr-off`, `structure-384-48`, `q1-fusion-ident-mmr-off`), drafted 3,178 delta pairs (`Inkling-2-Mini`), reviewed 209/211 (`deepseek-v4.1-flash`), adjudicated 1,515/1,515 (`gemini-4-neon`), and published `bench/qrels/sdc/sdc-v3/` (`state: frozen`, `pool_unjudged: 0`, +2,398 doc / +2,706 passage judgments, `test` untouched). On `sdc-v3` dev (`0.00%` unjudged@10): `q1-mmr-off` scores **51.92** (+7.30 vs BM25-only 44.62, +16.22 vs dense-only 35.70, +1.74 vs MMR-0.25 50.18), and `q1-fusion-ident-mmr-off` scores **58.08** (+6.16 over `q1-mmr-off`). On `cross_language`, `new-dense-only` scores **48.16** vs **12.80** for equal-weight 3-channel RRF (`−35.36`), proving same-language `lexical`+`filename` matches bury single-channel `dense` cross-lingual hits.
 - Chosen: publish `sdc-v3` as the clean dev judgment set for the 8,110-document index, and target the real cross-lingual RRF dilution (`dense-only 48.16` vs `RRF 12.80`) plus the identifier-emphasis fusion candidate (`58.08`) in the next measured ranking experiment.
 - Revert: keep `sdc-v2` as the active dev set (`sdc-v2` is untouched).
-- Links: [`2026-12-01-sdc-v3-q1/report.md`](../benchmarks/results/2026-12-01-sdc-v3-q1/report.md), `bench/qrels/sdc/sdc-v3/`, D-0151.
+- Links: [`2026-12-01-sdc-v3-q1/report.md`](../../benchmarks/results/2026-12-01-sdc-v3-q1/report.md), `bench/qrels/sdc/sdc-v3/`, D-0151.
 
 ### D-0168 — This run delivers a Windows 1.0 release candidate; WP-8.3 stays a 1.0 target (2026-12-01)
 - By: `vibe:orchestrator`, no work package: scope, ADR-0029
@@ -1264,7 +1264,7 @@ Entry format:
 - Revert: restore ADR-0050 and SPEC-0012 v0.5, re-add `ProviderKind::Cuda`,
   `Backend::Cuda`, and the CUDA pack rows; no data migration is needed because
   no CUDA vectors or indices exist.
-- Links: [ADR-0053](../adr/0053-webgpu-replaces-cuda.md), SPEC-0012 v0.6,
+- Links: [ADR-0053](../../adr/0053-webgpu-replaces-cuda.md), SPEC-0012 v0.6,
   SPEC-0013 v0.8, SPEC-0014 v0.6, plan WP-5.10/5.11/6.8/7.12.
 
 ### D-0158 — ONNX Runtime 1.32 and `ort` 2.0.0-rc.15 are the WebGPU runtime pair (2026-11-30)
@@ -1347,7 +1347,7 @@ Entry format:
 - Options: an engine-owned dwell versus the desktop commit module; clear-all with or without confirmation; record a filter change at admission versus on dwell or open/reveal; group repeated queries versus one row each; Escape cancels search versus closing History first; delete when the turn-off dialog opens versus only on confirm.
 - Chosen: the desktop module owns the 2 s dwell (SPEC-0014 §7.6 Q1). Clear asks; one-row delete does not (Q2). Enter, Search, and Retry record on admission; a filter change waits for dwell or open/reveal (Q3). No grouping (Q4). Escape closes History or its dialog before it cancels search (Q5). Opening the turn-off dialog stops recording and does not delete; cancel keeps every entry and resumes recording; only confirm calls `set_search_history_enabled(false)` (Q6, R76).
 - Revert: move the dwell into the engine, or delete history when the turn-off dialog opens.
-- Links: [PR #138](https://github.com/bgeneto/seeky/pull/138), [ADR-0045](../adr/0045-local-search-history.md) decisions 3, 4, and 6, [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) §3.3 and §7.6
+- Links: [PR #138](https://github.com/bgeneto/seeky/pull/138), [ADR-0045](../../adr/0045-local-search-history.md) decisions 3, 4, and 6, [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) §3.3 and §7.6
 
 ### D-0154 — History filter encoding, ids, and time (2026-11-30)
 - By: acceptance reviewer llm:grok@2026-11-30, WP-7.10
@@ -1355,7 +1355,7 @@ Entry format:
 - Options: omit folder scope; store absolute paths; store canonical filter JSON with `root_id` and `relative_prefix` only. Reused rowids versus `AUTOINCREMENT` and decimal id strings. Calendar months versus 180 × 86,400 seconds.
 - Chosen: canonical filter JSON with no absolute path (SPEC-0002 §11.7 Q4); `AUTOINCREMENT` and decimal strings (Q6); UTC Unix milliseconds and a strict 180 × 86,400-second cutoff, with no query-length cap (Q7, Q8).
 - Revert: a superseding spec change for any one of those choices.
-- Links: [PR #138](https://github.com/bgeneto/seeky/pull/138), [ADR-0045](../adr/0045-local-search-history.md) decisions 1, 2, and 5, [SPEC-0002](../specs/SPEC-0002-engine-api.md) §11
+- Links: [PR #138](https://github.com/bgeneto/seeky/pull/138), [ADR-0045](../../adr/0045-local-search-history.md) decisions 1, 2, and 5, [SPEC-0002](../../specs/SPEC-0002-engine-api.md) §11
 
 ### D-0153 — Unknown `search.history.enabled` is not a wipe (2026-11-30)
 - By: acceptance reviewer llm:grok@2026-11-30, WP-7.10
@@ -1363,7 +1363,7 @@ Entry format:
 - Options: treat any value other than absent or `1` as off and wipe on open; skip retention for that value; record nothing, leave the key, do not wipe, and still age- and cap-evict on open.
 - Chosen: the third. `record_search` returns `Ok(None)` and writes nothing; the key is unchanged; open does not take the R56 wipe and still age- and cap-evicts with the R55 mechanism; `search_history_enabled()` returns false and the Settings switch shows off (SPEC-0002 R54, R56, §11.7 Q5; SPEC-0014 R76).
 - Revert: treat that value as `0`, including the open-path wipe.
-- Links: [PR #138](https://github.com/bgeneto/seeky/pull/138), [ADR-0045](../adr/0045-local-search-history.md) decisions 5 and 6, [SPEC-0002](../specs/SPEC-0002-engine-api.md) §11, [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R76
+- Links: [PR #138](https://github.com/bgeneto/seeky/pull/138), [ADR-0045](../../adr/0045-local-search-history.md) decisions 5 and 6, [SPEC-0002](../../specs/SPEC-0002-engine-api.md) §11, [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) R76
 
 ### D-0152 — History deletion mechanism (2026-11-30)
 - By: acceptance reviewer llm:grok@2026-11-30, WP-7.10
@@ -1371,7 +1371,7 @@ Entry format:
 - Options: process-wide `secure_delete`; plain `DELETE`; scoped `secure_delete` plus overwrite and a WAL checkpoint.
 - Chosen: scoped `secure_delete`, overwrite of `query` and `filters_json` before `DELETE`, and a WAL checkpoint, for every history removal including age and cap eviction and the open-path wipe when the key is `0` (SPEC-0002 R55, §11.7 Q3). Index writes keep `secure_delete` off.
 - Revert: a superseding spec change that names a different mechanism.
-- Links: [PR #138](https://github.com/bgeneto/seeky/pull/138), [ADR-0045](../adr/0045-local-search-history.md) decision 6, [SPEC-0002](../specs/SPEC-0002-engine-api.md) §11
+- Links: [PR #138](https://github.com/bgeneto/seeky/pull/138), [ADR-0045](../../adr/0045-local-search-history.md) decision 6, [SPEC-0002](../../specs/SPEC-0002-engine-api.md) §11
 
 ### D-0151 — New-index cross-lingual drop is `sdc-v2` pooling bias; refresh the dev pool before any routing change (2026-11-30)
 - By: maintainer-directed investigation, WP-1.1/WP-4.9
@@ -1380,14 +1380,14 @@ Entry format:
 - Options: (A) tune a cross-lingual route against stale `sdc-v2` qrels; (B) implement SPEC-0003-R34 (`condensed_ndcg_10`, `unjudged_rate_10`) and refresh/extend the `dev` judgment pool on the 8,110-document index under ADR-0026, then re-evaluate Q1/Q2 cleanly before deciding any cross-lingual route.
 - Chosen: **(B).** Tuning against stale qrels would suppress genuinely relevant newly-extracted formats. Condensed nDCG@10 and unjudged@10 are secondary diagnostics only (D-0105) and never decide a gate; the refreshed `dev` pool provides the binding Q1/Q2 evidence.
 - Revert: keep `sdc-v2` frozen and treat the 8,110-document index as incomparable to `sdc-v2`.
-- Links: [Q1 report](../benchmarks/results/2026-11-30-q1-candidates/report.md) §6.1, [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) R34, D-0105, D-0150.
+- Links: [Q1 report](../../benchmarks/results/2026-11-30-q1-candidates/report.md) §6.1, [SPEC-0003](../../specs/SPEC-0003-evaluation-harness.md) R34, D-0105, D-0150.
 
 ### D-0150 - MMR off; the identifier-emphasis fusion candidate deferred (2026-11-30)
 - By: orchestrator, WP-4.9/WP-4.7; acceptance `llm:deepseek-flash@2026-11-30` (ADR-0029)
 - Options: keep MMR `min_rel_ratio` 0.25; turn MMR off; adopt floor 0; adopt the identifier-emphasis fusion; adopt fusion + MMR off.
-- Chosen: **MMR off** ([ADR-0051](../adr/0051-progressive-ranking-default.md)), because the Q1 re-run on `sdc-v2` dev measured the 0.25 floor 1.74 points below off (paired 95 % CI [0.82, 2.83]) and 12.63 below off in `mixed_semantic_metadata`; floor 0 is byte-identical to off and the duplicate rate does not improve. The identifier-emphasis fusion candidate (56.56 at the old floor, 58.30 with MMR off) is measured but **not adopted**: ADR-0035 decision 3's single-retriever, second-`dev`-set, and S2 conditions are not demonstrated on the new index, and the new-index cross-lingual regression (45.07 → 24.63, −20.44 [−31.37, −11.09]) is an open Q2 blocker. `rrf` stays the fusion default. The schema-2 config hash moves to `0365e03e…`; the next PR needs `smoke-rebaseline: ADR-0051` and the maintainer label.
+- Chosen: **MMR off** ([ADR-0051](../../adr/0051-progressive-ranking-default.md)), because the Q1 re-run on `sdc-v2` dev measured the 0.25 floor 1.74 points below off (paired 95 % CI [0.82, 2.83]) and 12.63 below off in `mixed_semantic_metadata`; floor 0 is byte-identical to off and the duplicate rate does not improve. The identifier-emphasis fusion candidate (56.56 at the old floor, 58.30 with MMR off) is measured but **not adopted**: ADR-0035 decision 3's single-retriever, second-`dev`-set, and S2 conditions are not demonstrated on the new index, and the new-index cross-lingual regression (45.07 → 24.63, −20.44 [−31.37, −11.09]) is an open Q2 blocker. `rrf` stays the fusion default. The schema-2 config hash moves to `0365e03e…`; the next PR needs `smoke-rebaseline: ADR-0051` and the maintainer label.
 - Revert: supersede ADR-0051 and set `DiversityConfig::default().enabled = true`; no stored state changes.
-- Links: [ADR-0051](../adr/0051-progressive-ranking-default.md), [Q1 report](../benchmarks/results/2026-11-30-q1-candidates/report.md), [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) v0.3, plan §15.3 WP-4.9.
+- Links: [ADR-0051](../../adr/0051-progressive-ranking-default.md), [Q1 report](../../benchmarks/results/2026-11-30-q1-candidates/report.md), [SPEC-0010](../../specs/SPEC-0010-ranking-pipeline.md) v0.3, plan §15.3 WP-4.9.
 
 
 ### D-0149 — OCR lines are recognized independently (2026-11-30)
@@ -1396,7 +1396,7 @@ Entry format:
 - Options: batch lines the way the reference runtime does (a line's padding, and therefore its text, depends on its neighbours); recognize each line on its own.
 - Chosen: recognize each line on its own. SPEC-0009-R9 requires identical text and line order for the same pixels, and a neighbour-dependent batch breaks that. Parity holds against the reference runtime at batch size 1. A later batch size is allowed only as a measured Stage B change that keeps that parity.
 - Revert: a superseding measurement plus an ADR if a batched decoder is adopted.
-- Links: [PR #133](https://github.com/bgeneto/seeky/pull/133), [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md) R9, [ADR-0049](../adr/0049-cpu-ocr-default-ppocrv6-tiny.md)
+- Links: [PR #133](https://github.com/bgeneto/seeky/pull/133), [SPEC-0009](../../specs/SPEC-0009-ocr-asset-pack.md) R9, [ADR-0049](../../adr/0049-cpu-ocr-default-ppocrv6-tiny.md)
 
 ### D-0148 — R63 is not a maintainer hard stop (2026-11-30)
 - By: maintainer, WP-7.6, SPEC-0014-R63
@@ -1411,8 +1411,8 @@ Entry format:
   the shell command. An acceptance reviewer accepts it under ADR-0029, and the
   work then goes engine → shell → Settings toggle.
 - Revert: put the row back in the plan §16 maintainer queue.
-- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) §4.8.1, §7.4 Q3;
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R6
+- Links: [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) §4.8.1, §7.4 Q3;
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md) R6
 
 ### D-0147 — F-1: network (UNC/device) roots are refused (2026-11-30)
 - By: maintainer, WP-8.4, ADR-0029 (hard stop: privacy policy under P3)
@@ -1424,10 +1424,10 @@ Entry format:
   (Windows contacts the server during canonicalization). They return a typed
   error with a localized message. Any later support for network folders needs
   its own ADR, an explicit opt-in, and a UI warning.
-  [ADR-0052](../adr/0052-network-roots-are-refused.md) records the rule.
+  [ADR-0052](../../adr/0052-network-roots-are-refused.md) records the rule.
 - Revert: a superseding ADR that defines the opt-in.
-- Links: [security review](../validation/h1-security-review.md) F-1, D-0142,
-  [poc audit](../validation/poc-conformance-audit.md) A15
+- Links: [security review](../../validation/h1-security-review.md) F-1, D-0142,
+  [poc audit](../../validation/poc-conformance-audit.md) A15
 
 ### D-0146 — First asset publish: licence confirmed, published from the maintainer's machine (2026-11-30)
 - By: maintainer, WP-2.12/WP-6.4, SPEC-0013-R32, ADR-0042, ADR-0043
@@ -1447,8 +1447,8 @@ Entry format:
   they publish the draft `assets-stable-2026.12.01` release and merge the
   manifest PR. The workflow is fixed separately.
 - Revert: delete the draft release; no manifest is merged.
-- Links: [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md),
-  [ADR-0043](../adr/0043-default-text-embedding-model.md),
+- Links: [ADR-0042](../../adr/0042-pinned-asset-manifest-on-github-releases.md),
+  [ADR-0043](../../adr/0043-default-text-embedding-model.md),
   `crates/seeky-provision/manifests/stable.json`
 
 ### D-0145 — Delegated acceptance of SPEC-0012 v0.5, SPEC-0013 v0.7, and SPEC-0014 v0.5 (CUDA wave) (2026-11-30)
@@ -1457,7 +1457,7 @@ Entry format:
 - Options: accept under ADR-0029; reject and return to CU1 for revision; escalate to maintainer.
 - Chosen: **Accepted** (`Accepted (delegated: llm:gemini-4-neon@2026-11-30, ADR-0029)`). All eight acceptance criteria and all six CUDA-wave hard-reject checks pass with zero violations: parity tolerances and single-space rules are untouched, CUDA is never default/required/fixed-priority in `Auto`, no NVIDIA file downloads or loads without recorded `vendor_user_accepted` terms acceptance, no NVIDIA file is published on a Seeky release, `PATH`/`LD_LIBRARY_PATH` are never read or mutated, hardware detection never downloads automatically, every new/amended requirement has EARS syntax and a named §6.1 test, ORT 1.22.0 / CUDA 12.x / cuDNN 9.x are pinned, and PoC CUDA strings are retired.
 - Revert: reopen the affected spec section in a new revision or supersede via ADR.
-- Links: [PR #134](https://github.com/bgeneto/seeky/pull/134), [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md), [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md) v0.5, [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) v0.7, [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) v0.5
+- Links: [PR #134](https://github.com/bgeneto/seeky/pull/134), [ADR-0050](../../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md), [SPEC-0012](../../specs/SPEC-0012-execution-providers-and-npu.md) v0.5, [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md) v0.7, [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) v0.5
 
 ### D-0144 — Preloading NVIDIA shared libraries from the asset cache without PATH or LD_LIBRARY_PATH (2026-11-30)
 - By: worker (Lane CU1) and orchestrator, SPEC-0012 v0.5
@@ -1465,7 +1465,7 @@ Entry format:
 - Options: (A) mutate `PATH`/`LD_LIBRARY_PATH` at startup (violates SPEC-0012-R2); (B) require a system-installed CUDA Toolkit (rejected by ADR-0050); (C) install all extracted NVIDIA shared libraries in the app-controlled asset cache and preload each by exact absolute path in topological dependency order inside one audited `unsafe` module in `seeky-infer` using `libloading` (already in the workspace lockfile via `ort`), retaining the handles for the process lifetime (`RTLD_NOW | RTLD_GLOBAL` on Linux x64 and absolute-path module loading on Windows x64) before registering the CUDA EP.
 - Chosen: option (C), because it preserves SPEC-0012-R2's zero-environment-mutation invariant, requires no new dependency, and works deterministically on both Windows x64 and Linux x64. WP-5.8 proves the topological order with a hardware-free unit test and proves real registration without environment mutation in an `hw-tests` test on Windows.
 - Revert: replace the preload module in `seeky-infer` with another OS-specific loader strategy (such as `AddDllDirectory` on Windows / `RPATH=$ORIGIN` on Linux) and amend SPEC-0012-R32 and §5.15.
-- Links: [PR #134](https://github.com/bgeneto/seeky/pull/134), [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md), [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md) v0.5 (R32, §5.15)
+- Links: [PR #134](https://github.com/bgeneto/seeky/pull/134), [ADR-0050](../../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md), [SPEC-0012](../../specs/SPEC-0012-execution-providers-and-npu.md) v0.5 (R32, §5.15)
 
 ### D-0143 - GPU acceleration enters 1.0 as an opt-in CUDA pack (2026-11-30)
 - By: maintainer (recorded by an agent), ADR-0050
@@ -1485,7 +1485,7 @@ Entry format:
   longer bind and SPEC-0012/0013/0014 get revisions through lane CU1.
 - Revert: a superseding ADR that restores ADR-0038 decision 1, removes the
   WP-5.8/5.9/6.7/7.11 rows, and puts the freeze back (SPEC-0012 R23/R24).
-- Links: [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md),
+- Links: [ADR-0050](../../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md),
   plan §7 Phase 5/6/7 and §16 item 11, agent-briefs §10.
 
 ### D-0142 - Hardening harnesses land; the fuzz budget is not spent (2026-11-30)
@@ -1504,8 +1504,8 @@ Entry format:
   roots outright vs an explicit opt-in ADR) in the maintainer queue; F-2/F-3
   need core/store source changes in a later wave.
 - Revert: none; the tests and harness are additive.
-- Links: [security review](../validation/h1-security-review.md),
-  [poc audit](../validation/poc-conformance-audit.md) A15-A17,
+- Links: [security review](../../validation/h1-security-review.md),
+  [poc audit](../../validation/poc-conformance-audit.md) A15-A17,
   [PR #131](https://github.com/bgeneto/seeky/pull/131)
 
 ### D-0141 - ADR-0046 accepted; the BM25 carrier is the query-time one (2026-11-30)
@@ -1522,8 +1522,8 @@ Entry format:
   silent fallback on the identifier expression, which PR #132 fixed.
 - Revert: remove `search_with_bm25`, `Bm25Parameters` and the one call site; no
   stored state changes.
-- Links: [ADR-0046](../adr/0046-bm25-parameters-with-the-query.md),
-  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) R34, PR #127, PR #132
+- Links: [ADR-0046](../../adr/0046-bm25-parameters-with-the-query.md),
+  [SPEC-0010](../../specs/SPEC-0010-ranking-pipeline.md) R34, PR #127, PR #132
 
 ### D-0140 - ADR-0048 accepted; the stack is final for 1.0 (2026-11-30)
 - By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, recorded by the orchestrator
@@ -1537,8 +1537,8 @@ Entry format:
   remains a disclosed finding with a paired slice bootstrap owed; Q2 is claimed
   only on categories. No locked budget or default value changed.
 - Revert: supersede ADR-0048; the stack ADRs return to provisional.
-- Links: [ADR-0048](../adr/0048-1-0-default-stack-confirmed-on-dev.md),
-  [Stage C report](../benchmarks/results/2026-11-30-stage-c-dev/report.md),
+- Links: [ADR-0048](../../adr/0048-1-0-default-stack-confirmed-on-dev.md),
+  [Stage C report](../../benchmarks/results/2026-11-30-stage-c-dev/report.md),
   ADR-0047
 
 ### D-0166 - Appendix A lists every light-markup variant; no user list (2026-11-30)
@@ -1555,7 +1555,7 @@ Entry format:
   Excluded on purpose: binaries, archives, media, databases, `env`,
   `ini`/`cfg`/`conf`/`properties`, `ipynb`, `svg`.
 - Revert: remove the v0.6 rows from Appendix A and `SUPPORTED_EXTENSIONS`.
-- Links: [SPEC-0008](../specs/SPEC-0008-document-extraction.md) Appendix A
+- Links: [SPEC-0008](../../specs/SPEC-0008-document-extraction.md) Appendix A
 
 ### D-0139 - The test pool leaves the 1.0 path; Stage C runs on dev (2026-11-30)
 - By: maintainer, WP-1.7, ADR-0047
@@ -1570,7 +1570,7 @@ Entry format:
   no `pool` purpose is added, and the test pool and `sdc-v2.1` become an
   optional post-1.0 held-out audit. This resolves D-0136.
 - Revert: supersede ADR-0047 and reopen D-0136's options.
-- Links: [ADR-0047](../adr/0047-release-1-0-decides-on-dev.md), D-0136
+- Links: [ADR-0047](../../adr/0047-release-1-0-decides-on-dev.md), D-0136
 
 ### D-0138 - Identifier terms are required, and a short list is not a failed run (2026-11-30)
 - By: orchestrator, WP-4.2/WP-4.7/WP-4.9, SPEC-0010 R15, ADR-0029
@@ -1592,8 +1592,8 @@ Entry format:
   abort the whole run; the fix and the re-run are queued for the next wave.
 - Revert: restore the optional `OR` in `query::lexical_query_for`; it is one
   function and no stored state changes.
-- Links: [SPEC-0010](../specs/SPEC-0010-ranking-and-fusion.md) R15,
-  [`report.md`](../benchmarks/results/2026-11-30-q1-identifier-fix/report.md),
+- Links: [SPEC-0010](../../specs/SPEC-0010-ranking-and-fusion.md) R15,
+  [`report.md`](../../benchmarks/results/2026-11-30-q1-identifier-fix/report.md),
   [PR #130](https://github.com/bgeneto/seeky/pull/130), D-0131
 
 ### D-0137 - The reranker ships constructed but off, and its pack is outside D2 (2026-11-30)
@@ -1612,8 +1612,8 @@ Entry format:
   a CI excluding zero) and S6 ≤ 1,500 ms at 10 pairs.
 - Revert: delete the pack recipe and the construction module; the ranking
   config hash and the default path are untouched.
-- Links: [SPEC-0010](../specs/SPEC-0010-ranking-and-fusion.md) R44-R49,
-  [ADR-0037](../adr/0037-d2-default-download-350-mb.md),
+- Links: [SPEC-0010](../../specs/SPEC-0010-ranking-and-fusion.md) R44-R49,
+  [ADR-0037](../../adr/0037-d2-default-download-350-mb.md),
   [PR #129](https://github.com/bgeneto/seeky/pull/129)
 
 ### D-0136 - The test pool waits on a non-decisional pooling path (2026-11-30)
@@ -1634,7 +1634,7 @@ Entry format:
   until the maintainer picks one. The dev decisions proceed; each states that
   its confirming test run is pending `sdc-v2.1`.
 - Revert: delete this entry once the chosen option lands and the chain runs.
-- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.6,
+- Links: [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.6,
   SPEC-0003 test gate, D-0135
 
 ### D-0135 - The B0 panel keeps the RRF hybrid and the test pool is a new version (2026-11-30)
@@ -1654,8 +1654,8 @@ Entry format:
   test query is excluded per query, never graded 0 (D-0133).
 - Revert: a later Stage C/test confirmation with a paired CI excluding zero
   replaces the default and the version; neither is locked by this entry.
-- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.6,
-  [`report.md`](../benchmarks/results/2026-11-30-sdc-v2-b0/report.md), D-0119,
+- Links: [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.6,
+  [`report.md`](../../benchmarks/results/2026-11-30-sdc-v2-b0/report.md), D-0119,
   D-0133
 
 ### D-0134 - Reviewer-implicit acceptance completes the 2,313 skipped pairs (2026-11-30)
@@ -1677,7 +1677,7 @@ Entry format:
   `excluded_queries` is recorded, because the exclusion is the disclosed cause.
 - Revert: drop the completion step and re-run the classes through a targeted
   third-family pass.
-- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+- Links: [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
   D-0118, D-0133
 
 ### D-0133 - The unresolved queries leave sdc-v2 dev (2026-11-30)
@@ -1700,7 +1700,7 @@ Entry format:
   filtered pool. The exclusion is auditable and reversible.
 - Revert: re-run the pair(s) in a later set with a correct evidence contract
   and drop the exclusion rows.
-- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5/§5.6,
+- Links: [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5/§5.6,
   D-0118, D-0122
 
 ### D-0132 - The session channel carries a typed terminal failure (2026-11-30)
@@ -1710,7 +1710,7 @@ Entry format:
   given D-0103's recorded gap?
 - Options: (A) leave the gap and record it; (B) add one narrow terminal control
   message on the existing `start_search` channel.
-- Chosen: (B), [SPEC-0002](../specs/SPEC-0002-engine-api.md) v2.1:
+- Chosen: (B), [SPEC-0002](../../specs/SPEC-0002-engine-api.md) v2.1:
   `SessionMessage { Update(Box<SearchUpdate>) | Failed(SessionFailure {
   session_id, cause }) }`, untagged so an update's wire bytes stay the v1
   `SearchUpdate` (R41); `Failed` is sent exactly once, only for the active
@@ -1729,7 +1729,7 @@ Entry format:
   DTO and unknown-id behavior; the D-0103 gap returns.
 - Links: SPEC-0002 v2.1 §10.4.1/§10.4.5,
   [PR #118](https://github.com/bgeneto/seeky/pull/118), D-0103,
-  [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R27
+  [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) R27
 
 ### D-0131 - The default analyzer stays uniform; language routing is available but not adopted (2026-11-30)
 - By: worker, WP-3.9; recorded at the orchestrator level
@@ -1746,8 +1746,8 @@ Entry format:
   for a later ADR-0030 decision; mixed pt/en routing needs the §3(b)/Q15
   mechanism. Engine selection of a routed policy is a follow-up.
 - Revert: adopt a routed policy only with a bake-off that shows no pt/en loss.
-- Links: [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R16,
-  [WP-3.9 report](../benchmarks/results/2026-11-30-language-routing/),
+- Links: [SPEC-0008](../../specs/SPEC-0008-document-extraction.md) R16,
+  [WP-3.9 report](../../benchmarks/results/2026-11-30-language-routing),
   [PR #120](https://github.com/bgeneto/seeky/pull/120)
 
 ### D-0130 - Requests never set a reasoning or effort parameter (2026-11-30)
@@ -1784,7 +1784,7 @@ Entry format:
   pairs are retried once the budget changes.
 - Revert: drop the budget to 8,192 if a cost ceiling requires it; expect the
   same pairs to fail again.
-- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+- Links: [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
   [D-0120](decision-log.md), [D-0124](decision-log.md)
 
 ### D-0128 - ADR-0044 is accepted as the structured-extraction default (2026-11-30)
@@ -1795,7 +1795,7 @@ Entry format:
 - Options: (A) keep the as-built extractor until PDFium lands; (B) make
   `InProcessExtraction` the default, remove `AsBuiltExtraction`, and re-baseline
   the smoke gate under this ADR.
-- Chosen: (B), [ADR-0044](../adr/0044-structured-extraction-default.md),
+- Chosen: (B), [ADR-0044](../../adr/0044-structured-extraction-default.md),
   accepted under ADR-0029. `Engine::open` always uses `InProcessExtraction`
   (PDFium when configured); `SEEKY_CHUNK_PROFILE` selects only the benchmark
   chunk plan; `AsBuiltExtraction` is removed; classification comes from
@@ -1816,9 +1816,9 @@ Entry format:
   inverse smoke-gate change (a superseding ADR plus its
   `smoke-rebaseline: ADR-NNNN` line and the maintainer's label); record the
   evidence in the decision log.
-- Links: [ADR-0044](../adr/0044-structured-extraction-default.md),
+- Links: [ADR-0044](../../adr/0044-structured-extraction-default.md),
   [PR #111](https://github.com/bgeneto/seeky/pull/111),
-  [extraction-wiring report](../benchmarks/results/2026-11-30-extraction-wiring/report.md),
+  [extraction-wiring report](../../benchmarks/results/2026-11-30-extraction-wiring/report.md),
   D-0015
 
 ### D-0127 - The default pack declares only the deployed graph (2026-11-30)
@@ -1833,8 +1833,8 @@ Entry format:
   `5f9c543…`); the fp32 reference stays in the bake-off directory as evidence,
   and the 16-record parity check loads the deployed variant. Revert: declare
   both after the `variants[0]` preflight defect is fixed.
-- Links: [ADR-0043](../adr/0043-default-text-embedding-model.md) decision 2,
-  [B1 report](../benchmarks/results/2026-11-30-b1/report.md) §3 finding 5
+- Links: [ADR-0043](../../adr/0043-default-text-embedding-model.md) decision 2,
+  [B1 report](../../benchmarks/results/2026-11-30-b1/report.md) §3 finding 5
 
 ### D-0126 - B1 is blocked on engine wiring and the ranking control (2026-11-30)
 - By: worker, WP-2.12; recorded at the delegated acceptance
@@ -1846,8 +1846,8 @@ Entry format:
   B0-ranking control (`Engine::search_ranked`, SPEC-0010-R58, is Open), so the
   +5.15 weighted nDCG@10 is pipeline drift, not attributable to the embedder.
   Revert: re-run B1 after WP-3.4's wiring and R58 land.
-- Links: [B1 report](../benchmarks/results/2026-11-30-b1/report.md),
-  [ADR-0043](../adr/0043-default-text-embedding-model.md) decision 5
+- Links: [B1 report](../../benchmarks/results/2026-11-30-b1/report.md),
+  [ADR-0043](../../adr/0043-default-text-embedding-model.md) decision 5
 
 ### D-0125 - ADR-0043 is accepted as the provisional default text embedder (2026-11-30)
 - By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, WP-2.12 / WP-2.6
@@ -1855,7 +1855,7 @@ Entry format:
   artifact is it?
 - Options: (A) no default until Stage C on `sdc-v2`; (B) the Stage B compact
   finalist as a reversible provisional default.
-- Chosen: (B), [ADR-0043](../adr/0043-default-text-embedding-model.md),
+- Chosen: (B), [ADR-0043](../../adr/0043-default-text-embedding-model.md),
   accepted under ADR-0029: `hotchpotch/bekko-embedding-v1-a8m@c721113d`,
   deployed as the official `published_mixed` ONNX graph on CPU
   (`text_published_mixed.onnx`, 130,099,924 B, SHA-256 `5f9c543…`),
@@ -1869,10 +1869,10 @@ Entry format:
 - Revert: supersede ADR-0043 with the Stage C winner (or the maintainer's
   chosen finalist) and rebuild the index generation; the maintainer may also
   reset the ADR to Proposed (ADR-0029 decision 6).
-- Links: [ADR-0043](../adr/0043-default-text-embedding-model.md),
+- Links: [ADR-0043](../../adr/0043-default-text-embedding-model.md),
   [PR #113](https://github.com/bgeneto/seeky/pull/113),
-  [Stage A/B reports](../benchmarks/results/2026-11-28-embedding-bakeoff/),
-  [B0](../benchmarks/results/2026-11-30-baseline-b0/report.md)/[B1](../benchmarks/results/2026-11-30-b1/report.md) reports
+  [Stage A/B reports](../../benchmarks/results/2026-11-28-embedding-bakeoff),
+  [B0](../../benchmarks/results/2026-11-30-baseline-b0/report.md)/[B1](../../benchmarks/results/2026-11-30-b1/report.md) reports
 
 ### D-0124 - The adjudicator runs at medium reasoning effort under the provider's rate limit (2026-11-30)
 - By: orchestrator, WP-1.7, SPEC-0004 §5.5
@@ -1900,7 +1900,7 @@ Entry format:
   because the key does not include the request parameter.
 - Proof: 130 pool-drafter tests, including the request-body test (the field
   is absent unless configured); the run resumes at 1,061 cached decisions.
-- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+- Links: [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
   [D-0118](decision-log.md)
 
 ### D-0123 - The adjudicator deployment cooldown: keep the model, retry every 15 minutes (2026-11-30)
@@ -1929,7 +1929,7 @@ Entry format:
   log under its own identity.
 - Revert: delete the retry automation and run the command by hand; nothing
   in the cache or the log depends on the schedule.
-- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+- Links: [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
   [D-0109](decision-log.md)
 
 ### D-0122 - An unjudgeable pair is re-asked once with the document's filename (2026-11-30)
@@ -1961,7 +1961,7 @@ Entry format:
   unjudgeable and the set could not be frozen.
 - Proof: 129 pool-drafter tests, including the filename-bearing retry
   evidence and the row replacement; the retry then runs on the real log.
-- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+- Links: [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
   R24, [D-0118](decision-log.md)
 
 ### D-0121 - A fix_query reply may carry the rewrite's judgments; its pooled pairs are adjudicated (2026-11-30)
@@ -1994,8 +1994,8 @@ Entry format:
 - Proof: 127 pool-drafter tests, including a `fix_query` reply with grades
   that parses and a `fix_query` plan that selects the query's draft document
   and carries the rewrite; the offline chain then applies their decisions.
-- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
-  [prompt](../benchmarks/judgment-review-prompt.md),
+- Links: [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+  [prompt](../../benchmarks/judgment-review-prompt.md),
   [D-0116](decision-log.md), [D-0118](decision-log.md)
 
 ### D-0120 - Review and adjudication get a reasoning-sized token budget (2026-11-30)
@@ -2019,7 +2019,7 @@ Entry format:
   those queries; the reviewer prompt stays v1 (no redraft needed).
 - Revert: pass `-MaxTokens 8192` to the launcher if a smaller budget is
   required again.
-- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md),
+- Links: [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md),
   [D-0108](decision-log.md), [D-0114](decision-log.md)
 
 ### D-0119 - An adjudicated grade 2/3 must cite a positive, decided passage (2026-11-30)
@@ -2045,8 +2045,8 @@ Entry format:
   `judgments validate` both exit 0 (51,340 documents, 69,896 passages). The
   simulated artifacts were deleted; no judgment of record was written.
 - Revert: only with a different evidence rule in SPEC-0006/SPEC-0004.
-- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 5.5,
-  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md),
+- Links: [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) 5.5,
+  [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md),
   [D-0118](decision-log.md)
 
 ### D-0118 - Rejected queries are adjudicated pair by pair, never dropped (2026-11-30)
@@ -2072,8 +2072,8 @@ Entry format:
   queries skipped.
 - Revert: drop the `--rejects` log and publish nothing until a different
   answerability rule exists.
-- Links: [D-0116](decision-log.md), [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md)
-  5.5/5.6, [ADR-0026](../adr/0026-llm-assisted-judgment-drafting.md)
+- Links: [D-0116](decision-log.md), [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md)
+  5.5/5.6, [ADR-0026](../../adr/0026-llm-assisted-judgment-drafting.md)
 
 ### D-0117 - The checkout-independent order and identity work is proposed, not implemented (2026-11-30)
 - By: orchestrator, WP-1.7
@@ -2082,7 +2082,7 @@ Entry format:
   cross-rebuild comparisons; what is the rule, and may it be implemented now?
 - Options: implement the cheapest change (root-relative tie-break) immediately,
   do the full identity change now, or write the decision first.
-- Chosen: [ADR-0041](../adr/0041-checkout-independent-order-and-identity.md) is
+- Chosen: [ADR-0041](../../adr/0041-checkout-independent-order-and-identity.md) is
   Proposed with a three-part rule: same-tree/same-commit comparisons until it
   lands; tie-break by root-relative path before `doc_id`, which needs a
   SPEC-0002 R18/R41 amendment and a re-captured fixture; then
@@ -2095,9 +2095,9 @@ Entry format:
   is a schema bump. Both must be measured as their own before/after, and the
   sdc-v2 B0 is same-tree, so neither blocks it.
 - Revert: amend the Proposed ADR; nothing is implemented.
-- Links: [ADR-0041](../adr/0041-checkout-independent-order-and-identity.md),
+- Links: [ADR-0041](../../adr/0041-checkout-independent-order-and-identity.md),
   [D-0099](decision-log.md), [D-0100](decision-log.md),
-  [SPEC-0002](../specs/SPEC-0002-engine-api.md), [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  [SPEC-0002](../../specs/SPEC-0002-engine-api.md), [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md)
 
 ### D-0116 - A prompt-v1 reject is not applied to sdc-v2 without whole-corpus evidence (2026-11-30)
 - By: orchestrator, SPEC-0004 5.6/ADR-0026
@@ -2123,8 +2123,8 @@ Entry format:
   reviewer cannot remove a query on pooled-only evidence (ADR-0026).
 - Revert: apply rejects normally once SPEC-0004 defines a whole-corpus
   answerability check or a v2 reviewer prompt proves absence.
-- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 5.5/5.6,
-  [D-0109](decision-log.md), [ADR-0026](../adr/0026-llm-assisted-judgment-drafting.md)
+- Links: [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) 5.5/5.6,
+  [D-0109](decision-log.md), [ADR-0026](../../adr/0026-llm-assisted-judgment-drafting.md)
 
 ### D-0115 - The reviewer endpoint ran out of credits (HTTP 402) at 109/302 queries (2026-11-30)
 - By: orchestrator, SPEC-0004 R24
@@ -2146,7 +2146,7 @@ Entry format:
   the prompt, brief, model identity, or set changes, so the cache is reused.
 - Revert: none; re-enable the automation when the endpoint answers again.
 - Links: [D-0108](decision-log.md), [D-0109](decision-log.md),
-  [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) R24
+  [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) R24
 
 ### D-0114 - Reply parsers read inside a think block, not only outside it (2026-11-30)
 - By: orchestrator, SPEC-0004 R24/ADR-0026
@@ -2167,9 +2167,9 @@ Entry format:
   review, so the resume launcher retries it under the new parser.
 - Revert: restore `_THINK.sub` + one greedy match only if a future endpoint
   provably never emits think blocks; the review log keeps its provenance.
-- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 5.6,
+- Links: [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) 5.6,
   [D-0104](decision-log.md), [D-0109](decision-log.md),
-  [ADR-0026](../adr/0026-llm-assisted-judgment-drafting.md)
+  [ADR-0026](../../adr/0026-llm-assisted-judgment-drafting.md)
 
 ### D-0113 - `cancel()` returns false when the worker won the terminal race (2026-11-30)
 - By: orchestrator, WP-4.3/SPEC-0002-R32
@@ -2186,7 +2186,7 @@ Entry format:
   accepts any terminal otherwise.
 - Revert: only with a different terminal-arbitration design; the R32 contract
   (true = transitioned) stays.
-- Links: [SPEC-0002](../specs/SPEC-0002-engine-api.md) R32,
+- Links: [SPEC-0002](../../specs/SPEC-0002-engine-api.md) R32,
   [D-0111](decision-log.md)
 
 ### D-0112 - sdc-v2 is assembled as a split-frozen successor of sdc-v1 (2026-11-30)
@@ -2208,8 +2208,8 @@ Entry format:
 - Revert: a generator/spec change that supports pooling before freezing can
   replace the split-frozen path; the assembled rows and report stay.
 - Links: [PR #106](https://github.com/bgeneto/seeky/pull/106),
-  [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 4.7/5.6,
-  [pool-drafts README](../../bench/qrels/sdc/pool-drafts/README.md)
+  [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) 4.7/5.6,
+  [pool-drafts README](../../../bench/qrels/sdc/pool-drafts/README.md)
 
 ### D-0111 - The progressive fixtures avoid exact-score ties and accept an already-terminal cancel (2026-11-30)
 - By: orchestrator, WP-4.3
@@ -2229,7 +2229,7 @@ Entry format:
   identity fix before cross-rebuild comparisons.
 - Revert: restore the old corpus/cancel assertions only with the path-independent
   `doc_id` fix and a re-captured fixture.
-- Links: [D-0099](decision-log.md), [SPEC-0002](../specs/SPEC-0002-engine-api.md)
+- Links: [D-0099](decision-log.md), [SPEC-0002](../../specs/SPEC-0002-engine-api.md)
   R38/R41
 
 ### D-0110 - Adjudicated grades use `verified` or `adjudicated` per SPEC-0004 provenance (2026-11-30)
@@ -2255,7 +2255,7 @@ Entry format:
   original drafter, the changed rows can become `adjudicated`; the decisions do
   not change.
 - Links: [PR #108](https://github.com/bgeneto/seeky/pull/108),
-  [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 4.6/5.5,
+  [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md) 4.6/5.5,
   [D-0109](decision-log.md)
 
 ### D-0109 - The sdc-v2 review runs with prompt v1 on DeepSeek v4.1 Flash (2026-11-30)
@@ -2277,8 +2277,8 @@ Entry format:
 - Revert: a new reviewer or prompt version is a new review run over the drafts;
   the old log stays.
 - Links: [PR #105](https://github.com/bgeneto/seeky/pull/105),
-  [judgment review prompt](../benchmarks/judgment-review-prompt.md),
-  [pool-drafter README](../../tools/pool-drafter/README.md)
+  [judgment review prompt](../../benchmarks/judgment-review-prompt.md),
+  [pool-drafter README](../../../tools/pool-drafter/README.md)
 
 ### D-0108 - The sdc-v2 launcher allows 600 s per draft request (2026-11-30)
 - By: orchestrator, WP-1.7/SPEC-0004 R24
@@ -2291,7 +2291,7 @@ Entry format:
   every resume uses 600 s. No model, identity, brief, or output changes; the
   cache is the source of truth.
 - Revert: pass `-Timeout 180` on the next run.
-- Links: [pool-drafter README](../../tools/pool-drafter/README.md), D-0107
+- Links: [pool-drafter README](../../../tools/pool-drafter/README.md), D-0107
 
 ### D-0107 - The sdc-v2 draft stays on the `FUPiA`/Inkling-2-Mini backend (2026-11-30)
 - By: orchestrator, WP-1.7/SPEC-0004 R24
@@ -2309,7 +2309,7 @@ Entry format:
   The rate and the disclosure go into the morning report.
 - Revert: if the maintainer reconfigures the same model on a faster backend,
   keep the identity and re-run the remaining pairs from the cache.
-- Links: [pool-drafts README](../../bench/qrels/sdc/pool-drafts/README.md),
+- Links: [pool-drafts README](../../../bench/qrels/sdc/pool-drafts/README.md),
   D-0104
 
 ### D-0106 - The shell projects six index/provider/config surfaces through `seeky-engine` (2026-11-30)
@@ -2334,9 +2334,9 @@ Entry format:
 - Revert: when `index-event` gets a WP and a shell-reachable forwarder, add it;
   the re-exports and the six projections stay.
 - Links: [PR #103](https://github.com/bgeneto/seeky/pull/103),
-  [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) 4.8.1,
-  [SPEC-0002](../specs/SPEC-0002-engine-api.md) 10.4.5,
-  [deny.toml](../../deny.toml)
+  [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) 4.8.1,
+  [SPEC-0002](../../specs/SPEC-0002-engine-api.md) 10.4.5,
+  [deny.toml](../../../deny.toml)
 
 ### D-0104 - How the `sdc-v2` depth-20 pool is drafted and which systems enter it (2026-11-29)
 - By: maintainer decision (2026-11-29), recorded by the orchestrator, WP-1.7 / SPEC-0004 R24
@@ -2354,7 +2354,7 @@ Entry format:
      (Apache-2.0; the Hugging Face revision current on 2026-11-29, as named by
      the maintainer) served by the maintainer's own vLLM endpoint, through
      `tools/pool-drafter` and the versioned
-     [pool judgment brief](../benchmarks/pool-judgment-brief.md) v1 (ADR-0028;
+     [pool judgment brief](../../benchmarks/pool-judgment-brief.md) v1 (ADR-0028;
      `qrels-drafter` stays offline). At most 16 concurrent requests (the
      endpoint's `MAX_SEQS`). The endpoint address and key never enter the
      repository.
@@ -2381,9 +2381,9 @@ Entry format:
      separate step after review.
 - Revert: drop the drafts under `pool-drafts/` and redraft with another model
   and a new brief version; drafts are never regenerated in place after review.
-- Links: [B0 quality](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
-  [variants](../benchmarks/results/2026-11-30-baseline-b0/quality-variants.md),
-  [`tools/pool-drafter`](../../tools/pool-drafter/README.md), D-0099, D-0105
+- Links: [B0 quality](../../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
+  [variants](../../benchmarks/results/2026-11-30-baseline-b0/quality-variants.md),
+  [`tools/pool-drafter`](../../../tools/pool-drafter/README.md), D-0099, D-0105
 
 ### D-0105 — Report a judged-only secondary metric until the pool exists (2026-11-29)
 - By: orchestrator, WP-1.7
@@ -2399,7 +2399,7 @@ Entry format:
   §16, not implemented here.
 - Revert: remove the metric from SPEC-0003 and the harness; the primary is
   unaffected.
-- Links: [B0 quality §2.6](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md), D-0104
+- Links: [B0 quality §2.6](../../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md), D-0104
 
 ### D-0102 — The deployed load check is a 16-record per-kind parity subset (2026-11-30)
 - By: orchestrator, WP-1.7
@@ -2419,10 +2419,10 @@ Entry format:
   full parity report. No engine, default, config, or budget change.
 - Revert: a model whose parity fixture cannot cover both workloads at N fails
   closed and needs a larger N; the full report stays the authority.
-- Links: [R6 report](../benchmarks/results/2026-11-30-baseline-b0/r6-parity-fixture.md),
-  [B0 report](../benchmarks/results/2026-11-30-baseline-b0/report.md),
+- Links: [R6 report](../../benchmarks/results/2026-11-30-baseline-b0/r6-parity-fixture.md),
+  [B0 report](../../benchmarks/results/2026-11-30-baseline-b0/report.md),
   [PR #101](https://github.com/bgeneto/seeky/pull/101),
-  [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md)
+  [SPEC-0005](../../specs/SPEC-0005-model-manifest-and-ort-adapter.md)
 
 ### D-0103 — R46 shell semantics and the post-admission failure gap (2026-11-30)
 - By: orchestrator, WP-4.3/WP-7.3
@@ -2446,7 +2446,7 @@ Entry format:
 - Revert: when a terminal control lands, remove the local cancel inference and
   the failure limitation; the DTO and unknown-id behaviour stay.
 - Links: [PR #100](https://github.com/bgeneto/seeky/pull/100),
-  [SPEC-0002](../specs/SPEC-0002-engine-api.md) §10.4.5,
+  [SPEC-0002](../../specs/SPEC-0002-engine-api.md) §10.4.5,
   [PR #102](https://github.com/bgeneto/seeky/pull/102)
 
 ### D-0101 — The R4 walk checkpoints the store and excludes the runtime cache (2026-11-30)
@@ -2464,8 +2464,8 @@ Entry format:
   measured numbers and the corrected index-only figure.
 - Revert: a provider-specific cache that is not regenerable must be counted by
   its own row, not re-included under R4.
-- Links: [B0 report](../benchmarks/results/2026-11-30-baseline-b0/report.md),
-  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) §4.10
+- Links: [B0 report](../../benchmarks/results/2026-11-30-baseline-b0/report.md),
+  [SPEC-0003](../../specs/SPEC-0003-evaluation-harness.md) §4.10
 
 ### D-0100 - The B0 index provenance is not reconstructible from the record (2026-11-30)
 - By: orchestrator, WP-1.7
@@ -2486,9 +2486,9 @@ Entry format:
   change; the recorded B0 numbers stand as measured.
 - Revert: re-run B0 from a pinned, content-addressed tree after the sidecar
   change; the provenance rule stays.
-- Links: [variants report](../benchmarks/results/2026-11-30-baseline-b0/quality-variants.md),
-  [B0 performance](../benchmarks/results/2026-11-30-baseline-b0/report.md),
-  [B0 quality](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
+- Links: [variants report](../../benchmarks/results/2026-11-30-baseline-b0/quality-variants.md),
+  [B0 performance](../../benchmarks/results/2026-11-30-baseline-b0/report.md),
+  [B0 quality](../../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
   D-0099
 
 ### D-0099 — Equal-score order depends on the checkout path through `doc_id` (2026-11-30)
@@ -2510,8 +2510,8 @@ Entry format:
   stands as the reference.
 - Revert: re-run Q1/Q2 after the identity/tie-break fix; the recorded numbers
   stay as measured.
-- Links: [mtime report](../benchmarks/results/2026-11-30-baseline-b0/quality-mtime.md),
-  [B0 quality](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md)
+- Links: [mtime report](../../benchmarks/results/2026-11-30-baseline-b0/quality-mtime.md),
+  [B0 quality](../../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md)
 
 ### D-0098 — Phase 7 uses the plan/SPEC-0002 work-package numbering (2026-11-30)
 - By: orchestrator, SPEC-0014 v2
@@ -2529,9 +2529,9 @@ Entry format:
   SPEC-0014 v2 §2.1.
 - Revert: only by amending the plan and SPEC-0002 §10.3 together, with a new
   decision log entry.
-- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) §2.1,
-  [SPEC-0002](../specs/SPEC-0002-engine-api.md) §10.3,
-  [plan](../plans/seeky-implementation-plan.md) §7
+- Links: [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) §2.1,
+  [SPEC-0002](../../specs/SPEC-0002-engine-api.md) §10.3,
+  [plan](seeky-implementation-plan.md) §7
 
 ### D-0097 — S/I/R/D budgets are locked v1; O/V stay provisional (2026-11-30)
 - By: orchestrator; accepted by the delegated reviewer under ADR-0029
@@ -2541,7 +2541,7 @@ Entry format:
 - Options: lock at the methodology §5 values; adjust them to the B0 subset;
   lock only the budgets the B0 verifies; wait.
 - Chosen: lock S1-S6, I1-I5, R1-R6, and D1/D2 at their §5 values under
-  [ADR-0040](../adr/0040-locked-budgets-v1.md); O1-O4/V1-V5 stay provisional
+  [ADR-0040](../../adr/0040-locked-budgets-v1.md); O1-O4/V1-V5 stay provisional
   until their own Stage B; Q1-Q8 are not locked or claimed. B0 is a
   supported-subset baseline (5,589/9,000 documents, 5,829 chunks), not the
   scale verification: R1 (750 MB), R4 (4.29 GB/1M lexical and 7.77 GB/1M dense,
@@ -2551,10 +2551,10 @@ Entry format:
   (ADR-0038, 1.0 CPU-only).
 - Revert: only a superseding ADR may change a locked value; the recorded B0
   numbers stay as measured.
-- Links: [ADR-0040](../adr/0040-locked-budgets-v1.md),
-  [methodology](../benchmarks/methodology.md) §5,
-  [B0 performance](../benchmarks/results/2026-11-30-baseline-b0/report.md),
-  [B0 quality](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
+- Links: [ADR-0040](../../adr/0040-locked-budgets-v1.md),
+  [methodology](../../benchmarks/methodology.md) §5,
+  [B0 performance](../../benchmarks/results/2026-11-30-baseline-b0/report.md),
+  [B0 quality](../../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
   D-0092, D-0094
 
 ### D-0096 - The B0 variants run through the ranking config, not a hand-wired harness (2026-11-30)
@@ -2584,8 +2584,8 @@ Entry format:
   fusion kind plus an ADR and was not faked. No default or budget changes.
 - Revert: the harness change is additive and off by default; the measured
   numbers stand as recorded.
-- Links: [variants report](../benchmarks/results/2026-11-30-baseline-b0/quality-variants.md),
-  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md),
+- Links: [variants report](../../benchmarks/results/2026-11-30-baseline-b0/quality-variants.md),
+  [SPEC-0010](../../specs/SPEC-0010-ranking-pipeline.md),
   [PR #99](https://github.com/bgeneto/seeky/pull/99)
 
 ### D-0095 — The SDC generator must materialize the declared `modified_at` (2026-11-30)
@@ -2597,7 +2597,7 @@ Entry format:
   file with its declared `modified_at` (`os.utime`, integer epoch ns from the
   seed, never a clock); the corpus hash and frozen qrels are unchanged, but the
   index must be rebuilt (`file_key`/`modified_ns` change). Evidence
-  ([`quality-mtime.md`](../benchmarks/results/2026-11-30-baseline-b0/quality-mtime.md)):
+  ([`quality-mtime.md`](../../benchmarks/results/2026-11-30-baseline-b0/quality-mtime.md)):
   `mixed_semantic_metadata` nDCG@10 0.0000 -> 0.4243 (BM25-only) and 0.4177
   (PoC); 18 of 42 queries still return nothing, exclusively because their
   matching documents are odt/rtf/eml/epub/pdf (WP-3.4 extraction). On the same
@@ -2606,10 +2606,10 @@ Entry format:
   so no quality gate is claimed from it.
 - Revert: a future corpus version that stores a different declared time is a
   normal SPEC-0004 amendment, not a workaround here.
-- Links: [mtime report](../benchmarks/results/2026-11-30-baseline-b0/quality-mtime.md),
-  [B0 quality](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
-  [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md),
-  [sdc-generator](../../tools/sdc-generator/README.md),
+- Links: [mtime report](../../benchmarks/results/2026-11-30-baseline-b0/quality-mtime.md),
+  [B0 quality](../../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
+  [SPEC-0004](../../specs/SPEC-0004-sdc-corpus-and-judgments.md),
+  [sdc-generator](../../../tools/sdc-generator/README.md),
   [PR #98](https://github.com/bgeneto/seeky/pull/98)
 
 ### D-0094 — The B0 quality half is a tie on the primary metric (2026-11-30)
@@ -2627,9 +2627,9 @@ Entry format:
   independently by ADR-0040.
 - Revert: re-run after WP-3.4 coverage, the generator mtime fix, the deeper
   pool, and the WP-4.3 variants; the recorded numbers stay as measured.
-- Links: [quality half](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
-  [B0 perf report](../benchmarks/results/2026-11-30-baseline-b0/report.md),
-  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md),
+- Links: [quality half](../../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
+  [B0 perf report](../../benchmarks/results/2026-11-30-baseline-b0/report.md),
+  [SPEC-0003](../../specs/SPEC-0003-evaluation-harness.md),
   [PR #96](https://github.com/bgeneto/seeky/pull/96)
 
 ### D-0093 — The schema-2 snapshot re-baselines the WP-1.8 gate once (2026-11-30)
@@ -2640,7 +2640,7 @@ Entry format:
 - Options: one-time override under an Accepted ADR; a new baseline report; widen
   the threshold; keep a schema-1 hash in a schema-2 build.
 - Chosen: one-time override under
-  [ADR-0039](../adr/0039-config-snapshot-v2-rebaseline.md), named explicitly for
+  [ADR-0039](../../adr/0039-config-snapshot-v2-rebaseline.md), named explicitly for
   PR #95 and SPEC-0002 v2 schema 2. Only baseline-to-candidate config-hash
   equality is waived; the 1.0-point nDCG@10 ceiling, all-clean and
   repeat-equals-candidate hashes, current-`main` baseline, frozen
@@ -2654,11 +2654,11 @@ Entry format:
   a v0.6 changelog row records that reading without editing any requirement.
 - Revert: revert the smoke-gate re-baseline commit/PR and ADR-0039's
   authorization; there is no threshold to undo.
-- Links: [ADR-0039](../adr/0039-config-snapshot-v2-rebaseline.md),
-  [SPEC-0002](../specs/SPEC-0002-engine-api.md) §10/R41/§10.5.7,
+- Links: [ADR-0039](../../adr/0039-config-snapshot-v2-rebaseline.md),
+  [SPEC-0002](../../specs/SPEC-0002-engine-api.md) §10/R41/§10.5.7,
   [PR #95](https://github.com/bgeneto/seeky/pull/95),
-  [B0 report](../benchmarks/results/2026-11-30-baseline-b0/report.md),
-  [smoke-gate activation](../benchmarks/smoke-gate-activation.md)
+  [B0 report](../../benchmarks/results/2026-11-30-baseline-b0/report.md),
+  [smoke-gate activation](../../benchmarks/smoke-gate-activation.md)
 
 ### D-0092 — B0 performance is recorded on the supported-format `sdc-s` subset (2026-11-30)
 - By: orchestrator, WP-1.7
@@ -2683,9 +2683,9 @@ Entry format:
   behavior changed; the budgets ADR follows the B0 quality half.
 - Revert: re-run B0 at full `sdc-s` and `sdc-m` coverage after WP-3.4 wiring and
   the parity-fixture/R1/R4 follow-ups; the method and the recorded misses stay.
-- Links: [B0 report](../benchmarks/results/2026-11-30-baseline-b0/report.md),
-  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md),
-  [runbook](../benchmarks/wp17-perf-runbook.md)
+- Links: [B0 report](../../benchmarks/results/2026-11-30-baseline-b0/report.md),
+  [SPEC-0003](../../specs/SPEC-0003-evaluation-harness.md),
+  [runbook](../../benchmarks/wp17-perf-runbook.md)
 
 ### D-0091 — SPEC-0002 v2 accepted; progressive sessions are the v2 transport (2026-11-29)
 - By: orchestrator; accepted by the delegated reviewer under ADR-0029
@@ -2702,8 +2702,8 @@ Entry format:
   are corrected in D-0089.
 - Revert: a v2.x ADR may change the transport or budgets; v1 stays frozen.
 - Links: [PR #93](https://github.com/bgeneto/seeky/pull/93),
-  [SPEC-0002](../specs/SPEC-0002-engine-api.md) §10,
-  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md)
+  [SPEC-0002](../../specs/SPEC-0002-engine-api.md) §10,
+  [SPEC-0010](../../specs/SPEC-0010-ranking-pipeline.md)
 
 ### D-0090 — Provider settings are exposed; application waits on the infer API (2026-11-29)
 - By: orchestrator, WP-5.1
@@ -2721,8 +2721,8 @@ Entry format:
 - Revert: apply the numeric settings with the infer API change when a provider
   is measured.
 - Links: [PR #94](https://github.com/bgeneto/seeky/pull/94),
-  [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md),
-  [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)
+  [SPEC-0012](../../specs/SPEC-0012-execution-providers-and-npu.md),
+  [ADR-0038](../../adr/0038-release-1-0-cpu-only-npu-deferred.md)
 
 ### D-0089 — The architecture overview now names four emissions (2026-11-29)
 - By: orchestrator, SPEC-0002 v2 review
@@ -2736,9 +2736,9 @@ Entry format:
   ordering; no code or spec behavior changed. The SPEC-0002 v2 draft is the
   transport contract for these four points.
 - Revert: only with a SPEC-0010 revision, not by editing the overview alone.
-- Links: [overview](../architecture/overview.md),
-  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) §5.1,
-  [SPEC-0002](../specs/SPEC-0002-engine-api.md) §10
+- Links: [overview](../../architecture/overview.md),
+  [SPEC-0010](../../specs/SPEC-0010-ranking-pipeline.md) §5.1,
+  [SPEC-0002](../../specs/SPEC-0002-engine-api.md) §10
 
 ### D-0088 — MMR stays off; floor 0 is the candidate after Q7 misses (2026-11-29)
 - By: orchestrator, WP-4.9
@@ -2751,8 +2751,8 @@ Entry format:
   floor 0 is the WP-4.12 candidate; no default or rule changed.
 - Revert: none; a `sdc-v1` test and WP-4.12 decision supersede the candidate.
 - Links: [PR #89](https://github.com/bgeneto/seeky/pull/89),
-  [report](../benchmarks/results/2026-11-29-mmr/report.md),
-  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md)
+  [report](../../benchmarks/results/2026-11-29-mmr/report.md),
+  [SPEC-0010](../../specs/SPEC-0010-ranking-pipeline.md)
 
 ### D-0087 — Generations promote atomically; the deployed S5 run is still owed (2026-11-29)
 - By: orchestrator, WP-3.7
@@ -2767,8 +2767,8 @@ Entry format:
   is claimed. No default or golden changed; the smoke gate is green.
 - Revert: none; the remaining run only verifies, it does not change behavior.
 - Links: [PR #91](https://github.com/bgeneto/seeky/pull/91),
-  [report](../benchmarks/results/2026-11-29-generations/report.md),
-  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  [report](../../benchmarks/results/2026-11-29-generations/report.md),
+  [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md)
 
 ### D-0086 — The release checklist reads a committed evidence declaration (2026-11-29)
 - By: orchestrator, WP-9.2
@@ -2783,7 +2783,7 @@ Entry format:
   the spec's `check`/`--report` spellings and never signs or publishes.
 - Revert: change the input shape only with a SPEC-0015 revision.
 - Links: [PR #90](https://github.com/bgeneto/seeky/pull/90),
-  [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md)
+  [SPEC-0015](../../specs/SPEC-0015-release-packaging-and-signing.md)
 
 ### D-0085 — Capability coverage is exact per root; the poll gate runs on T1 (2026-11-29)
 - By: orchestrator, WP-6.3
@@ -2798,7 +2798,7 @@ Entry format:
   maintainer queue. R19 stays unverified until then.
 - Revert: change the budget only via the methodology/ADR, not by widening.
 - Links: [PR #88](https://github.com/bgeneto/seeky/pull/88),
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md)
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md)
 
 ### D-0084 — CUDA frozen: R23 overrides R10's GPU offer, engine selector next (2026-11-29)
 - By: orchestrator, WP-5.7
@@ -2813,8 +2813,8 @@ Entry format:
   deprecation follow-up so 1.0 does not advertise CUDA.
 - Revert: if a GPU EP returns post-1.0, a new ADR reopens the offer.
 - Links: [PR #86](https://github.com/bgeneto/seeky/pull/86),
-  [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md),
-  [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)
+  [ADR-0016](../../adr/0016-cpu-first-npu-ready-execution.md),
+  [ADR-0038](../../adr/0038-release-1-0-cpu-only-npu-deferred.md)
 
 ### D-0083 — BM25 k1/b tuning is blocked by FTS5's compiled-in scorer (2026-11-29)
 - By: orchestrator, WP-4.6
@@ -2831,8 +2831,8 @@ Entry format:
 - Revert: implement a parameterized scorer with the generation build key when
   the lexical Stage B or Tantivy adoption justifies it.
 - Links: [PR #83](https://github.com/bgeneto/seeky/pull/83),
-  [report](../benchmarks/results/2026-11-29-length-bias/report.md),
-  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md)
+  [report](../../benchmarks/results/2026-11-29-length-bias/report.md),
+  [SPEC-0010](../../specs/SPEC-0010-ranking-pipeline.md)
 
 ### D-0082 - EP library size: measure on T1, then a budget row by ADR (2026-11-29)
 - By: maintainer (recorded by `llm:claude-opus-5-5@claude-opus-5-5`)
@@ -2844,8 +2844,8 @@ Entry format:
   in 1.0, so the measurement covers the GPU-tier EP libraries per platform
   first; NPU EPs are measured when that work resumes. Agent task (plan §16).
 - Revert: drop the plan item; the libraries stay reported without a ceiling.
-- Links: [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md) §7 Q3,
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §7 Q8
+- Links: [SPEC-0012](../../specs/SPEC-0012-execution-providers-and-npu.md) §7 Q3,
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md) §7 Q8
 
 ### D-0081 — Release 1.0 ships CPU-only (2026-11-29)
 - By: maintainer (recorded by `llm:claude-opus-5-5@claude-opus-5-5`)
@@ -2856,7 +2856,7 @@ Entry format:
   P2 remains an architectural rule. ADR-0038; vision §7 moves NPU acceleration
   to the deferred list (maintainer-authorized vision edit).
 - Revert: supersede ADR-0038 and restore the vision line and Phase 5 exit.
-- Links: [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)
+- Links: [ADR-0038](../../adr/0038-release-1-0-cpu-only-npu-deferred.md)
 
 ### D-0080 — D2 raised to 350 MB (2026-11-29)
 - By: maintainer (recorded by `llm:claude-opus-5-5@claude-opus-5-5`)
@@ -2867,7 +2867,7 @@ Entry format:
   unchanged.
 - Revert: supersede ADR-0037 and restore 250 MB in methodology §5.3, plan §1,
   and SPEC-0013.
-- Links: [ADR-0037](../adr/0037-d2-default-download-350-mb.md), D-0026, D-0076
+- Links: [ADR-0037](../../adr/0037-d2-default-download-350-mb.md), D-0026, D-0076
 
 ### D-0079 — Snippet config shape is v2; the smoke-gate hash stays stable (2026-11-29)
 - By: orchestrator, WP-4.10
@@ -2883,8 +2883,8 @@ Entry format:
 - Revert: if the gate later starts hashing `RankingConfig`, re-baseline through
   the ADR-gated `--allow-config-change` path, never by widening the threshold.
 - Links: [PR #84](https://github.com/bgeneto/seeky/pull/84),
-  [SPEC-0011](../specs/SPEC-0011-snippet-engine.md),
-  [smoke runbook](../benchmarks/smoke-gate-activation.md)
+  [SPEC-0011](../../specs/SPEC-0011-snippet-engine.md),
+  [smoke runbook](../../benchmarks/smoke-gate-activation.md)
 
 ### D-0078 — Q4 passes on the collapsible-only metric; both are default report metrics (2026-11-29)
 - By: orchestrator, WP-4.5/WP-4.12
@@ -2899,8 +2899,8 @@ Entry format:
   The threshold-12 simhash control is deterministic after PR #85's sort fix.
 - Revert: drop the metrics from defaults only with a SPEC-0003 change.
 - Links: [PR #85](https://github.com/bgeneto/seeky/pull/85),
-  [report](../benchmarks/results/2026-11-29-near-duplicates/report.md),
-  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md)
+  [report](../../benchmarks/results/2026-11-29-near-duplicates/report.md),
+  [SPEC-0003](../../specs/SPEC-0003-evaluation-harness.md)
 
 ### D-0077 - Q4 gate definition versus SPEC-0010-R29 (2026-11-29)
 - By: maintainer, WP-4.5 escalation (recorded by `llm:claude-opus-5-5@claude-opus-5-5`)
@@ -2916,9 +2916,9 @@ Entry format:
   SPEC-0010 §6, and the new SPEC-0003-R33 (Open, `seeky-eval`). Threshold,
   split, tier, and baseline are unchanged.
 - Revert: supersede ADR-0036 and restore the methodology Q4 row.
-- Links: [ADR-0036](../adr/0036-q4-gate-counts-collapsible-duplicates.md),
+- Links: [ADR-0036](../../adr/0036-q4-gate-counts-collapsible-duplicates.md),
   [PR #81](https://github.com/bgeneto/seeky/pull/81),
-  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) R33
+  [SPEC-0003](../../specs/SPEC-0003-evaluation-harness.md) R33
 
 ### D-0076 — Stage B recommends `bekko-a8m`; no default yet (2026-11-29)
 - By: orchestrator, WP-2.6
@@ -2937,7 +2937,7 @@ Entry format:
 - Revert: re-run Stage B/C with the mid tier and the fixed vector scan before
   the embedder ADR.
 - Links: [PR #82](https://github.com/bgeneto/seeky/pull/82),
-  [report](../benchmarks/results/2026-11-28-embedding-bakeoff/summary.md)
+  [report](../../benchmarks/results/2026-11-28-embedding-bakeoff/summary.md)
 
 ### D-0075 — Reranker stays enabled and fails open with no model (2026-11-29)
 - By: orchestrator, WP-4.8
@@ -2950,7 +2950,7 @@ Entry format:
   engine wiring (WP-4.3). No config hash change.
 - Revert: disable by config if a future model makes the default undesirable.
 - Links: [PR #80](https://github.com/bgeneto/seeky/pull/80),
-  [report](../benchmarks/results/2026-11-29-reranker/report.md)
+  [report](../../benchmarks/results/2026-11-29-reranker/report.md)
 
 ### D-0074 — ADR-0034 accepted: exact-f32 stays, int8-rescore is the candidate (2026-11-29)
 - By: orchestrator, WP-2.9; accepted by the delegated reviewer under ADR-0029
@@ -2965,8 +2965,8 @@ Entry format:
   3.92 GB rescoring copy. R4-vs-768 is a budget decision, not a code choice.
 - Revert: a later winning configuration supersedes the ADR with Stage B/C
   evidence.
-- Links: [ADR-0034](../adr/0034-dense-vector-index-and-quantization.md),
-  [report](../benchmarks/results/2026-11-29-vector-bakeoff/report.md)
+- Links: [ADR-0034](../../adr/0034-dense-vector-index-and-quantization.md),
+  [report](../../benchmarks/results/2026-11-29-vector-bakeoff/report.md)
 
 ### D-0073 — ADR-0033 accepted: structure 256/32 is the target recipe (2026-11-29)
 - By: orchestrator, WP-2.10; accepted by the delegated reviewer under ADR-0029
@@ -2979,8 +2979,8 @@ Entry format:
   WP-2.10 (config snapshot/re-measure), WP-2.6 Stage B (dense evidence), and
   WP-3.4/WP-3.7 (encoding detection).
 - Revert: a superseding ADR after the post-fix quality re-measure.
-- Links: [ADR-0033](../adr/0033-chunking-recipe-and-context-header.md),
-  [report](../benchmarks/results/2026-11-29-chunking-bakeoff/report.md)
+- Links: [ADR-0033](../../adr/0033-chunking-recipe-and-context-header.md),
+  [report](../../benchmarks/results/2026-11-29-chunking-bakeoff/report.md)
 
 ### D-0072 — ADR-0035 accepted: fusion stays RRF k=60 (2026-11-29)
 - By: orchestrator, WP-4.7; accepted by the delegated reviewer under ADR-0029
@@ -2992,12 +2992,12 @@ Entry format:
   with a filename weight of 0.25 are the conditional candidates to re-test
   after ADR-0031 is adopted, WP-4.3 supplies the engine environment, a dense
   channel exists, and `sdc-v1` dev/test are available. The tie and Q1/Q2
-  failures are recorded in [ADR-0035](../adr/0035-fusion-default.md); no default
+  failures are recorded in [ADR-0035](../../adr/0035-fusion-default.md); no default
   or spec change.
 - Revert: a later winning challenger supersedes the ADR; ADR-0003 is not
   superseded now.
-- Links: [ADR-0035](../adr/0035-fusion-default.md),
-  [report](../benchmarks/results/2026-11-29-fusion-bakeoff/report.md),
+- Links: [ADR-0035](../../adr/0035-fusion-default.md),
+  [report](../../benchmarks/results/2026-11-29-fusion-bakeoff/report.md),
   [PR #78](https://github.com/bgeneto/seeky/pull/78)
 
 ### D-0071 — Fusion stays equal-weight RRF after the WP-4.7 screen (2026-11-29)
@@ -3010,12 +3010,12 @@ Entry format:
   beat the baseline on nDCG (Holm p 0.027/0.015) but lose Q2 on the
   cross-lingual and filename categories, and no fusion row beats the best
   single retriever (lexical-only); the leaders are tied with lexical-only. The
-  default and config hash are unchanged; [ADR-0035](../adr/0035-fusion-default.md)
+  default and config hash are unchanged; [ADR-0035](../../adr/0035-fusion-default.md)
   is Proposed and records the tie. Re-measure with a dense channel and after
   WP-4.3.
 - Revert: none; a later winning challenger supersedes this entry.
-- Links: [report](../benchmarks/results/2026-11-29-fusion-bakeoff/report.md),
-  [ADR-0035](../adr/0035-fusion-default.md),
+- Links: [report](../../benchmarks/results/2026-11-29-fusion-bakeoff/report.md),
+  [ADR-0035](../../adr/0035-fusion-default.md),
   [PR #78](https://github.com/bgeneto/seeky/pull/78)
 
 ### D-0070 — The release record stores signature state, never key material (2026-11-29)
@@ -3033,7 +3033,7 @@ Entry format:
   decision.
 - Links: [PR #75](https://github.com/bgeneto/seeky/pull/75),
   [PR #76](https://github.com/bgeneto/seeky/pull/76),
-  [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md)
+  [SPEC-0015](../../specs/SPEC-0015-release-packaging-and-signing.md)
 
 ### D-0069 — The document layer caps passages, not documents (2026-11-29)
 - By: orchestrator, WP-4.4
@@ -3048,7 +3048,7 @@ Entry format:
   a config; that limitation is reported.
 - Revert: move the mask into diagnostics when R58 lands.
 - Links: [PR #74](https://github.com/bgeneto/seeky/pull/74),
-  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md)
+  [SPEC-0010](../../specs/SPEC-0010-ranking-pipeline.md)
 
 ### D-0068 — The smoke gate pins corpus mtimes instead of widening its threshold (2026-11-29)
 - By: orchestrator, WP-3.2
@@ -3065,7 +3065,7 @@ Entry format:
 - Revert: only with a gate redesign that removes the absolute-path filename
   match (D-0006), not by widening the threshold.
 - Links: [PR #68](https://github.com/bgeneto/seeky/pull/68),
-  [smoke runbook](../benchmarks/smoke-gate-activation.md)
+  [smoke runbook](../../benchmarks/smoke-gate-activation.md)
 
 ### D-0067 — Provider probing reports unknown capability and keeps Auto on CPU (2026-11-29)
 - By: orchestrator, WP-5.1
@@ -3080,7 +3080,7 @@ Entry format:
   exists but nothing can satisfy it in 1.0.
 - Revert: wire the probes and compilation in WP-5.2 with the measured parity gate.
 - Links: [PR #72](https://github.com/bgeneto/seeky/pull/72),
-  [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md)
+  [SPEC-0012](../../specs/SPEC-0012-execution-providers-and-npu.md)
 
 ### D-0066 — Query analysis never reads the filesystem (2026-11-29)
 - By: orchestrator, WP-4.2
@@ -3096,7 +3096,7 @@ Entry format:
 - Revert: none planned; pushing filters into the store would be a config/index
   change under a later spec.
 - Links: [PR #73](https://github.com/bgeneto/seeky/pull/73),
-  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md)
+  [SPEC-0010](../../specs/SPEC-0010-ranking-pipeline.md)
 
 ### D-0065 — Asset licence review is opt-in, never silent (2026-11-29)
 - By: orchestrator, WP-6.5
@@ -3110,7 +3110,7 @@ Entry format:
   the release gate can fail closed. Generation is deterministic and path-free.
 - Revert: change only with an ADR-0022 amendment and a release-gate update.
 - Links: [PR #70](https://github.com/bgeneto/seeky/pull/70),
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md)
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md)
 
 ### D-0064 — The PoC model asset and Gety paths are removed, not kept behind a flag (2026-11-29)
 - By: orchestrator, WP-6.4
@@ -3125,8 +3125,8 @@ Entry format:
 - Revert: re-introduce a bundled asset only with a new ADR and a licence/
   size decision; the removed IR is not needed by any code path.
 - Links: [PR #69](https://github.com/bgeneto/seeky/pull/69),
-  [ADR-0007](../adr/0007-temporary-lfs-model-asset.md),
-  [distribution report](../benchmarks/results/2026-11-29-distribution/summary.md)
+  [ADR-0007](../../adr/0007-temporary-lfs-model-asset.md),
+  [distribution report](../../benchmarks/results/2026-11-29-distribution/summary.md)
 
 ### D-0063 — Provisioning ships an OS-trust transport, not a bundled root store (2026-11-29)
 - By: orchestrator, WP-6.2
@@ -3144,7 +3144,7 @@ Entry format:
 - Revert: only with an ADR-0022 exception or a licence-safe root source; the
   hard stop was not waived.
 - Links: [PR #67](https://github.com/bgeneto/seeky/pull/67),
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md)
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md)
 
 ### D-0062 — WP-4.1 keeps config in core and the v1 pipeline byte-identical (2026-11-29)
 - By: orchestrator, WP-4.1
@@ -3162,7 +3162,7 @@ Entry format:
 - Revert: move the config back behind an engine projection only if a later spec
   decides core should no longer own ranking data.
 - Links: [PR #65](https://github.com/bgeneto/seeky/pull/65),
-  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md)
+  [SPEC-0010](../../specs/SPEC-0010-ranking-pipeline.md)
 
 ### D-0061 — WP-6.1 uses `ed25519-dalek` and a dependency-free publisher (2026-11-29)
 - By: orchestrator, WP-6.1
@@ -3180,7 +3180,7 @@ Entry format:
 - Revert: swap the verifier behind the `Verifier` seam if `ed25519-compact`
   clears the same vectors.
 - Links: [PR #63](https://github.com/bgeneto/seeky/pull/63),
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md)
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md)
 
 ### D-0060 — The chunker budget fix lands; 384/48 becomes viable (2026-11-29)
 - By: orchestrator, WP-3.4/WP-2.10
@@ -3196,14 +3196,14 @@ Entry format:
 - Revert: none needed; the fix removes a conformance defect and keeps the
   deployed default untouched.
 - Links: [PR #64](https://github.com/bgeneto/seeky/pull/64),
-  [ADR-0033](../adr/0033-chunking-recipe-and-context-header.md)
+  [ADR-0033](../../adr/0033-chunking-recipe-and-context-header.md)
 
 ### D-0059 — Dense vectors stay exact-f32; the access path is the defect (2026-11-29)
 - By: orchestrator, WP-2.9
 - Question: replace the exact f32 vector backend or a quantization after Stage A?
 - Options: keep exact f32, adopt `int8`/`int8-rescore`, binary+rescore, or
   USearch; and at which dimension.
-- Chosen: keep `exact-f32` for now. [ADR-0034](../adr/0034-dense-vector-index-and-quantization.md)
+- Chosen: keep `exact-f32` for now. [ADR-0034](../../adr/0034-dense-vector-index-and-quantization.md)
   (Proposed) records that the as-built backend is 454-628 ms p95 at 5-6.6k
   passages versus 0.79-3.82 ms for the same dot products over one buffer, so
   the access path is being fixed first as a defect. `int8-rescore` is the only
@@ -3213,8 +3213,8 @@ Entry format:
   remain, and no default changes before the ADR is accepted.
 - Revert: re-open the ADR with Stage B/C evidence; a measured winner supersedes
   this entry, it is not edited.
-- Links: [report](../benchmarks/results/2026-11-29-vector-bakeoff/report.md),
-  [ADR-0034](../adr/0034-dense-vector-index-and-quantization.md),
+- Links: [report](../../benchmarks/results/2026-11-29-vector-bakeoff/report.md),
+  [ADR-0034](../../adr/0034-dense-vector-index-and-quantization.md),
   [PR #62](https://github.com/bgeneto/seeky/pull/62)
 
 ### D-0058 — Chunking Stage A is a quality tie; the budget defect gates adoption (2026-11-29)
@@ -3223,7 +3223,7 @@ Entry format:
 - Options: keep the deployed 1,200/200 character window, adopt a token window,
   or adopt structure-aware chunking; and at what target.
 - Chosen: keep the deployed window now. Every paired difference is inside its
-  95 % CI, so there is no quality reason to move. [ADR-0033](../adr/0033-chunking-recipe-and-context-header.md)
+  95 % CI, so there is no quality reason to move. [ADR-0033](../../adr/0033-chunking-recipe-and-context-header.md)
   (Proposed) names structure-aware anchored chunking at 256/32 after the budget
   fix; 384/48 is rejected while 27.2 % of chunks exceed 512 real tokens. The
   overshoot is a SPEC-0008 §5.7 conformance defect (oversized sentences and
@@ -3231,8 +3231,8 @@ Entry format:
   promoted until it lands and is re-measured.
 - Revert: re-open the ADR with the post-fix numbers; if the dense evidence in
   WP-2.6 Stage B disagrees, this entry is superseded, not edited.
-- Links: [report](../benchmarks/results/2026-11-29-chunking-bakeoff/report.md),
-  [ADR-0033](../adr/0033-chunking-recipe-and-context-header.md),
+- Links: [report](../../benchmarks/results/2026-11-29-chunking-bakeoff/report.md),
+  [ADR-0033](../../adr/0033-chunking-recipe-and-context-header.md),
   [PR #59](https://github.com/bgeneto/seeky/pull/59)
 
 ### D-0057 — OCR schema is migration step 4, and `CapabilityReady` uses band 3 (2026-11-29)
@@ -3249,9 +3249,9 @@ Entry format:
   records both; no requirement text changed.
 - Revert: if the schema is renumbered before release, move the OCR tables into
   the step the budgets ADR names and update A-2 in one change.
-- Links: [SPEC-0009 v0.4](../specs/SPEC-0009-ocr-asset-pack.md),
-  [SPEC-0006 v0.4](../specs/SPEC-0006-storage-index-backends-and-generations.md),
-  [SPEC-0007 v0.5](../specs/SPEC-0007-indexing-pipeline.md),
+- Links: [SPEC-0009 v0.4](../../specs/SPEC-0009-ocr-asset-pack.md),
+  [SPEC-0006 v0.4](../../specs/SPEC-0006-storage-index-backends-and-generations.md),
+  [SPEC-0007 v0.5](../../specs/SPEC-0007-indexing-pipeline.md),
   [PR #61](https://github.com/bgeneto/seeky/pull/61)
 
 ### D-0056 — Filename matching keeps the SQL default; trigram is the candidate (2026-11-29)
@@ -3260,7 +3260,7 @@ Entry format:
 - Options: keep `sql-filename`, adopt `trigram-filename`, adopt `fts5-filename`, or wait.
 - Chosen: keep the default. The Stage A screen shows the SQL matcher loses
   ~5–6× nDCG@10 and ranks `filename_partial` at 17–29 where challengers rank
-  1–2, but the three challengers tie at n=40; [ADR-0031](../adr/0031-filename-index.md)
+  1–2, but the three challengers tie at n=40; [ADR-0031](../../adr/0031-filename-index.md)
   is accepted and names `trigram-filename` the leading candidate with
   `fts5-filename` as the lower-disk fallback. Adoption is gated on Stage B, a
   paired test, `modified` in `FileChange` (SPEC-0006 amendment), the
@@ -3268,8 +3268,8 @@ Entry format:
   The 5–6× gap stays a known Instant-stage limitation until then.
 - Revert: re-open the ADR if Stage B fails the gates, or reverse the acceptance
   if the evidence changes.
-- Links: [ADR-0031](../adr/0031-filename-index.md),
-  [report](../benchmarks/results/2026-11-29-filename-bakeoff/report.md),
+- Links: [ADR-0031](../../adr/0031-filename-index.md),
+  [report](../../benchmarks/results/2026-11-29-filename-bakeoff/report.md),
   [PR #47](https://github.com/bgeneto/seeky/pull/47)
 
 ### D-0055 — Lexical default stays FTS5; Tantivy remains a challenger (2026-11-29)
@@ -3278,14 +3278,14 @@ Entry format:
 - Options: adopt Tantivy or a different analyzer, or keep the as-built FTS5
   `unicode61 remove_diacritics 2` default.
 - Chosen: keep the default; no challenger beats it on the fixed dev screen, and
-  [ADR-0030](../adr/0030-lexical-engine-and-analyzer.md) is accepted with
+  [ADR-0030](../../adr/0030-lexical-engine-and-analyzer.md) is accepted with
   Tantivy behind the off-by-default `lexical-challenger` feature. Stage B, the
   paired path, and document-level depth stay with WP-2.7; per-language routing
   with WP-3.9; external wiring with the adopting WP. `fst`/`utf8-ranges` are
   used under the MIT arm (Unlicense is not on the allowlist).
 - Revert: re-open the ADR if Stage B shows a significant win.
-- Links: [ADR-0030](../adr/0030-lexical-engine-and-analyzer.md),
-  [report](../benchmarks/results/2026-11-29-lexical-bakeoff/report.md),
+- Links: [ADR-0030](../../adr/0030-lexical-engine-and-analyzer.md),
+  [report](../../benchmarks/results/2026-11-29-lexical-bakeoff/report.md),
   [PR #41](https://github.com/bgeneto/seeky/pull/41)
 
 ### D-0054 — Release builds unwind so extraction panics stay contained (2026-11-29)
@@ -3294,16 +3294,16 @@ Entry format:
   in-process panic isolation; the two Accepted requirements conflicted.
 - Options: keep abort and make every parser total, change the release profile to
   unwind, or adopt the same-binary worker transport now.
-- Chosen: [ADR-0032](../adr/0032-release-builds-unwind-for-extraction-isolation.md)
+- Chosen: [ADR-0032](../../adr/0032-release-builds-unwind-for-extraction-isolation.md)
   changes the release profile to `panic = "unwind"` (other values unchanged),
   SPEC-0001-R8 moves to v0.3 and §7 question 1 closes, and a non-test release
   binary proves `PanicContained`; the size/latency report is a WP-9.4 GA-gate
   deliverable, and the worker transport stays the fallback if the cost fails.
 - Revert: restore `panic = "abort"` only with a worker transport in a
   superseding ADR.
-- Links: [ADR-0032](../adr/0032-release-builds-unwind-for-extraction-isolation.md),
-  [SPEC-0001 v0.3](../specs/SPEC-0001-workspace-and-crate-boundaries.md),
-  [WP-3.5 report](../benchmarks/results/2026-11-29-extraction-hardening/report.md)
+- Links: [ADR-0032](../../adr/0032-release-builds-unwind-for-extraction-isolation.md),
+  [SPEC-0001 v0.3](../../specs/SPEC-0001-workspace-and-crate-boundaries.md),
+  [WP-3.5 report](../../benchmarks/results/2026-11-29-extraction-hardening/report.md)
 
 ### D-0053 — Extraction's memory gauge is an approximation backed by retired bytes (2026-11-29)
 - By: orchestrator, WP-3.5
@@ -3317,7 +3317,7 @@ Entry format:
   is deterministic.
 - Revert: move to the worker transport with an OS job cap, or add the
   allocator counters, when a real per-task bound is required.
-- Links: [report](../benchmarks/results/2026-11-29-extraction-hardening/report.md),
+- Links: [report](../../benchmarks/results/2026-11-29-extraction-hardening/report.md),
   [PR #58](https://github.com/bgeneto/seeky/pull/58)
 
 ### D-0052 — Fuzz budget: 12 CPU-hours per format family per month (2026-11-29)
@@ -3329,7 +3329,7 @@ Entry format:
   600-1,870 exec/s per family under ASan (1,000 exec/s conservative). The
   report owns the number; a change is a report revision, not a silent edit.
 - Revert: re-derive the budget from the first monthly run's actuals.
-- Links: [report](../benchmarks/results/2026-11-29-extraction-hardening/report.md),
+- Links: [report](../../benchmarks/results/2026-11-29-extraction-hardening/report.md),
   [PR #58](https://github.com/bgeneto/seeky/pull/58)
 
 ### D-0051 — WP-3.5 guards extraction at the engine seam (2026-11-29)
@@ -3344,7 +3344,7 @@ Entry format:
 - Revert: move the guard into the worker transport when R11's transport is
   adopted.
 - Links: [PR #58](https://github.com/bgeneto/seeky/pull/58),
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md)
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md)
 
 ### D-0050 — WP-3.6 adds `file_key` and `RenameFile` without a migration (2026-11-29)
 - By: orchestrator, WP-3.6
@@ -3358,7 +3358,7 @@ Entry format:
 - Revert: fold `RenameFile` back into `CommitFile` if the watcher stops needing
   a title/ext-only update.
 - Links: [PR #57](https://github.com/bgeneto/seeky/pull/57),
-  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md)
 
 ### D-0049 — The OS change-journal screen rejects both accelerators for 1.0 (2026-11-29)
 - By: orchestrator, WP-3.6
@@ -3371,7 +3371,7 @@ Entry format:
   `off`; no ADR and no new dependency.
 - Revert: re-screen on a platform where the journal is readable unprivileged,
   with the same I4 harness and methodology §5.
-- Links: [report](../benchmarks/results/2026-11-29-reconcile/report.md),
+- Links: [report](../../benchmarks/results/2026-11-29-reconcile/report.md),
   [PR #57](https://github.com/bgeneto/seeky/pull/57)
 
 ### D-0048 — Reconcile starts asynchronously after `Engine::open` (2026-11-29)
@@ -3385,7 +3385,7 @@ Entry format:
 - Revert: make the first open await the walk if a caller needs a fully
   reconciled snapshot at open.
 - Links: [PR #57](https://github.com/bgeneto/seeky/pull/57),
-  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md)
+  [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md)
 
 ### D-0047 — The reconcile walk keeps the whole-second skip (2026-11-29)
 - By: orchestrator, WP-3.6
@@ -3400,7 +3400,7 @@ Entry format:
 - Revert: store `modified_ns` in the file row and move both paths to it in one
   migration.
 - Links: [PR #57](https://github.com/bgeneto/seeky/pull/57),
-  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md)
+  [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md)
 
 ### D-0046 — WP-3.4 ships no new crate and vendors the Unicode tables as data (2026-11-29)
 - By: orchestrator, WP-3.4
@@ -3417,7 +3417,7 @@ Entry format:
 - Revert: swap in `unicode-normalization` and the chosen parser crates after
   an ADR-0022 screen and a `candidates.md` row at a later WP.
 - Links: [PR #55](https://github.com/bgeneto/seeky/pull/55),
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md), [NOTICE](../NOTICE.md)
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md), [NOTICE](../../NOTICE.md)
 
 ### D-0045 — The R40 ingress table stands in until SPEC-0008 Appendix A is wired (2026-11-29)
 - By: orchestrator, WP-3.1
@@ -3432,7 +3432,7 @@ Entry format:
 - Revert: delete the table and read Appendix A from `seeky-extract`'s registry
   when the engine wiring lands.
 - Links: [PR #56](https://github.com/bgeneto/seeky/pull/56),
-  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md)
+  [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md)
 
 ### D-0044 — WP-3.1 adds three read-snapshot accessors (2026-11-29)
 - By: orchestrator, WP-3.1
@@ -3445,7 +3445,7 @@ Entry format:
 - Revert: fold them back into an existing read if the scheduler stops needing
   the path-scoped and per-file views.
 - Links: [PR #56](https://github.com/bgeneto/seeky/pull/56),
-  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md)
 
 ### D-0043 — WP-3.1 adds a non-terminal `DeferJob` write for backoff (2026-11-29)
 - By: orchestrator, WP-3.1
@@ -3458,7 +3458,7 @@ Entry format:
   writer path.
 - Revert: remove `DeferJob` when R10's backoff moves into the job row update.
 - Links: [PR #56](https://github.com/bgeneto/seeky/pull/56),
-  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md)
+  [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md)
 
 ### D-0042 - The OCR language rule and the amendment gate before WP-3.8 (2026-11-29)
 - By: orchestrator, WP-2.11 / WP-3.8; recorded at the delegated acceptance of SPEC-0009
@@ -3477,8 +3477,8 @@ Entry format:
   and a new entry names this one. No index migration is needed: language is
   metadata and no passage or vector is keyed on it.
 - Links: [PR #48](https://github.com/bgeneto/seeky/pull/48),
-  [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md) R15, R-f, §7.1 A-5;
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) v0.4
+  [SPEC-0009](../../specs/SPEC-0009-ocr-asset-pack.md) R15, R-f, §7.1 A-5;
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md) v0.4
 
 ### D-0041 — OCR provenance, job reporting, and the OS component live in SPEC-0006/0007/0013 (2026-11-29)
 - By: orchestrator, WP-3.8; recorded at the delegated acceptance of SPEC-0009
@@ -3501,10 +3501,10 @@ Entry format:
 - Revert: drop the two tables (content only; no reindex), revert the event field
   and trigger, and remove the capability identity. None of it changes an
   Accepted ADR.
-- Links: [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
-  v0.4, [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) v0.5,
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) v0.4,
-  [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md) R1, R19, R21, R28, §7.1
+- Links: [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  v0.4, [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md) v0.5,
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md) v0.4,
+  [SPEC-0009](../../specs/SPEC-0009-ocr-asset-pack.md) R1, R19, R21, R28, §7.1
   A-2/A-3/A-4
 
 ### D-0040 — The `OcrEngine` v1.1 extension: identity, optional descriptor, required detail (2026-11-29)
@@ -3528,8 +3528,8 @@ Entry format:
   carries the changelog row.
 - Revert: a SPEC-0005 v1.2 that restores a required `descriptor()` only if a
   manifest-backed OS adapter ever exists; no index changes either way.
-- Links: [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) v1.1,
-  [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md) R7, R8, R19, §7.1 A-1
+- Links: [SPEC-0005](../../specs/SPEC-0005-model-manifest-and-ort-adapter.md) v1.1,
+  [SPEC-0009](../../specs/SPEC-0009-ocr-asset-pack.md) R7, R8, R19, §7.1 A-1
 
 ### D-0039 — Delegated acceptance of SPEC-0009 v0.3 (2026-11-29)
 - By: `llm:deepseek-flash@2026-11-29` (acceptance reviewer, ADR-0029); records written by the Lane P14 author
@@ -3541,18 +3541,18 @@ Entry format:
   against §6.1, the ADR-0021 transcriber split, the OS capability identity, the
   event/schema ownership moves, and the pending GPU measurement. The status line
   is exactly `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; the
-  header and the [specs index](../specs/README.md#index) row are set in this
+  header and the [specs index](../../specs/README.md#index) row are set in this
   commit, the version stays 0.3, and no requirement text changed. No default OCR
   model, default-on state, or GPU pack is selected: WP-3.8's bake-off and ADR own
   them, and the §7.1 amendments gate its first commit.
 - Revert: restore `Draft` in the
-  [SPEC-0009 header](../specs/SPEC-0009-ocr-asset-pack.md) and the specs index,
+  [SPEC-0009 header](../../specs/SPEC-0009-ocr-asset-pack.md) and the specs index,
   and add a superseding entry that names this one; no code exists yet, so
   nothing else changes.
 - Links: [PR #48](https://github.com/bgeneto/seeky/pull/48), the approval comment
   [issuecomment-7252288693](https://github.com/bgeneto/seeky/pull/48#issuecomment-7252288693),
-  [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md),
-  [ADR-0029](../adr/0029-autonomous-agent-operation.md)
+  [SPEC-0009](../../specs/SPEC-0009-ocr-asset-pack.md),
+  [ADR-0029](../../adr/0029-autonomous-agent-operation.md)
 
 ### D-0038 — The static `release.json` "update manifest" and the WebView2 Evergreen prerequisite (2026-11-29)
 - By: `llm:deepseek-flash` (Lane P16 spec author), WP-9.1; recorded at the delegated acceptance
@@ -3572,11 +3572,11 @@ Entry format:
 - Revert: add the signed-updater ADR and extend the trust boundary before any
   app fetch, or bundle WebView2 under a D1 budget ADR; R3, R6, R20, Q1, and §5.2
   change together.
-- Links: [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md) R3, R6,
+- Links: [SPEC-0015](../../specs/SPEC-0015-release-packaging-and-signing.md) R3, R6,
   R20, §2, §5.2, §7 Q1/Q8;
-  [architecture/distribution-and-provisioning.md](../architecture/distribution-and-provisioning.md)
-  §10; [ADR-0008](../adr/0008-no-sidecar-no-http-api.md);
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) R15;
+  [architecture/distribution-and-provisioning.md](../../architecture/distribution-and-provisioning.md)
+  §10; [ADR-0008](../../adr/0008-no-sidecar-no-http-api.md);
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md) R15;
   [PR #51](https://github.com/bgeneto/seeky/pull/51)
 
 ### D-0037 — D2 belongs to the release checklist, D1 uses decimal bytes, and the record set is digest-linked (2026-11-29)
@@ -3597,10 +3597,10 @@ Entry format:
 - Revert: move D2 back into the `manifest` item, restore a binary MB reading for
   D1, and drop the digest links (R23, R31, §4.2, §4.4 and their tests change
   together); the D2 miss would then be reported by an item that cannot block.
-- Links: [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md) R5, R7,
+- Links: [SPEC-0015](../../specs/SPEC-0015-release-packaging-and-signing.md) R5, R7,
   R23, R31, §4.2, §4.4, §6.2, §7 Q6/Q7;
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §6.2, R6, R28;
-  [methodology](../benchmarks/methodology.md) §5.3; [PR #51](https://github.com/bgeneto/seeky/pull/51)
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md) §6.2, R6, R28;
+  [methodology](../../benchmarks/methodology.md) §5.3; [PR #51](https://github.com/bgeneto/seeky/pull/51)
 
 ### D-0036 — Per-build provenance in `builds[]` and `config_hash` as the evaluation-snapshot digest (2026-11-29)
 - By: `llm:deepseek-flash` (Lane P16 spec author), WP-9.1; recorded at the delegated acceptance
@@ -3619,8 +3619,8 @@ Entry format:
 - Revert: collapse provenance back into one block and drop the per-build
   reproducibility field; R7, R10, R11, §4.2, and the related tests change
   together, and R23 loses its per-build comparison.
-- Links: [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md) §4.2,
-  R7, R10, R11, R23; [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) §4.9,
+- Links: [SPEC-0015](../../specs/SPEC-0015-release-packaging-and-signing.md) §4.2,
+  R7, R10, R11, R23; [SPEC-0003](../../specs/SPEC-0003-evaluation-harness.md) §4.9,
   R16; [PR #51](https://github.com/bgeneto/seeky/pull/51)
 
 ### D-0035 — The release-trust helper in `seeky-provision` and the build-emitted `trusted-keys.json` (2026-11-29)
@@ -3647,8 +3647,8 @@ Entry format:
   verifier in the Python tool (renaming R29's rule and removing
   `trusted-keys.json` from the record) or move the helper to a different
   non-shipping tool; R17, R29, §4.9, §4.7, and R31 change together.
-- Links: [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md) §4.9,
-  R17, R29, §7 Q11; [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md)
+- Links: [SPEC-0015](../../specs/SPEC-0015-release-packaging-and-signing.md) §4.9,
+  R17, R29, §7 Q11; [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md)
   §4.1, R2, R3; [PR #51](https://github.com/bgeneto/seeky/pull/51)
 
 ### D-0034 — Delegated acceptance of SPEC-0015 v0.4 (2026-11-29)
@@ -3662,16 +3662,16 @@ Entry format:
   `builds[]` record shape, the checklist's D2 item, and the digest-linked release
   set. The status line is exactly
   `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; the header and
-  the [specs index](../specs/README.md#index) row are set in this commit, the
+  the [specs index](../../specs/README.md#index) row are set in this commit, the
   version stays 0.4, and no requirement text changed. WP-9.1 and WP-9.2 may start
   once their plan dependencies are done; the key, certificate, CI-secret, and
   first-publish actions stay `[human]` (SPEC-0015 §6.4).
-- Revert: restore `Draft` in the [SPEC-0015 header](../specs/SPEC-0015-release-packaging-and-signing.md)
+- Revert: restore `Draft` in the [SPEC-0015 header](../../specs/SPEC-0015-release-packaging-and-signing.md)
   and the specs index, and add a superseding entry that names this one; no code
   exists yet, so nothing else changes.
 - Links: [PR #51](https://github.com/bgeneto/seeky/pull/51),
   [SPEC-0015 approval](https://github.com/bgeneto/seeky/pull/51#issuecomment-7252223530),
-  [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md) §8
+  [SPEC-0015](../../specs/SPEC-0015-release-packaging-and-signing.md) §8
 
 ### D-0033 — SPEC-0006 read-side fields and the SPEC-0011 `snippets.*` shape bump are follow-up revisions (2026-11-29)
 - By: `llm:deepseek-flash` (Lane P15 spec author), WP-4.5, WP-4.10; recorded at the delegated acceptance
@@ -3687,9 +3687,9 @@ Entry format:
   lands, SPEC-0010 R30/R31 make the absence a counted no-op.
 - Revert: fold the fields into the owning documents now and withdraw the
   follow-up notes from SPEC-0010 §7 Q2 and SPEC-0011 §4.2/§7 Q3.
-- Links: [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) §4.2, §7 Q2, R30/R31;
-  [SPEC-0011](../specs/SPEC-0011-snippet-engine.md) §4.2, §7 Q3;
-  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md);
+- Links: [SPEC-0010](../../specs/SPEC-0010-ranking-pipeline.md) §4.2, §7 Q2, R30/R31;
+  [SPEC-0011](../../specs/SPEC-0011-snippet-engine.md) §4.2, §7 Q3;
+  [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md);
   [PR #49](https://github.com/bgeneto/seeky/pull/49)
 
 ### D-0032 — S6 takes precedence over the 10-pair floor; dense calibration runs in the retriever; length correction ships off (2026-11-29)
@@ -3709,8 +3709,8 @@ Entry format:
 - Revert: restore the previous §4.2/§5.5 text; the WP-4.8 report must then confirm
   the precedence before any implementation relies on it, and enabling a length
   correction needs its report and a Q2 check.
-- Links: [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) R35, R38, R44, §5.5,
-  §7 Q13; [ADR-0027](../adr/0027-progressive-reranking-budget.md);
+- Links: [SPEC-0010](../../specs/SPEC-0010-ranking-pipeline.md) R35, R38, R44, §5.5,
+  §7 Q13; [ADR-0027](../../adr/0027-progressive-reranking-budget.md);
   [PR #49](https://github.com/bgeneto/seeky/pull/49)
 
 ### D-0031 — Exact-slice snippets use character spans with one char-to-byte conversion; the §6.2 metrics are the adoption gate (2026-11-29)
@@ -3726,8 +3726,8 @@ Entry format:
   become the WP-4.10 adoption gate (R28) and are proposed to SPEC-0003 §4.4.
 - Revert: move the conversion into the extractor/store and change every offset
   consumer; withdrawing the metrics would leave the scorer bake-off unmeasurable.
-- Links: [SPEC-0011](../specs/SPEC-0011-snippet-engine.md) R33, §6.2, §7 Q1;
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md);
+- Links: [SPEC-0011](../../specs/SPEC-0011-snippet-engine.md) R33, §6.2, §7 Q1;
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md);
   [PR #50](https://github.com/bgeneto/seeky/pull/50)
 
 ### D-0030 — RankingConfig lives in seeky-core; the v1 config snapshot stays frozen; search_ranked is the ablation path (2026-11-29)
@@ -3749,7 +3749,7 @@ Entry format:
 - Revert: move the types back to `seeky-search`, fold the ranking hash into the v1
   snapshot, and withdraw R58 and the v1.2 request; `seeky-bench` loses the
   ablation data path.
-- Links: [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) §4.2, §4.5, R1, R4,
+- Links: [SPEC-0010](../../specs/SPEC-0010-ranking-pipeline.md) §4.2, §4.5, R1, R4,
   R58, §7 Q3; [PR #49](https://github.com/bgeneto/seeky/pull/49)
 
 ### D-0029 — Delegated acceptance of SPEC-0010 v0.2 and SPEC-0011 v0.2 (2026-11-29)
@@ -3794,7 +3794,7 @@ Entry format:
   value, if an opt-in GPU pack lands, or if an EP's terms become clear enough to
   admit; withdraw the SPEC-0005 v1.1 proposal and relax R16 in the same change.
 - Links: [PR #45](https://github.com/bgeneto/seeky/pull/45),
-  [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md) §3.4, §3.6,
+  [SPEC-0012](../../specs/SPEC-0012-execution-providers-and-npu.md) §3.4, §3.6,
   §5.12, §7 Q1/Q2/Q9/Q11
 
 ### D-0027 — One write path for assets; keys and the bucket stay maintainer-only (2026-11-29)
@@ -3815,7 +3815,7 @@ Entry format:
 - Revert: move the publisher or grant upload rights only through a new ADR, and
   never by widening a client credential.
 - Links: [PR #46](https://github.com/bgeneto/seeky/pull/46),
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §2, §6.3,
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md) §2, §6.3,
   §7 Q9; R5, R26, R32
 
 ### D-0026 — D2 is missed; the budget decision is escalated, not waived (2026-11-29)
@@ -3834,7 +3834,7 @@ Entry format:
 - Revert: none needed; when a selected set fits D2 or the budgets ADR lands,
   record the number and the report that proves it.
 - Links: [PR #46](https://github.com/bgeneto/seeky/pull/46),
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §6.2, §7 Q4,
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md) §6.2, §7 Q4,
   R6, R28; `docs/benchmarks/results/2026-11-27-ort-gate/summary.md`
 
 ### D-0025 — Ed25519 detached signatures with compile-time public keys; custody in SPEC-0015 (2026-11-29)
@@ -3853,7 +3853,7 @@ Entry format:
 - Revert: supersede with the release spec's container, keeping the
   verify-before-use ordering and the rejection of unknown keys.
 - Links: [PR #46](https://github.com/bgeneto/seeky/pull/46),
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §4.1, §7 Q2;
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md) §4.1, §7 Q2;
   R2, R3
 
 ### D-0024 — Hash-pinned `model_json`, and capability data without a v1 API change (2026-11-29)
@@ -3875,7 +3875,7 @@ Entry format:
 - Revert: embed the model manifest or move the capability surface into SPEC-0002
   only through that spec's own change with a version bump.
 - Links: [PR #46](https://github.com/bgeneto/seeky/pull/46),
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §4.1, §4.3,
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md) §4.1, §4.3,
   §4.5, §7 Q1/Q11; R18, R20, R31
 
 ### D-0023 — Delegated acceptance of SPEC-0012 v0.4 and SPEC-0013 v0.3 (2026-11-29)
@@ -3899,8 +3899,8 @@ Entry format:
   [third review](https://github.com/bgeneto/seeky/pull/45#issuecomment-7251653393);
   [PR #46](https://github.com/bgeneto/seeky/pull/46) and its
   [second review](https://github.com/bgeneto/seeky/pull/46#issuecomment-7251489509);
-  [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md) §8,
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §8
+  [SPEC-0012](../../specs/SPEC-0012-execution-providers-and-npu.md) §8,
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md) §8
 
 ### D-0022 — Ceilings are not screened at Stage A on this reference runtime (2026-11-28)
 - By: WP-2.6 worker, WP-2.6
@@ -3984,9 +3984,9 @@ Entry format:
   config, or engine behavior changed.
 - Revert: keep WP-1.2 In progress and reopen the report if the gate must
   include PDFs before the harness is accepted.
-- Links: [report](../benchmarks/results/2026-11-29-smoke-eval/report.md),
+- Links: [report](../../benchmarks/results/2026-11-29-smoke-eval/report.md),
   [PR #52](https://github.com/bgeneto/seeky/pull/52),
-  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md)
+  [SPEC-0003](../../specs/SPEC-0003-evaluation-harness.md)
 
 ### D-0017 — Delegated acceptance of SPEC-0007 v0.4 and SPEC-0008 v0.3 (2026-11-29)
 - By: orchestrator, Phase 3 (acceptance reviewer: `llm:deepseek-flash@2026-11-29`,
@@ -4021,14 +4021,14 @@ Entry format:
   Appendix B, no new `Locator` variant in v1, and the SPEC-0006 §4.2 comment
   update as a follow-up. `extract.max_failed_records` is added to SPEC-0008 §4.5
   by that integration commit.
-- Revert: set both spec headers back to `Draft` and the [specs index](../specs/README.md)
+- Revert: set both spec headers back to `Draft` and the [specs index](../../specs/README.md)
   rows accordingly, and re-open the review.
 - Links: [PR #43](https://github.com/bgeneto/seeky/pull/43),
   [SPEC-0007 review approval](https://github.com/bgeneto/seeky/pull/43#issuecomment-7251630974),
   [PR #44](https://github.com/bgeneto/seeky/pull/44),
   [SPEC-0008 review approval](https://github.com/bgeneto/seeky/pull/44#issuecomment-7251630993),
-  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md),
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md)
+  [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md),
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md)
 
 ### D-0016 — Model-independent chunking and where truncation is counted (2026-11-29)
 - By: spec author (Lane P10 revision), WP-3.4/WP-3.5 under D-0011
@@ -4051,10 +4051,10 @@ Entry format:
   it cannot observe and no SPEC-0005 amendment is needed.
 - Revert: restore the tokenizer sentence in `indexing.md` §2.4 and re-add the
   counters, which requires a SPEC-0005 contract for per-call truncation.
-- Links: [indexing.md](../architecture/indexing.md) §2.4,
-  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) R19, Q12,
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R20, R21, Q1,
-  [ADR-0018](../adr/0018-lexical-first-availability.md)
+- Links: [indexing.md](../../architecture/indexing.md) §2.4,
+  [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md) R19, Q12,
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md) R20, R21, Q1,
+  [ADR-0018](../../adr/0018-lexical-first-availability.md)
 
 ### D-0015 — Golden snapshots are versioned baselines (2026-11-29)
 - By: spec author (Lane P10 revision), SPEC-0008 Q13 under D-0011
@@ -4077,10 +4077,10 @@ Entry format:
   B1/Q13.
 - Revert: remove the §5.5 clause and restore the strict reading; WP-3.4 then
   cannot land its extraction change without a new ADR.
-- Links: [SPEC-0002](../specs/SPEC-0002-engine-api.md) §5.5, §8,
-  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md) R23,
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) Q13,
-  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) R31
+- Links: [SPEC-0002](../../specs/SPEC-0002-engine-api.md) §5.5, §8,
+  [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md) R23,
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md) Q13,
+  [SPEC-0003](../../specs/SPEC-0003-evaluation-harness.md) R31
 
 ### D-0014 — SPEC-0006 §4.5 command list: one atomic commit per data change (2026-11-29)
 - By: spec author (Lane P10 revision), SPEC-0007 Q3b under D-0011
@@ -4102,8 +4102,8 @@ Entry format:
   the replay window.
 - Revert: restore the three commands in SPEC-0006 §4.5 and SPEC-0007 §4.6, and
   keep job completion as a separate `FinishJob`.
-- Links: [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md) §4.5, §8,
-  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) §4.6, Q3b,
+- Links: [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md) §4.5, §8,
+  [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md) §4.6, Q3b,
   [PR #43 second review](https://github.com/bgeneto/seeky/pull/43#issuecomment-7251360854)
 
 ### D-0013 — WP-1.8 required check deferred to repository policy (2026-11-29)
@@ -4117,8 +4117,8 @@ Entry format:
   commits, which is a repository policy decision, not a code change; the gate
   has been green on #43/#44/#47 anyway.
 - Revert: enable the required check when the maintainer decides the bypass rule.
-- Links: [smoke-gate runbook](../benchmarks/smoke-gate-activation.md),
-  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md)
+- Links: [smoke-gate runbook](../../benchmarks/smoke-gate-activation.md),
+  [SPEC-0003](../../specs/SPEC-0003-evaluation-harness.md)
 
 ### D-0012 — Third pass for the Phase 5/6 specs (2026-11-29)
 - By: orchestrator, Phase 5/6
@@ -4134,8 +4134,8 @@ Entry format:
 - Revert: leave both specs Draft and add them to the maintainer queue.
 - Links: [PR #45 re-review](https://github.com/bgeneto/seeky/pull/45#issuecomment-7251488886),
   [PR #46 re-review](https://github.com/bgeneto/seeky/pull/46#issuecomment-7251489509),
-  [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md),
-  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md)
+  [SPEC-0012](../../specs/SPEC-0012-execution-providers-and-npu.md),
+  [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md)
 
 ### D-0011 — Third Phase 3 spec pass with delegated cross-spec amendments (2026-11-29)
 - By: orchestrator, Phase 3
@@ -4155,8 +4155,8 @@ Entry format:
   WP-3.1/WP-3.4 blocked.
 - Links: [PR #43 second review](https://github.com/bgeneto/seeky/pull/43#issuecomment-7251360854),
   [PR #44 second review](https://github.com/bgeneto/seeky/pull/44#issuecomment-7251360853),
-  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md),
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md)
+  [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md),
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md)
 
 ### D-0010 — First review rejects the Phase 3 spec drafts (2026-11-29)
 - By: orchestrator, Phase 3
@@ -4175,8 +4175,8 @@ Entry format:
   is resolved or explicitly deferred.
 - Links: [PR #43 comment](https://github.com/bgeneto/seeky/pull/43#issuecomment-7251163657),
   [PR #44 comment](https://github.com/bgeneto/seeky/pull/44#issuecomment-7251163696),
-  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md),
-  [SPEC-0008](../specs/SPEC-0008-document-extraction.md)
+  [SPEC-0007](../../specs/SPEC-0007-indexing-pipeline.md),
+  [SPEC-0008](../../specs/SPEC-0008-document-extraction.md)
 
 ### D-0009 — OCR Stage A retrieval proxy and GPU-tier boundary (2026-11-29)
 - By: orchestrator, WP-2.11
@@ -4217,9 +4217,9 @@ Entry format:
   implementation; no ADR is required, but a spec amendment is needed if the
   observable contract changes.
 - Links: [PR #40](https://github.com/bgeneto/seeky/pull/40),
-  [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) R20–R23,
-  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
-  R25–R30, [ADR-0023](../adr/0023-multimodal-ready-engine.md)
+  [SPEC-0005](../../specs/SPEC-0005-model-manifest-and-ort-adapter.md) R20–R23,
+  [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  R25–R30, [ADR-0023](../../adr/0023-multimodal-ready-engine.md)
 
 ### D-0007 — Retrieval seam placement and filename scores in WP-2.5 (2026-11-29)
 - By: orchestrator, WP-2.5
@@ -4238,7 +4238,7 @@ Entry format:
 - Revert: move the seam back to `seeky-store` only with an R20 amendment, or
   give the filename backend a calibrated score.
 - Links: [PR #39](https://github.com/bgeneto/seeky/pull/39),
-  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md)
   R20/R21/R23
 
 ### D-0006 — Smoke-gate checkout-name artifact in filename matching (2026-11-28)
@@ -4258,7 +4258,7 @@ Entry format:
 - Revert: change `filename_filtered` to match only the root-relative path and
   title, or normalize the gate's baseline/candidate checkout names.
 - Links: [PR #37](https://github.com/bgeneto/seeky/pull/37),
-  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md)
   R23, SPEC-0003 R29
 
 ### D-0005 — Bake-off Stage B/C semantics (2026-11-28)
@@ -4278,7 +4278,7 @@ Entry format:
 - Revert: add an internal multi-system loop, a multi-axis Pareto, or a
   different percentile estimator before the first confirmation run.
 - Links: [PR #36](https://github.com/bgeneto/seeky/pull/36),
-  [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) R30,
+  [SPEC-0005](../../specs/SPEC-0005-model-manifest-and-ort-adapter.md) R30,
   methodology §8.5
 
 ### D-0004 — Native OpenVINO and the test-only Gety fixture in WP-2.1 (2026-11-28)
@@ -4302,7 +4302,7 @@ Entry format:
   move the fixture discovery to an env-only helper if the inspection must
   cover test code too.
 - Links: [PR #35](https://github.com/bgeneto/seeky/pull/35),
-  [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) R6/R19,
+  [SPEC-0005](../../specs/SPEC-0005-model-manifest-and-ort-adapter.md) R6/R19,
   audit A9
 
 ### D-0003 — Bake-off Stage A dataset interchange and manifest provider metadata (2026-11-28)
@@ -4322,7 +4322,7 @@ Entry format:
 - Revert: add a shared SDC reader to `tools/model-export` and change the
   manifest defaults before the first SDC Stage A run.
 - Links: [PR #34](https://github.com/bgeneto/seeky/pull/34),
-  [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) R28/R29
+  [SPEC-0005](../../specs/SPEC-0005-model-manifest-and-ort-adapter.md) R28/R29
 
 ### D-0002 — Phase 2 wave 1 lanes and ordering (2026-11-28)
 - By: orchestrator, Phase 2
@@ -4339,8 +4339,8 @@ Entry format:
 - Revert: stop the lanes, restore their branches, and re-plan the wave in
   `agent-briefs.md` §7.
 - Links: [`agent-briefs.md`](agent-briefs.md) §7, plan §16 item 7,
-  [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md),
-  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  [SPEC-0005](../../specs/SPEC-0005-model-manifest-and-ort-adapter.md),
+  [SPEC-0006](../../specs/SPEC-0006-storage-index-backends-and-generations.md)
 
 ### D-0001 — Adopt autonomous agent operation (2026-11-28)
 - By: maintainer, with `llm:claude-opus-5-5@claude-opus-5-5`
@@ -4348,4 +4348,4 @@ Entry format:
   a short list of hard stops; remove every gate.
 - Chosen: delegate (ADR-0029), so agents build the software unattended.
 - Revert: supersede ADR-0029 and restore the stop list in `AGENTS.md` §4.
-- Links: [ADR-0029](../adr/0029-autonomous-agent-operation.md)
+- Links: [ADR-0029](../../adr/0029-autonomous-agent-operation.md)

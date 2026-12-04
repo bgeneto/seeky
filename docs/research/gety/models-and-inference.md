@@ -1,4 +1,4 @@
-> **Research note.** This is reverse-engineering context, not the active build contract. Code snippets are illustrative; Seeky is implemented in Rust/Tauri/TypeScript. See the [implementation plan](../../plans/seeky-implementation-plan.md).
+> **Research note.** This is reverse-engineering context, not the active build contract. Code snippets are illustrative; Seeky is implemented in Rust/Tauri/TypeScript. See the [implementation plan](../../archive/plans/seeky-implementation-plan.md).
 
 # 05 — Models and Inference
 
