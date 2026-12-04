@@ -12,7 +12,11 @@ import { createSearchController } from "../../src/search/controller.ts";
 import { resetHistoryGate } from "../../src/search/historyGate.ts";
 import { createSettingsController } from "../../src/settings/controller.ts";
 import { SettingsView } from "../../src/settings/SettingsView.tsx";
-import { defaultStatus, fakeDesktopTransport } from "./desktop-fixtures.ts";
+import {
+  defaultHealthView,
+  defaultStatus,
+  fakeDesktopTransport,
+} from "./desktop-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
 
 async function mountSettings(options: { searchHistoryEnabled?: boolean } = {}) {
@@ -33,6 +37,7 @@ async function mountSettings(options: { searchHistoryEnabled?: boolean } = {}) {
     createElement(SettingsView, {
       controller,
       status: defaultStatus(),
+      health: defaultHealthView(),
       preference: "system",
       onPreference: () => undefined,
       themePreference: "system",

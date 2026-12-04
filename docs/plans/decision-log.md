@@ -22,6 +22,26 @@ Entry format:
 
 ## Entries
 
+### D-0220 - Index-health reasons belong in advanced diagnostics (2026-12-04)
+
+- By: deepseek-v4.1-flash, bug fix (WP-7.4/WP-7.6 surfaces, maintainer direction)
+- Question: the Folders "Index health" card printed the partial-indexing and
+  not-indexed per-reason breakdown in warning yellow even while the index was
+  idle and healthy, so ordinary formats (encrypted files, image-only PDFs) made
+  the app look broken.
+- Options: (A) keep the reasons on the card and restyle them; (B) remove the
+  reasons entirely; (C) move the reasons into the existing Settings › Advanced
+  diagnostics disclosure and keep only neutral counts on the card.
+- Chosen: C, at the maintainer's direction. The counts answer "is my content
+  indexed?" without alarm; the reasons are diagnostic detail for someone who
+  opens the disclosure. The same shared `HealthView` feeds both surfaces, so no
+  count or reason is derived twice (SPEC-0014-R48). R36 is amended accordingly.
+- Revert: restore the two reason paragraphs in `FoldersView` and remove the
+  `settings.diagnostics.indexHealth*` section and keys.
+- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R36 v0.17,
+  `apps/desktop/tests/unit/folders-health.test.ts`,
+  `apps/desktop/tests/unit/settings-view.test.ts`
+
 ### D-0219 - Check the embedded-manifest distribution path in the release audit (2026-12-03)
 
 - By: Codex, local release audit, SPEC-0013 R15/R32 and SPEC-0015 R5.

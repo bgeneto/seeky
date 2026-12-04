@@ -109,8 +109,8 @@ more on a CPU, especially for a large folder.
 
 ## Some files were skipped
 
-The **Index health** panel reports a skipped/error count and recent extraction
-issues. Common reasons:
+The **Index health** panel reports skipped and error counts. The per-reason
+breakdown is in **Settings › Advanced diagnostics**. Common reasons:
 
 | Reason | What to do |
 |---|---|

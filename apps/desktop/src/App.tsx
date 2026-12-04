@@ -645,6 +645,7 @@ function App({ api }: { api: DesktopApi }) {
               <SettingsView
                 controller={settingsController}
                 status={status}
+                health={folders.health}
                 preference={preference}
                 onPreference={setPreference}
                 themePreference={theme.preference}

@@ -117,8 +117,8 @@ grande.
 
 ## Alguns ficheiros foram ignorados
 
-O painel **Index health** indica uma contagem de ignorados/erros e problemas
-recentes de extração. Motivos comuns:
+O painel **Index health** indica uma contagem de ignorados/erros. O detalhe por
+motivo está em **Definições › Diagnósticos avançados**. Motivos comuns:
 
 | Motivo | O que fazer |
 |---|---|

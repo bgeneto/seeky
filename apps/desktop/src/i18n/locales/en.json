@@ -282,7 +282,6 @@
     "other": "{count} issues"
   },
   "folders.health.partial": "Partially indexed",
-  "folders.health.partialReasons": "Reasons: {reasons}",
   "folders.health.partialReason": {
     "one": "{reason} ({count} file)",
     "other": "{reason} ({count} files)"
@@ -562,6 +561,12 @@
   "settings.diagnostics.action.show": "Show diagnostics",
   "settings.diagnostics.action.hide": "Hide diagnostics",
   "settings.diagnostics.unsupported": "These diagnostics come from a newer version of the engine.",
+  "settings.diagnostics.indexHealthTitle": "Index health details",
+  "settings.diagnostics.indexHealthNote": "Why some files were partially indexed or not indexed. Everything else is still searchable.",
+  "settings.diagnostics.indexHealthPartial": {
+    "one": "Partially indexed: {count} file — {reasons}",
+    "other": "Partially indexed: {count} files — {reasons}"
+  },
   "settings.diagnostics.snapshotTitle": "Configuration snapshot",
   "settings.diagnostics.schemaVersion": "Schema version",
   "settings.diagnostics.intraOpThreads": "Intra-op threads",

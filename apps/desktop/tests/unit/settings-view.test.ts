@@ -12,6 +12,7 @@ import type {
   ProvisionCapabilities,
   ThirdPartyNotices,
 } from "../../src/api/types.ts";
+import { healthView, type HealthView } from "../../src/indexing/status.ts";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import { createSettingsController } from "../../src/settings/controller.ts";
@@ -30,10 +31,12 @@ import type { Status } from "../../src/types.ts";
 import {
   defaultCapabilities,
   defaultConfigSnapshot,
+  defaultHealthView,
   defaultStatus,
   fakeDesktopTransport,
   type FakeTransportOptions,
 } from "./desktop-fixtures.ts";
+import { sampleHealth, sampleIndexStatus } from "./folders-fixtures.ts";
 import {
   CPU,
   diagnostics,
@@ -64,9 +67,14 @@ async function settle(): Promise<void> {
   });
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 async function mountSettings(
   locale: "en" | "pt" = "en",
   options: FakeTransportOptions = {},
+  health: HealthView = defaultHealthView(),
 ) {
   const fake = fakeDesktopTransport(options);
   const controller = createSettingsController(createDesktopApi(fake.transport));
@@ -76,6 +84,7 @@ async function mountSettings(
     createElement(SettingsView, {
       controller,
       status,
+      health,
       preference: "system",
       onPreference: () => undefined,
       themePreference: "system",
@@ -102,6 +111,37 @@ async function openDisclosure(): Promise<HTMLElement> {
   await userEvent.setup().click(toggle);
   await settle();
   return toggle;
+}
+
+function healthWithReasons(): HealthView {
+  return healthView(
+    sampleHealth({ last_indexed_at: 1_700_000_123 }),
+    sampleIndexStatus({
+      coverage: [
+        {
+          channel: "text",
+          generation: 7,
+          active: true,
+          files_total: 639,
+          files_complete: 506,
+          files_partial: 1,
+          files_truncated: 3,
+          truncated_reasons: [
+            { reason: "char_budget", files: 2 },
+            { reason: "memory_budget", files: 1 },
+          ],
+          files_skipped: 132,
+          skipped_reasons: [
+            { reason: "encrypted", files: 114 },
+            { reason: "empty", files: 11 },
+            { reason: "image_only", files: 7 },
+          ],
+          passages_total: 12_602,
+          passages_embedded: 12_602,
+        },
+      ],
+    }).coverage,
+  );
 }
 
 function packList(): HTMLElement {
@@ -193,6 +233,60 @@ describe("settings disclosure (SPEC-0014 R42)", () => {
     await userEvent.setup().click(reveal);
     assert.ok(screen.getByText(full));
     assert.equal(screen.queryByText("models"), null);
+  });
+});
+
+describe("index health diagnostics (SPEC-0014 R36)", () => {
+  afterEach(resetDom);
+
+  // v0.17 / D-0220: the per-reason breakdown is diagnostic detail inside the
+  // disclosure, not a warning on the Index health card.
+  test("health_reasons_are_localized_in_diagnostics", async () => {
+    const health = healthWithReasons();
+    await mountSettings("en", {}, health);
+    assert.equal(
+      screen.queryByText(/the file is encrypted/),
+      null,
+      "nothing is shown before the disclosure opens",
+    );
+    await openDisclosure();
+    assert.ok(screen.getByText("Index health details"));
+    assert.ok(
+      screen.getByText(/Why some files were partially indexed or not indexed/),
+    );
+    for (const fragment of [
+      "Partially indexed: 3 files",
+      "the character limit was reached (2 files)",
+      "the memory budget was reached (1 file)",
+      "Not indexed: 132 files",
+      "the file is encrypted (114 files)",
+      "no text was found (11 files)",
+      "an image-only file has no text layer and OCR did not run (7 files)",
+    ]) {
+      assert.ok(screen.getByText(new RegExp(escapeRegExp(fragment))), fragment);
+    }
+
+    resetDom();
+    await mountSettings("pt", {}, health);
+    await openDisclosure();
+    assert.ok(screen.getByText("Detalhes da saúde do índice"));
+    for (const fragment of [
+      "Parcialmente indexados: 3 arquivos",
+      "o limite de caracteres foi atingido (2 arquivos)",
+      "o limite de memória foi atingido (1 arquivo)",
+      "Não indexados: 132 arquivos",
+      "o arquivo está criptografado (114 arquivos)",
+      "nenhum texto foi encontrado (11 arquivos)",
+      "arquivo somente de imagem sem camada de texto e o OCR não foi executado (7 arquivos)",
+    ]) {
+      assert.ok(screen.getByText(new RegExp(escapeRegExp(fragment))), fragment);
+    }
+  });
+
+  test("health_reason_section_is_absent_without_reasons", async () => {
+    await mountSettings("en", {}, defaultHealthView());
+    await openDisclosure();
+    assert.equal(screen.queryByText("Index health details"), null);
   });
 });
 

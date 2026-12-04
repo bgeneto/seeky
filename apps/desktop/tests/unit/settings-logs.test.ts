@@ -13,7 +13,11 @@ import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import { createSettingsController } from "../../src/settings/controller.ts";
 import { SettingsView } from "../../src/settings/SettingsView.tsx";
-import { defaultStatus, fakeDesktopTransport } from "./desktop-fixtures.ts";
+import {
+  defaultHealthView,
+  defaultStatus,
+  fakeDesktopTransport,
+} from "./desktop-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
 
 async function settle(): Promise<void> {
@@ -36,6 +40,7 @@ async function mountSettings(locale: "en" | "pt", detailed = false) {
     createElement(SettingsView, {
       controller,
       status: defaultStatus(),
+      health: defaultHealthView(),
       preference: "system",
       onPreference: () => undefined,
       themePreference: "system",

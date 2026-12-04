@@ -188,8 +188,8 @@ atual, que devolve uma resposta por consulta.
   remove entradas de ficheiros que já não existem.
 - **Saúde do índice.** O painel em **Local Files** mostra se a vigilância está
   ativa, alterações pendentes, a última indexação, ficheiros ignorados e erros, e
-  problemas recentes de extração. **Cancel** interrompe a indexação depois do
-  ficheiro atual.
+  problemas de extração. **Cancel indexing** interrompe depois do ficheiro
+  atual; o detalhe por motivo está em **Definições › Diagnósticos avançados**.
 
 Renomear ou mover um ficheiro não altera o significado de um trecho, por isso uma
 renomeação não deve voltar a gerar embeddings; o índice de nomes é atualizado em

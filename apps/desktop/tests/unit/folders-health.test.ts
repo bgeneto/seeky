@@ -10,7 +10,6 @@ import { createElement } from "react";
 import { FoldersView as FoldersScreen } from "../../src/indexing/FoldersView.tsx";
 import { foldersView } from "../../src/indexing/folders.ts";
 import { healthView, progressView } from "../../src/indexing/status.ts";
-import type { CatalogLocale } from "../../src/i18n/locale.ts";
 import {
   sampleCapabilities,
   sampleHealth,
@@ -93,7 +92,6 @@ describe("index health (SPEC-0014-R36)", () => {
 
     for (const key of [
       "folders.health.partial",
-      "folders.health.partialReasons",
       "folders.health.partialReason",
     ]) {
       assert.ok(Object.hasOwn(catalog("en"), key), `en has ${key}`);
@@ -105,60 +103,78 @@ describe("index health (SPEC-0014-R36)", () => {
     );
   });
 
-  test("partial_health_reasons_are_localized", () => {
-    // The Folders health panel renders the count and each reason in the
-    // active locale, never the raw engine label (ADR-0058 decision 9).
+  test("health_panel_hides_reason_breakdown", () => {
+    // v0.17 / D-0220: the card keeps the neutral counts; the per-reason
+    // breakdown is diagnostic detail shown in Settings › Advanced diagnostics,
+    // not a warning line on a healthy index.
     const view = foldersView({
       roots: [],
       coverage: [],
-      index: partialStatus(),
+      index: sampleIndexStatus({
+        coverage: [
+          {
+            channel: "text",
+            generation: 7,
+            active: true,
+            files_total: 639,
+            files_complete: 506,
+            files_partial: 1,
+            files_truncated: 3,
+            truncated_reasons: [
+              { reason: "char_budget", files: 2 },
+              { reason: "memory_budget", files: 1 },
+            ],
+            files_skipped: 132,
+            skipped_reasons: [
+              { reason: "encrypted", files: 114 },
+              { reason: "empty", files: 11 },
+              { reason: "image_only", files: 7 },
+            ],
+            passages_total: 12_602,
+            passages_embedded: 12_602,
+          },
+        ],
+      }),
       health: sampleHealth({ last_indexed_at: 1_700_000_123 }),
       capabilities: sampleCapabilities(),
       provisioning: { assets: [], failure: null },
       pendingScope: null,
     });
-    const expected: Array<[CatalogLocale, string[]]> = [
-      [
-        "en",
-        [
-          "Partially indexed: 3",
-          "the character limit was reached (2 files)",
-          "the memory budget was reached (1 file)",
-        ],
-      ],
-      [
-        "pt",
-        [
-          "Parcialmente indexados: 3",
-          "o limite de caracteres foi atingido (2 arquivos)",
-          "o limite de memória foi atingido (1 arquivo)",
-        ],
-      ],
-    ];
-    for (const [locale, fragments] of expected) {
-      const rendered = renderLocalized(
-        createElement(FoldersScreen, {
-          view,
-          busy: false,
-          onAdd: () => undefined,
-          onRemove: () => undefined,
-          onToggleWatch: () => undefined,
-          onReindexRoot: () => undefined,
-          onReindexAll: () => undefined,
-          onCancel: () => undefined,
-          onPause: () => undefined,
-          onResume: () => undefined,
-          onFullSpeed: () => undefined,
-        }),
-        locale,
+    const rendered = renderLocalized(
+      createElement(FoldersScreen, {
+        view,
+        busy: false,
+        onAdd: () => undefined,
+        onRemove: () => undefined,
+        onToggleWatch: () => undefined,
+        onReindexRoot: () => undefined,
+        onReindexAll: () => undefined,
+        onCancel: () => undefined,
+        onPause: () => undefined,
+        onResume: () => undefined,
+        onFullSpeed: () => undefined,
+      }),
+      "en",
+    );
+    const text =
+      rendered.container.querySelector(".health-panel")?.textContent ?? "";
+    assert.ok(text.includes("Partially indexed: 3"));
+    for (const hidden of [
+      "Reasons:",
+      "the character limit was reached",
+      "the memory budget was reached",
+      "Not indexed:",
+      "the file is encrypted",
+      "no text was found",
+      "an image-only file has no text layer",
+    ]) {
+      assert.equal(
+        text.includes(hidden),
+        false,
+        `health panel has no ${hidden}`,
       );
-      const text =
-        rendered.container.querySelector(".health-panel")?.textContent ?? "";
-      for (const fragment of fragments) {
-        assert.ok(text.includes(fragment), `${locale}: ${fragment}`);
-      }
-      rendered.unmount();
     }
+    rendered.unmount();
   });
 
   test("skipped_reasons_are_counted_and_carry_localized_keys", () => {
@@ -236,85 +252,6 @@ describe("index health (SPEC-0014-R36)", () => {
     ]) {
       assert.ok(Object.hasOwn(catalog("en"), key), `en has ${key}`);
       assert.ok(Object.hasOwn(catalog("pt"), key), `pt has ${key}`);
-    }
-  });
-
-  test("skipped_health_reasons_are_localized", () => {
-    // The Folders health panel names the reason and the file count, never the
-    // raw `job_error_kind` token (SPEC-0008-R26, R29).
-    const view = foldersView({
-      roots: [],
-      coverage: [],
-      index: sampleIndexStatus({
-        coverage: [
-          {
-            channel: "text",
-            generation: 7,
-            active: true,
-            files_total: 629,
-            files_complete: 629,
-            files_partial: 0,
-            files_truncated: 0,
-            truncated_reasons: [],
-            files_skipped: 132,
-            skipped_reasons: [
-              { reason: "encrypted", files: 114 },
-              { reason: "empty", files: 11 },
-              { reason: "image_only", files: 7 },
-            ],
-            passages_total: 12_602,
-            passages_embedded: 12_602,
-          },
-        ],
-      }),
-      health: sampleHealth({ last_indexed_at: 1_700_000_123 }),
-      capabilities: sampleCapabilities(),
-      provisioning: { assets: [], failure: null },
-      pendingScope: null,
-    });
-    const expected: Array<[CatalogLocale, string[]]> = [
-      [
-        "en",
-        [
-          "Not indexed: 132 files",
-          "the file is encrypted (114 files)",
-          "no text was found (11 files)",
-          "an image-only file has no text layer and OCR did not run (7 files)",
-        ],
-      ],
-      [
-        "pt",
-        [
-          "Não indexados: 132 arquivos",
-          "o arquivo está criptografado (114 arquivos)",
-          "nenhum texto foi encontrado (11 arquivos)",
-          "arquivo somente de imagem sem camada de texto e o OCR não foi executado (7 arquivos)",
-        ],
-      ],
-    ];
-    for (const [locale, fragments] of expected) {
-      const rendered = renderLocalized(
-        createElement(FoldersScreen, {
-          view,
-          busy: false,
-          onAdd: () => undefined,
-          onRemove: () => undefined,
-          onToggleWatch: () => undefined,
-          onReindexRoot: () => undefined,
-          onReindexAll: () => undefined,
-          onCancel: () => undefined,
-          onPause: () => undefined,
-          onResume: () => undefined,
-          onFullSpeed: () => undefined,
-        }),
-        locale,
-      );
-      const text =
-        rendered.container.querySelector(".health-panel")?.textContent ?? "";
-      for (const fragment of fragments) {
-        assert.ok(text.includes(fragment), `${locale}: ${fragment}`);
-      }
-      rendered.unmount();
     }
   });
 

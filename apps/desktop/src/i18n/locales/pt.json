@@ -282,7 +282,6 @@
     "other": "{count} problemas"
   },
   "folders.health.partial": "Parcialmente indexados",
-  "folders.health.partialReasons": "Motivos: {reasons}",
   "folders.health.partialReason": {
     "one": "{reason} ({count} arquivo)",
     "other": "{reason} ({count} arquivos)"
@@ -562,6 +561,12 @@
   "settings.diagnostics.action.show": "Mostrar diagnósticos",
   "settings.diagnostics.action.hide": "Ocultar diagnósticos",
   "settings.diagnostics.unsupported": "Estes diagnósticos vêm de uma versão mais nova do motor.",
+  "settings.diagnostics.indexHealthTitle": "Detalhes da saúde do índice",
+  "settings.diagnostics.indexHealthNote": "Por que alguns arquivos foram indexados em parte ou não foram indexados. Todo o resto continua pesquisável.",
+  "settings.diagnostics.indexHealthPartial": {
+    "one": "Parcialmente indexado: {count} arquivo — {reasons}",
+    "other": "Parcialmente indexados: {count} arquivos — {reasons}"
+  },
   "settings.diagnostics.snapshotTitle": "Snapshot de configuração",
   "settings.diagnostics.schemaVersion": "Versão do esquema",
   "settings.diagnostics.intraOpThreads": "Threads intra-op",

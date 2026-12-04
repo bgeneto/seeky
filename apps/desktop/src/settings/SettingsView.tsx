@@ -21,6 +21,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { Switch } from "../components/Switch.tsx";
 import type { ThemePreference } from "../theme/theme.ts";
 import { THEME_PREFERENCES } from "../theme/theme.ts";
+import type { HealthView } from "../indexing/status.ts";
 import type { Status } from "../types.ts";
 import type { SettingsController } from "./controller.ts";
 import {
@@ -67,6 +68,12 @@ export type SettingsViewProps = {
   controller: SettingsController;
   /** The shared `Status` view model, not a settings-local derivation (R48). */
   status: Status | null;
+  /**
+   * The shared Folders health view model (R36, R48). Its per-reason breakdown
+   * is diagnostic detail and is rendered here, inside the disclosure, never
+   * as a warning on the Index health card.
+   */
+  health: HealthView;
   preference: LocalePreference;
   onPreference(preference: LocalePreference): void;
   themePreference: ThemePreference;
@@ -85,6 +92,7 @@ export type SettingsViewProps = {
 export function SettingsView({
   controller,
   status,
+  health,
   preference,
   onPreference,
   themePreference,
@@ -915,6 +923,49 @@ export function SettingsView({
                 </div>
               ))}
             </dl>
+
+            {/* R36 (v0.17): the per-reason breakdown is diagnostic detail, not
+                a warning on the Index health card. Only what the engine
+                reported is shown, through the shared `HealthView`. */}
+            {(health.partialReasons.length > 0 ||
+              health.skippedReasons.length > 0) && (
+              <>
+                <h3>{t("settings.diagnostics.indexHealthTitle")}</h3>
+                <p className="diagnostics-note">
+                  {t("settings.diagnostics.indexHealthNote")}
+                </p>
+                {health.partialReasons.length > 0 && (
+                  <p className="diagnostics-note">
+                    {t("settings.diagnostics.indexHealthPartial", {
+                      count: health.partialFiles,
+                      reasons: i18n.list(
+                        health.partialReasons.map((entry) =>
+                          t("folders.health.partialReason", {
+                            reason: t(entry.labelKey),
+                            count: entry.files,
+                          }),
+                        ),
+                      ),
+                    })}
+                  </p>
+                )}
+                {health.skippedReasons.length > 0 && (
+                  <p className="diagnostics-note">
+                    {t("folders.health.notIndexed", {
+                      count: health.filesSkipped,
+                      reasons: i18n.list(
+                        health.skippedReasons.map((entry) =>
+                          t("folders.health.notIndexedReason", {
+                            reason: t(entry.labelKey),
+                            count: entry.files,
+                          }),
+                        ),
+                      ),
+                    })}
+                  </p>
+                )}
+              </>
+            )}
 
             <div className="diagnostics-heading">
               <h3>{t("settings.paths.title")}</h3>

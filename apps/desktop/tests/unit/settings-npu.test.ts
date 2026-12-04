@@ -15,7 +15,11 @@ import { policyOptions } from "../../src/settings/providers.ts";
 import { pathRows } from "../../src/settings/status.ts";
 import { SettingsView } from "../../src/settings/SettingsView.tsx";
 import type { Status } from "../../src/types.ts";
-import { defaultStatus, fakeDesktopTransport } from "./desktop-fixtures.ts";
+import {
+  defaultHealthView,
+  defaultStatus,
+  fakeDesktopTransport,
+} from "./desktop-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
 
 function settingsStatus(overrides: Partial<Status> = {}): Status {
@@ -48,6 +52,7 @@ async function mountSettings(
     createElement(SettingsView, {
       controller,
       status,
+      health: defaultHealthView(),
       preference: "system",
       onPreference: () => undefined,
       themePreference: "system",

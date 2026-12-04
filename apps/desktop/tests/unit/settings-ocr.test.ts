@@ -11,6 +11,7 @@ import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import { createSettingsController } from "../../src/settings/controller.ts";
 import { SettingsView } from "../../src/settings/SettingsView.tsx";
 import {
+  defaultHealthView,
   defaultStatus,
   fakeDesktopTransport,
   type FakeTransportOptions,
@@ -33,6 +34,7 @@ async function mountSettings(
     createElement(SettingsView, {
       controller,
       status: options.status ?? defaultStatus(),
+      health: defaultHealthView(),
       preference: "system",
       onPreference: () => undefined,
       themePreference: "system",

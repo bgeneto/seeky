@@ -89,6 +89,12 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- Folders › Index health now shows only the neutral counts and no longer
+  prints the per-reason partial-indexing and not-indexed lines in warning
+  yellow, where a healthy index full of encrypted or image-only files read as
+  broken. The reason breakdown moved to Settings › Advanced diagnostics as
+  informational detail, shown only when the engine reports something (en and
+  pt; SPEC-0014-R36 v0.17).
 - Folders › Index health no longer shows a bare **Cancel** button beside the
   INDEXING badge, where it read as cancelling the panel. The one-shot action
   now sits with Pause/Resume/Full speed in Indexing status, is labeled

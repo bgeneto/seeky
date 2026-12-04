@@ -20,6 +20,7 @@ import {
   createSearchController,
   type SearchController,
 } from "../../src/search/controller.ts";
+import { healthView, type HealthView } from "../../src/indexing/status.ts";
 import type {
   IndexHealth,
   IndexProgress,
@@ -64,6 +65,10 @@ export function defaultStatus(overrides: Partial<Status> = {}): Status {
     health: defaultHealth(),
     ...overrides,
   };
+}
+
+export function defaultHealthView(): HealthView {
+  return healthView(defaultHealth());
 }
 
 export type FakeTransportOptions = {

@@ -348,35 +348,6 @@ export function FoldersView({
             </span>
           )}
         </div>
-        {view.health.partialReasons.length > 0 && (
-          <p className="health-partial-reasons">
-            {t("folders.health.partialReasons", {
-              reasons: i18n.list(
-                view.health.partialReasons.map((entry) =>
-                  t("folders.health.partialReason", {
-                    reason: t(entry.labelKey),
-                    count: entry.files,
-                  }),
-                ),
-              ),
-            })}
-          </p>
-        )}
-        {view.health.skippedReasons.length > 0 && (
-          <p className="health-partial-reasons">
-            {t("folders.health.notIndexed", {
-              count: view.health.filesSkipped,
-              reasons: i18n.list(
-                view.health.skippedReasons.map((entry) =>
-                  t("folders.health.notIndexedReason", {
-                    reason: t(entry.labelKey),
-                    count: entry.files,
-                  }),
-                ),
-              ),
-            })}
-          </p>
-        )}
         {view.health.indexing && view.progress && (
           <div className="health-current">
             {t(view.progress.phaseKey)}

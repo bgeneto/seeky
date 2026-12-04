@@ -173,7 +173,9 @@ build, which returns one response per query.
   longer exist.
 - **Index health.** The panel on **Local Files** shows whether watching is
   active, pending changes, the last index time, skipped files and errors, and
-  recent extraction issues. **Cancel** stops indexing after the current file.
+  extraction issues. **Cancel indexing** stops after the current file; the
+  per-reason breakdown of skipped files is in **Settings › Advanced
+  diagnostics**.
 
 Renames and moves do not change the meaning of a passage, so a rename must not
 cause the file to be re-embedded; the filename index is updated separately. This

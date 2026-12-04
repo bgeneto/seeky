@@ -21,6 +21,7 @@ import { SettingsView } from "../../src/settings/SettingsView.tsx";
 import type { Status } from "../../src/types.ts";
 import {
   defaultCapabilities,
+  defaultHealthView,
   defaultStatus,
   fakeDesktopTransport,
   type FakeTransportOptions,
@@ -76,6 +77,7 @@ async function mountSettings(
     createElement(SettingsView, {
       controller,
       status,
+      health: defaultHealthView(),
       preference: "system",
       onPreference: () => undefined,
       themePreference: "system",
