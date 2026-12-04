@@ -456,7 +456,7 @@ def checklist_evidence(commit: str) -> dict[str, object]:
             "tier": "T1",
             "locked": True,
             "measured_bytes": 11186176,
-            "threshold_bytes": 25_000_000,
+            "threshold_bytes": 200_000_000,
         }
     )
     budgets.append(

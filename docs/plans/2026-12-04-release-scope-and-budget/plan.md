@@ -14,12 +14,11 @@
 
 ## Current state
 
-- **Next:** S2.1 — `release.config.json` `installer_budget_bytes` →
-  `200000000`; update the three test expectations and add
-  `appimage_at_measured_size_passes_d1`.
-- **Work in progress:** none. Wave 1 is complete: ADR-0062 and ADR-0063 are
-  Accepted, SPEC-0015 is v0.6, SPEC-0013 is v0.9, methodology §5.3 agrees,
-  ADR-0040 is marked superseded for D1, and the index rows are updated.
+- **Next:** S2.2 — remove the Windows ARM64 include from
+  `.github/workflows/release-bundles.yml` and rewrite the Linux comment for the
+  declared Ubuntu 24.04 minimum.
+- **Work in progress:** none. Wave 1 complete; the release tool now enforces D1
+  at 200,000,000 with a measured-AppImage regression test (S2.1).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
   and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
@@ -219,7 +218,7 @@ wave.
 
 ### Wave 2 — Config, builder, docs, queue
 
-- [ ] S2.1 `tools/seeky-release/release.config.json`:
+- [x] S2.1 `tools/seeky-release/release.config.json`:
   `installer_budget_bytes` → `200000000`. Update the expectations in
   `tests/test_record.py:207` and `tests/support.py:459`, and add
   `appimage_at_measured_size_passes_d1`, which feeds the recorded 89,856,504 B
@@ -434,3 +433,8 @@ maintainer:
   superseded by ADR-0062)` and the spec index rows for SPEC-0013 v0.9 and
   SPEC-0015 v0.6 are in. **Wave 1 complete**; `spec_tests.py --check` and
   `plan_status.py --check` green. Next: S2.1.
+- 2026-12-04 — deepseek-ultrafast — S2.1: `installer_budget_bytes` is
+  200,000,000; the D1-miss test now lowers the budget through `--config` instead
+  of writing a 200 MB artifact (T: had 0 bytes free during the first run; the
+  suite is green with temp on C:). New `appimage_at_measured_size_passes_d1`.
+  Next: S2.2.
