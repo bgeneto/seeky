@@ -16,6 +16,7 @@ use crate::error::sqlite_to_store_error;
 use crate::writer::{LiveInstance, delete_unit_vectors};
 use crate::{Result, now_secs};
 use rusqlite::{Connection, OptionalExtension, params};
+use seeky_core::{Coverage, PartialReason};
 use std::collections::BTreeSet;
 
 /// One page's provenance to write (SPEC-0009 §4.3).
@@ -357,6 +358,44 @@ pub(crate) fn commit(
             ],
         )
         .map_err(sqlite_to_store_error)?;
+    }
+
+    // 4. OCR is the extraction path for an image-only file, so its coverage
+    //    follows the OCR outcome. Later reads also apply this rule to rows
+    //    written before this commit learned to update `file_coverage`.
+    let characters: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(characters), 0) FROM ocr_pages WHERE file_id = ?1",
+            params![commit.file_id],
+            |row| row.get(0),
+        )
+        .map_err(sqlite_to_store_error)?;
+    let characters = u64::try_from(characters).unwrap_or(0);
+    let coverage = match commit.outcome.as_str() {
+        "ocred" => Some(Coverage {
+            complete: true,
+            chars_indexed: characters,
+            chars_total: Some(characters),
+            pages_indexed: commit.pages_total,
+            pages_total: Some(commit.pages_total),
+            reason: None,
+            next_char: None,
+            next_page: None,
+        }),
+        "partial_ocred" => Some(Coverage {
+            complete: false,
+            chars_indexed: characters,
+            chars_total: None,
+            pages_indexed: commit.pages_ocred,
+            pages_total: Some(commit.pages_total),
+            reason: Some(PartialReason::OcrPageBudget),
+            next_char: None,
+            next_page: Some(commit.pages_ocred.saturating_add(1)),
+        }),
+        _ => None,
+    };
+    if let Some(coverage) = coverage {
+        db::write_file_coverage(conn, commit.file_id, &coverage)?;
     }
     Ok(())
 }

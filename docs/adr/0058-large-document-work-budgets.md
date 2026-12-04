@@ -266,7 +266,11 @@ hit carries the typed `partial_reason`, `Engine::document` exposes the persisted
 the desktop renders localized English/Portuguese labels with the reason in
 results, preview, and health, and
 `unchanged_lower_coverage_keeps_the_stored_version` proves that an unchanged
-file is never downgraded.
+file is never downgraded. SPEC-0008 v0.12 (D-0217) completes the health half:
+a completed OCR pass makes an image-only file complete (including a legacy
+`hard_skip` row), and files with no indexable content are counted under their
+typed `JobErrorKind` in the `files_skipped`/`skipped_reasons` breakdown instead
+of being hidden or reported as partial.
 
 ### Code and arithmetic
 

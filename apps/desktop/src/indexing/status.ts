@@ -7,6 +7,7 @@ import type {
   GovernorMode,
   GovernorStatus,
   IndexStatus,
+  JobErrorKind,
   Lane,
   LaneStatus,
   PowerSource,
@@ -336,6 +337,42 @@ export type HealthPartialReason = {
   files: number;
 };
 
+export type HealthSkippedReason = {
+  /** The engine's typed job result. */
+  reason: JobErrorKind;
+  /** The localized reason. */
+  labelKey: MessageKey;
+  /** Files with no indexable content for this reason. */
+  files: number;
+};
+
+const SKIPPED_REASON_KEYS: Record<JobErrorKind, MessageKey> = {
+  encrypted: "folders.health.skipReason.encrypted",
+  unsupported: "folders.health.skipReason.unsupported",
+  binary: "folders.health.skipReason.binary",
+  too_large: "folders.health.skipReason.tooLarge",
+  empty: "folders.health.skipReason.empty",
+  image_only: "folders.health.skipReason.imageOnly",
+  corrupt: "folders.health.skipReason.corrupt",
+  timeout: "folders.health.skipReason.timeout",
+  memory_limit: "folders.health.skipReason.memoryLimit",
+  panic: "folders.health.skipReason.panic",
+  permission_denied: "folders.health.skipReason.permissionDenied",
+  vanished: "folders.health.skipReason.vanished",
+  io: "folders.health.skipReason.io",
+  busy: "folders.health.skipReason.busy",
+  model_unavailable: "folders.health.skipReason.modelUnavailable",
+  store: "folders.health.skipReason.store",
+  inference: "folders.health.skipReason.inference",
+};
+
+/** The job result's localized key; an unknown label stays generic. */
+export function skippedReasonKey(reason: string): MessageKey {
+  return Object.hasOwn(SKIPPED_REASON_KEYS, reason)
+    ? SKIPPED_REASON_KEYS[reason as JobErrorKind]
+    : "folders.health.skipReason.unknown";
+}
+
 export type HealthView = {
   state: "no_activity" | "indexing" | "idle";
   stateKey: MessageKey;
@@ -351,6 +388,10 @@ export type HealthView = {
   partialFiles: number;
   /** Per-reason breakdown of `partialFiles` (ADR-0058 decision 9). */
   partialReasons: HealthPartialReason[];
+  /** Files with no indexable content (SPEC-0008-R26, R29). */
+  filesSkipped: number;
+  /** Per-reason breakdown of `filesSkipped`. */
+  skippedReasons: HealthSkippedReason[];
   lastIndexedAt: number | null;
   hasRecordedError: boolean;
 };
@@ -360,8 +401,8 @@ export type HealthView = {
  *
  * No `last_message`, `last_error`, `details[]`, or `current_file` value crosses
  * into the view: only counts, booleans, the timestamp, and localized keys. The
- * coverage projection supplies the active text channel's per-reason counts;
- * a missing or older projection is simply no reason line.
+ * coverage projection supplies the active text channel's partial and skipped
+ * per-reason counts; a missing or older projection is simply no reason line.
  */
 export function healthView(
   health: IndexHealth | null | undefined,
@@ -388,6 +429,23 @@ export function healthView(
     typeof extraction?.files_truncated === "number"
       ? extraction.files_truncated
       : 0;
+  const skippedReasons = (extraction?.skipped_reasons ?? [])
+    .filter(
+      (entry) =>
+        entry !== null &&
+        typeof entry.reason === "string" &&
+        Number.isInteger(entry.files) &&
+        entry.files > 0,
+    )
+    .map((entry) => ({
+      reason: entry.reason,
+      labelKey: skippedReasonKey(entry.reason),
+      files: entry.files,
+    }));
+  const filesSkipped =
+    typeof extraction?.files_skipped === "number"
+      ? extraction.files_skipped
+      : skippedReasons.reduce((sum, entry) => sum + entry.files, 0);
   if (!health) {
     return {
       state: "no_activity",
@@ -401,6 +459,8 @@ export function healthView(
       extractionIssues: 0,
       partialFiles,
       partialReasons,
+      filesSkipped,
+      skippedReasons,
       lastIndexedAt: null,
       hasRecordedError: false,
     };
@@ -429,6 +489,8 @@ export function healthView(
     extractionIssues: Array.isArray(health.details) ? health.details.length : 0,
     partialFiles,
     partialReasons,
+    filesSkipped,
+    skippedReasons,
     lastIndexedAt,
     hasRecordedError: typeof health.last_error === "string",
   };

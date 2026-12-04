@@ -49,6 +49,55 @@ describe("per-root semantic coverage (SPEC-0014-R32)", () => {
     assert.equal(skewed.ratio, 0.5);
   });
 
+  test("complete_coverage_keeps_the_percentage_visible", () => {
+    // The user asked for the percentage on every measurable row, including a
+    // complete one: the counts alone do not answer "how much % is done?".
+    const view = foldersView({
+      roots: [sampleRoot({ id: "root-1", documents: 4 })],
+      coverage: [
+        sampleCoverage({
+          root_id: "root-1",
+          generation_id: 3,
+          passages_total: 12_602,
+          passages_embedded: 12_602,
+          coverage: 1,
+        }),
+      ],
+      index: sampleIndexStatus(),
+      health: sampleHealth(),
+      capabilities: sampleCapabilities(),
+      provisioning: { assets: [], failure: null },
+      pendingScope: null,
+    });
+    renderLocalized(
+      createElement(FoldersScreen, {
+        view,
+        busy: false,
+        onAdd: () => undefined,
+        onRemove: () => undefined,
+        onToggleWatch: () => undefined,
+        onReindexRoot: () => undefined,
+        onReindexAll: () => undefined,
+        onCancel: () => undefined,
+        onPause: () => undefined,
+        onResume: () => undefined,
+        onFullSpeed: () => undefined,
+      }),
+    );
+    assert.equal(view.rows[0]?.coverage.state, "complete");
+    assert.match(
+      document.querySelector(".coverage-percent")?.textContent ?? "",
+      /100\s?%/,
+      "a complete row still shows 100 %",
+    );
+    assert.equal(
+      screen.queryByText(catalog["folders.coverage.complete"]),
+      null,
+      "the adjective stays off a complete row",
+    );
+    resetDom();
+  });
+
   test("coverage_without_a_generation_is_not_an_error", () => {
     // SPEC-0014-R32: `generation_id: null` and `coverage: 0.0` is the
     // localized "semantic not ready" state, not a failure state.

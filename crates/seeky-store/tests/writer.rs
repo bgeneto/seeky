@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use seeky_core::{Coverage, PartialReason, PartialReasonCount};
+use seeky_core::{Coverage, JobErrorKind, PartialReason, PartialReasonCount, SkippedReasonCount};
 use seeky_store::{
     ChangeSeq, FileId, GenerationId, PassageId, StoreError, TestHooks, WriteCommand,
 };
@@ -592,6 +592,79 @@ fn coverage_groups_truncated_files_by_reason() -> TestResult {
                 files: 1,
             },
         ]
+    );
+    Ok(())
+}
+
+// SPEC-0008-R26/R29: a file the fast lane skipped with no indexable content is
+// counted under its typed job result, once, and never as a partial extraction.
+#[test]
+fn coverage_counts_skipped_files_by_job_reason() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    for (name, reason) in [
+        ("encrypted.pdf", JobErrorKind::Encrypted),
+        ("empty.txt", JobErrorKind::Empty),
+    ] {
+        let path = corpus.join(name);
+        store
+            .writer()
+            .submit(WriteCommand::CommitFileWithCoverage {
+                file: file_record(&root_id, &path, name, ""),
+                passages: Vec::new(),
+                coverage: Coverage::partial(PartialReason::HardSkip),
+                jobs_done: Vec::new(),
+            })?
+            .wait()?;
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+                root_id: root_id.clone(),
+                rel_path: seeky_core::RelPath(name.to_string()),
+                lane: seeky_core::Lane::Fast,
+                trigger: seeky_core::JobTrigger::BulkScan,
+                priority: seeky_core::BAND_BULK,
+                generation: GenerationId(0),
+                enqueued_at_ms: 1,
+            }]))?
+            .wait()?;
+        let job = store
+            .read()?
+            .job_row(&root_id, name, seeky_core::Lane::Fast, GenerationId(0))?
+            .expect("the fast job row");
+        store
+            .writer()
+            .submit(WriteCommand::FinishJob {
+                id: job.id,
+                outcome: seeky_core::JobOutcome::Skipped { reason },
+            })?
+            .wait()?;
+    }
+
+    let text = store
+        .read()?
+        .coverage()?
+        .into_iter()
+        .find(|entry| entry.channel.0 == "text")
+        .expect("text coverage");
+    assert_eq!(text.files_truncated, 0, "nothing is partially extracted");
+    assert_eq!(text.files_skipped, 2);
+    assert_eq!(
+        text.skipped_reasons,
+        vec![
+            SkippedReasonCount {
+                reason: JobErrorKind::Empty,
+                files: 1,
+            },
+            SkippedReasonCount {
+                reason: JobErrorKind::Encrypted,
+                files: 1,
+            },
+        ],
+        "one file under each typed job result, in label order"
     );
     Ok(())
 }

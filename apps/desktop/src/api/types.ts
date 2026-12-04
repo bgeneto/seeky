@@ -371,6 +371,32 @@ export type PartialReasonCount = {
   files: number;
 };
 
+/** A fast-lane skip class: the file has no indexable content (SPEC-0008-R26). */
+export type JobErrorKind =
+  | "encrypted"
+  | "unsupported"
+  | "binary"
+  | "too_large"
+  | "empty"
+  | "image_only"
+  | "corrupt"
+  | "timeout"
+  | "memory_limit"
+  | "panic"
+  | "permission_denied"
+  | "vanished"
+  | "io"
+  | "busy"
+  | "model_unavailable"
+  | "store"
+  | "inference";
+
+/** Files with no indexable content, grouped by typed job result. */
+export type SkippedReasonCount = {
+  reason: JobErrorKind;
+  files: number;
+};
+
 /** Coverage of one channel in one generation (SPEC-0007 §4.4). */
 export type ChannelCoverage = {
   channel: string;
@@ -381,6 +407,8 @@ export type ChannelCoverage = {
   files_partial: number;
   files_truncated: number;
   truncated_reasons: PartialReasonCount[];
+  files_skipped: number;
+  skipped_reasons: SkippedReasonCount[];
   passages_total: number;
   passages_embedded: number;
 };

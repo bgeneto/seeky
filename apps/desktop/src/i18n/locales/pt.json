@@ -286,6 +286,32 @@
     "one": "{reason} ({count} arquivo)",
     "other": "{reason} ({count} arquivos)"
   },
+  "folders.health.notIndexed": {
+    "one": "Não indexado: {count} arquivo — {reasons}",
+    "other": "Não indexados: {count} arquivos — {reasons}"
+  },
+  "folders.health.notIndexedReason": {
+    "one": "{reason} ({count} arquivo)",
+    "other": "{reason} ({count} arquivos)"
+  },
+  "folders.health.skipReason.encrypted": "o arquivo está criptografado",
+  "folders.health.skipReason.unsupported": "o formato não é suportado",
+  "folders.health.skipReason.binary": "o conteúdo é binário",
+  "folders.health.skipReason.tooLarge": "o arquivo excede o limite de tamanho",
+  "folders.health.skipReason.empty": "nenhum texto foi encontrado",
+  "folders.health.skipReason.imageOnly": "arquivo somente de imagem sem camada de texto e o OCR não foi executado",
+  "folders.health.skipReason.corrupt": "o arquivo está danificado",
+  "folders.health.skipReason.timeout": "a extração excedeu o tempo limite",
+  "folders.health.skipReason.memoryLimit": "memória insuficiente para extrair",
+  "folders.health.skipReason.panic": "o extrator falhou",
+  "folders.health.skipReason.permissionDenied": "o acesso foi negado",
+  "folders.health.skipReason.vanished": "o arquivo desapareceu",
+  "folders.health.skipReason.io": "não foi possível ler o arquivo",
+  "folders.health.skipReason.busy": "o arquivo estava ocupado",
+  "folders.health.skipReason.modelUnavailable": "o modelo de embedding não estava disponível",
+  "folders.health.skipReason.store": "não foi possível gravar no índice",
+  "folders.health.skipReason.inference": "a etapa de embedding falhou",
+  "folders.health.skipReason.unknown": "o motivo não foi informado",
   "folders.health.lastIndexed": "Última indexação",
   "folders.health.skippedErrors": "Ignorados / erros",
   "folders.health.processing": "Processando",

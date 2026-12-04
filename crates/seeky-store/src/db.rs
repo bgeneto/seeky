@@ -13,9 +13,9 @@ use crate::index::push_file_predicate;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    Coverage, DocumentDigest, EntityKind, FileId, FileSet, IndexError, IndexKind, Locator,
-    Modality, PartialReason, PartialReasonCount, PassageDigest, PassageId, ResolvedFilter, Root,
-    StoreComponent, VectorSpace,
+    Coverage, DocumentDigest, EntityKind, FileId, FileSet, IndexError, IndexKind, JobErrorKind,
+    Locator, Modality, PartialReason, PartialReasonCount, PassageDigest, PassageId, ResolvedFilter,
+    Root, SkippedReasonCount, StoreComponent, VectorSpace,
 };
 
 /// One chunk as the indexing pipeline prepared it.
@@ -521,35 +521,146 @@ pub(crate) fn get_document(
 /// One file's persisted extraction coverage (ADR-0058 decision 9).
 ///
 /// An absent row means "complete" for a legacy file; the projection omits it.
+/// An image-only file that OCR completed carries a stale `hard_skip` row from
+/// before the OCR commit wrote coverage; the OCR outcome is the authority for
+/// those files, so the read applies it without rewriting the stored row.
 pub(crate) fn file_coverage(conn: &Connection, file_id: i64) -> Result<Option<Coverage>> {
-    conn.query_row(
-        "SELECT complete, chars_indexed, chars_total, pages_indexed,
-                pages_total, reason, next_char, next_page
-         FROM file_coverage WHERE file_id = ?1",
-        params![file_id],
-        |row| {
-            let complete: i64 = row.get(0)?;
-            let chars_indexed: i64 = row.get(1)?;
-            let chars_total: Option<i64> = row.get(2)?;
-            let pages_indexed: i64 = row.get(3)?;
-            let pages_total: Option<i64> = row.get(4)?;
-            let reason: Option<String> = row.get(5)?;
-            let next_char: Option<i64> = row.get(6)?;
-            let next_page: Option<i64> = row.get(7)?;
-            Ok(Coverage {
-                complete: complete != 0,
-                chars_indexed: u64::try_from(chars_indexed).unwrap_or(0),
-                chars_total: chars_total.and_then(|value| u64::try_from(value).ok()),
-                pages_indexed: u32::try_from(pages_indexed).unwrap_or(0),
-                pages_total: pages_total.and_then(|value| u32::try_from(value).ok()),
-                reason: reason.as_deref().and_then(PartialReason::parse),
-                next_char: next_char.and_then(|value| u64::try_from(value).ok()),
-                next_page: next_page.and_then(|value| u32::try_from(value).ok()),
-            })
-        },
+    let coverage = conn
+        .query_row(
+            "SELECT complete, chars_indexed, chars_total, pages_indexed,
+                    pages_total, reason, next_char, next_page
+             FROM file_coverage WHERE file_id = ?1",
+            params![file_id],
+            |row| {
+                let complete: i64 = row.get(0)?;
+                let chars_indexed: i64 = row.get(1)?;
+                let chars_total: Option<i64> = row.get(2)?;
+                let pages_indexed: i64 = row.get(3)?;
+                let pages_total: Option<i64> = row.get(4)?;
+                let reason: Option<String> = row.get(5)?;
+                let next_char: Option<i64> = row.get(6)?;
+                let next_page: Option<i64> = row.get(7)?;
+                Ok(Coverage {
+                    complete: complete != 0,
+                    chars_indexed: u64::try_from(chars_indexed).unwrap_or(0),
+                    chars_total: chars_total.and_then(|value| u64::try_from(value).ok()),
+                    pages_indexed: u32::try_from(pages_indexed).unwrap_or(0),
+                    pages_total: pages_total.and_then(|value| u32::try_from(value).ok()),
+                    reason: reason.as_deref().and_then(PartialReason::parse),
+                    next_char: next_char.and_then(|value| u64::try_from(value).ok()),
+                    next_page: next_page.and_then(|value| u32::try_from(value).ok()),
+                })
+            },
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    match coverage {
+        Some(mut coverage) if !coverage.complete => {
+            apply_ocr_coverage(conn, file_id, &mut coverage)?;
+            Ok(Some(coverage))
+        }
+        other => Ok(other),
+    }
+}
+
+/// Write one file's extraction coverage row, replacing any previous value.
+pub(crate) fn write_file_coverage(
+    conn: &Connection,
+    file_id: i64,
+    coverage: &Coverage,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO file_coverage(
+           file_id, complete, chars_indexed, chars_total, pages_indexed,
+           pages_total, reason, next_char, next_page, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(file_id) DO UPDATE SET
+           complete = excluded.complete,
+           chars_indexed = excluded.chars_indexed,
+           chars_total = excluded.chars_total,
+           pages_indexed = excluded.pages_indexed,
+           pages_total = excluded.pages_total,
+           reason = excluded.reason,
+           next_char = excluded.next_char,
+           next_page = excluded.next_page,
+           updated_at = excluded.updated_at",
+        params![
+            file_id,
+            coverage.complete,
+            i64::try_from(coverage.chars_indexed).unwrap_or(i64::MAX),
+            coverage
+                .chars_total
+                .and_then(|value| i64::try_from(value).ok()),
+            i64::from(coverage.pages_indexed),
+            coverage.pages_total.map(i64::from),
+            coverage.reason.map(PartialReason::label),
+            coverage
+                .next_char
+                .and_then(|value| i64::try_from(value).ok()),
+            coverage.next_page.map(i64::from),
+            crate::now_secs(),
+        ],
     )
-    .optional()
-    .map_err(sqlite_to_store_error)
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// Apply an OCR pass to one file's extraction coverage.
+///
+/// OCR is the extraction path for an image-only file, so a completed OCR pass
+/// makes its coverage complete and a deferred pass carries the page-budget
+/// reason. The persisted row is authoritative for every other state.
+fn apply_ocr_coverage(conn: &Connection, file_id: i64, coverage: &mut Coverage) -> Result<()> {
+    let Some((outcome, pages_total, pages_ocred)) = conn
+        .query_row(
+            "SELECT outcome, pages_total, pages_ocred FROM ocr_files WHERE file_id = ?1",
+            params![file_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?
+    else {
+        return Ok(());
+    };
+    let characters: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(characters), 0) FROM ocr_pages WHERE file_id = ?1",
+            params![file_id],
+            |row| row.get(0),
+        )
+        .map_err(sqlite_to_store_error)?;
+    let characters = u64::try_from(characters).unwrap_or(0);
+    let pages_total = u32::try_from(pages_total).unwrap_or(0);
+    let pages_ocred = u32::try_from(pages_ocred).unwrap_or(0);
+    match outcome.as_str() {
+        "ocred" => {
+            coverage.complete = true;
+            coverage.reason = None;
+            coverage.chars_indexed = coverage.chars_indexed.max(characters);
+            coverage.chars_total = Some(coverage.chars_indexed);
+            coverage.pages_indexed = pages_total;
+            coverage.pages_total = Some(pages_total);
+            coverage.next_char = None;
+            coverage.next_page = None;
+        }
+        "partial_ocred" => {
+            coverage.complete = false;
+            coverage.reason = Some(PartialReason::OcrPageBudget);
+            coverage.chars_indexed = coverage.chars_indexed.max(characters);
+            coverage.pages_indexed = pages_ocred;
+            coverage.pages_total = Some(pages_total);
+            coverage.next_char = None;
+            coverage.next_page = Some(pages_ocred.saturating_add(1));
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Lexical BM25 candidates of one instance, optionally filtered before `limit`.
@@ -1077,6 +1188,9 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
         "SELECT p.id, f.doc_id, f.title, f.path, f.ext, p.text, p.page,
                 p.start_offset, p.end_offset, f.size, f.modified_ns,
                 CASE
+                  WHEN EXISTS(SELECT 1 FROM ocr_files o
+                              WHERE o.file_id = f.id AND o.outcome = 'ocred')
+                    THEN NULL
                   WHEN COALESCE(fc.complete, 1) = 0 THEN COALESCE(fc.reason, 'hard_skip')
                   WHEN EXISTS(SELECT 1 FROM ocr_files o
                               WHERE o.file_id = f.id AND o.outcome = 'partial_ocred')
@@ -1855,6 +1969,8 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
             files_partial: 0,
             files_truncated: 0,
             truncated_reasons: Vec::new(),
+            files_skipped: 0,
+            skipped_reasons: Vec::new(),
             passages_total: 0,
             passages_embedded: 0,
         };
@@ -1907,6 +2023,10 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
                         "SELECT reason, COUNT(*) FROM (
                            SELECT f.id AS file_id,
                              CASE
+                               WHEN EXISTS(SELECT 1 FROM ocr_files o
+                                           WHERE o.file_id = f.id
+                                             AND o.outcome = 'ocred')
+                                 THEN NULL
                                WHEN COALESCE(fc.complete, 1) = 0
                                  THEN COALESCE(fc.reason, 'hard_skip')
                                WHEN EXISTS(SELECT 1 FROM ocr_files o
@@ -1946,6 +2066,46 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
                 .iter()
                 .map(|count| count.files)
                 .sum();
+            // SPEC-0008-R26/R29: every file the fast lane skipped with no
+            // indexable content is counted once under its typed job result.
+            // A completed or partial OCR pass supplies content, so it is not a
+            // skip; those files belong to the partial-coverage breakdown.
+            entry.skipped_reasons = {
+                let mut statement = conn
+                    .prepare(
+                        "SELECT j.last_error_kind, COUNT(*)
+                         FROM jobs j
+                         JOIN files f
+                           ON f.root_id = j.root_id AND f.rel_path = j.rel_path
+                         WHERE j.lane = 'fast' AND j.generation_id = 0
+                           AND j.state = 'skipped'
+                           AND j.last_error_kind IS NOT NULL
+                           AND NOT EXISTS(SELECT 1 FROM passages p
+                                          WHERE p.file_id = f.id)
+                           AND NOT EXISTS(SELECT 1 FROM ocr_files o
+                                          WHERE o.file_id = f.id
+                                            AND o.outcome IN ('ocred', 'partial_ocred'))
+                         GROUP BY j.last_error_kind
+                         ORDER BY j.last_error_kind",
+                    )
+                    .map_err(sqlite_to_store_error)?;
+                let rows = statement
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                    })
+                    .map_err(sqlite_to_store_error)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(sqlite_to_store_error)?;
+                rows.into_iter()
+                    .filter_map(|(label, files)| {
+                        JobErrorKind::parse(&label).map(|reason| SkippedReasonCount {
+                            reason,
+                            files: u64::try_from(files).unwrap_or(0),
+                        })
+                    })
+                    .collect()
+            };
+            entry.files_skipped = entry.skipped_reasons.iter().map(|count| count.files).sum();
         }
         coverage.push(entry);
     }
