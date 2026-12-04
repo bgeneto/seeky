@@ -1037,8 +1037,8 @@ pub(crate) struct LiveInstance {
 pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
     let rows = {
         let mut statement = conn
-            .prepare(
-                "SELECT i.id, i.kind, i.location, i.state
+            .prepare_cached(
+                "SELECT DISTINCT i.id, i.kind, i.location, i.state
                  FROM index_instances i
                  JOIN generation_components gc ON gc.instance_id = i.id
                  JOIN generations g ON g.id = gc.generation_id

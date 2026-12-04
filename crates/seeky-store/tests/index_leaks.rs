@@ -452,3 +452,128 @@ fn invalid_companion_vector_rolls_back_all_job_completions() -> TestResult {
     assert_eq!(pending, 2);
     Ok(())
 }
+
+#[test]
+fn file_commits_during_building_generation_do_not_corrupt_shared_lexical_fts() -> TestResult {
+    let (test_dir, store, root, path) = seeded()?;
+    // Start a building semantic generation with a new vector dimension that shares
+    // the active generation's SQLite lexical FTS5 instance.
+    store
+        .writer()
+        .submit(WriteCommand::BeginGeneration(semantic_recipe(8)))?
+        .wait()?;
+
+    let added = path.with_file_name("during_rebuild.txt");
+    write_file(
+        &store,
+        &root,
+        &added,
+        "during_rebuild",
+        "obsidian beacon\ncobalt lantern",
+    )?;
+    // Update an existing file (triggers delete_file + insert into shared FTS)
+    write_file(
+        &store,
+        &root,
+        &path,
+        "notes",
+        "alpha line\nbeta updated line",
+    )?;
+    // Delete the newly added file while the building generation still shares FTS
+    let added_id = store
+        .read()?
+        .file_ids_under_path(&root, &added)?
+        .into_iter()
+        .next()
+        .expect("added file id");
+    store
+        .writer()
+        .submit(WriteCommand::DeleteFile(added_id))?
+        .wait()?;
+
+    let connection = raw(&test_dir);
+    let tables: Vec<String> = connection
+        .prepare(
+            "SELECT name FROM sqlite_master
+             WHERE type = 'table' AND name LIKE 'lexical\\_fts\\_%' ESCAPE '\\'
+               AND name NOT LIKE '%\\_data' ESCAPE '\\'
+               AND name NOT LIKE '%\\_idx' ESCAPE '\\'
+               AND name NOT LIKE '%\\_docsize' ESCAPE '\\'
+               AND name NOT LIKE '%\\_config' ESCAPE '\\'",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert_eq!(tables.len(), 1, "active and building share one lexical FTS");
+    let shared_links: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM generation_components gc
+         JOIN generations g ON g.id = gc.generation_id
+         JOIN index_instances i ON i.id = gc.instance_id
+         WHERE g.state IN ('active', 'building') AND i.kind = 'lexical'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        shared_links, 2,
+        "both generations reference the shared lexical instance"
+    );
+    for table in &tables {
+        // rank=1 verifies FTS5 index consistency against the external content table (`passages`).
+        connection.execute(
+            &format!("INSERT INTO \"{table}\"(\"{table}\", rank) VALUES('integrity-check', 1)"),
+            [],
+        )?;
+        let term_hits: i64 = connection.query_row(
+            &format!("SELECT COUNT(*) FROM \"{table}\" WHERE \"{table}\" MATCH 'updated'"),
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(term_hits, 1, "each passage must appear once in shared FTS");
+    }
+    let passages = count(&test_dir, "SELECT COUNT(*) FROM passages");
+    assert_eq!(lexical_rows(&test_dir), vec![passages]);
+    let hits = lexical_ids(&store.read()?, "updated", 10)?;
+    assert_eq!(hits.len(), 1);
+
+    // Also check that after abandoning the building generation and deleting `notes.txt`,
+    // no ghost postings remain in the shared FTS table!
+    let building_gen: i64 = connection.query_row(
+        "SELECT id FROM generations WHERE state = 'building'",
+        [],
+        |row| row.get(0),
+    )?;
+    store
+        .writer()
+        .submit(WriteCommand::Abandon(seeky_core::GenerationId(
+            building_gen,
+        )))?
+        .wait()?;
+    let notes_id = store
+        .read()?
+        .file_ids_under_path(&root, &path)?
+        .into_iter()
+        .next()
+        .expect("notes file id");
+    store
+        .writer()
+        .submit(WriteCommand::DeleteFile(notes_id))?
+        .wait()?;
+    for table in &tables {
+        connection.execute(
+            &format!("INSERT INTO \"{table}\"(\"{table}\", rank) VALUES('integrity-check', 1)"),
+            [],
+        )?;
+        let ghost_hits: i64 = connection.query_row(
+            &format!("SELECT COUNT(*) FROM \"{table}\" WHERE \"{table}\" MATCH 'updated'"),
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(
+            ghost_hits, 0,
+            "deleted file must leave zero ghost FTS postings"
+        );
+    }
+    let passages = count(&test_dir, "SELECT COUNT(*) FROM passages");
+    assert_eq!(lexical_rows(&test_dir), vec![passages]);
+    assert!(lexical_ids(&store.read()?, "updated", 10)?.is_empty());
+    Ok(())
+}
