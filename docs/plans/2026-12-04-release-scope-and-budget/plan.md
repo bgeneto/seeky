@@ -14,11 +14,10 @@
 
 ## Current state
 
-- **Next:** S2.2 — remove the Windows ARM64 include from
-  `.github/workflows/release-bundles.yml` and rewrite the Linux comment for the
-  declared Ubuntu 24.04 minimum.
-- **Work in progress:** none. Wave 1 complete; the release tool now enforces D1
-  at 200,000,000 with a measured-AppImage regression test (S2.1).
+- **Next:** S2.7 — remove `windows-aarch64` from the release tool's `Target`
+  catalog and the `tests/support.py` fixture maps.
+- **Work in progress:** none. The workflow builds the four-target matrix and the
+  Linux comment declares Ubuntu 24.04.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
   and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
@@ -224,7 +223,7 @@ wave.
   `appimage_at_measured_size_passes_d1`, which feeds the recorded 89,856,504 B
   AppImage through `d1_verdicts` and expects `pass` (regression test for
   ADR-0062).
-- [ ] S2.2 Remove the Windows ARM64 build path from
+- [x] S2.2 Remove the Windows ARM64 build path from
   `.github/workflows/release-bundles.yml`: the `include_windows_aarch64` input
   and env, and the conditional matrix block. Rewrite the Linux comment so it
   states Ubuntu 24.04 as the declared minimum and keeps the 24.04 runner
@@ -438,3 +437,6 @@ maintainer:
   of writing a 200 MB artifact (T: had 0 bytes free during the first run; the
   suite is green with temp on C:). New `appimage_at_measured_size_passes_d1`.
   Next: S2.2.
+- 2026-12-04 — deepseek-ultrafast — S2.2: the Windows ARM64 include, input, and
+  env are gone from elease-bundles.yml; the Linux comment states the declared
+  Ubuntu 24.04 minimum (ADR-0063). YAML parses. Next: S2.7.
