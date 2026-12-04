@@ -1,6 +1,6 @@
 # ADR-0062 — D1 installer budget becomes 200 MB
 
-- **Status:** Proposed
+- **Status:** Accepted (maintainer, 2026-12-04)
 - **Date:** 2026-12-04
 - **Related:** [ADR-0040](0040-locked-budgets-v1.md) (supersedes its D1 value
   only), [ADR-0037](0037-d2-default-download-350-mb.md) (D2 unchanged),

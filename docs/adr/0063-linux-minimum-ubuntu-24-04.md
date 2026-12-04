@@ -1,6 +1,6 @@
 # ADR-0063 — The Linux minimum is Ubuntu 24.04 (glibc 2.39)
 
-- **Status:** Proposed
+- **Status:** Accepted (maintainer, 2026-12-04)
 - **Date:** 2026-12-04
 - **Related:** SPEC-0015-R6, §4.1, §4.2, §6.4; SPEC-0013 §6.2;
   [2026-11-30 distribution report](../benchmarks/results/2026-11-30-distribution/summary.md);
