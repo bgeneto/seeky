@@ -82,3 +82,4 @@ Template: [`_template.md`](_template.md).
 | [0057](0057-webgpu-pack-ships-at-measured-ratio.md) | The WebGPU pack ships in 1.0 at the measured 1.65× indexing ratio (supersedes 0053 decision 10's 2.0× criterion) | Accepted (maintainer decision, 2026-12-01) |
 | [0058](0058-large-document-work-budgets.md) | Large documents use per-format work budgets and bounded partial coverage | Accepted (maintainer decision, 2026-12-03) |
 | [0059](0059-plan-driven-change-process.md) | Plan-driven change process (supersedes 0017 decision 1 and 0029 decisions 3 and 6) | Accepted (maintainer decision, 2026-12-04) |
+| [0060](0060-incremental-ocr-passes.md) | An OCR pass ends at a wall-clock budget (supersedes in part 0058 decision 2) | Proposed |

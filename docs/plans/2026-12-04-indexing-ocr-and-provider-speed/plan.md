@@ -1,7 +1,7 @@
 # Indexing responsiveness, OCR scheduling, status UX, and provider speed test
 
-- **Status:** approved
-- **Owner:** unassigned
+- **Status:** in progress
+- **Owner:** claude-opus-5-5
 - **Approved:** llm:claude-opus-5-5@2ec1c841, 2026-12-04
 - **Updated:** 2026-12-04
 - **Branch:** `plan/2026-12-04-indexing-ocr-and-provider-speed`
@@ -9,8 +9,11 @@
 
 ## Current state
 
-- **Next:** S1.1: write ADR-0060.
-- **Work in progress:** none.
+- **Next:** S1.2: write ADR-0061 (speed-test methodology and the `Auto`
+  tie rule), following ADR-0060's shape.
+- **Work in progress:** none. ADR-0060 is written with status `Proposed`;
+  S1.7 accepts it and then changes its status, its row in the ADR index, and
+  ADR-0058's status line ("proposed to be superseded in part") to final form.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the field evidence was measured at baseline
   commit `716b0236`; the acceptance review ([`review-1.md`](review-1.md) §2)
@@ -301,7 +304,7 @@ green commit with `Plan: 2026-12-04-indexing-ocr-and-provider-speed` and
 
 ### Wave 1 — Records: ADR-0060 and spec amendments
 
-- [ ] S1.1 Write ADR-0060 "Incremental OCR passes" (supersedes ADR-0058's OCR per-pass default only; hidden setting `ocr.max_pass_ms` provisional 10_000, clamped to 1_000–120_000, with at least one page; page cap kept as a ceiling; the resume cursor is ADR-0058 item 7 conformance, cited not re-decided; values confirmed by the S4.5 bench report); add it to the ADR index; ADR-0058's status line gets "Superseded in part by ADR-0060".
+- [x] S1.1 Write ADR-0060 "Incremental OCR passes" (supersedes ADR-0058's OCR per-pass default only; hidden setting `ocr.max_pass_ms` provisional 10_000, clamped to 1_000–120_000, with at least one page; page cap kept as a ceiling; the resume cursor is ADR-0058 item 7 conformance, cited not re-decided; values confirmed by the S4.5 bench report); add it to the ADR index; ADR-0058's status line gets "Superseded in part by ADR-0060".
 - [ ] S1.2 Write ADR-0061 "Speed-test methodology and the `Auto` tie rule" (refines ADR-0053 item 7 / ADR-0025 item 1: time-bounded warmup, median of at least 3 samples, IQR-overlap or below-`auto_min_improvement` is a tie, CPU wins ties); add it to the ADR index and a "Refined by ADR-0061" note on ADR-0053. Use the next free numbers if 0060/0061 are taken.
 - [ ] S1.3 Amend SPEC-0012: R49 per-component workloads (`QueryOnly`, `IndexingOnly`, `QueryAndIndexing`; only a shared-session dual-workload component can produce `WorkloadSplit`); R52 paused hybrid and resume rebuild; R50 or a new R55 for probe representativeness, warmup/median with cap precedence, lane isolation, and the tie rule per ADR-0061. §6.1 test names from Wave 3.
 - [ ] S1.4 Amend SPEC-0007: §5.2/R11 `JobTrigger::OcrBackfill` (band 5, aging floor 4) and the repair of escalated rows; §5.3 ready window ordered by aged priority; optional path-free `LaneStatus.activity`. R43/R44 unchanged. §6.1 test names from Waves 2 and 4.
@@ -464,6 +467,17 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 
 ## Decisions
 
+### D14 — ADR-0060 names the page-cap key the code reads (2026-12-04)
+
+- By: claude-opus-5-5
+- Options: follow SPEC-0009 §4.5's `ocr.max_ocr_pages_per_pass`; follow the
+  code's `ocr.max_pages_per_pass` (with the retired `ocr.max_pages_per_file`
+  fallback)
+- Chosen: the code's key, because renaming it would drop a stored setting;
+  the spec is lower in precedence than the ADR being written, and S1.5
+  corrects SPEC-0009 §4.5 to the key the code reads.
+- Revert: rename in a later step with a fallback read of both keys.
+
 ### D13 — Wave 6 split out (2026-12-04, acceptance review, Q2)
 
 - By: llm:claude-opus-5-5 (acceptance reviewer, [`review-1.md`](review-1.md))
@@ -611,3 +625,4 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
   (downgrade statement, Wave 2 order, pause/guard partial path, ADR-0061 for
   the tie rule, window property test and microbenchmark, Wave 6 split out,
   S4.3 split); Q1–Q3 answered; status `approved`.
+- 2026-12-04 — claude-opus-5-5 — took ownership; S1.1: ADR-0060 "An OCR pass ends at a wall-clock budget" written (Proposed), ADR index row added, ADR-0058 status line notes the proposed partial supersession (D14). Next: S1.2.
