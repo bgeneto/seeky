@@ -979,10 +979,12 @@ fn apply_one(
             delta.queue_changed = true;
             // The cascade from `roots` drops files and passages but not their
             // lexical rows or vectors, so each file is deleted the way a
-            // vanished file is, before the root row goes.
+            // vanished file is, before the root row goes. Hoist live and vector
+            // instance lookups once per root and prune unshared embedding_cache
+            // entries that belonged only to the removed root.
             let files: Vec<i64> = {
                 let mut statement = conn
-                    .prepare("SELECT id FROM files WHERE root_id = ?1")
+                    .prepare_cached("SELECT id FROM files WHERE root_id = ?1")
                     .map_err(sqlite_to_store_error)?;
                 statement
                     .query_map(params![id], |row| row.get(0))
@@ -990,10 +992,25 @@ fn apply_one(
                     .collect::<rusqlite::Result<Vec<_>>>()
                     .map_err(sqlite_to_store_error)?
             };
+            let live = live_instances(conn)?;
+            let vector_instances = all_vector_instances(conn)?;
+            let mut removed_embed_keys: Vec<(i64, Vec<u8>)> = Vec::new();
             for file in files {
-                delete_file(conn, file, touched, touched_vectors, outbox, delta)?;
+                delete_file_with(
+                    conn,
+                    file,
+                    &live,
+                    &vector_instances,
+                    touched,
+                    touched_vectors,
+                    outbox,
+                    delta,
+                    Some(&mut removed_embed_keys),
+                )?;
             }
-            db::remove_root(conn, id)
+            db::remove_root(conn, id)?;
+            prune_removed_embedding_cache(conn, &removed_embed_keys)?;
+            Ok(())
         }
         WriteCommand::SetRootWatching { id, enabled } => db::set_root_watching(conn, id, *enabled),
         WriteCommand::PruneMissing { root_id, keep } => {
@@ -1367,6 +1384,16 @@ fn commit_file(
 
     // Fresh ids, never one a deleted passage had (see `allocate_passage_ids`).
     let first_id = db::allocate_passage_ids(conn, passages.len())?;
+    let lexical_insert_sql: Vec<(i64, String)> = lexical
+        .iter()
+        .map(|instance| {
+            let table = db::lexical_table_name(*instance);
+            (
+                *instance,
+                format!("INSERT INTO {table}(rowid, text) VALUES (?1, ?2)"),
+            )
+        })
+        .collect();
     for (passage_id, passage) in (first_id..).zip(passages.iter()) {
         // The passage hash is the content key later generations reuse
         // (SPEC-0007 §5.5); the text itself is never in the cache key.
@@ -1383,33 +1410,36 @@ fn commit_file(
             Some(seeky_core::Locator::Page { page }) => Some(page),
             _ => None,
         });
-        conn.execute(
-            "INSERT INTO passages(
-               file_id, chunking_id, ordinal, text, start_offset, end_offset, page,
-               locator, heading_path, token_len, text_hash, source, id
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, 'extracted', ?11)",
-            params![
-                file_id,
-                chunking_id,
-                passage.ordinal,
-                passage.text,
-                passage.start,
-                passage.end,
-                page,
-                locator_json,
-                passage.token_len,
-                text_hash.as_bytes().as_slice(),
-                passage_id
-            ],
-        )
-        .map_err(sqlite_to_store_error)?;
-        for instance in &lexical {
-            let table = db::lexical_table_name(*instance);
-            conn.execute(
-                &format!("INSERT INTO {table}(rowid, text) VALUES (?1, ?2)"),
-                params![passage_id, passage.text],
-            )
-            .map_err(sqlite_to_store_error)?;
+        {
+            let mut insert_passage = conn
+                .prepare_cached(
+                    "INSERT INTO passages(
+                       file_id, chunking_id, ordinal, text, start_offset, end_offset, page,
+                       locator, heading_path, token_len, text_hash, source, id
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, 'extracted', ?11)",
+                )
+                .map_err(sqlite_to_store_error)?;
+            insert_passage
+                .execute(params![
+                    file_id,
+                    chunking_id,
+                    passage.ordinal,
+                    passage.text,
+                    passage.start,
+                    passage.end,
+                    page,
+                    locator_json,
+                    passage.token_len,
+                    text_hash.as_bytes().as_slice(),
+                    passage_id
+                ])
+                .map_err(sqlite_to_store_error)?;
+        }
+        for (instance, sql) in &lexical_insert_sql {
+            let mut insert_fts = conn.prepare_cached(sql).map_err(sqlite_to_store_error)?;
+            insert_fts
+                .execute(params![passage_id, passage.text])
+                .map_err(sqlite_to_store_error)?;
             touched_vectors.insert(*instance);
         }
     }
@@ -1520,6 +1550,86 @@ fn write_cache(
     Ok(())
 }
 
+/// All recorded vector instance ids (typically 0..=2), used so passage vector
+/// deletes hit `vector_entries` PRIMARY KEY `(instance_id, unit_kind, unit_id)`
+/// in O(log P) instead of scanning the entire table per passage.
+fn all_vector_instances(conn: &Connection) -> Result<Vec<i64>> {
+    let mut statement = conn
+        .prepare_cached("SELECT id FROM index_instances WHERE kind = 'vector' ORDER BY id")
+        .map_err(sqlite_to_store_error)?;
+    statement
+        .query_map([], |row| row.get(0))
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
+/// Remove unshared `embedding_cache` rows that were referenced only by the
+/// vector entries deleted during `RemoveRoot`.
+fn prune_removed_embedding_cache(
+    conn: &Connection,
+    removed_embed_keys: &[(i64, Vec<u8>)],
+) -> Result<()> {
+    if removed_embed_keys.is_empty() {
+        return Ok(());
+    }
+    let mut instance_spaces: std::collections::HashMap<i64, String> =
+        std::collections::HashMap::new();
+    {
+        let mut statement = conn
+            .prepare_cached(
+                "SELECT id, space_key FROM index_instances
+                 WHERE kind = 'vector' AND space_key IS NOT NULL",
+            )
+            .map_err(sqlite_to_store_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(sqlite_to_store_error)?;
+        for row in rows {
+            let (id, space_key) = row.map_err(sqlite_to_store_error)?;
+            instance_spaces.insert(id, space_key);
+        }
+    }
+    let mut surviving: std::collections::HashSet<(String, Vec<u8>)> =
+        std::collections::HashSet::new();
+    {
+        let mut statement = conn
+            .prepare_cached("SELECT instance_id, embed_key FROM vector_entries")
+            .map_err(sqlite_to_store_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(sqlite_to_store_error)?;
+        for row in rows {
+            let (instance_id, embed_key) = row.map_err(sqlite_to_store_error)?;
+            if let Some(space_key) = instance_spaces.get(&instance_id) {
+                surviving.insert((space_key.clone(), embed_key));
+            }
+        }
+    }
+    let mut seen: std::collections::HashSet<(&str, &[u8])> = std::collections::HashSet::new();
+    let mut delete = conn
+        .prepare_cached("DELETE FROM embedding_cache WHERE space_key = ?1 AND embed_key = ?2")
+        .map_err(sqlite_to_store_error)?;
+    for (instance_id, embed_key) in removed_embed_keys {
+        let Some(space_key) = instance_spaces.get(instance_id) else {
+            continue;
+        };
+        if !seen.insert((space_key.as_str(), embed_key.as_slice())) {
+            continue;
+        }
+        if !surviving.contains(&(space_key.clone(), embed_key.clone())) {
+            delete
+                .execute(params![space_key, embed_key])
+                .map_err(sqlite_to_store_error)?;
+        }
+    }
+    Ok(())
+}
+
 /// Delete one unit's vector entries from every vector instance.
 ///
 /// A vector entry has no foreign key to its unit, so whoever deletes a passage
@@ -1534,40 +1644,54 @@ pub(crate) fn delete_unit_vectors(
     touched_vectors: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
 ) -> Result<()> {
+    let vector_instances = all_vector_instances(conn)?;
     delete_unit_vectors_tracked(
         conn,
         unit_kind,
         unit_id,
         live,
+        &vector_instances,
         touched_vectors,
         outbox,
+        None,
         None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn delete_unit_vectors_tracked(
     conn: &Connection,
     unit_kind: UnitKind,
     unit_id: i64,
     live: &[LiveInstance],
+    vector_instances: &[i64],
     touched_vectors: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
     mut vector_deltas: Option<&mut BTreeMap<i64, i64>>,
+    mut removed_embed_keys: Option<&mut Vec<(i64, Vec<u8>)>>,
 ) -> Result<()> {
-    let instances: Vec<i64> = {
-        let mut statement = conn
-            .prepare_cached(
-                "DELETE FROM vector_entries WHERE unit_kind = ?1 AND unit_id = ?2
-                 RETURNING instance_id",
-            )
+    if vector_instances.is_empty() {
+        return Ok(());
+    }
+    let mut statement = conn
+        .prepare_cached(
+            "DELETE FROM vector_entries
+             WHERE instance_id = ?1 AND unit_kind = ?2 AND unit_id = ?3
+             RETURNING embed_key",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let kind_str = unit_kind.as_str();
+    for &instance_id in vector_instances {
+        let removed: Option<Vec<u8>> = statement
+            .query_row(params![instance_id, kind_str, unit_id], |row| row.get(0))
+            .optional()
             .map_err(sqlite_to_store_error)?;
-        statement
-            .query_map(params![unit_kind.as_str(), unit_id], |row| row.get(0))
-            .map_err(sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)?
-    };
-    for instance_id in instances {
+        let Some(embed_key) = removed else {
+            continue;
+        };
+        if let Some(keys) = removed_embed_keys.as_deref_mut() {
+            keys.push((instance_id, embed_key));
+        }
         touched_vectors.insert(instance_id);
         if let Some(deltas) = vector_deltas.as_deref_mut() {
             *deltas.entry(instance_id).or_insert(0) -= 1;
@@ -1591,14 +1715,46 @@ fn delete_file(
     delta: &mut UnitDelta,
 ) -> Result<()> {
     let live = live_instances(conn)?;
-    let lexical: Vec<i64> = live
+    let vector_instances = all_vector_instances(conn)?;
+    delete_file_with(
+        conn,
+        file_id,
+        &live,
+        &vector_instances,
+        touched,
+        touched_vectors,
+        outbox,
+        delta,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn delete_file_with(
+    conn: &Connection,
+    file_id: i64,
+    live: &[LiveInstance],
+    vector_instances: &[i64],
+    touched: &mut BTreeSet<i64>,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
+    mut removed_embed_keys: Option<&mut Vec<(i64, Vec<u8>)>>,
+) -> Result<()> {
+    let lexical_delete_sql: Vec<(i64, String)> = live
         .iter()
         .filter(|instance| instance.kind == IndexKind::Lexical && instance.location == "sqlite")
-        .map(|instance| instance.id)
+        .map(|instance| {
+            let table = db::lexical_table_name(instance.id);
+            (
+                instance.id,
+                format!("INSERT INTO {table}({table}, rowid, text) VALUES ('delete', ?1, ?2)"),
+            )
+        })
         .collect();
     let passages: Vec<(i64, String)> = {
         let mut statement = conn
-            .prepare("SELECT id, text FROM passages WHERE file_id = ?1")
+            .prepare_cached("SELECT id, text FROM passages WHERE file_id = ?1")
             .map_err(sqlite_to_store_error)?;
         statement
             .query_map(params![file_id], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -1608,29 +1764,28 @@ fn delete_file(
     };
     crate::ocr::delete(conn, file_id)?;
     for (passage_id, text) in &passages {
-        for instance in &lexical {
-            let table = db::lexical_table_name(*instance);
-            conn.execute(
-                &format!("INSERT INTO {table}({table}, rowid, text) VALUES ('delete', ?1, ?2)"),
-                params![passage_id, text],
-            )
-            .map_err(sqlite_to_store_error)?;
+        for (instance, sql) in &lexical_delete_sql {
+            let mut stmt = conn.prepare_cached(sql).map_err(sqlite_to_store_error)?;
+            stmt.execute(params![passage_id, text])
+                .map_err(sqlite_to_store_error)?;
             touched_vectors.insert(*instance);
         }
         delete_unit_vectors_tracked(
             conn,
             UnitKind::Passage,
             *passage_id,
-            &live,
+            live,
+            vector_instances,
             touched_vectors,
             outbox,
             Some(&mut delta.vectors),
+            removed_embed_keys.as_deref_mut(),
         )?;
     }
     // Visual units go with the file row by cascade; their vectors do not.
     let visual: Vec<i64> = {
         let mut statement = conn
-            .prepare("SELECT id FROM visual_units WHERE file_id = ?1")
+            .prepare_cached("SELECT id FROM visual_units WHERE file_id = ?1")
             .map_err(sqlite_to_store_error)?;
         statement
             .query_map(params![file_id], |row| row.get(0))
@@ -1643,15 +1798,21 @@ fn delete_file(
             conn,
             UnitKind::Visual,
             unit_id,
-            &live,
+            live,
+            vector_instances,
             touched_vectors,
             outbox,
             Some(&mut delta.vectors),
+            removed_embed_keys.as_deref_mut(),
         )?;
     }
-    let deleted = conn
-        .execute("DELETE FROM files WHERE id = ?1", params![file_id])
-        .map_err(sqlite_to_store_error)?;
+    let deleted = {
+        let mut stmt = conn
+            .prepare_cached("DELETE FROM files WHERE id = ?1")
+            .map_err(sqlite_to_store_error)?;
+        stmt.execute(params![file_id])
+            .map_err(sqlite_to_store_error)?
+    };
     delta.files -= i64::try_from(deleted).unwrap_or(0);
     delta.passages -= i64::try_from(passages.len()).unwrap_or(0);
     touched.insert(file_id);

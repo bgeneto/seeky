@@ -332,7 +332,6 @@ fn gate_of(value: Option<&str>) -> Gate {
 #[derive(Clone, Copy, Debug)]
 enum Checkpoint {
     None,
-    Passive,
     Truncate,
 }
 
@@ -503,7 +502,7 @@ fn dispatch_record(
         checkpoint: if deleted > 0 {
             Checkpoint::Truncate
         } else {
-            Checkpoint::Passive
+            Checkpoint::None
         },
     })
 }
@@ -532,7 +531,7 @@ fn dispatch_delete(conn: &Connection, id: i64) -> Result<HistoryEffect> {
         wrote: true,
         secure_delete_during: 0,
         secure_delete_after: 0,
-        checkpoint: Checkpoint::Passive,
+        checkpoint: Checkpoint::Truncate,
     })
 }
 
@@ -578,7 +577,7 @@ fn dispatch_set_enabled(conn: &Connection, enabled: bool, fail: bool) -> Result<
         checkpoint: if deleted > 0 {
             Checkpoint::Truncate
         } else {
-            Checkpoint::Passive
+            Checkpoint::None
         },
     })
 }
@@ -717,7 +716,6 @@ fn overwrite_and_delete(conn: &Connection, ids: &[i64]) -> Result<u64> {
 fn checkpoint(conn: &Connection, mode: Checkpoint) {
     let mode = match mode {
         Checkpoint::None => return,
-        Checkpoint::Passive => "PASSIVE",
         Checkpoint::Truncate => "TRUNCATE",
     };
     for _ in 0..5 {

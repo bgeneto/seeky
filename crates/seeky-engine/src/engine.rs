@@ -3956,6 +3956,12 @@ impl Engine {
         Ok(snapshot.document(id)?)
     }
 
+    /// Immutable SQLite path, for internal callers (`history.rs`) that do not
+    /// need a full status snapshot or engine lock.
+    pub(crate) fn db_path(&self) -> PathBuf {
+        self.inner.db_path.clone()
+    }
+
     pub fn document_path(&self, id: &DocId) -> Result<Option<PathBuf>> {
         let (path, roots) = {
             let snapshot = self.inner.store.read()?;

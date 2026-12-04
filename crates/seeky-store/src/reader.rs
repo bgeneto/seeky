@@ -79,7 +79,12 @@ pub(crate) fn open_reader(path: &std::path::Path) -> Result<Connection> {
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(sqlite_to_store_error)?;
     connection
-        .execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=5000;")
+        .execute_batch(
+            "PRAGMA query_only=ON;
+             PRAGMA busy_timeout=5000;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA cache_size=-16000;",
+        )
         .map_err(sqlite_to_store_error)?;
     // Best effort: a read-only build without mmap support returns 0 and keeps
     // serving through the VFS, so a scan is slower, never unavailable.
@@ -519,21 +524,31 @@ impl ReadSnapshot {
         path: &std::path::Path,
     ) -> Result<Vec<FileId>> {
         let path = path.to_string_lossy().to_string();
-        let mut prefix = path.trim_end_matches(['\\', '/']).to_string();
-        if prefix.is_empty() {
+        let trimmed = path.trim_end_matches(['\\', '/']);
+        if trimmed.is_empty() {
             return Ok(Vec::new());
         }
-        prefix.push(std::path::MAIN_SEPARATOR);
+        // In SQLite's binary collation, the byte immediately after the path
+        // separator ('/' = 0x2F -> '0' = 0x30; '\\' = 0x5C -> ']' = 0x5D)
+        // forms an exact exclusive upper bound so `files(path)` serves an
+        // O(log N) range scan instead of `substr(...)`.
+        let sep = std::path::MAIN_SEPARATOR;
+        let next_sep = char::from((sep as u8).saturating_add(1));
+        let prefix = format!("{trimmed}{sep}");
+        let prefix_end = format!("{trimmed}{next_sep}");
         self.with(|connection| {
             let mut statement = connection
-                .prepare(
-                    "SELECT id FROM files
-                     WHERE root_id = ?1 AND (path = ?2 OR substr(path, 1, length(?3)) = ?3)
+                .prepare_cached(
+                    "SELECT id FROM files WHERE root_id = ?1 AND path = ?2
+                     UNION ALL
+                     SELECT id FROM files WHERE root_id = ?1 AND path >= ?3 AND path < ?4
                      ORDER BY id",
                 )
                 .map_err(sqlite_to_store_error)?;
             let rows = statement
-                .query_map(params![root_id, path, prefix], |row| row.get::<_, i64>(0))
+                .query_map(params![root_id, path, prefix, prefix_end], |row| {
+                    row.get::<_, i64>(0)
+                })
                 .map_err(sqlite_to_store_error)?;
             let mut ids = Vec::new();
             for row in rows {

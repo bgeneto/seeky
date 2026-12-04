@@ -26,8 +26,12 @@ pub(crate) const OCR_SCHEMA: u32 = 5;
 /// `user_version` at which `file_coverage` exists (ADR-0058).
 pub(crate) const FILE_COVERAGE_SCHEMA: u32 = 6;
 
+/// `user_version` at which hot-path query indexes (`passages.text_hash`,
+/// `files.indexed_at`, `files.language`) exist.
+pub(crate) const QUERY_INDEXES_SCHEMA: u32 = 7;
+
 /// Newest schema version this build writes.
-pub(crate) const LATEST_SCHEMA: u32 = FILE_COVERAGE_SCHEMA;
+pub(crate) const LATEST_SCHEMA: u32 = QUERY_INDEXES_SCHEMA;
 
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
@@ -560,6 +564,7 @@ pub(crate) fn create_latest_schema(
         migrate_v3_to_v4(conn)?;
         migrate_v4_to_v5(conn)?;
         migrate_v5_to_v6(conn)?;
+        migrate_v6_to_v7(conn)?;
         set_user_version(conn, LATEST_SCHEMA)?;
         bootstrap(conn, defaults)?;
         Ok(())
@@ -614,6 +619,11 @@ pub(crate) const MIGRATIONS: &[MigrationStep] = &[
         to: FILE_COVERAGE_SCHEMA,
         apply: migrate_v5_to_v6,
     },
+    MigrationStep {
+        from: FILE_COVERAGE_SCHEMA,
+        to: QUERY_INDEXES_SCHEMA,
+        apply: migrate_v6_to_v7,
+    },
 ];
 
 /// Migration v3 → v4: the `search_history` table and its index, and nothing
@@ -641,6 +651,22 @@ fn migrate_v5_to_v6(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_FILE_COVERAGE)
         .map_err(sqlite_to_store_error)
 }
+
+/// Migration v6 -> v7: covering secondary indexes for hot search and status
+/// queries (`passage_document_frequencies`, `last_indexed_at`, and
+/// `document_languages`). Forward-only and purely additive.
+fn migrate_v6_to_v7(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_QUERY_INDEXES)
+        .map_err(sqlite_to_store_error)
+}
+
+/// Covering secondary indexes added in schema v7.
+pub(crate) const SCHEMA_QUERY_INDEXES: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_passages_text_hash ON passages(text_hash, file_id);
+CREATE INDEX IF NOT EXISTS idx_files_indexed_at ON files(indexed_at);
+CREATE INDEX IF NOT EXISTS idx_files_language ON files(language)
+  WHERE language IS NOT NULL AND language != '';
+"#;
 
 /// `file_coverage` DDL (ADR-0058 decision 9).
 pub(crate) const SCHEMA_FILE_COVERAGE: &str = r#"

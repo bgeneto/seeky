@@ -255,5 +255,5 @@ impl Engine {
 }
 
 fn database_path(engine: &Engine) -> Result<PathBuf> {
-    Ok(PathBuf::from(engine.status()?.db_path))
+    Ok(engine.db_path())
 }

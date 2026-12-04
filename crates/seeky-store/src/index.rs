@@ -26,6 +26,11 @@ use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// Maximum `FileSet` cardinality pushed down inline as `IN (?, ?, ...)`.
+/// Larger sets filter in Rust via `FileSet::contains` so queries never exceed
+/// `SQLITE_MAX_VARIABLE_NUMBER` or spend time parsing huge SQL statements.
+pub(crate) const MAX_INLINE_FILE_BINDS: usize = 500;
+
 /// Write a base-SQL predicate that keeps only files of `files`.
 ///
 /// Returns `false` when the set is empty: the caller then returns no hit

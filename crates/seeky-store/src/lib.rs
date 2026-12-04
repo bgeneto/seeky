@@ -1331,6 +1331,7 @@ fn apply_pragmas(connection: &Connection) -> Result<()> {
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
              PRAGMA wal_autocheckpoint=1000;
+             PRAGMA journal_size_limit=67108864;
              PRAGMA foreign_keys=ON;
              PRAGMA temp_store=MEMORY;
              PRAGMA cache_size=-32000;",

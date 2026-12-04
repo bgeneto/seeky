@@ -9,7 +9,7 @@
 //! `lexical_fts_<id>` table, so two generations never share analyzer state.
 
 use crate::error::sqlite_to_store_error;
-use crate::index::push_file_predicate;
+use crate::index::{MAX_INLINE_FILE_BINDS, push_file_predicate};
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
@@ -674,28 +674,48 @@ pub(crate) fn bm25_filtered(
     if limit == 0 {
         return Ok(Vec::new());
     }
+    if files.is_some_and(FileSet::is_empty) {
+        return Ok(Vec::new());
+    }
     let table = lexical_table_name(instance_id);
+    let inline_files = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS);
+    let post_filter = files.filter(|set| set.len() > MAX_INLINE_FILE_BINDS);
     let mut sql = format!(
-        "SELECT p.id, bm25({table})
+        "SELECT p.id, bm25({table}), p.file_id
          FROM {table}
          JOIN passages p ON p.id = {table}.rowid
-         JOIN files f ON f.id = p.file_id
          WHERE {table} MATCH ?"
     );
     let mut values = vec![rusqlite::types::Value::Text(query.to_string())];
-    if !push_file_predicate(files, "f.id", &mut sql, &mut values) {
+    if !push_file_predicate(inline_files, "p.file_id", &mut sql, &mut values) {
         return Ok(Vec::new());
     }
-    sql.push_str(&format!(" ORDER BY bm25({table}), p.id LIMIT ?"));
-    values.push(rusqlite::types::Value::Integer(limit as i64));
+    sql.push_str(&format!(" ORDER BY bm25({table}), p.id"));
+    if post_filter.is_none() {
+        sql.push_str(" LIMIT ?");
+        values.push(rusqlite::types::Value::Integer(limit as i64));
+    }
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-    let rows = statement
-        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(values.iter()))
         .map_err(sqlite_to_store_error)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(sqlite_to_store_error)
+    let mut hits = Vec::with_capacity(limit.min(256));
+    while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+        if let Some(allowed) = post_filter {
+            let file_id: i64 = row.get(2).map_err(sqlite_to_store_error)?;
+            if !allowed.contains(FileId(file_id)) {
+                continue;
+            }
+        }
+        hits.push((
+            row.get(0).map_err(sqlite_to_store_error)?,
+            row.get(1).map_err(sqlite_to_store_error)?,
+        ));
+        if hits.len() == limit {
+            break;
+        }
+    }
+    Ok(hits)
 }
 
 /// Resolve the exact set of documents satisfying a strict Boolean/phrase
@@ -864,23 +884,29 @@ pub(crate) fn bm25_filtered_with(
     limit: usize,
     files: Option<&FileSet>,
 ) -> Result<Option<Vec<(i64, f64)>>> {
-    if limit == 0 {
+    if limit == 0 || files.is_some_and(FileSet::is_empty) {
         return Ok(Some(Vec::new()));
     }
     let Some(terms) = crate::bm25::terms(query) else {
         return Ok(None);
     };
     let table = lexical_table_name(instance_id);
+    let inline_files = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS);
+    let post_filter = files.filter(|set| set.len() > MAX_INLINE_FILE_BINDS);
 
     // Candidate rows: the same MATCH and file pushdown the built-in path uses.
     let mut candidate_sql = format!(
-        "SELECT p.id FROM {table}
+        "SELECT p.id, p.file_id FROM {table}
          JOIN passages p ON p.id = {table}.rowid
-         JOIN files f ON f.id = p.file_id
          WHERE {table} MATCH ?"
     );
     let mut candidate_values = vec![rusqlite::types::Value::Text(query.to_string())];
-    if !push_file_predicate(files, "f.id", &mut candidate_sql, &mut candidate_values) {
+    if !push_file_predicate(
+        inline_files,
+        "p.file_id",
+        &mut candidate_sql,
+        &mut candidate_values,
+    ) {
         return Ok(Some(Vec::new()));
     }
     candidate_sql.push_str(" ORDER BY p.id");
@@ -888,13 +914,20 @@ pub(crate) fn bm25_filtered_with(
         let mut statement = conn
             .prepare(&candidate_sql)
             .map_err(sqlite_to_store_error)?;
-        let rows = statement
-            .query_map(rusqlite::params_from_iter(candidate_values.iter()), |row| {
-                row.get(0)
-            })
+        let mut rows = statement
+            .query(rusqlite::params_from_iter(candidate_values.iter()))
             .map_err(sqlite_to_store_error)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)?
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+            if let Some(allowed) = post_filter {
+                let file_id: i64 = row.get(1).map_err(sqlite_to_store_error)?;
+                if !allowed.contains(FileId(file_id)) {
+                    continue;
+                }
+            }
+            ids.push(row.get(0).map_err(sqlite_to_store_error)?);
+        }
+        ids
     };
     if candidates.is_empty() {
         return Ok(Some(Vec::new()));
@@ -945,23 +978,28 @@ pub(crate) fn bm25_filtered_with(
         // `highlight()` marks every match in the content; counting the start
         // marker yields this term's frequency per row.
         let mut sql = format!(
-            "SELECT p.id, highlight({table}, 0, char(1), char(2))
+            "SELECT p.id, highlight({table}, 0, char(1), char(2)), p.file_id
              FROM {table}
              JOIN passages p ON p.id = {table}.rowid
              WHERE {table} MATCH ?"
         );
         let mut values = vec![rusqlite::types::Value::Text(expression.clone())];
-        if !push_file_predicate(files, "p.file_id", &mut sql, &mut values) {
+        if !push_file_predicate(inline_files, "p.file_id", &mut sql, &mut values) {
             continue;
         }
         let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-        let rows = statement
-            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })
+        let mut rows = statement
+            .query(rusqlite::params_from_iter(values.iter()))
             .map_err(sqlite_to_store_error)?;
-        for row in rows {
-            let (id, marked) = row.map_err(sqlite_to_store_error)?;
+        while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+            if let Some(allowed) = post_filter {
+                let file_id: i64 = row.get(2).map_err(sqlite_to_store_error)?;
+                if !allowed.contains(FileId(file_id)) {
+                    continue;
+                }
+            }
+            let id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
+            let marked: String = row.get(1).map_err(sqlite_to_store_error)?;
             let frequency = marked.matches('\u{1}').count() as u64;
             if frequency == 0 {
                 continue;
@@ -999,9 +1037,12 @@ pub(crate) fn filename_files(
     files: Option<&FileSet>,
 ) -> Result<Vec<i64>> {
     let terms: Vec<String> = filename_terms(query);
-    if terms.is_empty() || limit == 0 {
+    if terms.is_empty() || limit == 0 || files.is_some_and(FileSet::is_empty) {
         return Ok(Vec::new());
     }
+    let cap = limit.clamp(1, 200);
+    let inline_files = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS);
+    let post_filter = files.filter(|set| set.len() > MAX_INLINE_FILE_BINDS);
     let mut sql = String::from(
         "SELECT f.id
          FROM passages p
@@ -1020,17 +1061,32 @@ pub(crate) fn filename_files(
         values.push(rusqlite::types::Value::Text(term.clone()));
         values.push(rusqlite::types::Value::Text(term.clone()));
     }
-    if !push_file_predicate(files, "f.id", &mut sql, &mut values) {
+    if !push_file_predicate(inline_files, "f.id", &mut sql, &mut values) {
         return Ok(Vec::new());
     }
-    sql.push_str(" ORDER BY f.modified DESC, f.title, p.id LIMIT ?");
-    values.push(rusqlite::types::Value::Integer(limit.clamp(1, 200) as i64));
+    sql.push_str(" ORDER BY f.modified DESC, f.title, p.id");
+    if post_filter.is_none() {
+        sql.push_str(" LIMIT ?");
+        values.push(rusqlite::types::Value::Integer(cap as i64));
+    }
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-    let rows = statement
-        .query_map(rusqlite::params_from_iter(values.iter()), |row| row.get(0))
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(values.iter()))
         .map_err(sqlite_to_store_error)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(sqlite_to_store_error)
+    let mut hits = Vec::with_capacity(cap);
+    while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+        let id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
+        if let Some(allowed) = post_filter
+            && !allowed.contains(FileId(id))
+        {
+            continue;
+        }
+        hits.push(id);
+        if hits.len() == cap {
+            break;
+        }
+    }
+    Ok(hits)
 }
 
 /// The lowercase, deduplicated, at-least-two-character terms of a query.
@@ -1251,11 +1307,7 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
             locator: row.locator.as_deref().map(parse_locator).transpose()?,
         });
     }
-    result.sort_by_key(|context| {
-        ids.iter()
-            .position(|id| *id == context.chunk_id)
-            .unwrap_or(usize::MAX)
-    });
+    order_by_input(&mut result, ids, |context| context.chunk_id);
     Ok(result)
 }
 
@@ -1328,15 +1380,25 @@ pub(crate) fn scan_embeddings(
     files: Option<&FileSet>,
     mut visit: impl FnMut(&[i64], &[f32]) -> Result<()>,
 ) -> Result<()> {
+    if files.is_some_and(FileSet::is_empty) {
+        return Ok(());
+    }
     let (unit_table, unit_kind) = match modality {
         Modality::Text => ("passages", "passage"),
         Modality::Image => ("visual_units", "visual"),
     };
+    let inline_files = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS);
+    let post_filter = files.filter(|set| set.len() > MAX_INLINE_FILE_BINDS);
     let unit_join = files.map_or_else(String::new, |_| {
         format!("JOIN {unit_table} u ON u.id = ve.unit_id")
     });
+    let file_col = if post_filter.is_some() {
+        ", u.file_id"
+    } else {
+        ""
+    };
     let mut sql = format!(
-        "SELECT ve.unit_id, c.vector
+        "SELECT ve.unit_id, c.vector{file_col}
          FROM vector_entries ve
          JOIN embedding_cache c
            ON c.space_key = ?1 AND c.embed_key = ve.embed_key
@@ -1347,10 +1409,9 @@ pub(crate) fn scan_embeddings(
         rusqlite::types::Value::Text(space.space_key.clone()),
         rusqlite::types::Value::Integer(instance_id),
     ];
-    if !push_file_predicate(files, "u.file_id", &mut sql, &mut values) {
+    if !push_file_predicate(inline_files, "u.file_id", &mut sql, &mut values) {
         return Ok(());
     }
-    sql.push_str(" ORDER BY ve.unit_id");
     let dimension = usize::try_from(space.dimension).unwrap_or(0);
     let chunk_rows = scan_chunk_rows(space.dimension);
     let mut ids: Vec<i64> = Vec::with_capacity(chunk_rows);
@@ -1360,6 +1421,12 @@ pub(crate) fn scan_embeddings(
         .query(rusqlite::params_from_iter(values.iter()))
         .map_err(sqlite_to_store_error)?;
     while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+        if let Some(allowed) = post_filter {
+            let file_id: i64 = row.get(2).map_err(sqlite_to_store_error)?;
+            if !allowed.contains(FileId(file_id)) {
+                continue;
+            }
+        }
         let unit_id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
         let rusqlite::types::ValueRef::Blob(bytes) =
             row.get_ref(1).map_err(sqlite_to_store_error)?
@@ -1499,13 +1566,16 @@ fn digest(bytes: &[u8]) -> std::result::Result<[u8; 32], rusqlite::Error> {
 
 /// Restore the caller's order, dropping nothing: the query returns rows in the
 /// database's order.
-fn order_by_input<T, K: PartialEq>(items: &mut [T], requested: &[K], key: impl Fn(&T) -> K) {
-    items.sort_by_key(|item| {
-        requested
-            .iter()
-            .position(|wanted| *wanted == key(item))
-            .unwrap_or(usize::MAX)
-    });
+fn order_by_input<T, K: Eq + std::hash::Hash>(
+    items: &mut [T],
+    requested: &[K],
+    key: impl Fn(&T) -> K,
+) {
+    let mut rank = std::collections::HashMap::with_capacity(requested.len());
+    for (index, wanted) in requested.iter().enumerate() {
+        rank.entry(wanted).or_insert(index);
+    }
+    items.sort_by_key(|item| rank.get(&key(item)).copied().unwrap_or(usize::MAX));
 }
 
 pub(crate) fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -1975,45 +2045,76 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
             passages_embedded: 0,
         };
         if let Some(chunking) = chunking {
-            let files: Vec<(i64, i64)> = {
-                let mut statement = conn
-                    .prepare(
-                        "SELECT p.file_id, COUNT(ve.unit_kind)
-                         FROM passages p
-                         LEFT JOIN vector_entries ve
-                           ON ve.unit_kind = 'passage' AND ve.unit_id = p.id
-                          AND ve.instance_id IN (
-                            SELECT instance_id FROM generation_components
-                            WHERE generation_id = ?1)
-                         WHERE p.chunking_id = ?2
-                         GROUP BY p.file_id",
-                    )
-                    .map_err(sqlite_to_store_error)?;
-                statement
-                    .query_map(params![generation, chunking], |row| {
-                        Ok((row.get(0)?, row.get(1)?))
-                    })
-                    .map_err(sqlite_to_store_error)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(sqlite_to_store_error)?
-            };
-            for (_file, embedded) in files {
-                let total: i64 = conn
+            let instances = vector_instances(conn, generation)?;
+            let (files_total, passages_total, passages_embedded, files_complete): (
+                i64,
+                i64,
+                i64,
+                i64,
+            ) = match instances.as_slice() {
+                [] => conn
                     .query_row(
-                        "SELECT COUNT(*) FROM passages WHERE file_id = ?1 AND chunking_id = ?2",
-                        params![_file, chunking],
-                        |row| row.get(0),
+                        "SELECT COUNT(DISTINCT file_id), COUNT(*), 0, 0
+                         FROM passages
+                         WHERE chunking_id = ?1",
+                        params![chunking],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                     )
-                    .map_err(sqlite_to_store_error)?;
-                entry.files_total += 1;
-                entry.passages_total += u64::try_from(total).unwrap_or(0);
-                entry.passages_embedded += u64::try_from(embedded).unwrap_or(0);
-                if embedded == total && total > 0 {
-                    entry.files_complete += 1;
-                } else {
-                    entry.files_partial += 1;
-                }
-            }
+                    .map_err(sqlite_to_store_error)?,
+                [instance] => conn
+                    .query_row(
+                        "SELECT COUNT(*),
+                                COALESCE(SUM(total), 0),
+                                COALESCE(SUM(embedded), 0),
+                                COALESCE(SUM(CASE WHEN embedded = total AND total > 0 THEN 1 ELSE 0 END), 0)
+                         FROM (
+                           SELECT COUNT(*) AS total,
+                                  COUNT(ve.unit_id) AS embedded
+                           FROM passages p
+                           LEFT JOIN vector_entries ve
+                             ON ve.instance_id = ?1
+                            AND ve.unit_kind = 'passage'
+                            AND ve.unit_id = p.id
+                           WHERE p.chunking_id = ?2
+                           GROUP BY p.file_id
+                         )",
+                        params![instance, chunking],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )
+                    .map_err(sqlite_to_store_error)?,
+                _ => conn
+                    .query_row(
+                        "SELECT COUNT(*),
+                                COALESCE(SUM(total), 0),
+                                COALESCE(SUM(embedded), 0),
+                                COALESCE(SUM(CASE WHEN embedded = total AND total > 0 THEN 1 ELSE 0 END), 0)
+                         FROM (
+                           SELECT COUNT(DISTINCT p.id) AS total,
+                                  COUNT(DISTINCT ve.unit_id) AS embedded
+                           FROM passages p
+                           LEFT JOIN vector_entries ve
+                             ON ve.unit_kind = 'passage'
+                            AND ve.unit_id = p.id
+                            AND ve.instance_id IN (
+                              SELECT gc.instance_id
+                              FROM generation_components gc
+                              JOIN index_instances i ON i.id = gc.instance_id
+                              WHERE gc.generation_id = ?1
+                                AND i.kind = 'vector'
+                                AND i.modality = 'text')
+                           WHERE p.chunking_id = ?2
+                           GROUP BY p.file_id
+                         )",
+                        params![generation, chunking],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )
+                    .map_err(sqlite_to_store_error)?,
+            };
+            entry.files_total = u64::try_from(files_total).unwrap_or(0);
+            entry.passages_total = u64::try_from(passages_total).unwrap_or(0);
+            entry.passages_embedded = u64::try_from(passages_embedded).unwrap_or(0);
+            entry.files_complete = u64::try_from(files_complete).unwrap_or(0);
+            entry.files_partial = entry.files_total.saturating_sub(entry.files_complete);
             // ADR-0058 decision 9: one reason per incomplete file, so the
             // breakdown always sums to `files_truncated`. Extraction coverage
             // wins over an OCR page budget when both apply.
