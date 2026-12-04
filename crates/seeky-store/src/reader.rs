@@ -436,6 +436,22 @@ impl ReadSnapshot {
         self.with(|connection| db::get_root(connection, id))
     }
 
+    /// Canonical root path for a file job, without counting the root's files.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn root_path(&self, id: &str) -> Result<Option<std::path::PathBuf>> {
+        self.with(|connection| {
+            connection
+                .query_row("SELECT path FROM roots WHERE id = ?1", [id], |row| {
+                    row.get::<_, String>(0).map(std::path::PathBuf::from)
+                })
+                .optional()
+                .map_err(sqlite_to_store_error)
+        })
+    }
+
     /// One registered root by its canonical path.
     ///
     /// # Errors

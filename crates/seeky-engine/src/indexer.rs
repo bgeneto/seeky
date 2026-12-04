@@ -83,6 +83,7 @@ pub fn scan_root(root_path: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for entry in WalkDir::new(root_path)
         .follow_links(false)
+        .follow_root_links(false)
         .into_iter()
         .filter_entry(|entry| entry.depth() == 0 || !is_ignored(entry.path()))
     {
@@ -99,6 +100,32 @@ pub fn scan_root(root_path: &Path) -> Vec<PathBuf> {
     }
     span.record("files", files.len());
     files
+}
+
+/// Stat a path below a registered root without following a symlink or
+/// junction in any component from the root down.
+pub(crate) fn local_metadata(root: &Path, path: &Path) -> std::io::Result<std::fs::Metadata> {
+    use std::io::{Error, ErrorKind};
+
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| Error::from(ErrorKind::NotFound))?;
+    let mut current = root.to_path_buf();
+    let mut metadata = std::fs::symlink_metadata(&current)?;
+    for component in relative.components() {
+        if metadata.file_type().is_symlink() {
+            return Err(Error::from(ErrorKind::NotFound));
+        }
+        let std::path::Component::Normal(name) = component else {
+            return Err(Error::from(ErrorKind::NotFound));
+        };
+        current.push(name);
+        metadata = std::fs::symlink_metadata(&current)?;
+    }
+    if metadata.file_type().is_symlink() {
+        return Err(Error::from(ErrorKind::NotFound));
+    }
+    Ok(metadata)
 }
 
 /// Stat, extract, and chunk one file for the fast lane.

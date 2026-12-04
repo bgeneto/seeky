@@ -3096,10 +3096,20 @@ impl Engine {
         // SPEC-0007-R41: the v1 method is a façade over the scheduler.
         let _span = tracing::info_span!("index.path").entered();
         self.inner.cancel_index.store(false, Ordering::SeqCst);
-        if !self.inner.test_lexical {
-            ensure_engine(&self.inner)?;
-        }
         let canonical = canonical_local_root(path)?;
+        // SPEC-0013-R17/R24: missing or unusable neural assets cannot block
+        // the fast lane. A present model still prepares semantic jobs.
+        if !self.inner.test_lexical
+            && let Err(error) = ensure_engine(&self.inner)
+            && !matches!(
+                error,
+                EngineError::AssetUnavailable(_)
+                    | EngineError::ModelUnavailable(_)
+                    | EngineError::Inference(_)
+            )
+        {
+            return Err(error);
+        }
         let path = canonical
             .to_str()
             .ok_or_else(|| EngineError::InvalidInput("root path is not UTF-8".into()))?;
@@ -3925,8 +3935,20 @@ impl Engine {
     }
 
     pub fn document_path(&self, id: &DocId) -> Result<Option<PathBuf>> {
-        let snapshot = self.inner.store.read()?;
-        Ok(snapshot.document_path(id)?)
+        let (path, roots) = {
+            let snapshot = self.inner.store.read()?;
+            let Some(path) = snapshot.document_path(id)? else {
+                return Ok(None);
+            };
+            (path, snapshot.list_roots()?)
+        };
+        Ok(roots
+            .iter()
+            .any(|root| {
+                indexer::local_metadata(Path::new(&root.path), &path)
+                    .is_ok_and(|metadata| metadata.is_file())
+            })
+            .then_some(path))
     }
 
     pub fn shutdown(self) -> Result<()> {
@@ -4670,22 +4692,28 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
                 observed_at_ms: now,
                 file_key: None,
             }),
-            ChangeKind::Upsert if change.path.is_dir() => {
-                for file in indexer::scan_root(&change.path) {
-                    events.push(FileChangeEvent {
-                        root_id: change.root_id.clone(),
-                        rel_path: indexer::relative_rel_path(root_path, &file),
-                        kind: IndexChangeKind::Modified,
-                        observed_at_ms: now,
-                        file_key: None,
-                    });
-                }
-            }
             ChangeKind::Upsert => {
-                if indexer::is_supported_file(&change.path) {
+                let rel_path = indexer::relative_rel_path(root_path, &change.path);
+                if !rel_path.is_safe_root_relative() {
+                    continue;
+                }
+                let mut path = root_path.to_path_buf();
+                path.extend(rel_path.as_str().split('/'));
+                if indexer::local_metadata(root_path, &path).is_ok_and(|metadata| metadata.is_dir())
+                {
+                    for file in indexer::scan_root(&path) {
+                        events.push(FileChangeEvent {
+                            root_id: change.root_id.clone(),
+                            rel_path: indexer::relative_rel_path(root_path, &file),
+                            kind: IndexChangeKind::Modified,
+                            observed_at_ms: now,
+                            file_key: None,
+                        });
+                    }
+                } else if indexer::is_supported_file(&path) {
                     events.push(FileChangeEvent {
                         root_id: change.root_id.clone(),
-                        rel_path: indexer::relative_rel_path(root_path, &change.path),
+                        rel_path,
                         kind: IndexChangeKind::Modified,
                         observed_at_ms: now,
                         file_key: None,

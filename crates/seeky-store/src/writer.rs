@@ -48,6 +48,8 @@ pub enum WriteCommand {
         passages: Vec<PassageRecord>,
         /// How much of the source this commit covers.
         coverage: Coverage,
+        /// A job that must still be pending even though this commit leaves it unfinished.
+        pending_job: Option<JobId>,
         /// Jobs whose data this transaction completes.
         jobs_done: Vec<JobId>,
     },
@@ -62,6 +64,8 @@ pub enum WriteCommand {
         passages: Vec<PassageRecord>,
         /// Coverage of this range; merged with the stored coverage.
         coverage: Coverage,
+        /// A job that must still be pending even though this commit leaves it unfinished.
+        pending_job: Option<JobId>,
         /// Jobs whose data this transaction completes.
         jobs_done: Vec<JobId>,
     },
@@ -721,34 +725,42 @@ fn apply_one(
             file,
             passages,
             coverage,
+            pending_job,
             jobs_done,
-        } => commit_file(
-            conn,
-            file,
-            passages,
-            Some(coverage),
-            jobs_done,
-            touched,
-            touched_vectors,
-            outbox,
-            delta,
-        ),
+        } => {
+            require_pending_jobs(conn, pending_job.as_slice())?;
+            commit_file(
+                conn,
+                file,
+                passages,
+                Some(coverage),
+                jobs_done,
+                touched,
+                touched_vectors,
+                outbox,
+                delta,
+            )
+        }
         WriteCommand::CommitFileSegment {
             file,
             passages,
             coverage,
+            pending_job,
             jobs_done,
-        } => commit_file_segment(
-            conn,
-            file,
-            passages,
-            coverage,
-            jobs_done,
-            touched,
-            touched_vectors,
-            outbox,
-            delta,
-        ),
+        } => {
+            require_pending_jobs(conn, pending_job.as_slice())?;
+            commit_file_segment(
+                conn,
+                file,
+                passages,
+                coverage,
+                jobs_done,
+                touched,
+                touched_vectors,
+                outbox,
+                delta,
+            )
+        }
         WriteCommand::CommitOcr(commit) => {
             let live = live_instances(conn)?;
             let lexical: Vec<i64> = live
@@ -766,12 +778,24 @@ fn apply_one(
         }
         WriteCommand::RemovePath { root_id, rel_path } => {
             delta.queue_changed = true;
+            // Stored relative paths use "/" between components. In SQLite's
+            // binary collation the next character after "/" is "0", so a
+            // prefix range can use the (root_id, rel_path) indexes.
+            let descendants = format!("{rel_path}/");
+            let descendants_end = format!("{rel_path}0");
             let jobs: Vec<i64> = {
                 let mut statement = conn
-                    .prepare("SELECT id FROM jobs WHERE root_id = ?1 AND rel_path = ?2")
+                    .prepare_cached(
+                        "SELECT id FROM jobs WHERE root_id = ?1 AND rel_path = ?2
+                         UNION ALL
+                         SELECT id FROM jobs WHERE root_id = ?1 AND rel_path >= ?3 AND rel_path < ?4",
+                    )
                     .map_err(sqlite_to_store_error)?;
                 statement
-                    .query_map(params![root_id, rel_path], |row| row.get(0))
+                    .query_map(
+                        params![root_id, rel_path, descendants, descendants_end],
+                        |row| row.get(0),
+                    )
                     .map_err(sqlite_to_store_error)?
                     .collect::<rusqlite::Result<Vec<_>>>()
                     .map_err(sqlite_to_store_error)?
@@ -787,10 +811,17 @@ fn apply_one(
             }
             let files: Vec<i64> = {
                 let mut statement = conn
-                    .prepare("SELECT id FROM files WHERE root_id = ?1 AND rel_path = ?2")
+                    .prepare_cached(
+                        "SELECT id FROM files WHERE root_id = ?1 AND rel_path = ?2
+                         UNION ALL
+                         SELECT id FROM files WHERE root_id = ?1 AND rel_path >= ?3 AND rel_path < ?4",
+                    )
                     .map_err(sqlite_to_store_error)?;
                 statement
-                    .query_map(params![root_id, rel_path], |row| row.get(0))
+                    .query_map(
+                        params![root_id, rel_path, descendants, descendants_end],
+                        |row| row.get(0),
+                    )
                     .map_err(sqlite_to_store_error)?
                     .collect::<rusqlite::Result<Vec<_>>>()
                     .map_err(sqlite_to_store_error)?

@@ -142,14 +142,17 @@ impl FileLaneExecutor {
 
     fn absolute(&self, job: &IndexJob) -> Option<PathBuf> {
         let snapshot = self.store.read().ok()?;
-        let root = snapshot.get_root(&job.root_id).ok()??;
-        let mut path = PathBuf::from(root.path);
+        let root_path = snapshot.root_path(&job.root_id).ok()??;
+        drop(snapshot);
+        let mut path = root_path.clone();
         for component in job.rel_path.as_str().split('/') {
             if !component.is_empty() {
                 path.push(component);
             }
         }
-        Some(path)
+        crate::indexer::local_metadata(&root_path, &path)
+            .is_ok_and(|metadata| metadata.is_file())
+            .then_some(path)
     }
 
     /// Commit the filename-bearing file row of a permanent skip (ADR-0058,
@@ -168,6 +171,7 @@ impl FileLaneExecutor {
                 file,
                 passages: Vec::new(),
                 coverage: Coverage::partial(PartialReason::HardSkip),
+                pending_job: Some(job.id),
                 jobs_done: Vec::new(),
             })
             .and_then(seeky_store::Pending::wait)
@@ -183,18 +187,18 @@ impl FileLaneExecutor {
             return JobExecution::interrupted();
         }
         maybe_abort("fast-commit");
-        let (path, committed_sig, coverage) = {
+        let (root_path, path, committed_sig, coverage) = {
             let Ok(snapshot) = self.store.read() else {
                 return JobExecution::uncommitted(JobOutcome::Skipped {
                     reason: JobErrorKind::Vanished,
                 });
             };
-            let Some(root) = snapshot.get_root(&job.root_id).ok().flatten() else {
+            let Some(root_path) = snapshot.root_path(&job.root_id).ok().flatten() else {
                 return JobExecution::uncommitted(JobOutcome::Skipped {
                     reason: JobErrorKind::Vanished,
                 });
             };
-            let mut path = PathBuf::from(root.path);
+            let mut path = root_path.clone();
             for component in job.rel_path.as_str().split('/') {
                 if !component.is_empty() {
                     path.push(component);
@@ -206,9 +210,9 @@ impl FileLaneExecutor {
                 .ok()
                 .flatten()
                 .and_then(|file| snapshot.file_coverage(file).ok().flatten());
-            (path, sig, coverage)
+            (root_path, path, sig, coverage)
         };
-        let metadata = match std::fs::metadata(&path) {
+        let metadata = match crate::indexer::local_metadata(&root_path, &path) {
             Ok(metadata) if metadata.is_file() => metadata,
             Ok(_) => {
                 return JobExecution::uncommitted(JobOutcome::Skipped {
@@ -253,6 +257,7 @@ impl FileLaneExecutor {
             limits.start_char = coverage.next_char.unwrap_or(0);
             limits.start_page = coverage.next_page.unwrap_or(0);
         }
+        let resumed = limits.start_char > 0 || limits.start_page > 0;
         let extracted = tracing::info_span!("index.fast.extract").in_scope(|| {
             crate::indexer::prepare_file(
                 &path,
@@ -263,6 +268,15 @@ impl FileLaneExecutor {
                 self.plan.as_ref(),
             )
         });
+        // Publish only against the version the extractor read. A changed
+        // file stays pending so the next pass starts at its own beginning.
+        let still_current =
+            crate::indexer::local_metadata(&root_path, &path).is_ok_and(|current| {
+                current.is_file() && FileSignature::from_metadata(&current) == observed
+            });
+        if !still_current || self.interrupted(job) {
+            return JobExecution::interrupted();
+        }
         let prepared = match extracted {
             Ok(prepared) => prepared,
             // A document with no extractable text keeps its file row and
@@ -295,7 +309,8 @@ impl FileLaneExecutor {
                             | JobErrorKind::Panic
                             | JobErrorKind::Unsupported
                     );
-                if (empty_or_image_only || new_permanent_skip)
+                if !resumed
+                    && (empty_or_image_only || new_permanent_skip)
                     && let Err(store_error) = self.commit_empty_skip_row(job, &path, &metadata)
                 {
                     return JobExecution::uncommitted(JobOutcome::Failed {
@@ -307,6 +322,7 @@ impl FileLaneExecutor {
             }
         };
         if same_version
+            && !resumed
             && coverage_is_lower(
                 &prepared.coverage,
                 &coverage.clone().unwrap_or_else(Coverage::complete),
@@ -342,14 +358,13 @@ impl FileLaneExecutor {
             // A partial pass must leave the job pending for the next range.
             Vec::new()
         };
-        let command = if same_version
-            && coverage.as_ref().is_some_and(|coverage| !coverage.complete)
-            && resumable
-        {
+        let pending_job = (!finished).then_some(job.id);
+        let command = if resumed {
             WriteCommand::CommitFileSegment {
                 file,
                 passages,
                 coverage: prepared.coverage.clone(),
+                pending_job,
                 jobs_done,
             }
         } else {
@@ -357,6 +372,7 @@ impl FileLaneExecutor {
                 file,
                 passages,
                 coverage: prepared.coverage.clone(),
+                pending_job,
                 jobs_done,
             }
         };
@@ -1220,6 +1236,242 @@ mod tests {
     };
     use std::sync::Mutex;
 
+    const EXTRACTION_RANGES: [&str; 4] = [
+        "Atlas marks the beginning of this synthetic document for search.",
+        "Boreal marks the second range of this synthetic document for search.",
+        "Coral marks the third range of this synthetic document for search.",
+        "Delta marks the final range of this synthetic document for search.",
+    ];
+
+    struct ShortExtractionPasses<F>(F);
+
+    impl<F: Fn() + Send + Sync> ExtractionService for ShortExtractionPasses<F> {
+        fn extract(
+            &self,
+            _input: &seeky_core::ExtractInput<'_>,
+            limits: &ExtractLimits,
+            _cancel: &CancelToken,
+        ) -> Result<seeky_core::ExtractedDocument, ExtractError> {
+            let mut cursor = 0;
+            let (range, text) = EXTRACTION_RANGES
+                .iter()
+                .enumerate()
+                .find(|(_, text)| {
+                    if cursor == limits.start_char {
+                        return true;
+                    }
+                    cursor += text.len() as u64 + 1;
+                    false
+                })
+                .expect("resume at a range boundary");
+            let mut document =
+                seeky_core::ExtractedDocument::empty(seeky_core::DocumentFormat::PlainText);
+            document.text = (*text).to_string();
+            if range + 1 < EXTRACTION_RANGES.len() {
+                document.partial.coverage = Coverage::partial(PartialReason::CharBudget);
+                document.partial.coverage.next_char = Some(cursor + text.len() as u64 + 1);
+            }
+            document.partial.coverage.chars_indexed = text.len() as u64;
+            (self.0)();
+            Ok(document)
+        }
+    }
+
+    fn with_fast_lane_file(test: impl FnOnce(Store, Control, IndexJob, PathBuf)) {
+        let dir = std::env::temp_dir().join(format!(
+            "seeky-fast-lane-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = dir.join("data");
+        let store = Store::open(
+            seeky_store::StoreConfig::new(data.clone()),
+            Arc::new(seeky_store::VolumeDiskSpace::new(data)),
+        )
+        .unwrap();
+        let path = dir.join("ranges.txt");
+        std::fs::write(&path, EXTRACTION_RANGES.join("\n")).unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: dir.to_string_lossy().into_owned(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        let root_id = store.read().unwrap().list_roots().unwrap().remove(0).id;
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+                root_id,
+                rel_path: seeky_core::RelPath("ranges.txt".into()),
+                lane: Lane::Fast,
+                trigger: seeky_core::JobTrigger::Watcher,
+                priority: seeky_core::BAND_WATCHER,
+                generation: GenerationId(0),
+                enqueued_at_ms: 0,
+            }]))
+            .unwrap()
+            .wait()
+            .unwrap();
+        let job = store
+            .read()
+            .unwrap()
+            .ready_jobs(Lane::Fast, None, 1)
+            .unwrap()
+            .remove(0);
+        test(store.clone(), Control::new(), job, path);
+        store.shutdown().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn fast_lane_for_test(
+        store: Store,
+        control: Control,
+        extraction: Arc<dyn ExtractionService>,
+    ) -> FileLaneExecutor {
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        FileLaneExecutor::new(
+            store,
+            Arc::new(|| None),
+            governor,
+            Arc::new(IndexMetrics::default()),
+            extraction,
+            true,
+            None,
+            control,
+            None,
+        )
+    }
+
+    // SPEC-0008-R25: the lane must append intermediate and final ranges, with
+    // coverage and searchable passages growing together after each commit.
+    #[test]
+    fn resumed_extraction_keeps_all_committed_passages() {
+        with_fast_lane_file(|store, control, job, _| {
+            let executor = fast_lane_for_test(
+                store.clone(),
+                control,
+                Arc::new(ShortExtractionPasses(|| {})),
+            );
+            for committed in 1..=EXTRACTION_RANGES.len() {
+                executor.fast(&job);
+                let snapshot = store.read().unwrap();
+                let file = snapshot
+                    .file_id_by_rel_path(&job.root_id, job.rel_path.as_str())
+                    .unwrap()
+                    .unwrap();
+                let passages = snapshot.passages_for_file(file).unwrap();
+                let texts: Vec<_> = passages
+                    .iter()
+                    .map(|passage| passage.text.as_str())
+                    .collect();
+                assert_eq!(texts, EXTRACTION_RANGES[..committed]);
+                assert_eq!(
+                    snapshot.file_coverage(file).unwrap().unwrap().complete,
+                    committed == EXTRACTION_RANGES.len()
+                );
+            }
+        });
+    }
+
+    // SPEC-0007-R42: a committed removal wins over an in-flight partial pass.
+    #[test]
+    fn removed_path_cannot_be_restored_by_partial_extraction() {
+        with_fast_lane_file(|store, control, job, _| {
+            let removal_store = store.clone();
+            let root_id = job.root_id.clone();
+            let rel_path = job.rel_path.0.clone();
+            let executor = fast_lane_for_test(
+                store.clone(),
+                control,
+                Arc::new(ShortExtractionPasses(move || {
+                    removal_store
+                        .writer()
+                        .submit(WriteCommand::RemovePath {
+                            root_id: root_id.clone(),
+                            rel_path: rel_path.clone(),
+                        })
+                        .unwrap()
+                        .wait()
+                        .unwrap();
+                })),
+            );
+            executor.fast(&job);
+            assert!(
+                store
+                    .read()
+                    .unwrap()
+                    .file_id_by_rel_path(&job.root_id, job.rel_path.as_str())
+                    .unwrap()
+                    .is_none()
+            );
+        });
+    }
+
+    // SPEC-0007-R16: a pass prepared against the previous file signature
+    // cannot publish the old passages after the file changes.
+    #[test]
+    fn file_changed_during_extraction_stays_pending_without_stale_passages() {
+        with_fast_lane_file(|store, control, job, path| {
+            let executor = fast_lane_for_test(
+                store.clone(),
+                control,
+                Arc::new(ShortExtractionPasses(move || {
+                    std::fs::write(&path, "The document was edited during its extraction.")
+                        .unwrap();
+                })),
+            );
+            executor.fast(&job);
+            let snapshot = store.read().unwrap();
+            assert!(
+                snapshot
+                    .file_id_by_rel_path(&job.root_id, job.rel_path.as_str())
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(snapshot.ready_jobs(Lane::Fast, None, 1).unwrap(), [job]);
+        });
+    }
+
+    // SPEC-0007-R12: cancellation at the extraction boundary stops the pass
+    // before it starts the store transaction.
+    #[test]
+    fn cancelled_extraction_does_not_commit_a_range() {
+        with_fast_lane_file(|store, control, job, _| {
+            let cancellation = control.clone();
+            let key = JobKey::of(&job);
+            let executor = fast_lane_for_test(
+                store.clone(),
+                control,
+                Arc::new(ShortExtractionPasses(move || {
+                    cancellation.cancel_keys([key.clone()]);
+                })),
+            );
+            assert!(executor.fast(&job).interrupted);
+            let snapshot = store.read().unwrap();
+            assert!(
+                snapshot
+                    .file_id_by_rel_path(&job.root_id, job.rel_path.as_str())
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(snapshot.ready_jobs(Lane::Fast, None, 1).unwrap(), [job]);
+        });
+    }
+
     // SPEC-0007-R45, ADR-0058: one pass keeps 4,000 cache misses; the rest
     // are the next pass's work, and a small remainder is not budgeted.
     #[test]
@@ -1332,6 +1584,7 @@ mod tests {
                     locator: None,
                 }],
                 coverage: initial_coverage.clone(),
+                pending_job: None,
                 jobs_done: Vec::new(),
             })
             .unwrap()

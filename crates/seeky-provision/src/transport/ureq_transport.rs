@@ -69,7 +69,8 @@ impl UreqTransport {
             .timeout_connect(Some(options.connect_timeout))
             .timeout_global(Some(options.request_timeout))
             .timeout_recv_body(Some(options.read_timeout))
-            .max_redirects(options.max_redirects)
+            // The loop in get() validates each destination before following it.
+            .max_redirects(0)
             // A status is data, not a transport failure: the provisioner maps
             // `403`, `404`, `500`, and `206` itself (SPEC-0013-R8, R16).
             .http_status_as_error(false)
@@ -201,6 +202,15 @@ mod tests {
             tls.root_certs(),
             ureq::tls::RootCerts::PlatformVerifier
         ));
+    }
+
+    // SPEC-0013-R15: only the transport's HTTPS-checked redirect loop may
+    // follow a redirect. Inspect the agent policy without making a request.
+    #[test]
+    fn redirects_are_checked_by_the_provisioning_transport() {
+        let transport = UreqTransport::default();
+        assert!(transport.options().max_redirects > 0);
+        assert_eq!(transport.agent.config().max_redirects(), 0);
     }
 
     #[test]

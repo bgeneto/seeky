@@ -263,6 +263,17 @@ roadmap (§6), with the date.
 
 ### Fixed
 
+- Folder removals discard descendant jobs and results. A late extraction pass
+  cannot publish after its path has been removed, and a changed or cancelled
+  pass leaves the job pending. Resuming a large document preserves all its
+  committed passages through the final range (SPEC-0007 R12/R16/R42,
+  SPEC-0008 R25).
+- Watched paths and result opening check for links below registered roots
+  before reading or handing files to the system (ADR-0006).
+- The v1 indexing path can build a lexical index before a model or runtime is
+  installed. Provisioning checks each redirect before following it
+  (SPEC-0013 R15/R17/R24).
+
 - In Settings, Auto confirms automatic runtime selection. The CPU vs. GPU
   speed test can use a text model installed during the current session, shows
   actionable alerts when a prerequisite is missing, and logs a redacted failure
