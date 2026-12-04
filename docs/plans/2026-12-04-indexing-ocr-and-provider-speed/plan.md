@@ -9,12 +9,13 @@
 
 ## Current state
 
-- **Next:** S3.3, the measurement harness: `measure_median_ms(spec, f)`
-  replaces `time_mean_ms(warmup, runs, f)` with `MeasureSpec` cap precedence,
-  the median, p25/p75, `samples`, and `capped` in the measurement record (old
-  records still load; a file that fails to parse means "not measured", never a
-  startup error), and the ADR-0061 tie rule in `Auto` (IQR overlap or below
-  `auto_min_improvement` keeps CPU).
+- **Next:** S3.4 (representative probes: an embedder indexing batch, reranker
+  passages, and a synthetic OCR page drawn from an authored bitmap font with the
+  ten-line warmup check), then S3.5, S3.6, S3.7. Waves 4 and 5 are being worked
+  in parallel sessions on their own worktrees (`plan/…-wave4-ocr-pass`,
+  `plan/…-wave5-status-bar`), each owning disjoint paths; this plan file, the
+  catalogs, `CHANGELOG.md`, and the specs index stay with the orchestrator, who
+  integrates their branches and ticks their steps.
 - **Wave 3 PR (after S3.7):** it must carry the shared-file edits for the
   merger (AGENTS.md §4.6): the SPEC-0012 index row (0.11; R49 Superseded, R55
   implemented), a `CHANGELOG.md` line, and the S3.7 hardware items in
@@ -376,7 +377,7 @@ a database escalated by earlier builds is repaired once.
 
 - [x] S3.1 `ComponentWorkloads` in `session_decision`; OCR as `IndexingOnly` with the governor hint; reload OCR on GPU-policy and `FullSpeed` changes.
 - [x] S3.2 Paused hybrid for `QueryAndIndexing`: select while paused, build on run, rebuild on resume or `FullSpeed`.
-- [ ] S3.3 `measure_median_ms` with `MeasureSpec` cap precedence; median, IQR, `samples`, `capped` in the measurement record (old records still load; confirm a measurement-file parse failure means "not measured", never a startup error); the tie rule in `Auto` (ADR-0061).
+- [x] S3.3 `measure_median_ms` with `MeasureSpec` cap precedence; median, IQR, `samples`, `capped` in the measurement record (old records still load; confirm a measurement-file parse failure means "not measured", never a startup error); the tie rule in `Auto` (ADR-0061).
 - [ ] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font (provenance per WS-3 item 2) and the 10-line warmup check.
 - [ ] S3.5 `BenchmarkQuiesceGuard`: lanes stop claiming, OCR stops between pages as a counted partial (commits the pages done), embedding yields between windows; `benchmark_contended` on timeout.
 - [ ] S3.6 Structured per-component speed-test log line; Settings breakdown copy and "about the same" for ties, en/pt.
@@ -522,6 +523,28 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 | Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | **Answered (D12):** hidden, clamped to 1,000–120,000 ms, until the S4.5 report says a single default does not fit | S4.2 |
 
 ## Decisions
+
+### D27 — The spread rides the record with serde defaults, not a schema bump (2026-12-04, S3.3)
+
+- Context: ADR-0061 needs the interquartile span next to each median to call a
+  tie, and `WorkloadMeasurement`/`MetricSpread` are `deny_unknown_fields`.
+  `MEASUREMENT_SCHEMA_VERSION` says it is bumped on a field change, and every
+  reader discards a record whose version differs.
+- Chosen: `spread: Option<MetricSpread>`, `samples`, and `capped` are additive
+  with `#[serde(default)]`, and the version stays 1. A record written by an
+  earlier build loads with no spread and is judged by the improvement threshold
+  alone (`record_without_spread_is_judged_by_threshold_only`); bumping would
+  throw away every user's measurements on upgrade for fields that only refine a
+  tie. A corrupt or unparseable file is still an empty table, never an error
+  (`unparseable_measurement_file_means_not_measured`), and a *newer* build's
+  record with the fields is refused by an older one as before, which is safe:
+  no measurement means `NotMeasured` means CPU (P1).
+- The spread is stored in the metric's own unit, and throughput's percentiles
+  are inverted from its sample times, because throughput runs opposite to time.
+- Rejected: adding percentiles to the `WorkloadMetric` variants (they have
+  ~50 literal construction sites across eight files for a field only the
+  selection reads); a separate spread table keyed by tuple (a second durable
+  format to migrate for no gain).
 
 ### D26 — A resume rebuilds the text session only when a model is installed (2026-12-04, S3.2)
 
@@ -934,3 +957,4 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — mistral-vibe — S3.1: `ComponentWorkloads` (`QueryOnly` reranker, `IndexingOnly` OCR, `QueryAndIndexing` embedder) replaces `session_decision`'s `indexing_running` flag; OCR loads through `session_config_with_hint` and no longer refuses WebGPU with `NotMeasured` for the query workload it does not serve; the shared-session machinery and its three R49 tests are removed (D25, SPEC-0012-R55/R49); a mode-change hook rebuilds an installed OCR session and the background-GPU setting reloads it. Tests `ocr_indexing_only_auto_selects_webgpu_when_measured_faster`, `ocr_indexing_only_auto_respects_battery_and_background_gpu_policy`, `reranker_query_only_auto_never_evaluates_indexing`, `ocr_cpu_session_takes_the_governor_indexing_threads`, `ocr_reloads_when_the_gpu_policy_changes_its_provider`, `auto_divergent_workloads_keep_independent_sessions`. Next: S3.2.
 - 2026-12-04 — mistral-vibe — stopping at a clean boundary: Wave 2 is complete and its PR (bgeneto/seeky#176) is open for review, S3.1 is committed and pushed, the tree is clean. Owner set to `unassigned` per AGENTS.md §4.7; resume at S3.2 (`embedder_workloads`), and the Wave 3 PR carries the SPEC-0012 index row, the changelog line, and the S3.7 hardware queue items.
 - 2026-12-04 — mistral-vibe — resumed by mistral-vibe at S3.2. S3.2: `SessionDecision::session_policies(paused)` keeps both workloads selected while paused (the diagnostics show the measured winner) and builds no indexing session; `ensure_engine` applies it; the governor-mode hook drops the cached text session and reloads an installed OCR session, but only when a model can replace it (D26). Tests `paused_indexing_builds_no_accelerator_session`, `paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing`. Next: S3.3.
+- 2026-12-04 — mistral-vibe — S3.3: `measure_median_ms` (`MeasureSpec` caps, median, p25/p75, `samples`, `capped`) replaces `time_mean_ms`, so one spike cannot move the verdict; the record carries the spread additively (D27) and `Auto` treats overlapping interquartile spans, or a gap under `auto_min_improvement`, as a tie that keeps CPU. Tests `measure_median_ms_ignores_single_outlier_spike`, `measure_median_ms_honors_warmup_and_budget_caps`, `measure_median_ms_keeps_three_samples_when_time_cap_hits_first`, `auto_treats_overlapping_iqrs_as_a_cpu_tie`, `record_without_spread_is_judged_by_threshold_only`, `measurement_file_without_spread_still_loads`, `unparseable_measurement_file_means_not_measured`. Next: S3.4, in parallel with the Wave 4 and Wave 5 sessions.

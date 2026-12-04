@@ -247,6 +247,9 @@ fn measurement_table(workload: Workload, cpu_score: f64, webgpu_score: f64) -> M
         }),
         peak_rss_bytes: None,
         energy: EnergySample::unavailable(),
+        spread: None,
+        samples: 0,
+        capped: false,
         measured_at_unix_s: 1_800_000_000,
     };
     MeasurementTable {

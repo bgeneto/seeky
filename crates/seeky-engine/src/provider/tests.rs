@@ -3,7 +3,7 @@
 use super::*;
 use seeky_core::{
     CpuInfo, EnergySample, EpSupplier, GpuInfo, GpuVendor, MEASUREMENT_SCHEMA_VERSION,
-    ProbeCompleteness, WorkloadMeasurement, WorkloadMetric,
+    MetricSpread, ProbeCompleteness, WorkloadMeasurement, WorkloadMetric,
 };
 use std::collections::HashMap;
 use std::sync::Mutex as StdMutex;
@@ -79,6 +79,9 @@ fn record(
         metric,
         peak_rss_bytes: None,
         energy,
+        spread: None,
+        samples: 0,
+        capped: false,
         measured_at_unix_s: 1_800_000_000,
     }
 }
@@ -967,6 +970,76 @@ fn paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing() {
             .any(|(_, _, reason)| *reason == ProviderRefusal::NotMeasured),
         "a measurement exists, so nothing is refused for want of one: {:?}",
         measured.refusals
+    );
+}
+
+// ADR-0061: medians that differ by more than the threshold are still a tie when
+// their interquartile spans overlap, and CPU keeps a tie (P1).
+#[test]
+fn auto_treats_overlapping_iqrs_as_a_cpu_tie() {
+    let mut table = faster_table();
+    // Every record gets the same wide span, so no two providers can be told
+    // apart whatever their medians are.
+    for record in &mut table.records {
+        record.spread = Some(MetricSpread {
+            p25: 10.0,
+            p75: 1_000_000.0,
+        });
+    }
+    let decision = decide(
+        &ProviderSettings::default(),
+        ProviderPolicy::Auto,
+        &cpu_profile(),
+        &measured_npu(),
+        &table,
+        GovernorHint::default(),
+        ComponentWorkloads::QueryAndIndexing,
+    );
+    assert_eq!(
+        decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::Cpu),
+        "overlapping spreads are a tie, and CPU keeps it"
+    );
+    assert!(
+        decision
+            .refusals
+            .iter()
+            .any(|(_, provider, reason)| *provider == npu()
+                && *reason == ProviderRefusal::NotFasterThanCpu),
+        "the tie is reported as not faster than CPU: {:?}",
+        decision.refusals
+    );
+}
+
+// ADR-0061: a record without a spread (written before spreads were measured) is
+// judged by the improvement threshold alone.
+#[test]
+fn record_without_spread_is_judged_by_threshold_only() {
+    let mut table = faster_table();
+    for record in &mut table.records {
+        record.spread = None;
+    }
+    let decision = decide(
+        &ProviderSettings::default(),
+        ProviderPolicy::Auto,
+        &cpu_profile(),
+        &measured_npu(),
+        &table,
+        GovernorHint::default(),
+        ComponentWorkloads::QueryAndIndexing,
+    );
+    assert_eq!(
+        decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::OpenVino),
+        "without a spread the measured improvement alone decides"
+    );
+    assert!(
+        !decision
+            .refusals
+            .iter()
+            .any(|(_, _, reason)| *reason == ProviderRefusal::NotFasterThanCpu),
+        "nothing is a tie without spreads: {:?}",
+        decision.refusals
     );
 }
 
