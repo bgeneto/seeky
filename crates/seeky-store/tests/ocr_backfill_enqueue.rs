@@ -1,0 +1,215 @@
+//! OCR backfill re-enqueue is idempotent (SPEC-0009-R31, SPEC-0007-R46): a
+//! file that already has a pending semantic job in the active generation is
+//! not a candidate, so a repeated capability transition or a restart rewrites
+//! no pending row.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use common::*;
+use seeky_core::{BAND_OCR_BACKFILL, GenerationId, JobTrigger, Lane, NewJob, RelPath};
+use seeky_store::{Store, WriteCommand};
+
+const ACTIVE: GenerationId = GenerationId(7);
+const OTHER: GenerationId = GenerationId(8);
+
+/// A store with one root and the named files, each found image-only by the
+/// fast lane (no OCR provenance), so each is an OCR candidate.
+fn image_only_store(test_dir: &TestDir, names: &[&str]) -> (Store, String) {
+    let store = open(test_dir).unwrap();
+    let root = test_dir.path().join("docs");
+    std::fs::create_dir_all(&root).unwrap();
+    let root_id = add_root(&store, &root).unwrap();
+    for name in names {
+        write_file(&store, &root_id, &root.join(name), name, "x").unwrap();
+    }
+    let connection = raw(test_dir);
+    for name in names {
+        insert_job(
+            &connection,
+            &root_id,
+            name,
+            "fast",
+            0,
+            "done",
+            Some("image_only"),
+        );
+    }
+    (store, root_id)
+}
+
+fn insert_job(
+    connection: &rusqlite::Connection,
+    root_id: &str,
+    rel_path: &str,
+    lane: &str,
+    generation: i64,
+    state: &str,
+    error: Option<&str>,
+) {
+    connection
+        .execute(
+            "INSERT INTO jobs (root_id, rel_path, lane, generation_id, state, trigger,
+                 priority, attempts, last_error_kind, enqueued_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'BulkScan', 4, 0, ?6, 0)",
+            rusqlite::params![root_id, rel_path, lane, generation, state, error],
+        )
+        .unwrap();
+}
+
+fn candidates(store: &Store) -> Vec<String> {
+    store
+        .read()
+        .unwrap()
+        .ocr_reocr_candidates(None, ACTIVE)
+        .unwrap()
+        .into_iter()
+        .map(|(_, rel_path)| rel_path)
+        .collect()
+}
+
+/// What the engine does on a capability transition: enqueue every candidate
+/// as an `OcrBackfill` semantic job in the active generation.
+fn reenqueue(store: &Store, now_ms: i64) -> usize {
+    let found = store
+        .read()
+        .unwrap()
+        .ocr_reocr_candidates(None, ACTIVE)
+        .unwrap();
+    let jobs: Vec<NewJob> = found
+        .iter()
+        .map(|(root_id, rel_path)| NewJob {
+            root_id: root_id.clone(),
+            rel_path: RelPath::from(rel_path.as_str()),
+            lane: Lane::Semantic,
+            trigger: JobTrigger::OcrBackfill,
+            priority: BAND_OCR_BACKFILL,
+            generation: ACTIVE,
+            enqueued_at_ms: now_ms,
+        })
+        .collect();
+    let count = jobs.len();
+    if count > 0 {
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(jobs))
+            .unwrap()
+            .wait()
+            .unwrap();
+    }
+    count
+}
+
+/// Every semantic job row with the columns a rewrite would touch.
+fn semantic_rows(test_dir: &TestDir) -> Vec<String> {
+    let connection = raw(test_dir);
+    let mut statement = connection
+        .prepare(
+            "SELECT rel_path, generation_id, state, trigger, priority, attempts,
+                    COALESCE(not_before, -1), enqueued_at, updated_seq
+             FROM jobs WHERE lane = 'semantic' ORDER BY id",
+        )
+        .unwrap();
+    statement
+        .query_map([], |row| {
+            Ok(format!(
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+// SPEC-0009-R31: a file with a pending semantic job in the active generation
+// is skipped; one with no semantic row, a terminal row, or a pending row in
+// another generation is still a candidate.
+#[test]
+fn reocr_candidates_skips_files_already_pending_in_active_generation() {
+    let test_dir = TestDir::new().unwrap();
+    let names = ["absent.pdf", "pending.pdf", "other.pdf", "done.pdf"];
+    let (store, root_id) = image_only_store(&test_dir, &names);
+    let connection = raw(&test_dir);
+    insert_job(
+        &connection,
+        &root_id,
+        "pending.pdf",
+        "semantic",
+        ACTIVE.0,
+        "pending",
+        None,
+    );
+    insert_job(
+        &connection,
+        &root_id,
+        "other.pdf",
+        "semantic",
+        OTHER.0,
+        "pending",
+        None,
+    );
+    insert_job(
+        &connection,
+        &root_id,
+        "done.pdf",
+        "semantic",
+        ACTIVE.0,
+        "done",
+        None,
+    );
+    drop(connection);
+
+    assert_eq!(
+        candidates(&store),
+        vec![
+            "absent.pdf".to_string(),
+            "done.pdf".to_string(),
+            "other.pdf".to_string()
+        ]
+    );
+    store.shutdown().unwrap();
+}
+
+// SPEC-0009-R31 / SPEC-0007-R46: the first transition enqueues the candidates
+// as `OcrBackfill`; a second transition (or a restart) finds no candidate and
+// changes no row, not even its sequence or enqueue instant.
+#[test]
+fn repeated_capability_ready_rewrites_no_pending_row() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, root_id) = image_only_store(&test_dir, &["new.pdf", "done.pdf"]);
+    let connection = raw(&test_dir);
+    insert_job(
+        &connection,
+        &root_id,
+        "done.pdf",
+        "semantic",
+        ACTIVE.0,
+        "done",
+        None,
+    );
+    drop(connection);
+
+    assert_eq!(reenqueue(&store, 100), 2);
+    let first = semantic_rows(&test_dir);
+    let backfill = JobTrigger::OcrBackfill.as_str();
+    assert!(
+        first.iter().all(|row| row.contains(&format!(
+            "|{}|pending|{backfill}|{BAND_OCR_BACKFILL}|",
+            ACTIVE.0
+        ))),
+        "both files are pending OCR backfill: {first:?}"
+    );
+
+    assert_eq!(reenqueue(&store, 200), 0, "no file is a candidate twice");
+    assert_eq!(semantic_rows(&test_dir), first);
+    store.shutdown().unwrap();
+}

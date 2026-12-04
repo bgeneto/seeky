@@ -938,8 +938,9 @@ impl ReadSnapshot {
     pub fn ocr_reocr_candidates(
         &self,
         active: Option<(&str, &str, u32)>,
+        generation: GenerationId,
     ) -> Result<Vec<(String, String)>> {
-        self.with(|connection| crate::ocr::reocr_candidates(connection, active))
+        self.with(|connection| crate::ocr::reocr_candidates(connection, active, generation))
     }
 
     /// The `(root_id, rel_path, generation)` of every failed semantic job

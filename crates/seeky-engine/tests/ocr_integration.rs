@@ -445,7 +445,8 @@ fn threshold_change_creates_no_generation_and_no_reembedding() -> TestResult {
 }
 
 // SPEC-0009-R14: a capability transition to `Ready` re-enqueues candidate
-// files through `JobTrigger::CapabilityReady` without re-extracting them.
+// files, with `JobTrigger::OcrBackfill` (SPEC-0007-R46), without re-extracting
+// them.
 #[test]
 fn capability_becoming_ready_reenqueues_candidates_without_reextraction() -> TestResult {
     let test_dir = TestDir::new("ocr-r14-capability-ready")?;
@@ -558,8 +559,8 @@ fn capability_becoming_ready_reenqueues_candidates_without_reextraction() -> Tes
         .expect("semantic job row");
     assert_eq!(
         sem_job.trigger,
-        JobTrigger::CapabilityReady,
-        "re-enqueue used JobTrigger::CapabilityReady"
+        JobTrigger::OcrBackfill,
+        "re-enqueue used JobTrigger::OcrBackfill"
     );
     Ok(())
 }

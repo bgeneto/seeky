@@ -425,10 +425,12 @@ impl Scheduler {
     /// Re-enqueue the files whose OCR text can differ from the active engine's
     /// (SPEC-0009-R14, R20).
     ///
-    /// This uses SPEC-0007's existing enqueue path with the additive
-    /// `JobTrigger::CapabilityReady` and creates **semantic** jobs only: the
-    /// files' text layers are untouched, so nothing is re-extracted and no fast
-    /// job is written (R14).
+    /// This uses SPEC-0007's existing enqueue path with the `OcrBackfill`
+    /// trigger (SPEC-0007-R46), so OCR backfill runs behind pending text work,
+    /// and creates **semantic** jobs only: the files' text layers are
+    /// untouched, so nothing is re-extracted and no fast job is written (R14).
+    /// A file already pending in the generation is not a candidate, so a
+    /// repeated transition rewrites no row (SPEC-0009-R31).
     pub(crate) fn reenqueue_ocr_candidates(
         &self,
         active: Option<(&str, &str, u32)>,
@@ -443,19 +445,19 @@ impl Scheduler {
             // candidates stay recorded and are picked up when one exists.
             return Ok(0);
         };
-        let candidates = snapshot.ocr_reocr_candidates(active)?;
+        let candidates = snapshot.ocr_reocr_candidates(active, generation)?;
         if candidates.is_empty() {
             return Ok(0);
         }
         let now = self.inner.clock.now_ms();
-        let band = seeky_core::band_for_change(JobTrigger::CapabilityReady, now, None, None);
+        let band = seeky_core::band_for_change(JobTrigger::OcrBackfill, now, None, None);
         let jobs: Vec<seeky_core::NewJob> = candidates
             .iter()
             .map(|(root_id, rel_path)| {
                 super::reconcile::semantic_job_for(
                     root_id,
                     &RelPath(rel_path.clone()),
-                    JobTrigger::CapabilityReady,
+                    JobTrigger::OcrBackfill,
                     band,
                     generation,
                     now,

@@ -1586,8 +1586,8 @@ impl Engine {
     ///
     /// The engine is the capability state: installing it moves the OCR step to
     /// `Ready`, and the files whose OCR was deferred are re-enqueued through the
-    /// existing enqueue path with the additive `JobTrigger::CapabilityReady`,
-    /// without re-extracting them. Returns the number of files re-enqueued.
+    /// existing enqueue path with `JobTrigger::OcrBackfill` (SPEC-0007-R46),
+    /// behind pending text work, without re-extracting them. Returns the number of files re-enqueued.
     ///
     /// # Errors
     ///

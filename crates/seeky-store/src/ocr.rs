@@ -16,7 +16,7 @@ use crate::error::sqlite_to_store_error;
 use crate::writer::{LiveInstance, delete_unit_vectors};
 use crate::{Result, now_secs};
 use rusqlite::{Connection, OptionalExtension, params};
-use seeky_core::{Coverage, PartialReason};
+use seeky_core::{Coverage, GenerationId, PartialReason};
 use std::collections::BTreeSet;
 
 /// One page's provenance to write (SPEC-0009 §4.3).
@@ -173,10 +173,13 @@ pub(crate) fn read(
 ///   revision, or preprocessing version (SPEC-0008-R23).
 ///
 /// A file whose text layer is complete appears in neither set, so a capability
-/// transition re-enqueues no text file and re-extracts nothing (R14).
+/// transition re-enqueues no text file and re-extracts nothing (R14). A file
+/// that already has a pending semantic job in `generation` is left out, so a
+/// repeated transition or a restart rewrites no pending row (R31).
 pub(crate) fn reocr_candidates(
     conn: &Connection,
     active: Option<(&str, &str, u32)>,
+    generation: GenerationId,
 ) -> Result<Vec<(String, String)>> {
     let (engine_id, revision, preprocessing) = active.unwrap_or(("", "", 0));
     let mut statement = conn
@@ -187,19 +190,25 @@ pub(crate) fn reocr_candidates(
              LEFT JOIN jobs j
                ON j.root_id = f.root_id AND j.rel_path = f.rel_path
               AND j.lane = 'fast' AND j.generation_id = 0
-             WHERE (o.file_id IS NULL AND j.last_error_kind = 'image_only')
+             WHERE ((o.file_id IS NULL AND j.last_error_kind = 'image_only')
                 OR (o.file_id IS NOT NULL
                     AND (o.outcome IN ('image_only', 'unavailable')
                       OR o.engine_id <> ?1
                       OR o.engine_revision <> ?2
-                      OR o.preprocessing_version <> ?3))
+                      OR o.preprocessing_version <> ?3)))
+               AND NOT EXISTS (
+                   SELECT 1 FROM jobs s
+                   WHERE s.root_id = f.root_id AND s.rel_path = f.rel_path
+                     AND s.lane = 'semantic' AND s.generation_id = ?4
+                     AND s.state = 'pending')
              ORDER BY f.root_id, f.rel_path",
         )
         .map_err(sqlite_to_store_error)?;
     let rows = statement
-        .query_map(params![engine_id, revision, preprocessing], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
+        .query_map(
+            params![engine_id, revision, preprocessing, generation.0],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
         .map_err(sqlite_to_store_error)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)?;

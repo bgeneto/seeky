@@ -32,6 +32,10 @@ fn next_seq_sql() -> &'static str {
 /// terminal row (`done`, `skipped`, `failed`) is re-armed in place with a fresh
 /// `enqueued_at`.
 ///
+/// `OcrBackfill` is the weakest trigger (SPEC-0007-R46): enqueued onto a
+/// pending row it changes nothing at all, so an OCR re-enqueue never escalates
+/// a row or clears another failure's backoff.
+///
 /// Whether a `done` row should be re-armed at all is the caller's decision: the
 /// observed signature must differ from the committed one (SPEC-0007 §5.2).
 pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> {
@@ -57,6 +61,12 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
             .optional()
             .map_err(sqlite_to_store_error)?;
         match existing {
+            Some((id, state, _, _))
+                if state == JobState::Pending.as_str()
+                    && job.trigger == JobTrigger::OcrBackfill =>
+            {
+                ids.push(JobId(id));
+            }
             Some((id, state, trigger, priority)) if state == JobState::Pending.as_str() => {
                 // Escalate the trigger and keep the strongest band.
                 let existing_trigger = JobTrigger::parse(&trigger).unwrap_or(job.trigger);

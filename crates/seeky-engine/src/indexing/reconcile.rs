@@ -763,8 +763,9 @@ pub(super) fn jobs_for(
 /// One semantic-lane job for a path, with no fast job (SPEC-0009-R14).
 ///
 /// R14's re-enqueue adds no scheduler rule: the row is the semantic half of
-/// [`jobs_for`] with the additive `JobTrigger::CapabilityReady`, so an existing
-/// enqueue path carries it and no file is re-extracted.
+/// [`jobs_for`] with the caller's trigger (`OcrBackfill` for OCR candidates,
+/// `CapabilityReady` for model-failure retries), so an existing enqueue path
+/// carries it and no file is re-extracted.
 #[must_use]
 pub(super) fn semantic_job_for(
     root_id: &str,

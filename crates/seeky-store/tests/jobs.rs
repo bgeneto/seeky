@@ -9,8 +9,8 @@ mod common;
 
 use common::*;
 use seeky_core::{
-    BAND_BULK, BAND_RECENT, BAND_WATCHER, GenerationId, JobErrorKind, JobOutcome, JobTrigger, Lane,
-    NewJob, RelPath,
+    BAND_BULK, BAND_OCR_BACKFILL, BAND_RECENT, BAND_USER_OPEN, BAND_WATCHER, GenerationId,
+    JobErrorKind, JobOutcome, JobTrigger, Lane, NewJob, RelPath,
 };
 use seeky_store::WriteCommand;
 
@@ -247,6 +247,141 @@ fn new_change_updates_one_pending_job() -> TestResult {
     assert_eq!(attempts, 0, "the file version changed");
     assert_eq!(not_before, None);
     assert_eq!(enqueued_at, 10, "aging is not reset by a re-submission");
+    Ok(())
+}
+
+/// `(trigger, priority, attempts, not_before, last_error_kind, enqueued_at)` of
+/// one job row.
+type RowState = (String, i64, i64, Option<i64>, Option<String>, i64);
+
+fn row_state(test_dir: &TestDir, rel_path: &str) -> RowState {
+    raw(test_dir)
+        .query_row(
+            "SELECT trigger, priority, attempts, not_before, last_error_kind, enqueued_at
+             FROM jobs WHERE rel_path = ?1",
+            [rel_path],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn coalescing_never_escalates_with_ocr_backfill() -> TestResult {
+    // SPEC-0007-R46: `OcrBackfill` is the weakest trigger. Enqueued onto a
+    // pending row it changes nothing — not the trigger, the band, the
+    // attempts, the backoff, or the enqueue instant; onto a terminal row it
+    // re-arms the row at its own band.
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root = add_root(&store, &corpus)?;
+    let semantic = |rel_path: &str, trigger: JobTrigger, priority: i32, at: i64| {
+        job(&root, rel_path, Lane::Semantic, trigger, priority, 1, at)
+    };
+    enqueue(
+        &store,
+        vec![
+            semantic("bulk.pdf", JobTrigger::BulkScan, BAND_BULK, 10),
+            semantic(
+                "backfill.pdf",
+                JobTrigger::OcrBackfill,
+                BAND_OCR_BACKFILL,
+                10,
+            ),
+            semantic("done.pdf", JobTrigger::BulkScan, BAND_BULK, 10),
+        ],
+    )?;
+    store
+        .writer()
+        .submit(WriteCommand::DeferJob {
+            id: seeky_core::JobId(1),
+            attempts: 2,
+            not_before_ms: 50,
+            reason: JobErrorKind::Busy,
+        })?
+        .wait()?;
+    store
+        .writer()
+        .submit(WriteCommand::FinishJob {
+            id: seeky_core::JobId(3),
+            outcome: JobOutcome::Done {
+                passages: 1,
+                embedded: 0,
+                cached: 0,
+            },
+        })?
+        .wait()?;
+    let bulk_before = row_state(&test_dir, "bulk.pdf");
+    let backfill_before = row_state(&test_dir, "backfill.pdf");
+
+    enqueue(
+        &store,
+        ["bulk.pdf", "backfill.pdf", "done.pdf"]
+            .into_iter()
+            .map(|rel_path| semantic(rel_path, JobTrigger::OcrBackfill, BAND_OCR_BACKFILL, 99))
+            .collect(),
+    )?;
+
+    assert_eq!(row_state(&test_dir, "bulk.pdf"), bulk_before);
+    assert_eq!(row_state(&test_dir, "backfill.pdf"), backfill_before);
+    let (trigger, priority, attempts, _, _, enqueued_at) = row_state(&test_dir, "done.pdf");
+    assert_eq!(trigger, JobTrigger::OcrBackfill.as_str());
+    assert_eq!(priority, i64::from(BAND_OCR_BACKFILL));
+    assert_eq!(attempts, 0);
+    assert_eq!(
+        enqueued_at, 99,
+        "a terminal row re-arms with a fresh instant"
+    );
+    Ok(())
+}
+
+#[test]
+fn user_open_escalates_a_pending_ocr_backfill_row() -> TestResult {
+    // SPEC-0007-R46: a stronger change on a file with a pending `OcrBackfill`
+    // row escalates it as for any trigger, keeping its enqueue instant.
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root = add_root(&store, &corpus)?;
+    enqueue(
+        &store,
+        vec![job(
+            &root,
+            "scan.pdf",
+            Lane::Semantic,
+            JobTrigger::OcrBackfill,
+            BAND_OCR_BACKFILL,
+            1,
+            10,
+        )],
+    )?;
+    enqueue(
+        &store,
+        vec![job(
+            &root,
+            "scan.pdf",
+            Lane::Semantic,
+            JobTrigger::UserOpened,
+            BAND_USER_OPEN,
+            1,
+            99,
+        )],
+    )?;
+    let (trigger, priority, _, _, _, enqueued_at) = row_state(&test_dir, "scan.pdf");
+    assert_eq!(trigger, JobTrigger::UserOpened.as_str());
+    assert_eq!(priority, i64::from(BAND_USER_OPEN));
+    assert_eq!(enqueued_at, 10);
     Ok(())
 }
 
