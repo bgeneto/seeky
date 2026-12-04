@@ -1,21 +1,24 @@
 # Indexing responsiveness, OCR scheduling, status UX, and provider speed test
 
-- **Status:** draft
+- **Status:** approved
 - **Owner:** unassigned
-- **Approved:**
+- **Approved:** llm:claude-opus-5-5@2ec1c841, 2026-12-04
 - **Updated:** 2026-12-04
 - **Branch:** `plan/2026-12-04-indexing-ocr-and-provider-speed`
-- **Records:** ADR-0060 (new, supersedes ADR-0058's OCR per-pass default); SPEC-0007 §5.2/R11, §5.3, `LaneStatus.activity`; SPEC-0009 R14, §4.5/R18/R22/R25, Q9; SPEC-0012 R49, R50/R55, R52; SPEC-0014 v2 status bar; a later ADR for the `DEFAULT` thread ceiling only if Wave 6 supports it
+- **Records:** ADR-0060 (new, supersedes ADR-0058's OCR per-pass default); ADR-0061 (new, refines ADR-0053 item 7: speed-test methodology and the `Auto` tie rule); SPEC-0007 §5.2/R11, §5.3, `LaneStatus.activity`; SPEC-0009 R14, §4.5/R18/R22/R25, Q9; SPEC-0012 R49, R50/R55, R52; SPEC-0014 v2 status bar
 
 ## Current state
 
-- **Next:** acceptance review of this plan (maintainer or a delegated
-  reviewer, ADR-0029), then S1.1: write ADR-0060.
+- **Next:** S1.1: write ADR-0060.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the field evidence was measured at baseline
-  commit `716b0236`; recheck the cited `file:line` references against the
-  current tree before editing, as the code has moved since. Hardware checks
+  commit `716b0236`; the acceptance review ([`review-1.md`](review-1.md) §2)
+  re-located every cited root cause in the tree at `2ec1c841`; line numbers
+  have moved, so recheck them before editing. Read review-1 §2 "New facts"
+  first: a mid-pass pause discards the pass today (`ocr.rs:821-825`), the
+  job row decoder is strict, and the measurement structs deny unknown
+  fields. Hardware checks
   (RTX 3090 repeatability, live two-root restart, both themes × locales) need
   a person: queue them in [`maintainer-queue.md`](../maintainer-queue.md),
   do not block on them.
@@ -62,9 +65,9 @@ tie band.
   idempotent re-enqueue, one-time repair); incremental OCR passes with a
   resume cursor; path-free lane activity; the v2 status bar; the ADR and spec
   amendments that authorize them.
-- In scope, last and separately gated: batched OCR `rec` inference and a
-  `DEFAULT` thread-ceiling bake-off (Wave 6). It may be split into its own
-  plan at review (Q2).
+- Not in scope: batched OCR `rec` inference and the `DEFAULT` thread-ceiling
+  bake-off (WS-7). Split out at review (Q2, D13) into a follow-up plan
+  written after Wave 5 lands; WS-7 below is its input.
 - Not in scope: changing `throughput_per_s` units (stays jobs/s, SPEC-0007
   R43/R44); new OCR models or engines; NPU providers; any change to the
   query path's provider choice other than the tie rule.
@@ -122,8 +125,11 @@ the en/pt catalogs.
    or governor, separate from `paused_by_user` (never persisted, no "Paused
    by user" UI). While held, lanes claim nothing; `benchmark_providers()`
    waits up to ~2,000 ms for in-flight windows to yield. `OcrPass::run`
-   checks the guard between pages and defers with a counted partial (as for
-   `Paused`, `ocr.rs:821`); an embedding job checks it between windows. If
+   checks the guard between pages and stops with a counted partial (commit
+   the pages done, `pages_deferred > 0`). Today a mid-pass pause instead
+   returns `Deferred` and discards the pass (`ocr.rs:821-825`); S4.2 moves
+   the pause onto the same counted-partial path (D8). An embedding job
+   checks the guard between windows. If
    the wait expires the test runs anyway and logs
    `benchmark_contended = true`. Dropping the guard wakes the lanes.
 2. **Probes** (synthetic, no user data, no files, no new dependencies):
@@ -134,7 +140,9 @@ the en/pt catalogs.
      192`, production micro-batches (CPU 4, GPU 16).
    - OCR `Indexing`: a deterministic 1,200 × 1,600 RGB8 page with 24 dark
      lines of synthetic en/pt text drawn from an embedded 5×7 bitmap font
-     (~500 bytes of `const`, ADR-0022 clean) at 3× scale. The warmup run
+     (~500 bytes of `const`, authored for Seeky or from a verifiably
+     public-domain source named in the commit, never copied from a licensed
+     font, ADR-0022) at 3× scale. The warmup run
      must return at least 10 lines (logged as `ocr_probe_lines`), so the
      probe cannot degrade to a 0-box no-op.
 3. **Harness.** `measure_median_ms(spec, f)` replaces
@@ -198,8 +206,10 @@ Files: `crates/seeky-core/src/indexing.rs`, `crates/seeky-store/src/ocr.rs`,
    cannot drift; `claim()` keeps its in-memory sort as the tie-break. This
    fixes a general SPEC-0007-R11 weakness: more than 64 rows at a lower
    stored priority hide rows that aging would promote. Check the query
-   plan; if the computed order defeats the index, fall back to a per-band
-   `UNION ALL` of small windows.
+   plan; if the computed order defeats `idx_jobs_ready`, use a `UNION ALL`
+   of small windows partitioned by (stored priority, aging-floor class),
+   each ordered by `enqueued_at, id` — aging is monotone in age only within
+   such a partition, so the union provably contains the aged top-k (D10).
 
 Rejected: SPEC-0009 Q9's "priority value only, no new field" — the aging
 floor comes from the persisted trigger, so a band-5 row with trigger
@@ -212,7 +222,9 @@ Files: `crates/seeky-core/src/indexing.rs`, `crates/seeky-engine/src/indexing/{o
 `crates/seeky-store/src/ocr.rs`, `apps/desktop/src/api/types.ts`,
 `apps/desktop/src/indexing/{status.ts,FoldersView.tsx}`, the en/pt catalogs.
 
-1. **Resume cursor first.** Today reuse of a committed page first
+1. **Resume cursor first.** This brings the code in line with ADR-0058
+   item 7 ("excludes pages that already have valid provenance"); it needs
+   no ADR of its own (D11). Today reuse of a committed page first
    re-rasterizes it at 300 DPI to compute `raster_sha256` (`ocr.rs:829-850`),
    so with a small per-pass cap a 500-page PDF at 16 pages per pass costs
    ~8,000 renders instead of 500. Within one OCR identity (engine id,
@@ -270,7 +282,7 @@ fallback in `App.tsx` (lines 703–728 at baseline):
 Coverage uses `displayRatio` (truncated, never rounded up to 100%,
 SPEC-0014-R32). No logic in `App.tsx`.
 
-### WS-7 — follow-up performance (Wave 6)
+### WS-7 — follow-up performance (moved to a follow-up plan, D13)
 
 1. **Batched `rec`.** `DetRecOcrEngine::recognize_page_detailed`
    (`ocr_detrec/mod.rs:260-274`) recognizes one line per call (30–80 GPU
@@ -289,14 +301,15 @@ green commit with `Plan: 2026-12-04-indexing-ocr-and-provider-speed` and
 
 ### Wave 1 — Records: ADR-0060 and spec amendments
 
-- [ ] S1.1 Write ADR-0060 "Incremental OCR passes" (supersedes ADR-0058's OCR per-pass default only; `ocr.max_pass_ms` provisional 10_000 with at least one page; page cap kept as a ceiling; resume at the first page without stored provenance; values confirmed by the S4.4 bench report); add it to the ADR index; ADR-0058's status line gets "Superseded in part by ADR-0060".
-- [ ] S1.2 Amend SPEC-0012: R49 per-component workloads (`QueryOnly`, `IndexingOnly`, `QueryAndIndexing`; only a shared-session dual-workload component can produce `WorkloadSplit`); R52 paused hybrid and resume rebuild; R50 or a new R55 for probe representativeness, warmup/median with cap precedence, lane isolation, and the tie rule. §6.1 test names from Wave 3.
-- [ ] S1.3 Amend SPEC-0007: §5.2/R11 `JobTrigger::OcrBackfill` (band 5, aging floor 4) and the repair of escalated rows; §5.3 ready window ordered by aged priority; optional path-free `LaneStatus.activity`. R43/R44 unchanged. §6.1 test names from Waves 2 and 4.
-- [ ] S1.4 Amend SPEC-0009: R14 idempotent re-enqueue without escalation; §4.5/R18/R25 per ADR-0060; R22 a pass also stops between pages while the benchmark guard is held; Q9 resolved by `OcrBackfill`.
-- [ ] S1.5 Amend SPEC-0014: the v2 status bar projection (states of WS-6, en/pt, no fabricated counts, never a file path; the explicit root reindex names the root only).
-- [ ] S1.6 Acceptance review of ADR-0060 and the four amendments by a separate session (ADR-0029); record the verdict in Decisions and set the records to Accepted.
+- [ ] S1.1 Write ADR-0060 "Incremental OCR passes" (supersedes ADR-0058's OCR per-pass default only; hidden setting `ocr.max_pass_ms` provisional 10_000, clamped to 1_000–120_000, with at least one page; page cap kept as a ceiling; the resume cursor is ADR-0058 item 7 conformance, cited not re-decided; values confirmed by the S4.5 bench report); add it to the ADR index; ADR-0058's status line gets "Superseded in part by ADR-0060".
+- [ ] S1.2 Write ADR-0061 "Speed-test methodology and the `Auto` tie rule" (refines ADR-0053 item 7 / ADR-0025 item 1: time-bounded warmup, median of at least 3 samples, IQR-overlap or below-`auto_min_improvement` is a tie, CPU wins ties); add it to the ADR index and a "Refined by ADR-0061" note on ADR-0053. Use the next free numbers if 0060/0061 are taken.
+- [ ] S1.3 Amend SPEC-0012: R49 per-component workloads (`QueryOnly`, `IndexingOnly`, `QueryAndIndexing`; only a shared-session dual-workload component can produce `WorkloadSplit`); R52 paused hybrid and resume rebuild; R50 or a new R55 for probe representativeness, warmup/median with cap precedence, lane isolation, and the tie rule per ADR-0061. §6.1 test names from Wave 3.
+- [ ] S1.4 Amend SPEC-0007: §5.2/R11 `JobTrigger::OcrBackfill` (band 5, aging floor 4) and the repair of escalated rows; §5.3 ready window ordered by aged priority; optional path-free `LaneStatus.activity`. R43/R44 unchanged. §6.1 test names from Waves 2 and 4.
+- [ ] S1.5 Amend SPEC-0009: R14 idempotent re-enqueue without escalation; §4.5/R18/R25 per ADR-0060; R22 a pause or the benchmark guard stops a pass between pages as a counted partial (pages done are committed; cancellation still discards); Q9 resolved by `OcrBackfill`.
+- [ ] S1.6 Amend SPEC-0014: the v2 status bar projection (states of WS-6, en/pt, no fabricated counts, never a file path; the explicit root reindex names the root only).
+- [ ] S1.7 Acceptance review of ADR-0060, ADR-0061, and the four amendments by a separate session that wrote none of them, preferably another model family (ADR-0029, Q1); record the verdict in Decisions and set the records to Accepted.
 
-**Acceptance:** ADR-0060 and the amendments Accepted; every new requirement
+**Acceptance:** ADR-0060, ADR-0061, and the amendments Accepted; every new requirement
 names its tests in §6.1 with status Specified, so implementation waves can
 mark them Implemented.
 **Tests:** `python tools/spec-tests/spec_tests.py --check`,
@@ -304,10 +317,10 @@ mark them Implemented.
 
 ### Wave 2 — OCR backfill behind text embedding (WS-4)
 
-- [ ] S2.1 Add `JobTrigger::OcrBackfill` and `BAND_OCR_BACKFILL` with its string form and aging floor.
-- [ ] S2.2 Make `reocr_candidates` skip files already pending in the active generation; enqueue OCR backfill with `OcrBackfill`; coalescing never escalates with it.
-- [ ] S2.3 Order the ready window by aged priority in SQL, floors generated from `JobTrigger::aging_floor`; check the query plan.
-- [ ] S2.4 Schema step: demote escalated OCR rows to `OcrBackfill`, keep model-failure retries.
+- [ ] S2.1 Add `JobTrigger::OcrBackfill` and `BAND_OCR_BACKFILL` with its string form and aging floor (no writer yet).
+- [ ] S2.2 Schema step (bumps `user_version`): demote escalated OCR rows to `OcrBackfill`, keep model-failure retries; upgrade and idempotence tests. It must land before any code writes `'OcrBackfill'` (D7).
+- [ ] S2.3 Make `reocr_candidates` skip files already pending in the active generation; enqueue OCR backfill with `OcrBackfill`; coalescing never escalates with it.
+- [ ] S2.4 Order the ready window by aged priority in SQL, floors generated from `JobTrigger::aging_floor`; check the query plan; property test and a `claim()` microbenchmark at 100k pending rows, before/after (D10).
 - [ ] S2.5 Engine integration test of a restart with text and OCR backlogs; queue the live two-root restart check for the maintainer.
 
 **Acceptance:** with 100 text files and 20 image-only PDFs pending, a
@@ -318,8 +331,10 @@ a database escalated by earlier builds is repaired once.
 `reocr_candidates_skips_files_already_pending_in_active_generation`,
 `coalescing_never_escalates_with_ocr_backfill`,
 `migration_demotes_escalated_ocr_rows_and_keeps_model_retries`,
-`ready_window_orders_by_aged_priority_past_a_full_window_of_lower_stored_priority`
-(seeky-store, plus the schema upgrade and idempotence tests);
+`ready_window_orders_by_aged_priority_past_a_full_window_of_lower_stored_priority`,
+`ready_window_top_k_equals_full_aged_sort` (property test)
+(seeky-store, plus the schema upgrade and idempotence tests and the
+`claim()` microbenchmark);
 `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr`
 (seeky-engine, fake clock, OCR, and embedder).
 
@@ -327,9 +342,9 @@ a database escalated by earlier builds is repaired once.
 
 - [ ] S3.1 `ComponentWorkloads` in `session_decision`; OCR as `IndexingOnly` with the governor hint; reload OCR on GPU-policy and `FullSpeed` changes.
 - [ ] S3.2 Paused hybrid for `QueryAndIndexing`: select while paused, build on run, rebuild on resume or `FullSpeed`.
-- [ ] S3.3 `measure_median_ms` with `MeasureSpec` cap precedence; median, IQR, `samples`, `capped` in the measurement record (old records still load); the tie rule in `Auto`.
-- [ ] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font and the 10-line warmup check.
-- [ ] S3.5 `BenchmarkQuiesceGuard`: lanes stop claiming, OCR defers between pages, embedding yields between windows; `benchmark_contended` on timeout.
+- [ ] S3.3 `measure_median_ms` with `MeasureSpec` cap precedence; median, IQR, `samples`, `capped` in the measurement record (old records still load; confirm a measurement-file parse failure means "not measured", never a startup error); the tie rule in `Auto` (ADR-0061).
+- [ ] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font (provenance per WS-3 item 2) and the 10-line warmup check.
+- [ ] S3.5 `BenchmarkQuiesceGuard`: lanes stop claiming, OCR stops between pages as a counted partial (commits the pages done), embedding yields between windows; `benchmark_contended` on timeout.
 - [ ] S3.6 Structured per-component speed-test log line; Settings breakdown copy and "about the same" for ties, en/pt.
 - [ ] S3.7 Queue the RTX 3090 repeatability check (5 back-to-back runs) and the `hw-tests` OCR probe run for the maintainer.
 
@@ -350,16 +365,17 @@ threshold) and medians stay within ±10%.
 `auto_treats_overlapping_iqrs_as_a_cpu_tie`,
 `synthetic_ocr_probe_page_has_high_contrast_text_bands` (seeky-infer);
 `benchmark_providers_quiesces_and_restores_scheduler_without_persisting_user_pause`,
-`ocr_pass_defers_between_pages_while_benchmark_guard_is_held` (seeky-engine);
+`ocr_pass_commits_completed_pages_when_benchmark_guard_is_taken` (seeky-engine);
 `ocr_probe_page_triggers_both_detector_and_recognizer` (`hw-tests`); a
 measurement-file upgrade test from the previous format.
 
 ### Wave 4 — Incremental OCR passes and lane activity (WS-5)
 
 - [ ] S4.1 Resume cursor: a resumed pass starts at the first page without stored provenance and never rasterizes committed pages; raster-hash reuse only after an identity or content change.
-- [ ] S4.2 `ocr.max_pass_ms` pass budget (at least one page, page cap as ceiling); yield to queries between pages; the setting loads from old settings files.
-- [ ] S4.3 `LaneActivity` on `LaneStatus`, set per OCR page and embedding window; TypeScript types, `laneView`, Folders secondary line, en/pt strings.
-- [ ] S4.4 `seeky-bench` before/after report on the image-only PDF set for the ADR-0060 gate; confirm or change the provisional values through ADR-0060's follow-up.
+- [ ] S4.2 `ocr.max_pass_ms` pass budget (hidden setting, clamped, at least one page, page cap as ceiling); yield to queries between pages; a mid-pass pause stops as a counted partial instead of discarding the pass (D8); the setting loads from old settings files.
+- [ ] S4.3 `LaneActivity` on `LaneStatus` in the engine, set per OCR page and embedding window, cleared on finish or yield.
+- [ ] S4.4 TypeScript types, `laneView`, Folders secondary line, en/pt strings.
+- [ ] S4.5 `seeky-bench` before/after report on the image-only PDF set for the ADR-0060 gate; confirm or change the provisional values through ADR-0060's follow-up.
 
 **Acceptance:** a large scanned PDF commits passages about every 10 s with
 visible page progress; each page is rasterized once across passes; total OCR
@@ -368,6 +384,7 @@ committed page drops (report in `docs/benchmarks/results/`).
 **Tests:** `ocr_pass_commits_incrementally_at_time_budget_and_resumes_without_redoing_pages`,
 `resumed_ocr_pass_never_rasterizes_committed_pages` (counting fake raster
 source), `changed_identity_or_content_falls_back_to_raster_hash_reuse`,
+`ocr_pass_paused_mid_pass_commits_completed_pages`,
 `lane_status_reports_ocr_and_embedding_activity_without_paths`
 (seeky-engine); `laneView` maps `ocr` and `embedding` activity
 (`apps/desktop/tests/unit/`); `npm run i18n:check`.
@@ -383,49 +400,51 @@ states and switches to "N files searchable" when caught up.
 **Tests:** `statusBarView` table tests (`apps/desktop/tests/unit/`);
 `npm run build`, `format:check`, `theme:check`, `i18n:check`, `test:unit`.
 
-### Wave 6 — Follow-up performance (WS-7)
-
-- [ ] S6.1 Batched `rec` inference by width-sorted micro-batches, with a CPU/WebGPU text-parity test and a batch-1 vs batched bench report.
-- [ ] S6.2 `DEFAULT` vs `FULL_SPEED` thread-ceiling bake-off report; a new ADR only if it supports changing the default.
-
-**Acceptance:** text parity holds; each claim has a committed report under
-`docs/benchmarks/results/`; no default changes without an Accepted ADR.
-**Tests:** the parity test (`hw-tests`); `seeky-bench` before/after reports.
-
 ## Affected files and modules
 
 - `crates/seeky-core`: `indexing.rs` (`JobTrigger`, bands, `LaneStatus`,
-  `LaneActivity`), `infer.rs` (Wave 6), optionally `provider.rs`.
+  `LaneActivity`), optionally `provider.rs`.
 - `crates/seeky-store`: `jobs.rs`, `ocr.rs`, a schema step.
-- `crates/seeky-infer`: `benchmark.rs`, `ocr_detrec/mod.rs` (Wave 6).
+- `crates/seeky-infer`: `benchmark.rs`.
 - `crates/seeky-engine`: `provider.rs`, `engine.rs`,
   `indexing/{scheduler,control,ocr,lanes,rate}.rs`.
 - `apps/desktop/src`: `api/types.ts`, `indexing/{status.ts,FoldersView.tsx}`,
   `App.tsx`, `settings/SettingsView.tsx`, `i18n/locales/{en,pt}.json`;
   `apps/desktop/tests/unit/`.
-- Docs: ADR-0060 and the ADR index, ADR-0058's status line;
+- Docs: ADR-0060, ADR-0061, and the ADR index, ADR-0058's status line,
+  ADR-0053's "Refined by" note;
   SPEC-0007, SPEC-0009, SPEC-0012, SPEC-0014; `docs/benchmarks/results/`.
 
 Public contracts (AGENTS.md §4.2) and compatibility:
 
 - **`JobTrigger` persisted enum** gains `OcrBackfill`. An existing database
-  upgrades through the repair step; a downgraded binary would meet an
-  unknown trigger string, so S2.1 checks how `parse` fails and makes an
-  unknown trigger fall back to a safe band rather than an error.
+  upgrades through the repair step. The step bumps `user_version`, so an
+  older binary refuses the upgraded database with `SchemaTooNew`
+  (`seeky-store/src/lib.rs`, existing behavior) before it reads a row;
+  downgrade is not supported, as for every schema step. The job row decoder
+  stays strict (`jobs.rs` maps an unknown trigger to an error, which
+  `claim()` would turn into a silent stall), which is why the schema step
+  lands before the first writer of `'OcrBackfill'` (S2.2 before S2.3, D7).
 - **SQLite schema**: one new step (data repair only, no new column).
 - **`LaneStatus`** event payload: additive optional `activity`; older UI
   builds ignore it.
-- **Settings**: new key `ocr.max_pass_ms` with a default; an old settings
-  file loads unchanged.
+- **Settings**: new hidden key `ocr.max_pass_ms` with a default, clamped on
+  load; an old settings file loads unchanged; an older binary ignores the
+  key.
 - **Provider measurement file**: new fields (`samples`, `capped`, IQR) with
   defaults; an old file still loads, and its records count as unflagged.
+  `WorkloadMeasurement` and `MeasurementTable` are
+  `#[serde(deny_unknown_fields)]`, so an older binary cannot read a new
+  file: it sees no measurements, `Auto` refuses accelerators with
+  `NotMeasured` and serves CPU (P1) until the user reruns the speed test.
+  S3.3 confirms that path is a fallback, not a startup error.
 - No Tauri command name or argument changes.
 
 ## Risks and rollback
 
 | Risk | How it shows | Rollback |
 |---|---|---|
-| The aged-priority `ORDER BY` defeats the jobs index | `claim()` latency rises on large queues | Per-band `UNION ALL` windows (S2.3); else revert S2.3 alone |
+| The aged-priority `ORDER BY` defeats the jobs index | `claim()` latency rises on large queues | Partitioned `UNION ALL` windows (S2.4, D10); else revert S2.4 alone |
 | The repair step misclassifies a model-retry row | A model retry waits behind text | The step is narrow (current OCR candidates only) and tested; revert the step, rows re-escalate on next retry |
 | OCR backfill starves | OCR never runs while text arrives continuously | Aging among band-5 rows; bulk text drains; covered by the S2.5 test |
 | Paused hybrid rebuilds sessions too often | Session reload churn on mode toggles | Rebuild only when the provider differs; revert S3.2 |
@@ -439,11 +458,86 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 
 | # | Question | Options | Recommendation | Blocks |
 |---|---|---|---|---|
-| Q1 | Who accepts ADR-0060 and the spec amendments? | maintainer; delegated reviewer (ADR-0029) | Delegated reviewer of another model family; none of it touches a hard stop | S1.6 |
-| Q2 | Keep Wave 6 in this plan or split it out? | keep; separate plan after Wave 5 | Keep, gated last; split only if the review asks | Wave 6 |
-| Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | Hidden until the S4.4 report says a single default does not fit | S4.2 |
+| Q1 | Who accepts ADR-0060 and the spec amendments? | maintainer; delegated reviewer (ADR-0029) | **Answered (D12):** a delegated reviewer that wrote none of the records, preferably another model family; no hard stop | S1.7 |
+| Q2 | Keep Wave 6 in this plan or split it out? | keep; separate plan after Wave 5 | **Answered (D13):** split out; WS-7 is the input of a follow-up plan | — |
+| Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | **Answered (D12):** hidden, clamped to 1,000–120,000 ms, until the S4.5 report says a single default does not fit | S4.2 |
 
 ## Decisions
+
+### D13 — Wave 6 split out (2026-12-04, acceptance review, Q2)
+
+- By: llm:claude-opus-5-5 (acceptance reviewer, [`review-1.md`](review-1.md))
+- Options: keep Wave 6 gated last; split it into its own plan
+- Chosen: split. Batched `rec` and the `DEFAULT` thread ceiling are
+  independent of the defects fixed here, each needs its own bake-off and
+  possibly an ADR, and keeping them would hold this plan `in progress` after
+  its goal is met. WS-7 stays as the input of a follow-up plan written after
+  Wave 5 lands.
+- Revert: re-add the two steps as Wave 6 through a plan edit.
+
+### D12 — Q1 and Q3 answered (2026-12-04, acceptance review)
+
+- By: llm:claude-opus-5-5 (acceptance reviewer)
+- Chosen: Q1 — a delegated reviewer (ADR-0029) accepts the records in
+  S1.7; it must have written none of them and should be another model
+  family; nothing in them is a hard stop. Q3 — `ocr.max_pass_ms` is a hidden
+  setting, clamped to 1,000–120,000 ms with at least one page per pass,
+  documented in ADR-0060.
+- Revert: a plan edit.
+
+### D11 — The resume cursor is ADR-0058 conformance (2026-12-04, acceptance review)
+
+- By: llm:claude-opus-5-5 (acceptance reviewer)
+- Chosen: ADR-0058 item 7 already says a pass excludes pages with valid
+  provenance; the code rasterizes them first (`ocr.rs:842-851`). S4.1
+  implements the accepted rule; ADR-0060 decides only the wall-clock budget.
+- Revert: none needed.
+
+### D10 — Property test, microbenchmark, and an exact partitioned window (2026-12-04, acceptance review)
+
+- By: llm:claude-opus-5-5 (acceptance reviewer)
+- Chosen: the aged-priority window is a scheduling-order and hot-path change,
+  so S2.4 adds `ready_window_top_k_equals_full_aged_sort` and a `claim()`
+  microbenchmark (AGENTS.md §6). If the computed `ORDER BY` sorts the whole
+  pending set, the fallback partitions by (stored priority, aging-floor
+  class): aging is monotone in age only within such a partition, so a union
+  of per-partition windows ordered by `enqueued_at, id` contains the aged
+  top-k.
+- Revert: revert S2.4.
+
+### D9 — The tie rule gets ADR-0061 (2026-12-04, acceptance review)
+
+- By: llm:claude-opus-5-5 (acceptance reviewer)
+- Options: specify the tie rule in SPEC-0012 only; an ADR refining
+  ADR-0053 item 7
+- Chosen: ADR-0061 (new S1.2). ADR-0053 item 7 says `Auto` picks WebGPU when
+  it beats CPU by `auto_min_improvement`; adding an IQR-overlap tie changes
+  that rule, and a spec ranks below an ADR (AGENTS.md §3, §4.4). Wave 1
+  steps renumbered S1.2–S1.7.
+- Revert: fold the rule back into SPEC-0012 if ADR-0061 is rejected.
+
+### D8 — Pause and the quiesce guard keep the pages done (2026-12-04, acceptance review)
+
+- By: llm:claude-opus-5-5 (acceptance reviewer)
+- Chosen: today a mid-pass pause returns `Deferred` and discards every page
+  of the pass (`ocr.rs:821-825`), so "defer as for `Paused`" would have made
+  each speed test throw OCR work away. The guard (S3.5) and a user pause
+  (S4.2) stop before the next page through the counted-partial path;
+  cancellation keeps discarding. SPEC-0009 R22 is amended for both (S1.5).
+- Revert: revert S3.5 / the pause hunk of S4.2.
+
+### D7 — Downgrade compatibility and Wave 2 order (2026-12-04, acceptance review)
+
+- By: llm:claude-opus-5-5 (acceptance reviewer)
+- Chosen: the schema step bumps `user_version`, so an older binary refuses
+  the database (`SchemaTooNew`); the "unknown trigger falls back to a safe
+  band" idea is dropped and the row decoder stays strict. Because a strict
+  decoder plus `claim()`'s `.ok()?` would stall a lane on an unknown
+  trigger, the schema step (now S2.2) lands before the first writer of
+  `'OcrBackfill'` (now S2.3); the window became S2.4. The measurement-file
+  downgrade (an older binary cannot parse new fields, sees no measurements,
+  serves CPU) is now stated in the compatibility list.
+- Revert: a plan edit.
 
 ### D6 — Reshaped onto the plan template (2026-12-04)
 
@@ -512,3 +606,8 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
   `docs/plans/2026-12-04-indexing-ocr-and-provider-speed/` and reshaped onto
   the plan template (process plan step S5.1); status `draft`, ready for
   review.
+- 2026-12-04 — llm:claude-opus-5-5 — acceptance review
+  ([`review-1.md`](review-1.md)) of `2ec1c841`: approved with fixes D7–D13
+  (downgrade statement, Wave 2 order, pause/guard partial path, ADR-0061 for
+  the tie rule, window property test and microbenchmark, Wave 6 split out,
+  S4.3 split); Q1–Q3 answered; status `approved`.
