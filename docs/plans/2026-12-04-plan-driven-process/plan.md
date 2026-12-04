@@ -9,15 +9,13 @@
 
 ## Current state
 
-- **Next:** S3.1 — replace `AGENTS.md` with `AGENTS.proposed.md` (this
-  folder) and delete the proposal copy; then S3.2–S3.5.
+- **Next:** S3.2 — rewrite `docs/plans/README.md` with the full convention (the template is already committed).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
   and `python -m unittest discover -s tools/plan-status/tests`
 - **Notes for the next agent:**
-  - The old `AGENTS.md` is still in force and still describes work packages;
-    its links now point at `docs/archive/plans/`. Do not follow its WP rules
-    for new work.
+  - `AGENTS.md` is the new manual (S3.1); its §2 carries a temporary note
+    about `plan-status` that S4.x removes.
   - `tools/plan-status` temporarily reads the archived plan (`DEFAULT_PLAN`)
     so its tests stay green; Wave 4 rewrites it.
   - `docs/plans/README.md` is an interim stub; S3.2 rewrites it.
@@ -163,7 +161,7 @@ archive hits).
 
 ### Wave 3 — New manual and plan infrastructure
 
-- [ ] S3.1 Replace `AGENTS.md` with the approved `AGENTS.proposed.md`; delete the
+- [x] S3.1 Replace `AGENTS.md` with the approved `AGENTS.proposed.md`; delete the
       proposal copy.
 - [ ] S3.2 Commit `docs/plans/_template.md`; rewrite `docs/plans/README.md`
       (the convention, the status values, how to run `plan-status`).
@@ -333,3 +331,4 @@ None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
 - 2026-12-04 — claude-opus-5-5 — S1.2: ADR-0059 Accepted (maintainer decision); ADR-0017/0029 status lines and the ADR index updated. Wave 1 done. Next: S2.1.
 - 2026-12-04 — claude-opus-5-5 — S2.1–S2.3: five files archived to `docs/archive/plans/` with closed headers; 45 In progress rows closed as Done, 15 Not started rows as Dropped (D7). Next: S2.4.
 - 2026-12-04 — claude-opus-5-5 — S2.4: links to the five archived files rewritten in 36 live documents and inside the archive; `docs/archive/README.md` lists them; `docs/plans/README.md` is an interim stub; `plan-status` repointed to the archive. Wave 2 done; the OCR plan stays in `docs/plans/` until Wave 5. Next: S3.1.
+- 2026-12-04 — claude-opus-5-5 — S3.1: `AGENTS.md` replaced by the approved proposal (moved, so the proposal copy is gone), with a temporary note that `plan-status` is rewritten in Wave 4. Next: S3.2.

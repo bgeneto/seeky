@@ -1,9 +1,9 @@
 # AGENTS.md — Operating manual for AI agents (and humans)
 
-Seeky is developed largely by AI coding agents. This file tells you what Seeky
-is, which documents are binding, how to work, and what you must never do. Read
-it fully before your first change. It applies to every agent and every human
-contributor.
+Seeky is developed largely by AI coding agents. This file says what Seeky is,
+which documents bind you, how to find out what is going on, how to work, and
+what you must never do. Read it fully before your first change. It applies to
+every agent and every human contributor.
 
 ## 1. What Seeky is (30 seconds)
 
@@ -29,204 +29,241 @@ Non-negotiable principles (full text: [`docs/product/vision.md`](docs/product/vi
 | P7 | Benchmark-driven | No component chosen for popularity or leaderboard rank; bake-off + report |
 | P8 | Model-agnostic core | No hardcoded model dimensions, paths, prompts, or tensor names |
 
-## 2. Source of truth and precedence
+## 2. Where things stand: read this first
+
+The engine, the desktop app, provisioning, and the release pipeline are built.
+The original phased implementation plan is finished and archived
+([`docs/archive/plans/`](docs/archive/plans/)); nothing in it is open work.
+Work now happens in **plans**, one folder per piece of work:
+
+```text
+docs/plans/<YYYY-MM-DD>-<slug>/plan.md
+```
+
+Before you start anything:
+
+```powershell
+python tools/plan-status/plan_status.py          # every plan: status, owner, waves ticked, last log line
+python tools/plan-status/plan_status.py --open   # only draft / approved / in progress
+git log --oneline -20
+```
+
+> Until the `plan-status` rewrite lands (plan
+> [`2026-12-04-plan-driven-process`](docs/plans/2026-12-04-plan-driven-process/plan.md),
+> Wave 4), the tool still reads the archived work-package plan, and
+> `--open`, `--check`, and the per-plan resume view do not exist yet: list
+> plans with `rg -n "^- \*\*Status:" docs/plans/*/plan.md` and
+> read each plan's **Current state**.
+
+- A plan that is `in progress` with an owner other than you is someone
+  else's work: do not edit its files or its owned paths, unless it is stale
+  (§4.7); coordinate through the orchestrator or the maintainer.
+- A plan's **Current state** block says exactly what is next; §4.7 says how
+  to resume one that was handed off or interrupted.
+- [`docs/plans/maintainer-queue.md`](docs/plans/maintainer-queue.md) lists
+  what waits for the maintainer (§4.5).
+
+## 3. Source of truth and precedence
 
 When documents disagree, the higher one wins. **Do not silently pick one.**
-Decide by precedence, record the conflict and your choice in the
-[decision log](docs/archive/plans/decision-log.md), fix the lower document (usually
-an ADR or a doc correction), and continue (ADR-0029).
+Decide by precedence, record the conflict and your choice in the plan's
+**Decisions** section (or, with no plan, in the commit body), fix the lower
+document, and continue.
 
 1. [`docs/product/vision.md`](docs/product/vision.md) — product constitution.
 2. Accepted ADRs in [`docs/adr/`](docs/adr/README.md).
-3. Accepted specs in [`docs/specs/`](docs/specs/README.md).
+3. Accepted specs in [`docs/specs/`](docs/specs/README.md) — the behavioral
+   contracts of the built system.
 4. Architecture contracts in [`docs/architecture/`](docs/architecture/README.md).
-5. [`docs/plans/seeky-implementation-plan.md`](docs/archive/plans/seeky-implementation-plan.md) — phases, work packages, status.
-6. [`docs/benchmarks/methodology.md`](docs/benchmarks/methodology.md) — budgets and gates (provisional until locked by ADR).
+5. Approved plans in [`docs/plans/`](docs/plans/README.md).
+6. [`docs/benchmarks/methodology.md`](docs/benchmarks/methodology.md) — budgets and gates.
 7. Code and code comments.
 
-Not binding: [`docs/research/`](docs/research/README.md) (Gety reverse
-engineering and source reports — context only) and
-[`docs/archive/`](docs/archive/README.md) (superseded).
+Not binding: [`docs/research/`](docs/research/README.md) and
+[`docs/archive/`](docs/archive/README.md) (superseded — including the old
+implementation plan, agent briefs, and decision log, kept for history).
 
-## 3. Repository map
+**ADRs and specs are living.** When a plan hits a limitation set by an
+Accepted ADR or spec, that is not a stop: the plan proposes a superseding ADR
+or a spec amendment, and it lands (reviewed, §4.4) before or with the code
+that needs it. Never edit an Accepted ADR's decision in place; supersede it.
 
-```text
-AGENTS.md / CLAUDE.md     this manual (CLAUDE.md imports it)
-Cargo.toml                workspace root (members: crates/*, apps/desktop/src-tauri,
-                          tools/seeky-bench, tools/seeky-publish)
-crates/                   engine crates: seeky-core, seeky-extract, seeky-infer,
-                          seeky-store, seeky-search, seeky-engine, seeky-provision,
-                          seeky-eval
-apps/desktop/             Tauri 2 + React 19 shell; commands and event forwarding only
-  src/                    React/TypeScript UI
-  src-tauri/src/          thin shell (lib.rs, main.rs, projections.rs); engine lives in crates/
-  demo/                   five-file smoke corpus
-tools/                    internal tooling, never shipped: the two workspace
-                          members seeky-bench and seeky-publish (which also
-                          builds the seeky-notices binary); the asset tools
-                          model-export, seeky-release, and seeky-pdfium; the
-                          evaluation-data tools dataset-fetch, pool-drafter,
-                          qrels-drafter, sdc-generator, and sdc-v2; and the
-                          record checkers plan-status and spec-tests
-bench/                    evaluation corpora, qrels, and benchmark inputs
-site/                     static landing page (bgeneto.github.io/seeky), not shipped
-docs/
-  product/vision.md       principles, scope, product decisions
-  adr/                    one decision per file (0001–0053 …)
-  specs/                  SDD specs + template (written just-in-time per phase)
-  architecture/           overview, indexing, retrieval-engine, inference-and-models, provisioning
-  benchmarks/             methodology, candidates, report template, results/
-  plans/                  the implementation plan (single active plan), agent briefs, decision log
-  validation/             as-built PoC runtime evidence and conformance audit
-  research/               non-binding research (gety/ = reverse-engineering notes)
-  archive/                superseded documents
-  glossary.md             terminology
-```
+## 4. How to work
 
-That layout is built: every crate and tool above exists. A new crate, tool, or
-top-level directory needs a work package in the plan and an ADR when it changes
-the boundaries ([SPEC-0001](docs/specs/SPEC-0001-workspace-and-crate-boundaries.md)
-§4.2 names the crate owners). See
-[`docs/architecture/overview.md`](docs/architecture/overview.md).
+### 4.1 Plan or no plan
 
-## 4. How to work: the SDD + BmDD loop
+**Always write a plan before** any of these:
 
-"BmDD" = Benchmark-Driven Development (never Behavior-Driven Development here).
+- a refactor, or an architectural change (crate boundaries, threading, data
+  flow, a new subsystem or trait);
+- a change spanning **more than three files**, not counting tests, fixtures,
+  `CHANGELOG.md`, and i18n catalogs;
+- a new or upgraded dependency, model, dataset, or asset;
+- a change to a **public contract** (§4.2);
+- a change to a default, a budget, or a rule (it also needs an ADR, §4.4);
+- work that is **hard to undo**: a schema migration, a persisted or on-disk
+  format, a release or provisioning change, deleting data or files.
 
-1. **Pick a work package** (`WP-x.y`) from the plan whose dependencies are done.
-   If your task is not a WP, it must be a bug fix, a behavior-preserving
-   refactor, docs, or tooling.
-2. **Read the spec.** Implement only **Accepted** specs. No spec yet? Write a
-   Draft from [`docs/specs/_template.md`](docs/specs/_template.md) and get it
-   accepted. Never implement a Draft. Under
-   [ADR-0029](docs/adr/0029-autonomous-agent-operation.md), an *acceptance
-   reviewer* may accept a Draft spec or a Proposed ADR without the
-   maintainer. The reviewer runs in a separate session, did not write or edit
-   the document, and is preferably a different model family. It checks:
-   - it follows the vision (P1–P8), the Accepted ADRs, and the higher specs,
-     and it contradicts none of them;
-   - every requirement is testable and has a named test in §6.1;
-   - the scope matches the plan's work packages and crate ownership;
-   - budgets and gates are stated, and no locked budget changes without an
-     ADR;
-   - new dependencies, models, and data are licensed per ADR-0022;
-   - open questions are resolved or recorded as decision-log entries.
+**Write no plan for an obvious local fix** — a bug with a clear cause and a
+local remedy, a typo, a doc correction, a test gap. Implement it directly on
+`main` (§9), with its regression test, and run the cheapest meaningful check
+first (the crate's tests), then the green suite (§5) before committing.
 
-   The reviewer writes its verdict and findings in the PR. On approval the
-   status line reads
-   `Accepted (delegated: <reviewer-id>, YYYY-MM-DD, ADR-0029)`, and the
-   acceptance gets a decision-log entry.
-3. **Declare the gate** before coding: which tests prove the requirement IDs,
-   which budgets/quality gates (S*, I*, R*, D*, O*, V*, Q*) the change can affect.
-4. **Write failing tests first** (unit, property, integration, fuzz as the spec
-   says). Reference requirement IDs in test names or doc comments
-   (`// SPEC-0007-R4`). What each kind of change must test, and how: §6 Tests.
-5. **Implement the smallest change** that passes, inside the crates the WP names.
-6. **Run the checks** (§5). All must pass.
-7. **Prove it.** If quality or performance can change, run `seeky-bench` under
-   the methodology and write a report from
-   [`docs/benchmarks/_report-template.md`](docs/benchmarks/_report-template.md).
-   Never hand-edit numbers. Never tune on the `test` split.
-8. **Record it — in the same commit as the work**, so `main` never claims more
-   or less than it contains. Check every item; skip only those that do not
-   apply:
-   - **Plan** [§15.3](docs/archive/plans/seeky-implementation-plan.md#153-work-packages):
-     set the WP's status using the values in §15.1. **Done** lists the
-     evidence (spec and version, test or report paths, ADR). **In progress**
-     says what is done and what remains, precisely enough for the next session
-     to resume. Update the phase row (§15.2) and remove finished items from
-     the next actions (§16).
-   - **Spec**: set each requirement you implemented to `Implemented` in the
-     spec's §3 Status column; when all are, move the spec header and the
-     [specs index](docs/specs/README.md#index) to Implemented (Verified once
-     its benchmark gates pass with a linked report); add a spec changelog row.
-   - **ADR**: a new or changed default or rule gets an ADR; keep the
-     [ADR index](docs/adr/README.md) status in step.
-   - **Audit**: mark any deviation or finding the change closes in
-     [`docs/validation/poc-conformance-audit.md`](docs/validation/poc-conformance-audit.md)
-     as Closed/Fixed with the WP and the proving test.
-   - **`CHANGELOG.md`**: an entry under `Unreleased` for anything a user,
-     contributor, or agent would notice (behavior, defaults, formats, product
-     decisions, process rules); pure internal refactors need none.
-   - **This file and `CONTRIBUTING.md`**: if the change moves directories,
-     renames apps or crates, or changes a command, update §3 and §5 here and
-     the setup and checks in `CONTRIBUTING.md`.
-   - **Commit and push** per §9: green, only your own changes, a semantic
-     message ending with a `Refs: WP-x.y, SPEC-NNNN` trailer.
+When unsure, write the plan: a short plan is cheap, an unreviewed
+architectural change is not.
 
-   Changes outside any WP (bug fixes, refactors, docs, tooling) have no plan
-   row; they still record `CHANGELOG.md` and the audit when those apply.
+### 4.2 Public contracts
 
-**Decide, record, continue** (ADR-0029). For an ambiguous spec,
-conflicting documents, a missed budget, a change beyond the WP's named
-crates, a bake-off outcome, or an open decision in plan §13:
-- choose the option most consistent with the higher-precedence documents,
-  preferring the reversible and conservative one;
-- record it in the [decision log](docs/archive/plans/decision-log.md);
-- write an ADR when the choice sets a rule or a default;
-- continue.
+Changing any of these needs a plan, and the plan states compatibility
+(what an existing install, database, or caller sees after the change):
 
+- Tauri command names, arguments, and results; events and channel payloads
+  (`IndexStatus`, `LaneStatus`, `RootCoverage`, provider and progress events);
+  the TypeScript API wrappers in `apps/desktop/src/api/`;
+- the `seeky-engine` `Engine` API and the `seeky-core` traits;
+- the SQLite schema and migrations; any persisted format (settings and their
+  keys, job triggers and other persisted enums, caches, measurement files);
+- existing settings compatibility (an old settings file must still load);
+- the model manifest, the provisioning/asset manifests, and pack layouts;
+- log record shapes that diagnostics or "Copy diagnostics" read;
+- tray and menu items, keyboard shortcuts, and the CLI of internal tools
+  other tooling or CI calls (`seeky-bench`, `seeky-publish`).
+
+### 4.3 The plan lifecycle
+
+1. **Write** `docs/plans/<YYYY-MM-DD>-<slug>/plan.md` from
+   [`docs/plans/_template.md`](docs/plans/_template.md):
+   context and goal; scope and non-scope; approach and rejected
+   alternatives; waves (an ordered checklist, each wave with acceptance
+   criteria and tests); affected files/modules and public contracts; risks
+   and rollback; open questions; status. Supporting material (traces,
+   drafts, review notes) goes in the same folder. Status: `draft`.
+2. **Get it approved.** The maintainer approves, or an acceptance reviewer
+   does (ADR-0029 delegated acceptance: a separate session that did not write
+   the plan, preferably another model family). The reviewer checks it against
+   the vision, Accepted ADRs and specs, §4.1–§4.2 here, and that every wave
+   has acceptance criteria and named tests. Set `Status: approved` and the
+   `Approved:` line. Do not implement a `draft` plan.
+3. **Work it, one step per commit.** Set `Status: in progress` and
+   `Owner:`. For each wave, declare the gate (tests, budgets
+   S*/I*/R*/D*/O*/V*/Q* it can affect). For each step: claim it (`[~]`),
+   write failing tests first, implement the smallest change, run §5, prove
+   performance and quality with `seeky-bench` when they can change. Then,
+   **in the same commit as the work**: tick the step (`[x]`), rewrite
+   **Current state**, and add a **Log** line. The commit carries
+   `Plan:` and `Step:` trailers (§9). So every pushed commit leaves the plan
+   saying exactly what is done and what is next (§4.7).
+4. **Finish it.** All waves ticked and accepted → `Status: done`, final Log
+   line with the evidence. A plan dropped or replaced → `abandoned` or
+   `superseded` (name the replacement), with the reason in the Log.
+5. **Change of course** mid-plan: edit the plan (approach, waves) in its own
+   commit and record why in **Decisions**. A change to scope, public
+   contracts, or an ADR goes back through review.
+
+A plan is never left `in progress` without an owner who is working it. If you
+stop on purpose, hand off (§4.7) and set `Owner: unassigned`.
+
+### 4.4 ADRs and specs
+
+- **ADR** for every new or changed default, rule, budget, dependency choice,
+  or architectural boundary. Write it from
+  [`docs/adr/_template.md`](docs/adr/README.md) as part of the plan's first
+  wave; it is accepted by the maintainer or a delegated reviewer (ADR-0029)
+  before the code that relies on it merges. Keep the ADR index in step.
+- **Spec amendment** when behavior covered by an Accepted spec changes: edit
+  the requirement, its §6.1 test names, the spec's changelog and version; the
+  amendment is reviewed like an ADR. A new spec only for a new subsystem or a
+  new public contract that has none.
+- `python tools/spec-tests/spec_tests.py --check` keeps every Implemented
+  requirement's named test real; CI runs it.
+
+### 4.5 Decide, record, continue — and hard stops
+
+For an ambiguity, conflicting documents, a missed budget, or a bake-off
+outcome: choose the option most consistent with the higher-precedence
+documents, preferring the reversible and conservative one; record it in the
+plan's **Decisions**; write an ADR when it sets a rule or default; continue.
 A missed budget is reported as missed, never hidden; a locked budget changes
 only through an ADR.
 
-**Hard stops: the only things that wait for the maintainer.** Put the item in
-the plan §16 Maintainer queue (question, options, recommendation, what it
-unlocks), do not act on it, and keep working on everything else:
-- a dependency, model, dataset, or asset whose license is not clearly
-  allowed by ADR-0022, or a `deny.toml` exception;
+**Hard stops — only these wait for the maintainer.** Add the item to
+[`docs/plans/maintainer-queue.md`](docs/plans/maintainer-queue.md)
+(question, options, recommendation, what it unlocks, the plan it blocks), do
+not act on it, and keep working on everything else:
+
+- a dependency, model, dataset, or asset whose license is not clearly allowed
+  by ADR-0022, or a `deny.toml` exception;
 - a change to `vision.md`, to P1–P8, to §7 below, or to ADR-0029;
 - spending money; creating accounts, keys, or signing certificates;
   publishing a release, installer, or update manifest;
 - secrets or credentials;
-- anything that needs a physical device or a person ([human: hardware],
-  [human: VMs], manual app checks).
+- anything that needs a physical device or a person (hardware runs, VMs,
+  manual app checks).
 
-Work packages that depend only on a hard stop wait; everything else
-proceeds.
+### 4.6 Parallel agents
 
-### Parallel agents
+- **One plan, one owner.** Concurrent agents work different plans, or
+  different waves of one plan whose affected paths do not overlap; the plan's
+  **Affected files** section is the ownership list.
+- **Isolation.** Planned work on its own branch `plan/<slug>` (in its own
+  worktree when another agent shares the checkout) and lands by PR after CI
+  is green and a review found nothing blocking. A worker never merges its own
+  PR.
+- **Shared files** — `CHANGELOG.md`, the ADR and spec indexes,
+  `maintainer-queue.md` — conflict under parallel edits. Workers propose
+  those edits in the PR description; whoever merges adds them in one commit
+  on top. The plan file itself belongs to its owner.
+- A worker that needs a change outside its plan's affected paths stops and
+  reports it instead of making it.
 
-When several agents work at the same time, one **orchestrator** (a lead
-session or the maintainer) assigns and integrates the work, and **workers**
-implement it. These rules add to the loop above; where they differ from §9,
-they win for workers.
+### 4.7 Handoff, interruption, and resume
 
-1. **One worktree, one branch, one work package.** Each worker runs in its
-   own git worktree on its own branch (for example `wp/0.2-engine-extraction`)
-   and delivers one work package per pull request. Workers never commit to
-   `main` and never share a working tree with another agent; they commit and
-   push to their branch (§9) and open a PR. The orchestrator merges after CI
-   is green and the PR is reviewed.
-2. **Owned paths.** Every assignment lists the paths the worker may change,
-   taken from the crate ownership in
-   [SPEC-0001](docs/specs/SPEC-0001-workspace-and-crate-boundaries.md) §4.2 and
-   the WP's crates. Two concurrent assignments never own the same path. A
-   worker that needs a change outside its paths (another crate, the root
-   `Cargo.toml` or `deny.toml`, CI, a shared doc) stops and reports it instead
-   of making it.
-3. **Shared records belong to the orchestrator.** Workers do not edit plan
-   §15 and §16, `CHANGELOG.md`, the specs and ADR indexes, or the conformance
-   audit; parallel edits to those files always conflict. A worker updates only
-   the §3 Status column of the spec it implements and proposes the remaining
-   step 8 records in its PR description. Before merging, the orchestrator
-   rebases the branch on `main` and adds one commit with those records, so
-   `main` still never claims more or less than it contains.
-4. **Every worker starts from a brief** that names:
-   - the work package, the Accepted spec and version, and the requirement IDs;
-   - the owned paths, and paths it must not touch;
-   - the tests to write first (§4 step 4, §6 Tests);
-   - the commands that define green: §5 plus any WP-specific gate;
-   - the definition of done: §8 without the orchestrator's records;
-   - the stop conditions: the hard stops above, plus any change outside the
-     owned paths, a new dependency not allowed by the brief, or a failing
-     check the worker did not cause (a worker reports these to the
-     orchestrator, which decides under ADR-0029);
-   - the report it returns: what changed, test evidence, open questions, and
-     the proposed records.
+Any agent may stop at any moment (a usage limit, a crash, a closed session)
+without warning, and another agent, possibly a different tool or model, must
+be able to continue from the repository alone. Nothing about a plan's
+progress may live only in a session.
 
-   Ready-made briefs for the current waves, the orchestrator prompt, and the
-   maintainer gates are in [`docs/plans/agent-briefs.md`](docs/archive/plans/agent-briefs.md)
-   (operational, not binding; this file and the plan win).
+**Checkpoint constantly.** Work in small steps and commit each one green
+the moment it passes (§4.3 step 3). A step that will take more than about
+30 minutes of work is too big; split it in the plan first. The plan file in
+the latest pushed commit is the checkpoint, so push after every commit.
+
+**Work in progress on a plan branch.** When you must stop and the current
+step is not green — or you are close to a usage limit and cannot finish
+it — do not leave it only in the working tree:
+
+- commit it to the plan's `plan/<slug>` branch as
+  `wip(<scope>): <step id> <what>` and push it. If you were working on
+  `main`, create `plan/<slug>` from your position first; `main` never gets a
+  red commit, and a stash is invisible to the next agent. The pre-commit
+  hook still runs (never `--no-verify`): format first.
+- in the same commit, keep the step at `[~]` and write in **Current state**
+  what the WIP contains, what is broken, and what to do next.
+- `wip` commits never reach `main` as they are: the agent that finishes the
+  step squashes them into the step's green commit before merging.
+
+**Hand off on purpose** with one commit that updates **Current state**
+(next step, WIP, verify command, notes), adds a Log line, and sets
+`Owner: unassigned` (or the next owner's id).
+
+**Resume** — whether you were handed the plan or found it stalled:
+
+1. Read the plan's header and **Current state**; run
+   `python tools/plan-status/plan_status.py <slug>`. It shows the steps,
+   the commits found for each `Step:` trailer, `wip` commits on the plan
+   branch, and commits newer than the plan file's last edit.
+2. **Trust commits over ticks.** A `[~]` step with a matching non-wip
+   commit is done: tick it. A `[x]` step without a commit is not: reopen
+   it. Record the correction in the Log.
+3. Check out the plan branch, run the **Verify before continuing** command
+   and the crate's tests. If they fail, fixing that is your first step.
+4. Take ownership in a commit: `Owner:` your id, `Updated:` today, a Log
+   line "resumed by <id> at <step>".
+
+**Stale owner.** A plan whose `Owner:` is set but whose branch and plan file
+have had no commit for **24 hours** may be taken over: add a Log line
+"taken over from <id>: stale since <date>" and continue. Never take over
+earlier, and never rewrite another owner's pushed commits.
 
 ## 5. Commands
 
@@ -240,6 +277,7 @@ cargo test --workspace                         # hardware-free by default
 cargo test --workspace --features hw-tests -- --test-threads=1   # needs local models/PDFium/WebGPU/NPU
 cargo deny check                               # bans, licenses, advisories, sources
 python tools/spec-tests/spec_tests.py --check  # every spec-named test of an Implemented requirement exists
+python tools/plan-status/plan_status.py --check   # every plan has a valid header and status (from Wave 4 of the 2026-12-04 process plan)
 python -m unittest discover -s tools/plan-status/tests
 python -m unittest discover -s tools/spec-tests/tests
 
@@ -248,22 +286,26 @@ npm install                                    # also enables the Git hooks
 npm run build                                  # TypeScript + Vite build
 npm run format:check                           # Prettier (npm run format fixes)
 npm run theme:check                            # exactly two themes, no stray colours
-npm run i18n:check                             # en/pt catalog parity (SPEC-0014)
+npm run i18n:check                             # en/pt catalog parity
 npm run test:unit                              # hardware-free frontend unit tests
 npm run tauri dev                              # run the desktop app
 ```
 
-From Phase 1 on: `cargo run -p seeky-bench -- eval --corpus sdc-smoke --split dev --config <config.json> --data-dir <dir> --output <dir>`.
+Benchmarks: `cargo run -p seeky-bench -- eval --corpus sdc-smoke --split dev --config <config.json> --data-dir <dir> --output <dir>`.
 
 Formatting is enforced: `npm install` enables the versioned pre-commit hook
-(`.githooks/pre-commit`, check-only rustfmt + Prettier) and CI runs the same
-checks. Run the formatters before committing; never commit with
-`--no-verify`. Markdown is not Prettier-formatted yet.
+(`.githooks/pre-commit`, check-only rustfmt + Prettier; the same hooks path
+carries the Git LFS hooks) and CI runs the same checks. Never commit with
+`--no-verify`.
 
-Hardware-dependent tests (NPU, real models) are opt-in via a cargo feature and
-must never be required for CI to pass. CI runs clippy `-D warnings` with and
-without `hw-tests`, hardware-free tests on Windows and Linux, `cargo deny
-check`, the TypeScript build, and compile checks on Windows, Linux, and macOS.
+Hardware-dependent tests (NPU, real models) are opt-in via the `hw-tests`
+feature and never required for CI to pass. CI runs clippy `-D warnings` with
+and without `hw-tests`, hardware-free tests on Windows and Linux, `cargo deny
+check`, the spec-tests and plan checks, the TypeScript build, and compile
+checks on Windows, Linux, and macOS.
+
+**Green** means every hardware-free check above passes locally. It is the
+precondition for every commit (§9).
 
 ## 6. Engineering rules
 
@@ -283,6 +325,8 @@ check`, the TypeScript build, and compile checks on Windows, Linux, and macOS.
 - The text query path never loads a vision encoder; image search is an optional
   pack (ADR-0023).
 - The filename/path is never part of the embedding input.
+- Crate ownership and boundaries: [SPEC-0001](docs/specs/SPEC-0001-workspace-and-crate-boundaries.md)
+  §4.2. A new crate, tool, or top-level directory needs a plan and an ADR.
 
 ### Rust
 
@@ -292,87 +336,69 @@ check`, the TypeScript build, and compile checks on Windows, Linux, and macOS.
   on user data or I/O paths; no panics on malformed files.
 - Hot paths: no per-item allocation in inner loops, no needless clones, prefer
   slices and pre-sized buffers; justify with a microbenchmark when in doubt.
-- `tracing` spans per pipeline stage; no `println!` in engine code.
-- New dependency → check license (ADR-0022), maintenance, binary-size impact;
-  mention it in the PR.
+- `tracing` spans per pipeline stage; no `println!` in engine code; logs are
+  redacted (SPEC-0017).
+- New dependency → plan, license check (ADR-0022), maintenance, binary-size
+  impact.
 
 ### TypeScript / UI
 
 - Strict TypeScript; no business logic in the UI; all data through engine
-  commands/channels.
+  commands/channels; view state derived in pure, unit-tested functions.
 - All user-facing strings in en + pt catalogs; no hardcoded text.
 - Exactly two themes (light/dark). Minimal UI: no dashboards, chat, AI badges,
   or decorative metrics (ADR-0012).
 
 ### Tests
 
-What every change must carry:
-
 | Change | Required tests |
 |---|---|
-| Spec requirement | The tests in the spec's §6.1, written first, named or commented with the requirement ID (`// SPEC-0007-R4`) |
+| Spec requirement | The tests named in the spec's §6.1, written first, named or commented with the requirement ID (`// SPEC-0007-R4`) |
+| Plan wave | The tests the wave names, written first |
 | Bug fix | A regression test that fails before the fix and passes after it, in the same commit |
-| Behavior-preserving refactor | Existing tests (and the golden test, once WP-0.2 adds it) pass unchanged; code without coverage first gets a characterization test, in its own commit |
-| Code that reads user files or external input (extractors, parsers, manifests, file system) | Error and malformed-input tests: no panic, a typed error, partial results only where the spec allows |
-| Ranking, fusion, dedupe, chunking | Property tests for the invariants (plan §9), besides examples |
-| Hot-path change that claims or risks a speed difference | A microbenchmark next to the code (quality and budget claims still need `seeky-bench`, §4 step 7) |
-| UI | Component tests with mocked IPC once WP-7.8 lands; until then, a manual check in both themes and both locales |
+| Behavior-preserving refactor | Existing tests and the golden tests pass unchanged; uncovered code first gets a characterization test, in its own commit |
+| Code that reads user files or external input | Error and malformed-input tests: no panic, a typed error, partial results only where the spec allows |
+| Ranking, fusion, dedupe, chunking, scheduling order | Property tests for the invariants, besides examples |
+| Hot-path change that claims or risks a speed difference | A microbenchmark next to the code (quality and budget claims need `seeky-bench`) |
+| Schema migration or persisted format | An upgrade test from the previous format, and idempotence |
+| UI | Component or view-model unit tests with mocked IPC; a manual check in both themes and both locales goes to the maintainer queue |
 | Docs only | None |
-
-Pick the cheapest layer that proves the behavior: unit for pure logic,
-integration through the `Engine` API for cross-crate behavior, property for
-invariants, golden for ranked output and extraction blocks, fuzz for parsers
-(tooling in plan §9).
 
 - **Location**: Rust unit tests in a `#[cfg(test)] mod tests` beside the code;
   cross-crate and lifecycle tests in `crates/<crate>/tests/`; frontend tests
-  next to the component. Until Phase 0, PoC tests stay in their modules.
-- **Names** state the behavior (`renamed_file_keeps_embeddings`), never
-  `test1` or `it_works`.
+  in `apps/desktop/tests/unit/` or next to the component.
+- **Names** state the behavior (`renamed_file_keeps_embeddings`).
 - **Hermetic and deterministic**: no network; no files outside a per-test
   temporary directory; no user or home paths; fixed seeds; no sleeps as
-  synchronization; no dependence on test order; safe under parallel
-  `cargo test`.
+  synchronization; safe under parallel `cargo test`.
 - **Hardware-free by default**: anything needing local models, PDFium, WebGPU,
-  or an NPU goes behind `hw-tests` (§5), and its logic also gets a
-  hardware-free test where possible (for example with a fake `Embedder`).
-- **Fixtures**: small, synthetic or redistributable (ADR-0022), committed
-  beside the tests (`tests/fixtures/`); no personal documents, private
-  corpora, or model weights. Evaluation corpora and qrels live in `bench/`;
-  unit tests never assert ranking quality — `seeky-bench` does.
-- **Fast**: the hardware-free suite stays fast enough to run before every
-  commit; a test that needs more than a few seconds is an integration test
-  and says why.
-- **Behavior, not internals**: assert observable results, not private
-  details a refactor could change without changing behavior.
+  or an NPU goes behind `hw-tests`, and its logic also gets a hardware-free
+  test where possible (for example with a fake `Embedder`).
+- **Fixtures**: small, synthetic or redistributable (ADR-0022), in
+  `tests/fixtures/`; no personal documents, private corpora, or model
+  weights. Evaluation corpora and qrels live in `bench/`; unit tests never
+  assert ranking quality — `seeky-bench` does.
 - **Never** delete, weaken, `#[ignore]`, or rerun-until-green a failing test to
   get a commit through. A flaky test is fixed, or quarantined with
-  `#[ignore = "<reason>, <WP or issue>"]` in a commit that says why.
-
-**Green** means every check in §5 passes locally. It is the precondition for
-every commit (§9).
+  `#[ignore = "<reason>, <plan or issue>"]` in a commit that says why.
 
 ### Models and benchmarks
 
 - Behavior comes from the model manifest; never hardcode dimensions, prompts,
   pooling, padding, or output names.
-- Shortlist from leaderboards, decide by bake-off on Seeky's protocol.
-- Check the license **before** spending time on a candidate
+- Shortlist from leaderboards, decide by bake-off on Seeky's protocol; check
+  the license **before** spending time on a candidate
   ([`docs/benchmarks/candidates.md`](docs/benchmarks/candidates.md)).
 - Report confidence intervals; a difference inside the CI is a tie.
-- A multimodal model competes in the text embedding bake-off on text merit;
-  its image capability is only a tie-breaker (ADR-0023).
-- Development tooling may use LLMs to draft evaluation data; a human or a
-  model other than the drafter verifies it, a model following
-  [`judgment-review-prompt.md`](docs/benchmarks/judgment-review-prompt.md)
-  (ADR-0026); no generative feature ever ships (ADR-0021).
 - ONNX Runtime is the only inference engine (ADR-0019). Compare models **as
-  deployed** (ONNX variant + quantization + provider), following the bake-off
-  funnel in [`docs/benchmarks/methodology.md`](docs/benchmarks/methodology.md)
-  §8. A model that cannot run on ORT with parity is priced under the ADR-0019
-  runtime-cost rule; a file format never implies a model class.
-- Python is allowed only in `tools/` (offline export, dataset prep) — never in
-  the product.
+  deployed** (ONNX variant + quantization + provider), following
+  [`docs/benchmarks/methodology.md`](docs/benchmarks/methodology.md) §8.
+- Development tooling may use LLMs to draft evaluation data; a human or a
+  different model verifies it (ADR-0026); no generative feature ever ships
+  (ADR-0021).
+- Never hand-edit benchmark numbers; never tune on the `test` split; reports
+  from [`docs/benchmarks/_report-template.md`](docs/benchmarks/_report-template.md).
+- Python is allowed only in `tools/` — never in the product.
 
 ## 7. Never do this
 
@@ -398,79 +424,121 @@ every commit (§9).
 
 ## 8. Definition of Done
 
-- Implements an Accepted spec (or is an allowed non-spec change).
-- Tests cover the change as §6 Tests requires, reference requirement IDs, and
-  pass; all checks in §5 pass.
-- Committed in green, logical commits with semantic messages and pushed; no
-  uncommitted work of yours left in the tree (§9).
-- Benchmark report attached when quality/performance can change; budgets hold.
-- ADR added/updated when a default or rule changes.
-- Strings localized (en/pt) and both themes verified for UI changes.
-- Recorded in the same commit per §4 step 8: plan §15.3 row with evidence,
-  spec requirement status and index, ADR index, audit rows, `CHANGELOG.md`.
-- No content, personal data, or secrets anywhere in the diff.
+For a plan wave (all apply) — for a direct fix, the first four:
 
-## 9. Commits and pull requests
+- Tests cover the change as §6 Tests requires and pass; every §5 check passes.
+- Committed green in logical commits with semantic messages, and pushed; no
+  uncommitted work of yours left in the tree (§9).
+- `CHANGELOG.md` entry under `Unreleased` for anything a user, contributor,
+  or agent would notice.
+- No document content, personal data, personal paths, or secrets in the diff.
+- The plan file updated in the same commit: step ticked, **Current state**
+  rewritten, Log line, status; `Plan:`/`Step:` trailers on the commit.
+- ADR written and accepted when a default, rule, or boundary changed; spec
+  amended (requirement status, changelog, index) when specified behavior
+  changed.
+- Benchmark report linked when quality or performance can change; budgets
+  hold or the miss is reported.
+- UI changes: strings in en and pt; both themes; the manual check queued.
+
+## 9. Commits, branches, and pull requests
+
+### Branch policy
+
+- **Direct fixes** (no plan, §4.1) go straight to `main`.
+- **Plan work** goes to `plan/<slug>` and lands by PR, unless the plan's
+  `Branch:` line says `main` (a small, single-owner plan the approver allowed
+  on `main`).
+- The main checkout may be shared with other agents that switch branches:
+  run `git branch --show-current` right before each commit, and push with an
+  explicit refspec (`git push origin HEAD:refs/heads/<branch>`). Verify with
+  `git fetch` and `git log -1 origin/<branch>`.
 
 ### When to commit
 
-- **Commit every logically complete step as soon as it is green** (§6 Tests):
-  one requirement or behavior with its tests, one bug fix with its regression
-  test, one refactor, or one docs change. A work package is a series of small
-  commits, each leaving `main` green; never let finished work pile up.
-- Tests and the code that makes them pass go in the **same commit**; never
-  commit red. The failing-first tests of §4 step 4 stay local until they pass.
+- Commit every logically complete, green step as soon as it is green: one
+  behavior with its tests, one fix with its regression test, one refactor, one
+  docs change. Tests and the code that makes them pass go in the same commit;
+  never commit red.
 - **Never end a session, hand off, or switch tasks with uncommitted work of
-  your own.** If a step cannot be made green, do not commit it: tell the
-  maintainer what is pending and record the remainder in plan §15.3.
-- **Push right after committing** (to `main`, or to the branch of an open PR).
-  The repository is public: before each push, scan the diff for personal
-  paths, document content, and secrets (§7).
+  your own.** A step that cannot be made green goes into a pushed `wip`
+  commit on its plan branch with **Current state** updated (§4.7); for a
+  direct fix with no plan, tell the maintainer what is pending.
+- **Push right after committing.** The repository is public: before each
+  push, scan the diff for personal paths, document content, and secrets (§7).
 
 ### What to stage
 
 - Stage explicit paths of your own changes (`git add <path>`); never
   `git add -A`, `git add .`, or `git commit -a`. Several agents may share one
   working tree.
-- Read `git status` and `git diff --cached` before every commit and commit
-  only what you changed. Changes you did not make stay unstaged and
-  untouched; mention them. When someone else's edits share a file with yours,
-  stage only your hunks (build the staged version from `HEAD` plus your edits,
-  for example with a patch and `git apply --cached`); if that is not possible,
-  ask the maintainer.
+- Read `git status` and `git diff --cached` before every commit; commit only
+  what you changed. Others' changes stay unstaged and untouched; mention
+  them. When someone else's edits share a file with yours, stage only your
+  hunks (`git apply --cached` with a patch); if that is not possible, ask.
 - One logical change per commit: never mix a refactor with a behavior change,
-  formatting with logic, or two work packages.
+  formatting with logic, or two plans.
 
 ### Messages
 
 - **Subject**: Conventional Commits, `type(scope): imperative summary`, at
   most 72 characters, no trailing period. Types: `feat`, `fix`, `perf`,
   `refactor`, `test`, `docs`, `build`, `ci`, `bench`, `style`, `chore`. The
-  scope is the crate, app, or area (`search`, `store`, `ui`, `adr`, `plan`):
-  `feat(search): add MMR diversity stage`,
-  `perf(store): binary first-pass vector scan`,
-  `bench(embed): bake-off report for 2026-12 candidates`,
-  `docs(adr): 0023 lock budgets v1`.
+  scope is the crate, app, or area (`search`, `store`, `ui`, `adr`, `plan`).
 - **Body**, required unless the subject says everything: what changed and
-  why, wrapped at 72 columns; the motivation and effects (user-visible
-  behavior, gates affected, follow-ups), not a replay of the diff.
-- **Trailer**: every commit that belongs to a work package or spec ends with
-  one (before any `Co-Authored-By` line), so `git log --grep "WP-0.2"` finds
-  the whole history of a WP:
+  why, wrapped at 72 columns.
+- **Trailer**: a commit that belongs to a plan ends with one (before any
+  `Co-Authored-By` line), so `git log --grep "<slug>"` finds the whole
+  history of a plan:
 
   ```text
-  Refs: WP-0.2, SPEC-0001
+  Plan: 2026-12-04-<slug>
+  Step: S2.3
+  Refs: ADR-0059, SPEC-0007-R11
   ```
+
+  `Step:` names every step the commit completes (`Step: S2.3, S2.4`); a
+  `wip` commit names the step it is partway through.
 
 ### Pull requests
 
-- One work package per PR where possible; reference `WP-x.y` and `SPEC-NNNN`.
-- Fill in [`.github/pull_request_template.md`](.github/pull_request_template.md).
-  Committing directly to `main` skips nothing: run through §8 and that
-  template's checklist before each commit.
+- One plan (or one wave of it) per PR; link the plan file. Fill in
+  [`.github/pull_request_template.md`](.github/pull_request_template.md).
 - Docs are written in English; UI strings ship in English and Portuguese.
 
-## 10. Glossary
+## 10. Repository map
+
+```text
+AGENTS.md / CLAUDE.md     this manual (CLAUDE.md imports it)
+Cargo.toml                workspace root (members: crates/*, apps/desktop/src-tauri,
+                          tools/seeky-bench, tools/seeky-publish)
+crates/                   engine crates: seeky-core, seeky-extract, seeky-infer,
+                          seeky-store, seeky-search, seeky-engine, seeky-provision,
+                          seeky-eval
+apps/desktop/             Tauri 2 + React 19 shell; commands and event forwarding only
+  src/                    React/TypeScript UI
+  src-tauri/src/          thin shell; the engine lives in crates/
+  demo/                   five-file smoke corpus
+tools/                    internal tooling, never shipped (seeky-bench, seeky-publish,
+                          model-export, seeky-release, seeky-pdfium, dataset and
+                          judgment tools, plan-status, spec-tests)
+bench/                    evaluation corpora, qrels, and benchmark inputs
+site/                     static landing page, not shipped
+docs/
+  product/vision.md       principles, scope, product decisions
+  adr/                    one decision per file
+  specs/                  behavioral contracts of the built system
+  architecture/           overview, indexing, retrieval-engine, inference-and-models, provisioning
+  benchmarks/             methodology, candidates, report template, results/
+  plans/                  one folder per plan, _template.md, maintainer-queue.md
+  validation/             runtime evidence and conformance audit
+  research/               non-binding research
+  archive/                superseded documents (incl. the finished implementation plan)
+  glossary.md             terminology
+```
+
+## 11. Glossary
 
 Terminology (passage, generation, two-speed indexing, Instant/Hybrid/Refined
-stages, BmDD, SDC, tiers): [`docs/glossary.md`](docs/glossary.md).
+stages, BmDD = Benchmark-Driven Development, SDC, tiers):
+[`docs/glossary.md`](docs/glossary.md).
