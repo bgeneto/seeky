@@ -636,7 +636,13 @@ impl Store {
         // holds no snapshot, so every retired or abandoned generation qualifies
         // here.
         let step = std::time::Instant::now();
-        let _ = generations::collect_garbage(&connection, &index_dir, &|_| false, false);
+        if connection.execute_batch("BEGIN IMMEDIATE").is_ok() {
+            if generations::collect_garbage(&connection, &index_dir, &|_| false, false).is_ok() {
+                let _ = connection.execute_batch("COMMIT");
+            } else {
+                let _ = connection.execute_batch("ROLLBACK");
+            }
+        }
         tracing::info!(
             target: "seeky::startup",
             step = "store.collect_garbage",
@@ -799,10 +805,11 @@ impl Store {
         let span = tracing::info_span!("store.read");
         let _entered = span.enter();
         // A writer publishes after it commits, so a commit that lands between
-        // the lease and the transaction's first read makes the two disagree. In
-        // that case the lease is dropped and the pair is retaken; the retry
-        // loop is bounded in practice because the publisher takes the write
-        // lock the reader releases between attempts.
+        // the lease and the transaction's first read makes the two disagree.
+        // Back off gently instead of busy-spinning, and bound the wait so a
+        // broken publisher can never livelock readers forever.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut attempts = 0_u32;
         loop {
             let lease = self.lease()?;
             let connection = self.inner.readers.acquire()?;
@@ -822,6 +829,17 @@ impl Store {
                 Ok(_) => {
                     let _ = connection.execute_batch("ROLLBACK");
                     self.inner.readers.release(connection);
+                    attempts = attempts.saturating_add(1);
+                    if std::time::Instant::now() >= deadline {
+                        return Err(StoreError::Corrupt {
+                            component: StoreComponent::Database,
+                        });
+                    }
+                    if attempts <= 4 {
+                        std::thread::yield_now();
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
                 }
                 Err(error) => {
                     let _ = connection.execute_batch("ROLLBACK");

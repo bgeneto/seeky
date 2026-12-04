@@ -1437,3 +1437,193 @@ fn building_generations_lists_only_the_building_generation() -> TestResult {
     store.shutdown()?;
     Ok(())
 }
+
+fn semantic_porter_recipe(space_id: &str, dimension: u32) -> seeky_core::GenerationRecipe {
+    let mut recipe = recipe_in_space(space_id, dimension);
+    let analyzer = LexicalAnalyzer::Fts5Porter;
+    recipe.lexical = Some(seeky_core::BackendChoice {
+        backend: analyzer.backend_name().to_string(),
+        backend_version: 1,
+        config: analyzer.config_json(),
+    });
+    recipe
+}
+
+// SPEC-0006-R37: collecting a retired generation whose lexical instance was
+// shared with the active generation must remove its generation_components link,
+// so a later generation that switches analyzers can collect that lexical
+// instance without failing with a foreign key constraint error.
+#[test]
+fn gc_releases_shared_component_links_for_later_collection() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let first = active_of(&corpus.store, "text");
+    embed_all(&corpus.store, first, &corpus.units(), 4, "pg-test")?;
+
+    // Generation 2 changes embedding space while sharing the lexical FTS instance.
+    let second = begin(&corpus.store, recipe_in_space("test/space-b", 4));
+    embed_all(&corpus.store, second, &corpus.units(), 4, "pg-test")?;
+    promote(&corpus.store, second)?;
+    collect(&corpus.store)?;
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, first),
+        "collected"
+    );
+
+    // Generation 3 switches to a different lexical analyzer so the old shared
+    // lexical instance is now unreferenced and must be collected cleanly.
+    let third = begin(&corpus.store, semantic_porter_recipe("test/space-c", 4));
+    embed_all(&corpus.store, third, &corpus.units(), 4, "pg-test")?;
+    promote(&corpus.store, third)?;
+    collect(&corpus.store)?;
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, second),
+        "collected"
+    );
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R37: collecting a retired generation with a non-shared instance
+// must not delete an external component directory shared with the active
+// generation.
+#[test]
+fn gc_keeps_shared_external_component_when_other_instance_is_collected() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let first = active_of(&corpus.store, "text");
+    embed_all(&corpus.store, first, &corpus.units(), 4, "pg-test")?;
+    let ext_instance = install_external_vector_instance(&test_dir, &corpus.store)?;
+    let location: String = raw(&test_dir).query_row(
+        "SELECT location FROM index_instances WHERE id = ?1",
+        [ext_instance],
+        |row| row.get(0),
+    )?;
+    let shared_dir = test_dir.data_dir().join("index").join(&location);
+    assert!(shared_dir.is_dir());
+
+    // Build generation 2 with a different vector space (so first's SQLite vector
+    // instance is unshared) and share the external component across both
+    // generations (as when two generations share an external lexical/filename
+    // component while changing embedding space).
+    let second = begin(&corpus.store, recipe_in_space("test/space-b", 4));
+    embed_all(&corpus.store, second, &corpus.units(), 4, "pg-test")?;
+    {
+        let conn = raw(&test_dir);
+        let commit_seq: i64 = conn.query_row(
+            "SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = 'commit_seq'",
+            [],
+            |row| row.get(0),
+        )?;
+        // Mark the shared external instance as a filename component so coverage
+        // counts stay tied to each generation's own text vector instance.
+        conn.execute(
+            "UPDATE index_instances SET kind = 'filename', modality = NULL, applied_through = ?1 WHERE id = ?2",
+            rusqlite::params![commit_seq, ext_instance],
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO generation_components(generation_id, instance_id) VALUES (?1, ?2)",
+            rusqlite::params![second.0, ext_instance],
+        )?;
+    }
+    corpus.store.refresh_manifests()?;
+    promote(&corpus.store, second)?;
+
+    collect(&corpus.store)?;
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, first),
+        "collected"
+    );
+    assert!(
+        shared_dir.is_dir(),
+        "external component shared with active generation must not be deleted"
+    );
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R37: a retired generation pinned by a live reader lease must keep
+// its shared components alive even while another unblocked retired generation
+// sharing those components is collected.
+#[test]
+fn gc_protects_instances_shared_with_pinned_retired_generation() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let first = active_of(&corpus.store, "text");
+    embed_all(&corpus.store, first, &corpus.units(), 4, "pg-test")?;
+
+    // Generation 2 shares the default lexical instance with generation 1.
+    let second = begin(&corpus.store, recipe_in_space("test/space-b", 4));
+    embed_all(&corpus.store, second, &corpus.units(), 4, "pg-test")?;
+    promote(&corpus.store, second)?;
+    // Pin a reader on generation 2 BEFORE promoting generation 3.
+    let pinned_snapshot = corpus.store.read()?;
+
+    // Generation 3 switches lexical analyzer, retiring generation 2 (still pinned).
+    let third = begin(&corpus.store, semantic_porter_recipe("test/space-c", 4));
+    embed_all(&corpus.store, third, &corpus.units(), 4, "pg-test")?;
+    promote(&corpus.store, third)?;
+
+    // Collecting now collects generation 1 (unblocked) while generation 2 stays
+    // pinned; generation 2's shared lexical FTS table must remain readable!
+    collect(&corpus.store)?;
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, first),
+        "collected"
+    );
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, second),
+        "retired"
+    );
+    assert!(
+        !lexical_ids(&pinned_snapshot, "alpha", 10)?.is_empty(),
+        "pinned retired generation's lexical table must remain intact"
+    );
+    drop(pinned_snapshot);
+    collect(&corpus.store)?;
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, second),
+        "collected"
+    );
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R37: orphan crash directories are swept even when no retired
+// generation is pending collection.
+#[test]
+fn gc_sweeps_orphans_even_without_collectible_generations() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let index_dir = test_dir.data_dir().join("index");
+    let orphan_gen = index_dir.join("gen-9999");
+    std::fs::create_dir_all(&orphan_gen)?;
+    std::fs::write(orphan_gen.join("GENERATION.json"), b"{}")?;
+    let orphan_comp = index_dir.join("components").join("c".repeat(64));
+    std::fs::create_dir_all(&orphan_comp)?;
+    std::fs::write(orphan_comp.join("data.bin"), b"orphan")?;
+
+    collect(&store)?;
+    assert!(
+        !orphan_gen.exists(),
+        "orphan gen dir swept with 0 retired gens"
+    );
+    assert!(
+        !orphan_comp.exists(),
+        "orphan component dir swept with 0 retired gens"
+    );
+    store.shutdown()?;
+    Ok(())
+}

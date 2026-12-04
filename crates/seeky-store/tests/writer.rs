@@ -787,3 +787,71 @@ fn file_coverage_round_trips_and_segment_merges() -> TestResult {
     assert_eq!(second_start, first.chars().count() as i64 + 1);
     Ok(())
 }
+
+// SPEC-0006-R16/R17: a rolled-back savepoint must not leak outbox entries or
+// storage events from the failed command into the committed batch.
+#[test]
+fn rolled_back_savepoint_does_not_leak_outbox_or_events() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    store.ensure_text_generation(semantic_recipe(4))?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    let path = corpus.join("note.txt");
+    write_file_with_vector(
+        &store,
+        &root_id,
+        &path,
+        "note",
+        "alpha line",
+        vec![1.0, 0.0, 0.0, 0.0],
+    )?;
+    let ext_id = install_external_vector_instance(&test_dir, &store)?;
+    let snapshot = store.read()?;
+    let generation = snapshot.text().expect("text generation").generation;
+    let passage_id = snapshot.passages_for_file(
+        snapshot
+            .file_ids_under_path(&root_id, &path)?
+            .into_iter()
+            .next()
+            .expect("file id"),
+    )?[0]
+        .id;
+    drop(snapshot);
+
+    // CommitEmbeddings with 1 valid entry followed by 1 wrong-dimension entry:
+    // entry 1 pushes an external outbox row before entry 2 fails validation and
+    // rolls back the savepoint.
+    let err = store
+        .writer()
+        .submit(WriteCommand::CommitEmbeddings {
+            generation,
+            entries: vec![
+                embedded(
+                    seeky_core::UnitRef::Passage(seeky_core::PassageId(passage_id)),
+                    "alpha line",
+                    vec![0.0, 1.0, 0.0, 0.0],
+                ),
+                embedded(
+                    seeky_core::UnitRef::Passage(seeky_core::PassageId(passage_id)),
+                    "bad dim",
+                    vec![1.0],
+                ),
+            ],
+            jobs_done: Vec::new(),
+        })?
+        .wait();
+    assert!(err.is_err(), "wrong-dimension vector must fail savepoint");
+
+    let leaked_outbox: i64 = raw(&test_dir).query_row(
+        "SELECT COUNT(*) FROM index_outbox WHERE instance_id = ?1",
+        [ext_id],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        leaked_outbox, 0,
+        "rolled-back command must not leak outbox rows"
+    );
+    Ok(())
+}

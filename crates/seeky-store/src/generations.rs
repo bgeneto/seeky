@@ -862,13 +862,10 @@ pub(crate) fn collect_garbage(
         .into_iter()
         .filter(|id| !blocked(GenerationId(*id)))
         .collect();
-    if collectible.is_empty() {
-        return Ok(Vec::new());
-    }
     // Collect and validate every path before deleting anything (R1, R37).
     let mut validated = Vec::with_capacity(collectible.len());
     for id in &collectible {
-        let instances: Vec<(i64, String)> = {
+        let raw_instances: Vec<(i64, String)> = {
             let mut statement = conn
                 .prepare(
                     "SELECT i.id, i.location FROM index_instances i
@@ -882,44 +879,28 @@ pub(crate) fn collect_garbage(
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(sqlite_to_store_error)?
         };
-        let mut component_paths = Vec::with_capacity(instances.len());
-        for (_, location) in &instances {
-            if location != "sqlite" {
-                component_paths.push(safe_index_path(index_dir, location)?);
-            }
+        let mut instances = Vec::with_capacity(raw_instances.len());
+        for (instance_id, location) in raw_instances {
+            let external_path = if location == "sqlite" {
+                None
+            } else {
+                Some(safe_index_path(index_dir, &location)?)
+            };
+            instances.push((instance_id, external_path));
         }
-        validated.push((
-            *id,
-            generation_dir(index_dir, GenerationId(*id)),
-            instances,
-            component_paths,
-        ));
+        validated.push((*id, generation_dir(index_dir, GenerationId(*id)), instances));
     }
-    let mut referenced: Vec<String> = Vec::new();
-    let mut live_instances: HashSet<i64> = HashSet::new();
-    {
-        let mut statement = conn
-            .prepare(
-                "SELECT DISTINCT i.build_key, i.id FROM index_instances i
-                 JOIN generation_components gc ON gc.instance_id = i.id
-                 JOIN generations g ON g.id = gc.generation_id
-                 WHERE g.state IN ('active', 'building') OR g.retained = 1",
-            )
-            .map_err(sqlite_to_store_error)?;
-        for row in statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .map_err(sqlite_to_store_error)?
-        {
-            let (build_key, instance) = row.map_err(sqlite_to_store_error)?;
-            referenced.push(build_key);
-            live_instances.insert(instance);
-        }
-    }
+
     let mut freed = 0u64;
     let mut events = Vec::with_capacity(collectible.len());
-    for (id, directory, instances, component_paths) in &validated {
+    let mut candidate_instances: std::collections::BTreeMap<i64, Option<PathBuf>> =
+        std::collections::BTreeMap::new();
+
+    // Phase 1: retire every collectible generation's directory, component
+    // links, and state first so no generation_components row blocks deleting
+    // an instance shared only among collectible generations or already
+    // collected generations (SPEC-0006-R37).
+    for (id, directory, instances) in &validated {
         if directory.exists() {
             freed = freed.saturating_add(directory_bytes(directory));
             std::fs::remove_dir_all(directory).map_err(|error| StoreError::Io(error.kind()))?;
@@ -930,47 +911,21 @@ pub(crate) fn collect_garbage(
                 std::process::abort();
             }
         }
-        for (instance, _location) in instances {
-            // An instance shared with a live, retained, or still-referenced
-            // generation stays (SPEC-0006 section 4.1, R37).
-            if live_instances.contains(instance) {
-                continue;
-            }
-            for path in component_paths {
-                if path.exists() {
-                    freed = freed.saturating_add(directory_bytes(path));
-                    std::fs::remove_dir_all(path).map_err(|error| StoreError::Io(error.kind()))?;
-                }
-            }
-            let table = crate::db::lexical_table_name(*instance);
-            conn.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))
-                .map_err(sqlite_to_store_error)?;
-            conn.execute(
-                "DELETE FROM vector_entries WHERE instance_id = ?1",
-                params![instance],
-            )
-            .map_err(sqlite_to_store_error)?;
-            conn.execute(
-                "DELETE FROM index_outbox WHERE instance_id = ?1",
-                params![instance],
-            )
-            .map_err(sqlite_to_store_error)?;
-            conn.execute(
-                "DELETE FROM generation_components WHERE generation_id = ?1 AND instance_id = ?2",
-                params![id, instance],
-            )
-            .map_err(sqlite_to_store_error)?;
-            conn.execute(
-                "DELETE FROM index_instances WHERE id = ?1",
-                params![instance],
-            )
-            .map_err(sqlite_to_store_error)?;
-        }
+        conn.execute(
+            "DELETE FROM generation_components WHERE generation_id = ?1",
+            params![id],
+        )
+        .map_err(sqlite_to_store_error)?;
         conn.execute(
             "UPDATE generations SET state = 'collected' WHERE id = ?1",
             params![id],
         )
         .map_err(sqlite_to_store_error)?;
+        for (instance_id, path) in instances {
+            candidate_instances
+                .entry(*instance_id)
+                .or_insert_with(|| path.clone());
+        }
         let channel: String = conn
             .query_row(
                 "SELECT channel_id FROM generations WHERE id = ?1",
@@ -984,13 +939,80 @@ pub(crate) fn collect_garbage(
             state: GenerationState::Collected,
         });
     }
+    // Also prune any stale generation_components rows left behind by an older
+    // build on already-collected generations so future instance deletion never
+    // fails a foreign-key constraint.
+    conn.execute(
+        "DELETE FROM generation_components
+         WHERE generation_id IN (SELECT id FROM generations WHERE state = 'collected')",
+        [],
+    )
+    .map_err(sqlite_to_store_error)?;
+
+    // Phase 2: every surviving non-collected generation (active, building,
+    // retained, or pinned by a live reader lease) keeps all of its instances
+    // and component directories intact.
+    let mut referenced: HashSet<String> = HashSet::new();
+    let mut live_instances: HashSet<i64> = HashSet::new();
+    {
+        let mut statement = conn
+            .prepare(
+                "SELECT DISTINCT i.build_key, i.id FROM index_instances i
+                 JOIN generation_components gc ON gc.instance_id = i.id
+                 JOIN generations g ON g.id = gc.generation_id
+                 WHERE g.state != 'collected'",
+            )
+            .map_err(sqlite_to_store_error)?;
+        for row in statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(sqlite_to_store_error)?
+        {
+            let (build_key, instance) = row.map_err(sqlite_to_store_error)?;
+            referenced.insert(build_key);
+            live_instances.insert(instance);
+        }
+    }
+
+    for (instance, external_path) in &candidate_instances {
+        if live_instances.contains(instance) {
+            continue;
+        }
+        if let Some(path) = external_path
+            && path.exists()
+        {
+            freed = freed.saturating_add(directory_bytes(path));
+            std::fs::remove_dir_all(path).map_err(|error| StoreError::Io(error.kind()))?;
+        }
+        let table = crate::db::lexical_table_name(*instance);
+        conn.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))
+            .map_err(sqlite_to_store_error)?;
+        conn.execute(
+            "DELETE FROM vector_entries WHERE instance_id = ?1",
+            params![instance],
+        )
+        .map_err(sqlite_to_store_error)?;
+        conn.execute(
+            "DELETE FROM index_outbox WHERE instance_id = ?1",
+            params![instance],
+        )
+        .map_err(sqlite_to_store_error)?;
+        conn.execute(
+            "DELETE FROM index_instances WHERE id = ?1",
+            params![instance],
+        )
+        .map_err(sqlite_to_store_error)?;
+    }
+    // Phase 3: always sweep crash-orphan directories and unreferenced spaces
+    // even when no retired generation was collected in this pass.
     // Unreferenced component directories (crash between apply and row write).
     let components_dir = index_dir.join("components");
     if let Ok(entries) = std::fs::read_dir(&components_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if referenced.iter().any(|key| key == name) {
+            if referenced.contains(name) {
                 continue;
             }
             let relative = format!("components/{name}");

@@ -487,25 +487,43 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             ));
             continue;
         }
+        // Accumulate side effects per command so a savepoint rollback never
+        // leaks outbox entries, instance updates, or lifecycle events.
+        let mut cmd_touched: BTreeSet<i64> = BTreeSet::new();
+        let mut cmd_touched_vectors: BTreeSet<i64> = BTreeSet::new();
+        let mut cmd_outbox: Vec<(i64, UnitKind, i64, &'static str)> = Vec::new();
+        let mut cmd_events: Vec<StorageEvent> = Vec::new();
         let mut cmd_delta = UnitDelta::default();
         let outcome = apply_one(
             &state.conn,
             inner,
             &flight.command,
-            &mut touched,
-            &mut touched_vectors,
-            &mut outbox,
-            &mut events,
+            &mut cmd_touched,
+            &mut cmd_touched_vectors,
+            &mut cmd_outbox,
+            &mut cmd_events,
             &mut cmd_delta,
         );
         match outcome {
             Ok(()) => {
                 let _ = state.conn.execute_batch("RELEASE cmd");
+                touched.extend(cmd_touched);
+                touched_vectors.extend(cmd_touched_vectors);
+                outbox.extend(cmd_outbox);
+                events.extend(cmd_events);
                 batch_delta.fold(cmd_delta);
                 resolved.push((flight, Ok(())));
             }
             Err(error) => {
                 let _ = state.conn.execute_batch("ROLLBACK TO cmd; RELEASE cmd;");
+                // Low-disk advisory events intentionally accompany an
+                // `InsufficientDisk` refusal; lifecycle state transitions and
+                // outbox/touched rows of a rolled-back savepoint are dropped.
+                events.extend(
+                    cmd_events
+                        .into_iter()
+                        .filter(|event| matches!(event, StorageEvent::LowDisk { .. })),
+                );
                 resolved.push((flight, Err(error)));
             }
         }
