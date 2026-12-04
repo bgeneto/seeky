@@ -1,31 +1,46 @@
 # plan-status
 
-Reports where Seeky development stands, read straight from
-[`docs/plans/seeky-implementation-plan.md`](../../docs/archive/plans/seeky-implementation-plan.md).
-Stdlib Python 3.12, offline, read-only. Internal tooling, never shipped.
+Reports where Seeky development stands, read from the plan folders in
+[`docs/plans/`](../../docs/plans/README.md)
+([ADR-0059](../../docs/adr/0059-plan-driven-change-process.md)). Stdlib
+Python 3.12, offline, read-only. Internal tooling, never shipped.
 
 ```powershell
-python tools/plan-status/plan_status.py          # human-readable
-python tools/plan-status/plan_status.py --json   # for an orchestrator or script
+python tools/plan-status/plan_status.py              # every plan, open first, and the maintainer queue
+python tools/plan-status/plan_status.py --open       # only draft / approved / in progress
+python tools/plan-status/plan_status.py <slug>       # resume view of one plan (a unique part of the name works)
+python tools/plan-status/plan_status.py --check      # validate every plan; exit 1 on problems (CI)
+python tools/plan-status/plan_status.py --json ...   # the same, machine-readable
 ```
 
-It prints:
-- the phases (§15.2) and the work packages in progress (§15.3);
-- **Ready now**: work packages whose plan §7 dependencies are all Done;
-- **Needs a person**: work packages tagged `[human: …]` other than
-  judgments (ADR-0026 lets a model verify those);
-- the §16 **Maintainer queue** (ADR-0029);
-- **Settled**: work packages whose §15.1 status ends them without delivering
-  them (Not triggered, Cancelled, Deferred (post-1.0), Dropped), so they never
-  appear as ready or as blocked;
-- any dependency it cannot read, which counts as unmet. Fix the plan rather
-  than guess.
+**Listing** shows each plan's status, settled/total steps, owner, next step,
+and `STALE` when an owned `in progress` plan has had no commit to its plan
+file or `plan/<slug>` branch for 24 hours
+([`AGENTS.md`](../../AGENTS.md) §4.7).
 
-It reads only the plan. A spec named as a dependency is checked in
-[`docs/specs/README.md`](../../docs/specs/README.md), not here. A decision-log
-entry that starts a work package early (ADR-0029) is not visible to it until
-the plan's dependency column says so; open PRs come from `gh pr list`.
+**Resume view** (`<slug>`) prints the plan's **Current state** and every step
+with the commit that completed it. It also lists `wip` commits, commits newer
+than the plan file, and mismatches, such as a ticked step that no commit
+completed, or a commit that completed a step left unticked. When ticks and
+commits disagree, trust the commits. Commits are matched by the `Plan:` and
+`Step:` lines of their messages, searched on `HEAD`, `main`, `origin/main`,
+and the plan's branch (local and `origin`). Without git history (a shallow
+CI checkout) the view still prints, with no commits.
+
+**`--check`** fails on any of these:
+- a folder not named `<YYYY-MM-DD>-<slug>`;
+- a missing title or header line;
+- an unknown status;
+- `approved`, `in progress`, or `done` without an `Approved:` value;
+- `in progress` without an `Owner:`;
+- an `Updated:` date that is not YYYY-MM-DD;
+- an open plan without **Current state**;
+- duplicate step ids;
+- `done` with open steps.
 
 ```powershell
 python -m unittest discover -s tools/plan-status/tests
 ```
+
+The tests use fixture plans in `tests/fixtures/` and a throwaway git
+repository; they also run `--check` over the repository's own plans.

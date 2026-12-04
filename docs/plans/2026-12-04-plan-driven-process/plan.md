@@ -9,15 +9,13 @@
 
 ## Current state
 
-- **Next:** S4.1 — rewrite `tools/plan-status` to parse `docs/plans/*/plan.md` headers, Current state, and steps (Wave 4; tests first).
+- **Next:** S4.5 — add `plan_status.py --check` and the tool's tests to CI; drop the temporary plan-status notes from `AGENTS.md` and `docs/plans/README.md`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
   and `python -m unittest discover -s tools/plan-status/tests`
 - **Notes for the next agent:**
   - `AGENTS.md` is the new manual (S3.1); its §2 carries a temporary note
     about `plan-status` that S4.x removes.
-  - `tools/plan-status` temporarily reads the archived plan (`DEFAULT_PLAN`)
-    so its tests stay green; Wave 4 rewrites it.
   - `docs/plans/indexing-ocr-and-provider-speed-plan.md` stays where it is
     until Wave 5.
   - Eight links inside the archived files were already broken before the
@@ -189,24 +187,24 @@ open plans, knows when to write one, and knows where to record decisions.
 
 ### Wave 4 — Rewrite `tools/plan-status`
 
-- [ ] S4.1 Parse `docs/plans/*/plan.md` headers (status, owner, approved,
+- [x] S4.1 Parse `docs/plans/*/plan.md` headers (status, owner, approved,
       updated, branch), the **Current state** block, and steps (`S<w>.<n>`
       ids with `[ ]`, `[~]`, `[x]`, `[-]` states) grouped by wave.
-- [ ] S4.2 Default output: one row per plan, open plans first; `--open`;
+- [x] S4.2 Default output: one row per plan, open plans first; `--open`;
       `--json`; `--check` fails on a missing/invalid header, an unknown
       status, `approved`/`in progress` without an `Approved:` line,
       `in progress` without an owner, or `done` with unticked items.
-- [ ] S4.3 Also list `maintainer-queue.md` items.
-- [ ] S4.6 Resume view `plan_status.py <slug>` (AGENTS.md §4.7): for each
+- [x] S4.3 Also list `maintainer-queue.md` items.
+- [x] S4.6 Resume view `plan_status.py <slug>` (AGENTS.md §4.7): for each
       step, the commits whose `Plan:`/`Step:` trailers name it (on `main`
       and on `plan/<slug>`, local and `origin`); `wip` commits on the plan
       branch; commits newer than the plan file's last change; and
       mismatches (`[x]` without a commit, `[~]` or `[ ]` with a non-wip
       commit). Read-only git calls; works without a network.
-- [ ] S4.7 Stale detection: an `in progress` plan whose owner is set and
+- [x] S4.7 Stale detection: an `in progress` plan whose owner is set and
       whose plan file and branch have no commit for 24 hours is flagged
       `stale`, in the list and in `--json`.
-- [ ] S4.4 Replace the old tests with fixture plans under
+- [x] S4.4 Replace the old tests with fixture plans under
       `tools/plan-status/tests/fixtures/`; update `tools/plan-status/README.md`.
 - [ ] S4.5 Add `plan_status.py --check` to CI next to the spec-tests check.
 
@@ -265,6 +263,19 @@ contract changes.
 None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
 
 ## Decisions
+
+### D9 — Read Plan:/Step: from the whole commit message (2026-12-04)
+
+- By: claude-opus-5-5
+- Question: the resume view first used git's `%(trailers)`, which only reads
+  the message's last paragraph. Every commit of this plan has a blank line
+  between `Plan:`/`Step:`/`Refs:` and `Co-Authored-By:`, so no step matched
+  its commit.
+- Options: require one trailer block (and leave existing commits unmatched);
+  read `Plan:`/`Step:` lines anywhere in the message
+- Chosen: read them anywhere (`plan_status.read_commits`), so existing
+  commits match and agents need not care about trailer layout
+- Revert: switch `LOG_FORMAT` back to `%(trailers:key=…)`
 
 ### D8 — Archive and slim the changelog (2026-12-04)
 
@@ -358,3 +369,4 @@ None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
 - 2026-12-04 — claude-opus-5-5 — S3.5: `CHANGELOG.md` entry and header updated. Wave 3 done; acceptance checked (manual, plans README, maintainer queue, contributor docs all describe the process; links resolve; spec-tests green). Next: S4.1.
 - 2026-12-04 — claude-opus-5-5 — plan change: S3.6 added (archive and slim the changelog, D8), at the maintainer's request. Next: S3.6, then S4.1.
 - 2026-12-04 — claude-opus-5-5 — S3.6: `CHANGELOG.md` archived to `docs/archive/changelog/2026-12-04-changelog.md` (links rebased) and restarted at 1.2 KB with the entry and size rule; `AGENTS.md` §8 and `CONTRIBUTING.md` state it. Next: S4.1.
+- 2026-12-04 — claude-opus-5-5 — S4.1–S4.4, S4.6, S4.7: `tools/plan-status` rewritten for plan folders (listing, --open, --json, --check, resume view, stale flag, maintainer queue) with 24 tests on fixture plans and a throwaway git repo. Running it on this plan found that git ignores Plan:/Step: trailers separated from Co-Authored-By by a blank line; the tool reads them from the whole message instead (D9). Next: S4.5.
