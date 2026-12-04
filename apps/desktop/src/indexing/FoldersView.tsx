@@ -73,15 +73,15 @@ function CoverageBlock({ coverage }: { coverage: CoverageView }) {
       <div className="coverage-line">
         <span>{t("folders.coverage.label")}</span>
         {counts !== null && <span className="coverage-counts">{counts}</span>}
-        {/* One statement plus the bar when complete; the adjective and the
-            percentage only earn their place when something is missing
-            (F23 of the 2026-12-03 critique). */}
+        {/* The percentage is the number the user asks for, so it stays on
+            every measurable row, complete or not. The adjective is only
+            useful while something is still missing. */}
         {coverage.state !== "complete" && (
           <span className={`coverage-state ${coverage.state}`}>
             {t(coverage.stateKey)}
           </span>
         )}
-        {percent !== null && coverage.state !== "complete" && (
+        {percent !== null && (
           <span className="coverage-percent">{percent}</span>
         )}
         {coverage.barPercent !== null && (
@@ -346,6 +346,21 @@ export function FoldersView({
               reasons: i18n.list(
                 view.health.partialReasons.map((entry) =>
                   t("folders.health.partialReason", {
+                    reason: t(entry.labelKey),
+                    count: entry.files,
+                  }),
+                ),
+              ),
+            })}
+          </p>
+        )}
+        {view.health.skippedReasons.length > 0 && (
+          <p className="health-partial-reasons">
+            {t("folders.health.notIndexed", {
+              count: view.health.filesSkipped,
+              reasons: i18n.list(
+                view.health.skippedReasons.map((entry) =>
+                  t("folders.health.notIndexedReason", {
                     reason: t(entry.labelKey),
                     count: entry.files,
                   }),

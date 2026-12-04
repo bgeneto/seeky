@@ -1306,41 +1306,7 @@ fn commit_file(
     // A complete pass replaces a partial one; an absent `coverage` clears any
     // stale row from a legacy caller.
     match coverage {
-        Some(coverage) => {
-            conn.execute(
-                "INSERT INTO file_coverage(
-                   file_id, complete, chars_indexed, chars_total, pages_indexed,
-                   pages_total, reason, next_char, next_page, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT(file_id) DO UPDATE SET
-                   complete = excluded.complete,
-                   chars_indexed = excluded.chars_indexed,
-                   chars_total = excluded.chars_total,
-                   pages_indexed = excluded.pages_indexed,
-                   pages_total = excluded.pages_total,
-                   reason = excluded.reason,
-                   next_char = excluded.next_char,
-                   next_page = excluded.next_page,
-                   updated_at = excluded.updated_at",
-                params![
-                    file_id,
-                    coverage.complete,
-                    i64::try_from(coverage.chars_indexed).unwrap_or(i64::MAX),
-                    coverage
-                        .chars_total
-                        .and_then(|value| i64::try_from(value).ok()),
-                    i64::from(coverage.pages_indexed),
-                    coverage.pages_total.map(i64::from),
-                    coverage.reason.map(seeky_core::PartialReason::label),
-                    coverage
-                        .next_char
-                        .and_then(|value| i64::try_from(value).ok()),
-                    coverage.next_page.map(i64::from),
-                    db::now_secs(),
-                ],
-            )
-            .map_err(sqlite_to_store_error)?;
-        }
+        Some(coverage) => db::write_file_coverage(conn, file_id, coverage)?,
         None => {
             conn.execute(
                 "DELETE FROM file_coverage WHERE file_id = ?1",

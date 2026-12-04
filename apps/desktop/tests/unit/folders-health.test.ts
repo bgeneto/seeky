@@ -43,6 +43,8 @@ function partialStatus() {
           { reason: "char_budget", files: 2 },
           { reason: "memory_budget", files: 1 },
         ],
+        files_skipped: 0,
+        skipped_reasons: [],
         passages_total: 100,
         passages_embedded: 90,
       },
@@ -130,6 +132,163 @@ describe("index health (SPEC-0014-R36)", () => {
           "Parcialmente indexados: 3",
           "o limite de caracteres foi atingido (2 arquivos)",
           "o limite de memória foi atingido (1 arquivo)",
+        ],
+      ],
+    ];
+    for (const [locale, fragments] of expected) {
+      const rendered = renderLocalized(
+        createElement(FoldersScreen, {
+          view,
+          busy: false,
+          onAdd: () => undefined,
+          onRemove: () => undefined,
+          onToggleWatch: () => undefined,
+          onReindexRoot: () => undefined,
+          onReindexAll: () => undefined,
+          onCancel: () => undefined,
+          onPause: () => undefined,
+          onResume: () => undefined,
+          onFullSpeed: () => undefined,
+        }),
+        locale,
+      );
+      const text =
+        rendered.container.querySelector(".health-panel")?.textContent ?? "";
+      for (const fragment of fragments) {
+        assert.ok(text.includes(fragment), `${locale}: ${fragment}`);
+      }
+      rendered.unmount();
+    }
+  });
+
+  test("skipped_reasons_are_counted_and_carry_localized_keys", () => {
+    // SPEC-0008-R26/R29: files with no indexable content are counted under
+    // their typed fast-lane result, and every reason has an en/pt label.
+    const status = sampleIndexStatus({
+      coverage: [
+        {
+          channel: "text",
+          generation: 7,
+          active: true,
+          files_total: 629,
+          files_complete: 629,
+          files_partial: 0,
+          files_truncated: 0,
+          truncated_reasons: [],
+          files_skipped: 132,
+          skipped_reasons: [
+            { reason: "encrypted", files: 114 },
+            { reason: "empty", files: 11 },
+            { reason: "image_only", files: 7 },
+          ],
+          passages_total: 12_602,
+          passages_embedded: 12_602,
+        },
+      ],
+    });
+    const view = healthView(sampleHealth(), status.coverage);
+    assert.equal(view.filesSkipped, 132);
+    assert.deepEqual(view.skippedReasons, [
+      {
+        reason: "encrypted",
+        labelKey: "folders.health.skipReason.encrypted",
+        files: 114,
+      },
+      {
+        reason: "empty",
+        labelKey: "folders.health.skipReason.empty",
+        files: 11,
+      },
+      {
+        reason: "image_only",
+        labelKey: "folders.health.skipReason.imageOnly",
+        files: 7,
+      },
+    ]);
+
+    // A legacy projection without the fields has no skip line.
+    const legacy = healthView(sampleHealth(), [
+      {
+        ...status.coverage[0],
+        files_skipped: 0,
+        skipped_reasons: [],
+      },
+    ]);
+    assert.equal(legacy.filesSkipped, 0);
+    assert.deepEqual(legacy.skippedReasons, []);
+    const missing = healthView(sampleHealth(), [
+      {
+        ...status.coverage[0],
+        files_skipped: undefined,
+        skipped_reasons: undefined,
+      } as unknown as (typeof status.coverage)[number],
+    ]);
+    assert.equal(missing.filesSkipped, 0);
+    assert.deepEqual(missing.skippedReasons, []);
+
+    for (const key of [
+      "folders.health.notIndexed",
+      "folders.health.notIndexedReason",
+      "folders.health.skipReason.encrypted",
+      "folders.health.skipReason.empty",
+      "folders.health.skipReason.imageOnly",
+      "folders.health.skipReason.unknown",
+    ]) {
+      assert.ok(Object.hasOwn(catalog("en"), key), `en has ${key}`);
+      assert.ok(Object.hasOwn(catalog("pt"), key), `pt has ${key}`);
+    }
+  });
+
+  test("skipped_health_reasons_are_localized", () => {
+    // The Folders health panel names the reason and the file count, never the
+    // raw `job_error_kind` token (SPEC-0008-R26, R29).
+    const view = foldersView({
+      roots: [],
+      coverage: [],
+      index: sampleIndexStatus({
+        coverage: [
+          {
+            channel: "text",
+            generation: 7,
+            active: true,
+            files_total: 629,
+            files_complete: 629,
+            files_partial: 0,
+            files_truncated: 0,
+            truncated_reasons: [],
+            files_skipped: 132,
+            skipped_reasons: [
+              { reason: "encrypted", files: 114 },
+              { reason: "empty", files: 11 },
+              { reason: "image_only", files: 7 },
+            ],
+            passages_total: 12_602,
+            passages_embedded: 12_602,
+          },
+        ],
+      }),
+      health: sampleHealth({ last_indexed_at: 1_700_000_123 }),
+      capabilities: sampleCapabilities(),
+      provisioning: { assets: [], failure: null },
+      pendingScope: null,
+    });
+    const expected: Array<[CatalogLocale, string[]]> = [
+      [
+        "en",
+        [
+          "Not indexed: 132 files",
+          "the file is encrypted (114 files)",
+          "no text was found (11 files)",
+          "an image-only file has no text layer and OCR did not run (7 files)",
+        ],
+      ],
+      [
+        "pt",
+        [
+          "Não indexados: 132 arquivos",
+          "o arquivo está criptografado (114 arquivos)",
+          "nenhum texto foi encontrado (11 arquivos)",
+          "arquivo somente de imagem sem camada de texto e o OCR não foi executado (7 arquivos)",
         ],
       ],
     ];

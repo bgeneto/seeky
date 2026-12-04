@@ -19,8 +19,8 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
     Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, DeliveryStage,
     DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FilterSupport,
-    GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexSummary,
-    MeasurementTable, MetadataFilter, PlatformArch, PlatformOs, ProviderAvailability,
+    GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexStatus,
+    IndexSummary, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs, ProviderAvailability,
     ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
     ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe,
     QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root,
@@ -1425,6 +1425,15 @@ fn disable_watching(state: &Inner, root_id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether any lane has work it can start or is running now. A paused lane
+/// keeps its pending jobs but is not indexing.
+fn lanes_active(status: &IndexStatus) -> bool {
+    status
+        .lanes
+        .iter()
+        .any(|lane| lane.in_flight > 0 || (lane.pending > 0 && lane.paused.is_none()))
+}
+
 fn update_health(state: &Inner, update: impl FnOnce(&mut IndexHealth)) {
     let Ok(mut health) = state.health.lock() else {
         return;
@@ -1438,7 +1447,15 @@ fn update_health(state: &Inner, update: impl FnOnce(&mut IndexHealth)) {
         .iter()
         .map(|lane| usize::try_from(lane.pending).unwrap_or(usize::MAX))
         .fold(0usize, usize::saturating_add);
-    health.indexing = state.indexing.load(Ordering::SeqCst);
+    // The v2 scheduler drives every folder scan and reindex; the legacy
+    // `indexing` flag only covers `index_path`. Lane activity is the live
+    // signal the Folders panel needs.
+    health.indexing = state.indexing.load(Ordering::SeqCst) || lanes_active(&status);
+    if let Ok(snapshot) = state.store.read()
+        && let Ok(last_indexed) = snapshot.last_indexed_at()
+    {
+        health.last_indexed_at = last_indexed.or(health.last_indexed_at);
+    }
     health.watched_roots = state.watcher.count();
     health.watching = health.watched_roots > 0;
     let payload = health.clone();
@@ -1450,6 +1467,9 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
     let snapshot = state.store.read()?;
     let roots = snapshot.list_roots()?;
     let counts = snapshot.counts()?;
+    // The v2 scheduler commits files without touching `IndexHealth`; read the
+    // newest committed file so the panel is current without a restart.
+    let last_indexed = snapshot.last_indexed_at()?;
     drop(snapshot);
     let backend = backend_from_state(state)?;
     let engine = state
@@ -1470,7 +1490,8 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
         .iter()
         .map(|lane| usize::try_from(lane.pending).unwrap_or(usize::MAX))
         .fold(0usize, usize::saturating_add);
-    health.indexing = state.indexing.load(Ordering::SeqCst);
+    health.indexing = state.indexing.load(Ordering::SeqCst) || lanes_active(&status);
+    health.last_indexed_at = last_indexed;
     health.watched_roots = state.watcher.count();
     health.watching = health.watched_roots > 0;
     Ok(EngineStatus {

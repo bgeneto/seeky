@@ -269,6 +269,15 @@ roadmap (§6), with the date.
 
 ### Fixed
 
+- Index health now names why files are not indexed instead of saying only
+  "the content could not be indexed": the Folders panel groups files with no
+  content by their typed result (`encrypted`, `empty`, `image_only`, and the
+  other fast-lane reasons) and shows the count for each. Image-only PDFs that
+  OCR completed no longer stay marked as partially indexed, including rows left
+  by earlier builds, and a v2 reindex updates "Last indexed" and the activity
+  state without a restart. Semantic coverage now shows its percentage on every
+  measurable row, including `100 %` (SPEC-0007 v0.12, SPEC-0008-R29 v0.12,
+  SPEC-0014 R32/R36 v0.15, D-0217).
 - In Settings, Auto confirms automatic runtime selection. The CPU vs. GPU
   speed test can use a text model installed during the current session, shows
   actionable alerts when a prerequisite is missing, and logs a redacted failure

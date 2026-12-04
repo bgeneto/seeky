@@ -286,6 +286,32 @@
     "one": "{reason} ({count} file)",
     "other": "{reason} ({count} files)"
   },
+  "folders.health.notIndexed": {
+    "one": "Not indexed: {count} file — {reasons}",
+    "other": "Not indexed: {count} files — {reasons}"
+  },
+  "folders.health.notIndexedReason": {
+    "one": "{reason} ({count} file)",
+    "other": "{reason} ({count} files)"
+  },
+  "folders.health.skipReason.encrypted": "the file is encrypted",
+  "folders.health.skipReason.unsupported": "the format is unsupported",
+  "folders.health.skipReason.binary": "the content is binary",
+  "folders.health.skipReason.tooLarge": "the file exceeds the size limit",
+  "folders.health.skipReason.empty": "no text was found",
+  "folders.health.skipReason.imageOnly": "an image-only file has no text layer and OCR did not run",
+  "folders.health.skipReason.corrupt": "the file is damaged",
+  "folders.health.skipReason.timeout": "extraction timed out",
+  "folders.health.skipReason.memoryLimit": "not enough memory to extract it",
+  "folders.health.skipReason.panic": "the extractor failed",
+  "folders.health.skipReason.permissionDenied": "access was denied",
+  "folders.health.skipReason.vanished": "the file disappeared",
+  "folders.health.skipReason.io": "the file could not be read",
+  "folders.health.skipReason.busy": "the file was busy",
+  "folders.health.skipReason.modelUnavailable": "the embedding model was unavailable",
+  "folders.health.skipReason.store": "the index could not be written",
+  "folders.health.skipReason.inference": "the embedding step failed",
+  "folders.health.skipReason.unknown": "the reason was not reported",
   "folders.health.lastIndexed": "Last indexed",
   "folders.health.skippedErrors": "Skipped / errors",
   "folders.health.processing": "Processing",

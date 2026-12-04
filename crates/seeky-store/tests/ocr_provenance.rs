@@ -5,8 +5,10 @@
 mod common;
 
 use common::*;
+use seeky_core::{Coverage, FileId, PartialReason};
 use seeky_store::{
     OcrCommit, OcrPageRecord, OcrPassageRecord, Store, StoreConfig, StoreError, VolumeDiskSpace,
+    WriteCommand,
 };
 
 /// Every row of one table, in a stable order, as one comparable string.
@@ -427,6 +429,107 @@ fn ocr_persistence_writes_source_ocr_passages_and_provenance() {
         Some("page two transcribed"),
         "the read joins the page's OCR passage text"
     );
+}
+
+// ADR-0058 decisions 7 and 9, SPEC-0008-R26/R29: OCR is the extraction path
+// for an image-only file, so a completed OCR pass makes its coverage complete
+// and removes it from the truncated count. A legacy `hard_skip` row left by an
+// older build reads the same way, without rewriting the database.
+#[test]
+fn ocr_completion_makes_coverage_complete_and_repairs_a_stale_row() {
+    let test_dir = TestDir::new().unwrap();
+    let store = open(&test_dir).unwrap();
+    let corpus = test_dir.path().join("docs");
+    std::fs::create_dir_all(&corpus).unwrap();
+    let root_id = add_root(&store, &corpus).unwrap();
+    let path = corpus.join("scanned.pdf");
+    store
+        .writer()
+        .submit(WriteCommand::CommitFileWithCoverage {
+            file: file_record(&root_id, &path, "scanned", ""),
+            passages: Vec::new(),
+            coverage: Coverage::partial(PartialReason::HardSkip),
+            jobs_done: Vec::new(),
+        })
+        .unwrap()
+        .wait()
+        .unwrap();
+    let file_id = seeded_file_id(&test_dir);
+
+    commit_ocr(
+        &store,
+        ocr_commit(
+            file_id,
+            vec![page_record(1, 16, 1), page_record(2, 17, 2)],
+            vec![
+                OcrPassageRecord {
+                    page: 1,
+                    text: "page one transcribed".to_string(),
+                },
+                OcrPassageRecord {
+                    page: 2,
+                    text: "page two transcribed".to_string(),
+                },
+            ],
+        ),
+    );
+
+    let coverage = store
+        .read()
+        .unwrap()
+        .file_coverage(FileId(file_id))
+        .unwrap()
+        .expect("a coverage row");
+    assert!(coverage.complete, "OCR completed the source");
+    assert_eq!(coverage.reason, None);
+    assert_eq!(coverage.chars_indexed, 33);
+    assert_eq!(coverage.chars_total, Some(33));
+    assert_eq!(coverage.pages_indexed, 2);
+    assert_eq!(coverage.pages_total, Some(2));
+    let text = store
+        .read()
+        .unwrap()
+        .coverage()
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.channel.0 == "text")
+        .expect("text coverage");
+    assert_eq!(text.files_truncated, 0, "the OCR'd file is not partial");
+    assert_eq!(text.files_skipped, 0, "it has searchable content");
+    assert_eq!(text.files_total, 1);
+
+    // Simulate the row an older build left behind: the OCR outcome is the
+    // authority, so both the document projection and the health counts agree.
+    raw(&test_dir)
+        .execute(
+            "UPDATE file_coverage
+                SET complete = 0, reason = 'hard_skip', chars_indexed = 0,
+                    chars_total = NULL, pages_indexed = 0, pages_total = NULL
+              WHERE file_id = ?1",
+            [file_id],
+        )
+        .unwrap();
+    let stale = store
+        .read()
+        .unwrap()
+        .file_coverage(FileId(file_id))
+        .unwrap()
+        .expect("a coverage row");
+    assert!(
+        stale.complete,
+        "a legacy hard-skip row reads as OCR-complete"
+    );
+    assert_eq!(stale.reason, None);
+    let text = store
+        .read()
+        .unwrap()
+        .coverage()
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.channel.0 == "text")
+        .expect("text coverage");
+    assert_eq!(text.files_truncated, 0);
+    assert_eq!(text.files_skipped, 0);
 }
 
 // SPEC-0009-R21: the OCR write leaves every pre-existing file, passage,

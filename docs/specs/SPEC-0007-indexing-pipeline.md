@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.11 adds the per-reason `truncated_reasons` breakdown to `ChannelCoverage` (ADR-0058 decision 9); no requirement text changes. v0.10 adds R45 at the maintainer's direction (ADR-0058, D-0213); R45 is Implemented. v0.9 R19 Accepted (delegated: llm:gpt-6@revision-unavailable, 2026-12-03, ADR-0029); v0.6 amends R19 at the maintainer's direction (cross-file batch windows, decision log D-0182). v0.8 adds R43-R44 at the maintainer's direction (lane rate and time-remaining estimate, D-0186, D-0187). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
-| Version | 0.11 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.12 adds the per-reason `skipped_reasons` breakdown to `ChannelCoverage` (SPEC-0008-R26/R29, D-0217); no requirement text changes. v0.11 adds the per-reason `truncated_reasons` breakdown to `ChannelCoverage` (ADR-0058 decision 9); no requirement text changes. v0.10 adds R45 at the maintainer's direction (ADR-0058, D-0213); R45 is Implemented. v0.9 R19 Accepted (delegated: llm:gpt-6@revision-unavailable, 2026-12-03, ADR-0029); v0.6 amends R19 at the maintainer's direction (cross-file batch windows, decision log D-0182). v0.8 adds R43-R44 at the maintainer's direction (lane rate and time-remaining estimate, D-0186, D-0187). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
+| Version | 0.12 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.1, WP-3.2, WP-3.3, WP-3.6, WP-3.10 |
 | Crates touched | `seeky-engine` (scheduler, lanes, reconcile, governor, instance lock), `seeky-store` (job rows, cache protocol; storage stays SPEC-0006's), `seeky-core` (types, errors, events), `seeky-infer` (sessions, governor hints; intra-batch work is SPEC-0005's) |
@@ -316,6 +316,11 @@ pub struct PartialReasonCount {
     pub files: u64,                      // files that stopped for this reason; one reason per file
 }
 
+pub struct SkippedReasonCount {
+    pub reason: JobErrorKind,            // the fast lane's typed result
+    pub files: u64,                      // files with no indexable content for this reason
+}
+
 pub struct ChannelCoverage {
     pub channel: ChannelId,
     pub generation: GenerationId,        // coverage is always per generation (R17)
@@ -325,6 +330,8 @@ pub struct ChannelCoverage {
     pub files_partial: u64,
     pub files_truncated: u64,            // incomplete extraction/OCR coverage (ADR-0058)
     pub truncated_reasons: Vec<PartialReasonCount>, // per-reason breakdown; sums to files_truncated
+    pub files_skipped: u64,              // no indexable content; filename entry only
+    pub skipped_reasons: Vec<SkippedReasonCount>,   // per-reason breakdown; sums to files_skipped
     pub passages_total: u64,
     pub passages_embedded: u64,
 }
@@ -922,7 +929,7 @@ CPU meters, and the `TextEmbedder` are injected fakes; no test sleeps.
 | `priority_orders_user_open_recent_and_small_before_bulk`, `aging_lifts_waiting_jobs_above_equal_bands`, `bulk_jobs_run_between_user_work`, `scheduler_pop_order_is_deterministic` | unit / property | R11 |
 | `cancel_stops_at_a_batch_boundary_and_leaves_jobs_pending`, `cancelled_lane_resumes_without_rework` | integration | R12 |
 | `refused_open_creates_only_the_lock_file` (fake locker), `second_engine_open_is_refused_before_the_store_opens` (store hashes unchanged), `advisory_lock_is_released_on_shutdown_and_on_kill` | integration | R13 |
-| `index_status_matches_job_rows`, `index_status_coverage_is_per_generation`, `index_status_reads_no_user_files` | unit | R14 |
+| `index_status_matches_job_rows`, `index_status_coverage_is_per_generation`, `index_status_reads_no_user_files`, `coverage_counts_skipped_files_by_job_reason` | unit | R14 |
 | `lexical_only_engine_makes_files_findable`; inspection `fast_lane_opens_no_inference_session` | integration / inspection | R15 |
 | `fast_commit_makes_file_findable_by_name_and_words`, `fast_commit_writes_signature_hash_simhash_and_language`, `fast_commit_uses_one_writer_transaction_per_batch` | integration / unit | R16 |
 | `semantic_coverage_requires_every_passage_committed`, `partial_batch_reports_partial_coverage` | unit | R17 |
@@ -1112,6 +1119,7 @@ confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.12 | 2026-12-03 | **Not-indexed health projection (SPEC-0008-R26/R29, D-0217).** `ChannelCoverage` gains `files_skipped` and `skipped_reasons: Vec<SkippedReasonCount>`; a file with no indexable content counts once under the fast lane's typed `JobErrorKind`, and the breakdown sums to `files_skipped`. Additive fields; no requirement text changes. |
 | 0.11 | 2026-12-03 | **ADR-0058 decision 9 health projection.** `ChannelCoverage` gains `truncated_reasons: Vec<PartialReasonCount>`; each file counts once under its strongest reason, and the breakdown sums to `files_truncated`. Additive field; no requirement text changes. |
 | 0.10 | 2026-12-03 | **ADR-0058 accepted (D-0213).** Adds R45: a per-pass semantic budget of 4,000 cache-missing passages, with the job left pending for the next pass, lexical passages searchable throughout, and no duplicate vectors. §5.4 records the rule; R45 remains Open until the semantic-budget phase. No existing requirement changed. |
 | 0.9 | 2026-12-03 | Doc correction (D-0203): R23 and its §6.1 row named `rename_reuses_vectors_and_embeds_nothing`; the test that proves R23 (a counting embedder sees no new passage after a rename) is `rename_keeps_vectors`, so both name it. R25 and its §6.1 row named an `hw-tests` test, `space_change_embeds_every_passage_again`, that was never written; `generation_change_misses` proves the same behavior with a counting fake (a new space embeds every passage again, zero cache hits), as the WP-3.3 embedding-cache report already records, so both name it. No requirement text or status changed. |

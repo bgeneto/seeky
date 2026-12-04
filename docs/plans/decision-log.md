@@ -22,6 +22,36 @@ Entry format:
 
 ## Entries
 
+### D-0217 - Health reports not-indexed files and OCR-complete coverage (2026-12-03)
+- By: deepseek-v4.1-flash, bug fix (no WP; WP-3.10/WP-7.4 surfaces)
+- Question: the Folders health panel showed "Partially indexed: 61" with
+  "the content could not be indexed", while those 61 were image-only PDFs that
+  OCR had fully transcribed and 132 files with no content (114 encrypted) were
+  absent from the count; a complete semantic-coverage row also hid its percent.
+- Options: (A) relabel the generic `hard_skip` reason in the UI only; (B) make
+  OCR completion write and read as complete coverage, group fast-lane skips by
+  their typed `JobErrorKind` in `ChannelCoverage`, render a localized
+  "not indexed" line, show the percentage on every measurable row, and refresh
+  last-indexed/activity from the store and lanes; (C) include file paths in the
+  status payload so the panel can list the files.
+- Chosen: B. The engine already stores the specific reason in
+  `jobs.last_error_kind`; exposing it as additive `files_skipped` and
+  `skipped_reasons` fields makes the health surface truthful without changing
+  the v1 `IndexHealth` shape or putting paths in a status payload. OCR is the
+  extraction path for an image-only file, so an `ocred` outcome is authoritative
+  even for the stale `hard_skip` rows the earlier build left behind; a
+  `partial_ocred` outcome carries `ocr_page_budget`. The UI keeps the
+  device-local paths out of the status surface, so C stays a later dedicated
+  command. The percentage stays visible at `1.0` because the maintainer asked
+  for it and SPEC-0014-R32 already says to display the ratio.
+- Revert: remove `files_skipped`/`skipped_reasons`, restore the percentage
+  condition, restore `IndexHealth`'s stale last-indexed path, and remove the
+  OCR coverage write/read override.
+- Links: [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) v0.12,
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R29 v0.12,
+  [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R32/R36 v0.15,
+  [ADR-0058](../adr/0058-large-document-work-budgets.md) decisions 7 and 9
+
 ### D-0216 - Partial coverage is visible through additive optional fields (2026-12-03)
 - By: deepseek-v4.1-flash, WP-3.10
 - Question: ADR-0058 decision 9 requires health and result-level visibility of

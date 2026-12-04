@@ -90,8 +90,11 @@ discover ─► change set ─► jobs (SQLite, durable) ─► extract ─► n
   `partial_reason`, `Engine::document` returns the persisted `Coverage`, the
   channel coverage carries the per-reason `files_truncated` breakdown, and the
   desktop shows a localized label with the reason in results, preview, and
-  Folders health. An unchanged file is never replaced by a pass that would
-  cover less.
+  Folders health. A completed OCR pass is the extraction path for an image-only
+  file, so it makes that file's coverage complete and clears a legacy
+  `hard_skip` row; a file with no indexable content is counted under its typed
+  `JobErrorKind` in `files_skipped`/`skipped_reasons`, not as partial. An
+  unchanged file is never replaced by a pass that would cover less.
 - Normalization: Unicode NFC (NFKC for matching keys), whitespace and hyphenation
   repair, boilerplate markers (repeated headers/footers).
 - Language identification per document and per block (for analyzers and

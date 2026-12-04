@@ -847,6 +847,16 @@ pub struct PartialReasonCount {
     pub files: u64,
 }
 
+/// Files that produced no indexable content, grouped by the fast lane's typed
+/// job result (SPEC-0008-R26, R29). A file counts once, under its own reason.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkippedReasonCount {
+    /// Typed job result that stopped the file.
+    pub reason: JobErrorKind,
+    /// Files with that reason.
+    pub files: u64,
+}
+
 /// Coverage of one channel in one generation (SPEC-0007 §4.4, R17).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChannelCoverage {
@@ -867,6 +877,13 @@ pub struct ChannelCoverage {
     /// Per-reason breakdown of `files_truncated` (ADR-0058 decision 9).
     #[serde(default)]
     pub truncated_reasons: Vec<PartialReasonCount>,
+    /// Files with no indexable content, grouped by the fast lane's typed job
+    /// result (SPEC-0008-R26, R29). These files have a filename entry only.
+    #[serde(default)]
+    pub files_skipped: u64,
+    /// Per-reason breakdown of `files_skipped`.
+    #[serde(default)]
+    pub skipped_reasons: Vec<SkippedReasonCount>,
     /// Passages in the generation's chunking.
     pub passages_total: u64,
     /// Passages with a committed vector.

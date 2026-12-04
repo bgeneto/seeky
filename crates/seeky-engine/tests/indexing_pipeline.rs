@@ -219,6 +219,50 @@ fn index_status_coverage_is_per_generation() -> common::TestResult {
     Ok(())
 }
 
+// SPEC-0007-R14, SPEC-0014-R36: the v2 reindex path updates the health
+// timestamp and activity, so the Folders panel is current without a restart.
+#[test]
+fn reindex_updates_health_without_a_restart() -> common::TestResult {
+    let test_dir = TestDir::new("health-reindex")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 1)?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let root = engine.add_root(&corpus)?;
+    assert_eq!(
+        engine.status()?.health.last_indexed_at,
+        None,
+        "a fresh engine has indexed nothing"
+    );
+
+    let handle = engine
+        .index_control()
+        .reindex(ReindexScope::Root(root.id))?;
+    handle.wait();
+    assert!(
+        wait_until(|| {
+            let status = engine.index_control().status();
+            status
+                .lanes
+                .iter()
+                .all(|lane| lane.pending == 0 && lane.in_flight == 0)
+                && status
+                    .coverage
+                    .iter()
+                    .any(|coverage| coverage.files_total == 1)
+        }),
+        "the reindex drained"
+    );
+
+    let status = engine.status()?;
+    assert!(
+        status.health.last_indexed_at.is_some(),
+        "the v2 reindex is visible without a restart"
+    );
+    assert!(!status.health.indexing, "the drain ended");
+    engine.shutdown()?;
+    Ok(())
+}
+
 // SPEC-0007-R9: a pending job row replayed on the next session is processed
 // without a reindex call.
 #[test]
