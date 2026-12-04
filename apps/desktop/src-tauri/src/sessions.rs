@@ -147,6 +147,7 @@ pub(crate) struct SessionRegistry {
 struct RegistryState {
     sessions: HashMap<SessionId, Arc<SearchSession>>,
     active: Option<SessionId>,
+    highest_admitted: u64,
 }
 
 impl SessionRegistry {
@@ -158,10 +159,18 @@ impl SessionRegistry {
 
     /// Make `session` the active one; the engine already superseded the
     /// previous interactive session inside `start_search` (R27, R33).
+    ///
+    /// Monotonic `highest_admitted` prevents an out-of-order `admit` from an
+    /// older session ID clobbering a newer active session or resurrecting
+    /// `active` after the newer session already retired.
     fn admit(&self, session: &Arc<SearchSession>) {
+        let id = session.id();
         let mut state = self.lock();
-        state.active = Some(session.id());
-        state.sessions.insert(session.id(), Arc::clone(session));
+        state.sessions.insert(id, Arc::clone(session));
+        if id.0 > state.highest_admitted {
+            state.highest_admitted = id.0;
+            state.active = Some(id);
+        }
     }
 
     /// Whether updates of `id` are still the ones the UI waits for (R46).
@@ -900,5 +909,37 @@ mod tests {
     #[test]
     fn absent_filter_is_no_filter() {
         assert!(session_options(None).search.filters.is_none());
+    }
+
+    #[test]
+    fn out_of_order_admit_cannot_clobber_newer_active_or_retired_session() {
+        let scratch = Scratch::new("ooo-admit");
+        let engine = engine_with_corpus(&scratch);
+        let registry = SessionRegistry::default();
+        let older = Arc::new(
+            engine
+                .start_search(&request("needle"), &session_options(None))
+                .expect("older"),
+        );
+        let newer = Arc::new(
+            engine
+                .start_search(&request("needle"), &session_options(None))
+                .expect("newer"),
+        );
+        assert!(newer.id().0 > older.id().0);
+
+        // Newer reaches registry.admit first, then older arrives late.
+        registry.admit(&newer);
+        registry.admit(&older);
+        assert!(registry.is_active(newer.id()));
+        assert!(!registry.is_active(older.id()));
+
+        // Even after newer retires, a late admit of older must not resurrect active.
+        registry.retire(newer.id());
+        registry.admit(&older);
+        assert!(!registry.is_active(older.id()));
+
+        registry.retire(older.id());
+        engine.shutdown().expect("shutdown");
     }
 }

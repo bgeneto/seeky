@@ -546,4 +546,65 @@ describe("capabilities and the stage line (SPEC-0014 R24, R25)", () => {
       elapsedMs: 12,
     });
   });
+
+  test("busy_rejection_during_streaming_keeps_first_session_listening", async () => {
+    const fake = fakeSearchApi();
+    const controller = createSearchController(fake.api);
+    controller.setDraft("first");
+    await controller.submit();
+    fake.emit(
+      0,
+      makeUpdate({
+        session_id: 1,
+        sequence: 0,
+        stage: "instant",
+        is_final: false,
+        hits: [makeHit("a", 1)],
+      }),
+    );
+    assert.equal(controller.getState().status, "streaming");
+
+    // Query B is rejected with SearchBusy while Query A is still streaming.
+    controller.setDraft("second");
+    fake.failNext({ kind: "busy" });
+    await controller.submit();
+    assert.equal(controller.getState().status, "streaming");
+    assert.equal(controller.getState().busy, true);
+
+    // Query A's final update must still be accepted and settle the spinner.
+    fake.emit(
+      0,
+      makeUpdate({
+        session_id: 1,
+        sequence: 1,
+        stage: "refined",
+        is_final: true,
+        hits: [makeHit("a", 1), makeHit("b", 1)],
+      }),
+    );
+    assert.equal(controller.getState().status, "settled");
+    assert.equal(controller.getState().outcome, "completed");
+    assert.deepEqual(
+      controller.rows().map((row) => row.key),
+      ["a:1", "b:1"],
+    );
+  });
+
+  test("cancel_while_start_search_in_flight_cancels_admitted_session", async () => {
+    const fake = fakeSearchApi();
+    fake.holdAdmission();
+    const controller = createSearchController(fake.api);
+    controller.setDraft("needle");
+    const pending = controller.submit();
+    // User cancels before start_search resolves with the backend session id.
+    await controller.cancel();
+    assert.equal(controller.getState().outcome, "cancelled");
+    assert.deepEqual(fake.cancelled, []);
+
+    // When start_search resolves late, the controller must cancel that
+    // admitted backend session instead of leaving it orphaned.
+    fake.admit(0, 77);
+    await pending;
+    assert.deepEqual(fake.cancelled, [77]);
+  });
 });
