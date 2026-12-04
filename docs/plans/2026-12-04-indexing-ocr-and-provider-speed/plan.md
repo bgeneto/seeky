@@ -9,14 +9,13 @@
 
 ## Current state
 
-- **Next:** Wave 2 is complete and its PR is open; do not merge it. Wave 3
-  starts at S3.1 (`ComponentWorkloads` in `session_decision`; OCR as
-  `IndexingOnly` with the governor hint; reload OCR on GPU-policy and
-  `FullSpeed` changes). The shared-file rows the Wave 2 PR needs from the
-  merger are listed in its description: the specs index for SPEC-0006 (0.9),
-  SPEC-0007 (R47, R48, R46 implemented), and SPEC-0009 (R31), a
-  `CHANGELOG.md` line, and the "live two-root restart check" item in
-  `maintainer-queue.md` (S2.5).
+- **Next:** S3.2, the paused hybrid for `QueryAndIndexing`
+  (`paused_indexing_builds_no_accelerator_session`,
+  `paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing`):
+  select `Indexing` while paused, build no accelerator indexing session until
+  the indexer runs, and rebuild on resume or on a `FullSpeed` change. S3.1
+  left the paused embedder on `QueryOnly`, so its `indexing_policy` is `None`
+  (no indexing session) but nothing is selected for `Indexing` either.
 - **Work in progress:** none. Wave 1 is merged (PR bgeneto/seeky#174,
   `b862c7d7`; specs index and changelog rows `51ac8996`). S2.1 added
   `JobTrigger::OcrBackfill` (string `"OcrBackfill"`, band
@@ -370,7 +369,7 @@ a database escalated by earlier builds is repaired once.
 
 ### Wave 3 — `Auto` selection and a reliable speed test (WS-2, WS-3)
 
-- [ ] S3.1 `ComponentWorkloads` in `session_decision`; OCR as `IndexingOnly` with the governor hint; reload OCR on GPU-policy and `FullSpeed` changes.
+- [x] S3.1 `ComponentWorkloads` in `session_decision`; OCR as `IndexingOnly` with the governor hint; reload OCR on GPU-policy and `FullSpeed` changes.
 - [ ] S3.2 Paused hybrid for `QueryAndIndexing`: select while paused, build on run, rebuild on resume or `FullSpeed`.
 - [ ] S3.3 `measure_median_ms` with `MeasureSpec` cap precedence; median, IQR, `samples`, `capped` in the measurement record (old records still load; confirm a measurement-file parse failure means "not measured", never a startup error); the tie rule in `Auto` (ADR-0061).
 - [ ] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font (provenance per WS-3 item 2) and the 10-line warmup check.
@@ -518,6 +517,34 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 | Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | **Answered (D12):** hidden, clamped to 1,000–120,000 ms, until the S4.5 report says a single default does not fit | S4.2 |
 
 ## Decisions
+
+### D25 — `ComponentWorkloads` retires the shared-session refusal (2026-12-04, S3.1)
+
+- Context: `session_decision` took `indexing_running: bool` and always evaluated
+  `Workload::Query`, so OCR — an indexing-only component — refused WebGPU with
+  `NotMeasured` for a workload it never serves, and `shared_policy()` then
+  served CPU (`WorkloadSplit`). SPEC-0012-R55 (Accepted, v0.11) replaces R49:
+  each component declares the workloads it serves, and `WorkloadSplit` is
+  reserved for a component that serves both with one session, of which none
+  ships.
+- Chosen: a `ComponentWorkloads` enum (`QueryOnly` reranker, `IndexingOnly`
+  OCR, `QueryAndIndexing` text embedder) replaces the flag. A single-workload
+  component serves that workload's choice from both policies, so no caller can
+  build a second session by accident. OCR loads through
+  `session_config_with_hint`, so its CPU session takes the governor's indexing
+  threads and batch budget (R55). The shared-session machinery
+  (`shared_policy`, `is_split`, `shared_session_refusals`) and its three R49
+  tests are removed: nothing emits `WorkloadSplit` any more, and the divergent
+  workloads of the text embedder are two independent sessions (R52). A mode
+  change now runs an `IndexControl` hook that rebuilds an installed OCR
+  session, and `providers.use_gpu_for_background_indexing` reloads it like
+  `providers.policy` already did (R55).
+- Verify seam: the reload triggers are covered by the decision they act on
+  (`ocr_reloads_when_the_gpu_policy_changes_its_provider`); the end-to-end
+  reload needs an installed ONNX pack, so it joins the S3.7 hardware item
+  instead of pretending to a hardware-free test.
+- Revert: restore the flag and the shared-session path; R55 stays Accepted but
+  unimplemented.
 
 ### D24 — The restart ordering is witnessed by the event stream, from a paused start (2026-12-04, S2.5)
 
@@ -880,3 +907,4 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — claude-opus-5-5 — S2.4: aged ready window (SPEC-0007-R48) by `(priority, trigger)` partition over schema step 9's `idx_jobs_ready_trigger`, merged with `aged_priority` (D23); `JobTrigger::ALL`; tests `ready_window_orders_by_aged_priority_past_a_full_window_of_lower_stored_priority`, `ready_window_top_k_equals_full_aged_sort` (property, 96 cases), `ready_window_index_exists_on_new_and_upgraded_stores`, `job_trigger_all_lists_every_trigger_once`. Microbenchmark `claim_window_microbenchmark_at_100k_pending_rows` (release, 100,000 pending semantic rows plus 20,000 pending fast rows, no ANALYZE), p50/p95: before 0.110/0.152 ms (stored-priority window), after 0.286/0.389 ms raw, 0.341/0.384 ms through the store. SPEC-0007-R48 Implemented; SPEC-0006 v0.9. Next: S2.5.
 - 2026-12-04 — mistral-vibe — resumed by mistral-vibe at S2.5: read the header, Current state, D20–D23, and review-1 §2 "New facts"; `cargo test -p seeky-store --test ready_window --test jobs` green (13 + 3 passed, 1 ignored microbenchmark); S2.1–S2.4 confirmed by their commits, no mismatch. Next: S2.5.
 - 2026-12-04 — mistral-vibe — S2.5: `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr` (`crates/seeky-engine/tests/ocr_integration.rs`): an earlier session indexes 100 text files and 20 image-only scans with no OCR pack, the restart's durable state is 100 pending `BulkScan` text jobs with the indexer paused (`index.paused`), the install re-enqueues the 20 scans at `OcrBackfill`, and the semantic `JobFinished` stream reports the 100 text jobs before the first OCR job (D24); SPEC-0007-R46 Implemented. Wave 2 done; the Wave 2 PR carries the shared-file rows for the merger. Next: S3.1.
+- 2026-12-04 — mistral-vibe — S3.1: `ComponentWorkloads` (`QueryOnly` reranker, `IndexingOnly` OCR, `QueryAndIndexing` embedder) replaces `session_decision`'s `indexing_running` flag; OCR loads through `session_config_with_hint` and no longer refuses WebGPU with `NotMeasured` for the query workload it does not serve; the shared-session machinery and its three R49 tests are removed (D25, SPEC-0012-R55/R49); a mode-change hook rebuilds an installed OCR session and the background-GPU setting reloads it. Tests `ocr_indexing_only_auto_selects_webgpu_when_measured_faster`, `ocr_indexing_only_auto_respects_battery_and_background_gpu_policy`, `reranker_query_only_auto_never_evaluates_indexing`, `ocr_cpu_session_takes_the_governor_indexing_threads`, `ocr_reloads_when_the_gpu_policy_changes_its_provider`, `auto_divergent_workloads_keep_independent_sessions`. Next: S3.2.

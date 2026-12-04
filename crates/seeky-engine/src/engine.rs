@@ -8,8 +8,9 @@ use crate::indexing::{
     Scheduler, SchedulerConfig,
 };
 use crate::provider::{
-    ProviderEvents, ProviderRuntime, ProviderSettings, SessionDecision, backend_policy,
-    cpu_only_availability, parse_policy_or_error, policy_setting, refusal_events, session_decision,
+    ComponentWorkloads, ProviderEvents, ProviderRuntime, ProviderSettings, SessionDecision,
+    backend_policy, cpu_only_availability, parse_policy_or_error, policy_setting, refusal_events,
+    session_decision,
 };
 use crate::session::{
     SearchSession, SessionError, SessionOutcome, SessionRegistry, SessionState, next_session_id,
@@ -842,7 +843,86 @@ fn session_config_for(policy: ProviderPolicy) -> SessionConfig {
     }
 }
 
-fn session_config_with_hint(
+/// Install an OCR engine into the step and re-enqueue the files it can now
+/// transcribe (SPEC-0009-R14).
+fn install_ocr_engine(state: &Arc<Inner>, engine: Arc<dyn seeky_core::OcrEngine>) -> Result<usize> {
+    state.ocr.install(engine);
+    let identity = state.ocr.active_identity();
+    let active = identity.as_ref().map(|identity| {
+        (
+            identity.engine_id.as_str(),
+            identity.engine_revision.as_str(),
+            identity.preprocessing_version,
+        )
+    });
+    let count = state
+        .scheduler
+        .reenqueue_ocr_candidates(active)
+        .map_err(|error| EngineError::Internal(indexer_error_label(&error)))?;
+    state.control.wake();
+    Ok(count)
+}
+
+/// Load the installed CPU OCR pack and install it (ADR-0049, SPEC-0009-R14,
+/// R27), re-deciding its provider each time so a settings or governor change
+/// takes effect without a restart (SPEC-0012-R55).
+fn load_installed_ocr(state: &Arc<Inner>, reload: bool) -> Result<bool> {
+    if !state.ocr_enabled.load(std::sync::atomic::Ordering::Acquire)
+        || (!reload && state.ocr.active_identity().is_some())
+    {
+        return Ok(false);
+    }
+    let installed_dir = state
+        .db_path
+        .parent()
+        .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
+    let Some(dir) = seeky_infer::dev_ocr_dir_override().or(installed_dir) else {
+        return Ok(false);
+    };
+    let registry = provider_registry(state)?;
+    let manifest = registry.inspect_manifest(&dir, false)?;
+    let settings = state
+        .provider_settings
+        .read()
+        .map(|settings| settings.clone())
+        .unwrap_or_default();
+    let backend = backend_from_state(state).unwrap_or(Backend::Cpu);
+    let key = selection_key(manifest.manifest(), SelectionComponent::FirstComponent);
+    // OCR serves the indexing workload only, so it is measured and selected for
+    // `Indexing` and never evaluated as a query component (SPEC-0012-R55): it
+    // can no longer refuse an accelerator with `NotMeasured` for a workload it
+    // does not serve.
+    let decision = session_decision_for(
+        state,
+        &registry,
+        &settings,
+        backend,
+        &key.revision,
+        &key.variant_id,
+        ComponentWorkloads::IndexingOnly,
+    );
+    report_provider_refusals(state, &decision.refusals, &key);
+    let engine = registry.load_ocr_engine(
+        &manifest,
+        &session_config_with_hint(decision.policy, state.control.status().governor.hint()),
+    )?;
+    install_ocr_engine(state, engine)?;
+    Ok(true)
+}
+
+/// Rebuild the installed OCR session after a governor mode change, so leaving
+/// or entering full speed takes effect without a restart (SPEC-0012-R55).
+fn reload_ocr_for_governor_mode(state: &Arc<Inner>) {
+    if state.ocr.active_identity().is_none() {
+        return;
+    }
+    let _ = load_installed_ocr(state, true);
+}
+
+/// A session configuration that carries the governor's indexing hint
+/// (SPEC-0012-R55: an `IndexingOnly` component's CPU session takes its thread
+/// count from it).
+pub(crate) fn session_config_with_hint(
     policy: ProviderPolicy,
     hint: seeky_core::GovernorHint,
 ) -> SessionConfig {
@@ -1098,8 +1178,8 @@ fn session_decision_for(
     backend: Backend,
     model_revision: &str,
     variant_id: &str,
+    workloads: ComponentWorkloads,
 ) -> SessionDecision {
-    let indexing_running = state.control.mode().mode != seeky_core::GovernorMode::Paused;
     session_decision_for_workload(
         state,
         registry,
@@ -1107,8 +1187,19 @@ fn session_decision_for(
         backend,
         model_revision,
         variant_id,
-        indexing_running,
+        workloads,
     )
+}
+
+/// The workloads the text embedder serves while the indexer runs: both, from
+/// independent sessions (SPEC-0012-R52), unless the indexer is paused, where it
+/// serves queries only and builds no indexing session (SPEC-0012-R58).
+fn embedder_workloads(state: &Inner) -> ComponentWorkloads {
+    if state.control.mode().mode == seeky_core::GovernorMode::Paused {
+        ComponentWorkloads::QueryOnly
+    } else {
+        ComponentWorkloads::QueryAndIndexing
+    }
 }
 
 fn effective_power(
@@ -1148,7 +1239,7 @@ fn session_decision_for_workload(
     backend: Backend,
     model_revision: &str,
     variant_id: &str,
-    indexing_running: bool,
+    workloads: ComponentWorkloads,
 ) -> SessionDecision {
     let mut snapshot = provider_snapshot(state, Some(registry));
     let governor_status = state.control.mode();
@@ -1167,7 +1258,7 @@ fn session_decision_for_workload(
         settings.policy_for(backend),
         model_revision,
         variant_id,
-        indexing_running,
+        workloads,
     )
 }
 
@@ -1257,6 +1348,7 @@ fn ensure_engine(state: &Inner) -> Result<()> {
         backend,
         &key.revision,
         &key.variant_id,
+        embedder_workloads(state),
     );
     // The text embedder serves each workload from its own session (R52), so
     // a split selection is not a refusal here.
@@ -1351,10 +1443,19 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
         .map(|key| (key.revision.clone(), key.variant_id.clone()))
         .unwrap_or_default();
     // The reranker serves queries only, so only `Query` is selected (R49).
-    let decision =
-        session_decision_for_workload(state, &registry, &settings, backend, &rev, &var, false);
+    let decision = session_decision_for_workload(
+        state,
+        &registry,
+        &settings,
+        backend,
+        &rev,
+        &var,
+        ComponentWorkloads::QueryOnly,
+    );
     if let Some(key) = &key {
-        report_provider_refusals(state, &decision.shared_session_refusals(), key);
+        // The reranker serves queries only, so its own refusals are the whole
+        // report: no `WorkloadSplit` can arise from one workload (R55).
+        report_provider_refusals(state, &decision.refusals, key);
     }
     let loader =
         crate::rerank::RegistryRerankLoader::new(&registry, session_config_for(decision.policy));
@@ -1593,22 +1694,7 @@ impl Engine {
     ///
     /// Typed store errors when the re-enqueue cannot be written.
     pub fn install_ocr_engine(&self, engine: Arc<dyn seeky_core::OcrEngine>) -> Result<usize> {
-        self.inner.ocr.install(engine);
-        let identity = self.inner.ocr.active_identity();
-        let active = identity.as_ref().map(|identity| {
-            (
-                identity.engine_id.as_str(),
-                identity.engine_revision.as_str(),
-                identity.preprocessing_version,
-            )
-        });
-        let count = self
-            .inner
-            .scheduler
-            .reenqueue_ocr_candidates(active)
-            .map_err(|error| EngineError::Internal(indexer_error_label(&error)))?;
-        self.inner.control.wake();
-        Ok(count)
+        install_ocr_engine(&self.inner, engine)
     }
 
     /// The OCR settings the step runs with (SPEC-0009 §4.5).
@@ -1974,6 +2060,16 @@ impl Engine {
             inner,
             lock: Arc::new(Mutex::new(Some(instance_lock))),
         };
+        // SPEC-0012-R55: a governor mode change can move OCR's provider, so the
+        // engine rebuilds an installed OCR session when the mode changes.
+        {
+            let weak = Arc::downgrade(&engine.inner);
+            engine.inner.control.set_mode_change_hook(Arc::new(move || {
+                if let Some(state) = weak.upgrade() {
+                    reload_ocr_for_governor_mode(&state);
+                }
+            }));
+        }
         let worker = spawn_watch_worker(engine.inner.clone(), watch_rx)?;
         *engine
             .inner
@@ -2410,6 +2506,11 @@ impl Engine {
                 .map_err(|_| internal!("engine lock poisoned"))? = None;
             self.inner.control.wake();
         }
+        // OCR reads the same rule (`indexing_accelerator_allowed`), so an
+        // installed engine is rebuilt from the changed policy (SPEC-0012-R49).
+        if self.inner.ocr.active_identity().is_some() {
+            let _ = self.load_installed_ocr_inner(true);
+        }
         Ok(enabled)
     }
 
@@ -2615,42 +2716,7 @@ impl Engine {
     }
 
     fn load_installed_ocr_inner(&self, reload: bool) -> Result<bool> {
-        if !self.ocr_enabled() || (!reload && self.inner.ocr.active_identity().is_some()) {
-            return Ok(false);
-        }
-        let installed_dir = self
-            .inner
-            .db_path
-            .parent()
-            .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
-        let Some(dir) = seeky_infer::dev_ocr_dir_override().or(installed_dir) else {
-            return Ok(false);
-        };
-        let registry = provider_registry(&self.inner)?;
-        let manifest = registry.inspect_manifest(&dir, false)?;
-        let settings = self
-            .inner
-            .provider_settings
-            .read()
-            .map(|settings| settings.clone())
-            .unwrap_or_default();
-        let backend = backend_from_state(&self.inner).unwrap_or(Backend::Cpu);
-        let key = selection_key(manifest.manifest(), SelectionComponent::FirstComponent);
-        let decision = session_decision_for(
-            &self.inner,
-            &registry,
-            &settings,
-            backend,
-            &key.revision,
-            &key.variant_id,
-        );
-        // OCR shares one session configuration across workloads, so a split
-        // selection serves CPU and reports `WorkloadSplit` (R49).
-        report_provider_refusals(&self.inner, &decision.shared_session_refusals(), &key);
-        let engine =
-            registry.load_ocr_engine(&manifest, &session_config_for(decision.shared_policy()))?;
-        self.install_ocr_engine(engine)?;
-        Ok(true)
+        load_installed_ocr(&self.inner, reload)
     }
 
     /// The third-party notices document (SPEC-0013-R26, SPEC-0014-R45).
@@ -4834,6 +4900,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("scratch dir");
         directory
+    }
+
+    // SPEC-0012-R55: an `IndexingOnly` component's session takes its indexing
+    // thread and batch budget from the governor hint, so OCR honors the
+    // indexing thread ceiling instead of `available_parallelism() / 2`.
+    #[test]
+    fn ocr_cpu_session_takes_the_governor_indexing_threads() {
+        let hint = seeky_core::GovernorHint {
+            indexing_threads: 3,
+            indexing_max_batch_size: 5,
+            indexing_max_batch_tokens: 4_096,
+            ..seeky_core::GovernorHint::default()
+        };
+        let config = session_config_with_hint(ProviderPolicy::Explicit(ProviderKind::Cpu), hint);
+        assert_eq!(config.indexing_intra_op_threads, 3);
+        assert_eq!(config.indexing_max_batch_size, 5);
+        assert_eq!(config.indexing_max_batch_tokens, 4_096);
+        assert_eq!(
+            config.provider_policy,
+            ProviderPolicy::Explicit(ProviderKind::Cpu)
+        );
+        // A zeroed hint still asks for one worker rather than none.
+        let zeroed = seeky_core::GovernorHint {
+            indexing_threads: 0,
+            indexing_max_batch_size: 0,
+            indexing_max_batch_tokens: 0,
+            ..seeky_core::GovernorHint::default()
+        };
+        let config = session_config_with_hint(ProviderPolicy::Auto, zeroed);
+        assert_eq!(config.indexing_intra_op_threads, 1);
+        assert_eq!(config.indexing_max_batch_size, 1);
+        assert_eq!(config.indexing_max_batch_tokens, 1);
     }
 
     /// A text embedder that only reports which provider loaded it (R51).

@@ -9,7 +9,11 @@ use super::scheduler::Scheduler;
 use super::{Governor, IndexerError, JobHandle};
 use seeky_core::{GovernorMode, GovernorStatus, IndexStatus, IndexerEventReceiver, ReindexScope};
 use seeky_store::{Store, WriteCommand};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// What the engine asks for after a mode change persisted (SPEC-0012-R55): a
+/// component whose provider depends on the governor hint rebuilds its session.
+type ModeChangeHook = Arc<dyn Fn() + Send + Sync>;
 
 /// The indexing control surface.
 #[derive(Clone)]
@@ -17,6 +21,7 @@ pub struct IndexControl {
     scheduler: Arc<Scheduler>,
     governor: Arc<Governor>,
     store: Store,
+    on_mode_change: Arc<Mutex<Option<ModeChangeHook>>>,
 }
 
 impl IndexControl {
@@ -25,6 +30,14 @@ impl IndexControl {
             scheduler,
             governor,
             store,
+            on_mode_change: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Install the hook that runs after a mode change persisted (SPEC-0012-R55).
+    pub(crate) fn set_mode_change_hook(&self, hook: ModeChangeHook) {
+        if let Ok(mut slot) = self.on_mode_change.lock() {
+            *slot = Some(hook);
         }
     }
 
@@ -54,6 +67,16 @@ impl IndexControl {
         if mode != GovernorMode::Paused {
             // SPEC-0007 §5.6: a reconcile deferred by the pause resumes.
             self.scheduler.resume_reconcile();
+        }
+        // SPEC-0012-R55: entering or leaving full speed changes the governor
+        // hint, so a component that reads it for its provider rebuilds.
+        let hook = self
+            .on_mode_change
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(Arc::clone));
+        if let Some(hook) = hook {
+            hook();
         }
         Ok(status)
     }

@@ -132,7 +132,7 @@ fn decide(
     providers: &[ProviderAvailability],
     measurements: &MeasurementTable,
     governor: GovernorHint,
-    indexing_running: bool,
+    workloads: ComponentWorkloads,
 ) -> SessionDecision {
     let runtime = ProviderRuntime {
         profile: Some(profile),
@@ -140,14 +140,7 @@ fn decide(
         measurements,
         governor,
     };
-    session_decision(
-        &runtime,
-        settings,
-        requested,
-        "r1",
-        "fp32-cpu",
-        indexing_running,
-    )
+    session_decision(&runtime, settings, requested, "r1", "fp32-cpu", workloads)
 }
 
 fn measured_npu() -> Vec<ProviderAvailability> {
@@ -289,7 +282,7 @@ fn cpu_backend_is_an_explicit_cpu_choice() {
         &measured_npu(),
         &faster_table(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
 }
@@ -305,7 +298,7 @@ fn auto_is_cpu_only_without_measurements() {
         &measured_npu(),
         &MeasurementTable::empty(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
     assert_eq!(decision.selections.len(), 2);
@@ -330,7 +323,7 @@ fn auto_selects_the_measured_provider_per_workload() {
         &measured_npu(),
         &faster_table(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(
         decision.policy,
@@ -347,9 +340,10 @@ fn auto_selects_the_measured_provider_per_workload() {
     );
 }
 
-// SPEC-0012-R52: single-session components keep the conservative policy.
+// SPEC-0012-R52: the text embedder serves both workloads from independent
+// sessions, so each takes its own provider and no split is reported.
 #[test]
-fn auto_divergent_workloads_use_cpu_for_shared_components() {
+fn auto_divergent_workloads_keep_independent_sessions() {
     let mut table = faster_table();
     // Make the NPU slower than CPU at indexing: Query still prefers it.
     for record in &mut table.records {
@@ -367,11 +361,11 @@ fn auto_divergent_workloads_use_cpu_for_shared_components() {
         &measured_npu(),
         &table,
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(
-        decision.shared_policy(),
-        ProviderPolicy::Explicit(ProviderKind::Cpu)
+        decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::OpenVino)
     );
     assert_eq!(
         decision.indexing_policy,
@@ -403,7 +397,7 @@ fn measurement_opt_out_keeps_auto_on_cpu() {
         &measured_npu(),
         &faster_table(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
 }
@@ -422,7 +416,7 @@ fn auto_min_improvement_is_applied() {
         &measured_npu(),
         &faster_table(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
 }
@@ -439,7 +433,7 @@ fn explicit_policy_is_passed_through() {
         &[],
         &MeasurementTable::empty(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(
         decision.policy,
@@ -450,7 +444,8 @@ fn explicit_policy_is_passed_through() {
 }
 
 // SPEC-0012-R9: the default governor mode never selects a discrete GPU for
-// indexing, so the two workloads diverge and the session stays on CPU.
+// indexing, so the embedder's indexing session stays on CPU while its query
+// session keeps the measured provider (R52).
 #[test]
 fn default_mode_never_selects_discrete_gpu_for_indexing() {
     let settings = ProviderSettings::default();
@@ -462,7 +457,7 @@ fn default_mode_never_selects_discrete_gpu_for_indexing() {
         &measured_npu(),
         &faster_table(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     let indexing = decision
         .selections
@@ -478,12 +473,14 @@ fn default_mode_never_selects_discrete_gpu_for_indexing() {
         indexing.refused
     );
     assert_eq!(
-        decision.shared_policy(),
-        ProviderPolicy::Explicit(ProviderKind::Cpu)
+        decision.indexing_policy,
+        Some(ProviderPolicy::Explicit(ProviderKind::Cpu)),
+        "indexing keeps CPU in the default mode"
     );
     assert_eq!(
-        decision.indexing_policy,
-        Some(ProviderPolicy::Explicit(ProviderKind::Cpu))
+        decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::OpenVino),
+        "the query session keeps the provider it measured faster"
     );
 }
 
@@ -503,7 +500,7 @@ fn full_speed_may_select_discrete_gpu_for_indexing() {
         &measured_npu(),
         &faster_table(),
         governor,
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(
         decision.policy,
@@ -523,7 +520,7 @@ fn no_indexing_selection_when_indexing_is_paused() {
         &measured_npu(),
         &faster_table(),
         GovernorHint::default(),
-        false,
+        ComponentWorkloads::QueryOnly,
     );
     assert_eq!(decision.selections.len(), 1);
     assert_eq!(decision.selections[0].0, Workload::Query);
@@ -599,7 +596,7 @@ fn refusal_from_selection_names_component_and_workload() {
         &measured_npu(),
         &MeasurementTable::empty(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     let events = refusal_events(&decision.refusals, "embed/model", "r1", "text");
     let scoped: Vec<(Workload, ProviderRefusal, String)> = events
@@ -678,11 +675,11 @@ fn diagnostics_events_carry_monotonic_sequence_numbers() {
     }
 }
 
-// SPEC-0012-R49: a shared-session component whose workloads chose different
-// providers serves CPU and reports `WorkloadSplit` for the winner, scoped to
-// the workload it won.
+// SPEC-0012-R55: OCR is an `IndexingOnly` component, so `Auto` selects it for
+// the indexing workload it serves and reports neither `NotMeasured` for the
+// query workload it does not serve nor a `WorkloadSplit`.
 #[test]
-fn split_selection_reports_workload_split_for_the_winning_workload() {
+fn ocr_indexing_only_auto_selects_webgpu_when_measured_faster() {
     let decision = decide(
         &ProviderSettings::default(),
         ProviderPolicy::Auto,
@@ -690,63 +687,120 @@ fn split_selection_reports_workload_split_for_the_winning_workload() {
         &measured_webgpu(),
         &mixed_webgpu_table(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::IndexingOnly,
     );
     assert_eq!(
-        decision.shared_policy(),
-        ProviderPolicy::Explicit(ProviderKind::Cpu)
+        decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::WebGpu),
+        "the pack is faster per passage, so indexing selects it: {:?}",
+        decision.refusals
     );
-    let split: Vec<_> = decision
-        .shared_session_refusals()
-        .into_iter()
-        .filter(|(_, _, reason)| *reason == ProviderRefusal::WorkloadSplit)
-        .collect();
     assert_eq!(
-        split,
-        vec![(Workload::Indexing, webgpu(), ProviderRefusal::WorkloadSplit)]
+        decision
+            .selections
+            .iter()
+            .map(|(workload, _)| *workload)
+            .collect::<Vec<_>>(),
+        vec![Workload::Indexing],
+        "only the workload OCR serves is evaluated"
+    );
+    assert_eq!(
+        decision.indexing_policy,
+        Some(ProviderPolicy::Explicit(ProviderKind::WebGpu)),
+        "both policies serve the one workload OCR runs"
+    );
+    assert!(
+        !decision
+            .refusals
+            .iter()
+            .any(|(_, _, reason)| *reason == ProviderRefusal::NotMeasured),
+        "no `NotMeasured` for a workload OCR never serves: {:?}",
+        decision.refusals
     );
     assert!(
         !decision
             .refusals
             .iter()
             .any(|(_, _, reason)| *reason == ProviderRefusal::WorkloadSplit),
-        "the text embedder's own refusals carry no split (R52)"
+        "one workload cannot split: {:?}",
+        decision.refusals
     );
 }
 
-// SPEC-0012-R49: selections that agree report no `WorkloadSplit`.
+// SPEC-0012-R55: an `IndexingOnly` component obeys R9's power and
+// background-indexing rules, because it evaluates the indexing workload and
+// nothing else.
 #[test]
-fn agreeing_selections_report_no_workload_split() {
-    let mut faster = mixed_webgpu_table();
-    faster.records[1].metric = WorkloadMetric::QueryLatency {
-        p50_us: 1_000,
-        p95_us: 1_500,
+fn ocr_indexing_only_auto_respects_battery_and_background_gpu_policy() {
+    let battery = profile(vec![discrete_intel()], PowerState::Battery);
+    let backgrounds_off = ProviderSettings {
+        use_gpu_for_background_indexing: false,
+        ..ProviderSettings::default()
     };
     let decision = decide(
+        &backgrounds_off,
+        ProviderPolicy::Auto,
+        &battery,
+        &measured_webgpu(),
+        &mixed_webgpu_table(),
+        GovernorHint::default(),
+        ComponentWorkloads::IndexingOnly,
+    );
+    assert_eq!(
+        decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::Cpu),
+        "background indexing keeps CPU on battery"
+    );
+    assert!(
+        decision
+            .refusals
+            .iter()
+            .any(|(workload, provider, reason)| {
+                *workload == Workload::Indexing
+                    && *provider == webgpu()
+                    && *reason == ProviderRefusal::PowerPolicy
+            }),
+        "the refusal names the power policy for indexing: {:?}",
+        decision.refusals
+    );
+
+    // The same machine on AC with background GPU use on may take the pack.
+    let on_ac = decide(
         &ProviderSettings::default(),
         ProviderPolicy::Auto,
         &profile(vec![discrete_intel()], PowerState::Ac),
         &measured_webgpu(),
-        &faster,
+        &mixed_webgpu_table(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::IndexingOnly,
+    );
+    assert_eq!(on_ac.policy, ProviderPolicy::Explicit(ProviderKind::WebGpu));
+
+    // Full speed lifts the battery rule for indexing (R9).
+    let full_speed = GovernorHint {
+        allow_discrete_gpu: true,
+        ..GovernorHint::default()
+    };
+    let lifted = decide(
+        &backgrounds_off,
+        ProviderPolicy::Auto,
+        &battery,
+        &measured_webgpu(),
+        &mixed_webgpu_table(),
+        full_speed,
+        ComponentWorkloads::IndexingOnly,
     );
     assert_eq!(
-        decision.shared_policy(),
-        ProviderPolicy::Explicit(ProviderKind::WebGpu)
-    );
-    assert!(
-        !decision
-            .shared_session_refusals()
-            .iter()
-            .any(|(_, _, reason)| *reason == ProviderRefusal::WorkloadSplit)
+        lifted.policy,
+        ProviderPolicy::Explicit(ProviderKind::WebGpu),
+        "full speed allows the discrete GPU for indexing"
     );
 }
 
-// SPEC-0012-R49: a decision that selected one workload (indexing paused)
-// reports no `WorkloadSplit`.
+// SPEC-0012-R55: the reranker is `QueryOnly`, so `Indexing` is never evaluated,
+// never measured for it, and never refused on its behalf.
 #[test]
-fn paused_indexing_reports_no_workload_split() {
+fn reranker_query_only_auto_never_evaluates_indexing() {
     let decision = decide(
         &ProviderSettings::default(),
         ProviderPolicy::Auto,
@@ -754,15 +808,86 @@ fn paused_indexing_reports_no_workload_split() {
         &measured_webgpu(),
         &mixed_webgpu_table(),
         GovernorHint::default(),
-        false,
+        ComponentWorkloads::QueryOnly,
     );
-    assert_eq!(decision.selections.len(), 1);
+    assert_eq!(
+        decision
+            .selections
+            .iter()
+            .map(|(workload, _)| *workload)
+            .collect::<Vec<_>>(),
+        vec![Workload::Query]
+    );
+    assert_eq!(
+        decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::Cpu),
+        "batch-1 queries are slower on the pack, so CPU keeps them"
+    );
+    assert_eq!(
+        decision.indexing_policy, None,
+        "a query-only component builds no indexing session"
+    );
     assert!(
         !decision
-            .shared_session_refusals()
+            .refusals
             .iter()
-            .any(|(_, _, reason)| *reason == ProviderRefusal::WorkloadSplit)
+            .any(|(workload, _, _)| *workload == Workload::Indexing),
+        "no refusal is reported for a workload the reranker does not serve: {:?}",
+        decision.refusals
     );
+}
+
+// SPEC-0012-R55: a change of the GPU policy must reload a loaded OCR session
+// whose provider the new decision changes, so the decision is what moves.
+#[test]
+fn ocr_reloads_when_the_gpu_policy_changes_its_provider() {
+    let before = ProviderSettings {
+        use_gpu_for_background_indexing: false,
+        ..ProviderSettings::default()
+    };
+    let on_ac = profile(vec![discrete_intel()], PowerState::Ac);
+    let off = decide(
+        &before,
+        ProviderPolicy::Auto,
+        &on_ac,
+        &measured_webgpu(),
+        &mixed_webgpu_table(),
+        GovernorHint::default(),
+        ComponentWorkloads::IndexingOnly,
+    );
+    let on = decide(
+        &ProviderSettings {
+            use_gpu_for_background_indexing: true,
+            ..ProviderSettings::default()
+        },
+        ProviderPolicy::Auto,
+        &on_ac,
+        &measured_webgpu(),
+        &mixed_webgpu_table(),
+        GovernorHint::default(),
+        ComponentWorkloads::IndexingOnly,
+    );
+    assert_ne!(
+        off.policy, on.policy,
+        "the policy change moves OCR's provider, so the loaded session is rebuilt"
+    );
+    assert_eq!(off.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
+    assert_eq!(on.policy, ProviderPolicy::Explicit(ProviderKind::WebGpu));
+
+    // An unchanged policy is not a reload: the decision is identical.
+    let again = decide(
+        &ProviderSettings {
+            use_gpu_for_background_indexing: true,
+            ..ProviderSettings::default()
+        },
+        ProviderPolicy::Auto,
+        &on_ac,
+        &measured_webgpu(),
+        &mixed_webgpu_table(),
+        GovernorHint::default(),
+        ComponentWorkloads::IndexingOnly,
+    );
+    assert_eq!(again.policy, on.policy);
 }
 
 // SPEC-0012-R11: diagnostics are bounded, newest kept, oldest dropped.
@@ -890,7 +1015,7 @@ fn auto_selects_cpu_for_query_and_webgpu_for_indexing_when_measurements_diverge(
         &measured_webgpu(),
         &mixed_webgpu_table(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
     assert_eq!(
@@ -917,7 +1042,7 @@ fn battery_policy_keeps_indexing_on_cpu_without_blocking_query_provider() {
         &measured_webgpu(),
         &table,
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(
         decision.policy,
@@ -943,7 +1068,7 @@ fn auto_keeps_cpu_for_query_when_webgpu_is_slower_on_batch1() {
         &providers,
         &mixed_webgpu_table(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     let query = decision
         .selections
@@ -991,7 +1116,7 @@ fn auto_keeps_cpu_for_query_when_webgpu_is_slower_on_batch1() {
         &providers,
         &faster,
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(
         selected.policy,
@@ -1040,7 +1165,11 @@ fn explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback() {
         ),
         (refused_webgpu(ProviderRefusal::NotPresent), "no usable GPU"),
     ] {
-        for indexing_running in [true, false] {
+        for workloads in [
+            ComponentWorkloads::QueryAndIndexing,
+            ComponentWorkloads::QueryOnly,
+            ComponentWorkloads::IndexingOnly,
+        ] {
             let decision = decide(
                 &explicit,
                 ProviderPolicy::Explicit(ProviderKind::WebGpu),
@@ -1048,7 +1177,7 @@ fn explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback() {
                 &providers,
                 &mixed_webgpu_table(),
                 GovernorHint::default(),
-                indexing_running,
+                workloads,
             );
             assert_eq!(
                 decision.policy,
@@ -1071,7 +1200,7 @@ fn explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback() {
         &refused_webgpu(ProviderRefusal::NotProvisioned),
         &mixed_webgpu_table(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
     assert!(
@@ -1103,7 +1232,7 @@ fn explicit_npu_request_keeps_a_typed_refusal() {
         &measured_npu(),
         &faster_table(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(
         decision.policy,
@@ -1129,7 +1258,7 @@ fn explicit_npu_request_keeps_a_typed_refusal() {
         &installed,
         &faster_table(),
         GovernorHint::default(),
-        true,
+        ComponentWorkloads::QueryAndIndexing,
     );
     assert_eq!(
         auto.policy,
