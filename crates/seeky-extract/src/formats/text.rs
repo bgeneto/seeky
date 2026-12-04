@@ -97,6 +97,11 @@ fn strip_line_ending(raw_line: &str) -> &str {
     line.strip_suffix('\r').unwrap_or(line)
 }
 
+fn accepted_chars(before: u32, after: u32) -> u64 {
+    let sep = u32::from(before > 0);
+    u64::from(after.saturating_sub(before.saturating_add(sep)))
+}
+
 fn partial_line_advance(raw_line: &str, written: &str, accepted: u64) -> u64 {
     if accepted == 0 {
         return 0;
@@ -138,7 +143,7 @@ fn build_plain(
         let before = builder.chars();
         builder.block(kind, None, None, trimmed)?;
         if builder.is_truncated() {
-            let accepted = u64::from(builder.chars().saturating_sub(before));
+            let accepted = accepted_chars(before, builder.chars());
             consumed = consumed.saturating_add(partial_line_advance(raw_line, trimmed, accepted));
             break;
         }
@@ -173,7 +178,7 @@ fn build_data(builder: &mut Builder, text: &str) -> Result<u64, ExtractError> {
         let before = builder.chars();
         builder.block(kind, None, None, line)?;
         if builder.is_truncated() {
-            let accepted = u64::from(builder.chars().saturating_sub(before));
+            let accepted = accepted_chars(before, builder.chars());
             consumed = consumed.saturating_add(partial_line_advance(raw_line, line, accepted));
             break;
         }
@@ -202,7 +207,7 @@ fn build_csv(builder: &mut Builder, text: &str) -> Result<u64, ExtractError> {
             }
         }
         if builder.is_truncated() {
-            let accepted = u64::from(builder.chars().saturating_sub(before));
+            let accepted = accepted_chars(before, builder.chars());
             consumed = consumed.saturating_add(partial_line_advance(raw_line, line, accepted));
             break;
         }
@@ -237,7 +242,7 @@ fn build_rst(builder: &mut Builder, text: &str) -> Result<u64, ExtractError> {
             let before = builder.chars();
             builder.block(BlockKind::Heading { level }, None, None, trimmed)?;
             if builder.is_truncated() {
-                let accepted = u64::from(builder.chars().saturating_sub(before));
+                let accepted = accepted_chars(before, builder.chars());
                 consumed =
                     consumed.saturating_add(partial_line_advance(raw_line, trimmed, accepted));
                 break;
@@ -269,7 +274,7 @@ fn build_rst(builder: &mut Builder, text: &str) -> Result<u64, ExtractError> {
         let before = builder.chars();
         builder.block(kind, None, None, trimmed)?;
         if builder.is_truncated() {
-            let accepted = u64::from(builder.chars().saturating_sub(before));
+            let accepted = accepted_chars(before, builder.chars());
             consumed = consumed.saturating_add(partial_line_advance(raw_line, trimmed, accepted));
             break;
         }
