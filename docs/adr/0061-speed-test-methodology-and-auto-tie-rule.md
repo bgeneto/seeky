@@ -1,6 +1,6 @@
 # ADR-0061 — Provider speed tests measure a stable median, and a tie keeps CPU
 
-- **Status:** Proposed
+- **Status:** Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029)
 - **Date:** 2026-12-04
 - **Refines:** [ADR-0053](0053-webgpu-replaces-cuda.md) decision 7 and
   [ADR-0025](0025-automatic-provider-opt-in-gpu-tier-full-speed.md) decision 1
@@ -102,12 +102,15 @@ pause; logging probe text with anything but counts and timings.
   workstation and up to about 45 s on a 4-core laptop (to be measured, not
   promised); indexing stops for that time; a tie can keep CPU where a
   slightly faster GPU exists; measurement records grow by four fields.
-- **Specs to amend on acceptance:** SPEC-0012 R50 (or a new R55): the
-  warmup and median rules with cap precedence, the tie rule, probe
-  representativeness, lane isolation, and measurement-file compatibility;
-  R4, R43, and R48 gain the IQR condition next to `auto_min_improvement`.
-  SPEC-0009 R22 (the guard stops an OCR pass between pages) is amended with
-  ADR-0060. These are plan steps S1.3 and S1.5.
+- **Spec amendments:** SPEC-0012 v0.11 (plan step S1.3): R57 (warmup and
+  median with cap precedence, spread fields, measurement-file
+  compatibility, a counts-only log record), R58 (the tie rule), R59
+  (representative probes), and R60 (the lane guard), beside R55–R56
+  (component workloads and paused selection) from the same plan. R4, R43,
+  and R48 keep their text and carry a note that R58 adds the IQR condition
+  next to `auto_min_improvement`. SPEC-0009 v0.7 R34 (the guard stops an OCR
+  pass between pages as a counted partial) is amended with ADR-0060 (plan
+  step S1.5).
 - **Verification:** hardware-free unit tests for the harness and the tie
   rule (plan Wave 3); a hardware check of 5 back-to-back runs on a GPU
   workstation: the same verdict (CPU, WebGPU, or tie) per component on 5/5

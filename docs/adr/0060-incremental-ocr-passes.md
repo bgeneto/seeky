@@ -1,12 +1,15 @@
 # ADR-0060 — An OCR pass ends at a wall-clock budget
 
-- **Status:** Proposed
+- **Status:** Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029)
 - **Date:** 2026-12-04
 - **Supersedes in part:** [ADR-0058](0058-large-document-work-budgets.md)
   decision 2, the `max_ocr_pages_per_pass = 500` default **as the bound of an
   OCR pass**. ADR-0058's other budgets, its input caps, its counted-partial
   rule, and decision 7 (per-pass, resumable OCR that excludes pages with
-  valid provenance) stay in force.
+  valid provenance) stay in force, except decision 7's "enqueues the next
+  page range at bulk priority": a stopped pass keeps its job pending in
+  place with its trigger and priority (decision 3 below, which is also what
+  the code does).
 - **Related:** [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md) §4.5, R18,
   R22, R25, R30; [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) R17;
   [ADR-0018](0018-lexical-first-availability.md) (coverage grows in the
@@ -60,7 +63,7 @@ ADR.
    commits the pages it finished as `PartialOcred`, with the remaining
    candidate pages counted as deferred, and leaves its job pending in place
    (it keeps its trigger and priority). The pass's passages are embedded at
-   once. Only cancellation (shutdown, file removed, generation change) still
+   once. Only cancellation (shutdown, a user reindex, or a stale job; SPEC-0009-R25) still
    discards an uncommitted pass.
 4. **A resumed pass does no committed work again.** Within one OCR identity
    (engine id, revision, preprocessing version) and one file content hash, a
@@ -98,14 +101,15 @@ or paths with the pass timing (SPEC-0017; counts and durations only).
   resume cursor must trust stored provenance, so a provenance bug would skip
   pages (tested: `resumed_ocr_pass_never_rasterizes_committed_pages`,
   `changed_identity_or_content_falls_back_to_raster_hash_reuse`).
-- **Specs to amend on acceptance:** SPEC-0009 §4.5 (the new key and its
-  clamp), R18 and R25 (the pass bound and the at-least-one-page rule), R22
-  (a pause or the benchmark guard stops between pages as a counted partial;
-  cancellation still discards), and R30's note (the page cap is a ceiling).
-  These are plan step S1.5. SPEC-0009 §4.5 names the page-cap key
-  `ocr.max_ocr_pages_per_pass`, while the code reads `ocr.max_pages_per_pass`
-  (with the retired `ocr.max_pages_per_file` as a fallback); S1.5 makes the
-  spec match the key the code reads, so no stored setting is lost.
+- **Spec amendments:** SPEC-0009 v0.7 (plan step S1.5): R32 (the pass
+  budget, the at-least-one-page rule, the page cap as a ceiling), R33 (the
+  resume cursor), R34 (a pause or the benchmark guard stops between pages
+  as a counted partial; cancellation still discards; supersedes R25's pause
+  clause), R31 (idempotent re-enqueue), notes on R14, R25, and R30, and §4.5
+  (the new key and its clamp). §4.5 now names the page-cap key the code
+  reads, `ocr.max_pages_per_pass` (the retired `ocr.max_pages_per_file` is a
+  fallback), instead of `ocr.max_ocr_pages_per_pass`, so no stored setting
+  is lost.
 - **Benchmark required:** the S4.5 report (I1/I3 on the image-only set,
   time to first committed page, total OCR wall time per file, pages
   rasterized per file, CPU and, where available, WebGPU).

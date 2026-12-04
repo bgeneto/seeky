@@ -9,22 +9,17 @@
 
 ## Current state
 
-- **Next:** S1.7: acceptance review of ADR-0060, ADR-0061, SPEC-0012 v0.11,
-  SPEC-0007 v0.13, SPEC-0009 v0.7, and SPEC-0014 v0.18 by a separate session
-  that wrote none of them (ADR-0029, D12). On acceptance, in one commit: set
-  the ADRs to Accepted, drop "proposed"/"on acceptance" wording from the
-  records and their status lines, and record the verdict in Decisions. Then
-  open the Wave 1 PR with the ADR and specs index rows proposed in its
-  description (shared files, AGENTS.md §4.6).
-- **Work in progress:** none. ADR-0060, ADR-0061, and SPEC-0012 v0.11
-  (R55–R60, Open) SPEC-0007 v0.13 (R46–R49, Open), SPEC-0009 v0.7 (R31–R34, Open), and SPEC-0014 v0.18 (R101–R102, Open)
-  are Proposed; S1.7 accepts them and then puts their
-  status lines, the ADR index rows, the notes on ADR-0058 and ADR-0053, and
-  SPEC-0012's R49/R52, SPEC-0007's §5.2/§4.1, and SPEC-0009's R14/R25/R30
-  "on acceptance" notes, and SPEC-0014's §3.7 and §4.9 "proposed" notes in
-  final form. The specs index rows for SPEC-0012 (0.11), SPEC-0007 (0.13),
-  SPEC-0009 (0.7), and SPEC-0014 (0.18) are a shared file (AGENTS.md §4.6): propose
-  it in the Wave 1 PR description, do not edit it on the plan branch.
+- **Next:** S2.1: add `JobTrigger::OcrBackfill` and `BAND_OCR_BACKFILL`
+  with its string form and aging floor, no writer yet (SPEC-0007-R46). Wave 1
+  is complete and ready for its PR: open it from this branch with the
+  specs index rows from [`review-2.md`](review-2.md) §5 in its description
+  (shared file, AGENTS.md §4.6); the ADR index rows are already on the
+  branch.
+- **Work in progress:** none. ADR-0060 and ADR-0061 are Accepted
+  (delegated, D20); SPEC-0012 v0.11 (R55–R60, Open), SPEC-0007 v0.13
+  (R46–R49, Open), SPEC-0009 v0.7 (R31–R34, Open), and SPEC-0014 v0.18
+  (R101–R102, Open) are accepted with their status lines, notes, and
+  changelogs in final form. SPEC-0012-R49 reads Superseded by R55.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the field evidence was measured at baseline
   commit `716b0236`; the acceptance review ([`review-1.md`](review-1.md) §2)
@@ -211,8 +206,10 @@ Files: `crates/seeky-core/src/indexing.rs`, `crates/seeky-store/src/ocr.rs`,
    `UserReindex`, or `Watcher` change on a scanned PDF keeps its own band
    (0–2), so a newly dropped scan is still OCR'd promptly.
 3. **One-time repair** (schema step, one transaction, idempotent): pending
-   semantic rows with `trigger = 'CapabilityReady'` whose file is a current
-   OCR candidate become `OcrBackfill`, priority 5; model-failure retries are
+   semantic rows with `trigger = 'CapabilityReady'` whose file is an OCR file
+   (an OCR provenance row or an `image_only` fast-lane job; the schema step
+   cannot evaluate the identity-dependent candidate predicate, D20) become
+   `OcrBackfill`, priority 5; model-failure retries of other files are
    untouched.
 4. **Aged-priority ready window.** `ready`/`ready_semantic` order by
    `MAX(priority - (:now - enqueued_at) / :aging_ms, <floor by trigger>)`,
@@ -321,7 +318,7 @@ green commit with `Plan: 2026-12-04-indexing-ocr-and-provider-speed` and
 - [x] S1.4 Amend SPEC-0007: §5.2/R11 `JobTrigger::OcrBackfill` (band 5, aging floor 4) and the repair of escalated rows; §5.3 ready window ordered by aged priority; optional path-free `LaneStatus.activity`. R43/R44 unchanged. §6.1 test names from Waves 2 and 4.
 - [x] S1.5 Amend SPEC-0009: R14 idempotent re-enqueue without escalation; §4.5/R18/R25 per ADR-0060; R22 a pause or the benchmark guard stops a pass between pages as a counted partial (pages done are committed; cancellation still discards); Q9 resolved by `OcrBackfill`.
 - [x] S1.6 Amend SPEC-0014: the v2 status bar projection (states of WS-6, en/pt, no fabricated counts, never a file path; the explicit root reindex names the root only).
-- [ ] S1.7 Acceptance review of ADR-0060, ADR-0061, and the four amendments by a separate session that wrote none of them, preferably another model family (ADR-0029, Q1); record the verdict in Decisions and set the records to Accepted.
+- [x] S1.7 Acceptance review of ADR-0060, ADR-0061, and the four amendments by a separate session that wrote none of them, preferably another model family (ADR-0029, Q1); record the verdict in Decisions and set the records to Accepted.
 
 **Acceptance:** ADR-0060, ADR-0061, and the amendments Accepted; every new requirement
 names its tests in §6.1 with status Specified, so implementation waves can
@@ -505,6 +502,33 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 | Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | **Answered (D12):** hidden, clamped to 1,000–120,000 ms, until the S4.5 report says a single default does not fit | S4.2 |
 
 ## Decisions
+
+### D20 — Wave 1 records accepted with fixes (2026-12-04, S1.7)
+
+- By: llm:claude-opus-5-5 (delegated acceptance reviewer, ADR-0029;
+  [`review-2.md`](review-2.md)), a separate session that wrote none of the
+  records; same model family as their author (another family was not
+  available in this session).
+- Options: accept; return to the author
+- Chosen: accept ADR-0060, ADR-0061, SPEC-0012 v0.11, SPEC-0007 v0.13,
+  SPEC-0009 v0.7, and SPEC-0014 v0.18 as reviewed at `5a22418c`, with six
+  small fixes made at acceptance: (1) SPEC-0007-R47's repair predicate is
+  identity-free (OCR provenance row or `image_only` fast-lane job), because
+  `reocr_candidates` takes the active OCR identity and a schema step has
+  none; a pending model retry of an OCR file is demoted with it; WS-4 item
+  3 follows. (2) SPEC-0007-R46 and its §5.2 note state the tie with bulk
+  text younger than one aging step (review-1 N5) instead of "never outranks
+  bands 0–4 at any age". (3) SPEC-0009-R32 counts the page cap in attempted
+  pages, as `OcrPass::run` does. (4) SPEC-0012 R4, R43, and R48 carry a note
+  that R58 adds the IQR condition (R48 said `NotFasterThanCpu` is used
+  *only* below the threshold). (5) ADR-0060 also names ADR-0058 decision 7's
+  "next page range at bulk priority" clause as superseded (a stopped pass
+  keeps its job pending with its trigger and priority, as the code does)
+  and lists cancellation as SPEC-0009-R25 does; the "Specs to amend"
+  bullets of both ADRs name the amendments that were made. (6) ADR-0025's
+  status line and index row note ADR-0061's refinement of its decision 1.
+  No hard stop.
+- Revert: set the records back to Proposed/draft wording and reopen S1.7.
 
 ### D19 — SPEC-0014 v0.18 shape (2026-12-04)
 
@@ -744,3 +768,4 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — claude-opus-5-5 — S1.4: SPEC-0007 v0.13 proposed: R46 `OcrBackfill`, R47 schema repair, R48 aged top-k window, R49 `LaneStatus.activity`; §4.1, §4.4, §5.2 notes, 7 §6.1 rows, changelog (D17). Next: S1.5.
 - 2026-12-04 — claude-opus-5-5 — S1.5: SPEC-0009 v0.7 proposed: R31 idempotent `OcrBackfill` re-enqueue, R32 `ocr.max_pass_ms` budget, R33 resume cursor, R34 pause and guard as counted partials; §4.5 key corrected to `ocr.max_pages_per_pass` and `ocr.max_pass_ms` added; §5.2 note; Q9 resolved; 6 §6.1 rows; changelog (D18). Next: S1.6.
 - 2026-12-04 — claude-opus-5-5 — S1.6: SPEC-0014 v0.18 proposed: §3.7 R101 (`statusBarView` in a fixed state order, en/pt strings, no paths or invented counts) and R102 (lane activity line, real rate kept); §4.9 and 12 §6.1 rows; changelog (D19). Records for Wave 1 are written. Next: S1.7 review.
+- 2026-12-04 — llm:claude-opus-5-5 — S1.7: delegated acceptance review ([`review-2.md`](review-2.md)) of `5a22418c`: ADR-0060, ADR-0061, and the four spec amendments Accepted with six fixes (D20); no hard stop. Wave 1 done. Next: S2.1, and the Wave 1 PR.
