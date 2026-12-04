@@ -9,21 +9,25 @@
 
 ## Current state
 
-- **Next:** S2.2: the schema step (SPEC-0007-R47) in `crates/seeky-store`:
-  bump `user_version`, and in one transaction demote pending semantic rows
-  with trigger `CapabilityReady` whose file is an OCR file (identity-free
-  predicate, D20: an OCR provenance row or an `image_only` fast-lane job) to
-  `OcrBackfill`, priority 5; write `migration_demotes_escalated_ocr_rows_and_keeps_model_retries`,
-  `ocr_backfill_repair_is_idempotent`, and
-  `previous_schema_upgrades_through_the_ocr_backfill_step` first. It must
-  land before S2.3, the first writer of `'OcrBackfill'` (D7).
+- **Next:** S2.3 in `crates/seeky-store/src/ocr.rs` and `jobs.rs`, and the
+  engine's `reenqueue_ocr_candidates`: `reocr_candidates` skips files
+  already pending in the active generation; OCR backfill is enqueued with
+  `JobTrigger::OcrBackfill`; coalescing never escalates with it, and a user
+  open still escalates a pending `OcrBackfill` row. Write
+  `reocr_candidates_skips_files_already_pending_in_active_generation`,
+  `repeated_capability_ready_rewrites_no_pending_row`,
+  `coalescing_never_escalates_with_ocr_backfill`, and
+  `user_open_escalates_a_pending_ocr_backfill_row` first; then mark
+  SPEC-0007-R46 and SPEC-0009-R31 Implemented if their named tests all exist.
 - **Work in progress:** none. Wave 1 is merged (PR bgeneto/seeky#174,
   `b862c7d7`; specs index and changelog rows `51ac8996`). S2.1 added
   `JobTrigger::OcrBackfill` (string `"OcrBackfill"`, band
   `BAND_OCR_BACKFILL = 5`, aging floor `BAND_BULK`) with no writer: nothing
   enqueues it yet, and coalescing already treats it as weakest because it
-  compares `band_for_change` values.
-- **Verify before continuing:** `cargo test -p seeky-core --lib ocr_backfill`
+  compares `band_for_change` values. S2.2 added schema step v7 → v8
+  (`OCR_BACKFILL_SCHEMA`, `migrate_v7_to_v8` in `seeky-store/src/schema.rs`),
+  so `'OcrBackfill'` may now be written (D7); SPEC-0007-R47 is Implemented.
+- **Verify before continuing:** `cargo test -p seeky-store --test ocr_backfill_repair`
 - **Notes for the next agent:** the field evidence was measured at baseline
   commit `716b0236`; the acceptance review ([`review-1.md`](review-1.md) §2)
   re-located every cited root cause in the tree at `2ec1c841`; line numbers
@@ -332,7 +336,7 @@ mark them Implemented.
 ### Wave 2 — OCR backfill behind text embedding (WS-4)
 
 - [x] S2.1 Add `JobTrigger::OcrBackfill` and `BAND_OCR_BACKFILL` with its string form and aging floor (no writer yet).
-- [ ] S2.2 Schema step (bumps `user_version`): demote escalated OCR rows to `OcrBackfill`, keep model-failure retries; upgrade and idempotence tests. It must land before any code writes `'OcrBackfill'` (D7).
+- [x] S2.2 Schema step (bumps `user_version`): demote escalated OCR rows to `OcrBackfill`, keep model-failure retries; upgrade and idempotence tests. It must land before any code writes `'OcrBackfill'` (D7).
 - [ ] S2.3 Make `reocr_candidates` skip files already pending in the active generation; enqueue OCR backfill with `OcrBackfill`; coalescing never escalates with it.
 - [ ] S2.4 Order the ready window by aged priority in SQL, floors generated from `JobTrigger::aging_floor`; check the query plan; property test and a `claim()` microbenchmark at 100k pending rows, before/after (D10).
 - [ ] S2.5 Engine integration test of a restart with text and OCR backlogs; queue the live two-root restart check for the maintainer.
@@ -505,6 +509,18 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 | Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | **Answered (D12):** hidden, clamped to 1,000–120,000 ms, until the S4.5 report says a single default does not fit | S4.2 |
 
 ## Decisions
+
+### D21 — Schema step 8 and SPEC-0006's step list (2026-12-04, S2.2)
+
+- Context: the repair is `user_version` 8 (`OCR_BACKFILL_SCHEMA`). SPEC-0006
+  §4.2 lists the steps only up to 6 (`file_coverage`): step 7, the query
+  indexes, was never recorded there. SPEC-0006 is outside this plan's
+  affected files (AGENTS.md §4.6).
+- Chosen: leave SPEC-0006 unedited on the plan branch and ask the merger, in
+  the Wave 2 PR, to add one doc-correction line to its §4.2 list ("7 = the
+  hot-path query indexes, 8 = the OCR backfill repair, SPEC-0007-R47") and a
+  changelog row. SPEC-0007-R47 is marked Implemented here (a plan record);
+  the specs index count for SPEC-0007 is a shared file and goes in the PR.
 
 ### D20 — Wave 1 records accepted with fixes (2026-12-04, S1.7)
 
@@ -773,3 +789,4 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — claude-opus-5-5 — S1.6: SPEC-0014 v0.18 proposed: §3.7 R101 (`statusBarView` in a fixed state order, en/pt strings, no paths or invented counts) and R102 (lane activity line, real rate kept); §4.9 and 12 §6.1 rows; changelog (D19). Records for Wave 1 are written. Next: S1.7 review.
 - 2026-12-04 — llm:claude-opus-5-5 — S1.7: delegated acceptance review ([`review-2.md`](review-2.md)) of `5a22418c`: ADR-0060, ADR-0061, and the four spec amendments Accepted with six fixes (D20); no hard stop. Wave 1 done. Next: S2.1, and the Wave 1 PR.
 - 2026-12-04 — claude-opus-5-5 — Wave 1 merged (bgeneto/seeky#174); specs index rows and changelog line added on `main` (`51ac8996`). S2.1: `JobTrigger::OcrBackfill`, `BAND_OCR_BACKFILL`, string form, aging floor; tests `ocr_backfill_band_ranks_below_bulk_text_even_after_aging`, `ocr_backfill_trigger_round_trips_through_its_string_form`; no writer yet. Next: S2.2.
+- 2026-12-04 — claude-opus-5-5 — S2.2: schema step v7 → v8 (`migrate_v7_to_v8`) demotes pending semantic `CapabilityReady` jobs of OCR files to `OcrBackfill` at band 5 in one transaction; tests `migration_demotes_escalated_ocr_rows_and_keeps_model_retries`, `ocr_backfill_repair_is_idempotent`, `previous_schema_upgrades_through_the_ocr_backfill_step`; SPEC-0007-R47 Implemented; SPEC-0006 step-list gap noted for the merger (D21). Next: S2.3.

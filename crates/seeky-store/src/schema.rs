@@ -8,7 +8,9 @@
 use crate::error::sqlite_to_store_error;
 use crate::{Result, StoreError, now_secs};
 use rusqlite::{Connection, OptionalExtension, params};
-use seeky_core::{ChannelId, GenerationId, GenerationRecipe, GenerationState};
+use seeky_core::{
+    BAND_OCR_BACKFILL, ChannelId, GenerationId, GenerationRecipe, GenerationState, JobTrigger,
+};
 
 /// `user_version` at which `search_history` exists (SPEC-0002 §11.4.3).
 ///
@@ -30,8 +32,13 @@ pub(crate) const FILE_COVERAGE_SCHEMA: u32 = 6;
 /// `files.indexed_at`, `files.language`) exist.
 pub(crate) const QUERY_INDEXES_SCHEMA: u32 = 7;
 
+/// `user_version` at which escalated OCR jobs carry the `OcrBackfill` trigger
+/// (SPEC-0007-R47). An older build refuses the store (`SchemaTooNew`) instead
+/// of reading a trigger it does not know.
+pub(crate) const OCR_BACKFILL_SCHEMA: u32 = 8;
+
 /// Newest schema version this build writes.
-pub(crate) const LATEST_SCHEMA: u32 = QUERY_INDEXES_SCHEMA;
+pub(crate) const LATEST_SCHEMA: u32 = OCR_BACKFILL_SCHEMA;
 
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
@@ -565,6 +572,7 @@ pub(crate) fn create_latest_schema(
         migrate_v4_to_v5(conn)?;
         migrate_v5_to_v6(conn)?;
         migrate_v6_to_v7(conn)?;
+        migrate_v7_to_v8(conn)?;
         set_user_version(conn, LATEST_SCHEMA)?;
         bootstrap(conn, defaults)?;
         Ok(())
@@ -624,6 +632,11 @@ pub(crate) const MIGRATIONS: &[MigrationStep] = &[
         to: QUERY_INDEXES_SCHEMA,
         apply: migrate_v6_to_v7,
     },
+    MigrationStep {
+        from: QUERY_INDEXES_SCHEMA,
+        to: OCR_BACKFILL_SCHEMA,
+        apply: migrate_v7_to_v8,
+    },
 ];
 
 /// Migration v3 → v4: the `search_history` table and its index, and nothing
@@ -658,6 +671,33 @@ fn migrate_v5_to_v6(conn: &Connection) -> Result<()> {
 fn migrate_v6_to_v7(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_QUERY_INDEXES)
         .map_err(sqlite_to_store_error)
+}
+
+/// Migration v7 -> v8: the OCR backfill repair (SPEC-0007-R47). Every pending
+/// semantic `CapabilityReady` job of an OCR file (an `ocr_files` row, or a
+/// fast-lane job that recorded `image_only`) moves to `OcrBackfill` at its
+/// band, so OCR backfill stops ranking with reconcile work. The predicate is
+/// the identity-free part of SPEC-0009-R14, because a schema step does not
+/// know the active OCR engine. Every other row is unchanged, and a second run
+/// matches nothing.
+fn migrate_v7_to_v8(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "UPDATE jobs SET trigger = ?1, priority = ?2
+         WHERE lane = 'semantic' AND state = 'pending' AND trigger = ?3
+           AND (EXISTS (SELECT 1 FROM files f JOIN ocr_files o ON o.file_id = f.id
+                        WHERE f.root_id = jobs.root_id AND f.rel_path = jobs.rel_path)
+             OR EXISTS (SELECT 1 FROM jobs fast
+                        WHERE fast.root_id = jobs.root_id AND fast.rel_path = jobs.rel_path
+                          AND fast.lane = 'fast' AND fast.generation_id = 0
+                          AND fast.last_error_kind = 'image_only'))",
+        params![
+            JobTrigger::OcrBackfill.as_str(),
+            BAND_OCR_BACKFILL,
+            JobTrigger::CapabilityReady.as_str(),
+        ],
+    )
+    .map(|_| ())
+    .map_err(sqlite_to_store_error)
 }
 
 /// Covering secondary indexes added in schema v7.
