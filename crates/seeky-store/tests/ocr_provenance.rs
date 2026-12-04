@@ -449,6 +449,7 @@ fn ocr_completion_makes_coverage_complete_and_repairs_a_stale_row() {
             file: file_record(&root_id, &path, "scanned", ""),
             passages: Vec::new(),
             coverage: Coverage::partial(PartialReason::HardSkip),
+            pending_job: None,
             jobs_done: Vec::new(),
         })
         .unwrap()

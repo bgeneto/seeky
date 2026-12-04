@@ -895,7 +895,7 @@ fn accept_path(
         return Ok(());
     }
     let path = absolute_path(&root.path, rel_path.as_str());
-    let metadata = match std::fs::metadata(&path) {
+    let metadata = match crate::indexer::local_metadata(std::path::Path::new(&root.path), &path) {
         Ok(metadata) if metadata.is_file() => metadata,
         Ok(_) => {
             remove_path(inner, root, rel_path)?;

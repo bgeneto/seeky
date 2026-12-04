@@ -149,6 +149,22 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Remap builder paths in Rust diagnostics (SPEC-0015-R11)
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+          flags = [
+              f"--remap-path-prefix={Path.cwd()}=/src",
+              f"--remap-path-prefix={cargo_home}=/cargo",
+          ]
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write("CARGO_ENCODED_RUSTFLAGS=" + "\x1f".join(flags) + "\n")
+          PY
+
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -185,6 +201,15 @@ jobs:
           test ! -e apps/desktop/src-tauri/resources/models
           ls -l apps/desktop/src-tauri/resources/pdfium
 
+      - name: Stage the third-party notices (SPEC-0015-R2, R25)
+        shell: bash
+        run: |
+          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/seeky-cargo-metadata.json"
+          cargo run --locked -p seeky-publish --bin seeky-notices -- \
+            --manifest crates/seeky-provision/manifests/stable.json \
+            --metadata "$RUNNER_TEMP/seeky-cargo-metadata.json" \
+            --output apps/desktop/src-tauri/resources/notices.md
+
       - name: Build the unsigned bundles
         # SPEC-0015-R1: the bundle targets are explicit per platform rather
         # than the host-dependent "all" of tauri.conf.json.
@@ -194,6 +219,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: ${{ matrix.os_name == 'linux' && '1' || '' }}
         run: |
           npm run tauri -- build --ci \
+            --config src-tauri/tauri.release.conf.json \
             --target ${{ matrix.target }} \
             --bundles ${{ matrix.bundles }}
 

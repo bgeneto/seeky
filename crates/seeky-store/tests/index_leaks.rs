@@ -145,6 +145,50 @@ fn removing_a_root_deletes_its_vectors_and_lexical_rows() -> TestResult {
     Ok(())
 }
 
+// SPEC-0007-R42: a watcher can report a directory removal without an event
+// for each descendant. The similarly named sibling still belongs in the index.
+#[test]
+fn removing_a_directory_drops_child_files_and_pending_jobs() -> TestResult {
+    let (test_dir, store, root, sibling) = seeded()?;
+    let child = test_dir.join("corpus").join("notes").join("child.txt");
+    write_file(&store, &root, &child, "child", "delta line")?;
+    embed(&store, &passage_rows(&store, &root, &child))?;
+    let child_rel = "notes/child.txt";
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+            root_id: root.clone(),
+            rel_path: seeky_core::RelPath::from(child_rel),
+            lane: seeky_core::Lane::Fast,
+            trigger: seeky_core::JobTrigger::Watcher,
+            priority: seeky_core::BAND_WATCHER,
+            generation: seeky_core::GenerationId(0),
+            enqueued_at_ms: 0,
+        }]))?
+        .wait()?;
+    assert_eq!(count(&test_dir, "SELECT COUNT(*) FROM vector_entries"), 4);
+    store
+        .writer()
+        .submit(WriteCommand::RemovePath {
+            root_id: root.clone(),
+            rel_path: "notes".into(),
+        })?
+        .wait()?;
+    store.shutdown()?;
+    let store = open(&test_dir)?;
+    let snapshot = store.read()?;
+    assert!(snapshot.file_id_by_rel_path(&root, child_rel)?.is_none());
+    assert_eq!(passage_rows(&store, &root, &sibling).len(), 3);
+    assert!(
+        snapshot
+            .ready_jobs(seeky_core::Lane::Fast, None, 1)?
+            .is_empty()
+    );
+    assert_eq!(count(&test_dir, "SELECT COUNT(*) FROM vector_entries"), 3);
+    assert!(lexical_rows(&test_dir).iter().all(|rows| *rows == 3));
+    Ok(())
+}
+
 #[test]
 fn a_late_embedding_for_a_replaced_passage_is_dropped() -> TestResult {
     let (test_dir, store, root, path) = seeded()?;

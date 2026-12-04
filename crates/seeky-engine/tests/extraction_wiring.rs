@@ -207,9 +207,22 @@ fn every_document_format_indexes_and_is_findable() -> common::TestResult {
     let test_dir = TestDir::new("extraction-wiring")?;
     let corpus = test_dir.join("corpus");
     copy_corpus(&corpus)?;
-    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
-    let summary = engine.index_path(&corpus)?;
     let pdfium = pdfium_available();
+    let events = Arc::new(common::NoopEvents);
+    let engine = if pdfium {
+        // The normal engine retains the resolved PDFium library. The
+        // hardware-free lexical-only constructor disables it by design.
+        seeky_engine::Engine::open_with_provider_paths_for_test(
+            common::config(&test_dir),
+            events,
+            None,
+            None,
+            None,
+        )?
+    } else {
+        lexical_engine(&test_dir, events)?
+    };
+    let summary = engine.index_path(&corpus)?;
     let mut missing = Vec::new();
     for fixture in FIXTURES {
         if fixture.needs_pdfium && !pdfium {

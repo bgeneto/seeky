@@ -192,6 +192,40 @@ fn symlinked_directory_outside_the_root_is_not_indexed() -> common::TestResult {
     Ok(())
 }
 
+// ADR-0006, SPEC-0002-R6: opening by ID also checks the current path. This
+// exercises the resolver without opening any document with an OS handler.
+#[test]
+#[allow(clippy::print_stderr)]
+fn indexed_document_resolver_rejects_a_linked_parent() -> common::TestResult {
+    let test_dir = TestDir::new("paths-open-linked-parent")?;
+    let corpus = corpus(&test_dir)?;
+    let nested = corpus.join("nested");
+    let relocated = test_dir.join("relocated");
+    std::fs::write(nested.join("note.txt"), OUTSIDE_TEXT)?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let root = engine.add_root(&corpus)?;
+    engine.set_root_watching(&root.id, false)?;
+    engine.index_path(&corpus)?;
+    let response = engine.search(&SearchRequest {
+        query: "walker".into(),
+        limit: Some(5),
+    })?;
+    let hit = response
+        .hits
+        .iter()
+        .find(|hit| hit.path.ends_with("note.txt"))
+        .expect("the indexed file has a result");
+    assert!(engine.document_path(&hit.doc_id)?.is_some());
+    std::fs::rename(&nested, &relocated)?;
+    if let Err(error) = try_symlink_dir(&relocated, &nested) {
+        eprintln!("path_handling: linked parent fixture unavailable ({error})");
+    } else {
+        assert!(engine.document_path(&hit.doc_id)?.is_none());
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// H1 finding F-2: a watcher event is rejected before its root-relative path
 /// can be joined to the root, so `..` and absolute names never read outside it.
 #[test]

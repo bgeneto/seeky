@@ -568,6 +568,7 @@ fn coverage_groups_truncated_files_by_reason() -> TestResult {
                 file: file_record(&root_id, &corpus.join(name), name, &text),
                 passages: passages(&text),
                 coverage,
+                pending_job: None,
                 jobs_done: Vec::new(),
             })?
             .wait()?;
@@ -616,6 +617,7 @@ fn coverage_counts_skipped_files_by_job_reason() -> TestResult {
                 file: file_record(&root_id, &path, name, ""),
                 passages: Vec::new(),
                 coverage: Coverage::partial(PartialReason::HardSkip),
+                pending_job: None,
                 jobs_done: Vec::new(),
             })?
             .wait()?;
@@ -689,6 +691,7 @@ fn file_coverage_round_trips_and_segment_merges() -> TestResult {
             file: file_record(&root_id, &path, "large", first),
             passages: passages(first),
             coverage: partial.clone(),
+            pending_job: None,
             jobs_done: Vec::new(),
         })?
         .wait()?;
@@ -741,6 +744,7 @@ fn file_coverage_round_trips_and_segment_merges() -> TestResult {
             file: file_record(&root_id, &path, "large", second),
             passages: second_passages,
             coverage: complete,
+            pending_job: None,
             jobs_done: Vec::new(),
         })?
         .wait()?;

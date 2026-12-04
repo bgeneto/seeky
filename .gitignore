@@ -32,6 +32,7 @@ pnpm-debug.log*
 target/
 **/target/
 apps/desktop/src-tauri/gen/schemas/
+apps/desktop/src-tauri/resources/notices.md
 
 # Local environment
 .env

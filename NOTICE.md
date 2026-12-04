@@ -11,8 +11,9 @@ keys, or Gety's encrypted OCR weights.
 ## Distribution model
 
 The target product ships as a small installer. Inference runtimes, model
-weights, tokenizers, and optional asset packs are downloaded from the public
-`seeky` Cloudflare R2 bucket, verified, cached, and used offline afterward.
+weights, tokenizers, and optional asset packs are downloaded from the project's
+public GitHub Releases, verified against the embedded manifest, cached, and
+used offline afterward ([ADR-0042](docs/adr/0042-pinned-asset-manifest-on-github-releases.md)).
 Filename and lexical search work before any download. No account, activation,
 or license key is required.
 

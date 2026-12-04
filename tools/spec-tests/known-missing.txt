@@ -42,7 +42,6 @@ SPEC-0015-R2 installer_contains_no_model_weights_or_ir  # not written yet
 SPEC-0015-R2 installer_excludes_development_tooling  # not written yet
 SPEC-0007-R9 job_enqueue_is_idempotent_per_path_lane_and_generation  # not written yet
 SPEC-0004-R18 known_item_duplicates_and_multiple_relevant_docs_are_representable  # not written yet
-SPEC-0013-R24 lexical_search_on_a_clean_profile_with_no_assets  # not written yet
 SPEC-0004-R21 llm_draft_cannot_be_promoted_without_human_verification  # not written yet
 SPEC-0003-R24 manifest_splits_categories_and_languages_validate  # not written yet
 SPEC-0004-R24 medium_test_freeze_requires_scale_specific_pool_topup  # not written yet

@@ -367,6 +367,48 @@ fn missing_installed_set_reports_the_asset_that_is_missing() {
     engine.shutdown().expect("shutdown");
 }
 
+// SPEC-0013-R17/R20/R24: use the normal engine and the v1 indexing facade
+// with no model or runtime, as on the first launch of the desktop app.
+#[test]
+fn lexical_search_on_a_clean_profile_with_no_assets() -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = Scratch::new("lexical-first");
+    let corpus = scratch.path().join("corpus");
+    std::fs::create_dir(&corpus)?;
+    std::fs::write(
+        corpus.join("parcels.txt"),
+        "The synthetic report records archaeology findings and preserves the artifacts.",
+    )?;
+    let config = EngineConfig {
+        data_dir: scratch.path().join("data"),
+        resource_dir: None,
+    };
+    let engine = Engine::open_with_provider_paths_for_test(
+        config.clone(),
+        Arc::new(NoopEvents),
+        None,
+        None,
+        None,
+    )?;
+    assert_eq!(engine.index_path(&corpus)?.files, 1);
+    engine.shutdown()?;
+
+    let engine =
+        Engine::open_with_provider_paths_for_test(config, Arc::new(NoopEvents), None, None, None)?;
+    for query in ["parcels.txt", "archaeology"] {
+        let response = engine.search(&SearchRequest {
+            query: query.to_string(),
+            limit: Some(5),
+        })?;
+        assert!(!response.semantic_used);
+        assert_eq!(
+            response.hits.first().map(|hit| hit.title.as_str()),
+            Some("parcels")
+        );
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// A provisioner stand-in that plans and applies a fixed default set, recording
 /// what the engine asked for.
 struct PlannedSource {
