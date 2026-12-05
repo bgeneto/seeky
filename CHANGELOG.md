@@ -18,6 +18,8 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+## 0.7.1 — 2026-12-05
+
 ### Added
 
 - Adaptive intent-aware live search automatically submits queries as you type
@@ -108,9 +110,6 @@ lines, the oldest released versions move to
   its file count, in the same two-column table as the surrounding fields.
 - **Third-party notices** in Settings is a disclosure, collapsed by default, so
   the long licence document no longer dominates the page.
-
-### Fixed
-
 - First-run model download, asset repair, and desktop startup now activate the
   installed text embedding model immediately, backfill files indexed lexically
   while the download ran, and refresh semantic coverage in Folders instead of

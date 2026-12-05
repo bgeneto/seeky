@@ -23,7 +23,7 @@ suportados, como ler os resultados e o que ainda está previsto.
 O Seeky não é um chatbot, não responde a perguntas e não resume nem gera texto.
 É um motor de pesquisa.
 
-## Estado atual (0.7.0)
+## Estado atual (0.7.1)
 
 O Seeky é compilado e executado a partir do repositório, e a 1.0 distribui
 instaladores não assinados.
