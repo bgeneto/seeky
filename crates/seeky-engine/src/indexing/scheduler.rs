@@ -1785,7 +1785,7 @@ fn run_job(
     };
     if execution.completion_committed {
         // The data transaction carried the completion (§4.6, R37).
-    } else if matches!(outcome, JobOutcome::Failed { .. })
+    } else if matches!(outcome, JobOutcome::Failed { reason, .. } if reason.is_transient())
         && job.attempts + 1 < inner.config.max_attempts
     {
         // Already deferred above.
@@ -3298,6 +3298,107 @@ mod tests {
             row.state,
             JobState::Pending,
             "non-transient flush_commit error must finish or defer the job instead of leaving it immediately pending"
+        );
+
+        store.shutdown()?;
+        Ok(())
+    }
+
+    #[test]
+    fn non_transient_job_failure_finishes_without_busy_loop() -> seeky_store::Result<()> {
+        let dir = TestDir::new("non-transient-fail").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("corpus");
+        std::fs::create_dir_all(&root_path).unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                root_id: root_id.clone(),
+                rel_path: RelPath("corrupt.pdf".into()),
+                lane: Lane::Fast,
+                trigger: JobTrigger::BulkScan,
+                priority: 10,
+                generation: GenerationId(0),
+                enqueued_at_ms: 1_000,
+            }]))?
+            .wait()?;
+
+        let executor = Arc::new(ScriptedExecutor::new(
+            vec![Reply::Fail(JobErrorKind::Corrupt)],
+            Reply::Fail(JobErrorKind::Corrupt),
+            None,
+        ));
+        let control = Control::new();
+        let events = Arc::new(EventBus::default());
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            executor.clone(),
+            events,
+            control,
+            clock,
+            SchedulerConfig {
+                poll_ms: 5,
+                max_attempts: 4,
+                ..SchedulerConfig::default()
+            },
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        );
+        scheduler.start_threads(|| {});
+        let settled = wait_until(|| {
+            store
+                .read()
+                .ok()
+                .and_then(|s| {
+                    s.job_row(&root_id, "corrupt.pdf", Lane::Fast, GenerationId(0))
+                        .ok()
+                })
+                .flatten()
+                .is_some_and(|row| row.state == JobState::Failed)
+        });
+        scheduler.shutdown(Duration::from_secs(2));
+
+        assert!(
+            settled,
+            "non-transient JobOutcome::Failed must transition to Failed on first attempt without spinning (calls={})",
+            executor.calls()
+        );
+        assert_eq!(
+            executor.calls(),
+            1,
+            "non-transient failure must run exactly once"
         );
 
         store.shutdown()?;
