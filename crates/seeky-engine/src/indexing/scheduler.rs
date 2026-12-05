@@ -1419,6 +1419,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         if status.mode == seeky_core::GovernorMode::Paused || pauses[index].is_some() {
             flush_commit(inner, lane, &mut in_flight_commit);
             fast_prefetch.1.clear();
+            inner.executor.on_idle(lane);
             inner
                 .control
                 .wait_for_work(Duration::from_millis(inner.config.poll_ms));
@@ -1448,6 +1449,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         let Some(job) = job else {
             flush_commit(inner, lane, &mut in_flight_commit);
             mark_drained(inner, lane);
+            inner.executor.on_idle(lane);
             inner
                 .control
                 .wait_for_work(Duration::from_millis(inner.config.poll_ms));

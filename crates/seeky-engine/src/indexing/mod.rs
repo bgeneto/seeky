@@ -431,6 +431,10 @@ pub trait LaneExecutor: Send + Sync {
         let _ = skip_ids;
         BatchExecution::single(self.execute(job))
     }
+
+    /// Called by a lane thread when it has no ready work, allowing idle-timeout
+    /// resources such as OCR sessions to unload (SPEC-0009-R26).
+    fn on_idle(&self, _lane: seeky_core::Lane) {}
 }
 
 /// A scope's completion handle; it mirrors the v1 `IndexSummary` shape

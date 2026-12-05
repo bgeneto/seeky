@@ -2730,6 +2730,7 @@ impl Engine {
             )]))?
             .wait()?;
         self.inner.ocr_enabled.store(enabled, Ordering::Release);
+        self.inner.ocr.set_enabled(enabled);
         if enabled {
             self.activate_installed_ocr();
         }

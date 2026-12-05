@@ -1257,6 +1257,14 @@ impl LaneExecutor for FileLaneExecutor {
             }
         }
     }
+
+    fn on_idle(&self, lane: Lane) {
+        if lane == Lane::Semantic
+            && let Some(ocr) = &self.ocr
+        {
+            ocr.release_if_idle();
+        }
+    }
 }
 
 /// Test-only process abort at a named lane boundary, mirroring the store's and

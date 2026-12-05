@@ -527,10 +527,11 @@ impl OcrEngineSlot {
         false
     }
 
-    /// Forget a load failure so one new attempt is possible (SPEC-0009-R27).
+    /// Forget a cached engine or load failure so the next call loads the
+    /// currently installed engine (SPEC-0009-R14, R27).
     pub fn reset(&self) {
         if let Ok(mut state) = self.state.lock()
-            && matches!(&*state, SlotState::Failed)
+            && !matches!(&*state, SlotState::Unloaded)
         {
             *state = SlotState::Unloaded;
         }
