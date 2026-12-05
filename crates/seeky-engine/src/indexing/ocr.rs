@@ -527,10 +527,11 @@ impl OcrEngineSlot {
         false
     }
 
-    /// Forget a load failure so one new attempt is possible (SPEC-0009-R27).
+    /// Forget a cached engine or load failure so the next call loads the
+    /// currently installed engine (SPEC-0009-R14, R27).
     pub fn reset(&self) {
         if let Ok(mut state) = self.state.lock()
-            && matches!(&*state, SlotState::Failed)
+            && !matches!(&*state, SlotState::Unloaded)
         {
             *state = SlotState::Unloaded;
         }
@@ -584,6 +585,9 @@ pub struct OcrFinished {
     pub failure: Option<OcrFailure>,
     /// Whether this pass wrote provenance or passages.
     pub written: bool,
+    /// Whether `commit_ocr` failed with a store error (caller must defer/retry
+    /// instead of settling as `Skipped { Empty }`).
+    pub store_failed: bool,
     /// The high-water mark of page images held at once; never above
     /// `ocr.concurrency` (R22).
     pub in_flight_high: u32,
@@ -769,6 +773,7 @@ impl OcrPass {
                 cold_load: false,
                 failure: None,
                 written: false,
+                store_failed: false,
                 in_flight_high: 0,
             });
         }
@@ -794,6 +799,7 @@ impl OcrPass {
                 cold_load: false,
                 failure: None,
                 written: false,
+                store_failed: false,
                 in_flight_high: 0,
             });
         }
@@ -825,6 +831,7 @@ impl OcrPass {
                 cold_load: false,
                 failure: None,
                 written: false,
+                store_failed: false,
                 in_flight_high: 0,
             });
         }
@@ -849,6 +856,7 @@ impl OcrPass {
                     cold_load: false,
                     failure: Some(failure),
                     written: false,
+                    store_failed: false,
                     in_flight_high: 0,
                 });
             }
@@ -921,7 +929,7 @@ impl OcrPass {
             if let Some(provenance) = resume
                 && let Some(stored) = provenance.pages.iter().find(|record| record.page == *page)
             {
-                outcomes.push(page_outcome_of(stored.characters));
+                outcomes.push(page_outcome_of_record(stored));
                 continue;
             }
             // The cap counts attempted pages and stops the pass before the next
@@ -938,6 +946,34 @@ impl OcrPass {
             // Between pages, let an interactive query finish (R23, R32).
             if index > 0 {
                 (self.hooks.yield_to_queries)();
+                if request.cancel.is_cancelled() {
+                    (self.hooks.report_activity)(None);
+                    return OcrOutcome::Deferred {
+                        interrupt: OcrInterrupt::Cancelled,
+                    };
+                }
+                if (self.mode)() == GovernorMode::Paused {
+                    if attempts == 0 {
+                        (self.hooks.report_activity)(None);
+                        return OcrOutcome::Deferred {
+                            interrupt: OcrInterrupt::Paused,
+                        };
+                    }
+                    break;
+                }
+                if (self.hooks.benchmark_quiesced)() {
+                    if attempts == 0 {
+                        (self.hooks.report_activity)(None);
+                        return OcrOutcome::Deferred {
+                            interrupt: OcrInterrupt::Quiesced,
+                        };
+                    }
+                    break;
+                }
+                let elapsed = self.clock.now_ms().saturating_sub(pass_started);
+                if attempts > 0 && elapsed >= i64::from(self.config.max_pass_ms) {
+                    break;
+                }
             }
             (self.hooks.report_activity)(Some(LaneActivity::Ocr {
                 page: *page,
@@ -956,7 +992,15 @@ impl OcrPass {
                         RasterError::Render => OcrFailure::Render,
                         RasterError::TooLarge => OcrFailure::MemoryLimit,
                     };
+                    failure = failure.or(Some(reason));
                     outcomes.push(OcrPageOutcome::Failed { reason });
+                    new_pages.push(OcrPageProvenance {
+                        page: *page,
+                        mean_confidence: None,
+                        raster_sha256: [0_u8; 32],
+                        text_sha256: FAILED_PAGE_TEXT_SENTINEL,
+                        characters: 0,
+                    });
                     continue;
                 }
             };
@@ -966,8 +1010,7 @@ impl OcrPass {
             if let Some(provenance) = reuse
                 && let Some(unchanged) = provenance.unchanged_page(*page, &raster_sha256)
             {
-                let chars = unchanged.characters;
-                outcomes.push(page_outcome_of(chars));
+                outcomes.push(page_outcome_of_record(unchanged));
                 continue;
             }
             attempts = attempts.saturating_add(1);
@@ -1023,6 +1066,13 @@ impl OcrPass {
                     outcomes.push(OcrPageOutcome::Failed {
                         reason: OcrFailure::EngineRuntime,
                     });
+                    new_pages.push(OcrPageProvenance {
+                        page: *page,
+                        mean_confidence: None,
+                        raster_sha256,
+                        text_sha256: FAILED_PAGE_TEXT_SENTINEL,
+                        characters: 0,
+                    });
                 }
             }
         }
@@ -1038,6 +1088,7 @@ impl OcrPass {
             };
         }
         let mut written = false;
+        let mut store_failed = false;
         if !new_pages.is_empty()
             || (recorded.is_none() && !matches!(file_outcome, OcrFileOutcome::TextOnly))
         {
@@ -1060,6 +1111,8 @@ impl OcrPass {
                 written = true;
                 self.last_used_ms
                     .store(self.clock.now_ms(), Ordering::SeqCst);
+            } else {
+                store_failed = true;
             }
         }
         let pages_ocrd = outcomes
@@ -1081,6 +1134,7 @@ impl OcrPass {
             cold_load,
             failure,
             written,
+            store_failed,
             in_flight_high,
         })
     }
@@ -1104,6 +1158,25 @@ impl OcrPass {
         // ADR-0058: the page budget is applied per pass in `run`, after pages
         // with valid provenance are reused, so a resumed file makes progress.
         candidates
+    }
+}
+
+/// Sentinel `text_sha256` marking a page that failed OCR in this file version
+/// (SPEC-0009-R27). No real SHA-256 digest (including `sha256("")`) is all
+/// zeroes, so this requires no SQLite schema change and automatically resets
+/// when the file's raster hash or OCR engine identity changes.
+const FAILED_PAGE_TEXT_SENTINEL: [u8; 32] = [0_u8; 32];
+
+fn page_outcome_of_record(stored: &OcrPageProvenance) -> OcrPageOutcome {
+    if stored.text_sha256 == FAILED_PAGE_TEXT_SENTINEL {
+        let reason = if stored.raster_sha256 == [0_u8; 32] {
+            OcrFailure::Render
+        } else {
+            OcrFailure::EngineRuntime
+        };
+        OcrPageOutcome::Failed { reason }
+    } else {
+        page_outcome_of(stored.characters)
     }
 }
 

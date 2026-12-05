@@ -1012,7 +1012,10 @@ pub fn summarize_provider_benchmark(
         (BenchmarkWinner::Cpu, 0.0)
     } else {
         let geo = (log_sum / gpu_weight_sum).exp();
-        let winner = if geo >= threshold {
+        let any_component_webgpu = components
+            .iter()
+            .any(|component| component.winner == BenchmarkWinner::WebGpu);
+        let winner = if geo >= threshold && any_component_webgpu {
             BenchmarkWinner::WebGpu
         } else if geo <= 1.0 / threshold {
             BenchmarkWinner::Cpu

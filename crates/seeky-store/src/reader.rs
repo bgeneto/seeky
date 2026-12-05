@@ -944,6 +944,43 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::passages_for_file(connection, file.0))
     }
 
+    /// Passage ids for `file` that already have a vector entry in `generation`.
+    ///
+    /// Used by the semantic lane to avoid re-reading `embedding_cache` and
+    /// re-committing already-indexed vectors across resumed multi-pass files.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn indexed_passage_ids_for_file(
+        &self,
+        generation: GenerationId,
+        file: FileId,
+    ) -> Result<std::collections::HashSet<i64>> {
+        self.with(|connection| {
+            let mut statement = connection
+                .prepare_cached(
+                    "SELECT ve.unit_id
+                       FROM vector_entries ve
+                       JOIN generation_components gc ON gc.instance_id = ve.instance_id
+                       JOIN index_instances i ON i.id = ve.instance_id
+                       JOIN passages p ON p.id = ve.unit_id
+                      WHERE gc.generation_id = ?1
+                        AND i.kind = 'vector'
+                        AND i.modality = 'text'
+                        AND ve.unit_kind = 'passage'
+                        AND p.file_id = ?2",
+                )
+                .map_err(sqlite_to_store_error)?;
+            let ids = statement
+                .query_map(rusqlite::params![generation.0, file.0], |row| row.get(0))
+                .map_err(sqlite_to_store_error)?
+                .collect::<rusqlite::Result<std::collections::HashSet<i64>>>()
+                .map_err(sqlite_to_store_error)?;
+            Ok(ids)
+        })
+    }
+
     /// One file's persisted extraction coverage (ADR-0058).
     ///
     /// An absent row means "complete" for a legacy file, so the caller never

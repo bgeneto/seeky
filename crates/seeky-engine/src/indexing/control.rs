@@ -51,6 +51,7 @@ impl IndexControl {
     /// `ModeRejected` for a mode this build does not support, plus typed store
     /// errors when the setting cannot be written.
     pub fn set_mode(&self, mode: GovernorMode) -> Result<GovernorStatus, IndexerError> {
+        let previous_mode = self.governor.status().mode;
         let status = self.governor.set_mode(mode)?;
         let paused = if mode == GovernorMode::Paused {
             "1"
@@ -70,13 +71,20 @@ impl IndexControl {
         }
         // SPEC-0012-R55: entering or leaving full speed changes the governor
         // hint, so a component that reads it for its provider rebuilds.
-        let hook = self
-            .on_mode_change
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(Arc::clone));
-        if let Some(hook) = hook {
-            hook();
+        // Pausing or resuming between Default and Paused does not alter
+        // SessionConfig and must not trigger synchronous ONNX reloads.
+        let full_speed_changed = previous_mode != mode
+            && mode != GovernorMode::Paused
+            && (previous_mode == GovernorMode::FullSpeed || mode == GovernorMode::FullSpeed);
+        if full_speed_changed {
+            let hook = self
+                .on_mode_change
+                .lock()
+                .ok()
+                .and_then(|slot| slot.as_ref().map(Arc::clone));
+            if let Some(hook) = hook {
+                hook();
+            }
         }
         Ok(status)
     }
@@ -181,5 +189,102 @@ impl IndexControl {
     /// Stop the lanes within `budget` (SPEC-0007-R38).
     pub(crate) fn shutdown(&self, budget: std::time::Duration) -> super::ShutdownReport {
         self.scheduler.shutdown(budget)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::indexing::{
+        Control, CpuOnlyProvider, EventBus, FakeClock, IndexMetrics, JobExecution, LaneExecutor,
+        ReconcileConfig, ReconcileCoordinator, SchedulerConfig, SystemPower, UnknownMemory,
+    };
+    use seeky_core::{GovernorCeilings, IndexJob, JobOutcome};
+    use seeky_store::{StoreConfig, VolumeDiskSpace};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct NoopExecutor;
+    impl LaneExecutor for NoopExecutor {
+        fn execute(&self, _job: &IndexJob) -> JobExecution {
+            JobExecution::uncommitted(JobOutcome::Done {
+                passages: 0,
+                embedded: 0,
+                cached: 0,
+            })
+        }
+    }
+
+    #[test]
+    fn pause_mode_does_not_reload_ocr_or_wake_lanes() {
+        let dir =
+            std::env::temp_dir().join(format!("seeky-control-pause-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.clone())),
+        )
+        .unwrap();
+        let events = Arc::new(EventBus::default());
+        let control = Control::new();
+        let clock: Arc<dyn crate::indexing::Clock> = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Arc::new(Scheduler::new_unstarted(
+            store.clone(),
+            governor.clone(),
+            Arc::new(NoopExecutor),
+            events,
+            control,
+            clock,
+            SchedulerConfig::default(),
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        ));
+        let index_control = IndexControl::new(scheduler, governor, store.clone());
+        let hook_calls = Arc::new(AtomicUsize::new(0));
+        let hook_ref = Arc::clone(&hook_calls);
+        index_control.set_mode_change_hook(Arc::new(move || {
+            hook_ref.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        // Default -> Paused and Paused -> Default must NOT invoke the session rebuild hook.
+        index_control.set_mode(GovernorMode::Paused).unwrap();
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+        index_control.set_mode(GovernorMode::Default).unwrap();
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+
+        // Default -> FullSpeed and FullSpeed -> Default DO invoke the rebuild hook.
+        index_control.set_mode(GovernorMode::FullSpeed).unwrap();
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+        index_control.set_mode(GovernorMode::Default).unwrap();
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 2);
+
+        // FullSpeed -> Paused must NOT synchronously reload ONNX models.
+        index_control.set_mode(GovernorMode::FullSpeed).unwrap();
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 3);
+        index_control.set_mode(GovernorMode::Paused).unwrap();
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 3);
+
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

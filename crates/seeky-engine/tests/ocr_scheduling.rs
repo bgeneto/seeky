@@ -1588,3 +1588,120 @@ fn ocr_backfill_never_reprocesses_a_page() {
 fn ocr_page_budget_reaches_complete_over_multiple_passes() {
     ocr_page_budget_is_per_pass_and_resumes();
 }
+
+// SPEC-0009-R27: a failing page is attempted once per file version and skipped
+// on resumed passes, and a final pass where the remaining page fails still
+// updates ocr_files out of partial_ocred.
+#[test]
+fn failed_ocr_page_is_not_retried_across_resumed_passes() {
+    // Part 1: page 1 fails on pass 1; pass 2 must skip page 1 (not loop) and transcribe page 2.
+    let mut engine = FakeEngine::new();
+    engine.fail_on = Some(1);
+    let engine = Arc::new(engine);
+    let pass = OcrPass::new(
+        OcrRunConfig {
+            max_pages_per_pass: 1,
+            ..OcrRunConfig::default()
+        },
+        OcrAvailability::Ready,
+        vec!["en".into()],
+        steady(GovernorMode::Default),
+        Arc::new(FakeClock::new(1_000)),
+        Arc::new(NoMemoryPressure),
+        Arc::new(OcrEngineSlot::fixed(
+            Arc::clone(&engine) as Arc<dyn OcrEngine>
+        )),
+    );
+    let store = FakeStore::default();
+    let pages = FakePages::new();
+    let cancel = CancelToken::new();
+
+    let p1 = finished(pass.run(OcrPassRequest {
+        file_id: 1,
+        pages: &[1, 2],
+        chars_per_page: &[0, 0],
+        language: Some("en"),
+        source: &pages,
+        store: &store,
+        cancel: &cancel,
+    }));
+    assert_eq!(p1.summary.pages_deferred, 1);
+
+    let p2 = finished(pass.run(OcrPassRequest {
+        file_id: 1,
+        pages: &[1, 2],
+        chars_per_page: &[0, 0],
+        language: Some("en"),
+        source: &pages,
+        store: &store,
+        cancel: &cancel,
+    }));
+    assert_eq!(p2.summary.pages_deferred, 0);
+    assert_eq!(
+        p2.file_outcome,
+        OcrFileOutcome::PartialOcred {
+            pages: 1,
+            pages_skipped: 1,
+        }
+    );
+    assert_eq!(
+        engine.calls(),
+        vec![1, 2],
+        "failing page 1 must not be retried on resumed pass 2"
+    );
+
+    // Part 2: page 1 succeeds on pass 1 (PartialOcred); page 2 fails on final pass 2;
+    // both pages are recorded so a 3rd pass makes zero engine calls.
+    let mut engine2 = FakeEngine::new();
+    engine2.fail_on = Some(2);
+    let engine2 = Arc::new(engine2);
+    let pass2 = OcrPass::new(
+        OcrRunConfig {
+            max_pages_per_pass: 1,
+            ..OcrRunConfig::default()
+        },
+        OcrAvailability::Ready,
+        vec!["en".into()],
+        steady(GovernorMode::Default),
+        Arc::new(FakeClock::new(1_000)),
+        Arc::new(NoMemoryPressure),
+        Arc::new(OcrEngineSlot::fixed(
+            Arc::clone(&engine2) as Arc<dyn OcrEngine>
+        )),
+    );
+    let store2 = FakeStore::default();
+    let q1 = finished(pass2.run(OcrPassRequest {
+        file_id: 2,
+        pages: &[1, 2],
+        chars_per_page: &[0, 0],
+        language: Some("en"),
+        source: &pages,
+        store: &store2,
+        cancel: &cancel,
+    }));
+    assert_eq!(q1.summary.pages_deferred, 1);
+
+    let q2 = finished(pass2.run(OcrPassRequest {
+        file_id: 2,
+        pages: &[1, 2],
+        chars_per_page: &[0, 0],
+        language: Some("en"),
+        source: &pages,
+        store: &store2,
+        cancel: &cancel,
+    }));
+    assert_eq!(q2.summary.pages_deferred, 0);
+    assert_eq!(
+        q2.file_outcome,
+        OcrFileOutcome::PartialOcred {
+            pages: 1,
+            pages_skipped: 1,
+        }
+    );
+    assert_eq!(engine2.calls(), vec![1, 2]);
+    assert_eq!(
+        store2.read_page_rows(2).len(),
+        2,
+        "failed page 2 must be recorded in ocr_pages so later passes never retry it"
+    );
+}

@@ -1326,6 +1326,57 @@ fn commit_file(
         .optional()
         .map_err(sqlite_to_store_error)?;
     if let Some(id) = existing {
+        // SPEC-0009-R20: a metadata-only fast-lane update for an image-only
+        // document that already carries OCR provenance must preserve its
+        // `files.id`, `ocr_files`, `ocr_pages`, and `source = 'ocr'` passages
+        // so the semantic lane can compare `raster_sha256` per page and reuse
+        // unchanged pages without re-running OCR.
+        let preserve_ocr = passages.is_empty()
+            && file.content.is_empty()
+            && conn
+                .query_row(
+                    "SELECT 1 FROM ocr_files WHERE file_id = ?1",
+                    params![id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(sqlite_to_store_error)?
+                .is_some();
+        if preserve_ocr {
+            conn.execute(
+                "UPDATE files
+                    SET title = ?2, ext = ?3, size = ?4, modified = ?5,
+                        modified_ns = ?6, file_key = ?7, content_hash = ?8,
+                        simhash = ?9, language = ?10, indexed_at = ?11
+                  WHERE id = ?1",
+                params![
+                    id,
+                    file.title,
+                    file.ext,
+                    file.size,
+                    file.modified,
+                    file.modified_ns,
+                    file.file_key,
+                    blake3::hash(file.content.as_bytes()).as_bytes().as_slice(),
+                    document_simhash(&file.content) as i64,
+                    file.language,
+                    db::now_secs(),
+                ],
+            )
+            .map_err(sqlite_to_store_error)?;
+            for job_id in jobs_done {
+                jobs::finish(
+                    conn,
+                    *job_id,
+                    &JobOutcome::Done {
+                        passages: 0,
+                        embedded: 0,
+                        cached: 0,
+                    },
+                )?;
+            }
+            return Ok(());
+        }
         delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
     }
 
@@ -1922,8 +1973,29 @@ fn commit_embeddings(
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
     delta: &mut UnitDelta,
 ) -> Result<bool> {
+    let pending_jobs: Vec<JobId> = if jobs_done.is_empty() {
+        Vec::new()
+    } else {
+        let mut alive = Vec::with_capacity(jobs_done.len());
+        for id in jobs_done {
+            let state: Option<String> = conn
+                .query_row(
+                    "SELECT state FROM jobs WHERE id = ?1",
+                    params![id.0],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sqlite_to_store_error)?;
+            if state.as_deref() == Some("pending") {
+                alive.push(*id);
+            }
+        }
+        if alive.is_empty() {
+            return Err(StoreError::StaleJob);
+        }
+        alive
+    };
     let components: Vec<VectorInstanceRow> = {
-        require_pending_jobs(conn, jobs_done)?;
         let mut statement = conn
             .prepare(
                 "SELECT i.id, i.space_key, i.parity_group, i.dimension, i.modality, i.location
@@ -2050,7 +2122,7 @@ fn commit_embeddings(
     if superseded {
         return Ok(true);
     }
-    for id in jobs_done {
+    for id in &pending_jobs {
         jobs::finish(
             conn,
             *id,

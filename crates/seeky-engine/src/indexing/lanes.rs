@@ -13,9 +13,9 @@ use super::batching::plan_window;
 use super::{Control, IndexMetrics, JobExecution, JobKey, LaneExecutor};
 use crate::indexing::governor::Governor;
 use seeky_core::{
-    CancelToken, Coverage, ExtractError, ExtractLimits, ExtractionService, FileSignature,
-    GenerationId, IndexJob, JobErrorKind, JobOutcome, JobTrigger, Lane, LaneActivity,
-    OcrFileOutcome, PartialReason, TextEmbedder,
+    Coverage, ExtractError, ExtractLimits, ExtractionService, FileSignature, GenerationId,
+    IndexJob, JobErrorKind, JobOutcome, JobTrigger, Lane, LaneActivity, OcrFileOutcome,
+    PartialReason, TextEmbedder,
 };
 use seeky_store::{
     EmbedRequest, EmbeddedUnit, FileRecord, PassageRecord, Store, TEXT_INPUT_RECIPE_VERSION,
@@ -70,6 +70,22 @@ fn content_may_have_changed(trigger: JobTrigger) -> bool {
     )
 }
 
+fn ocr_candidate_in(snapshot: &seeky_store::ReadSnapshot, job: &IndexJob) -> bool {
+    let fast = snapshot
+        .job_row(
+            &job.root_id,
+            job.rel_path.as_str(),
+            Lane::Fast,
+            GenerationId(0),
+        )
+        .ok()
+        .flatten();
+    matches!(
+        fast.and_then(|row| row.last_error),
+        Some(JobErrorKind::ImageOnly)
+    )
+}
+
 /// Where the semantic lane gets its embedder (the engine's lazy slot).
 pub type EmbedderSource = Arc<dyn Fn() -> Option<Arc<dyn TextEmbedder>> + Send + Sync>;
 
@@ -91,6 +107,11 @@ pub struct FileLaneExecutor {
     /// Last `(embedder_ptr, GovernorHint)` pushed to `TextEmbedder::apply_governor_hint`
     /// so batch-size and thread hints actually take effect on startup and mode switches.
     last_hint: std::sync::Mutex<Option<(usize, seeky_core::GovernorHint)>>,
+    /// Files whose `Watcher | Reconcile | UserReindex` OCR pass already
+    /// revalidated stored provenance for `(job.enqueued_at_ms, size, modified_ns)`.
+    /// Resumed passes on the same unchanged file version trust stored `ocr_pages`
+    /// instead of re-rendering committed pages in O(N^2).
+    ocr_revalidated: std::sync::Mutex<std::collections::HashMap<i64, (i64, u64, u128)>>,
 }
 
 impl FileLaneExecutor {
@@ -118,6 +139,7 @@ impl FileLaneExecutor {
             control,
             ocr,
             last_hint: std::sync::Mutex::new(None),
+            ocr_revalidated: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -273,13 +295,14 @@ impl FileLaneExecutor {
             limits.start_page = coverage.next_page.unwrap_or(0);
         }
         let resumed = limits.start_char > 0 || limits.start_page > 0;
+        let (cancel, _cancel_guard) = self.control.cancel_token(job);
         let extracted = tracing::info_span!("index.fast.extract").in_scope(|| {
             crate::indexer::prepare_file(
                 &path,
                 &metadata,
                 self.extraction.as_ref(),
                 &limits,
-                &CancelToken::new(),
+                &cancel,
                 self.plan.as_ref(),
             )
         });
@@ -451,18 +474,59 @@ impl FileLaneExecutor {
             };
             let store = super::StoreOcrProvenance::new(self.store.clone());
             let (cancel, _guard) = self.control.cancel_token(job);
-            match lane.step(
-                self.file_id_of(job),
-                &path,
-                &store,
-                &cancel,
-                content_may_have_changed(job.trigger),
-            ) {
+            let file_id = self.file_id_of(job);
+            let file_sig = std::fs::metadata(&path).ok().map(|meta| {
+                let mtime_ns = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                (job.enqueued_at_ms, meta.len(), mtime_ns)
+            });
+            let already_revalidated = file_sig.is_some()
+                && self
+                    .ocr_revalidated
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&file_id).copied())
+                    == file_sig;
+            let bulk_reindexing_existing_ocr = job.trigger == JobTrigger::BulkScan
+                && super::ocr::OcrProvenanceStore::read_file_row(&store, file_id)
+                    .is_some_and(|row| row.outcome != "partial_ocred");
+            let content_changed = (content_may_have_changed(job.trigger)
+                || bulk_reindexing_existing_ocr)
+                && !already_revalidated;
+            match lane.step(file_id, &path, &store, &cancel, content_changed) {
                 super::OcrStep::Deferred => {
                     return super::BatchExecution::single(JobExecution::interrupted());
                 }
+                super::OcrStep::StoreFailed => {
+                    return super::BatchExecution::single(JobExecution::uncommitted(
+                        JobOutcome::Failed {
+                            reason: JobErrorKind::Io,
+                            attempts: job.attempts,
+                        },
+                    ));
+                }
                 super::OcrStep::NotRun => {}
-                super::OcrStep::Ran(summary) => ocr = Some(summary),
+                super::OcrStep::Ran(summary) => {
+                    if let Ok(mut map) = self.ocr_revalidated.lock() {
+                        if summary.pages_deferred > 0 {
+                            if let Some(sig) = file_sig {
+                                map.insert(file_id, sig);
+                            }
+                        } else {
+                            map.remove(&file_id);
+                        }
+                    }
+                    ocr = Some(summary);
+                }
+            }
+            if self.interrupted(job)
+                || self.governor.status().mode == seeky_core::GovernorMode::Paused
+                || self.control.benchmark_quiesced()
+            {
+                return super::BatchExecution::single(JobExecution::interrupted().with_ocr(ocr));
             }
         }
         let mut batch = self.semantic_windows_batch(job, ocr, skip_ids);
@@ -497,19 +561,7 @@ impl FileLaneExecutor {
         let Ok(snapshot) = self.store.read() else {
             return false;
         };
-        let fast = snapshot
-            .job_row(
-                &job.root_id,
-                job.rel_path.as_str(),
-                Lane::Fast,
-                GenerationId(0),
-            )
-            .ok()
-            .flatten();
-        matches!(
-            fast.and_then(|row| row.last_error),
-            Some(JobErrorKind::ImageOnly)
-        )
+        ocr_candidate_in(&snapshot, job)
     }
 
     fn semantic_windows_batch(
@@ -521,7 +573,7 @@ impl FileLaneExecutor {
         let ocr_partial = ocr
             .as_ref()
             .is_some_and(|summary| summary.pages_deferred > 0);
-        let (generation, space_key, passages) = {
+        let (generation, space_key, passages, already_indexed) = {
             let snapshot = match self.store.read() {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
@@ -600,7 +652,18 @@ impl FileLaneExecutor {
                     ));
                 }
             };
-            (generation, space_key, passages)
+            let already_indexed = match snapshot.indexed_passage_ids_for_file(generation, file) {
+                Ok(ids) => ids,
+                Err(error) => {
+                    return super::BatchExecution::single(JobExecution::uncommitted(
+                        JobOutcome::Failed {
+                            reason: super::store_error_kind(&error),
+                            attempts: job.attempts,
+                        },
+                    ));
+                }
+            };
+            (generation, space_key, passages, already_indexed)
         };
         if passages.is_empty() {
             if ocr_partial {
@@ -627,33 +690,48 @@ impl FileLaneExecutor {
             .iter()
             .map(|passage| embedding_input(passage.heading_path.as_deref(), &passage.text))
             .collect();
-        let requests: Vec<EmbedRequest> = passages
+        // Skip passages that already have a vector entry in this generation so
+        // resumed multi-pass files do not re-read `embedding_cache` or rewrite
+        // `vector_entries` in O(N^2).
+        let unindexed_indices: Vec<usize> = passages
             .iter()
-            .zip(&inputs)
-            .map(|(passage, input)| EmbedRequest {
-                unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(passage.id)),
-                input: input.clone(),
+            .enumerate()
+            .filter_map(|(index, passage)| {
+                (!already_indexed.contains(&passage.id)).then_some(index)
             })
             .collect();
-        let lookups = match self
-            .store
-            .read()
-            .and_then(|snapshot| snapshot.lookup_embeddings(&space_key, &requests))
-        {
-            Ok(lookups) => lookups,
-            Err(error) => {
-                return super::BatchExecution::single(JobExecution::uncommitted(
-                    JobOutcome::Failed {
-                        reason: super::store_error_kind(&error),
-                        attempts: job.attempts,
-                    },
-                ));
+        let already_hits =
+            u32::try_from(passages.len() - unindexed_indices.len()).unwrap_or(u32::MAX);
+        let requests: Vec<EmbedRequest> = unindexed_indices
+            .iter()
+            .map(|&index| EmbedRequest {
+                unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(passages[index].id)),
+                input: inputs[index].clone(),
+            })
+            .collect();
+        let lookups = if requests.is_empty() {
+            Vec::new()
+        } else {
+            match self
+                .store
+                .read()
+                .and_then(|snapshot| snapshot.lookup_embeddings(&space_key, &requests))
+            {
+                Ok(lookups) => lookups,
+                Err(error) => {
+                    return super::BatchExecution::single(JobExecution::uncommitted(
+                        JobOutcome::Failed {
+                            reason: super::store_error_kind(&error),
+                            attempts: job.attempts,
+                        },
+                    ));
+                }
             }
         };
         let mut misses = Vec::new();
-        let mut hits = 0u32;
-        let mut cached_entries = Vec::with_capacity(passages.len());
-        for (index, lookup) in lookups.iter().enumerate() {
+        let mut hits = already_hits;
+        let mut cached_entries = Vec::with_capacity(unindexed_indices.len());
+        for (&index, lookup) in unindexed_indices.iter().zip(lookups.iter()) {
             match lookup {
                 seeky_store::CacheLookup::Hit(values) => {
                     hits += 1;
@@ -770,16 +848,16 @@ impl FileLaneExecutor {
                     texts.push(input.as_str());
                 }
             }
-            let cancel = CancelToken::new();
+            let (cancel, _cancel_guard) = self.control.cancel_token(job);
             let mut vectors = match embedder.embed_passages(&texts, &cancel) {
                 Ok(vectors) => vectors,
-                Err(error) => {
+                Err(seeky_core::InferError::Cancelled) => {
+                    return super::BatchExecution::single(JobExecution::interrupted());
+                }
+                Err(_) => {
                     return super::BatchExecution::single(JobExecution::uncommitted(
                         JobOutcome::Failed {
-                            reason: match error {
-                                seeky_core::InferError::Cancelled => JobErrorKind::Busy,
-                                _ => JobErrorKind::Inference,
-                            },
+                            reason: JobErrorKind::Inference,
                             attempts: job.attempts,
                         },
                     ));
@@ -906,6 +984,7 @@ impl FileLaneExecutor {
                 && !self.control.is_cancelled(&JobKey::of(candidate))
                 && super::ingress::class_of_rel_path(candidate.rel_path.as_str())
                     != Some(super::ingress::FileClass::Code)
+                && !ocr_candidate_in(&snapshot, candidate)
         });
         candidates.sort_by_key(|(candidate, _)| {
             (candidate.priority, candidate.enqueued_at_ms, candidate.id)
@@ -1179,6 +1258,14 @@ impl LaneExecutor for FileLaneExecutor {
             }
         }
     }
+
+    fn on_idle(&self, lane: Lane) {
+        if lane == Lane::Semantic
+            && let Some(ocr) = &self.ocr
+        {
+            ocr.release_if_idle();
+        }
+    }
 }
 
 /// Test-only process abort at a named lane boundary, mirroring the store's and
@@ -1263,6 +1350,7 @@ fn commit_failure(error: &seeky_store::StoreError, attempts: u32) -> JobExecutio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seeky_core::CancelToken;
     use seeky_core::{
         ActiveModelDescriptor, GovernorCeilings, GovernorHint, GovernorMode, InferError, Modality,
         ModelRole, Precision, ProviderKind, TaggedVector,
@@ -1833,6 +1921,651 @@ mod tests {
             embedder.hints.lock().unwrap().as_slice(),
             &[default_hint, full_hint]
         );
+
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn companion_batching_never_steals_partial_ocr_pdf() {
+        let dir =
+            std::env::temp_dir().join(format!("seeky-lanes-companion-ocr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let corpus = dir.join("corpus");
+        std::fs::create_dir_all(&corpus).unwrap();
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.join("data")),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: corpus.to_string_lossy().into_owned(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        let root_id = store.read().unwrap().list_roots().unwrap()[0].id.clone();
+
+        let active_gen = GenerationId(1);
+
+        // File A: normal text file (head job).
+        let txt_path = corpus.join("note.txt");
+        std::fs::write(&txt_path, "normal text content").unwrap();
+        let txt_meta = std::fs::metadata(&txt_path).unwrap();
+        let mut txt_row = crate::indexer::file_row(&txt_path, &txt_meta);
+        txt_row.content = "normal text content".into();
+        let txt_file = file_record_of(&root_id, &txt_row);
+        store
+            .writer()
+            .submit(WriteCommand::CommitFile {
+                file: txt_file,
+                passages: vec![seeky_store::PassageRecord {
+                    ordinal: 0,
+                    text: "normal text content".into(),
+                    page: None,
+                    start: 0,
+                    end: 19,
+                    token_len: None,
+                    locator: None,
+                }],
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+
+        // File B: scanned PDF whose fast lane recorded `ImageOnly` and whose
+        // first OCR pass already committed page 1 passages, leaving its
+        // semantic job pending for pages 2..N.
+        let pdf_path = corpus.join("scanned.pdf");
+        std::fs::write(&pdf_path, b"%PDF-1.4\n%%EOF").unwrap();
+        let pdf_meta = std::fs::metadata(&pdf_path).unwrap();
+        let mut pdf_row = crate::indexer::file_row(&pdf_path, &pdf_meta);
+        pdf_row.content = "ocr page one text".into();
+        let pdf_file = file_record_of(&root_id, &pdf_row);
+        store
+            .writer()
+            .submit(WriteCommand::CommitFile {
+                file: pdf_file,
+                passages: vec![seeky_store::PassageRecord {
+                    ordinal: 0,
+                    text: "ocr page one text".into(),
+                    page: Some(1),
+                    start: 0,
+                    end: 17,
+                    token_len: None,
+                    locator: None,
+                }],
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        // Enqueue semantic jobs for both files + fast-lane `ImageOnly` for PDF.
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![
+                seeky_core::NewJob {
+                    root_id: root_id.clone(),
+                    rel_path: seeky_core::RelPath("note.txt".into()),
+                    lane: Lane::Semantic,
+                    generation: active_gen,
+                    trigger: seeky_core::JobTrigger::BulkScan,
+                    priority: seeky_core::BAND_BULK,
+                    enqueued_at_ms: 1,
+                },
+                seeky_core::NewJob {
+                    root_id: root_id.clone(),
+                    rel_path: seeky_core::RelPath("scanned.pdf".into()),
+                    lane: Lane::Semantic,
+                    generation: active_gen,
+                    trigger: seeky_core::JobTrigger::BulkScan,
+                    priority: seeky_core::BAND_BULK,
+                    enqueued_at_ms: 2,
+                },
+                seeky_core::NewJob {
+                    root_id: root_id.clone(),
+                    rel_path: seeky_core::RelPath("scanned.pdf".into()),
+                    lane: Lane::Fast,
+                    generation: GenerationId(0),
+                    trigger: seeky_core::JobTrigger::BulkScan,
+                    priority: seeky_core::BAND_BULK,
+                    enqueued_at_ms: 1,
+                },
+            ]))
+            .unwrap()
+            .wait()
+            .unwrap();
+        let fast_pdf = store
+            .read()
+            .unwrap()
+            .job_row(&root_id, "scanned.pdf", Lane::Fast, GenerationId(0))
+            .unwrap()
+            .unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::FinishJob {
+                id: fast_pdf.id,
+                outcome: JobOutcome::Skipped {
+                    reason: JobErrorKind::ImageOnly,
+                },
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+
+        let head_job = store
+            .read()
+            .unwrap()
+            .job_row(&root_id, "note.txt", Lane::Semantic, active_gen)
+            .unwrap()
+            .unwrap();
+
+        let control = Control::new();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        let embedder = Arc::new(RecordingEmbedder::new());
+        let executor = FileLaneExecutor::new(
+            store.clone(),
+            Arc::new(move || Some(Arc::clone(&embedder) as Arc<dyn TextEmbedder>)),
+            governor.clone(),
+            Arc::new(IndexMetrics::default()),
+            Arc::new(seeky_extract::InProcessExtraction::new()),
+            false,
+            None,
+            control,
+            None,
+        );
+        let mut combined = vec!["normal text content".to_string()];
+        let companions = executor.collect_companions(
+            &head_job,
+            active_gen,
+            "recording-space",
+            16,
+            &governor.hint(),
+            &mut combined,
+            &std::collections::HashSet::new(),
+        );
+        assert!(
+            companions
+                .iter()
+                .all(|comp| comp.job.rel_path.as_str() != "scanned.pdf"),
+            "companion batching must never steal an OCR-candidate PDF: {:?}",
+            companions
+                .iter()
+                .map(|c| c.job.rel_path.as_str())
+                .collect::<Vec<_>>()
+        );
+
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ocr_pause_and_quiesce_skip_embedding_pass() {
+        struct CountingPassEmbedder {
+            descriptor: ActiveModelDescriptor,
+            embed_calls: std::sync::atomic::AtomicUsize,
+        }
+        impl TextEmbedder for CountingPassEmbedder {
+            fn descriptor(&self) -> &ActiveModelDescriptor {
+                &self.descriptor
+            }
+            fn dimension(&self) -> u32 {
+                4
+            }
+            fn embed_passages(
+                &self,
+                passages: &[&str],
+                _cancel: &CancelToken,
+            ) -> Result<Vec<TaggedVector>, InferError> {
+                self.embed_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(passages
+                    .iter()
+                    .map(|_| TaggedVector {
+                        values: vec![1.0, 0.0, 0.0, 0.0],
+                        space_id: "recording-space".into(),
+                        parity_group: Some("cpu".into()),
+                        modality: Modality::Text,
+                    })
+                    .collect())
+            }
+            fn embed_query(&self, _query: &str) -> Result<TaggedVector, InferError> {
+                Ok(TaggedVector {
+                    values: vec![1.0, 0.0, 0.0, 0.0],
+                    space_id: "recording-space".into(),
+                    parity_group: Some("cpu".into()),
+                    modality: Modality::Text,
+                })
+            }
+            fn apply_governor_hint(&self, _hint: GovernorHint) -> Result<(), InferError> {
+                Ok(())
+            }
+        }
+        struct TwoPageRasterizer;
+        impl seeky_extract::PageRasterizer for TwoPageRasterizer {
+            fn render(
+                &self,
+                page: u32,
+                request: &seeky_extract::RasterRequest<'_>,
+            ) -> Result<seeky_extract::PageImage, seeky_extract::RasterError> {
+                seeky_extract::PageImage::new(
+                    page,
+                    1,
+                    1,
+                    vec![u8::try_from(page).unwrap_or(1), 10, 20],
+                    request.dpi,
+                    request.preprocessing_version,
+                )
+            }
+            fn page_count(&self) -> Result<u32, seeky_extract::RasterError> {
+                Ok(2)
+            }
+        }
+        struct TwoPageRasterizers;
+        impl crate::indexing::OcrRasterizers for TwoPageRasterizers {
+            fn rasterizer(
+                &self,
+                _path: &std::path::Path,
+            ) -> Option<(Arc<dyn seeky_extract::PageRasterizer>, u32)> {
+                Some((Arc::new(TwoPageRasterizer), 2))
+            }
+        }
+        struct TriggerOnPageOneOcr {
+            identity: seeky_core::OcrCapabilityIdentity,
+            on_page_one: Arc<dyn Fn() + Send + Sync>,
+        }
+        impl seeky_core::OcrEngine for TriggerOnPageOneOcr {
+            fn identity(&self) -> &seeky_core::OcrCapabilityIdentity {
+                &self.identity
+            }
+            fn supported_languages(&self) -> &[String] {
+                &[]
+            }
+            fn recognize_page_detailed(
+                &self,
+                _image: seeky_core::ImageInput<'_>,
+                _cancel: &CancelToken,
+            ) -> Result<seeky_core::OcrPageText, InferError> {
+                (self.on_page_one)();
+                Ok(seeky_core::OcrPageText {
+                    text: "ocr page text".into(),
+                    lines: vec![seeky_core::OcrLine {
+                        text: "ocr page text".into(),
+                        confidence: Some(0.95),
+                    }],
+                    mean_confidence: Some(0.95),
+                })
+            }
+        }
+
+        for mode_label in ["paused", "quiesced"] {
+            let dir = std::env::temp_dir().join(format!(
+                "seeky-lanes-ocr-{mode_label}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let corpus = dir.join("corpus");
+            std::fs::create_dir_all(&corpus).unwrap();
+            let pdf_path = corpus.join("scan.pdf");
+            std::fs::write(&pdf_path, b"%PDF-1.4\n%%EOF").unwrap();
+
+            let store = Store::open(
+                seeky_store::StoreConfig::new(dir.join("data")),
+                Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+            )
+            .unwrap();
+            store
+                .writer()
+                .submit(WriteCommand::AddRoot {
+                    path: corpus.to_string_lossy().into_owned(),
+                })
+                .unwrap()
+                .wait()
+                .unwrap();
+            let root_id = store.read().unwrap().list_roots().unwrap()[0].id.clone();
+            let meta = std::fs::metadata(&pdf_path).unwrap();
+            let row = crate::indexer::file_row(&pdf_path, &meta);
+            store
+                .writer()
+                .submit(WriteCommand::CommitFile {
+                    file: file_record_of(&root_id, &row),
+                    passages: Vec::new(),
+                    jobs_done: Vec::new(),
+                })
+                .unwrap()
+                .wait()
+                .unwrap();
+            let descriptor = RecordingEmbedder::new().descriptor;
+            let defaults = seeky_store::BackendDefaults::default();
+            let recipe = seeky_core::GenerationRecipe {
+                format: seeky_core::GenerationRecipe::FORMAT,
+                channel: seeky_core::ChannelId::text(),
+                space: descriptor.space_recipe(seeky_store::TEXT_INPUT_RECIPE_VERSION),
+                chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.into()),
+                lexical: Some(defaults.lexical),
+                filename: Some(defaults.filename),
+                vectors: vec![seeky_core::VectorChoice {
+                    modality: Modality::Text,
+                    backend: defaults.vector,
+                    encoding: "f32le".into(),
+                    metric: seeky_core::Metric::Dot,
+                }],
+            };
+            store.ensure_text_generation(recipe).unwrap();
+            let active_gen = store.read().unwrap().text().expect("text gen").generation;
+            store
+                .writer()
+                .submit(WriteCommand::EnqueueJobs(vec![
+                    seeky_core::NewJob {
+                        root_id: root_id.clone(),
+                        rel_path: seeky_core::RelPath("scan.pdf".into()),
+                        lane: Lane::Fast,
+                        generation: GenerationId(0),
+                        trigger: JobTrigger::BulkScan,
+                        priority: seeky_core::BAND_BULK,
+                        enqueued_at_ms: 1,
+                    },
+                    seeky_core::NewJob {
+                        root_id: root_id.clone(),
+                        rel_path: seeky_core::RelPath("scan.pdf".into()),
+                        lane: Lane::Semantic,
+                        generation: active_gen,
+                        trigger: JobTrigger::BulkScan,
+                        priority: seeky_core::BAND_BULK,
+                        enqueued_at_ms: 1,
+                    },
+                ]))
+                .unwrap()
+                .wait()
+                .unwrap();
+            let fast_job = store
+                .read()
+                .unwrap()
+                .job_row(&root_id, "scan.pdf", Lane::Fast, GenerationId(0))
+                .unwrap()
+                .unwrap();
+            store
+                .writer()
+                .submit(WriteCommand::FinishJob {
+                    id: fast_job.id,
+                    outcome: JobOutcome::Skipped {
+                        reason: JobErrorKind::ImageOnly,
+                    },
+                })
+                .unwrap()
+                .wait()
+                .unwrap();
+            let sem_job = store
+                .read()
+                .unwrap()
+                .job_row(&root_id, "scan.pdf", Lane::Semantic, active_gen)
+                .unwrap()
+                .unwrap();
+
+            let control = Control::new();
+            let governor = Governor::new(
+                GovernorCeilings::default(),
+                Arc::new(crate::indexing::SystemPower),
+                Arc::new(crate::indexing::CpuOnlyProvider),
+                Arc::new(crate::indexing::EventBus::default()),
+                control.clone(),
+                Arc::new(crate::indexing::SystemClock),
+                false,
+            );
+            let quiesce_holder: Arc<Mutex<Option<crate::indexing::BenchmarkQuiesceGuard>>> =
+                Arc::new(Mutex::new(None));
+            let trigger: Arc<dyn Fn() + Send + Sync> = if mode_label == "paused" {
+                let gov = Arc::clone(&governor);
+                Arc::new(move || {
+                    let _ = gov.set_mode(seeky_core::GovernorMode::Paused);
+                })
+            } else {
+                let ctrl = control.clone();
+                let holder = Arc::clone(&quiesce_holder);
+                Arc::new(move || {
+                    *holder.lock().unwrap() = Some(ctrl.begin_benchmark_quiesce());
+                })
+            };
+
+            let gov_mode = Arc::clone(&governor);
+            let ctrl_quiesced = control.clone();
+            let ocr_lane = Arc::new(crate::indexing::OcrLane::production(
+                crate::indexing::OcrRunConfig::default(),
+                Arc::new(TwoPageRasterizers),
+                Arc::new(crate::indexing::SystemClock),
+                Arc::new(crate::indexing::NoMemoryPressure),
+                Arc::new(move || gov_mode.status().mode),
+                crate::indexing::OcrPassHooks {
+                    benchmark_quiesced: Arc::new(move || ctrl_quiesced.benchmark_quiesced()),
+                    ..crate::indexing::OcrPassHooks::default()
+                },
+            ));
+            ocr_lane.install(Arc::new(TriggerOnPageOneOcr {
+                identity: seeky_core::OcrCapabilityIdentity::Asset {
+                    asset_id: "fake-ocr".into(),
+                    revision: "r1".into(),
+                },
+                on_page_one: trigger,
+            }));
+
+            let embedder = Arc::new(CountingPassEmbedder {
+                descriptor,
+                embed_calls: std::sync::atomic::AtomicUsize::new(0),
+            });
+            let embedder_ref = Arc::clone(&embedder);
+            let executor = FileLaneExecutor::new(
+                store.clone(),
+                Arc::new(move || Some(Arc::clone(&embedder_ref) as Arc<dyn TextEmbedder>)),
+                governor,
+                Arc::new(IndexMetrics::default()),
+                Arc::new(seeky_extract::InProcessExtraction::new()),
+                false,
+                None,
+                control,
+                Some(ocr_lane),
+            );
+
+            let batch = executor.semantic_batch(&sem_job, &std::collections::HashSet::new());
+            assert!(
+                batch.head.interrupted,
+                "{mode_label}: OCR stop must return interrupted instead of entering semantic_windows_batch"
+            );
+            assert_eq!(
+                embedder
+                    .embed_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "{mode_label}: embedding inference must never run while paused or quiesced"
+            );
+
+            drop(quiesce_holder);
+            let _ = store.shutdown();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn semantic_windows_batch_skips_already_indexed_vectors() {
+        let dir =
+            std::env::temp_dir().join(format!("seeky-lanes-skip-indexed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let corpus = dir.join("corpus");
+        std::fs::create_dir_all(&corpus).unwrap();
+        let doc_path = corpus.join("doc.txt");
+        std::fs::write(&doc_path, "first passage\nsecond passage").unwrap();
+
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.join("data")),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: corpus.to_string_lossy().into_owned(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        let root_id = store.read().unwrap().list_roots().unwrap()[0].id.clone();
+        let meta = std::fs::metadata(&doc_path).unwrap();
+        let mut row = crate::indexer::file_row(&doc_path, &meta);
+        row.content = "first passage\nsecond passage".into();
+        store
+            .writer()
+            .submit(WriteCommand::CommitFile {
+                file: file_record_of(&root_id, &row),
+                passages: vec![
+                    seeky_store::PassageRecord {
+                        ordinal: 0,
+                        text: "first passage".into(),
+                        page: Some(1),
+                        start: 0,
+                        end: 13,
+                        token_len: None,
+                        locator: None,
+                    },
+                    seeky_store::PassageRecord {
+                        ordinal: 1,
+                        text: "second passage".into(),
+                        page: Some(2),
+                        start: 14,
+                        end: 28,
+                        token_len: None,
+                        locator: None,
+                    },
+                ],
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+
+        let descriptor = RecordingEmbedder::new().descriptor;
+        let defaults = seeky_store::BackendDefaults::default();
+        let recipe = seeky_core::GenerationRecipe {
+            format: seeky_core::GenerationRecipe::FORMAT,
+            channel: seeky_core::ChannelId::text(),
+            space: descriptor.space_recipe(seeky_store::TEXT_INPUT_RECIPE_VERSION),
+            chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.into()),
+            lexical: Some(defaults.lexical),
+            filename: Some(defaults.filename),
+            vectors: vec![seeky_core::VectorChoice {
+                modality: Modality::Text,
+                backend: defaults.vector,
+                encoding: "f32le".into(),
+                metric: seeky_core::Metric::Dot,
+            }],
+        };
+        store.ensure_text_generation(recipe).unwrap();
+        let active_gen = store.read().unwrap().text().expect("text gen").generation;
+        let file_id = store
+            .read()
+            .unwrap()
+            .file_id_by_rel_path(&root_id, "doc.txt")
+            .unwrap()
+            .unwrap();
+        let passages = store.read().unwrap().passages_for_file(file_id).unwrap();
+        assert_eq!(passages.len(), 2);
+
+        // Pre-index passage 0 into vector_entries + embedding_cache (as pass 1 did).
+        store
+            .writer()
+            .submit(WriteCommand::CommitEmbeddings {
+                generation: active_gen,
+                entries: vec![EmbeddedUnit {
+                    unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(passages[0].id)),
+                    parity_group: "cpu".into(),
+                    input: embedding_input(None, &passages[0].text),
+                    values: vec![1.0, 0.0, 0.0, 0.0],
+                }],
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+
+        let seq_before = store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+                root_id: root_id.clone(),
+                rel_path: seeky_core::RelPath("doc.txt".into()),
+                lane: Lane::Semantic,
+                generation: active_gen,
+                trigger: JobTrigger::BulkScan,
+                priority: seeky_core::BAND_BULK,
+                enqueued_at_ms: 1,
+            }]))
+            .unwrap()
+            .wait()
+            .unwrap()
+            .0;
+        let sem_job = store
+            .read()
+            .unwrap()
+            .job_row(&root_id, "doc.txt", Lane::Semantic, active_gen)
+            .unwrap()
+            .unwrap();
+
+        let control = Control::new();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        let embedder = Arc::new(RecordingEmbedder::new());
+        let executor = FileLaneExecutor::new(
+            store.clone(),
+            Arc::new(move || Some(Arc::clone(&embedder) as Arc<dyn TextEmbedder>)),
+            governor,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(seeky_extract::InProcessExtraction::new()),
+            false,
+            None,
+            control,
+            None,
+        );
+
+        let batch =
+            executor.semantic_windows_batch(&sem_job, None, &std::collections::HashSet::new());
+        let seq_after = batch
+            .pending_commit
+            .expect("semantic commit pending")
+            .wait()
+            .unwrap()
+            .0;
+        // Without skipping already-indexed vectors, `cached_entries` triggers an
+        // extra synchronous `commit_vectors` before embedding passage 1 (2 commits).
+        // With the fix, only the new passage 1 is committed (1 commit).
+        assert_eq!(
+            seq_after - seq_before,
+            1,
+            "already-indexed passage 0 must not trigger a redundant CommitEmbeddings write"
+        );
+        let indexed = store
+            .read()
+            .unwrap()
+            .indexed_passage_ids_for_file(active_gen, file_id)
+            .unwrap();
+        assert_eq!(indexed.len(), 2);
 
         let _ = store.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

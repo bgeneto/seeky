@@ -103,6 +103,9 @@ pub enum OcrStep {
     /// The pass stopped before a page because the governor paused or the work
     /// was cancelled: the job stays pending (R22, R25).
     Deferred,
+    /// `commit_ocr` failed with a store error; caller must defer with backoff
+    /// instead of settling the job as `Skipped { Empty }`.
+    StoreFailed,
     /// The pass finished and resolved a typed file outcome (R13).
     Ran(OcrJobSummary),
 }
@@ -116,9 +119,12 @@ pub struct OcrLane {
     rasterizers: Arc<dyn OcrRasterizers>,
     /// The engine a capability transition installed, read by the slot's loader.
     installed: Arc<Mutex<Option<Arc<dyn OcrEngine>>>>,
-    /// Whether a pack is installed and enabled, which is the availability the
-    /// pass reads on every run (R14).
+    /// Whether a pack is installed, which is the availability the pass reads on
+    /// every run (R14).
     ready: Arc<AtomicBool>,
+    /// Live `ocr.enabled` toggle read on every run so `set_ocr_enabled` takes
+    /// effect immediately without restart.
+    enabled: Arc<AtomicBool>,
     /// `ocr.preprocessing_version`, part of the provenance identity (R19).
     preprocessing_version: u32,
 }
@@ -136,15 +142,19 @@ impl OcrLane {
     ) -> Self {
         let installed: Arc<Mutex<Option<Arc<dyn OcrEngine>>>> = Arc::new(Mutex::new(None));
         let ready = Arc::new(AtomicBool::new(false));
+        let mut config = config;
         let preprocessing_version = config.preprocessing_version;
-        let enabled = config.enabled;
+        let enabled = Arc::new(AtomicBool::new(config.enabled));
         let slot = {
             let installed = Arc::clone(&installed);
             Arc::new(OcrEngineSlot::new(Arc::new(move || {
                 installed.lock().ok().and_then(|engine| engine.clone())
             })))
         };
-        let availability = live_availability(Arc::clone(&ready), enabled);
+        let availability = live_availability(Arc::clone(&ready), Arc::clone(&enabled));
+        // `live_availability` enforces `enabled` dynamically; keep `pass.config.enabled = true`
+        // so enabling OCR live after starting disabled takes effect immediately.
+        config.enabled = true;
         Self {
             pass: OcrPass::new(
                 config,
@@ -159,8 +169,23 @@ impl OcrLane {
             rasterizers,
             installed,
             ready,
+            enabled,
             preprocessing_version,
         }
+    }
+
+    /// Update `ocr.enabled` live without restarting the engine.
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::SeqCst);
+        if !enabled {
+            self.pass.reset_engine_failure();
+        }
+    }
+
+    /// Release the loaded OCR session when it has been idle for
+    /// `ocr.session_idle_seconds` (SPEC-0009-R26).
+    pub fn release_if_idle(&self) -> bool {
+        self.pass.release_if_idle()
     }
 
     /// Install the engine a capability transition made available (R14).
@@ -245,6 +270,7 @@ impl OcrLane {
         };
         match outcome {
             OcrOutcome::Deferred { .. } => OcrStep::Deferred,
+            OcrOutcome::Finished(finished) if finished.store_failed => OcrStep::StoreFailed,
             OcrOutcome::Finished(finished) => OcrStep::Ran(finished.summary),
         }
     }
@@ -260,9 +286,9 @@ impl std::fmt::Debug for OcrLane {
     }
 }
 
-fn live_availability(ready: Arc<AtomicBool>, enabled: bool) -> OcrAvailabilitySignal {
+fn live_availability(ready: Arc<AtomicBool>, enabled: Arc<AtomicBool>) -> OcrAvailabilitySignal {
     OcrAvailabilitySignal::live(move || {
-        if !enabled {
+        if !enabled.load(Ordering::SeqCst) {
             OcrAvailability::NotReady(OcrUnavailableReason::Disabled)
         } else if ready.load(Ordering::SeqCst) {
             OcrAvailability::Ready
@@ -270,4 +296,205 @@ fn live_availability(ready: Arc<AtomicBool>, enabled: bool) -> OcrAvailabilitySi
             OcrAvailability::NotReady(OcrUnavailableReason::PackAbsent)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::indexing::ocr::{OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow};
+    use crate::indexing::{NoMemoryPressure, SystemClock};
+    use seeky_core::{ImageInput, InferError, OcrCapabilityIdentity, OcrLine, OcrPageText};
+    use seeky_extract::{PageImage, RasterError, RasterRequest};
+
+    struct OnePageRasterizer;
+    impl PageRasterizer for OnePageRasterizer {
+        fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
+            PageImage::new(
+                page,
+                1,
+                1,
+                vec![1, 2, 3],
+                request.dpi,
+                request.preprocessing_version,
+            )
+        }
+        fn page_count(&self) -> Result<u32, RasterError> {
+            Ok(1)
+        }
+    }
+    struct OnePageRasterizers;
+    impl OcrRasterizers for OnePageRasterizers {
+        fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+            Some((Arc::new(OnePageRasterizer), 1))
+        }
+    }
+    struct FixedOcrEngine(OcrCapabilityIdentity);
+    impl OcrEngine for FixedOcrEngine {
+        fn identity(&self) -> &OcrCapabilityIdentity {
+            &self.0
+        }
+        fn supported_languages(&self) -> &[String] {
+            &[]
+        }
+        fn recognize_page_detailed(
+            &self,
+            _image: ImageInput<'_>,
+            _cancel: &CancelToken,
+        ) -> Result<OcrPageText, InferError> {
+            Ok(OcrPageText {
+                text: "hello ocr".into(),
+                lines: vec![OcrLine {
+                    text: "hello ocr".into(),
+                    confidence: Some(0.95),
+                }],
+                mean_confidence: Some(0.95),
+            })
+        }
+    }
+    struct FailingOcrStore;
+    impl OcrProvenanceStore for FailingOcrStore {
+        fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
+            None
+        }
+        fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
+            Vec::new()
+        }
+        fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
+            Err(OcrWriteError::Store)
+        }
+    }
+
+    #[test]
+    fn commit_ocr_store_error_is_deferred_not_skipped_empty() {
+        let lane = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(OnePageRasterizers),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        lane.install(Arc::new(FixedOcrEngine(OcrCapabilityIdentity::Asset {
+            asset_id: "fake".into(),
+            revision: "r1".into(),
+        })));
+        let step = lane.step(
+            1,
+            Path::new("scan.pdf"),
+            &FailingOcrStore,
+            &CancelToken::new(),
+            false,
+        );
+        assert_eq!(
+            step,
+            OcrStep::StoreFailed,
+            "commit_ocr store failure must surface as OcrStep::StoreFailed so semantic lane defers with backoff instead of settling Skipped(Empty)"
+        );
+    }
+
+    #[test]
+    fn set_ocr_enabled_and_engine_slot_reset_apply_live() {
+        struct CountingOcr {
+            id: OcrCapabilityIdentity,
+            calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl OcrEngine for CountingOcr {
+            fn identity(&self) -> &OcrCapabilityIdentity {
+                &self.id
+            }
+            fn supported_languages(&self) -> &[String] {
+                &[]
+            }
+            fn recognize_page_detailed(
+                &self,
+                _image: ImageInput<'_>,
+                _cancel: &CancelToken,
+            ) -> Result<OcrPageText, InferError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(OcrPageText {
+                    text: "ok".into(),
+                    lines: vec![OcrLine {
+                        text: "ok".into(),
+                        confidence: Some(0.9),
+                    }],
+                    mean_confidence: Some(0.9),
+                })
+            }
+        }
+        struct OkStore;
+        impl OcrProvenanceStore for OkStore {
+            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
+                None
+            }
+            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
+                Vec::new()
+            }
+            fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
+                Ok(())
+            }
+        }
+
+        // Start disabled, then enable live and verify engine runs; then disable live.
+        let lane = OcrLane::production(
+            OcrRunConfig {
+                enabled: false,
+                ..OcrRunConfig::default()
+            },
+            Arc::new(OnePageRasterizers),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        let calls_v1 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        lane.install(Arc::new(CountingOcr {
+            id: OcrCapabilityIdentity::Asset {
+                asset_id: "ocr".into(),
+                revision: "v1".into(),
+            },
+            calls: Arc::clone(&calls_v1),
+        }));
+        let disabled_step = lane.step(1, Path::new("a.pdf"), &OkStore, &CancelToken::new(), false);
+        assert_eq!(calls_v1.load(Ordering::SeqCst), 0, "disabled initially");
+        assert!(matches!(disabled_step, OcrStep::Ran(s) if s.pages_ocrd == 0));
+
+        lane.set_enabled(true);
+        let enabled_step = lane.step(1, Path::new("a.pdf"), &OkStore, &CancelToken::new(), false);
+        assert_eq!(
+            calls_v1.load(Ordering::SeqCst),
+            1,
+            "set_enabled(true) applies live"
+        );
+        assert!(matches!(enabled_step, OcrStep::Ran(s) if s.pages_ocrd == 1));
+
+        // Install a new engine (e.g. after provider speed test) while the slot
+        // is already Loaded: reset() must clear SlotState::Loaded so v2 runs.
+        let calls_v2 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        lane.install(Arc::new(CountingOcr {
+            id: OcrCapabilityIdentity::Asset {
+                asset_id: "ocr".into(),
+                revision: "v2".into(),
+            },
+            calls: Arc::clone(&calls_v2),
+        }));
+        let _ = lane.step(2, Path::new("b.pdf"), &OkStore, &CancelToken::new(), false);
+        assert_eq!(
+            calls_v2.load(Ordering::SeqCst),
+            1,
+            "OcrEngineSlot::reset() must evict SlotState::Loaded so the newly installed engine runs"
+        );
+        assert_eq!(
+            calls_v1.load(Ordering::SeqCst),
+            1,
+            "old engine must not run again"
+        );
+
+        lane.set_enabled(false);
+        let _ = lane.step(3, Path::new("c.pdf"), &OkStore, &CancelToken::new(), false);
+        assert_eq!(
+            calls_v2.load(Ordering::SeqCst),
+            1,
+            "set_enabled(false) must stop OCR live without restart"
+        );
+    }
 }
