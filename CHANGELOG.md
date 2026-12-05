@@ -68,6 +68,9 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- OCR startup activation no longer re-enqueues image-only files in formats
+  the active rasterizer cannot render (such as image-only HTML), zero-page or
+  unrasterizable PDFs, or `partial_ocred` files with no unattempted pages left.
 - Focusing the search field (via click, `Ctrl+K`/`Cmd+K`, or initial focus) now
   stops the ghost-writer hint and keeps the native text cursor and static
   placeholder visible; the rotating hint resumes when the empty field loses

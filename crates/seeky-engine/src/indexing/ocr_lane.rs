@@ -15,11 +15,14 @@
 
 use super::Clock;
 use super::ocr::{
-    OcrActiveIdentity, OcrAvailability, OcrAvailabilitySignal, OcrEngineSlot, OcrMemorySignal,
-    OcrOutcome, OcrPass, OcrPassHooks, OcrPassRequest, OcrProvenanceStore, OcrRunConfig,
-    RasterPages,
+    OcrActiveIdentity, OcrAvailability, OcrAvailabilitySignal, OcrEngineSlot, OcrFileProvenance,
+    OcrMemorySignal, OcrOutcome, OcrPass, OcrPassHooks, OcrPassRequest, OcrProvenanceStore,
+    OcrRunConfig, OcrWrite, RasterPages,
 };
-use seeky_core::{CancelToken, GovernorMode, OcrEngine, OcrJobSummary, OcrUnavailableReason};
+use seeky_core::{
+    CancelToken, GovernorMode, OcrEngine, OcrFailure, OcrFileOutcome, OcrJobSummary,
+    OcrUnavailableReason,
+};
 use seeky_extract::{PageRasterizer, PdfiumRasterizer};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +34,15 @@ use std::sync::{Arc, Mutex};
 /// supplies a synthetic one so the lane's behaviour is provable without a PDF
 /// library or a model.
 pub trait OcrRasterizers: Send + Sync {
+    /// Whether this rasterizer supports `path` at all.
+    ///
+    /// Used before enqueuing `OcrBackfill` candidates so formats that this
+    /// build cannot rasterize (for example image-only HTML under PDFium) are
+    /// never queued in an infinite restart loop.
+    fn supports_path(&self, _path: &Path) -> bool {
+        true
+    }
+
     /// The document's page renderer and its page count, or `None` when this
     /// build cannot rasterize the document at all.
     fn rasterizer(&self, path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)>;
@@ -54,11 +66,15 @@ impl PdfiumPages {
 }
 
 impl OcrRasterizers for PdfiumPages {
+    fn supports_path(&self, path: &Path) -> bool {
+        self.library.is_some()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    }
+
     fn rasterizer(&self, path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
-        let pdf = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
-        if !pdf {
+        if !self.supports_path(path) {
             return None;
         }
         let library = self.library.clone()?;
@@ -238,6 +254,12 @@ impl OcrLane {
         self.pass.config()
     }
 
+    /// Whether the configured rasterizer supports `path` for OCR.
+    #[must_use]
+    pub fn supports_path(&self, path: &Path) -> bool {
+        self.rasterizers.supports_path(path)
+    }
+
     /// Run the step for one file.
     ///
     /// `cancel` is the job's token: it is checked before the first page and
@@ -253,12 +275,28 @@ impl OcrLane {
         cancel: &CancelToken,
         content_changed: bool,
     ) -> OcrStep {
-        let Some((rasterizer, count)) = self.rasterizers.rasterizer(path) else {
-            return OcrStep::NotRun;
-        };
-        if count == 0 {
+        if !self.rasterizers.supports_path(path) {
             return OcrStep::NotRun;
         }
+        let (rasterizer, count) = match self.rasterizers.rasterizer(path) {
+            None => {
+                return self.record_terminal_outcome(
+                    file_id,
+                    store,
+                    OcrFileOutcome::Failed {
+                        reason: OcrFailure::Render,
+                    },
+                );
+            }
+            Some((_, 0)) => {
+                return self.record_terminal_outcome(
+                    file_id,
+                    store,
+                    OcrFileOutcome::Ocred { pages: 0 },
+                );
+            }
+            Some(pair) => pair,
+        };
         let pages: Vec<u32> = (1..=count).collect();
         // Every page is a candidate because the file has no text layer at all;
         // a page with committed OCR text is reused by the pass's own rule (R20).
@@ -290,6 +328,48 @@ impl OcrLane {
             OcrOutcome::Finished(finished) if finished.store_failed => OcrStep::StoreFailed,
             OcrOutcome::Finished(finished) => OcrStep::Ran(finished.summary),
         }
+    }
+
+    /// Persist a terminal `ocr_files` row when a supported document has zero
+    /// pages or cannot be opened by the rasterizer, so `reocr_candidates`
+    /// converges instead of re-enqueuing the file on every startup.
+    fn record_terminal_outcome(
+        &self,
+        file_id: i64,
+        store: &dyn OcrProvenanceStore,
+        outcome: OcrFileOutcome,
+    ) -> OcrStep {
+        if file_id < 0 || !self.enabled.load(Ordering::SeqCst) || !self.ready.load(Ordering::SeqCst)
+        {
+            return OcrStep::NotRun;
+        }
+        let Some(active) = self.active_identity() else {
+            return OcrStep::NotRun;
+        };
+        let write = OcrWrite {
+            file_id,
+            file: OcrFileProvenance {
+                engine_id: active.engine_id,
+                engine_revision: active.engine_revision,
+                preprocessing_version: active.preprocessing_version,
+                outcome: Some(outcome),
+                pages_total: 0,
+                pages_ocred: 0,
+            },
+            pages: Vec::new(),
+            passages: Vec::new(),
+            replaced_pages: Vec::new(),
+        };
+        if store.commit_ocr(write).is_err() {
+            return OcrStep::StoreFailed;
+        }
+        OcrStep::Ran(OcrJobSummary {
+            pages_total: 0,
+            pages_ocrd: 0,
+            pages_skipped: 0,
+            pages_deferred: 0,
+            outcome,
+        })
     }
 }
 
@@ -588,6 +668,129 @@ mod tests {
             calls_v2.load(Ordering::SeqCst),
             1,
             "set_enabled(false) must stop OCR live without restart"
+        );
+    }
+
+    #[test]
+    fn pdfium_pages_only_supports_pdfs_when_library_is_configured() {
+        let with_lib = PdfiumPages::new(Some(PathBuf::from("pdfium.dll")));
+        assert!(with_lib.supports_path(Path::new("scan.pdf")));
+        assert!(with_lib.supports_path(Path::new("nested/SCAN.PDF")));
+        assert!(!with_lib.supports_path(Path::new("image-only.html")));
+        assert!(!with_lib.supports_path(Path::new("notes.txt")));
+
+        let without_lib = PdfiumPages::new(None);
+        assert!(!without_lib.supports_path(Path::new("scan.pdf")));
+        assert!(!without_lib.supports_path(Path::new("image-only.html")));
+    }
+
+    #[test]
+    fn unrasterizable_or_zero_page_supported_file_records_terminal_provenance() {
+        struct FailingRasterizers;
+        impl OcrRasterizers for FailingRasterizers {
+            fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+                None
+            }
+        }
+        struct ZeroPageRasterizers;
+        impl OcrRasterizers for ZeroPageRasterizers {
+            fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+                Some((Arc::new(OnePageRasterizer), 0))
+            }
+        }
+        struct RecordingStore {
+            writes: Mutex<Vec<OcrWrite>>,
+        }
+        impl OcrProvenanceStore for RecordingStore {
+            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
+                None
+            }
+            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
+                Vec::new()
+            }
+            fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
+                self.writes.lock().expect("writes lock").push(write);
+                Ok(())
+            }
+        }
+        let identity = OcrCapabilityIdentity::Asset {
+            asset_id: "ocr/test".into(),
+            revision: "rev1".into(),
+        };
+
+        let store = RecordingStore {
+            writes: Mutex::new(Vec::new()),
+        };
+        let failing_lane = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(FailingRasterizers),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        failing_lane.install(Arc::new(FixedOcrEngine(identity.clone())));
+        let step = failing_lane.step(
+            42,
+            Path::new("corrupt.pdf"),
+            &store,
+            &CancelToken::new(),
+            false,
+        );
+        assert!(matches!(
+            step,
+            OcrStep::Ran(OcrJobSummary {
+                outcome: OcrFileOutcome::Failed {
+                    reason: OcrFailure::Render
+                },
+                ..
+            })
+        ));
+        let writes = store.writes.lock().expect("writes lock");
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].file_id, 42);
+        assert_eq!(writes[0].file.engine_id, "ocr/test");
+        assert_eq!(writes[0].file.engine_revision, "rev1");
+        assert_eq!(
+            writes[0].file.outcome,
+            Some(OcrFileOutcome::Failed {
+                reason: OcrFailure::Render
+            })
+        );
+        drop(writes);
+
+        let zero_store = RecordingStore {
+            writes: Mutex::new(Vec::new()),
+        };
+        let zero_lane = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(ZeroPageRasterizers),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        zero_lane.install(Arc::new(FixedOcrEngine(identity)));
+        let step = zero_lane.step(
+            43,
+            Path::new("empty.pdf"),
+            &zero_store,
+            &CancelToken::new(),
+            false,
+        );
+        assert!(matches!(
+            step,
+            OcrStep::Ran(OcrJobSummary {
+                outcome: OcrFileOutcome::Ocred { pages: 0 },
+                ..
+            })
+        ));
+        let writes = zero_store.writes.lock().expect("writes lock");
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].file_id, 43);
+        assert_eq!(
+            writes[0].file.outcome,
+            Some(OcrFileOutcome::Ocred { pages: 0 })
         );
     }
 }

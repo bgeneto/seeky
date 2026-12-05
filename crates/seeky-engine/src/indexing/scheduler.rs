@@ -532,6 +532,7 @@ impl Scheduler {
     pub(crate) fn reenqueue_ocr_candidates(
         &self,
         active: Option<(&str, &str, u32)>,
+        supports_path: impl Fn(&str) -> bool,
     ) -> Result<usize, IndexerError> {
         let snapshot = self.inner.store.read()?;
         let Some(generation) = snapshot
@@ -543,7 +544,11 @@ impl Scheduler {
             // candidates stay recorded and are picked up when one exists.
             return Ok(0);
         };
-        let candidates = snapshot.ocr_reocr_candidates(active, generation)?;
+        let candidates: Vec<(String, String)> = snapshot
+            .ocr_reocr_candidates(active, generation)?
+            .into_iter()
+            .filter(|(_, rel_path)| supports_path(rel_path))
+            .collect();
         if candidates.is_empty() {
             return Ok(0);
         }

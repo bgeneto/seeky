@@ -1134,3 +1134,57 @@ fn modified_scanned_pdf_reuses_unchanged_ocr_pages() -> TestResult {
     );
     Ok(())
 }
+
+// Regression: an image-only HTML file cannot be rasterized by `PdfiumPages`, so
+// activating OCR on startup (or reloading it) must not re-enqueue it in a loop.
+#[test]
+fn unsupported_image_only_html_is_not_reenqueued_on_ocr_activation() -> common::TestResult {
+    let test_dir = TestDir::new("ocr-unsupported-html-no-loop")?;
+    let corpus = test_dir.0.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(
+        corpus.join("image-only.html"),
+        "<html><body><img src=\"scan.png\" alt=\"\"></body></html>",
+    )?;
+
+    let ocr_engine = Arc::new(CountingOcrEngine::new("should never run"));
+    let embedder = Arc::new(CountingEmbedder::new());
+    let lane = Arc::new(OcrLane::production(
+        OcrRunConfig::default(),
+        Arc::new(seeky_engine::indexing::PdfiumPages::new(Some(
+            std::path::PathBuf::from("pdfium.dll"),
+        ))),
+        Arc::new(FakeClock::new(now_ms())),
+        Arc::new(NoPressure(AtomicBool::new(false))),
+        Arc::new(|| GovernorMode::Default),
+        OcrPassHooks::default(),
+    ));
+
+    let engine = Engine::open_with_ocr_for_test(
+        config(&test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::clone(&embedder) as Arc<dyn TextEmbedder>,
+        lane,
+    )?;
+    engine.index_path(&corpus)?;
+    wait_for_idle(&engine);
+
+    let first_reenqueue =
+        engine.install_ocr_engine(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>)?;
+    wait_for_idle(&engine);
+    let second_reenqueue =
+        engine.install_ocr_engine(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>)?;
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+
+    assert_eq!(
+        first_reenqueue, 0,
+        "non-PDF image-only HTML must not be enqueued for PDFium OCR"
+    );
+    assert_eq!(
+        second_reenqueue, 0,
+        "repeated OCR activation must not re-enqueue non-PDF image-only HTML"
+    );
+    assert!(ocr_engine.calls().is_empty());
+    Ok(())
+}
