@@ -921,7 +921,7 @@ impl OcrPass {
             if let Some(provenance) = resume
                 && let Some(stored) = provenance.pages.iter().find(|record| record.page == *page)
             {
-                outcomes.push(page_outcome_of(stored.characters));
+                outcomes.push(page_outcome_of_record(stored));
                 continue;
             }
             // The cap counts attempted pages and stops the pass before the next
@@ -956,7 +956,15 @@ impl OcrPass {
                         RasterError::Render => OcrFailure::Render,
                         RasterError::TooLarge => OcrFailure::MemoryLimit,
                     };
+                    failure = failure.or(Some(reason));
                     outcomes.push(OcrPageOutcome::Failed { reason });
+                    new_pages.push(OcrPageProvenance {
+                        page: *page,
+                        mean_confidence: None,
+                        raster_sha256: [0_u8; 32],
+                        text_sha256: FAILED_PAGE_TEXT_SENTINEL,
+                        characters: 0,
+                    });
                     continue;
                 }
             };
@@ -966,8 +974,7 @@ impl OcrPass {
             if let Some(provenance) = reuse
                 && let Some(unchanged) = provenance.unchanged_page(*page, &raster_sha256)
             {
-                let chars = unchanged.characters;
-                outcomes.push(page_outcome_of(chars));
+                outcomes.push(page_outcome_of_record(unchanged));
                 continue;
             }
             attempts = attempts.saturating_add(1);
@@ -1022,6 +1029,13 @@ impl OcrPass {
                     failure = Some(OcrFailure::EngineRuntime);
                     outcomes.push(OcrPageOutcome::Failed {
                         reason: OcrFailure::EngineRuntime,
+                    });
+                    new_pages.push(OcrPageProvenance {
+                        page: *page,
+                        mean_confidence: None,
+                        raster_sha256,
+                        text_sha256: FAILED_PAGE_TEXT_SENTINEL,
+                        characters: 0,
                     });
                 }
             }
@@ -1104,6 +1118,25 @@ impl OcrPass {
         // ADR-0058: the page budget is applied per pass in `run`, after pages
         // with valid provenance are reused, so a resumed file makes progress.
         candidates
+    }
+}
+
+/// Sentinel `text_sha256` marking a page that failed OCR in this file version
+/// (SPEC-0009-R27). No real SHA-256 digest (including `sha256("")`) is all
+/// zeroes, so this requires no SQLite schema change and automatically resets
+/// when the file's raster hash or OCR engine identity changes.
+const FAILED_PAGE_TEXT_SENTINEL: [u8; 32] = [0_u8; 32];
+
+fn page_outcome_of_record(stored: &OcrPageProvenance) -> OcrPageOutcome {
+    if stored.text_sha256 == FAILED_PAGE_TEXT_SENTINEL {
+        let reason = if stored.raster_sha256 == [0_u8; 32] {
+            OcrFailure::Render
+        } else {
+            OcrFailure::EngineRuntime
+        };
+        OcrPageOutcome::Failed { reason }
+    } else {
+        page_outcome_of(stored.characters)
     }
 }
 

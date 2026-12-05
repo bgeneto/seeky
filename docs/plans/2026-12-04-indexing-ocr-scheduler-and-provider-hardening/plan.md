@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.1: persist/skip failed OCR pages per file version so a failing page is not retried on every resumed pass and handle final-pass all-failed transition out of `partial_ocred` (`ocr.rs`, `seeky-store/src/ocr.rs`).
+- **Next:** S2.2: base OCR resume trust (`trust_stored`) on unchanged file signature/hash rather than excluding `Watcher | Reconcile | UserReindex`, eliminating $O(N^2)$ PDFium re-rendering across 10 s passes (`lanes.rs`, `ocr.rs`).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** written against `main` at `79f437b7` after PR #175 (`fix/pre-release-2026-12-04`) and PR #178 (`plan/2026-12-04-indexing-ocr-and-provider-speed`) both landed. Zero regressions from PR #175 were found. Every file:line reference below was verified at `79f437b7`. Keep steps small (one green commit per step) and write failing-first tests before each fix.
@@ -95,7 +95,7 @@ Re-auditing `main` (`79f437b7`) after integrating `plan/2026-12-04-indexing-ocr-
 
 ### Wave 2 — OCR resume, pass-budget hygiene, provenance reuse, and runtime controls (P1)
 
-- [ ] S2.1 Persist/skip failed OCR pages per file version so a failing page is not retried on every resumed pass and cannot trap the 10 s pass budget in an infinite loop; handle final-pass all-failed transition out of `partial_ocred` (`ocr.rs`, `seeky-store/src/ocr.rs`).
+- [x] S2.1 Persist/skip failed OCR pages per file version so a failing page is not retried on every resumed pass and cannot trap the 10 s pass budget in an infinite loop; handle final-pass all-failed transition out of `partial_ocred` (`ocr.rs`, `seeky-store/src/ocr.rs`).
 - [ ] S2.2 Base OCR resume trust (`trust_stored`) on unchanged file signature/hash rather than excluding `Watcher | Reconcile | UserReindex`, eliminating $O(N^2)$ PDFium re-rendering across 10 s passes (`lanes.rs`, `ocr.rs`).
 - [ ] S2.3 Return an interrupted outcome when OCR stops on `GovernorMode::Paused` or `benchmark_quiesced()` (and re-check after `yield_to_queries()`) so `semantic_windows_batch` never runs embedding inference while paused or quiesced (`ocr.rs`, `lanes.rs`).
 - [ ] S2.4 Propagate `commit_ocr` store errors instead of settling as `Skipped { Empty }`, preserve `ocr_files`/`ocr_pages` on `ImageOnly` metadata-only file updates (`SPEC-0009-R20`), and fix `reocr_candidates` (`generation_id = 0` + `partial_ocred`) and `next_page` (`ocr.rs`, `lanes.rs`, `seeky-store/src/{writer.rs, ocr.rs}`).
@@ -154,7 +154,7 @@ Public contracts (`AGENTS.md` §4.2) and compatibility:
 
 ## Decisions
 
-_(None yet — plan is in `draft`.)_
+- **S2.1 failed-page persistence:** Persisted failed pages in existing `ocr_pages` using `FAILED_PAGE_TEXT_SENTINEL = [0u8; 32]` for `text_sha256` (no real SHA-256 digest is all zeroes, including `sha256("")`). Survives restart, requires zero SQLite schema bump (stays v9), and automatically retries when the page's raster hash or OCR engine identity changes.
 
 ## Log
 
@@ -163,3 +163,4 @@ _(None yet — plan is in `draft`.)_
 - 2026-12-04 — antigravity — S1.1 done: extracted `ocr_candidate_in` and filtered OCR-candidate jobs out of `collect_companions`; verified with failing-first test `companion_batching_never_steals_partial_ocr_pdf` and `clippy -D warnings`.
 - 2026-12-04 — antigravity — S1.2 done: added `partial` to `InFlightCommit`, guarded `flush_commit` against finalizing partial or superseded pending jobs, added error deferral/finish + `ScopeTracker` settlement on `flush_commit` errors, and filtered vanished companion jobs in `commit_embeddings`; verified with `in_flight_partial_commit_does_not_finalize_job_early`, `superseded_embedding_commit_does_not_finalize_settled_jobs`, `flush_commit_error_defers_job_and_settles_tracker`, `commit_embeddings_ignores_vanished_companion_job`, and `clippy -D warnings`.
 - 2026-12-04 — antigravity — S1.3 done: added `reason.is_transient()` guard before skipping `FinishJob` in `run_job`; verified with failing-first test `non_transient_job_failure_finishes_without_busy_loop` (65,451 busy-loop calls -> 1 call). Wave 1 complete.
+- 2026-12-04 — antigravity — S2.1 done: persisted failed OCR pages in `ocr_pages` via `FAILED_PAGE_TEXT_SENTINEL` so resumed passes skip failed pages without looping and transition `ocr_files` out of `partial_ocred`; verified with failing-first test `failed_ocr_page_is_not_retried_across_resumed_passes` and all 44 OCR tests.
