@@ -103,6 +103,9 @@ pub enum OcrStep {
     /// The pass stopped before a page because the governor paused or the work
     /// was cancelled: the job stays pending (R22, R25).
     Deferred,
+    /// `commit_ocr` failed with a store error; caller must defer with backoff
+    /// instead of settling the job as `Skipped { Empty }`.
+    StoreFailed,
     /// The pass finished and resolved a typed file outcome (R13).
     Ran(OcrJobSummary),
 }
@@ -245,6 +248,7 @@ impl OcrLane {
         };
         match outcome {
             OcrOutcome::Deferred { .. } => OcrStep::Deferred,
+            OcrOutcome::Finished(finished) if finished.store_failed => OcrStep::StoreFailed,
             OcrOutcome::Finished(finished) => OcrStep::Ran(finished.summary),
         }
     }
@@ -270,4 +274,99 @@ fn live_availability(ready: Arc<AtomicBool>, enabled: bool) -> OcrAvailabilitySi
             OcrAvailability::NotReady(OcrUnavailableReason::PackAbsent)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::indexing::ocr::{OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow};
+    use crate::indexing::{NoMemoryPressure, SystemClock};
+    use seeky_core::{ImageInput, InferError, OcrCapabilityIdentity, OcrLine, OcrPageText};
+    use seeky_extract::{PageImage, RasterError, RasterRequest};
+
+    struct OnePageRasterizer;
+    impl PageRasterizer for OnePageRasterizer {
+        fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
+            PageImage::new(
+                page,
+                1,
+                1,
+                vec![1, 2, 3],
+                request.dpi,
+                request.preprocessing_version,
+            )
+        }
+        fn page_count(&self) -> Result<u32, RasterError> {
+            Ok(1)
+        }
+    }
+    struct OnePageRasterizers;
+    impl OcrRasterizers for OnePageRasterizers {
+        fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+            Some((Arc::new(OnePageRasterizer), 1))
+        }
+    }
+    struct FixedOcrEngine(OcrCapabilityIdentity);
+    impl OcrEngine for FixedOcrEngine {
+        fn identity(&self) -> &OcrCapabilityIdentity {
+            &self.0
+        }
+        fn supported_languages(&self) -> &[String] {
+            &[]
+        }
+        fn recognize_page_detailed(
+            &self,
+            _image: ImageInput<'_>,
+            _cancel: &CancelToken,
+        ) -> Result<OcrPageText, InferError> {
+            Ok(OcrPageText {
+                text: "hello ocr".into(),
+                lines: vec![OcrLine {
+                    text: "hello ocr".into(),
+                    confidence: Some(0.95),
+                }],
+                mean_confidence: Some(0.95),
+            })
+        }
+    }
+    struct FailingOcrStore;
+    impl OcrProvenanceStore for FailingOcrStore {
+        fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
+            None
+        }
+        fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
+            Vec::new()
+        }
+        fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
+            Err(OcrWriteError::Store)
+        }
+    }
+
+    #[test]
+    fn commit_ocr_store_error_is_deferred_not_skipped_empty() {
+        let lane = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(OnePageRasterizers),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        lane.install(Arc::new(FixedOcrEngine(OcrCapabilityIdentity::Asset {
+            asset_id: "fake".into(),
+            revision: "r1".into(),
+        })));
+        let step = lane.step(
+            1,
+            Path::new("scan.pdf"),
+            &FailingOcrStore,
+            &CancelToken::new(),
+            false,
+        );
+        assert_eq!(
+            step,
+            OcrStep::StoreFailed,
+            "commit_ocr store failure must surface as OcrStep::StoreFailed so semantic lane defers with backoff instead of settling Skipped(Empty)"
+        );
+    }
 }

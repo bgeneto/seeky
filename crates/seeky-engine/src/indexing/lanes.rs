@@ -489,10 +489,23 @@ impl FileLaneExecutor {
                     .ok()
                     .and_then(|map| map.get(&file_id).copied())
                     == file_sig;
-            let content_changed = content_may_have_changed(job.trigger) && !already_revalidated;
+            let bulk_reindexing_existing_ocr = job.trigger == JobTrigger::BulkScan
+                && super::ocr::OcrProvenanceStore::read_file_row(&store, file_id)
+                    .is_some_and(|row| row.outcome != "partial_ocred");
+            let content_changed = (content_may_have_changed(job.trigger)
+                || bulk_reindexing_existing_ocr)
+                && !already_revalidated;
             match lane.step(file_id, &path, &store, &cancel, content_changed) {
                 super::OcrStep::Deferred => {
                     return super::BatchExecution::single(JobExecution::interrupted());
+                }
+                super::OcrStep::StoreFailed => {
+                    return super::BatchExecution::single(JobExecution::uncommitted(
+                        JobOutcome::Failed {
+                            reason: JobErrorKind::Io,
+                            attempts: job.attempts,
+                        },
+                    ));
                 }
                 super::OcrStep::NotRun => {}
                 super::OcrStep::Ran(summary) => {

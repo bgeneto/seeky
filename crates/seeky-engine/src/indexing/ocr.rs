@@ -584,6 +584,9 @@ pub struct OcrFinished {
     pub failure: Option<OcrFailure>,
     /// Whether this pass wrote provenance or passages.
     pub written: bool,
+    /// Whether `commit_ocr` failed with a store error (caller must defer/retry
+    /// instead of settling as `Skipped { Empty }`).
+    pub store_failed: bool,
     /// The high-water mark of page images held at once; never above
     /// `ocr.concurrency` (R22).
     pub in_flight_high: u32,
@@ -769,6 +772,7 @@ impl OcrPass {
                 cold_load: false,
                 failure: None,
                 written: false,
+                store_failed: false,
                 in_flight_high: 0,
             });
         }
@@ -794,6 +798,7 @@ impl OcrPass {
                 cold_load: false,
                 failure: None,
                 written: false,
+                store_failed: false,
                 in_flight_high: 0,
             });
         }
@@ -825,6 +830,7 @@ impl OcrPass {
                 cold_load: false,
                 failure: None,
                 written: false,
+                store_failed: false,
                 in_flight_high: 0,
             });
         }
@@ -849,6 +855,7 @@ impl OcrPass {
                     cold_load: false,
                     failure: Some(failure),
                     written: false,
+                    store_failed: false,
                     in_flight_high: 0,
                 });
             }
@@ -1080,6 +1087,7 @@ impl OcrPass {
             };
         }
         let mut written = false;
+        let mut store_failed = false;
         if !new_pages.is_empty()
             || (recorded.is_none() && !matches!(file_outcome, OcrFileOutcome::TextOnly))
         {
@@ -1102,6 +1110,8 @@ impl OcrPass {
                 written = true;
                 self.last_used_ms
                     .store(self.clock.now_ms(), Ordering::SeqCst);
+            } else {
+                store_failed = true;
             }
         }
         let pages_ocrd = outcomes
@@ -1123,6 +1133,7 @@ impl OcrPass {
             cold_load,
             failure,
             written,
+            store_failed,
             in_flight_high,
         })
     }

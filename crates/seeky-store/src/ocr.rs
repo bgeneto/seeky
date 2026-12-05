@@ -192,14 +192,14 @@ pub(crate) fn reocr_candidates(
               AND j.lane = 'fast' AND j.generation_id = 0
              WHERE ((o.file_id IS NULL AND j.last_error_kind = 'image_only')
                 OR (o.file_id IS NOT NULL
-                    AND (o.outcome IN ('image_only', 'unavailable')
+                    AND (o.outcome IN ('image_only', 'unavailable', 'partial_ocred')
                       OR o.engine_id <> ?1
                       OR o.engine_revision <> ?2
                       OR o.preprocessing_version <> ?3)))
                AND NOT EXISTS (
                    SELECT 1 FROM jobs s
                    WHERE s.root_id = f.root_id AND s.rel_path = f.rel_path
-                     AND s.lane = 'semantic' AND s.generation_id = ?4
+                     AND s.lane = 'semantic' AND s.generation_id IN (?4, 0)
                      AND s.state = 'pending')
              ORDER BY f.root_id, f.rel_path",
         )
@@ -391,16 +391,27 @@ pub(crate) fn commit(
             next_char: None,
             next_page: None,
         }),
-        "partial_ocred" => Some(Coverage {
-            complete: false,
-            chars_indexed: characters,
-            chars_total: None,
-            pages_indexed: commit.pages_ocred,
-            pages_total: Some(commit.pages_total),
-            reason: Some(PartialReason::OcrPageBudget),
-            next_char: None,
-            next_page: Some(commit.pages_ocred.saturating_add(1)),
-        }),
+        "partial_ocred" => {
+            let pages_committed: u32 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM ocr_pages WHERE file_id = ?1",
+                    params![commit.file_id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .ok()
+                .and_then(|count| u32::try_from(count).ok())
+                .unwrap_or(commit.pages_ocred);
+            Some(Coverage {
+                complete: false,
+                chars_indexed: characters,
+                chars_total: None,
+                pages_indexed: pages_committed,
+                pages_total: Some(commit.pages_total),
+                reason: Some(PartialReason::OcrPageBudget),
+                next_char: None,
+                next_page: Some(pages_committed.saturating_add(1)),
+            })
+        }
         _ => None,
     };
     if let Some(coverage) = coverage {

@@ -1326,6 +1326,57 @@ fn commit_file(
         .optional()
         .map_err(sqlite_to_store_error)?;
     if let Some(id) = existing {
+        // SPEC-0009-R20: a metadata-only fast-lane update for an image-only
+        // document that already carries OCR provenance must preserve its
+        // `files.id`, `ocr_files`, `ocr_pages`, and `source = 'ocr'` passages
+        // so the semantic lane can compare `raster_sha256` per page and reuse
+        // unchanged pages without re-running OCR.
+        let preserve_ocr = passages.is_empty()
+            && file.content.is_empty()
+            && conn
+                .query_row(
+                    "SELECT 1 FROM ocr_files WHERE file_id = ?1",
+                    params![id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(sqlite_to_store_error)?
+                .is_some();
+        if preserve_ocr {
+            conn.execute(
+                "UPDATE files
+                    SET title = ?2, ext = ?3, size = ?4, modified = ?5,
+                        modified_ns = ?6, file_key = ?7, content_hash = ?8,
+                        simhash = ?9, language = ?10, indexed_at = ?11
+                  WHERE id = ?1",
+                params![
+                    id,
+                    file.title,
+                    file.ext,
+                    file.size,
+                    file.modified,
+                    file.modified_ns,
+                    file.file_key,
+                    blake3::hash(file.content.as_bytes()).as_bytes().as_slice(),
+                    document_simhash(&file.content) as i64,
+                    file.language,
+                    db::now_secs(),
+                ],
+            )
+            .map_err(sqlite_to_store_error)?;
+            for job_id in jobs_done {
+                jobs::finish(
+                    conn,
+                    *job_id,
+                    &JobOutcome::Done {
+                        passages: 0,
+                        embedded: 0,
+                        cached: 0,
+                    },
+                )?;
+            }
+            return Ok(());
+        }
         delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
     }
 

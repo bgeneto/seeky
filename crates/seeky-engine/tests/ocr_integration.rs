@@ -1030,3 +1030,107 @@ fn watcher_added_multipage_pdf_resumes_without_rerendering_committed_pages() -> 
     );
     Ok(())
 }
+
+// SPEC-0009-R20: modifying a scanned document on disk preserves ocr_files and
+// ocr_pages across the fast-lane metadata update so unchanged pages reuse
+// stored OCR text without re-calling the OCR engine.
+#[test]
+fn modified_scanned_pdf_reuses_unchanged_ocr_pages() -> TestResult {
+    struct VersionedRasterizer {
+        version: Arc<AtomicUsize>,
+    }
+    impl PageRasterizer for VersionedRasterizer {
+        fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
+            let v = self.version.load(Ordering::SeqCst);
+            // Page 1 pixels stay identical across v1 and v2; page 2 changes in v2.
+            let byte = if page == 2 && v >= 2 {
+                99
+            } else {
+                u8::try_from(page).unwrap_or(1)
+            };
+            PageImage::new(
+                page,
+                1,
+                1,
+                vec![byte, 17, 42],
+                request.dpi,
+                request.preprocessing_version,
+            )
+        }
+        fn page_count(&self) -> Result<u32, RasterError> {
+            Ok(2)
+        }
+    }
+    struct VersionedRasterizers {
+        version: Arc<AtomicUsize>,
+    }
+    impl OcrRasterizers for VersionedRasterizers {
+        fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+            Some((
+                Arc::new(VersionedRasterizer {
+                    version: Arc::clone(&self.version),
+                }),
+                2,
+            ))
+        }
+    }
+
+    let test_dir = TestDir::new("modified-scanned-reuse")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let scan_path = corpus.join("scanned.html");
+    std::fs::write(
+        &scan_path,
+        "<html><body><img src=\"v1.png\" alt=\"\"></body></html>",
+    )?;
+
+    let version = Arc::new(AtomicUsize::new(1));
+    let ocr_engine = Arc::new(CountingOcrEngine::new("transcribed scan text"));
+    let embedder = Arc::new(CountingEmbedder::new());
+    let lane = Arc::new(OcrLane::production(
+        OcrRunConfig::default(),
+        Arc::new(VersionedRasterizers {
+            version: Arc::clone(&version),
+        }),
+        Arc::new(FakeClock::new(now_ms())),
+        Arc::new(NoPressure(AtomicBool::new(false))),
+        Arc::new(|| GovernorMode::Default),
+        OcrPassHooks::default(),
+    ));
+    lane.install(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>);
+
+    let engine = Engine::open_with_ocr_for_test(
+        config(&test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::clone(&embedder) as Arc<dyn TextEmbedder>,
+        lane,
+    )?;
+    engine.index_path(&corpus)?;
+    wait_for_idle(&engine);
+    assert_eq!(
+        ocr_engine.calls(),
+        vec![1, 2],
+        "initial pass OCRs both pages"
+    );
+
+    // Modify the scanned file on disk (different size so fast-lane sees a new
+    // FileSignature) and bump raster version so only page 2's pixels changed.
+    version.store(2, Ordering::SeqCst);
+    std::fs::write(
+        &scan_path,
+        "<html><body><img src=\"v2-modified-longer.png\" alt=\"\"></body></html>",
+    )?;
+    let handle = engine
+        .index_control()
+        .reindex(seeky_core::ReindexScope::All)?;
+    let _ = handle.wait();
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+
+    assert_eq!(
+        ocr_engine.calls(),
+        vec![1, 2, 99],
+        "SPEC-0009-R20: modified scanned doc must reuse unchanged page 1 and only re-OCR changed page 2"
+    );
+    Ok(())
+}
