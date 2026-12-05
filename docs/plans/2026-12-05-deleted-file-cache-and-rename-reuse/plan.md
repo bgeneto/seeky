@@ -14,10 +14,11 @@
 
 ## Current state
 
-- **Next:** S1.3: record orphans in `delete_unit_vectors_tracked` for every
-  non-`RemoveRoot` caller (file delete, re-chunk via `commit_file`, OCR page
-  replacement via `delete_unit_vectors`); tests in
-  `crates/seeky-store/tests/cache_orphans.rs`.
+- **Next:** S1.4: `WriteCommand::SweepCacheOrphans { older_than_secs, limit }`
+  with the indexed reference check (`idx_vector_entries_embed_key`) and the
+  one-time backfill; switch `RemoveRoot`'s `prune_removed_embedding_cache` to
+  the same check and clear matching orphan rows. Orphans are recorded by
+  `record_cache_orphan` in `writer.rs` (S1.3).
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --test cache_orphans --test embedding_cache`
 - **Notes for the next agent:** Read the "Context" evidence first; the live
@@ -246,7 +247,7 @@ S5 (search latency while sweeping); `cargo test --workspace`.
   tests) amendments with their §6.1 test names; get them accepted (ADR-0029)
 - [x] S1.2 Schema step: `embedding_cache_orphans` and
   `idx_vector_entries_embed_key`; upgrade and idempotence tests
-- [ ] S1.3 Record orphans on every non-`RemoveRoot` vector-entry delete (file
+- [x] S1.3 Record orphans on every non-`RemoveRoot` vector-entry delete (file
   delete, re-chunk, OCR page replacement via `delete_unit_vectors`) in the
   same transaction
 - [ ] S1.4 `SweepCacheOrphans` writer command with the indexed reference
@@ -427,3 +428,4 @@ pre-churn size.
   correction, and cross-root folder moves explicitly out of scope.
 - 2026-12-05 — llm:claude-opus-5-5 — approved by the maintainer; took ownership on `plan/2026-12-05-deleted-file-cache-and-rename-reuse`; S1.1: ADR-0065, SPEC-0006 v0.10 (schema step 10), SPEC-0007 v0.15 (R51, R52, R23 Partially implemented per D1).
 - 2026-12-05 — llm:claude-opus-5-5 — S1.2: schema step 10 (v9 → v10) with `schema_upgrade_adds_cache_orphans_and_embed_key_index`.
+- 2026-12-05 — llm:claude-opus-5-5 — S1.3: `delete_unit_vectors_tracked` records orphans for every non-`RemoveRoot` delete (file delete, `RemovePath`, re-chunk, OCR page replacement); test `vector_deletes_record_cache_orphans`.

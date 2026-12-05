@@ -1741,7 +1741,11 @@ fn delete_unit_vectors_tracked(
             continue;
         };
         if let Some(keys) = removed_embed_keys.as_deref_mut() {
+            // `RemoveRoot` prunes these itself, at once (ADR-0065 decision 4).
             keys.push((instance_id, embed_key));
+        } else {
+            // SPEC-0007-R51: every other release is swept after the grace.
+            record_cache_orphan(conn, instance_id, &embed_key)?;
         }
         touched_vectors.insert(instance_id);
         if let Some(deltas) = vector_deltas.as_deref_mut() {
@@ -1754,6 +1758,23 @@ fn delete_unit_vectors_tracked(
             outbox.push((instance_id, unit_kind, unit_id, "delete"));
         }
     }
+    Ok(())
+}
+
+/// Record that a vector entry of `instance_id` released `embed_key`, so the
+/// sweep can reclaim the cache row after the grace period unless something
+/// references it again (SPEC-0007-R51, ADR-0065). Instances without a space
+/// (none today) have no cache rows to release.
+fn record_cache_orphan(conn: &Connection, instance_id: i64, embed_key: &[u8]) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO embedding_cache_orphans(space_key, embed_key, orphaned_at)
+         SELECT space_key, ?2, ?3 FROM index_instances
+         WHERE id = ?1 AND space_key IS NOT NULL
+         ON CONFLICT(space_key, embed_key) DO UPDATE SET orphaned_at = excluded.orphaned_at",
+    )
+    .map_err(sqlite_to_store_error)?
+    .execute(params![instance_id, embed_key, db::now_secs()])
+    .map_err(sqlite_to_store_error)?;
     Ok(())
 }
 
