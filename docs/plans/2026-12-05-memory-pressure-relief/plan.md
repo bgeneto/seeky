@@ -103,6 +103,7 @@ The current code explains both halves:
 - [ ] S1.2 Amend SPEC-0007: add R50 (memory-pressure relief: release indexing + OCR sessions, latched soft band) after R31, update §5.8's memory bullet and the R3 ≤ 1.75 GB reference, add the §6.1 test row, and update the changelog/version and the SPEC-0007 row in `docs/specs/README.md`. R50 is Open until S4.3.
 - [ ] S1.3 Amend SPEC-0005: add R31 (releasable, lazily rebuilt indexing session; query session resident) after R30, add the §6.1 test row, and update the changelog/version and the SPEC-0005 row in `docs/specs/README.md`. R31 is Open until S4.3.
 - [ ] S1.4 Records review by a separate session that did not write this plan (ADR-0029): check ADR-0064 and both amendments against the vision, ADR-0040/ADR-0025/ADR-0062, SPEC-0007-R18/R31, SPEC-0009-R26, and SPEC-0005-R11; set the ADR Accepted and the spec amendments Accepted, or return them with findings.
+- [ ] S1.5 Propagate `R3 ≤ 1.75 GB` to the living gate tables that still quote the old value: SPEC-0006, SPEC-0008, SPEC-0010, and SPEC-0012 (§6.2 and any R25/gate row); no requirement text changes. SPEC-0005 is part of S1.3.
 
 **Acceptance:** ADR-0064 is Accepted; SPEC-0007 and SPEC-0005 carry the new requirements as Open with named tests; the plan and spec checks pass; no code changed.
 **Tests:** `python tools/spec-tests/spec_tests.py --check` (Open rows exempt), `python tools/plan-status/plan_status.py --check`.
@@ -139,7 +140,7 @@ The current code explains both halves:
 
 ## Affected files and modules
 
-- **Records:** `docs/adr/0064-memory-pressure-relief.md` (new), `docs/adr/0040-locked-budgets-v1.md` (R3 supersession note), `docs/adr/README.md`, `docs/benchmarks/methodology.md` (§5.3 R3 = 1.75 GB), `docs/specs/SPEC-0007-indexing-pipeline.md`, `docs/specs/SPEC-0005-model-manifest-and-ort-adapter.md`, `docs/specs/README.md`.
+- **Records:** `docs/adr/0064-memory-pressure-relief.md` (new), `docs/adr/0040-locked-budgets-v1.md` (R3 supersession note), `docs/adr/README.md`, `docs/benchmarks/methodology.md` (§5.3 R3 = 1.75 GB), `docs/specs/SPEC-0006-storage-index-backends-and-generations.md`, `docs/specs/SPEC-0007-indexing-pipeline.md`, `docs/specs/SPEC-0008-document-extraction.md`, `docs/specs/SPEC-0010-ranking-pipeline.md`, `docs/specs/SPEC-0012-execution-providers-and-npu.md`, `docs/specs/SPEC-0005-model-manifest-and-ort-adapter.md`, `docs/specs/README.md`.
 - **Core contract:** `crates/seeky-core/src/infer.rs` (`TextEmbedder::release_indexing_session`, default no-op), `crates/seeky-core/src/indexing.rs` (`GovernorCeilings::R3_BUDGET_BYTES = 1_750_000_000`). Source-compatible: existing implementers compile unchanged; no serialized payload changes.
 - **Inference:** `crates/seeky-infer/src/embedder.rs` (releasable indexing slot, rebuild closure, lazy rebuild, scaled caps), `src/runtime.rs` (pass the spec/rebuild closure), `src/session.rs` (arena experiment; no default change until S4.2).
 - **Engine:** `crates/seeky-engine/src/indexing/governor.rs` (last gauge, latched 80 %/70 % scale bands, `note_indexing_window_completed`), `indexing/lanes.rs` (scaled hint, pressure hook releasing text indexing + OCR, non-loading loaded-embedder accessor), `indexing/ocr_lane.rs` and `indexing/ocr.rs` (`release_now`), `indexing/scheduler.rs` (call the hook when paused), `indexing/mod.rs` (`LaneExecutor::on_memory_pressure`), `engine.rs` (wire the loaded-embedder closure; indexing-only mode-hook release).
@@ -199,9 +200,17 @@ The current code explains both halves:
 - Chosen: unload OCR immediately in `on_memory_pressure` via `OcrLane::release_now()` / `OcrPass::release_now()`, fulfilling SPEC-0009-R26 so recently used OCR ORT sessions do not hold hundreds of MB while the semantic lane is paused for memory pressure.
 - Revert: remove the `ocr.release_now()` call from `FileLaneExecutor::on_memory_pressure`.
 
+### D5 — Propagate the R3 value to every living spec gate table (2026-12-05)
+
+- By: deepseek-v4.1-flash-fast
+- Options: leave the other specs at 1.5 GB and rely on the methodology; update every living gate table.
+- Chosen: update every living spec gate table (S1.5). ADR-0064 supersedes R3 globally, and AGENTS.md §3 makes a stale 1.5 GB row a conflict; historical benchmark reports and accepted ADRs stay as measured/decided. No requirement text changes, only the budget value and its ADR link.
+- Revert: restore the old value in the four specs if ADR-0064 is rejected.
+
 ## Log
 
 - 2026-12-05 — deepseek-v4.1-flash-fast — plan written at `86e3abd`; no code changed. Next: S1.1 ADR-0064.
 - 2026-12-05 — maintainer + review revision — updated draft plan: raised R3 / default ceiling to 1.75 GB (`1_750_000_000` bytes, superseding ADR-0040's R3 only), switched soft band to latched 80 %/70 % (clearing only after a loaded window completes below 70 %), added immediate OCR release in `on_memory_pressure`, and expanded S4.2 to check ORT arena extend/shrink options alongside `with_cpu_mem_arena(false)`. Next: S1.1 ADR-0064.
 - 2026-12-05 — deepseek-v4.1-flash-fast — approved by the maintainer; took ownership and opened `plan/2026-12-05-memory-pressure-relief`. Starting S1.1.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S1.1 done: ADR-0064 written (Proposed), indexed, ADR-0040's status notes the R3 supersession, and methodology §5.3 now reads R3 ≤ 1.75 GB. Next: S1.2 SPEC-0007 R50.
+- 2026-12-05 — deepseek-v4.1-flash-fast — plan edit (D5): added S1.5 to propagate R3 ≤ 1.75 GB to SPEC-0006/0008/0010/0012, because ADR-0064 supersedes the value globally. Next: S1.2.
