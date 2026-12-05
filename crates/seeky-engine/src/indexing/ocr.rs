@@ -938,6 +938,34 @@ impl OcrPass {
             // Between pages, let an interactive query finish (R23, R32).
             if index > 0 {
                 (self.hooks.yield_to_queries)();
+                if request.cancel.is_cancelled() {
+                    (self.hooks.report_activity)(None);
+                    return OcrOutcome::Deferred {
+                        interrupt: OcrInterrupt::Cancelled,
+                    };
+                }
+                if (self.mode)() == GovernorMode::Paused {
+                    if attempts == 0 {
+                        (self.hooks.report_activity)(None);
+                        return OcrOutcome::Deferred {
+                            interrupt: OcrInterrupt::Paused,
+                        };
+                    }
+                    break;
+                }
+                if (self.hooks.benchmark_quiesced)() {
+                    if attempts == 0 {
+                        (self.hooks.report_activity)(None);
+                        return OcrOutcome::Deferred {
+                            interrupt: OcrInterrupt::Quiesced,
+                        };
+                    }
+                    break;
+                }
+                let elapsed = self.clock.now_ms().saturating_sub(pass_started);
+                if attempts > 0 && elapsed >= i64::from(self.config.max_pass_ms) {
+                    break;
+                }
             }
             (self.hooks.report_activity)(Some(LaneActivity::Ocr {
                 page: *page,
