@@ -117,7 +117,6 @@ pub(crate) fn provider_event(event: &ProviderEvent) {
 }
 
 /// One privacy-safe record per speed-test component (SPEC-0012-R57).
-///
 /// Counts and timings only: never probe text, a document or query string, a
 /// file name, or a path (R29). The verdict is R58's, so the log names exactly
 /// what `Auto` will take for the component and, when measured, each text
@@ -150,6 +149,18 @@ pub(crate) fn benchmark_report(report: &ProviderBenchmarkReport) {
             embedder_indexing_winner = ?embedder.map(|winners| winners.indexing),
             elapsed_ms = report.elapsed_ms,
             "provider speed test"
+        );
+    }
+}
+
+/// The speed test ran before the lanes yielded within the wait bound
+/// (SPEC-0012-R60). Counts and a flag only.
+pub(crate) fn benchmark_contended(contended: bool) {
+    if contended {
+        tracing::info!(
+            event = "provider.speed_test",
+            benchmark_contended = true,
+            "speed test ran while indexing was still in flight"
         );
     }
 }

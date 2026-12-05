@@ -542,6 +542,9 @@ impl OcrEngineSlot {
 pub enum OcrInterrupt {
     /// The governor is paused: no new page starts.
     Paused,
+    /// The speed-test guard is held: the pass keeps the pages it finished and
+    /// starts no new page (SPEC-0012-R60).
+    Quiesced,
     /// The scope, the session, or the user cancelled the work.
     Cancelled,
 }
@@ -608,6 +611,9 @@ pub struct OcrPassHooks {
     pub yield_to_queries: Arc<dyn Fn() + Send + Sync>,
     /// Publish the pass's current page, or clear it when the pass ends.
     pub report_activity: Arc<dyn Fn(Option<LaneActivity>) + Send + Sync>,
+    /// Whether the speed-test guard is held (SPEC-0012-R60): stop before the
+    /// next page as a counted partial, never as the user's pause.
+    pub benchmark_quiesced: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Default for OcrPassHooks {
@@ -615,6 +621,7 @@ impl Default for OcrPassHooks {
         Self {
             yield_to_queries: Arc::new(|| {}),
             report_activity: Arc::new(|_| {}),
+            benchmark_quiesced: Arc::new(|| false),
         }
     }
 }
@@ -896,6 +903,17 @@ impl OcrPass {
                 }
                 // A pause after at least one page keeps the pages done as a
                 // counted partial (R34, ADR-0060 item 3).
+                break;
+            }
+            // The speed-test guard is not the user's pause: an in-flight pass
+            // keeps its finished pages as a counted partial (SPEC-0012-R60).
+            if (self.hooks.benchmark_quiesced)() {
+                if attempts == 0 {
+                    (self.hooks.report_activity)(None);
+                    return OcrOutcome::Deferred {
+                        interrupt: OcrInterrupt::Quiesced,
+                    };
+                }
                 break;
             }
             // A page the file already has provenance for is folded, never

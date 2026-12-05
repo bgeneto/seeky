@@ -672,6 +672,7 @@ fn ocr_pass_yields_to_an_active_query_between_pages() {
             }
         }),
         report_activity: Arc::new(|_| {}),
+        benchmark_quiesced: Arc::new(|| false),
     };
     let harness = Harness::with_mode_hooks(
         OcrRunConfig::default(),
@@ -731,6 +732,50 @@ fn ocr_pass_paused_mid_pass_commits_completed_pages() {
     let outcome =
         finished(harness.run_with(1, &[1, 2, 3], &[0, 0, 0], Some("en"), &source, &store));
     assert_eq!(source.rendered(), vec![1], "the pause starts no next page");
+    assert_eq!(harness.engine.calls(), vec![1]);
+    assert_eq!(
+        outcome.file_outcome,
+        OcrFileOutcome::PartialOcred {
+            pages: 1,
+            pages_skipped: 2
+        }
+    );
+    assert_eq!(outcome.summary.pages_deferred, 2);
+    assert_eq!(store.writes().len(), 1, "the finished page is committed");
+}
+
+// SPEC-0012-R60, SPEC-0009-R34: the speed-test guard is not the user's pause;
+// a pass that sees it between pages commits the pages done and keeps the rest.
+#[test]
+fn ocr_pass_commits_completed_pages_when_benchmark_guard_is_taken() {
+    let quiesced = Arc::new(AtomicBool::new(false));
+    let hooks = OcrPassHooks {
+        yield_to_queries: Arc::new(|| {}),
+        report_activity: Arc::new(|_| {}),
+        benchmark_quiesced: Arc::new({
+            let quiesced = Arc::clone(&quiesced);
+            move || quiesced.load(Ordering::SeqCst)
+        }),
+    };
+    let source = FakePages::new().on_page(Arc::new({
+        let quiesced = Arc::clone(&quiesced);
+        move |page| {
+            if page == 1 {
+                quiesced.store(true, Ordering::SeqCst);
+            }
+        }
+    }));
+    let harness = Harness::with_mode_hooks(
+        OcrRunConfig::default(),
+        OcrAvailability::Ready,
+        steady(GovernorMode::Default),
+        hooks,
+        None,
+    );
+    let store = FakeStore::default();
+    let outcome =
+        finished(harness.run_with(1, &[1, 2, 3], &[0, 0, 0], Some("en"), &source, &store));
+    assert_eq!(source.rendered(), vec![1], "the guard starts no next page");
     assert_eq!(harness.engine.calls(), vec![1]);
     assert_eq!(
         outcome.file_outcome,

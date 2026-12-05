@@ -722,6 +722,11 @@ impl FileLaneExecutor {
             if self.interrupted(job) {
                 return super::BatchExecution::single(JobExecution::interrupted());
             }
+            // A speed test stops the next embedding window here; the windows
+            // already committed stay committed (SPEC-0012-R60).
+            if self.control.benchmark_quiesced() {
+                return super::BatchExecution::single(JobExecution::interrupted());
+            }
             activity.set(Some(LaneActivity::Embedding {
                 done: u32::try_from(cursor)
                     .unwrap_or(u32::MAX)

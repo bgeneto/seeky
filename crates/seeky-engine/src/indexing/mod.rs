@@ -48,6 +48,7 @@ pub use ocr_lane::{CeilingPressure, OcrLane, OcrRasterizers, OcrStep, PdfiumPage
 pub use ocr_store::StoreOcrProvenance;
 pub(crate) use reconcile::ReconcileCoordinator;
 pub use reconcile::{JournalMode, ReconcileConfig, ReconcileScope};
+pub(crate) use scheduler::BENCHMARK_QUIESCE_WAIT;
 pub use scheduler::{Scheduler, SchedulerConfig, ShutdownReport};
 
 use seeky_core::{
@@ -526,6 +527,9 @@ pub(crate) struct Control {
     /// What each lane's in-flight job is doing (SPEC-0007-R49). In memory only:
     /// no path, file name, or text, and nothing persisted.
     activity: Arc<Mutex<[Option<LaneActivity>; 3]>>,
+    /// Speed-test quiesce depth (SPEC-0012-R60). Not the user's pause: never
+    /// persisted, never reported in `LaneStatus`, and released by the guard.
+    benchmark_quiesce: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Default for Control {
@@ -542,6 +546,7 @@ impl Control {
             queries: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             cancelled: Arc::new(Mutex::new(std::collections::HashSet::new())),
             activity: Arc::new(Mutex::new([None; 3])),
+            benchmark_quiesce: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -583,6 +588,26 @@ impl Control {
             control: self.clone(),
             lane,
         }
+    }
+
+    /// Stop the lanes claiming new work for a speed test (SPEC-0012-R60).
+    ///
+    /// Not the user's pause: this flag is in memory only, is never reported in
+    /// `LaneStatus.paused`, and the returned guard clears it on every exit path.
+    pub(crate) fn begin_benchmark_quiesce(&self) -> BenchmarkQuiesceGuard {
+        self.benchmark_quiesce
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.wake();
+        BenchmarkQuiesceGuard {
+            control: self.clone(),
+        }
+    }
+
+    /// Whether a speed test is holding the lanes (SPEC-0012-R60).
+    pub(crate) fn benchmark_quiesced(&self) -> bool {
+        self.benchmark_quiesce
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0
     }
 
     /// Yield to interactive queries between batch windows: while one is being
@@ -724,6 +749,20 @@ impl ActivityGuard {
 impl Drop for ActivityGuard {
     fn drop(&mut self) {
         self.control.set_activity(self.lane, None);
+    }
+}
+
+/// Releases the speed-test quiesce on every exit path (SPEC-0012-R60).
+pub(crate) struct BenchmarkQuiesceGuard {
+    control: Control,
+}
+
+impl Drop for BenchmarkQuiesceGuard {
+    fn drop(&mut self) {
+        self.control
+            .benchmark_quiesce
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.control.wake();
     }
 }
 

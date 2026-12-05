@@ -1974,6 +1974,10 @@ impl Engine {
                         let control = control_channel.clone();
                         move |activity| control.set_activity(Lane::Semantic, activity)
                     }),
+                    benchmark_quiesced: Arc::new({
+                        let control = control_channel.clone();
+                        move || control.benchmark_quiesced()
+                    }),
                 },
             ))
         });
@@ -2444,12 +2448,19 @@ impl Engine {
         };
         let registry = provider_registry(&self.inner)?;
         let min_improvement = self.provider_settings().auto_min_improvement;
-        let report = registry.benchmark_providers(
+        let (benchmark_guard, contended) = self
+            .inner
+            .scheduler
+            .begin_benchmark(crate::indexing::BENCHMARK_QUIESCE_WAIT);
+        let measured = registry.benchmark_providers(
             &embedder_dir,
             reranker_dir.as_deref(),
             ocr_dir.as_deref(),
             min_improvement,
-        )?;
+        );
+        crate::diagnostics::benchmark_contended(contended);
+        let report = measured?;
+        drop(benchmark_guard);
         crate::diagnostics::benchmark_report(&report);
         // Rebuild cached sessions so `Auto` picks up the newly persisted
         // measurements without requiring a restart.

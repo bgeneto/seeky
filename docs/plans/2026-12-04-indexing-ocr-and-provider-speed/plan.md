@@ -9,29 +9,32 @@
 
 ## Current state
 
-- **Next:** S4.5 (the ADR-0060 before/after `seeky-bench` report on the
-  image-only PDF set; the default values stay provisional until it lands),
-  then S3.5 (the benchmark quiesce guard, which shares
-  `ocr.rs`/`scheduler.rs` with Wave 4) and S3.7 (the shared-file rows and
-  hardware queue). Waves 4 and 5 are merged; Wave 3 lacks S3.5 and S3.7.
+- **Next:** S3.7 (queue the RTX 3090 repeatability check, the `hw-tests`
+  OCR probe run, and the end-to-end OCR reload; add the shared-file rows for
+  the Wave 3 PR), then S4.5 (the ADR-0060 before/after `seeky-bench` report
+  on the image-only PDF set; the default values stay provisional until it
+  lands). Waves 4 and 5 are merged; only S3.7 and S4.5 remain open.
 - **Wave 3 PR (after S3.7):** it must carry the shared-file edits for the
   merger (AGENTS.md §4.6): the SPEC-0012 index row (0.11; R49 Superseded, R55
   implemented), a `CHANGELOG.md` line, and the S3.7 hardware items in
   `maintainer-queue.md` (the RTX 3090 five-run repeatability check, the
   `hw-tests` OCR probe run, and the end-to-end OCR reload with an installed
   pack that D25 records as having no hardware-free seam).
-- **Work in progress:** Wave 4's S4.1-S4.4 are merged: the resume cursor,
-  the `ocr.max_pass_ms` wall-clock budget (clamped 1,000-120,000 ms, at least
-  one page, counted partial, query yield), `LaneActivity` on `LaneStatus`
-  (OCR page and embedding window, cleared by a guard), and the Folders
-  secondary line with en/pt strings. S4.5 (the ADR-0060 bench report) is
-  next. Wave 5 is merged and green: `statusBarView`, the `App.tsx` wiring,
-  the en/pt states, and the two unit suites; the `LaneActivity` wire name is
-  `total_pages`. S3.6 is complete (`1bffde79`); S3.4 is merged (`2d718b0b`).
-  Wave 1 is merged (PR #174, `b862c7d7`; rows `51ac8996`) and Wave 2 is
-  merged (PR #176, `9a1503fe`); S2.1-S2.5 and S3.1-S3.3 landed as the Log
-  records. `IndexProgress.file` is still `String::new()` in both emitters, so
-  the reindex state names only the root; a follow-up if it should persist.
+- **Work in progress:** S3.1-S3.6 are complete; S3.5 added the in-memory
+  benchmark quiesce (lanes stop claiming, an embedding job stops between
+  windows, an OCR pass keeps its finished pages as a counted partial, and a
+  bounded wait logs `benchmark_contended`), never persisted and never shown as
+  the user's pause. Wave 4's S4.1-S4.4 are merged: the resume cursor, the
+  `ocr.max_pass_ms` wall-clock budget (clamped 1,000-120,000 ms, at least one
+  page, counted partial, query yield), `LaneActivity` on `LaneStatus` (OCR
+  page and embedding window, cleared by a guard), and the Folders secondary
+  line with en/pt strings. Wave 5 is merged: `statusBarView`, the `App.tsx`
+  wiring, the en/pt states, and the two unit suites. S4.5 (the ADR-0060 bench
+  report) and S3.7 (hardware queue and shared-file rows) are next. Wave 1 is
+  merged (PR #174, `b862c7d7`; rows `51ac8996`) and Wave 2 is merged
+  (PR #176, `9a1503fe`); S2.1-S2.5 and S3.1-S3.3 landed as the Log records.
+  `IndexProgress.file` is still `String::new()` in both emitters, so the
+  reindex state names only the root; a follow-up if it should persist.
 - **Verify before continuing:** `cargo test -p seeky-core --lib`,
   `cargo test -p seeky-infer --lib`,
   `cargo test -p seeky-engine --lib diagnostics`,
@@ -374,7 +377,7 @@ a database escalated by earlier builds is repaired once.
 - [x] S3.2 Paused hybrid for `QueryAndIndexing`: select while paused, build on run, rebuild on resume or `FullSpeed`.
 - [x] S3.3 `measure_median_ms` with `MeasureSpec` cap precedence; median, IQR, `samples`, `capped` in the measurement record (old records still load; confirm a measurement-file parse failure means "not measured", never a startup error); the tie rule in `Auto` (ADR-0061).
 - [x] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font (provenance per WS-3 item 2) and the 10-line warmup check.
-- [ ] S3.5 `BenchmarkQuiesceGuard`: lanes stop claiming, OCR stops between pages as a counted partial (commits the pages done), embedding yields between windows; `benchmark_contended` on timeout.
+- [x] S3.5 `BenchmarkQuiesceGuard`: lanes stop claiming, OCR stops between pages as a counted partial (commits the pages done), embedding yields between windows; `benchmark_contended` on timeout.
 - [x] S3.6 Structured per-component speed-test log line; Settings breakdown copy and "about the same" for ties, en/pt.
 - [ ] S3.7 Queue the RTX 3090 repeatability check (5 back-to-back runs) and the `hw-tests` OCR probe run for the maintainer.
 
@@ -1026,3 +1029,17 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
   `lane_activity_line_keeps_the_engine_rate`; core 112, engine 180,
   `ocr_scheduling` 35, `ocr_store` 2, desktop 468, clippy and build green.
   Next: S4.5 (bench report), then S3.5/S3.7.
+- 2026-12-04 - deepseek-v4.1-flash-fast - S3.5: an in-memory
+  `BenchmarkQuiesceGuard` on `Control` (never persisted, never in
+  `LaneStatus.paused`) makes the lane loop claim nothing while a speed test
+  runs; `Scheduler::begin_benchmark` waits up to 2,000 ms for in-flight
+  windows, returns the guard, and reports whether the wait expired. An
+  embedding job stops at the next window boundary; the OCR pass checks the
+  guard between pages, keeps the finished pages as a counted partial, and
+  starts no new page (R60, R34). `Engine::benchmark_providers` holds the
+  guard for the measurement and logs `benchmark_contended = true` when the
+  wait expired. Tests
+  `benchmark_providers_quiesces_and_restores_scheduler_without_persisting_user_pause`,
+  `speed_test_runs_contended_after_the_wait_bound`, and
+  `ocr_pass_commits_completed_pages_when_benchmark_guard_is_taken`; engine
+  lib 182, `ocr_scheduling` 36, clippy green. Next: S3.7 and S4.5.
