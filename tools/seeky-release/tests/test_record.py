@@ -62,8 +62,8 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(record["version"], support.VERSION)
         self.assertEqual(record["tag"], f"v{support.VERSION}")
         self.assertEqual(len(record["commit"]), 40)
-        self.assertEqual(len(record["builds"]), 5)
-        self.assertEqual(len(record["artifacts"]), 7)
+        self.assertEqual(len(record["builds"]), 4)
+        self.assertEqual(len(record["artifacts"]), 6)
         M.validate_record(record)
 
     def test_release_record_is_deterministic(self) -> None:
@@ -204,13 +204,22 @@ class RecordTest(unittest.TestCase):
         """R5: the D1 threshold comes from release.installer_budget_bytes."""
 
         config = M.load_config(support.TOOL_DIR / "release.config.json")
-        self.assertEqual(config.installer_budget_bytes, 25_000_000)
+        self.assertEqual(config.installer_budget_bytes, 200_000_000)
         artifact = {"file": "a.msi", "bytes": 10}
         self.assertEqual(M.d1_verdict(artifact, 10)["verdict"], "pass")
         miss = M.d1_verdict(artifact, 9)
         self.assertEqual(miss["verdict"], "miss")
         self.assertEqual(miss["bytes"], 10)
         self.assertEqual(miss["budget_bytes"], 9)
+
+    def test_appimage_at_measured_size_passes_d1(self) -> None:
+        """ADR-0062: the measured 89,856,504 B AppImage fits the 200 MB budget."""
+
+        config = M.load_config(support.TOOL_DIR / "release.config.json")
+        artifact = {"file": "seeky_1.0.0_amd64.AppImage", "bytes": 89_856_504}
+        verdict = M.d1_verdict(artifact, config.installer_budget_bytes)
+        self.assertEqual(verdict["verdict"], "pass")
+        self.assertEqual(verdict["budget_bytes"], 200_000_000)
 
     def test_d1_miss_exits_one_and_keeps_the_record(self) -> None:
         """R5: a miss is reported as a miss, never rounded in the client's favour."""
@@ -331,7 +340,7 @@ class RecordTest(unittest.TestCase):
             self.assertEqual(signature["certificate"]["not_after"], "2027-06-30")
             kind = "authenticode" if artifact["os"] == "windows" else "apple-developer-id"
             self.assertEqual(signature["kind"], kind)
-        self.assertEqual(signed, 5)
+        self.assertEqual(signed, 4)
 
         self.write_signatures(support.signed_signatures(not_after="2026-11-28"))
         with self.assertRaises(M.ReleaseError) as caught:

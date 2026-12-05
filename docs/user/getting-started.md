@@ -22,12 +22,14 @@ generate text. It is a search engine.
 
 ## Current status (0.7.0)
 
-Seeky is a Windows proof of concept, built and run from the repository.
+Seeky is built and run from the repository, and 1.0 ships unsigned installers.
 
-- **No signed installer exists yet.** Downloadable, signed installers are
-  planned (WP-9.1 in the [implementation plan](../archive/plans/seeky-implementation-plan.md)).
-- **Windows 10/11 x64 only.** macOS and Linux are targets for 1.0, not current
-  builds.
+- **Installers are unsigned.** 1.0 has no Windows certificate, Apple Developer
+  ID, or notarization, so the OS shows its unidentified-publisher prompt; the
+  release notes state that the artifact is unsigned.
+- **Supported systems:** Windows 10 1809 or newer (x64), macOS 12 or newer
+  (Apple silicon and Intel), and Ubuntu 24.04 or newer (x64). Windows ARM64 and
+  Ubuntu 22.04 are not supported in 1.0.
 - **No provisioning screen yet.** The current build expects its inference model,
   ONNX Runtime, and PDFium to be provided locally: PDFium fetched and staged with
   [`tools/seeky-pdfium`](../../tools/seeky-pdfium/README.md), and the model and
@@ -83,9 +85,10 @@ The 1.0 first run keeps the lexical-first order and adds a background download:
 5. Repair re-checks and re-downloads missing or corrupt assets. An offline bundle
    can be imported on an air-gapped machine.
 
-Targets: installer ≤ 25 MB and default first-run download ≤ 250 MB
-([methodology](../benchmarks/methodology.md) gates D1 and D2; both are targets,
-not measured results — no measured asset set meets D2 yet). The full contract is
+Targets: installer ≤ 200 MB and default first-run download ≤ 350 MB
+([methodology](../benchmarks/methodology.md) gates D1 and D2; D1 was measured on
+2026-11-30 — the AppImage is the largest artifact at 89,856,504 B — and no
+measured asset set meets D2 yet). The full contract is
 [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) and the
 [distribution architecture](../architecture/distribution-and-provisioning.md).
 
@@ -198,7 +201,7 @@ first place to look when semantic search or PDF extraction is unavailable.
 
 | Flow | Status |
 |---|---|
-| Signed installers (Windows MSI/NSIS, macOS DMG, Linux AppImage/deb) | WP-9.1 |
+| Unsigned installers (Windows MSI/NSIS, macOS DMG, Linux AppImage/deb) | Built by the release workflow; publication is a maintainer step |
 | Background provisioning, repair, offline bundle import | WP-6.3 (the downloader and verifier exist, WP-6.2) |
 | Progressive results and keyboard-first result navigation | WP-7.3 |
 | Folder coverage, exclusions, and semantic-indexing status | WP-7.4 |
@@ -207,7 +210,7 @@ first place to look when semantic search or PDF extraction is unavailable.
 | Reranking | Phase 4 |
 | OCR for scanned PDFs and images | WP-3.8 |
 | Image search (optional visual pack) | Phase 10 |
-| macOS and Linux builds | Before 1.0 GA |
+| Windows ARM64 installer | Not shipped in 1.0 |
 
 ## Related
 

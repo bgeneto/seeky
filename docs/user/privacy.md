@@ -88,9 +88,8 @@ for you.
    documents and stops watching it. The files on disk are untouched.
 2. **Reset everything.** Close Seeky, then delete `%APPDATA%\ai.seeky.desktop`.
    This removes the index and local caches; the next start begins empty.
-3. **Uninstall.** Once signed installers ship, uninstalling removes the
-   application. Check whether the installer also removes `%APPDATA%` data; if it
-   does not, delete the folder above yourself.
+3. **Uninstall.** Uninstalling removes the application. The installer never
+   removes `%APPDATA%` data; delete the folder above yourself if you want to.
 
 Your operating system's backup or sync tools may copy the Seeky data directory
 like any other application data. Seeky itself does not copy content elsewhere.

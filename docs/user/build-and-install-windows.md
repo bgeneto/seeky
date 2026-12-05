@@ -10,7 +10,7 @@ source tree while developing.
 | Applies to | Seeky 0.7.0, Windows 10/11 x64 |
 | Result | `Seeky_0.7.0_x64_en-US.msi` and `Seeky_0.7.0_x64-setup.exe` |
 | Time | The first release build takes several minutes; later builds are faster |
-| Not covered | macOS, Linux, and Windows ARM64 (configured but unverified) |
+| Not covered | macOS and Linux (built by the release workflow), Windows ARM64 (not shipped in 1.0) |
 
 ## What you need
 

@@ -41,8 +41,10 @@ class ChecklistTest(unittest.TestCase):
             code = M.main(arguments)
         return code, stdout.getvalue(), stderr.getvalue()
 
-    def run_checklist(self) -> tuple[int, dict, str]:
-        code, _stdout, stderr = self.run_cli(support.checklist_arguments(self.fixture))
+    def run_checklist(self, extra: tuple[str, ...] = ()) -> tuple[int, dict, str]:
+        code, _stdout, stderr = self.run_cli(
+            support.checklist_arguments(self.fixture) + list(extra)
+        )
         checklist = json.loads(self.paths["out"].read_text(encoding="utf-8"))
         return code, checklist, stderr
 
@@ -76,8 +78,10 @@ class ChecklistTest(unittest.TestCase):
         record["notices"]["sha256"] = M.sha256_bytes(path.read_bytes())
         support.replace_json(self.paths["record"], record)
 
-    def assert_failure(self, item_id: str, code_name: str) -> dict:
-        exit_code, checklist, stderr = self.run_checklist()
+    def assert_failure(
+        self, item_id: str, code_name: str, extra: tuple[str, ...] = ()
+    ) -> dict:
+        exit_code, checklist, stderr = self.run_checklist(extra)
         self.assertEqual(exit_code, M.EXIT_GATE)
         self.assertEqual(checklist["result"], "fail")
         item = self.item(checklist, item_id)
@@ -184,8 +188,22 @@ class ChecklistTest(unittest.TestCase):
     def test_checklist_reports_a_d1_miss(self) -> None:
         """R5/R23: D1 is the exact on-disk size, never rounded in the client's favour."""
 
+        budget = 1_000
+        config = json.loads(
+            (support.TOOL_DIR / "release.config.json").read_text(encoding="utf-8")
+        )
+        config["installer_budget_bytes"] = budget
+        config_path = self.fixture.extra / "tiny-budget.json"
+        support.replace_json(config_path, config)
+
+        def lower_threshold(evidence: dict) -> None:
+            for entry in evidence["budgets"]:
+                if entry["gate"] == "D1":
+                    entry["threshold_bytes"] = budget
+
+        self.mutate_evidence(lower_threshold)
         target = next((self.fixture.artifacts / "windows-x86_64" / "msi").iterdir())
-        payload = b"x" * 25_000_001
+        payload = b"x" * (budget + 1)
         target.write_bytes(payload)
         digest = M.sha256_bytes(payload)
         record = json.loads(self.paths["record"].read_text(encoding="utf-8"))
@@ -197,9 +215,11 @@ class ChecklistTest(unittest.TestCase):
         (self.paths["release"] / "SHA256SUMS").write_text(
             M.sha256sums_text(record["artifacts"]), encoding="utf-8", newline="\n"
         )
-        item = self.assert_failure("budget.D1", M.GATE_FAILED)
-        self.assertIn("25000001", item["measured"])
-        self.assertIn("25000000", item["measured"])
+        item = self.assert_failure(
+            "budget.D1", M.GATE_FAILED, extra=("--config", str(config_path))
+        )
+        self.assertIn("1001", item["measured"])
+        self.assertIn("1000", item["measured"])
 
     def test_checklist_marks_provisional_budgets_without_omitting_them(self) -> None:
         """R23: an unlocked budget is provisional with its measured value."""

@@ -29,7 +29,7 @@ marks them as **planned** rather than describing them as working features.
 
 | Area | Current build (0.7.0) | Target 1.0 |
 |---|---|---|
-| Install | Built and run from the repository, Windows x64 | Signed installers for Windows, macOS, and Linux |
+| Install | Built and run from the repository, Windows x64 | Unsigned installers for Windows x64, macOS arm64/x64, and Linux x64 |
 | Search | Filename, words (BM25), and meaning when a local model is configured | Progressive Instant → Hybrid → Refined results |
 | Models | Read from explicit local paths, never discovered from another installation | Verified background download on first run, repair, offline bundle |
 | OCR for scanned PDFs and images | Not available | Optional CPU asset pack |
