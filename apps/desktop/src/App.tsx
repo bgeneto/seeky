@@ -18,6 +18,7 @@ import {
   type Notice,
 } from "./app/viewModel.ts";
 import { Icon } from "./components/Icon.tsx";
+import { SearchPlaceholder } from "./components/SearchPlaceholder.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { useI18n } from "./i18n/I18nProvider";
 import type { MessageKey, MessageValues } from "./i18n/messages";
@@ -529,39 +530,42 @@ function App({ api }: { api: DesktopApi }) {
           <div className="topbar" role="search">
             <div className="searchbox">
               <Icon name="search" />
-              <input
-                id="search-query"
-                ref={queryRef}
-                value={query}
-                onChange={(event) =>
-                  searchController.setDraft(event.target.value)
-                }
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing) return;
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void searchController.submit();
-                  } else if (event.key === "Escape") {
-                    event.preventDefault();
-                    void searchController.escape();
-                  } else if (event.key === "ArrowDown") {
-                    const list = document.getElementById("search-results");
-                    if (list) {
-                      event.preventDefault();
-                      list.focus();
-                    }
+              <div className="search-field">
+                <input
+                  id="search-query"
+                  ref={queryRef}
+                  value={query}
+                  onChange={(event) =>
+                    searchController.setDraft(event.target.value)
                   }
-                }}
-                aria-label={t("search.input.label")}
-                aria-keyshortcuts="Control+K Meta+K"
-                placeholder={t("search.input.placeholder")}
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="off"
-                aria-autocomplete="none"
-                spellCheck={false}
-                autoFocus
-              />
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void searchController.submit();
+                    } else if (event.key === "Escape") {
+                      event.preventDefault();
+                      void searchController.escape();
+                    } else if (event.key === "ArrowDown") {
+                      const list = document.getElementById("search-results");
+                      if (list) {
+                        event.preventDefault();
+                        list.focus();
+                      }
+                    }
+                  }}
+                  aria-label={t("search.input.label")}
+                  aria-keyshortcuts="Control+K Meta+K"
+                  placeholder={t("search.input.placeholder")}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  aria-autocomplete="none"
+                  spellCheck={false}
+                  autoFocus
+                />
+                <SearchPlaceholder active={query.length === 0} />
+              </div>
               {searching && <span className="spinner" />}
               {query && !searching && (
                 <button

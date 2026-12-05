@@ -38,10 +38,6 @@ export const SEARCH_TIPS: readonly SearchTip[] = [
     description: "search.tour.tips.boolean.description",
   },
   {
-    example: "search.tour.tips.require.example",
-    description: "search.tour.tips.require.description",
-  },
-  {
     example: "search.tour.tips.ext.example",
     description: "search.tour.tips.ext.description",
   },

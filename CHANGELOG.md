@@ -20,6 +20,9 @@ lines, the oldest released versions move to
 
 ### Added
 
+- The main search field now rotates through short search tips with a ghost
+  typewriter effect, and the welcome tour's examples combine parentheses,
+  `AND`/`OR`, `+`, and `-` in one query (plus `ext:`, `in:`, and dates).
 - Settings speed-test results and **Advanced diagnostics** now report all four
   neural roles (query embedding, indexing embedding, reranking, OCR) with their
   model IDs, status (active/ready/disabled/not installed), assigned CPU or GPU,
