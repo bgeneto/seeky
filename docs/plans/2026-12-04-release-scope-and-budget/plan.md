@@ -253,10 +253,11 @@ wave.
   `25 MB`, `25_000_000`, `25000000`, `ubuntu-22.04`, and `windows-aarch64`
   survive only in `docs/archive/`, `docs/benchmarks/results/`, and this plan's
   history.
-- [ ] S2.6 Re-run the `release-bundles` workflow on the current Linux leg (no
+- [~] S2.6 Re-run the `release-bundles` workflow on the current Linux leg (no
   secrets, no publishing) and record the D1 verdicts, the artifact's glibc
   requirement, and the built target list in this plan's Log. This needs a CI
-  run, not a person.
+  run, not a person. — deepseek-ultrafast, 2026-12-04, [run
+  47452214813](https://github.com/bgeneto/seeky/actions/runs/47452214813)
 - [x] S2.7 Remove `windows-aarch64` from the release tool: the `Target` entry in
   `tools/seeky-release/seeky_release.py`, the fixture maps in
   `tests/support.py`, and the counts in the matrix/record tests; the
@@ -464,3 +465,7 @@ maintainer:
   `windows-aarch64` platform map (asset staging, not the installer matrix) and
   `V3` is the 250 MB visual-pack budget. Note: T: (the environment temp drive)
   was completely full; the suites were run with `TEMP`/`TMP` on C:. Next: S2.6.
+- 2026-12-04 — deepseek-ultrafast — S2.6 claimed and dispatched:
+  [run 47452214813](https://github.com/bgeneto/seeky/actions/runs/47452214813)
+  on `f31d6d1d` builds the four-target matrix; the D1 verdicts and the built
+  target list are recorded here when it finishes.
