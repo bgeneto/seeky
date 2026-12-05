@@ -1,7 +1,7 @@
 # SOTA vector index and compact storage engine
 
 - **Status:** in progress
-- **Owner:** llm:deepseek-v4.1-flash
+- **Owner:** unassigned
 - **Approved:** maintainer directive 2026-12-05 (implement in full); acceptance review by llm:deepseek-v4.1-flash@2026-12-05 (ADR-0029, separate session from the plan author)
 - **Updated:** 2026-12-05
 - **Branch:** `plan/2026-12-05-sota-vector-and-storage-engine`
@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S6.1: run the full AGENTS.md §5 green suite, update CHANGELOG and architecture docs. S5.2 (dense bekko-a8m bake-off) is structurally implemented but its model/corpus run is queued for the maintainer; the report records that explicitly.
+- **Next:** S5.2 dense `bekko-a8m` bake-off and the real-corpus/T1 half of S4.2, both queued in `docs/plans/maintainer-queue.md`; S6.2 closes the plan after that evidence lands. All code, tests, ADRs, specs, reports, `CHANGELOG.md`, and architecture docs are complete and the full AGENTS.md §5 hardware-free suite is green (S6.1).
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-store` (green) and `python tools/plan-status/plan_status.py --check`
-- **Notes for the next agent:** Seeky has not been publicly released, so the maintainer explicitly authorized a clean pre-release schema break (no v1–v10 data-migration compatibility needed; pre-release stores `< v11` quarantine and recreate cleanly at v11). ADR-0065 and schema v10 are already taken on `main` (PR #181); this plan starts at ADR-0066 and schema v11. `memmap2` and `zstd` are already in `Cargo.lock` with ADR-0022-compatible licenses.
+- **Verify before continuing:** `cargo test --workspace` (green), `cargo clippy --workspace --all-targets -- -D warnings` (green), and `python tools/plan-status/plan_status.py --check`
+- **Notes for the next agent:** Seeky has not been publicly released, so the maintainer explicitly authorized a clean pre-release schema break (no v1–v10 data-migration compatibility needed; pre-release stores `< v11` quarantine and recreate cleanly at v11). ADR-0065 and schema v10 are already taken on `main` (PR #181); this plan starts at ADR-0066 and schema v11. `memmap2` and `zstd` are already in `Cargo.lock` with ADR-0022-compatible licenses. The engine tests that seed a generation directly now use the engine's `int8` vector encoding; the retired 40-character chunk floor means short well-formed documents are indexed (ADR-0068), and the 40-character floor's old `NoChunks` assertion was replaced accordingly.
 
 ## Context and goal
 
@@ -185,7 +185,7 @@ Field profiling on a real 6,490-file / 190,771-passage (177,985 unique 384-d emb
 
 ### Wave 6 — Full Green Verification, Docs, and Handoff
 
-- [ ] S6.1 Run the full `AGENTS.md` §5 hardware-free green suite (`cargo fmt`, `cargo clippy` with and without `hw-tests`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, frontend build/format/theme/i18n/unit tests), update `CHANGELOG.md` under `Unreleased`, and update `docs/architecture/overview.md` and `docs/architecture/indexing.md`.
+- [x] S6.1 Run the full `AGENTS.md` §5 hardware-free green suite (`cargo fmt`, `cargo clippy` with and without `hw-tests`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, frontend build/format/theme/i18n/unit tests), update `CHANGELOG.md` under `Unreleased`, and update `docs/architecture/overview.md` and `docs/architecture/indexing.md`.
 - [ ] S6.2 Add the physical-hardware / real-corpus verification check to `docs/plans/maintainer-queue.md`, set `Status: done`, and write the closing Log entry with commit and report references.
 
 **Acceptance:** Every `AGENTS.md` §5 check green; architecture docs and `CHANGELOG.md` reflect the new storage and vector engine; physical-hardware check queued for the maintainer; plan marked `done`.
@@ -278,5 +278,6 @@ Field profiling on a real 6,490-file / 190,771-passage (177,985 unique 384-d emb
 - 2026-12-05 — llm:deepseek-v4.1-flash — plan approved by maintainer directive and accepted in a separate session; branch created. ADR-0066 and ADR-0067 accepted and indexed; ADR-0034 and ADR-0048's vector line marked superseded; `memmap2`/`zstd` added as seeky-store dependencies with `deny.toml` ownership; `VectorChange::Upsert` carries `file: FileId` with all construction sites updated (S1.1, S1.3, S1.4).
 - 2026-12-05 — llm:deepseek-v4.1-flash — S5.1/S5.3/S5.4 landed: `heading_path` on `PassageRecord`, engine embedding input, privacy test; ADR-0068 and SPEC-0008 v0.14 adopt `structure-384-48`; default chunker/key switched, PoC window left only as a test control. S5.2’s dense model/corpus run is queued (no model assets in the checkout) and the report at `docs/benchmarks/results/2026-12-05-chunking-dense-bakeoff/report.md` records the procedure and structural evidence.
 - 2026-12-05 — llm:deepseek-v4.1-flash — S4.1–S4.3 landed: declared `idx_passages_ordinal_zero`, added `instant_stage_queries_avoid_full_table_scans` and `hydration_batches_passage_reads`; committed the synthetic Stage B report (`flat-int8-mmap` 1M × 384d p95 31.6 ms, 100k storage 118 MB, exact top-k parity); kept `f16le` rescoring mandatory (D4). Real-corpus and T1 gates remain queued for the maintainer.
+- 2026-12-05 — llm:deepseek-v4.1-flash — S6.1 landed: full hardware-free §5 suite green (`cargo fmt --all --check`, clippy with and without `hw-tests`, `cargo test --workspace`, `cargo deny check`, spec/plan checks and their unit tests, frontend format/theme/i18n/unit/build). Post-chunking regressions fixed: engine generation-seeding helpers use the `int8` vector encoding so they no longer create a replacement generation, the short-extraction lane fixture supplies a block, the strict-phrase test accounts for short documents now being indexed, and `merge_tiny` guards a single chunk left by a forward merge (regression test `a_forward_merge_to_one_tiny_chunk_does_not_panic`). Handed off with S5.2 evidence queued.
 - 2026-12-05 — llm:deepseek-v4.1-flash — S2.6 and S3.1–S3.6 landed: `mmap.rs`, `flat-int8-mmap` (64-byte headers, 28-byte rows, per-vector int8 scale, versioned snapshots and `MANIFEST.json`), SIMD-style 32-lane scan kernel with bounded slabs, `f16le` rescoring, applier/outbox replay/rebuild, production default backend, compaction, conformance/crash/corruption tests, and the release microbenchmark. `cargo test -p seeky-store -p seeky-engine` and `spec_tests.py --check` green.
 - 2026-12-05 — llm:deepseek-v4.1-flash — S1.2 and S2.1–S2.5 landed: SPEC-0006 v0.11, SPEC-0007 v0.18, SPEC-0001 §5.3; `codec.rs`; schema v11 with 8 KiB pages, incremental auto-vacuum, rowid `f16le` cache, zstd passages, contentless-delete FTS5, no `file_contents`; Rust preview reconstruction and custom BM25 term counting; pre-release quarantine; `IncrementalVacuum`/`RebuildLexical` writer commands; 1 GiB reader mapping. `cargo test -p seeky-store` green (66 lib + all integration targets).

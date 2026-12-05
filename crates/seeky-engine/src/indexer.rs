@@ -732,14 +732,13 @@ mod tests {
         assert!(!is_supported_file(Path::new("a.doc")));
     }
 
-    // A well-formed file of 20–39 characters clears the 20-character text
-    // floor and misses the chunker's 40-character floor, so `prepare_file`
-    // returns `NoChunks`. That outcome is `Empty`. The old mapping reported
-    // `Corrupt`, and this assertion fails while that mapping is in place.
-    // The chunk floor stays 40: 40 characters still prepares, and the file
-    // is not indexed from this error.
+    // ADR-0068 retired the 40-character chunk floor: a well-formed file of
+    // 20–40 characters clears the 20-character text floor and becomes one
+    // passage instead of a `NoChunks`/`Empty` outcome. The malformed mapping
+    // below still reports `Corrupt`; this test pins that well-formed short
+    // input never does.
     #[test]
-    fn short_well_formed_document_is_empty_not_corrupt() {
+    fn short_well_formed_document_is_chunked_not_corrupt() {
         assert_eq!(
             PrepareError::Extraction(ExtractError::Malformed {
                 format: DocumentFormat::PlainText,
@@ -763,12 +762,12 @@ mod tests {
         let extraction = seeky_extract::InProcessExtraction::new();
         let limits = ExtractLimits::for_format(DocumentFormat::PlainText);
 
-        for chars in [20_usize, 39] {
+        for chars in [20_usize, 39, 40] {
             let text: String = ('a'..='z').cycle().take(chars).collect();
             let path = root.join(format!("note-{chars}.txt"));
             std::fs::write(&path, &text).expect("the short fixture is written");
             let metadata = std::fs::metadata(&path).expect("the short fixture is readable");
-            let error = prepare_file(
+            let prepared = prepare_file(
                 &path,
                 &metadata,
                 &extraction,
@@ -776,29 +775,13 @@ mod tests {
                 &CancelToken::new(),
                 None,
             )
-            .expect_err("20-39 characters stay below the 40-character chunk floor");
-            assert_eq!(error, PrepareError::NoChunks, "{chars} characters");
+            .expect("a short well-formed document is chunked, not a corruption");
+            assert_eq!(prepared.chunks.len(), 1, "{chars} characters");
             assert_eq!(
-                error.job_error_kind(),
-                JobErrorKind::Empty,
-                "{chars} characters must not be reported as Corrupt"
+                prepared.chunks[0].0, text,
+                "{chars} characters stay in one chunk"
             );
         }
-
-        let text: String = ('a'..='z').cycle().take(40).collect();
-        let path = root.join("note-40.txt");
-        std::fs::write(&path, &text).expect("the 40-character fixture is written");
-        let metadata = std::fs::metadata(&path).expect("the 40-character fixture is readable");
-        let prepared = prepare_file(
-            &path,
-            &metadata,
-            &extraction,
-            &limits,
-            &CancelToken::new(),
-            None,
-        )
-        .expect("40 characters still clears the chunk floor");
-        assert_eq!(prepared.chunks.len(), 1);
     }
 
     struct RemoveOnDrop(PathBuf);

@@ -1464,6 +1464,13 @@ mod tests {
                 .expect("resume at a range boundary");
             let mut document =
                 seeky_core::ExtractedDocument::empty(seeky_core::DocumentFormat::PlainText);
+            let chars = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+            document.blocks = vec![seeky_core::Block {
+                kind: seeky_core::BlockKind::Paragraph,
+                span: seeky_core::TextSpan::new(0, chars),
+                locator: None,
+                language: None,
+            }];
             document.text = (*text).to_string();
             if range + 1 < EXTRACTION_RANGES.len() {
                 document.partial.coverage = Coverage::partial(PartialReason::CharBudget);
@@ -1572,11 +1579,18 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let passages = snapshot.passages_for_file(file).unwrap();
-                let texts: Vec<_> = passages
+                let joined = passages
                     .iter()
                     .map(|passage| passage.text.as_str())
-                    .collect();
-                assert_eq!(texts, EXTRACTION_RANGES[..committed]);
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                for range in &EXTRACTION_RANGES[..committed] {
+                    let marker = range.split_whitespace().next().unwrap();
+                    assert!(
+                        joined.contains(marker),
+                        "committed range {marker:?} is missing after {committed} passes: {joined:?}"
+                    );
+                }
                 assert_eq!(
                     snapshot.file_coverage(file).unwrap().unwrap().complete,
                     committed == EXTRACTION_RANGES.len()

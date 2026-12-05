@@ -507,6 +507,27 @@ fn tiny_blocks_merge_into_neighbouring_chunks() {
     }
 }
 
+// SPEC-0008-R22: a forward merge that leaves one still-tiny chunk must not
+// underflow the backward-merge index.
+#[test]
+fn a_forward_merge_to_one_tiny_chunk_does_not_panic() {
+    let blocks = vec![
+        block(BlockKind::Paragraph, "Alpha beta.", None),
+        block(BlockKind::Paragraph, "Gamma delta.", None),
+    ];
+    let document = document(&blocks);
+    let recipe = ChunkRecipe {
+        target_tokens: 5,
+        overlap_tokens: 0,
+        min_tokens: 100,
+        ..ChunkRecipe::DEFAULT
+    };
+    let (chunks, stats) = chunk(&document, &recipe, &CancelToken::new());
+    assert_eq!(chunks.len(), 1, "the two tiny chunks merged forward");
+    assert_eq!(stats.merged_tiny, 1);
+    assert!(chunks[0].token_estimate < recipe.min_tokens);
+}
+
 // SPEC-0008-R22: an oversized document is capped, with a counted reason.
 #[test]
 fn oversized_document_is_capped_with_a_counted_reason() {

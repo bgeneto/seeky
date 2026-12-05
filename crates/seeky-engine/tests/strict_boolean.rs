@@ -258,9 +258,12 @@ fn quoted_phrase_excludes_non_matching_documents() -> TestResult {
     let progressive = progressive_names(&engine, "\"general relativity\"")?;
     assert_eq!(progressive, vec!["exact.txt"]);
 
-    // Negated phrase excludes exact match.
+    // Negated phrase excludes exact match. ADR-0068 indexes documents shorter
+    // than the retired 40-character floor, so the dense decoy is a candidate
+    // now; the plain word is not mandatory (ADR-0055), and the phrase still
+    // removes the only document that contains it.
     let negated = ranked_names(&engine, "relativity -\"general relativity\"")?;
-    assert_eq!(negated, vec!["split.txt"]);
+    assert_eq!(negated, vec!["split.txt", "unrelated.txt"]);
 
     engine.shutdown()?;
     Ok(())

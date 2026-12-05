@@ -282,7 +282,7 @@ fn recipe_for(descriptor: &ActiveModelDescriptor) -> GenerationRecipe {
         vectors: vec![VectorChoice {
             modality: Modality::Text,
             backend: defaults.vector,
-            encoding: "f32le".to_string(),
+            encoding: "int8".to_string(),
             metric: seeky_core::Metric::Dot,
         }],
     }

@@ -582,8 +582,11 @@ fn merge_tiny(
             continue;
         }
         // Backward at the end of the document: the one exception to anchoring
-        // (R19, R22).
-        let previous = chunks.len() - 2;
+        // (R19, R22). A forward merge above can leave a single chunk, so the
+        // predecessor index is checked rather than assumed.
+        let Some(previous) = chunks.len().checked_sub(2) else {
+            break;
+        };
         let span = TextSpan::new(chunks[previous].span.start, chunks[index].span.end);
         let text = slice(characters, span.start, span.end);
         if !within_ceiling(&chunks[previous], &text) {
