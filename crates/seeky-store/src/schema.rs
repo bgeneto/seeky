@@ -415,6 +415,20 @@ pub(crate) fn quarantine_database(data_dir: &Path) -> Result<()> {
                         .map_err(|error| StoreError::Io(error.kind()))?;
                 }
             }
+            // The v11 reset also owns every external generation and component.
+            // They are derived from the database, so they are removed instead
+            // of quarantined; leaving them would let the fresh database trust
+            // manifests that belong to the quarantined store.
+            let index = data_dir.join("index");
+            if index.exists() {
+                std::fs::remove_dir_all(&index).map_err(|error| StoreError::Io(error.kind()))?;
+            }
+            for stale in ["index.metadata.json", "index.lock", ".clean-shutdown"] {
+                let source = data_dir.join(stale);
+                if source.exists() {
+                    std::fs::remove_file(&source).map_err(|error| StoreError::Io(error.kind()))?;
+                }
+            }
             return Ok(());
         }
         attempt = attempt.saturating_add(1);
@@ -542,36 +556,22 @@ pub(crate) fn rebuild_lexical_instance(
     let table = crate::lexical_table_name(instance_id);
     conn.execute_batch(&format!("DELETE FROM {table};"))
         .map_err(sqlite_to_store_error)?;
-    let mut statement = if let Some(chunking_id) = chunking_id {
-        let mut statement = conn
-            .prepare(
-                "SELECT id, text_zstd FROM passages
-                 WHERE chunking_id = ?1 ORDER BY id",
-            )
-            .map_err(sqlite_to_store_error)?;
-        statement
-            .query_map(params![chunking_id], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })
-            .map_err(sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)?
-    } else {
-        let mut statement = conn
-            .prepare("SELECT id, text_zstd FROM passages ORDER BY id")
-            .map_err(sqlite_to_store_error)?;
-        statement
-            .query_map([], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })
-            .map_err(sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)?
-    };
+    let mut statement = conn
+        .prepare(
+            "SELECT id, text_zstd FROM passages
+             WHERE (?1 IS NULL OR chunking_id = ?1) ORDER BY id",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map(params![chunking_id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })
+        .map_err(sqlite_to_store_error)?;
     let mut insert = conn
         .prepare_cached(&format!("INSERT INTO {table}(rowid, text) VALUES (?1, ?2)"))
         .map_err(sqlite_to_store_error)?;
-    for (id, compressed) in statement.drain(..) {
+    for row in rows {
+        let (id, compressed) = row.map_err(sqlite_to_store_error)?;
         let text = crate::codec::decompress_passage(&compressed)?;
         insert
             .execute(params![id, text])

@@ -1179,22 +1179,24 @@ fn apply_one(
 /// and each step shrinks the file, which is what R54 asks for without a
 /// blocking full `VACUUM`.
 fn incremental_vacuum(conn: &Connection, pages: u32) -> Result<()> {
-    let budget = pages.min(100_000);
-    for _ in 0..budget {
-        let before: i64 = conn
-            .query_row("PRAGMA freelist_count", [], |row| row.get(0))
-            .map_err(sqlite_to_store_error)?;
-        if before == 0 {
-            break;
-        }
+    let before: i64 = conn
+        .query_row("PRAGMA freelist_count", [], |row| row.get(0))
+        .map_err(sqlite_to_store_error)?;
+    if before <= 0 {
+        return Ok(());
+    }
+    let budget = pages
+        .min(100_000)
+        .min(u32::try_from(before).unwrap_or(u32::MAX));
+    // Ask SQLite for the whole budget in one statement first. Builds that
+    // honour the count finish here; this bundled SQLite advances one page per
+    // statement, so the remaining bounded steps stay in the same transaction
+    // and no longer issue two freelist reads per page.
+    conn.execute_batch(&format!("PRAGMA incremental_vacuum({budget});"))
+        .map_err(sqlite_to_store_error)?;
+    for _ in 1..budget {
         conn.execute_batch("PRAGMA incremental_vacuum(1);")
             .map_err(sqlite_to_store_error)?;
-        let after: i64 = conn
-            .query_row("PRAGMA freelist_count", [], |row| row.get(0))
-            .map_err(sqlite_to_store_error)?;
-        if after >= before {
-            break;
-        }
     }
     Ok(())
 }

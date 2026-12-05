@@ -688,6 +688,7 @@ impl Store {
             step = "store.verify_instances",
             elapsed_ms = step.elapsed().as_millis() as u64,
         );
+        generations::sweep_external_components(&index_dir);
         if let Some(applier) = hooks.external.as_ref() {
             generations::apply_outbox(&connection, &index_dir, commit_seq, applier.as_ref())?;
         }
@@ -1216,16 +1217,16 @@ impl Store {
         {
             history::checkpoint_truncate(&connection);
         }
+        crate::flat_vector::clear_snapshot_cache();
         // SPEC-0002-R55 requires a post-shutdown byte scan of the database. An
-        // 8 KiB page can keep a pre-delete row image in an interior page's
-        // free space after a B-tree split, which `secure_delete` does not
-        // rewrite. A full `VACUUM` when — and only when — a history row was
-        // deleted rewrites every page and removes that image. This is the one
-        // deliberate shutdown cost of the compact 8 KiB format.
+        // 8 KiB page can keep a pre-delete row image in a page split, which
+        // `secure_delete` alone does not rewrite. Rebuilding only the small
+        // history table (and freeing the old pages under secure_delete) removes
+        // that image without a full-database VACUUM or its 2x disk requirement.
         if self.inner.history_deleted.load(Ordering::SeqCst)
             && let Ok(connection) = open_write_connection(&db_path)
         {
-            let _ = connection.execute_batch("PRAGMA busy_timeout=5000; VACUUM;");
+            let _ = history::rebuild_storage(&connection);
             history::checkpoint_truncate(&connection);
         }
         write_clean_shutdown_stamp(&self.inner.data_dir, &db_path);

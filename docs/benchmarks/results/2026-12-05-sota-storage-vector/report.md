@@ -38,6 +38,14 @@ read for `probe = max(4 × limit, limit + 64)` candidates, exact `f16le`
 rescoring, and the snapshot transaction. Those are exercised by the conformance
 and rescore tests, not priced separately here.
 
+The **end-to-end scale regression** is
+`flat_int8_mmap_many_commits_compact_and_old_snapshot_keeps_serving`
+(64 sequential commits, 16-segment compaction, a pinned old snapshot that keeps
+serving, and a new-snapshot search) plus
+`compaction_streams_a_large_component_without_losing_rows` (20,000 rows streamed
+through compaction). They are correctness and handle-bound tests, not latency
+measurements; the 31.6 ms figure above is not an `S2` end-to-end claim.
+
 ## 2. Storage
 
 Command:

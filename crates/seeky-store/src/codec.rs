@@ -156,8 +156,13 @@ pub fn f32_to_f16_bits(value: f32) -> u16 {
         let half_exp = u16::try_from(unbiased + 15).unwrap_or(0) << 10;
         return sign | half_exp | half_mantissa;
     }
-    if unbiased < -24 {
+    if unbiased < -25 {
         return sign;
+    }
+    if unbiased == -25 {
+        // The midpoint between zero and the smallest subnormal: round to even
+        // for an exact power of two, and up for any extra mantissa bit.
+        return sign | u16::from(mantissa > 0);
     }
     // Subnormal: shift the implicit leading one into the subnormal mantissa.
     let shift = u32::try_from(-unbiased - 14).unwrap_or(0);
@@ -238,6 +243,15 @@ mod tests {
             decode_f16(&[0, 0, 0], 2).expect_err("wrong length"),
             StoreError::Corrupt { .. }
         ));
+    }
+
+    #[test]
+    fn f16_midpoint_rounds_to_even_subnormal() {
+        let midpoint = 2_f32.powi(-25);
+        assert_eq!(f32_to_f16_bits(midpoint), 0);
+        assert_eq!(f32_to_f16_bits(midpoint * 1.5), 1);
+        assert_eq!(f32_to_f16_bits(-midpoint), 0x8000);
+        assert_eq!(f32_to_f16_bits(-midpoint * 1.5), 0x8001);
     }
 
     proptest::proptest! {

@@ -1228,11 +1228,12 @@ fn instance_reason(
     };
     for artifact in &component.files {
         let file = path.join(&artifact.name);
-        let Ok(bytes) = std::fs::read(&file) else {
-            return Ok(Some(UnavailableReason::Missing));
-        };
-        if bytes.len() as u64 != artifact.bytes || hash_key(&bytes) != artifact.blake3 {
-            return Ok(Some(UnavailableReason::ChecksumMismatch));
+        if !crate::flat_vector::artifact_matches(&file, artifact.bytes, &artifact.blake3) {
+            return Ok(Some(if file.is_file() {
+                UnavailableReason::ChecksumMismatch
+            } else {
+                UnavailableReason::Missing
+            }));
         }
     }
     Ok(None)
@@ -1272,6 +1273,18 @@ fn generation_manifest(
         component: StoreComponent::Index,
     })?;
     Ok(Some(manifest))
+}
+
+/// Sweep unreferenced payloads from every external component at startup.
+pub(crate) fn sweep_external_components(index_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(index_dir.join("components")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.path().is_dir() {
+            crate::flat_vector::sweep_component_orphans(&entry.path());
+        }
+    }
 }
 
 /// Replay outbox rows above every external instance's `applied_through` and
@@ -1333,13 +1346,23 @@ pub(crate) fn apply_outbox(
         if entries.is_empty() {
             continue;
         }
-        applier.apply(*instance, &entries)?;
-        let through = entries.iter().map(|entry| entry.seq.0).max().unwrap_or(0);
-        conn.execute(
-            "UPDATE index_instances SET applied_through = ?1 WHERE id = ?2",
-            params![i64::try_from(through).unwrap_or(i64::MAX), instance],
-        )
-        .map_err(sqlite_to_store_error)?;
+        // Bound the vectors decoded into heap at once; a crash can leave a
+        // million outbox rows, and the applier's fetched-vector map would
+        // otherwise be the whole corpus.
+        for chunk in entries.chunks(8_192) {
+            applier
+                .apply(*instance, chunk)
+                .map_err(|error| match error {
+                    seeky_core::IndexError::DiskFull => StoreError::DiskFull,
+                    other => StoreError::Index(other),
+                })?;
+            let through = chunk.iter().map(|entry| entry.seq.0).max().unwrap_or(0);
+            conn.execute(
+                "UPDATE index_instances SET applied_through = ?1 WHERE id = ?2",
+                params![i64::try_from(through).unwrap_or(i64::MAX), instance],
+            )
+            .map_err(sqlite_to_store_error)?;
+        }
         changed_instances.push(*instance);
     }
     for instance in changed_instances {

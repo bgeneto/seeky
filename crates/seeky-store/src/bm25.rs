@@ -63,10 +63,11 @@ pub(crate) fn terms(expression: &str) -> Option<Vec<Term>> {
         {
             return None;
         }
-        let term = Term {
-            text: text.to_string(),
-            prefix,
-        };
+        let text = fold_token(text);
+        if text.is_empty() {
+            return None;
+        }
+        let term = Term { text, prefix };
         if !terms.contains(&term) {
             terms.push(term);
         }
@@ -80,6 +81,12 @@ pub(crate) fn terms(expression: &str) -> Option<Vec<Term>> {
 fn fold_token(token: &str) -> String {
     let mut folded = String::with_capacity(token.len());
     for character in token.chars() {
+        // An NFD input carries the accent as a separate combining mark. FTS5
+        // `remove_diacritics 2` composes/strips it, so dropping the mark here
+        // keeps the Rust term frequency aligned with the stored tokens.
+        if is_combining_mark(character) {
+            continue;
+        }
         let lower = character.to_lowercase().next().unwrap_or(character);
         let mapped = match lower {
             'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
@@ -108,6 +115,15 @@ fn fold_token(token: &str) -> String {
     folded
 }
 
+fn is_combining_mark(character: char) -> bool {
+    matches!(character as u32,
+        0x0300..=0x036F
+        | 0x1AB0..=0x1AFF
+        | 0x1DC0..=0x1DFF
+        | 0x20D0..=0x20FF
+        | 0xFE20..=0xFE2F)
+}
+
 /// Count one decomposed term's occurrences in a passage.
 ///
 /// Terms are folded and each alphanumeric run is one token, matching the
@@ -116,7 +132,9 @@ fn fold_token(token: &str) -> String {
 #[must_use]
 pub(crate) fn term_frequency(text: &str, term: &Term) -> u64 {
     let mut frequency = 0_u64;
-    for token in text.split(|character: char| !character.is_alphanumeric()) {
+    for token in
+        text.split(|character: char| !character.is_alphanumeric() && !is_combining_mark(character))
+    {
         if token.is_empty() {
             continue;
         }
@@ -211,6 +229,22 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn terms_fold_case_diacritics_and_nfd_before_scoring() {
+        // SPEC-0010-R34: the decomposed query term must compare against the
+        // passage token, never against an unfolded copy.
+        let parsed = terms("\"Manutenção\" OR \"CAFÉ\"").expect("terms");
+        assert_eq!(parsed[0].text, "manutencao");
+        assert_eq!(parsed[1].text, "cafe");
+        assert_eq!(
+            term_frequency("A manutenção preventiva e o café.", &parsed[0]),
+            1
+        );
+        let nfd = terms("\"Renovac\u{327}a\u{303}o\"").expect("nfd terms");
+        assert_eq!(nfd[0].text, "renovacao");
+        assert_eq!(term_frequency("Renovação do contrato.", &nfd[0]), 1);
     }
 
     #[test]

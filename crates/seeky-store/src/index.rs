@@ -110,7 +110,7 @@ impl<T> Opened<T> {
 }
 
 /// Reduce a store failure to the index error of section 4.6.
-fn index_error(backend: &'static str, kind: IndexKind, error: StoreError) -> IndexError {
+pub(crate) fn index_error(backend: &'static str, kind: IndexKind, error: StoreError) -> IndexError {
     match error {
         StoreError::Index(error) => error,
         StoreError::Corrupt { .. } => IndexError::Corrupt { kind },

@@ -53,6 +53,12 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- The external vector index now compacts at 16 segments, reuses one mmap
+  snapshot per manifest, publishes the manifest before removing old payloads,
+  and streams compaction/rebuild instead of buffering the corpus. Outbox
+  lookups are batched, `busy_timeout` is set, and `DiskFull` stays typed.
+- History deletion rewrites only the small `search_history` table under
+  `secure_delete` instead of vacuuming the whole corpus database at shutdown.
 - Indexing recovers from memory pressure without a restart: the text indexing
   session and any loaded OCR session are released at the pause boundary and
   rebuilt lazily, while the indexing batch caps halve in a latched 80/70 band.

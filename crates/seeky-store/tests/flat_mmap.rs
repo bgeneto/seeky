@@ -6,8 +6,8 @@ mod common;
 
 use common::*;
 use seeky_core::{
-    BackendChoice, FileSet, GenerationRecipe, Metric, Modality, QueryVector, Scored, UnitFilter,
-    UnitRef,
+    BackendChoice, FileSet, GenerationRecipe, Metric, Modality, PassageId, QueryVector, Scored,
+    UnitFilter, UnitRef,
 };
 use seeky_store::{FLAT_INT8_MMAP, Store, WriteCommand};
 
@@ -150,6 +150,71 @@ fn flat_int8_mmap_rescore_matches_exact_f32_top_k() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn flat_int8_mmap_many_commits_compact_and_old_snapshot_keeps_serving()
+-> Result<(), Box<dyn std::error::Error>> {
+    // SPEC-0006-R9/R16/R43: segment-count compaction bounds file handles, an
+    // old pinned snapshot keeps its mappings, and the new snapshot serves too.
+    let dimension = 8;
+    let (test_dir, store, units) = seed_flat(dimension, 4)?;
+    let query_values = vector(999, dimension as usize);
+    let old_snapshot = store.read()?;
+    let old_index = old_snapshot.vector(Modality::Text)?.expect("flat");
+    let query = QueryVector {
+        space_key: &old_index.space().space_key,
+        values: &query_values,
+    };
+    let before = old_index.search(&query, UnitFilter::All, 4)?;
+    assert_eq!(before.len(), 4);
+
+    let generation = old_snapshot.text().expect("generation").generation;
+    for step in 0..64_u64 {
+        let values = vector(10_000 + step as usize, dimension as usize);
+        store
+            .writer()
+            .submit(WriteCommand::CommitEmbeddings {
+                generation,
+                entries: vec![embedded(
+                    UnitRef::Passage(units[0].0),
+                    &format!("rewrite-{step}"),
+                    values,
+                )],
+                jobs_done: Vec::new(),
+            })?
+            .wait()?;
+    }
+    let after = old_index.search(&query, UnitFilter::All, 4)?;
+    assert_eq!(
+        before.iter().map(|hit| hit.unit).collect::<Vec<_>>(),
+        after.iter().map(|hit| hit.unit).collect::<Vec<_>>(),
+        "a pinned old snapshot keeps serving after compaction"
+    );
+
+    let components = test_dir.data_dir().join("index").join("components");
+    let mut segment_count = None;
+    for entry in std::fs::read_dir(&components)? {
+        let path = entry?.path().join("MANIFEST.json");
+        if path.is_file() {
+            let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+            segment_count = Some(manifest["segments"].as_array().expect("segments").len());
+        }
+    }
+    let segment_count = segment_count.expect("component manifest");
+    assert!(
+        segment_count <= 16,
+        "sequential commits compact instead of creating unbounded segments: {segment_count}"
+    );
+
+    let new_snapshot = store.read()?;
+    let new_index = new_snapshot.vector(Modality::Text)?.expect("flat");
+    let new_query = QueryVector {
+        space_key: &new_index.space().space_key,
+        values: &query_values,
+    };
+    assert_eq!(new_index.search(&new_query, UnitFilter::All, 4)?.len(), 4);
+    Ok(())
+}
+
+#[test]
 fn flat_int8_mmap_conformance_sorted_bounded_deterministic()
 -> Result<(), Box<dyn std::error::Error>> {
     // SPEC-0006-R21.
@@ -271,6 +336,124 @@ fn flat_int8_mmap_corrupt_files_trigger_rebuild_from_cache()
         5,
     )?;
     assert!(!hits.is_empty());
+    Ok(())
+}
+
+#[test]
+fn flat_int8_mmap_rebuild_streams_20k_vectors() -> Result<(), Box<dyn std::error::Error>> {
+    // Scale guard for the review's C4: a 20k-row rebuild must stream in bounded
+    // batches and leave one compact, searchable component.
+    let dimension = 8_u32;
+    let rows = 20_000_usize;
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    store.ensure_text_generation(flat_recipe(dimension))?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    let root_id = add_root(&store, &root)?;
+    let path = root.join("big.txt");
+    let content = "synthetic rebuild source";
+    std::fs::write(&path, content)?;
+    let passages = (0..rows)
+        .map(|ordinal| {
+            let text = format!("passage {ordinal}");
+            seeky_store::PassageRecord {
+                ordinal: ordinal as i64,
+                text,
+                page: None,
+                start: 0,
+                end: content.len() as i64,
+                token_len: Some(1),
+                locator: None,
+                heading_path: None,
+            }
+        })
+        .collect();
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: seeky_store::FileRecord {
+                root_id: root_id.clone(),
+                path,
+                title: "big".into(),
+                ext: "txt".into(),
+                size: content.len() as i64,
+                modified: 0,
+                modified_ns: 0,
+                file_key: None,
+                language: Some("en".into()),
+                content: content.into(),
+            },
+            passages,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    let snapshot = store.read()?;
+    let file = snapshot
+        .file_ids_under_path(&root_id, &root.join("big.txt"))?
+        .into_iter()
+        .next()
+        .expect("file");
+    let stored = snapshot.passages_for_file(file)?;
+    assert_eq!(stored.len(), rows);
+    let generation = snapshot.text().expect("text generation").generation;
+    let entries = stored
+        .iter()
+        .enumerate()
+        .map(|(row, passage)| {
+            embedded(
+                UnitRef::Passage(PassageId(passage.id)),
+                &format!("passage-{}", passage.id),
+                vector(row, dimension as usize),
+            )
+        })
+        .collect();
+    store
+        .writer()
+        .submit(WriteCommand::CommitEmbeddings {
+            generation,
+            entries,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    drop(snapshot);
+    let location: String = raw(&test_dir).query_row(
+        "SELECT location FROM index_instances WHERE backend = ?1",
+        [FLAT_INT8_MMAP],
+        |row| row.get(0),
+    )?;
+    let directory = test_dir.data_dir().join("index").join(location);
+    std::fs::remove_dir_all(&directory)?;
+    store.shutdown()?;
+    let store = open(&test_dir)?;
+    assert!(!store.read()?.dense_available(), "the component is invalid");
+    store.rebuild_invalid_instances()?;
+
+    let snapshot = store.read()?;
+    assert!(snapshot.dense_available(), "the rebuild restores the index");
+    let index = snapshot.vector(Modality::Text)?.expect("flat");
+    let hits = index.search(
+        &QueryVector {
+            space_key: &index.space().space_key,
+            values: &vector(7, dimension as usize),
+        },
+        UnitFilter::All,
+        10,
+    )?;
+    assert_eq!(hits.len(), 10);
+    let mut manifests = 0;
+    for entry in std::fs::read_dir(test_dir.data_dir().join("index").join("components"))? {
+        let path = entry?.path().join("MANIFEST.json");
+        if path.is_file() {
+            manifests += 1;
+            let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+            assert!(
+                manifest["segments"].as_array().expect("segments").len() <= 16,
+                "a 20k rebuild left many segments"
+            );
+        }
+    }
+    assert_eq!(manifests, 1);
     Ok(())
 }
 

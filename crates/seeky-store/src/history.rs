@@ -744,6 +744,39 @@ pub(crate) fn checkpoint_truncate(conn: &Connection) {
     checkpoint(conn, Checkpoint::Truncate);
 }
 
+/// Rewrite only the history table after a deletion.
+///
+/// `secure_delete` zeroes the deleted row and every page freed by dropping the
+/// old table. Rebuilding this small table therefore removes the byte image
+/// without vacuuming the whole corpus database (the old shutdown path did).
+pub(crate) fn rebuild_storage(conn: &Connection) -> Result<()> {
+    conn.execute_batch("PRAGMA secure_delete = ON;")
+        .map_err(sqlite_to_store_error)?;
+    let result = conn
+        .execute_batch(
+            "BEGIN IMMEDIATE;
+             CREATE TABLE search_history_compact (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               query TEXT NOT NULL,
+               filters_json TEXT NOT NULL,
+               recorded_at_ms INTEGER NOT NULL
+             );
+             INSERT INTO search_history_compact(id, query, filters_json, recorded_at_ms)
+               SELECT id, query, filters_json, recorded_at_ms FROM search_history;
+             DROP TABLE search_history;
+             ALTER TABLE search_history_compact RENAME TO search_history;
+             CREATE INDEX idx_search_history_recorded_at
+               ON search_history(recorded_at_ms, id);
+             COMMIT;",
+        )
+        .map_err(sqlite_to_store_error);
+    if result.is_err() {
+        let _ = conn.execute_batch("ROLLBACK");
+    }
+    let _ = conn.execute_batch("PRAGMA secure_delete = OFF;");
+    result
+}
+
 /// Age, cap, malformed-row, and disabled-key retention before the writer starts.
 pub(crate) fn retain_on_open(conn: &Connection) -> Result<bool> {
     if FAIL_OPEN.with(|cell| cell.replace(false)) {
