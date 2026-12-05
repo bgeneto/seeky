@@ -1,0 +1,356 @@
+# Prune deleted files' embedding cache and keep watched renames and moves in place
+
+- **Status:** draft
+- **Owner:** unassigned
+- **Approved:**
+- **Updated:** 2026-12-05
+- **Branch:** plan/2026-12-05-deleted-file-cache-and-rename-reuse
+- **Records:** new ADR-0065 (embedding-cache retention after deletion; number
+  confirmed at merge, ADR-0064 is taken by the unmerged memory-pressure plan);
+  SPEC-0006 amendment (cache garbage collection by reference, schema step);
+  SPEC-0007 amendment (new R51 cache orphan sweep, new R52 watcher rename
+  pairing, R23 test list strengthened, R28 unchanged). Requirement numbers
+  confirmed at merge (R50 is taken by the unmerged memory-pressure plan).
+
+## Current state
+
+- **Next:** get this plan reviewed and approved (AGENTS.md §4.3 step 2). After
+  approval: S1.1, write ADR-0065 and the SPEC-0006/SPEC-0007 amendments.
+- **Work in progress:** none
+- **Verify before continuing:** `cargo test -p seeky-store --test embedding_cache && cargo test -p seeky-engine --test embedding_cache`
+- **Notes for the next agent:** Read the "Context" evidence first; the live
+  watcher never emits `ChangeKind::Renamed` today, so the R23 test
+  (`rename_keeps_vectors`) only covers the scheduler's synthetic path. Before
+  S2.2, record what `notify` 9 actually emits for renames and moves on Windows
+  (S2.1); do not assume `RenameMode::Both`.
+
+## Context and goal
+
+Two gaps in how deletions and moves reach the index (traced 2026-12-05):
+
+1. **Cache rows of deleted files are never pruned.** A watched deletion runs
+   `WriteCommand::RemovePath` (`crates/seeky-store/src/writer.rs`, the
+   `RemovePath` arm) which calls `delete_file` per file. `delete_file_with`
+   removes OCR rows, lexical entries, passage and visual vectors, the file row
+   (passages and visual units by cascade), and queues outbox deletes for
+   external instances, so **search is correct**: nothing of a deleted file is
+   returned. But `delete_file` passes `removed_embed_keys = None`, so
+   `prune_removed_embedding_cache` runs only for `RemoveRoot`. The other cache
+   collection is by whole space (`generations.rs`, `DELETE FROM embedding_cache
+   WHERE space_key NOT IN …`). Every deleted or edited-away passage leaves its
+   `embedding_cache` row (vector BLOB of `dimension` floats) on disk forever,
+   so the store grows with churn. `prune_removed_embedding_cache` itself loads
+   every `vector_entries` row into memory, which is acceptable once per root
+   removal and not per file; `vector_entries` has no index on `embed_key`.
+2. **Watched renames and moves are a delete plus a create.**
+   `collect_watch_changes` (`crates/seeky-engine/src/engine.rs`) maps every
+   rename (`RenameMode::Both`, `From`, `Any`, `Other`, `To`) to `Remove(old)`
+   plus `Upsert(new)`, so `ChangeKind::Renamed` is never produced by the live
+   watcher. The old row is deleted (with its OCR provenance) and the new path
+   gets a new `FileId` and is **extracted, chunked, and — for scanned
+   documents — OCR'd again**; only the embeddings are free, through the cache.
+   A folder rename deletes every file under it and rescans the folder. This
+   contradicts SPEC-0007-R23 ("without changing its `FileId`, without
+   re-extracting or re-chunking it"), which is marked Implemented because its
+   named test drives the scheduler with a synthetic `Renamed` event and only
+   counts embedded passages. Reconcile does keep the `FileId`
+   (`apply_renames`, `RenameFile`) but only where `FileKey::of_metadata`
+   returns an identity, which is Unix only; on Windows reconcile is also
+   delete plus create (SPEC-0007-R28, as specified).
+3. Moving between **two indexed roots** is a `Remove` from one root's watcher
+   and an `Upsert` from the other's; the result is the same as item 2. No
+   duplicate entries remain: the delete removes the old row; for at most one
+   watcher batch both paths can be returned by search.
+
+Fixing item 1 naively (prune immediately on delete) breaks the zero-embedding
+guarantee of item 2's fallback, because the delete commits before the create
+is embedded. The two fixes therefore land together, with a grace period.
+
+**Goal:** a deleted file's cache rows are reclaimed after a bounded grace
+period unless another unit references them again; a watched rename or move of
+an unchanged file or folder — inside one root or between two indexed roots —
+keeps its `FileId`, passages, vectors, and OCR results and costs no
+extraction, no OCR, and no embedding; every unpaired case still falls back to
+the existing delete plus create with zero embeddings.
+
+## Scope and non-scope
+
+- In scope:
+  - A cache-orphan record written when a unit's vector entries are deleted
+    (file delete, re-chunk of a modified file, root removal), and a bounded
+    sweep that deletes orphaned `embedding_cache` rows no vector entry
+    references after the grace period; a one-time backfill sweep for orphans
+    that already exist in upgraded stores.
+  - An index on `vector_entries (instance_id, embed_key)` so the reference
+    check is a lookup, not a table scan.
+  - Watcher-side rename pairing (`RenameMode::Both`, adjacent `From`/`To`,
+    `notify` tracker ids where present) into a path-preserving rename for
+    files and folders inside one root.
+  - Cross-root moves between two indexed roots, paired inside one watcher
+    batch by file name plus signature, moving the file row to the new root.
+  - Keeping pending jobs consistent across a rename (old keys settled, new
+    keys re-armed, signature guard makes them no-ops).
+- Not in scope:
+  - A Windows `FileKey` (volume and file index). It needs an FFI call through
+    an audited `unsafe` module or the `windows` crate and changes reconcile
+    behaviour on Windows; it is Open question 3 and a follow-up plan.
+  - Reusing OCR results by content for copies (only renames keep OCR here).
+  - A size cap or LRU for the embedding cache; the orphan sweep removes only
+    unreferenced rows. A cap is a separate ADR if store growth from
+    referenced rows ever matters.
+  - Any UI change. The index status may report renamed counts through the
+    existing scope tracker summary only if it already has a field for it.
+
+## Approach and rejected alternatives
+
+### Cache orphans (Wave 1)
+
+- New table `embedding_cache_orphans (space_key TEXT, embed_key BLOB,
+  orphaned_at INTEGER, PRIMARY KEY (space_key, embed_key)) WITHOUT ROWID`
+  and index `idx_vector_entries_embed_key ON vector_entries (instance_id,
+  embed_key)`, added by one schema step (next free `user_version`; upgrade
+  test and idempotence test).
+- `delete_unit_vectors_tracked` already returns the removed `(instance_id,
+  embed_key)` pairs; every caller passes a collector and the writer upserts
+  them into `embedding_cache_orphans` (`INSERT … ON CONFLICT DO UPDATE SET
+  orphaned_at = excluded.orphaned_at`) in the same transaction. `RemoveRoot`
+  keeps its immediate prune and moves to the indexed reference check.
+- A sweep `WriteCommand::SweepCacheOrphans { older_than_ms, limit }` deletes,
+  per orphan row older than the grace period, the cache row when no
+  `vector_entries` row of an instance in that space has the `embed_key`, and
+  drops the orphan row in both cases. Bounded at `limit` rows (provisional
+  1,000) per transaction so the single writer is never held long; it reruns
+  while rows remain. The scheduler issues it when the semantic lane is idle,
+  after reconcile finishes, and at most once per grace interval otherwise.
+- Grace period: provisional **24 hours** (ADR-0065). Long enough for the
+  delete-first order of an unpaired move, a cut and paste done in two steps,
+  and an app restart between them; short enough that churn cannot accumulate.
+- Backfill: the schema step does not scan. The first sweep after upgrade runs
+  a one-time anti-join pass in bounded batches over `embedding_cache` rows
+  with no referencing vector entry, marked done in the store's metadata.
+
+Rejected:
+
+- *Prune immediately on delete* (call `prune_removed_embedding_cache` from
+  `RemovePath`): the delete of an unpaired move commits before the create is
+  embedded, so the move would embed every passage again (breaks I5 and
+  SPEC-0007-R28's zero-embedding clause). It also scans all vector entries
+  per delete.
+- *Reference count column on `embedding_cache`*: every commit, re-chunk, and
+  generation change must keep it exact; a missed path leaks or, worse, drops
+  a live row. The orphan record is advisory and the sweep re-checks the truth.
+- *Periodic full anti-join only, no orphan table*: `created_at` is the
+  creation time, not the time a row lost its last reference, so a long-lived
+  row orphaned seconds ago would be swept at once; and a full scan of a large
+  store on a timer costs I/O for nothing.
+
+### Watched renames and moves (Waves 2 and 3)
+
+- `collect_watch_changes` gains a watch-side `Rename { from }` kind. It is
+  produced from `RenameMode::Both` (two paths), from `RenameMode::Any` or
+  `Other` with two paths, and by pairing a `From` with the next `To` of the
+  same root in the same batch (and the same `notify` tracker id when the
+  backend sets one). Anything unpaired keeps today's mapping. Coalescing per
+  path keeps its current last-event-wins rule; a later `Remove` or `Upsert`
+  of either path cancels the pairing and both fall back.
+- `process_watch_batch` emits `ChangeKind::Renamed { from }`; for a folder it
+  emits one renamed-prefix event instead of a rescan.
+- The scheduler's `Renamed` arm checks the stored row at `from`: when it
+  exists and the new path's `(size, modified_ns)` equals the stored signature
+  and the new path is accepted by the ingress gate (R40), it submits
+  `RenameFile` (existing; keeps `FileId`, passages, vectors, OCR rows,
+  updates title, ext, and filename entry), settles the old path's pending jobs
+  as `Skipped { Vanished }`, and re-arms the new path's jobs (the fast lane's
+  signature guard makes them no-ops; the semantic lane hits the cache).
+  Otherwise it does today's `remove_path` plus `accept_path`.
+- Folders: a new `WriteCommand::RenamePrefix { root_id, from, to }` rewrites
+  `rel_path` and `path` for every file row under the prefix in one
+  transaction, then the scheduler stats and re-arms each file (files whose
+  signature changed get a modify job). If the destination already has rows
+  (a rename over an existing indexed path), those rows are deleted first.
+- Cross-root moves (Wave 3): a `Remove` in root A and an `Upsert` in root B
+  in the same batch, with the same file name and the new path's signature
+  equal to A's stored signature, become `WriteCommand::MoveFile { id,
+  root_id, rel_path, path }`. It changes `root_id` and updates per-root
+  coverage counts in the same transaction. Ambiguous matches (two candidates)
+  are not paired.
+
+Rejected:
+
+- *Keep delete plus create and rely on the cache*: already the behaviour;
+  repeats extraction and OCR for every moved file and every file of a renamed
+  folder, and changes the `FileId`, which R23 forbids.
+- *Pair by content hash at extraction time*: it needs the extraction this
+  plan exists to avoid.
+- *Pair across batches*: needs a pending-delete buffer and delays deletions
+  from search; the cache fallback already covers delete-then-create across
+  batches at zero embeddings once Wave 1 keeps the rows for the grace period.
+
+### Records this changes
+
+- SPEC-0006 §4.2 (`embedding_cache` "garbage collection by space"): amended
+  to add reference-based collection and the orphan table.
+- SPEC-0007-R23: text unchanged; its named tests gain
+  `watched_rename_keeps_file_id_and_skips_extraction` and
+  `watched_folder_rename_keeps_every_file_id`, which drive the real watcher
+  mapping. Its status is corrected by D1 below until Wave 2 lands.
+- New SPEC-0007 requirements R51 (orphan record and sweep, grace from
+  ADR-0065) and R52 (watcher rename pairing and cross-root move).
+- ADR-0065 sets the grace period and the sweep bounds (a default).
+
+## Waves
+
+### Wave 1 — Records and cache-orphan sweep
+
+Gate: I5 (0 passages re-embedded on rename/move), I4, R3 (sweep memory),
+S5 (search latency while sweeping); `cargo test --workspace`.
+
+- [ ] S1.1 Write ADR-0065 and the SPEC-0006 / SPEC-0007 (R51, R52, R23
+  tests) amendments with their §6.1 test names; get them accepted (ADR-0029)
+- [ ] S1.2 Schema step: `embedding_cache_orphans` and
+  `idx_vector_entries_embed_key`; upgrade and idempotence tests
+- [ ] S1.3 Record orphans on every vector-entry delete (file delete,
+  re-chunk, root removal) in the same transaction
+- [ ] S1.4 `SweepCacheOrphans` writer command with the indexed reference
+  check and the bounded batch; `RemoveRoot` uses the same check
+- [ ] S1.5 Scheduler issues the sweep (idle semantic lane, after reconcile,
+  once per grace interval) and the one-time backfill pass
+
+**Acceptance:** after a deletion and the grace period, the deleted file's
+unshared cache rows are gone and shared rows stay; a delete followed by a
+create of the same content within the grace period embeds nothing; the sweep
+holds the writer for at most one bounded batch; upgraded stores reclaim
+pre-existing orphans.
+**Tests:** store `deleted_file_cache_rows_are_pruned_after_grace`,
+`shared_cache_row_survives_deletion_of_one_copy`,
+`orphan_referenced_again_is_not_pruned`, `orphan_sweep_is_bounded_per_batch`,
+`orphan_sweep_is_idempotent`, `backfill_sweep_reclaims_preexisting_orphans`;
+migration `schema_upgrade_adds_cache_orphans_and_embed_key_index` (upgrade
+from the previous `user_version`, run twice); property
+`sweep_never_deletes_a_referenced_cache_row`; engine
+`delete_then_create_within_grace_embeds_nothing` (SPEC-0007-R28, R51).
+
+### Wave 2 — Watched renames inside one root
+
+Gate: I5, I4; `cargo test --workspace`.
+
+- [ ] S2.1 Characterize `notify` 9 rename events per platform (file rename,
+  move to a sibling folder, folder rename) into fixtures for
+  `collect_watch_changes` unit tests; record findings in Decisions
+- [ ] S2.2 Pair renames in `collect_watch_changes` (Both, Any/Other with two
+  paths, adjacent From/To, tracker ids) into a watch-side `Rename`
+- [ ] S2.3 Scheduler `Renamed` arm: signature-checked `RenameFile`, job
+  settlement and re-arm, fallback to remove plus accept
+- [ ] S2.4 `RenamePrefix` writer command and folder rename handling,
+  including rename over an existing indexed path
+
+**Acceptance:** renaming or moving an unchanged file inside a root keeps its
+`FileId`, OCR rows, passages, and vectors, runs zero extractions, zero OCR
+pages, and zero embeddings; a folder rename does the same for every file
+under it; a renamed file whose content also changed gets exactly one modify
+job; a rename to an unaccepted extension removes the file.
+**Tests:** unit `watcher_rename_pair_maps_to_renamed`,
+`unpaired_rename_from_falls_back_to_remove`,
+`later_remove_cancels_rename_pairing`; integration (counting extractor and
+embedder) `watched_rename_keeps_file_id_and_skips_extraction` (SPEC-0007-R23),
+`watched_folder_rename_keeps_every_file_id` (R23, R52),
+`renamed_with_changed_signature_gets_one_modify_job`,
+`rename_to_unaccepted_extension_removes_the_file` (R40, R42),
+`rename_over_existing_indexed_path_replaces_it`,
+`renamed_ocr_file_keeps_ocr_rows`; existing `rename_keeps_vectors` and
+`move_keeps_vectors` pass unchanged.
+
+### Wave 3 — Moves between indexed roots
+
+Gate: I5; `cargo test --workspace`.
+
+- [ ] S3.1 `MoveFile` writer command (root change, per-root coverage counts)
+  with store tests
+- [ ] S3.2 Cross-root pairing in the watcher batch by name plus signature,
+  refusing ambiguous matches; scheduler wiring
+
+**Acceptance:** moving an unchanged file from one indexed root to another
+keeps its `FileId` and runs no extraction or embedding; both roots' coverage
+counts are right afterwards; ambiguous or changed files fall back to delete
+plus create with zero embeddings.
+**Tests:** store `move_file_updates_root_and_coverage`; integration
+`cross_root_move_keeps_file_id`, `ambiguous_cross_root_move_falls_back`,
+`cross_root_move_into_excluded_path_removes_the_file`.
+
+### Wave 4 — Evidence and close
+
+- [ ] S4.1 `seeky-bench` I4/I5 run and a store-size churn measurement
+  (delete and re-create a corpus share, before and after the sweep); report
+  under `docs/benchmarks/results/`
+- [ ] S4.2 Spec requirement statuses to Implemented, CHANGELOG entry (in the
+  PR description, §4.6), manual Windows Explorer check (rename, move between
+  folders and roots, cut and paste) queued in the maintainer queue
+
+**Acceptance:** I5 = 0 passages, I4 holds, report committed; store size
+after churn plus grace returns to within the report's stated tolerance of the
+pre-churn size.
+**Tests:** the benchmark report; `python tools/spec-tests/spec_tests.py --check`.
+
+## Affected files and modules
+
+- `crates/seeky-store`: `schema.rs` (schema step), `writer.rs` (orphan
+  record, `SweepCacheOrphans`, `RenamePrefix`, `MoveFile`, `RemoveRoot`
+  reference check), `generations.rs` (space GC also clears orphan rows),
+  tests `embedding_cache.rs`, `migration.rs`, `writer.rs`, `reconcile.rs`.
+- `crates/seeky-engine`: `engine.rs` (`collect_watch_changes`,
+  `process_watch_batch`), `indexing/scheduler.rs` (`Renamed` arm, sweep
+  trigger), `indexing/mod.rs` (event docs), tests `embedding_cache.rs`,
+  `indexing_pipeline.rs`, new `watched_renames.rs`.
+- `docs/adr/0065-*.md`, `docs/adr/README.md` (index edit proposed in the PR),
+  `docs/specs/SPEC-0006-*.md`, `docs/specs/SPEC-0007-*.md`,
+  `docs/benchmarks/results/`.
+- **Public contracts (§4.2):** SQLite schema (new table, new index, new
+  `user_version`; existing stores upgrade forward, an older app refuses the
+  newer store as today). Behaviour: `FileId` now survives watched renames and
+  cross-root moves (callers holding a `FileId` see the same id at the new
+  path). No Tauri command, event payload, setting, or `Engine` API changes.
+- Overlap: the memory-pressure plan touches `indexing/scheduler.rs` and the
+  SPEC-0007 header; land after it merges or rebase on it.
+
+## Risks and rollback
+
+- **Wrong pairing** (two different files paired as a rename): guarded by the
+  signature check, the same-batch rule, and refusing ambiguous cross-root
+  matches; a wrong pairing would show stale content at the new path until the
+  next modify. Test `ambiguous_cross_root_move_falls_back`.
+- **Sweep deletes a live row**: impossible by construction (the sweep checks
+  references at delete time in the writer); the property test guards it. The
+  worst real case is a race with an in-flight lane lookup, which costs one
+  embedding, never a wrong vector.
+- **Writer stalls**: sweep batches are bounded; search never waits on the
+  writer.
+- **Rollback:** Waves 2 and 3 revert cleanly (behaviour returns to delete
+  plus create). Wave 1's schema step is forward-only; reverting the code
+  leaves an unused table and index, which the older code ignores.
+
+## Open questions
+
+| # | Question | Options | Recommendation | Blocks |
+|---|---|---|---|---|
+| 1 | Grace period for orphaned cache rows | 1 h; 24 h; 7 d | 24 h, provisional, in ADR-0065; revisit with the S4.1 churn report | S1.1 |
+| 2 | Is Wave 3 (cross-root moves keep `FileId`) worth the root-change path, or is the zero-embedding fallback enough? | Keep Wave 3; drop it | Keep: it saves extraction and OCR for scanned documents moved between roots | S3.1 |
+| 3 | Add a Windows `FileKey` so reconcile also recognizes renames on Windows | Follow-up plan; never | Follow-up plan, once this one lands | none |
+
+## Decisions
+
+### D1 — SPEC-0007-R23 is marked Implemented but the live watcher does not meet it (2026-12-05)
+
+- By: llm:claude-opus-5-5
+- Options: correct R23's status now in this plan's S1.1 amendment; leave it
+  until Wave 2 lands
+- Chosen: S1.1 sets R23 to "Partially implemented (scheduler path only;
+  watcher pairing in this plan)", and S2.4 sets it back to Implemented with
+  the new tests, because §3 says the higher document wins and the record
+  must be true
+- Revert: restore the status line
+
+## Log
+
+- 2026-12-05 — llm:claude-opus-5-5 — plan written after tracing deletion and
+  rename handling (writer `RemovePath`, `collect_watch_changes`, reconcile
+  `apply_renames`).
