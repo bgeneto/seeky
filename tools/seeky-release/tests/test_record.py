@@ -62,8 +62,8 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(record["version"], support.VERSION)
         self.assertEqual(record["tag"], f"v{support.VERSION}")
         self.assertEqual(len(record["commit"]), 40)
-        self.assertEqual(len(record["builds"]), 5)
-        self.assertEqual(len(record["artifacts"]), 7)
+        self.assertEqual(len(record["builds"]), 4)
+        self.assertEqual(len(record["artifacts"]), 6)
         M.validate_record(record)
 
     def test_release_record_is_deterministic(self) -> None:
@@ -340,7 +340,7 @@ class RecordTest(unittest.TestCase):
             self.assertEqual(signature["certificate"]["not_after"], "2027-06-30")
             kind = "authenticode" if artifact["os"] == "windows" else "apple-developer-id"
             self.assertEqual(signature["kind"], kind)
-        self.assertEqual(signed, 5)
+        self.assertEqual(signed, 4)
 
         self.write_signatures(support.signed_signatures(not_after="2026-11-28"))
         with self.assertRaises(M.ReleaseError) as caught:

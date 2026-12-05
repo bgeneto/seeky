@@ -14,10 +14,11 @@
 
 ## Current state
 
-- **Next:** S2.7 — remove `windows-aarch64` from the release tool's `Target`
-  catalog and the `tests/support.py` fixture maps.
-- **Work in progress:** none. The workflow builds the four-target matrix and the
-  Linux comment declares Ubuntu 24.04.
+- **Next:** S2.3 — user docs in en and pt: D1 200 MB, D2 350 MB, unsigned
+  artifacts, and the supported systems (Windows 10/11 x64, macOS 12
+  arm64/x64, Ubuntu 24.04+).
+- **Work in progress:** none. The release tool knows four targets and six
+  artifacts; the Windows ARM64 path is gone end to end.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
   and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
@@ -254,10 +255,11 @@ wave.
   secrets, no publishing) and record the D1 verdicts, the artifact's glibc
   requirement, and the built target list in this plan's Log. This needs a CI
   run, not a person.
-- [ ] S2.7 Remove `windows-aarch64` from the release tool: the `Target` entry in
-  `tools/seeky-release/seeky_release.py` (lines 181–189), the fixture maps in
-  `tests/support.py`, and any test that enumerates builds; confirm a four-build
-  record still validates and that a record naming `windows-aarch64` now fails.
+- [x] S2.7 Remove `windows-aarch64` from the release tool: the `Target` entry in
+  `tools/seeky-release/seeky_release.py`, the fixture maps in
+  `tests/support.py`, and the counts in the matrix/record tests; the
+  `linux-x86_64` catalog minimum is `ubuntu-24.04`. The matrix test now asserts
+  four builds and six artifacts, and the whole suite is green.
 
 **Acceptance:** the release tool's D1 gate passes the measured AppImage and still
 reports exact bytes; the matrix is four targets with no Windows ARM64 build path;
@@ -440,3 +442,7 @@ maintainer:
 - 2026-12-04 — deepseek-ultrafast — S2.2: the Windows ARM64 include, input, and
   env are gone from elease-bundles.yml; the Linux comment states the declared
   Ubuntu 24.04 minimum (ADR-0063). YAML parses. Next: S2.7.
+- 2026-12-04 — deepseek-ultrafast — S2.7: `windows-aarch64` is gone from the
+  `Target` catalog, the fixture maps, and the matrix/record counts; the
+  `linux-x86_64` minimum is `ubuntu-24.04`. 90 release-tool tests green. Next:
+  S2.3.

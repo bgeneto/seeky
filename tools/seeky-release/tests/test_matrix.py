@@ -80,10 +80,9 @@ class BundleConfigurationTest(unittest.TestCase):
 
         expected = {
             ("windows", "x86_64"): ("10.0.17763", ["webview2-evergreen"]),
-            ("windows", "aarch64"): ("10.0.22000", ["webview2-evergreen"]),
             ("macos", "aarch64"): ("12.0", []),
             ("macos", "x86_64"): ("12.0", []),
-            ("linux", "x86_64"): ("ubuntu-22.04", ["libwebkit2gtk-4.1-0", "libgtk-3-0"]),
+            ("linux", "x86_64"): ("ubuntu-24.04", ["libwebkit2gtk-4.1-0", "libgtk-3-0"]),
         }
         with tempfile.TemporaryDirectory(prefix="seeky-matrix-") as tmp:
             fixture = support.build_fixture(Path(tmp) / "tree")
@@ -154,7 +153,6 @@ class ArtifactMatrixTest(unittest.TestCase):
         expected = {
             ("windows", "x86_64", "msi"),
             ("windows", "x86_64", "nsis"),
-            ("windows", "aarch64", "nsis"),
             ("macos", "aarch64", "dmg"),
             ("macos", "x86_64", "dmg"),
             ("linux", "x86_64", "appimage"),
