@@ -11,6 +11,7 @@ import {
   type Unsubscribe,
 } from "../api/desktop.ts";
 import type {
+  EmissionStage,
   FilterKind,
   MetadataFilter,
   StartSearchRequest,
@@ -35,12 +36,20 @@ import {
 import {
   applyHistoryCommit,
   dwellDelay,
+  filtersKey,
   initialHistoryCommit,
   type AdmissionMode,
   type HistoryCommitEvent,
   type HistoryRecordRequest,
 } from "./historyCommit.ts";
 import { browserDwellScheduler, type DwellScheduler } from "./historyDwell.ts";
+import {
+  initialLiveSubmitState,
+  markLiveDispatched,
+  planLiveSubmit,
+  resetLiveDispatch,
+  type LiveInputKind,
+} from "./liveSubmit.ts";
 import {
   isTurnOffDialogOpen,
   knownHistoryEnabled,
@@ -80,17 +89,23 @@ export const DEFAULT_SEARCH_LIMIT = 24;
 export type SearchControllerOptions = {
   limit?: number;
   pageSize?: number;
-  /** Injected clock for dwell timing (R75); defaults to `Date.now`. */
+  /** Injected clock for dwell and live-submit timing (R23, R75); defaults to `Date.now`. */
   nowMs?: () => number;
-  /** Injected timer for dwell scheduling (R75); defaults to `browserDwellScheduler`. */
+  /** Injected timer for dwell and live-submit scheduling (R23, R75); defaults to `browserDwellScheduler`. */
   schedule?: DwellScheduler;
+  /** Whether progressive reranking is currently enabled (for two-tier live gating). */
+  isRerankEnabled?: () => boolean;
 };
 
 export interface SearchController {
   getState(): SearchState;
   subscribe(listener: () => void): Unsubscribe;
-  /** A keystroke: no session starts (R23). */
+  /** Programmatic draft update: starts no session (R23). */
   setDraft(draft: string): void;
+  /** Live user input: updates the draft and runs the adaptive live-submit scheduler (R23 v0.20). */
+  inputDraft(draft: string, kind?: LiveInputKind): void;
+  /** Clears live-submit deduplication memory (e.g. after toggling reranking). */
+  invalidateLiveCache(): void;
   /** An explicit submit; supersedes the previous session (R22, R23). */
   submit(): Promise<void>;
   /** Retries the last failed query, on the user's explicit action (R27). */
@@ -167,9 +182,13 @@ export function createSearchController(
   let unlisten: Unsubscribe | null = null;
   let unlistenGate: Unsubscribe | null = null;
   let cancelDwell: (() => void) | null = null;
+  let cancelLiveTimer: (() => void) | null = null;
+  let cancelUpgradeTimer: (() => void) | null = null;
   const nowMs = options.nowMs ?? (() => Date.now());
   const schedule = options.schedule ?? browserDwellScheduler;
+  const isRerankEnabled = options.isRerankEnabled ?? (() => false);
   let historyCommit = initialHistoryCommit();
+  let liveState = initialLiveSubmitState();
   const listeners = new Set<() => void>();
 
   function publish(next: SearchState) {
@@ -181,6 +200,13 @@ export function createSearchController(
   function clearDwellTimer() {
     cancelDwell?.();
     cancelDwell = null;
+  }
+
+  function clearLiveTimers() {
+    cancelLiveTimer?.();
+    cancelLiveTimer = null;
+    cancelUpgradeTimer?.();
+    cancelUpgradeTimer = null;
   }
 
   function rescheduleDwell() {
@@ -299,18 +325,27 @@ export function createSearchController(
     query: string,
     filters: MetadataFilter | null,
     mode: AdmissionMode,
+    stopAfter: EmissionStage | null = null,
   ): Promise<void> {
     if (stopped) return;
     const text = query.trim();
     if (text === "") return;
     const previousRun = state.status === "streaming" ? generation : null;
     const run = ++generation;
+    liveState = markLiveDispatched(
+      liveState,
+      text,
+      filtersKey(filters),
+      stopAfter,
+      nowMs(),
+    );
     publish(submitSearch(state, text, filters));
     commit({ type: "admitted", mode, sessionId: null, query: text, filters });
     const args: StartSearchRequest = {
       query: text,
       limit: options.limit ?? DEFAULT_SEARCH_LIMIT,
       filters,
+      ...(stopAfter !== null ? { stopAfter } : {}),
     };
     try {
       const admitted = await api.startSearch(args, (message) => {
@@ -368,8 +403,41 @@ export function createSearchController(
     }
   }
 
+  function dispatchLive(
+    stopAfter: EmissionStage | null,
+    upgradeAfterMs: number | null,
+  ): void {
+    if (stopped) return;
+    const query = state.draft.trim();
+    if (query === "") return;
+    const converted = draftFilter();
+    if (!converted.ok) return;
+    const filters = converted.filter;
+    void startSearch(query, filters, "auto", stopAfter);
+    if (stopAfter !== null && upgradeAfterMs !== null && isRerankEnabled()) {
+      const targetQuery = query;
+      const targetFilterKey = filtersKey(filters);
+      cancelUpgradeTimer?.();
+      cancelUpgradeTimer = schedule(() => {
+        cancelUpgradeTimer = null;
+        if (stopped || !isRerankEnabled()) return;
+        const latestQuery = state.draft.trim();
+        const latestFilter = draftFilter();
+        if (
+          latestQuery !== targetQuery ||
+          !latestFilter.ok ||
+          filtersKey(latestFilter.filter) !== targetFilterKey
+        ) {
+          return;
+        }
+        void startSearch(latestQuery, latestFilter.filter, "auto", null);
+      }, upgradeAfterMs);
+    }
+  }
+
   async function submit(): Promise<void> {
     if (stopped) return;
+    clearLiveTimers();
     const query = state.draft.trim();
     if (query === "") return;
     const converted = draftFilter();
@@ -377,17 +445,18 @@ export function createSearchController(
       publish(setFilterErrors(state, converted.errors));
       return;
     }
-    await startSearch(query, converted.filter, "submit");
+    await startSearch(query, converted.filter, "submit", null);
   }
 
   async function applyFilters(): Promise<void> {
     if (stopped) return;
+    clearLiveTimers();
     const converted = toMetadataFilter(state.filterDraft);
     if (!converted.ok) {
       publish(setFilterErrors(state, converted.errors));
       return;
     }
-    await startSearch(state.draft, converted.filter, "filters");
+    await startSearch(state.draft, converted.filter, "filters", null);
   }
 
   async function openHistory(): Promise<void> {
@@ -412,10 +481,11 @@ export function createSearchController(
 
   async function activateHistory(entry: SearchHistoryEntry): Promise<void> {
     if (stopped) return;
+    clearLiveTimers();
     publish(setDraft(state, entry.query));
     publish(setFilterDraftState(state, fromMetadataFilter(entry.filters)));
     const filters = hasFilterPredicates(entry.filters) ? entry.filters : null;
-    await startSearch(entry.query, filters, "replay");
+    await startSearch(entry.query, filters, "replay", null);
   }
 
   async function deleteHistoryEntry(id: string): Promise<boolean> {
@@ -491,6 +561,7 @@ export function createSearchController(
     },
     setDraft(draft) {
       if (stopped) return;
+      clearLiveTimers();
       publish(setDraft(state, draft));
       commit({
         type: "draft",
@@ -498,15 +569,57 @@ export function createSearchController(
         filters: currentDraftFilterOrNull(),
       });
     },
+    inputDraft(draft, kind = "typing") {
+      if (stopped) return;
+      clearLiveTimers();
+      publish(setDraft(state, draft));
+      const filter = currentDraftFilterOrNull();
+      commit({
+        type: "draft",
+        query: draft.trim(),
+        filters: filter,
+      });
+      const planned = planLiveSubmit(liveState, {
+        draft,
+        kind,
+        filtersKey: filtersKey(filter),
+        rerankEnabled: isRerankEnabled(),
+        nowMs: nowMs(),
+      });
+      liveState = planned.state;
+      switch (planned.intent.kind) {
+        case "none":
+          return;
+        case "cancel":
+          void cancel();
+          return;
+        case "run":
+          dispatchLive(planned.intent.stopAfter, planned.intent.upgradeAfterMs);
+          return;
+        case "schedule": {
+          const { delayMs, stopAfter, upgradeAfterMs } = planned.intent;
+          cancelLiveTimer = schedule(() => {
+            cancelLiveTimer = null;
+            dispatchLive(stopAfter, upgradeAfterMs);
+          }, delayMs);
+          return;
+        }
+      }
+    },
+    invalidateLiveCache() {
+      liveState = resetLiveDispatch(liveState);
+    },
     submit,
     async retry() {
       if (stopped || state.retry === null) return;
+      clearLiveTimers();
       const { query, filters } = state.retry;
       // The stored filter was already validated when it was sent.
-      await startSearch(query, filters, "retry");
+      await startSearch(query, filters, "retry", null);
     },
     async escape() {
       if (stopped) return;
+      clearLiveTimers();
       // R73: Escape closes the history list first before cancelling search.
       if (state.historyOpen) {
         closeHistory();
@@ -516,11 +629,16 @@ export function createSearchController(
         await cancel();
         return;
       }
-      if (state.draft !== "") publish(setDraft(state, ""));
+      if (state.draft !== "") {
+        liveState = resetLiveDispatch(liveState);
+        publish(setDraft(state, ""));
+      }
     },
     cancel,
     async clear() {
       if (stopped) return;
+      clearLiveTimers();
+      liveState = resetLiveDispatch(liveState);
       await cancel();
       publish(setDraft(state, ""));
       commit({ type: "draft", query: "", filters: currentDraftFilterOrNull() });
@@ -615,6 +733,8 @@ export function createSearchController(
     leave() {
       if (stopped) return;
       clearDwellTimer();
+      clearLiveTimers();
+      liveState = resetLiveDispatch(liveState);
       void cancel();
       publish(leaveSearch(state));
       generation += 1;
@@ -635,6 +755,7 @@ export function createSearchController(
       if (stopped) return;
       stopped = true;
       clearDwellTimer();
+      clearLiveTimers();
       // A session admitted before the teardown is no longer ours (R21).
       generation += 1;
       unlisten?.();

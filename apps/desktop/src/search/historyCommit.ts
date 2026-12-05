@@ -17,9 +17,9 @@ export const SEARCH_HISTORY_DWELL_MS = 2000;
 
 /**
  * How a session was admitted (R75). `submit`, `retry`, and `replay` record at
- * admission; `filters` records only through the dwell or an open/reveal.
+ * admission; `filters` and `auto` record only through the dwell or an open/reveal.
  */
-export type AdmissionMode = "submit" | "retry" | "replay" | "filters";
+export type AdmissionMode = "submit" | "retry" | "replay" | "filters" | "auto";
 
 /** The one session the policy is watching (R75, §5.14). */
 export type HistoryPending = {
@@ -202,6 +202,7 @@ export function applyHistoryCommit(
       const next: HistoryCommitState = { ...state, pending: confirmed };
       const recordsNow =
         confirmed.mode !== "filters" &&
+        confirmed.mode !== "auto" &&
         mayRecord(next) &&
         confirmed.query.trim() !== "";
       return recordsNow

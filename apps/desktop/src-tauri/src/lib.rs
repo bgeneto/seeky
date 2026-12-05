@@ -201,9 +201,13 @@ fn start_search(
     query: String,
     limit: Option<usize>,
     filters: Option<SearchFilters>,
+    stop_after: Option<String>,
     channel: Channel<SessionMessage>,
 ) -> Result<SessionId, String> {
-    let options = sessions::session_options(filters.map(SearchFilters::into_filter));
+    let options = sessions::session_options_with_stop_after(
+        filters.map(SearchFilters::into_filter),
+        sessions::parse_stop_after(stop_after.as_deref()),
+    );
     let session = sessions::begin(
         state.inner(),
         registry.inner().as_ref(),

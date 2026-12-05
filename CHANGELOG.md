@@ -20,6 +20,11 @@ lines, the oldest released versions move to
 
 ### Added
 
+- Adaptive intent-aware live search automatically submits queries as you type
+  using EWMA cadence scaling, immediate paste/drop submission, IME and
+  incomplete-syntax guards, two-tier `stop_after: "refined"` rerank gating
+  before settling into `Reranked`, and dwell-only history recording
+  ([plan](docs/plans/2026-12-05-adaptive-live-search/plan.md)).
 - A **Rerank** switch on the right side of the main Search toolbar toggles
   progressive reranking in sync with Settings and immediately re-runs the
   active search so reordered results update in place.

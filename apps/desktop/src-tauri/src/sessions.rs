@@ -17,9 +17,9 @@
 //! command wraps `Channel::send`.
 
 use seeky_engine::{
-    Engine, EngineError, FolderFilter, MetadataFilter, SearchMode, SearchOptions, SearchPoll,
-    SearchRequest, SearchSession, SearchSessionOptions, SessionId, SessionMessage, SessionOutcome,
-    Supersession,
+    Emission, Engine, EngineError, FolderFilter, MetadataFilter, SearchMode, SearchOptions,
+    SearchPoll, SearchRequest, SearchSession, SearchSessionOptions, SessionId, SessionMessage,
+    SessionOutcome, Supersession,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -119,7 +119,29 @@ impl SearchFilters {
 /// Interactive mode with the engine's supersession, telemetry off, and no
 /// `stop_after`: the engine, not the shell, supersedes the previous query
 /// (R33) and validates the request before it does (R27).
+#[cfg(test)]
 pub(crate) fn session_options(filters: Option<MetadataFilter>) -> SearchSessionOptions {
+    session_options_with_stop_after(filters, None)
+}
+
+/// Parses an optional wire stage name for `stop_after` (SPEC-0002-R28).
+/// Unknown values are ignored (`None`) so a newer client never breaks search.
+pub(crate) fn parse_stop_after(stage: Option<&str>) -> Option<Emission> {
+    match stage {
+        Some("instant") => Some(Emission::Instant),
+        Some("hybrid") => Some(Emission::Hybrid),
+        Some("refined") => Some(Emission::Refined),
+        Some("reranked") => Some(Emission::Reranked),
+        _ => None,
+    }
+}
+
+/// Interactive desktop session options with an optional stage ceiling
+/// (`stop_after`, SPEC-0002-R28) for two-tier adaptive live search.
+pub(crate) fn session_options_with_stop_after(
+    filters: Option<MetadataFilter>,
+    stop_after: Option<Emission>,
+) -> SearchSessionOptions {
     SearchSessionOptions {
         search: SearchOptions {
             mode: SearchMode::Interactive,
@@ -127,7 +149,7 @@ pub(crate) fn session_options(filters: Option<MetadataFilter>) -> SearchSessionO
             telemetry: false,
         },
         supersession: Supersession::CancelActiveInteractive,
-        stop_after: None,
+        stop_after,
     }
 }
 
@@ -909,6 +931,20 @@ mod tests {
     #[test]
     fn absent_filter_is_no_filter() {
         assert!(session_options(None).search.filters.is_none());
+    }
+
+    #[test]
+    fn session_options_accepts_optional_stop_after() {
+        assert_eq!(parse_stop_after(None), None);
+        assert_eq!(parse_stop_after(Some("instant")), Some(Emission::Instant));
+        assert_eq!(parse_stop_after(Some("hybrid")), Some(Emission::Hybrid));
+        assert_eq!(parse_stop_after(Some("refined")), Some(Emission::Refined));
+        assert_eq!(parse_stop_after(Some("reranked")), Some(Emission::Reranked));
+        assert_eq!(parse_stop_after(Some("unknown")), None);
+
+        let gated = session_options_with_stop_after(None, parse_stop_after(Some("refined")));
+        assert_eq!(gated.stop_after, Some(Emission::Refined));
+        assert_eq!(gated.supersession, Supersession::CancelActiveInteractive);
     }
 
     #[test]

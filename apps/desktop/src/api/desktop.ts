@@ -539,6 +539,7 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
         query: request.query,
         limit: request.limit,
         filters: request.filters,
+        ...(request.stopAfter != null ? { stopAfter: request.stopAfter } : {}),
         channel,
       });
       const id = normaliseSessionId(result);

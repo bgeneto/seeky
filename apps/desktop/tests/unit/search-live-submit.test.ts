@@ -1,0 +1,413 @@
+// Adaptive intent-aware live search and two-tier rerank gating
+// (SPEC-0014-R23 v0.20, SPEC-0014-R75). Every timer test uses an injected
+// deterministic clock and scheduler — zero wall-clock sleeps.
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import { createDesktopApi } from "../../src/api/desktop.ts";
+import type { SearchUpdate } from "../../src/api/types.ts";
+import { createSearchController } from "../../src/search/controller.ts";
+import { SEARCH_HISTORY_DWELL_MS } from "../../src/search/historyCommit.ts";
+import {
+  LIVE_SUBMIT_CONFIG,
+  initialLiveSubmitState,
+  isIncompleteQuery,
+  markLiveDispatched,
+  planLiveSubmit,
+} from "../../src/search/liveSubmit.ts";
+import { fakeDesktopTransport } from "./desktop-fixtures.ts";
+import { makeHit, makeUpdate } from "./search-fixtures.ts";
+
+type ScheduledTask = {
+  id: number;
+  runAt: number;
+  cancelled: boolean;
+  fn: () => void;
+};
+
+function createFakeClock(startMs = 1000) {
+  let now = startMs;
+  let nextId = 1;
+  const tasks: ScheduledTask[] = [];
+
+  function schedule(fn: () => void, delayMs: number): () => void {
+    const task: ScheduledTask = {
+      id: nextId++,
+      runAt: now + delayMs,
+      cancelled: false,
+      fn,
+    };
+    tasks.push(task);
+    return () => {
+      task.cancelled = true;
+    };
+  }
+
+  function advance(deltaMs: number): void {
+    const target = now + deltaMs;
+    while (true) {
+      const due = tasks
+        .filter((t) => !t.cancelled && t.runAt <= target)
+        .sort((a, b) => a.runAt - b.runAt || a.id - b.id)[0];
+      if (!due) break;
+      due.cancelled = true;
+      now = due.runAt;
+      due.fn();
+    }
+    now = target;
+  }
+
+  return {
+    nowMs: () => now,
+    schedule,
+    advance,
+    pendingCount: () => tasks.filter((t) => !t.cancelled).length,
+  };
+}
+
+describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
+  test("adaptive_cadence_scales_with_typing_speed", () => {
+    // Fast burst typing (60 ms between keys) builds a low EWMA and waits
+    // briefly for the burst pause; completing a word trims the delay.
+    let fast = initialLiveSubmitState();
+    let t = 1000;
+    for (const draft of ["qu", "qua", "quan", "quant", "quantu", "quantum"]) {
+      const res = planLiveSubmit(fast, {
+        draft,
+        kind: "typing",
+        filtersKey: "null",
+        rerankEnabled: false,
+        nowMs: t,
+      });
+      fast = res.state;
+      t += 60;
+    }
+    const fastMidWord = planLiveSubmit(fast, {
+      draft: "quantums",
+      kind: "typing",
+      filtersKey: "null",
+      rerankEnabled: false,
+      nowMs: t,
+    });
+    assert.equal(fastMidWord.intent.kind, "schedule");
+    assert.ok(
+      fastMidWord.intent.delayMs >= LIVE_SUBMIT_CONFIG.fastMinMs &&
+        fastMidWord.intent.delayMs <= LIVE_SUBMIT_CONFIG.fastMaxMs,
+    );
+
+    const fastWordBoundary = planLiveSubmit(fast, {
+      draft: "quantum ",
+      kind: "typing",
+      filtersKey: "null",
+      rerankEnabled: false,
+      nowMs: t,
+    });
+    assert.equal(fastWordBoundary.intent.kind, "schedule");
+    assert.ok(
+      fastWordBoundary.intent.delayMs < fastMidWord.intent.delayMs,
+      "word boundary shortens the fast-burst pause",
+    );
+
+    // Slow exploratory typing (300 ms between keys) stays responsive without
+    // ballooning to 2.2x the interval.
+    let slow = initialLiveSubmitState();
+    let st = 2000;
+    for (const draft of ["qu", "qua", "quan", "quant"]) {
+      const res = planLiveSubmit(slow, {
+        draft,
+        kind: "typing",
+        filtersKey: "null",
+        rerankEnabled: false,
+        nowMs: st,
+      });
+      slow = res.state;
+      st += 300;
+    }
+    const slowRes = planLiveSubmit(slow, {
+      draft: "quantum",
+      kind: "typing",
+      filtersKey: "null",
+      rerankEnabled: false,
+      nowMs: st,
+    });
+    assert.equal(slowRes.intent.kind, "schedule");
+    assert.ok(
+      slowRes.intent.delayMs >= LIVE_SUBMIT_CONFIG.slowMinMs &&
+        slowRes.intent.delayMs <= LIVE_SUBMIT_CONFIG.slowMaxMs,
+    );
+
+    // Continuous typing past maxWaitMs fires immediately at a word boundary.
+    const maxWait = planLiveSubmit(fast, {
+      draft: "quantum wells ",
+      kind: "typing",
+      filtersKey: "null",
+      rerankEnabled: false,
+      nowMs: (fast.burstStartMs ?? t) + LIVE_SUBMIT_CONFIG.maxWaitMs + 10,
+    });
+    assert.equal(maxWait.intent.kind, "run");
+
+    // Backspace uses the calmer delete delay, and clearing cancels immediately.
+    const del = planLiveSubmit(fast, {
+      draft: "quant",
+      kind: "delete",
+      filtersKey: "null",
+      rerankEnabled: false,
+      nowMs: t + 50,
+    });
+    assert.equal(del.intent.kind, "schedule");
+    assert.equal(del.intent.delayMs, LIVE_SUBMIT_CONFIG.deleteDelayMs);
+
+    const empty = planLiveSubmit(fast, {
+      draft: "   ",
+      kind: "delete",
+      filtersKey: "null",
+      rerankEnabled: false,
+      nowMs: t + 100,
+    });
+    assert.equal(empty.intent.kind, "cancel");
+  });
+
+  test("paste_and_drop_submit_immediately_with_rerank", () => {
+    const initial = initialLiveSubmitState();
+    const pasted = planLiveSubmit(initial, {
+      draft: "Campo Elétrico Poços Quânticos",
+      kind: "paste",
+      filtersKey: "null",
+      rerankEnabled: true,
+      nowMs: 1000,
+    });
+    assert.deepEqual(pasted.intent, {
+      kind: "run",
+      stopAfter: null,
+      upgradeAfterMs: null,
+    });
+
+    const dispatched = markLiveDispatched(
+      pasted.state,
+      "Campo Elétrico Poços Quânticos",
+      "null",
+      null,
+      1000,
+    );
+    const duplicate = planLiveSubmit(dispatched, {
+      draft: "  Campo Elétrico Poços Quânticos  ",
+      kind: "paste",
+      filtersKey: "null",
+      rerankEnabled: true,
+      nowMs: 1050,
+    });
+    assert.deepEqual(duplicate.intent, { kind: "none" });
+
+    const dropped = planLiveSubmit(initial, {
+      draft: "dropped phrase",
+      kind: "drop",
+      filtersKey: "null",
+      rerankEnabled: true,
+      nowMs: 1200,
+    });
+    assert.deepEqual(dropped.intent, {
+      kind: "run",
+      stopAfter: null,
+      upgradeAfterMs: null,
+    });
+  });
+
+  test("incomplete_syntax_holds_auto_submit", () => {
+    for (const draft of [
+      "",
+      "a",
+      " a ",
+      '"quantum wells',
+      "(quantum OR wells",
+      "quantum AND",
+      "quantum OR",
+      "quantum NOT",
+      "quantum +",
+      "quantum -",
+      "quantum ext:",
+      "in:",
+      "after:",
+      "before:",
+      "size:",
+    ]) {
+      assert.equal(
+        isIncompleteQuery(draft),
+        true,
+        `expected incomplete: ${JSON.stringify(draft)}`,
+      );
+    }
+
+    for (const draft of [
+      "ab",
+      '"quantum wells"',
+      "(quantum OR wells)",
+      "quantum ext:pdf",
+      "quantum -draft",
+    ]) {
+      assert.equal(
+        isIncompleteQuery(draft),
+        false,
+        `expected complete: ${JSON.stringify(draft)}`,
+      );
+    }
+  });
+
+  test("two_tier_live_search_gates_rerank_until_settle", async () => {
+    const fake = fakeDesktopTransport({ searchHistoryEnabled: true });
+    const api = createDesktopApi(fake.transport);
+    const clock = createFakeClock(1000);
+    let rerankOn = true;
+    const controller = createSearchController(api, {
+      nowMs: clock.nowMs,
+      schedule: clock.schedule,
+      isRerankEnabled: () => rerankOn,
+    });
+    controller.start();
+
+    // User types "quantum" -> tier 1 runs with stopAfter: "refined" after pause.
+    controller.inputDraft("qu", "typing");
+    clock.advance(80);
+    controller.inputDraft("quant", "typing");
+    clock.advance(80);
+    controller.inputDraft("quantum", "typing");
+    assert.equal(
+      fake.invocations.filter((c) => c.command === "start_search").length,
+      0,
+      "no search fired mid-burst",
+    );
+
+    clock.advance(250);
+    await Promise.resolve();
+    const afterTier1 = fake.invocations.filter(
+      (c) => c.command === "start_search",
+    );
+    assert.equal(afterTier1.length, 1);
+    assert.equal(afterTier1[0].args?.query, "quantum");
+    assert.equal(
+      afterTier1[0].args?.stopAfter,
+      "refined",
+      "tier 1 caps at refined while rerank is enabled",
+    );
+
+    // User resumes typing BEFORE rerankSettleMs (220 ms): tier 2 must be cancelled!
+    clock.advance(100);
+    controller.inputDraft("quantum wells", "typing");
+    clock.advance(150);
+    await Promise.resolve();
+    assert.equal(
+      fake.invocations.filter((c) => c.command === "start_search").length,
+      1,
+      "resuming typing cancels the pending rerank upgrade",
+    );
+
+    // Pause long enough for tier 1 ("quantum wells", stopAfter: "refined")
+    clock.advance(200);
+    await Promise.resolve();
+    const afterSecondTier1 = fake.invocations.filter(
+      (c) => c.command === "start_search",
+    );
+    assert.equal(afterSecondTier1.length, 2);
+    assert.equal(afterSecondTier1[1].args?.query, "quantum wells");
+    assert.equal(afterSecondTier1[1].args?.stopAfter, "refined");
+
+    // Now the user stops typing and waits past rerankSettleMs -> tier 2 upgrades!
+    clock.advance(LIVE_SUBMIT_CONFIG.rerankSettleMs + 10);
+    await Promise.resolve();
+    const afterTier2 = fake.invocations.filter(
+      (c) => c.command === "start_search",
+    );
+    assert.equal(afterTier2.length, 3);
+    assert.equal(afterTier2[2].args?.query, "quantum wells");
+    assert.equal(
+      afterTier2[2].args?.stopAfter,
+      undefined,
+      "tier 2 omits stopAfter so full Reranked stage runs",
+    );
+
+    // When rerank is OFF, live search runs once with no tier-2 upgrade.
+    rerankOn = false;
+    controller.invalidateLiveCache();
+    controller.inputDraft("optics", "typing");
+    clock.advance(1000);
+    await Promise.resolve();
+    const afterRerankOff = fake.invocations.filter(
+      (c) => c.command === "start_search",
+    );
+    assert.equal(afterRerankOff.length, 4);
+    assert.equal(afterRerankOff[3].args?.query, "optics");
+    assert.equal(afterRerankOff[3].args?.stopAfter, undefined);
+
+    controller.stop();
+  });
+
+  test("auto_submit_records_history_only_after_dwell_or_reveal", async () => {
+    const fake = fakeDesktopTransport({ searchHistoryEnabled: true });
+    const api = createDesktopApi(fake.transport);
+    const clock = createFakeClock(5000);
+    const controller = createSearchController(api, {
+      nowMs: clock.nowMs,
+      schedule: clock.schedule,
+      isRerankEnabled: () => false,
+    });
+    controller.start();
+    await Promise.resolve();
+
+    // Auto-submit fires after typing pause, completes final emission, but does
+    // NOT record in history on admission.
+    controller.inputDraft("quantum", "typing");
+    clock.advance(400);
+    await Promise.resolve();
+    const finalUpdate: SearchUpdate = makeUpdate({
+      session_id: 1,
+      sequence: 0,
+      stage: "refined",
+      hits: [makeHit("a", 1)],
+      is_final: true,
+    });
+    fake.emitSearch(0, finalUpdate);
+    await Promise.resolve();
+
+    assert.equal(
+      fake.invocations.filter((c) => c.command === "record_search").length,
+      0,
+      "auto submit never records on admission",
+    );
+
+    // Waiting past dwell records once.
+    clock.advance(SEARCH_HISTORY_DWELL_MS + 10);
+    await Promise.resolve();
+    const recorded = fake.invocations.filter(
+      (c) => c.command === "record_search",
+    );
+    assert.equal(recorded.length, 1);
+    assert.equal(recorded[0].args?.query, "quantum");
+
+    // A second auto-submit followed immediately by opening a result records on reveal.
+    controller.inputDraft("quantum wells", "paste");
+    await Promise.resolve();
+    fake.emitSearch(
+      1,
+      makeUpdate({
+        session_id: 2,
+        sequence: 0,
+        stage: "refined",
+        hits: [makeHit("b", 1)],
+        is_final: true,
+      }),
+    );
+    await Promise.resolve();
+    assert.equal(
+      fake.invocations.filter((c) => c.command === "record_search").length,
+      1,
+    );
+    controller.recordReveal();
+    await Promise.resolve();
+    assert.equal(
+      fake.invocations.filter((c) => c.command === "record_search").length,
+      2,
+      "opening a result commits an uncommitted auto search",
+    );
+
+    controller.stop();
+  });
+});

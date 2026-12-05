@@ -300,11 +300,13 @@ export type MetadataFilter = {
   max_bytes?: number | null;
 };
 
-/** The arguments of `start_search(query, limit, filters, channel)`. */
+/** The arguments of `start_search(query, limit, filters, stop_after, channel)`. */
 export type StartSearchRequest = {
   query: string;
   limit: number;
   filters: MetadataFilter | null;
+  /** Optional stage ceiling (SPEC-0002-R28) for two-tier live search. */
+  stopAfter?: EmissionStage | null;
 };
 
 // ---------------------------------------------------------------- WP-7.4

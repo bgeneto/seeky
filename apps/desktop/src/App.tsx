@@ -51,6 +51,7 @@ import { browserStorage, createPreferenceStore } from "./preferences";
 import type { ResultRow } from "./search/emissions.ts";
 import { createSearchController } from "./search/controller.ts";
 import { createFileIconStore } from "./search/fileIcons.ts";
+import type { LiveInputKind } from "./search/liveSubmit.ts";
 import { SearchView } from "./search/SearchView.tsx";
 import { isSearching } from "./search/store.ts";
 import { useSearchState } from "./search/useSearchState.ts";
@@ -85,6 +86,8 @@ function App({ api }: { api: DesktopApi }) {
   const [view, setView] = useState<View>("search");
   const [queryFocused, setQueryFocused] = useState(false);
   const queryRef = useRef<HTMLInputElement>(null);
+  const composingRef = useRef(false);
+  const pendingInputKind = useRef<LiveInputKind | null>(null);
   const helpRef = useRef<HTMLButtonElement>(null);
   const openedHelp = useRef(false);
   // Raw IPC errors are diagnostic data; the UI shows an operation message (R8).
@@ -133,14 +136,6 @@ function App({ api }: { api: DesktopApi }) {
   const [tour, setTour] = useState<OnboardingStep | null>(null);
   const tourOffered = useRef(false);
 
-  // The search view runs over the injected typed client (SPEC-0014-R18-R30).
-  const searchController = useMemo(() => createSearchController(api), [api]);
-  // SPEC-0014-R90: one in-memory icon store per app run.
-  const fileIcons = useMemo(
-    () => createFileIconStore((extension) => api.getFileTypeIcon(extension)),
-    [api],
-  );
-  const search = useSearchState(searchController);
   // The Settings surface's diagnostics/offer controller (R42-R44); it lives
   // for the app session so the one GPU offer is dismissed once (R44).
   const settingsController = useMemo(
@@ -152,6 +147,22 @@ function App({ api }: { api: DesktopApi }) {
     settingsController.getState,
   );
   const [rerankBusy, setRerankBusy] = useState(false);
+
+  // The search view runs over the injected typed client (SPEC-0014-R18-R30).
+  const searchController = useMemo(
+    () =>
+      createSearchController(api, {
+        isRerankEnabled: () =>
+          settingsController.getState().rerankingEnabled === true,
+      }),
+    [api, settingsController],
+  );
+  // SPEC-0014-R90: one in-memory icon store per app run.
+  const fileIcons = useMemo(
+    () => createFileIconStore((extension) => api.getFileTypeIcon(extension)),
+    [api],
+  );
+  const search = useSearchState(searchController);
   const query = search.draft;
   const searching = isSearching(search);
 
@@ -486,6 +497,7 @@ function App({ api }: { api: DesktopApi }) {
         setError(updated.rerankingError);
         return;
       }
+      searchController.invalidateLiveCache();
       const currentSearch = searchController.getState();
       if (
         currentSearch.lastQuery !== null &&
@@ -586,9 +598,44 @@ function App({ api }: { api: DesktopApi }) {
                   value={query}
                   onFocus={() => setQueryFocused(true)}
                   onBlur={() => setQueryFocused(false)}
-                  onChange={(event) =>
-                    searchController.setDraft(event.target.value)
-                  }
+                  onPaste={() => {
+                    pendingInputKind.current = "paste";
+                  }}
+                  onDrop={() => {
+                    pendingInputKind.current = "drop";
+                  }}
+                  onCompositionStart={() => {
+                    composingRef.current = true;
+                  }}
+                  onCompositionEnd={(event) => {
+                    composingRef.current = false;
+                    searchController.inputDraft(
+                      event.currentTarget.value,
+                      "typing",
+                    );
+                  }}
+                  onChange={(event) => {
+                    const nextValue = event.target.value;
+                    const native = event.nativeEvent as InputEvent;
+                    if (composingRef.current || native.isComposing) {
+                      searchController.setDraft(nextValue);
+                      return;
+                    }
+                    const explicitKind = pendingInputKind.current;
+                    pendingInputKind.current = null;
+                    const inputType = native.inputType ?? "";
+                    const kind: LiveInputKind =
+                      explicitKind ??
+                      (inputType === "insertFromPaste"
+                        ? "paste"
+                        : inputType === "insertFromDrop"
+                          ? "drop"
+                          : inputType.startsWith("delete") ||
+                              nextValue.length < query.length
+                            ? "delete"
+                            : "typing");
+                    searchController.inputDraft(nextValue, kind);
+                  }}
                   onKeyDown={(event) => {
                     if (event.nativeEvent.isComposing) return;
                     if (event.key === "Enter") {
