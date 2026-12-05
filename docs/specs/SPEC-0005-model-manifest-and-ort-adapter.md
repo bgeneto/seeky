@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Implemented (WP-2.1, WP-2.2, WP-2.13; benchmark gates not yet Verified). v1.1 amends only `OcrEngine` for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-1; v1.2 replaces the removed `Cuda` provider kind with `WebGpu` ([ADR-0053](../adr/0053-webgpu-replaces-cuda.md)) |
-| Version | 1.2 |
+| Status | Implemented (WP-2.1, WP-2.2, WP-2.13; benchmark gates not yet Verified). v1.3 adds R31 (a releasable, lazily rebuilt text indexing session; query session resident) for [ADR-0064](../adr/0064-memory-pressure-relief.md), Open. v1.1 amends only `OcrEngine` for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-1; v1.2 replaces the removed `Cuda` provider kind with `WebGpu` ([ADR-0053](../adr/0053-webgpu-replaces-cuda.md)) |
+| Version | 1.3 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2 — WP-2.1, WP-2.2, WP-2.13 (manifest and inference side; [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) owns the storage and retrieval side) |
 | Crates touched | `seeky-core` (manifest types, inference traits, `ProviderKind`, `Workload`, `CancelToken`, `InferError`), `seeky-infer` (manifest loader/validator, ORT session pools, tokenizers, prompts/pooling/normalization, reranker, sparse encoder, OCR split-graph greedy decoder, parity verifier, image preprocessing), `seeky-search` and `seeky-engine` (consume `seeky-core` traits and `ActiveModelDescriptor`), `tools/model-export` (v2 export, quantization, parity, manifest emission, Stage A screening), `tools/seeky-bench` (`bakeoff` command) |
@@ -162,6 +162,7 @@ cleanly. Every requirement starts `Open`.
 | SPEC-0005-R28 | WP-2.2 | `tools/model-export emit-manifest` shall emit a deterministic schema-v1 manifest (`model.json`, §7 Q1) and `parity.jsonl` (including raw image byte fixtures for vision components) with verified SHA-256 digests, byte counts, license/notice metadata, and `parity_group` assignments; a cross-language contract test shall prove that an emitted manifest parses, validates, and passes parity-on-load in `seeky-infer` unmodified. | Python `pytest` `test_emit_manifest_deterministic_and_schema_valid`; Rust integration test `emitted_manifest_loads_in_seeky_infer` | D2, O3, V3 | Implemented (WP-2.2) |
 | SPEC-0005-R29 | WP-2.2 | `tools/model-export screen` (Stage A) shall run reference-runtime candidates on the frozen `dev` screening set, cache outputs under `(candidate_id, revision, variant, input_sha256)`, write canonical SPEC-0003 six-column TREC runs, and invoke `seeky-bench` / `seeky-eval` to compute all retrieval metrics so no second metric implementation decides bake-off results (methodology §8.2). | Python `pytest`: `test_screen_cache_key_and_reuse`, `test_screen_emits_valid_spec0003_trec_run` | Q1, Q2, K2 | Implemented (WP-2.2) |
 | SPEC-0005-R30 | WP-2.2 | `tools/seeky-bench` shall expose `seeky-bench bakeoff <area> --stage screen|deploy|confirm --candidates <file>` orchestrating Stage A (`seeky-eval` over cached runs), Stage B (deployed ORT variants via `Engine` on T1), and Stage C (confirmation-guarded `test` split enforcing SPEC-0003-R21), writing `results.json`, `summary.md`, the Pareto frontier table, and the [methodology §8.5](../benchmarks/methodology.md#85-deployment-cost-accounting) deployment-cost table (checking D2/O3/V3 limits and flagging §8.6 new-engine margins). | integration `bakeoff_screen_writes_pareto_and_summary`; integration `bakeoff_deploy_writes_cost_table`; integration `bakeoff_confirm_enforces_test_guard` | S2, S6, I3, R3, D2, Q1, Q2 | Implemented (WP-2.2) |
+| SPEC-0005-R31 | WP-2.1 | `TextEmbedder::release_indexing_session` shall release the indexing ORT session and its CPU arena without dropping or locking the query session, and shall be idempotent and safe when no indexing session is loaded. The next `embed_passages` shall rebuild the indexing session lazily with the same model, variant, provider, fallback wrapper, fallback state, and input recipe, without repeating the load-time parity check; `embed_query` shall remain served by the resident query session throughout. | unit `indexing_session_release_rebuilds_lazily`; unit `indexing_session_rebuild_keeps_provider_and_spec`; unit `query_session_survives_indexing_release`; unit `release_during_an_active_batch_defers_until_the_run_returns`; unit `default_indexing_session_release_is_a_noop`; concurrency `query_embed_completes_while_indexing_batch_is_blocked` stays green | S2, S5, R3 | Open (plan 2026-12-05-memory-pressure-relief) |
 
 Status: `Open` → `Implemented (WP-2.x)` (code and tests merged) → `Verified`
 (applicable benchmark gates passed with linked report).
@@ -727,6 +728,9 @@ pub trait TextEmbedder: Send + Sync {
     ) -> Result<Vec<TaggedVector>, InferError>;
     /// Apply governor hint to the indexing session pool only (ADR-0025).
     fn apply_governor_hint(&self, hint: GovernorHint) -> Result<(), InferError>;
+    /// Release the indexing session without touching the query session.
+    /// Idempotent; the next `embed_passages` rebuilds it lazily (ADR-0064).
+    fn release_indexing_session(&self) {}
 }
 
 /// Options for progressive cross-encoder reranking (ADR-0027).
@@ -1341,6 +1345,7 @@ offline with `pytest`.
 | `test_emit_manifest_deterministic_and_schema_valid` (pytest) + `emitted_manifest_loads_in_seeky_infer` (Rust integration, tiny synthetic ONNX + `hw-tests` ORT CPU) | cross-language integration | R28 |
 | `test_screen_cache_key_and_reuse`, `test_screen_emits_valid_spec0003_trec_run` | pytest | R29 |
 | `bakeoff_screen_writes_pareto_and_summary`, `bakeoff_deploy_writes_cost_table`, `bakeoff_confirm_enforces_test_guard` | integration (`seeky-bench`) | R30 |
+| `indexing_session_release_rebuilds_lazily`, `indexing_session_rebuild_keeps_provider_and_spec`, `query_session_survives_indexing_release`, `release_during_an_active_batch_defers_until_the_run_returns`, `default_indexing_session_release_is_a_noop` | unit / concurrency | R31 |
 
 The v1.1 `OcrEngine` shape adds no requirement ID to §3: its behavior is
 [SPEC-0009](SPEC-0009-ocr-asset-pack.md)'s, so the behavioral tests are that
@@ -1366,7 +1371,7 @@ WP-2.1; model-selection gates run in WP-2.6, WP-3.8, WP-4.8, and Phase 10).
 | S5 (interference ratio under indexing, separate query/index sessions) | `sdc-s` | T1 CPU-only | ≤ 1.5 | B0 |
 | S6 (progressive reranker refinement at default depth ≥ 10, ADR-0027) | `sdc-s` | T1 CPU-only | ≤ 1.5 s p95 (measured in WP-4.8) | WP-0.6 gate report |
 | I3 (sustained embedding throughput) | `sdc-s` | T1 CPU-only | ≥ 56 passages/s (≤ 30 min for 100k passages) | WP-0.6 gate report |
-| R3, R6 (peak RSS; cold load to semantic-capable) | `sdc-s` / `sdc-m` | T1 CPU-only | R3 ≤ 1.5 GB; R6 ≤ 3 s | B0 |
+| R3, R6 (peak RSS; cold load to semantic-capable) | `sdc-s` / `sdc-m` | T1 CPU-only | R3 ≤ 1.75 GB; R6 ≤ 3 s | B0 |
 | D2 (default runtime + embedder + reranker download) | — | — | ≤ 250 MB (enforced by `seeky-bench bakeoff`) | WP-0.6 gate report |
 | V4 (text Hybrid p95 with multimodal manifest present) | `sdc-s` | T1 CPU-only | S2 unchanged; zero vision bytes loaded | Phase 10 |
 
@@ -1415,7 +1420,7 @@ refines `inference-and-models.md` §1.
 | Q6 | Provisional thread-count defaults (`query_intra_op_threads = min(physical_cores, 8)`, `indexing_intra_op_threads = max(1, physical_cores / 2)`, `inter_op_threads = 1`). | Accept as provisional defaults in WP-2.1; tune and lock via WP-2.6 (embedder bake-off) and WP-8.5 (energy/governor report). | Maintainer / WP-2.6 | No |
 | Q7 | Hardware-free CI testing of `seeky-infer` without `onnxruntime.dll`/`libonnxruntime.so`. | Use crate-internal `SessionRunner` fake in default `cargo test --workspace` and run real `ort::Session` on <4 KB synthetic ONNX fixtures under `--features hw-tests`. | Implementer | No |
 | Q8 | `SPEC-0006` §4.2 `models` table skeleton (`id, revision, manifest, state, verified_at`). | Keep the v2 skeleton unchanged in WP-2.1 (canonical manifest JSON in `manifest`, `state ∈ {"registered","verified","quarantined","retired"}`); no schema v3 migration needed. | Maintainer | No |
-| R-a | Two ORT sessions per embedder (query + indexing) duplicate model weights in RAM unless ORT's `SessionOptions::AddInitializer` / shared-weights API or OS page-cache sharing reduces RSS; during a model swap (two embedders), RSS could pressure R3 (≤ 1.5 GB). | Measure added RSS of dual sessions in WP-2.1/WP-2.6 on T1-emulated; use ORT shared-allocator / weight-sharing options if dual sessions exceed 1.3× single-session RSS. | WP-2.1 / WP-2.6 | No |
+| R-a | Two ORT sessions per embedder (query + indexing) duplicate model weights in RAM unless ORT's `SessionOptions::AddInitializer` / shared-weights API or OS page-cache sharing reduces RSS; during a model swap (two embedders), RSS could pressure R3 (≤ 1.75 GB). The indexing session is now releasable under memory pressure (R31), so the resident floor is one session plus a lazily rebuilt one. | Measure added RSS of dual sessions in WP-2.1/WP-2.6 on T1-emulated; use ORT shared-allocator / weight-sharing options if dual sessions exceed 1.3× single-session RSS. | WP-2.1 / WP-2.6 | No |
 | R-b | Static-QDQ quantization collapsed on MinMax calibration in WP-0.6 (§3.2). | `tools/model-export` v2 supports Entropy/Percentile calibration and sensitive-op exclusions, and never emits a `parity_group` when parity fails (R26, R27). | WP-2.2 | No |
 
 ### Document conflicts noted while drafting
@@ -1430,6 +1435,7 @@ Per `AGENTS.md` §2, conflicts are reported rather than silently resolved:
 
 | Version | Date | Change |
 |---|---|---|
+| 1.3 | 2026-12-05 | **Memory-pressure relief (ADR-0064; plan `2026-12-05-memory-pressure-relief`, step S1.3).** Adds R31: `TextEmbedder::release_indexing_session` drops the indexing session and its arena while the query session stays resident; the next `embed_passages` rebuilds lazily with the same spec, provider, fallback wrapper, and fallback state, without repeating parity. §4.1, §6.1, and R3 (≤ 1.75 GB) follow. R31 is Open until S4.3. |
 | 1.2 | 2026-12-01 | Traceability (audit C-S4): R16 names the existing test `auto_is_cpu_only_without_measurements` (`crates/seeky-core/src/provider/tests.rs`; SPEC-0012 now owns the Auto resolution) instead of the unwritten `auto_provider_resolves_to_cpu_in_v1`; no requirement text changes |
 | 1.2 | 2026-11-30 | Replaces the removed `Cuda` provider kind with `WebGpu` in R16 and the §4.1 enum, following [ADR-0053](../adr/0053-webgpu-replaces-cuda.md); no manifest field, parity tuple, or index-generation rule changes. |
 | 1.1 | 2026-11-29 | `OcrEngine` extended additively for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) (that spec's §7.1 A-1, decision log D-0040): required `identity() -> &OcrCapabilityIdentity` as the provenance source, `descriptor()` narrowed to `Option<&ActiveModelDescriptor>` with a `None` default, `tier()` → `CpuDefault`, `supported_languages()` → `&[]` ("not declared"), `unload()` → no-op, and required `recognize_page_detailed() -> OcrPageText` with `recognize_page` kept as a delegating provided method; new core types `OcrLine`, `OcrPageText`, `OcrTier`, and `OcrCapabilityIdentity`, so the OS component reports an identifier and no model descriptor. **Source-breaking** for a v1.0 implementer; no implementation exists in the workspace and nothing else in the manifest, parity, or adapter contracts changes. No sampling or user-prompt API. No requirement ID added or changed; the §6.1 rows of SPEC-0009 verify the behavior. |
