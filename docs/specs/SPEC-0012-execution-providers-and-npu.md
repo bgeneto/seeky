@@ -117,6 +117,15 @@ building SPEC-0014 v0.11 (D-0191, D-0192):
 
 ## 3. Requirements (EARS)
 
+### v0.12 amendment (plan `2026-12-05-provider-routing-and-gpu-diagnostics`)
+
+Accepted (maintainer direction, 2026-12-05, ADR-0029). Adds R61 (bounded in-process GPU adapter enumeration with public `device_name` and optional `driver_version` on `GpuInfo`) and R62 (complete per-role component routing snapshot and model/GPU metadata on `ProviderBenchmarkReport` and `ProviderDiagnosticsView`). All added fields are optional (`#[serde(default)]`) so legacy payloads stay decodable.
+
+| ID | Requirement | Verification | Status |
+|---|---|---|---|
+| SPEC-0012-R61 | `GpuInfo` shall carry optional public `device_name` and `driver_version` fields (omitted when absent; legacy JSON without them shall still deserialize). In-process hardware detection (R3) shall enumerate physical GPUs within `ProbeBudget` without network or user-file access: on Windows via DXGI in high-performance preference order skipping software/WARP adapters; on Linux via `/sys/class/drm` sysfs; on macOS via Apple Silicon platform metadata when available. No serial number, path, or host identifier shall be recorded. | unit `gpu_info_deserializes_without_optional_name_and_driver`; unit `dxgi_adapter_filter_skips_software_and_orders_high_performance`; unit `linux_drm_parser_classifies_discrete_and_integrated_gpus` | Open |
+| SPEC-0012-R62 | The engine shall expose a path-free per-role component routing snapshot (`QueryEmbedding`, `IndexingEmbedding`, `Reranking`, `Ocr`) reporting each role's status (`Active`, `Ready`, `Disabled`, `NotInstalled`), model ID and variant when installed, effective `ProviderId`, and resolved `GpuInfo` when on GPU. `ProviderBenchmarkReport` shall carry optional `model_id` per component, the tested `gpu_device`, and the post-benchmark `routing` snapshot, while keeping legacy reports decodable. | unit `benchmark_report_deserializes_legacy_payload_without_routing`; unit `component_routing_reports_disabled_and_not_installed_reranker_and_ocr`; unit `component_routing_resolves_multi_gpu_device_for_webgpu_workloads`; unit `benchmark_report_includes_model_ids_gpu_device_and_routing` | Open |
+
 ### v0.11 amendment (plan `2026-12-04-indexing-ocr-and-provider-speed`)
 
 Accepted with [ADR-0061](../adr/0061-speed-test-methodology-and-auto-tie-rule.md)
@@ -1147,6 +1156,7 @@ log entry) before this spec is marked `Implemented`.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.12 | 2026-12-05 | **Accepted (maintainer direction, 2026-12-05, ADR-0029)**, plan `2026-12-05-provider-routing-and-gpu-diagnostics` step S1.1. Adds R61 (`GpuInfo.device_name`/`driver_version` and bounded platform GPU enumeration) and R62 (per-role `ComponentRoutingEntry` snapshot and model/GPU metadata on `ProviderBenchmarkReport`). R61–R62 stay Open until implemented. |
 | 0.11 | 2026-12-04 | Status only (plan steps S3.1-S3.6): R55–R60 Implemented. Components declare their workloads; `Auto` selects `Indexing` while paused but builds no accelerator session; the speed test uses a time-bounded warmup, median and IQR tie rule, production-sized probes, and a lane quiesce guard; the report marks a tie per component and workload. R49 stays superseded by R55. No requirement text changed. |
 | 0.11 | 2026-12-04 | **Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029)**, plan step S1.7 ([review-2](../plans/2026-12-04-indexing-ocr-and-provider-speed/review-2.md)). Fixed at acceptance: the status cells of R4, R43, and R48 note R58's IQR condition, since R48 said `NotFasterThanCpu` is used *only* below the threshold. R55–R60 stay Open; R49 reads Superseded. |
 | 0.11 | 2026-12-04 | **Proposed amendment** (plan `2026-12-04-indexing-ocr-and-provider-speed`, step S1.3; with ADR-0061). Adds R55 (components declare their workloads: reranker `QueryOnly`, OCR `IndexingOnly`, text embedder `QueryAndIndexing`; OCR's CPU session takes the governor's indexing threads and reloads on a GPU-policy change; supersedes R49), R56 (`Indexing` is selected while paused but no accelerator session is built; leaving `Paused` or a full-speed change rebuilds a differing session; supersedes R52's paused sentence), R57 (ADR-0061 warmup and median harness, spread fields, measurement-file compatibility, privacy-safe log), R58 (IQR-overlap tie keeps CPU; ties shown as "about the same"), R59 (representative synthetic probes; an OCR probe with fewer than 10 lines records nothing), and R60 (speed-test lane guard, not the user's pause). §5.3 and §5.16 note the changes and §6.1 lists the tests. Accepted in S1.7 (row above). |
