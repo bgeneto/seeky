@@ -9,14 +9,12 @@
 
 ## Current state
 
-- **Next:** S3.4 (representative probes: production-sized embedder indexing
-  batch, reranker passages, synthetic OCR page with the ten-line warmup check)
-  is written and verified green on `plan/…-s34-probes` (`2b19ed33`); merge it
-  into this branch, then adapt the report's probe timings and set the OCR line
-  count. After that: S3.5 (after Wave 4, which touches the same
-  `ocr.rs`/`scheduler.rs`), then S3.7. Wave 5 is green on
-  `plan/…-wave5` (`1c98aa80`); Wave 4's S4.1 is a wip on
-  `plan/…-wave4` (`e5cad73f`). Integrate those branches before ticking their
+- **Next:** S3.5 (the benchmark quiesce guard) after Wave 4, because both
+  touch `ocr.rs`/`scheduler.rs`, then S3.7 (queue the hardware checks and the
+  shared-file rows for the Wave 3 PR). Wave 5 is green on
+  `plan/…-wave5` (`1c98aa80`) and its S5.1/S5.2 still need ticks and
+  integration; Wave 4's S4.1 is a wip on `plan/…-wave4` (`e5cad73f`), with
+  S4.2/S4.3 still to write. Integrate those branches before ticking their
   waves.
 - **Wave 3 PR (after S3.7):** it must carry the shared-file edits for the
   merger (AGENTS.md §4.6): the SPEC-0012 index row (0.11; R49 Superseded, R55
@@ -24,17 +22,18 @@
   `maintainer-queue.md` (the RTX 3090 five-run repeatability check, the
   `hw-tests` OCR probe run, and the end-to-end OCR reload with an installed
   pack that D25 records as having no hardware-free seam).
-- **Work in progress:** S3.6 is complete on this branch: `ProbeTiming`,
-  `judge_provider_speed`, the per-component `winner`, the additive
-  `ocr_lines`, the R57 `provider.speed_test` record, the Settings chip
-  reading the engine's verdict, and the en/pt "about the same" copy. S3.4's
-  wip `2b19ed33` passes its crate tests and clippy but is not on this branch
-  yet. Wave 5 (S5.1/S5.2) is green on `1c98aa80` and still needs ticking and
-  integration. Wave 4's wip `e5cad73f` contains the S4.1 resume cursor and
-  its tests; S4.2/S4.3 (the `ocr.max_pass_ms` budget and `LaneActivity`) are
-  not written. Wave 1 is merged (PR #174, `b862c7d7`; rows `51ac8996`) and
-  Wave 2 is merged (PR #176, `9a1503fe`); S2.1-S2.5 and S3.1-S3.3 landed as
-  the Log records.
+- **Work in progress:** S3.6 is complete on this branch (commit `1bffde79`):
+  `ProbeTiming`, `judge_provider_speed`, the per-component `winner`, the
+  additive `ocr_lines`, the R57 `provider.speed_test` record, the Settings
+  chip reading the engine's verdict, and the en/pt "about the same" copy.
+  S3.4 is merged into this branch: the production-sized embedder and reranker
+  probes, the synthetic bitmap-font OCR page with the 10-line gate, and the
+  OCR line count now wired into the report. Wave 5 (S5.1/S5.2) is green on
+  `1c98aa80` and still needs ticking and integration. Wave 4's wip
+  `e5cad73f` contains the S4.1 resume cursor and its tests; S4.2/S4.3 (the
+  `ocr.max_pass_ms` budget and `LaneActivity`) are not written. Wave 1 is
+  merged (PR #174, `b862c7d7`; rows `51ac8996`) and Wave 2 is merged
+  (PR #176, `9a1503fe`); S2.1-S2.5 and S3.1-S3.3 landed as the Log records.
 - **Verify before continuing:** `cargo test -p seeky-core --lib`,
   `cargo test -p seeky-infer --lib`,
   `cargo test -p seeky-engine --lib diagnostics`,
@@ -376,7 +375,7 @@ a database escalated by earlier builds is repaired once.
 - [x] S3.1 `ComponentWorkloads` in `session_decision`; OCR as `IndexingOnly` with the governor hint; reload OCR on GPU-policy and `FullSpeed` changes.
 - [x] S3.2 Paused hybrid for `QueryAndIndexing`: select while paused, build on run, rebuild on resume or `FullSpeed`.
 - [x] S3.3 `measure_median_ms` with `MeasureSpec` cap precedence; median, IQR, `samples`, `capped` in the measurement record (old records still load; confirm a measurement-file parse failure means "not measured", never a startup error); the tie rule in `Auto` (ADR-0061).
-- [ ] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font (provenance per WS-3 item 2) and the 10-line warmup check.
+- [x] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font (provenance per WS-3 item 2) and the 10-line warmup check.
 - [ ] S3.5 `BenchmarkQuiesceGuard`: lanes stop claiming, OCR stops between pages as a counted partial (commits the pages done), embedding yields between windows; `benchmark_contended` on timeout.
 - [x] S3.6 Structured per-component speed-test log line; Settings breakdown copy and "about the same" for ties, en/pt.
 - [ ] S3.7 Queue the RTX 3090 repeatability check (5 back-to-back runs) and the `hw-tests` OCR probe run for the maintainer.
@@ -972,3 +971,17 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
   `provider_report_shows_independent_embedder_workload_winners` still passes.
   S3.4's wip `2b19ed33` was verified green in its worktree (180 infer tests,
   clippy) and is next to merge. Next: merge S3.4, set `ocr_lines`, then S3.5.
+- 2026-12-04 - deepseek-v4.1-flash-fast - S3.4 merged into the plan branch
+  from `plan/…-s34-probes` (`2b19ed33`): a production-sized embedder batch
+  (32 en/pt passages of 160-220 words), 16 reranker passages of 120-160 words
+  at the production pair limit and 4/16 micro-batches, and a 1,200 x 1,600
+  synthetic page of 24 lines in a 42-glyph 5 x 7 bitmap font authored for
+  Seeky (ADR-0022); `measure_ocr_probe` refuses fewer than 10 recognized
+  lines and carries the count into `ComponentBenchmarkResult.ocr_lines` for
+  the R57 record. Tests `indexing_probe_builds_thirty_two_long_passages`,
+  `reranker_probe_pairs_sixteen_representative_passages`,
+  `synthetic_ocr_probe_page_has_high_contrast_text_bands`,
+  `ocr_probe_with_too_few_lines_records_nothing`, plus the `hw-tests`
+  `ocr_probe_page_triggers_both_detector_and_recognizer`; the merged branch
+  passes `cargo test -p seeky-infer --lib` (180 tests). Next: Wave 5
+  integration, then Wave 4, then S3.5.
