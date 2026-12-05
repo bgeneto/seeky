@@ -9,12 +9,12 @@
 
 ## Current state
 
-- **Next:** S2.1: add `.github/workflows/site-release.yml` with
-  `release: published` and `workflow_dispatch` (optional tag), `contents:
-  write`, a concurrency group, and a no-change fast path.
+- **Next:** S2.2: document the workflow in `site/README.md`, run
+  `workflow_dispatch` against v0.7.1, and confirm it is green and makes no
+  commit.
 - **Work in progress:** none.
 - **Verify before continuing:** `python -m unittest discover -s tools/site-release/tests`
-  and `python tools/site-release/site_release.py update --release <v0.7.1 payload> --root . --check`.
+  and `python -c "import yaml; yaml.safe_load(open('.github/workflows/site-release.yml'))"`.
 - **Notes for the next agent:** the manual v0.7.1 site update landed as
   `953c050` and `8d86f0d`; the live page shows v0.7.1. The generator must
   reproduce the checked-in v0.7.1 blocks from the real release payload with no
@@ -110,7 +110,7 @@ updates every reference in a temporary copy of `site/`.
 
 ### Wave 2 — workflow and verification
 
-- [ ] S2.1 Add `.github/workflows/site-release.yml` with `release: published`
+- [x] S2.1 Add `.github/workflows/site-release.yml` with `release: published`
   and `workflow_dispatch` (optional tag), `contents: write`, a concurrency
   group, and a no-change fast path.
 - [ ] S2.2 Document the workflow in `site/README.md`, run the manual dispatch
@@ -197,3 +197,5 @@ decision, not the site's.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S1.3 landed: the real v0.7.1
   payload is a no-op (`--check` exit 0), a v0.7.2 fixture rewrites every
   reference in a temp copy, and the tool tests run in CI; next S2.1.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S2.1 landed: release-published and
+  dispatch workflow with a no-change fast path; next S2.2.
