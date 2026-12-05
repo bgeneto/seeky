@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.2: base OCR resume trust (`trust_stored`) on unchanged file signature/hash rather than excluding `Watcher | Reconcile | UserReindex`, eliminating $O(N^2)$ PDFium re-rendering across 10 s passes (`lanes.rs`, `ocr.rs`).
+- **Next:** S2.3: return an interrupted outcome when OCR stops on `GovernorMode::Paused` or `benchmark_quiesced()` (and re-check after `yield_to_queries()`) so `semantic_windows_batch` never runs embedding inference while paused or quiesced (`ocr.rs`, `lanes.rs`).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** written against `main` at `79f437b7` after PR #175 (`fix/pre-release-2026-12-04`) and PR #178 (`plan/2026-12-04-indexing-ocr-and-provider-speed`) both landed. Zero regressions from PR #175 were found. Every file:line reference below was verified at `79f437b7`. Keep steps small (one green commit per step) and write failing-first tests before each fix.
@@ -96,7 +96,7 @@ Re-auditing `main` (`79f437b7`) after integrating `plan/2026-12-04-indexing-ocr-
 ### Wave 2 — OCR resume, pass-budget hygiene, provenance reuse, and runtime controls (P1)
 
 - [x] S2.1 Persist/skip failed OCR pages per file version so a failing page is not retried on every resumed pass and cannot trap the 10 s pass budget in an infinite loop; handle final-pass all-failed transition out of `partial_ocred` (`ocr.rs`, `seeky-store/src/ocr.rs`).
-- [ ] S2.2 Base OCR resume trust (`trust_stored`) on unchanged file signature/hash rather than excluding `Watcher | Reconcile | UserReindex`, eliminating $O(N^2)$ PDFium re-rendering across 10 s passes (`lanes.rs`, `ocr.rs`).
+- [x] S2.2 Base OCR resume trust (`trust_stored`) on unchanged file signature/hash rather than excluding `Watcher | Reconcile | UserReindex`, eliminating $O(N^2)$ PDFium re-rendering across 10 s passes (`lanes.rs`, `ocr.rs`).
 - [ ] S2.3 Return an interrupted outcome when OCR stops on `GovernorMode::Paused` or `benchmark_quiesced()` (and re-check after `yield_to_queries()`) so `semantic_windows_batch` never runs embedding inference while paused or quiesced (`ocr.rs`, `lanes.rs`).
 - [ ] S2.4 Propagate `commit_ocr` store errors instead of settling as `Skipped { Empty }`, preserve `ocr_files`/`ocr_pages` on `ImageOnly` metadata-only file updates (`SPEC-0009-R20`), and fix `reocr_candidates` (`generation_id = 0` + `partial_ocred`) and `next_page` (`ocr.rs`, `lanes.rs`, `seeky-store/src/{writer.rs, ocr.rs}`).
 - [ ] S2.5 Skip already-indexed `vector_entries` in `semantic_windows_batch` to eliminate $O(N^2)$ redundant vector commits across multi-pass files (`lanes.rs`, `seeky-store`).
@@ -164,3 +164,4 @@ Public contracts (`AGENTS.md` §4.2) and compatibility:
 - 2026-12-04 — antigravity — S1.2 done: added `partial` to `InFlightCommit`, guarded `flush_commit` against finalizing partial or superseded pending jobs, added error deferral/finish + `ScopeTracker` settlement on `flush_commit` errors, and filtered vanished companion jobs in `commit_embeddings`; verified with `in_flight_partial_commit_does_not_finalize_job_early`, `superseded_embedding_commit_does_not_finalize_settled_jobs`, `flush_commit_error_defers_job_and_settles_tracker`, `commit_embeddings_ignores_vanished_companion_job`, and `clippy -D warnings`.
 - 2026-12-04 — antigravity — S1.3 done: added `reason.is_transient()` guard before skipping `FinishJob` in `run_job`; verified with failing-first test `non_transient_job_failure_finishes_without_busy_loop` (65,451 busy-loop calls -> 1 call). Wave 1 complete.
 - 2026-12-04 — antigravity — S2.1 done: persisted failed OCR pages in `ocr_pages` via `FAILED_PAGE_TEXT_SENTINEL` so resumed passes skip failed pages without looping and transition `ocr_files` out of `partial_ocred`; verified with failing-first test `failed_ocr_page_is_not_retried_across_resumed_passes` and all 44 OCR tests.
+- 2026-12-04 — antigravity — S2.2 done: tracked revalidated `(enqueued_at_ms, size, mtime_ns)` per partial-OCR file in `FileLaneExecutor` so resumed passes on `Watcher | Reconcile | UserReindex` jobs trust stored `ocr_pages` instead of re-rendering in O(N^2); verified with failing-first test `watcher_added_multipage_pdf_resumes_without_rerendering_committed_pages` (10 renders -> 4 renders).

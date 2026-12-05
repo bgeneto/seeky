@@ -107,6 +107,11 @@ pub struct FileLaneExecutor {
     /// Last `(embedder_ptr, GovernorHint)` pushed to `TextEmbedder::apply_governor_hint`
     /// so batch-size and thread hints actually take effect on startup and mode switches.
     last_hint: std::sync::Mutex<Option<(usize, seeky_core::GovernorHint)>>,
+    /// Files whose `Watcher | Reconcile | UserReindex` OCR pass already
+    /// revalidated stored provenance for `(job.enqueued_at_ms, size, modified_ns)`.
+    /// Resumed passes on the same unchanged file version trust stored `ocr_pages`
+    /// instead of re-rendering committed pages in O(N^2).
+    ocr_revalidated: std::sync::Mutex<std::collections::HashMap<i64, (i64, u64, u128)>>,
 }
 
 impl FileLaneExecutor {
@@ -134,6 +139,7 @@ impl FileLaneExecutor {
             control,
             ocr,
             last_hint: std::sync::Mutex::new(None),
+            ocr_revalidated: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -467,18 +473,40 @@ impl FileLaneExecutor {
             };
             let store = super::StoreOcrProvenance::new(self.store.clone());
             let (cancel, _guard) = self.control.cancel_token(job);
-            match lane.step(
-                self.file_id_of(job),
-                &path,
-                &store,
-                &cancel,
-                content_may_have_changed(job.trigger),
-            ) {
+            let file_id = self.file_id_of(job);
+            let file_sig = std::fs::metadata(&path).ok().map(|meta| {
+                let mtime_ns = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                (job.enqueued_at_ms, meta.len(), mtime_ns)
+            });
+            let already_revalidated = file_sig.is_some()
+                && self
+                    .ocr_revalidated
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&file_id).copied())
+                    == file_sig;
+            let content_changed = content_may_have_changed(job.trigger) && !already_revalidated;
+            match lane.step(file_id, &path, &store, &cancel, content_changed) {
                 super::OcrStep::Deferred => {
                     return super::BatchExecution::single(JobExecution::interrupted());
                 }
                 super::OcrStep::NotRun => {}
-                super::OcrStep::Ran(summary) => ocr = Some(summary),
+                super::OcrStep::Ran(summary) => {
+                    if let Ok(mut map) = self.ocr_revalidated.lock() {
+                        if summary.pages_deferred > 0 {
+                            if let Some(sig) = file_sig {
+                                map.insert(file_id, sig);
+                            }
+                        } else {
+                            map.remove(&file_id);
+                        }
+                    }
+                    ocr = Some(summary);
+                }
             }
         }
         let mut batch = self.semantic_windows_batch(job, ocr, skip_ids);

@@ -911,3 +911,122 @@ fn startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr() -> Tes
     }
     Ok(())
 }
+
+#[test]
+fn watcher_added_multipage_pdf_resumes_without_rerendering_committed_pages() -> TestResult {
+    struct CountingRasterizer {
+        pages: u32,
+        renders: Arc<Mutex<Vec<u32>>>,
+    }
+    impl PageRasterizer for CountingRasterizer {
+        fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
+            self.renders.lock().unwrap().push(page);
+            PageImage::new(
+                page,
+                1,
+                1,
+                vec![u8::try_from(page).unwrap_or(1), 17, 42],
+                request.dpi,
+                request.preprocessing_version,
+            )
+        }
+        fn page_count(&self) -> Result<u32, RasterError> {
+            Ok(self.pages)
+        }
+    }
+    struct CountingRasterizers {
+        pages: u32,
+        renders: Arc<Mutex<Vec<u32>>>,
+    }
+    impl OcrRasterizers for CountingRasterizers {
+        fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+            Some((
+                Arc::new(CountingRasterizer {
+                    pages: self.pages,
+                    renders: Arc::clone(&self.renders),
+                }),
+                self.pages,
+            ))
+        }
+    }
+
+    let test_dir = TestDir::new("watcher-ocr-resume")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(
+        corpus.join("scanned.html"),
+        "<html><body><img src=\"scan.png\" alt=\"\"></body></html>",
+    )?;
+
+    // Session 1: establish the root, active text generation, and Fast ImageOnly row.
+    {
+        let embedder = Arc::new(CountingEmbedder::new());
+        let engine = Engine::open_with_ocr_for_test(
+            config(&test_dir),
+            Arc::new(common::NoopEvents),
+            Arc::clone(&embedder) as Arc<dyn TextEmbedder>,
+            ocr_lane(OcrRunConfig::default()),
+        )?;
+        engine.index_path(&corpus)?;
+        wait_for_idle(&engine);
+        engine.shutdown()?;
+    }
+
+    // Enqueue a Watcher-triggered semantic job (same trigger as a newly added
+    // scanned PDF arriving via filesystem watcher).
+    {
+        let store = open_store(&test_dir);
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        let generation = store.read()?.text().expect("text generation").generation;
+        let now = now_ms();
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                root_id,
+                rel_path: RelPath("scanned.html".into()),
+                lane: Lane::Semantic,
+                trigger: JobTrigger::Watcher,
+                priority: band_for_change(JobTrigger::Watcher, now, None, None),
+                generation,
+                enqueued_at_ms: now,
+            }]))?
+            .wait()?;
+        store.shutdown()?;
+    }
+
+    let renders = Arc::new(Mutex::new(Vec::new()));
+    let ocr_engine = Arc::new(CountingOcrEngine::new("transcribed page text"));
+    let embedder = Arc::new(CountingEmbedder::new());
+    let lane = Arc::new(OcrLane::production(
+        OcrRunConfig {
+            max_pages_per_pass: 1,
+            ..OcrRunConfig::default()
+        },
+        Arc::new(CountingRasterizers {
+            pages: 4,
+            renders: Arc::clone(&renders),
+        }),
+        Arc::new(FakeClock::new(now_ms())),
+        Arc::new(NoPressure(AtomicBool::new(false))),
+        Arc::new(|| GovernorMode::Default),
+        OcrPassHooks::default(),
+    ));
+    lane.install(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>);
+
+    let engine = Engine::open_with_ocr_for_test(
+        config(&test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::clone(&embedder) as Arc<dyn TextEmbedder>,
+        lane,
+    )?;
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+
+    let rendered_pages = renders.lock().unwrap().clone();
+    assert_eq!(
+        rendered_pages,
+        vec![1, 2, 3, 4],
+        "watcher-added multi-page PDF must render each page once across resumed passes, not O(N^2)"
+    );
+    Ok(())
+}
