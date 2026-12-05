@@ -1922,8 +1922,29 @@ fn commit_embeddings(
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
     delta: &mut UnitDelta,
 ) -> Result<bool> {
+    let pending_jobs: Vec<JobId> = if jobs_done.is_empty() {
+        Vec::new()
+    } else {
+        let mut alive = Vec::with_capacity(jobs_done.len());
+        for id in jobs_done {
+            let state: Option<String> = conn
+                .query_row(
+                    "SELECT state FROM jobs WHERE id = ?1",
+                    params![id.0],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sqlite_to_store_error)?;
+            if state.as_deref() == Some("pending") {
+                alive.push(*id);
+            }
+        }
+        if alive.is_empty() {
+            return Err(StoreError::StaleJob);
+        }
+        alive
+    };
     let components: Vec<VectorInstanceRow> = {
-        require_pending_jobs(conn, jobs_done)?;
         let mut statement = conn
             .prepare(
                 "SELECT i.id, i.space_key, i.parity_group, i.dimension, i.modality, i.location
@@ -2050,7 +2071,7 @@ fn commit_embeddings(
     if superseded {
         return Ok(true);
     }
-    for id in jobs_done {
+    for id in &pending_jobs {
         jobs::finish(
             conn,
             *id,

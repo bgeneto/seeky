@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.2: add `partial: bool` to `InFlightCommit`, handle superseded `CommitEmbeddings` batches, `flush_commit` error deferral/tracker settlement, and vanished companion `StaleJob` filtering (`lanes.rs`, `scheduler.rs`, `seeky-store/src/writer.rs`).
+- **Next:** S1.3: fix non-transient `JobOutcome::Failed` busy-loop in `crates/seeky-engine/src/indexing/scheduler.rs` (`reason.is_transient()` guard before skipping `FinishJob`).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** written against `main` at `79f437b7` after PR #175 (`fix/pre-release-2026-12-04`) and PR #178 (`plan/2026-12-04-indexing-ocr-and-provider-speed`) both landed. Zero regressions from PR #175 were found. Every file:line reference below was verified at `79f437b7`. Keep steps small (one green commit per step) and write failing-first tests before each fix.
@@ -87,7 +87,7 @@ Re-auditing `main` (`79f437b7`) after integrating `plan/2026-12-04-indexing-ocr-
 ### Wave 1 — Scheduler & semantic/OCR commit integrity (P0)
 
 - [x] S1.1 Exclude `ocr_candidate` jobs from `collect_companions` in `crates/seeky-engine/src/indexing/lanes.rs` so companion batching can never steal or mark `Done` a partial-OCR PDF.
-- [ ] S1.2 Add `partial: bool` to `InFlightCommit` and handle superseded `CommitEmbeddings` batches, `flush_commit` error deferral/tracker settlement, and vanished companion `StaleJob` filtering without aborting the head job's savepoint (`lanes.rs`, `scheduler.rs`, `seeky-store/src/writer.rs`).
+- [x] S1.2 Add `partial: bool` to `InFlightCommit` and handle superseded `CommitEmbeddings` batches, `flush_commit` error deferral/tracker settlement, and vanished companion `StaleJob` filtering without aborting the head job's savepoint (`lanes.rs`, `scheduler.rs`, `seeky-store/src/writer.rs`).
 - [ ] S1.3 Fix non-transient `JobOutcome::Failed` busy-loop in `crates/seeky-engine/src/indexing/scheduler.rs` (`reason.is_transient()` guard before skipping `FinishJob`).
 
 **Acceptance:** Multi-page partial-OCR PDFs never get prematurely marked `Done` by companion batching or `flush_commit`; superseded or failing async commits do not emit false `JobFinished` or spin without backoff; non-transient `JobOutcome::Failed` finishes permanently on the first attempt.
@@ -161,3 +161,4 @@ _(None yet — plan is in `draft`.)_
 - 2026-12-04 — antigravity — plan written from full post-PR-#178 re-audit of `main` (`79f437b7`).
 - 2026-12-04 — antigravity — approved by maintainer; started on branch `plan/2026-12-04-indexing-ocr-scheduler-and-provider-hardening`.
 - 2026-12-04 — antigravity — S1.1 done: extracted `ocr_candidate_in` and filtered OCR-candidate jobs out of `collect_companions`; verified with failing-first test `companion_batching_never_steals_partial_ocr_pdf` and `clippy -D warnings`.
+- 2026-12-04 — antigravity — S1.2 done: added `partial` to `InFlightCommit`, guarded `flush_commit` against finalizing partial or superseded pending jobs, added error deferral/finish + `ScopeTracker` settlement on `flush_commit` errors, and filtered vanished companion jobs in `commit_embeddings`; verified with `in_flight_partial_commit_does_not_finalize_job_early`, `superseded_embedding_commit_does_not_finalize_settled_jobs`, `flush_commit_error_defers_job_and_settles_tracker`, `commit_embeddings_ignores_vanished_companion_job`, and `clippy -D warnings`.

@@ -577,3 +577,77 @@ fn file_commits_during_building_generation_do_not_corrupt_shared_lexical_fts() -
     assert!(lexical_ids(&store.read()?, "updated", 10)?.is_empty());
     Ok(())
 }
+
+#[test]
+fn commit_embeddings_ignores_vanished_companion_job() -> TestResult {
+    let (test_dir, store, root, path) = seeded()?;
+    let second_path = path.with_file_name("second.txt");
+    write_file(&store, &root, &second_path, "second", "companion passage")?;
+    let generation = store.read()?.text().expect("text generation").generation;
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(
+            ["notes.txt", "second.txt"]
+                .into_iter()
+                .map(|name| seeky_core::NewJob {
+                    root_id: root.clone(),
+                    rel_path: seeky_core::RelPath::from(name),
+                    lane: seeky_core::Lane::Semantic,
+                    trigger: seeky_core::JobTrigger::Watcher,
+                    priority: seeky_core::BAND_BULK,
+                    generation,
+                    enqueued_at_ms: 1,
+                })
+                .collect(),
+        ))?
+        .wait()?;
+    let head_job = store
+        .read()?
+        .job_row(&root, "notes.txt", seeky_core::Lane::Semantic, generation)?
+        .expect("head job");
+    let comp_job = store
+        .read()?
+        .job_row(&root, "second.txt", seeky_core::Lane::Semantic, generation)?
+        .expect("companion job");
+    let head_passages = passage_rows(&store, &root, &path);
+
+    // Finish the companion job early so it is no longer pending when the batch commits.
+    store
+        .writer()
+        .submit(WriteCommand::FinishJob {
+            id: comp_job.id,
+            outcome: seeky_core::JobOutcome::Skipped {
+                reason: seeky_core::JobErrorKind::Vanished,
+            },
+        })?
+        .wait()?;
+
+    store
+        .writer()
+        .submit(WriteCommand::CommitEmbeddings {
+            generation,
+            entries: head_passages
+                .iter()
+                .map(|(id, text)| {
+                    embedded(
+                        UnitRef::Passage(PassageId(*id)),
+                        text,
+                        vec![1.0, 0.0, 0.0, 0.0],
+                    )
+                })
+                .collect(),
+            jobs_done: vec![head_job.id, comp_job.id],
+        })?
+        .wait()?;
+
+    let head_state: String = raw(&test_dir).query_row(
+        "SELECT state FROM jobs WHERE id = ?1",
+        [head_job.id.0],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        head_state, "done",
+        "vanished companion must not abort the surviving head job's CommitEmbeddings savepoint"
+    );
+    Ok(())
+}

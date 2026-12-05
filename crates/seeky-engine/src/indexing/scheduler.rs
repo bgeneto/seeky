@@ -1137,6 +1137,7 @@ struct InFlightCommit {
     outcome: JobOutcome,
     ocr: Option<seeky_core::OcrJobSummary>,
     companions: Vec<(seeky_core::IndexJob, JobOutcome)>,
+    partial: bool,
 }
 
 /// Whether `outcome` took `job` out of the pending queue.
@@ -1217,29 +1218,176 @@ fn finalize_settled_jobs(
     }
 }
 
+fn job_still_pending(snapshot: &seeky_store::ReadSnapshot, job: &seeky_core::IndexJob) -> bool {
+    matches!(
+        snapshot
+            .job_row(
+                &job.root_id,
+                job.rel_path.as_str(),
+                job.lane,
+                job.generation,
+            )
+            .ok()
+            .flatten(),
+        Some(row) if row.id == job.id && row.state == seeky_core::JobState::Pending
+    )
+}
+
+fn defer_or_finish_failed_job(
+    inner: &Arc<Inner>,
+    job: &seeky_core::IndexJob,
+    reason: seeky_core::JobErrorKind,
+) -> JobOutcome {
+    if reason.is_transient() && job.attempts + 1 < inner.config.max_attempts {
+        let attempts = job.attempts + 1;
+        let not_before = inner.clock.now_ms() + backoff_ms(inner.config, job, attempts);
+        if let Ok(pending) = inner.store.writer().submit(WriteCommand::DeferJob {
+            id: job.id,
+            attempts,
+            not_before_ms: not_before,
+            reason,
+        }) {
+            let _ = pending.wait();
+        }
+        JobOutcome::Failed { reason, attempts }
+    } else {
+        let outcome = JobOutcome::Failed {
+            reason,
+            attempts: job.attempts,
+        };
+        if let Ok(pending) = inner.store.writer().submit(WriteCommand::FinishJob {
+            id: job.id,
+            outcome,
+        }) {
+            let _ = pending.wait();
+        }
+        outcome
+    }
+}
+
 fn flush_commit(inner: &Arc<Inner>, lane: Lane, slot: &mut Option<InFlightCommit>) {
     let Some(commit) = slot.take() else {
         return;
     };
     match commit.pending.wait() {
         Ok(_) => {
+            if commit.partial {
+                if let Ok(mut ids) = inner.in_flight.lock() {
+                    ids.remove(&commit.job.id);
+                    for (comp, _) in &commit.companions {
+                        ids.remove(&comp.id);
+                    }
+                }
+                return;
+            }
+            // A superseded CommitEmbeddings batch leaves its jobs pending in
+            // SQLite so the lane re-embeds the replaced passages. Never emit
+            // JobFinished or resolve ScopeTracker for jobs that are still
+            // pending.
+            let snapshot = inner.store.read().ok();
+            let head_pending = snapshot
+                .as_ref()
+                .is_some_and(|snap| job_still_pending(snap, &commit.job));
+            let mut settled_companions = Vec::with_capacity(commit.companions.len());
+            for (comp, comp_outcome) in &commit.companions {
+                let comp_pending = snapshot
+                    .as_ref()
+                    .is_some_and(|snap| job_still_pending(snap, comp));
+                if !comp_pending {
+                    settled_companions.push((comp.clone(), *comp_outcome));
+                }
+            }
+            if head_pending {
+                if let Ok(mut ids) = inner.in_flight.lock() {
+                    ids.remove(&commit.job.id);
+                    for (comp, _) in &commit.companions {
+                        ids.remove(&comp.id);
+                    }
+                }
+                if !settled_companions.is_empty() {
+                    let (first_comp, first_outcome) = settled_companions.remove(0);
+                    finalize_settled_jobs(
+                        inner,
+                        lane,
+                        &first_comp,
+                        first_outcome,
+                        None,
+                        &settled_companions,
+                    );
+                }
+                return;
+            }
+            if let Ok(mut ids) = inner.in_flight.lock() {
+                for (comp, _) in &commit.companions {
+                    ids.remove(&comp.id);
+                }
+            }
             finalize_settled_jobs(
                 inner,
                 lane,
                 &commit.job,
                 commit.outcome,
                 commit.ocr,
-                &commit.companions,
+                &settled_companions,
             );
         }
         Err(error) => {
             tracing::warn!(error = %error, "overlapped semantic commit failed");
-            if let Ok(mut ids) = inner.in_flight.lock() {
-                ids.remove(&commit.job.id);
-                for (comp, _) in &commit.companions {
-                    ids.remove(&comp.id);
+            if matches!(error, seeky_store::StoreError::StaleJob) {
+                if let Ok(mut ids) = inner.in_flight.lock() {
+                    ids.remove(&commit.job.id);
+                    for (comp, _) in &commit.companions {
+                        ids.remove(&comp.id);
+                    }
                 }
+                let stale_outcome = JobOutcome::Skipped {
+                    reason: seeky_core::JobErrorKind::Vanished,
+                };
+                let key = JobKey::of(&commit.job);
+                inner.control.uncancel(&key);
+                if let Ok(trackers) = inner.trackers.lock() {
+                    for tracker in trackers.iter() {
+                        tracker.on_job(&key, &stale_outcome);
+                    }
+                }
+                for (comp, _) in &commit.companions {
+                    let comp_key = JobKey::of(comp);
+                    inner.control.uncancel(&comp_key);
+                    if let Ok(trackers) = inner.trackers.lock() {
+                        for tracker in trackers.iter() {
+                            tracker.on_job(&comp_key, &stale_outcome);
+                        }
+                    }
+                }
+                return;
             }
+            let reason = super::store_error_kind(&error);
+            let head_outcome = defer_or_finish_failed_job(inner, &commit.job, reason);
+            let comp_outcomes: Vec<(seeky_core::IndexJob, JobOutcome)> = commit
+                .companions
+                .iter()
+                .map(|(comp, _)| {
+                    let o = defer_or_finish_failed_job(inner, comp, reason);
+                    (comp.clone(), o)
+                })
+                .collect();
+            if commit.partial && !left_queue(inner, &commit.job, head_outcome) {
+                if let Ok(mut ids) = inner.in_flight.lock() {
+                    ids.remove(&commit.job.id);
+                    for (comp, _) in &commit.companions {
+                        ids.remove(&comp.id);
+                    }
+                }
+                return;
+            }
+            finalize_settled_jobs(
+                inner,
+                lane,
+                &commit.job,
+                head_outcome,
+                commit.ocr,
+                &comp_outcomes,
+            );
         }
     }
 }
@@ -1600,6 +1748,7 @@ fn run_job(
             outcome: execution.outcome,
             ocr: execution.ocr,
             companions: batch.companions,
+            partial: execution.partial,
         });
         return;
     }
@@ -2735,6 +2884,422 @@ mod tests {
         assert!(wait_until(|| scheduler.status().lanes[0].pending == 0));
 
         scheduler.shutdown(Duration::from_secs(2));
+        store.shutdown()?;
+        Ok(())
+    }
+
+    #[test]
+    fn in_flight_partial_commit_does_not_finalize_job_early() -> seeky_store::Result<()> {
+        let dir = TestDir::new("partial-commit").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("corpus");
+        std::fs::create_dir_all(&root_path).unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                root_id: root_id.clone(),
+                rel_path: RelPath("scanned.pdf".into()),
+                lane: Lane::Semantic,
+                trigger: JobTrigger::BulkScan,
+                priority: 10,
+                generation: GenerationId(0),
+                enqueued_at_ms: 1_000,
+            }]))?
+            .wait()?;
+        let job = store
+            .read()?
+            .job_row(&root_id, "scanned.pdf", Lane::Semantic, GenerationId(0))?
+            .expect("job enqueued");
+
+        let events = Arc::new(EventBus::default());
+        let event_rx = events.subscribe();
+        let control = Control::new();
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None)),
+            events,
+            control,
+            clock,
+            SchedulerConfig::default(),
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        );
+        let (tracker, _summary_rx) = ScopeTracker::new(ReindexScope::All);
+        tracker.add([JobKey::of(&job)]);
+        tracker.finish_walk();
+        scheduler
+            .inner
+            .trackers
+            .lock()
+            .unwrap()
+            .push(tracker.clone());
+
+        let pending = store.writer().submit(WriteCommand::CommitEmbeddings {
+            generation: GenerationId(1),
+            entries: Vec::new(),
+            jobs_done: Vec::new(),
+        })?;
+        let batch = crate::indexing::BatchExecution {
+            head: JobExecution::progress_with(JobOutcome::Done {
+                passages: 1,
+                embedded: 1,
+                cached: 0,
+            }),
+            companions: Vec::new(),
+            pending_commit: Some(pending),
+        };
+        scheduler
+            .inner
+            .in_flight
+            .lock()
+            .unwrap()
+            .insert(job.id, Lane::Semantic);
+        let mut slot: Option<InFlightCommit> = None;
+        if let Some(pending) = batch.pending_commit {
+            slot = Some(InFlightCommit {
+                pending,
+                job: job.clone(),
+                outcome: batch.head.outcome,
+                ocr: batch.head.ocr,
+                companions: batch.companions,
+                partial: batch.head.partial,
+            });
+        }
+        flush_commit(&scheduler.inner, Lane::Semantic, &mut slot);
+
+        let finished: Vec<_> = event_rx
+            .try_iter()
+            .filter(|e| matches!(e, IndexerEvent::JobFinished { .. }))
+            .collect();
+        assert!(
+            finished.is_empty(),
+            "partial overlapped commit must not emit JobFinished"
+        );
+        assert!(
+            !tracker.state.lock().unwrap().resolved,
+            "partial overlapped commit must not resolve ScopeTracker"
+        );
+        assert!(
+            !scheduler
+                .inner
+                .in_flight
+                .lock()
+                .unwrap()
+                .contains_key(&job.id),
+            "flushed partial commit must release in_flight id"
+        );
+
+        store.shutdown()?;
+        Ok(())
+    }
+
+    #[test]
+    fn superseded_embedding_commit_does_not_finalize_settled_jobs() -> seeky_store::Result<()> {
+        let dir = TestDir::new("superseded-commit").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("corpus");
+        std::fs::create_dir_all(&root_path).unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                root_id: root_id.clone(),
+                rel_path: RelPath("doc.txt".into()),
+                lane: Lane::Semantic,
+                trigger: JobTrigger::BulkScan,
+                priority: 10,
+                generation: GenerationId(1),
+                enqueued_at_ms: 1_000,
+            }]))?
+            .wait()?;
+        let job = store
+            .read()?
+            .job_row(&root_id, "doc.txt", Lane::Semantic, GenerationId(1))?
+            .expect("job enqueued");
+
+        let events = Arc::new(EventBus::default());
+        let event_rx = events.subscribe();
+        let control = Control::new();
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None)),
+            events,
+            control,
+            clock,
+            SchedulerConfig::default(),
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        );
+
+        let pending = store.writer().submit(WriteCommand::CommitEmbeddings {
+            generation: GenerationId(1),
+            entries: vec![seeky_store::EmbeddedUnit {
+                unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(999_999)),
+                parity_group: "test-parity".into(),
+                input: "hello".into(),
+                values: vec![1.0, 0.0],
+            }],
+            jobs_done: vec![job.id],
+        })?;
+        scheduler
+            .inner
+            .in_flight
+            .lock()
+            .unwrap()
+            .insert(job.id, Lane::Semantic);
+        let mut slot = Some(InFlightCommit {
+            pending,
+            job: job.clone(),
+            outcome: JobOutcome::Done {
+                passages: 1,
+                embedded: 1,
+                cached: 0,
+            },
+            ocr: None,
+            companions: Vec::new(),
+            partial: false,
+        });
+        flush_commit(&scheduler.inner, Lane::Semantic, &mut slot);
+
+        let finished: Vec<_> = event_rx
+            .try_iter()
+            .filter(|e| matches!(e, IndexerEvent::JobFinished { .. }))
+            .collect();
+        assert!(
+            finished.is_empty(),
+            "superseded commit left the job pending and must not emit JobFinished"
+        );
+        let row = store
+            .read()?
+            .job_row(&root_id, "doc.txt", Lane::Semantic, GenerationId(1))?
+            .expect("job row");
+        assert_eq!(row.state, JobState::Pending);
+
+        store.shutdown()?;
+        Ok(())
+    }
+
+    #[test]
+    fn flush_commit_error_defers_job_and_settles_tracker() -> seeky_store::Result<()> {
+        let dir = TestDir::new("flush-commit-err").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("corpus");
+        std::fs::create_dir_all(&root_path).unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                root_id: root_id.clone(),
+                rel_path: RelPath("fail.txt".into()),
+                lane: Lane::Semantic,
+                trigger: JobTrigger::BulkScan,
+                priority: 10,
+                generation: GenerationId(99),
+                enqueued_at_ms: 1_000,
+            }]))?
+            .wait()?;
+        let file_path = root_path.join("fail.txt");
+        std::fs::write(&file_path, "hello").unwrap();
+        let meta = std::fs::metadata(&file_path).unwrap();
+        let mut row = crate::indexer::file_row(&file_path, &meta);
+        row.content = "hello".into();
+        store
+            .writer()
+            .submit(WriteCommand::CommitFile {
+                file: FileRecord {
+                    root_id: root_id.clone(),
+                    path: "fail.txt".into(),
+                    title: row.title,
+                    ext: row.ext,
+                    size: row.size,
+                    modified: row.modified,
+                    modified_ns: row.modified_ns,
+                    file_key: row.file_key,
+                    content: row.content,
+                    language: None,
+                },
+                passages: vec![seeky_store::PassageRecord {
+                    ordinal: 0,
+                    text: "hello".into(),
+                    page: None,
+                    start: 0,
+                    end: 5,
+                    token_len: None,
+                    locator: None,
+                }],
+                jobs_done: Vec::new(),
+            })?
+            .wait()?;
+        let file_id = store
+            .read()?
+            .file_id_by_rel_path(&root_id, "fail.txt")?
+            .expect("file committed");
+        let passages = store.read()?.passages_for_file(file_id)?;
+        let job = store
+            .read()?
+            .job_row(&root_id, "fail.txt", Lane::Semantic, GenerationId(99))?
+            .expect("job enqueued");
+
+        let events = Arc::new(EventBus::default());
+        let control = Control::new();
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None)),
+            events,
+            control,
+            clock,
+            SchedulerConfig::default(),
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        );
+        let (tracker, _summary_rx) = ScopeTracker::new(ReindexScope::All);
+        tracker.add([JobKey::of(&job)]);
+        tracker.finish_walk();
+        scheduler
+            .inner
+            .trackers
+            .lock()
+            .unwrap()
+            .push(tracker.clone());
+
+        let pending = store.writer().submit(WriteCommand::CommitEmbeddings {
+            generation: GenerationId(99),
+            entries: vec![seeky_store::EmbeddedUnit {
+                unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(passages[0].id)),
+                parity_group: "missing-parity".into(),
+                input: "hello".into(),
+                values: vec![1.0, 0.0],
+            }],
+            jobs_done: vec![job.id],
+        })?;
+        scheduler
+            .inner
+            .in_flight
+            .lock()
+            .unwrap()
+            .insert(job.id, Lane::Semantic);
+        let mut slot = Some(InFlightCommit {
+            pending,
+            job: job.clone(),
+            outcome: JobOutcome::Done {
+                passages: 1,
+                embedded: 1,
+                cached: 0,
+            },
+            ocr: None,
+            companions: Vec::new(),
+            partial: false,
+        });
+        flush_commit(&scheduler.inner, Lane::Semantic, &mut slot);
+
+        assert!(
+            tracker.state.lock().unwrap().resolved,
+            "flush_commit error must settle ScopeTracker so callers never hang"
+        );
+        let row = store
+            .read()?
+            .job_row(&root_id, "fail.txt", Lane::Semantic, GenerationId(99))?
+            .expect("job row");
+        assert_ne!(
+            row.state,
+            JobState::Pending,
+            "non-transient flush_commit error must finish or defer the job instead of leaving it immediately pending"
+        );
+
         store.shutdown()?;
         Ok(())
     }
