@@ -1,7 +1,7 @@
 # Memory-pressure relief: release the indexing session and scale batches
 
 - **Status:** in progress
-- **Owner:** deepseek-v4.1-flash-fast
+- **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-05
 - **Updated:** 2026-12-05
 - **Branch:** `plan/2026-12-05-memory-pressure-relief`
@@ -9,8 +9,10 @@
 
 ## Current state
 
-- **Next:** S4.1 benchmark and S4.4 release. The lexical T1-emulated arm is running on `sdc-s`; the semantic arm is blocked in this environment (the ORT runtime is not installed under `seeky-dev`, and `sdc-m` is not materialized). Record the measured arm and the missing semantic gate honestly.
-- **Work in progress:** S4.1 corpus generated (`sdc-s`, hash `3dbc2e22...`); lexical perf run pending.
+- **Next:** S4.1 semantic benchmark on `sdc-m` (or a T1-emulated `sdc-s` run) and S4.2 arena experiment, then S4.4. The code and tests are complete; the benchmark was stopped at the maintainer's request and is left for the maintainer to run later.
+- **Work in progress:** none. The `sdc-s` corpus and a semantic index are in `T:\Temp\opencode\seeky-perf-memory` (outside the repo); they are disposable.
+- **Verify before continuing:** `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`; `python tools/spec-tests/spec_tests.py --check`; `python tools/plan-status/plan_status.py --check`.
+- **Notes for the next agent:** The semantic index was built with the app's provisioned assets: `SEEKY_MODEL_DIR=%APPDATA%\ai.seeky.desktop\assets\embedding-model\embed\bekko-a8m\c721113d`, `SEEKY_ORT_LIB=%APPDATA%\ai.seeky.desktop\assets\runtime\runtime\onnxruntime\1.32.0-windows-x64\1.32.0\onnxruntime.dll`, `SEEKY_PDFIUM_DLL=%LOCALAPPDATA%\Seeky\resources\pdfium\pdfium.dll`. The `sdc-m` corpus is not materialized; generate it with `tools/sdc-generator` or run the gate on the maintainer's workstation. The lexical exploratory arm (`ci-smoke-lexical`, `sdc-s`) measured 84.87 chunks/s, idle RSS 63.4 MB, peak RSS 104.8 MB; it was not budget-eligible because the quiet window was not verified. The semantic arm was interrupted before `perf` ran; do not claim R3 from the lexical arm.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check` and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:** This plan was written at `86e3abd` and revised on 2026-12-05 per maintainer direction to (1) raise R3 and the default memory ceiling from 1.5 GB to 1.75 GB (`1_750_000_000` bytes) alongside the relief fix, (2) latch the 80 %/70 % soft band across a pressure pause until a loaded indexing window completes below 70 %, and (3) release any loaded OCR session immediately in `on_memory_pressure`. Do not implement before the plan and Wave 1 records are approved.
 
@@ -230,3 +232,4 @@ The current code explains both halves:
 - 2026-12-05 — deepseek-v4.1-flash-fast — S3.1/S3.3 done: R3/default ceiling are 1.75 GB; the governor has the latched 80/70 scale and loaded-window release, and the lane applies the 50 % cap scale after the provider clamp, including full speed. Governor and lane tests plus clippy pass. Next: S3.2 pressure hook (text + OCR release).
 - 2026-12-05 — deepseek-v4.1-flash-fast — S3.2 done: `LaneExecutor::on_memory_pressure`; the executor releases the loaded embedder's indexing session without loading and calls `OcrLane::release_now()`; `lane_loop` calls it on `MemoryPressure` after flushing. The scheduler liveness test proves the gauge falls and the semantic lane resumes; 212 engine lib + 38 OCR-scheduling tests and clippy pass. Next: S4.1 benchmark.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S4.3 done: SPEC-0007-R50 and SPEC-0005-R31 read Implemented with the S2/S3 tests; spec-tests `--check` passes (1347 names, 1266 present, 81 excused). Workspace tests pass. The `sdc-s` corpus was regenerated for S4.1; the lexical arm is running, while the semantic arm is blocked by the missing ORT runtime and `sdc-m`.
+- 2026-12-05 — deepseek-v4.1-flash-fast — handoff: the maintainer asked to stop the perf suite and run it later. The code, tests, specs, and ADR are complete and pushed; S4.1/S4.2 (semantic benchmark and arena experiment) and S4.4 remain. The exploratory lexical `sdc-s` numbers are in the Current state notes; the semantic index is built but `perf` was not run. Owner set to unassigned.
