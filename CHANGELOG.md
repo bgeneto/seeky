@@ -39,3 +39,9 @@ lines, the oldest released versions move to
   indexing state, the Folders lane shows the OCR page or embedding window, and
   the speed test reports a per-component winner with a tie reading "about the
   same" ([plan](docs/plans/2026-12-04-indexing-ocr-and-provider-speed/plan.md)).
+
+### Fixed
+
+- The Folders lane's OCR/embedding activity line now uses the same small
+  secondary type as the lane's rate and time-remaining lines instead of the
+  default body size.

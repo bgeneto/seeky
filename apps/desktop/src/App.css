@@ -1233,6 +1233,7 @@ body.resizing {
 }
 
 .lane-throughput,
+.lane-activity,
 .lane-eta {
   color: var(--color-muted);
   font-size: 11px;
