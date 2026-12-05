@@ -119,5 +119,13 @@ miss a visually identical name or passage.
   significant). `0.30` cost −0.108 points and was rejected; `0.70` kept
   quality but did not move latency. The 190k synthetic microbenchmark measured
   a 91.9× reduction in the multi-term postings walk. `sdc-smoke` top-10 was
-  identical at `0.50`; `mldr-pt`, `beir-scifact`, and the semantic hybrid
-  arm are queued for a T1 host with model assets and corpora.
+  identical at `0.50`.
+- On the materialized multilingual corpora, `0.50` is **exactly equal to off**
+  on every reported metric: `mldr-pt` dev (200 queries, 6,569 Portuguese
+  documents, **213,655 chunks**) nDCG@10 **0.663705**, Recall@100 **0.950000**,
+  MRR@10 **0.583964**; `beir-scifact` dev (809 queries, 5,183 English
+  documents) nDCG@10 **0.570087**, Recall@100 **0.766687**, MRR@10
+  **0.540676**. `0.30` moved `mldr-pt` nDCG@10 by −0.250 points and
+  `beir-scifact` by −0.086 points, both inside their paired CIs, and was
+  rejected. The semantic/model-dependent hybrid `Q1`/`Q2` arm remains queued
+  for a T1 host with model assets.
