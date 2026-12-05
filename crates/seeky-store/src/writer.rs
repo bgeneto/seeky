@@ -117,6 +117,20 @@ pub enum WriteCommand {
         /// New absolute path.
         path: String,
     },
+    /// Move one file row to another root, keeping its `FileId`, passages,
+    /// vectors, and OCR rows (SPEC-0007-R52 cross-root moves). A row already
+    /// at the destination is deleted first; per-root coverage is computed on
+    /// read from `files.root_id`, so both roots' counts follow at once.
+    MoveFile {
+        /// File to move.
+        id: FileId,
+        /// Destination root.
+        root_id: RootId,
+        /// New root-relative path with `/` separators.
+        rel_path: String,
+        /// New absolute path.
+        path: String,
+    },
     /// Move every file row under one folder to a new folder of the same root,
     /// keeping each `FileId` (SPEC-0007-R52). Rows already under the
     /// destination are deleted first. Matching is on path-segment boundaries,
@@ -875,6 +889,22 @@ fn apply_one(
             conn,
             *id,
             None,
+            rel_path,
+            path,
+            touched,
+            touched_vectors,
+            outbox,
+            delta,
+        ),
+        WriteCommand::MoveFile {
+            id,
+            root_id,
+            rel_path,
+            path,
+        } => rename_file(
+            conn,
+            *id,
+            Some(root_id),
             rel_path,
             path,
             touched,

@@ -283,7 +283,25 @@ impl ScopeTracker {
 /// What the ingest thread receives.
 enum Intake {
     Change(FileChangeEvent),
+    Move(CrossRootMove),
     Stop,
+}
+
+/// A file the watcher batch paired across two indexed roots: removed from one
+/// and created in the other with the same name (SPEC-0007-R52). Crate-private,
+/// so the public `ChangeKind` does not change.
+#[derive(Clone, Debug)]
+pub(crate) struct CrossRootMove {
+    /// Root the file left.
+    pub(crate) from_root: String,
+    /// Its root-relative path there.
+    pub(crate) from: RelPath,
+    /// Root the file arrived in.
+    pub(crate) to_root: String,
+    /// Its root-relative path there.
+    pub(crate) to: RelPath,
+    /// When the watcher saw it.
+    pub(crate) observed_at_ms: i64,
 }
 
 struct Inner {
@@ -612,6 +630,12 @@ impl Scheduler {
     pub fn submit(&self, change: FileChangeEvent) {
         self.inner.control.wake();
         let _ = self.inner.intake.send(Intake::Change(change));
+    }
+
+    /// Submit one cross-root move paired by the watcher (SPEC-0007-R52).
+    pub(crate) fn submit_move(&self, change: CrossRootMove) {
+        self.inner.control.wake();
+        let _ = self.inner.intake.send(Intake::Move(change));
     }
 
     /// Submit a batch of changes.
@@ -966,6 +990,15 @@ fn ingest_loop(inner: &Arc<Inner>, receiver: &Receiver<Intake>) {
                 }
                 inner.control.wake();
             }
+            Intake::Move(change) => {
+                if inner.control.is_stopping() {
+                    break;
+                }
+                if let Err(error) = move_path(inner, &change) {
+                    tracing::warn!(error = ?error, "watcher move ingest failed");
+                }
+                inner.control.wake();
+            }
         }
     }
 }
@@ -1055,6 +1088,65 @@ fn rename_path(
     remove_path(inner, root, from)?;
     if had_pending {
         rearm_path(inner, root, to, observed_at_ms, Some(observed))?;
+    }
+    Ok(())
+}
+
+/// R52: a file moved between two indexed roots. An unchanged file with the
+/// same extension keeps its row and moves to the new root; anything else, a
+/// destination the new root does not accept included, is a removal from the
+/// old root plus a create in the new one.
+fn move_path(inner: &Arc<Inner>, change: &CrossRootMove) -> Result<(), IndexerError> {
+    if !change.from.is_safe_root_relative() || !change.to.is_safe_root_relative() {
+        return Err(IndexerError::InvalidRelPath);
+    }
+    let (from_root, to_root) = {
+        let snapshot = inner.store.read()?;
+        (
+            snapshot.get_root(&change.from_root)?,
+            snapshot.get_root(&change.to_root)?,
+        )
+    };
+    let (from, to, at) = (&change.from, &change.to, change.observed_at_ms);
+    let (Some(from_root), Some(to_root)) = (from_root, to_root) else {
+        return Ok(());
+    };
+    let to_path = absolute_path(&to_root.path, to.as_str());
+    let metadata = crate::indexer::local_metadata(std::path::Path::new(&to_root.path), &to_path)
+        .ok()
+        .filter(std::fs::Metadata::is_file);
+    let observed = metadata.as_ref().map(FileSignature::from_metadata);
+    let (file, had_pending) = match observed {
+        Some(observed) if path_accepted(inner, to) && same_extension(from, to) => {
+            let snapshot = inner.store.read()?;
+            let from_path = absolute_path(&from_root.path, from.as_str());
+            let unchanged = snapshot.document_signature(&from_path)? == Some(observed);
+            let file = snapshot
+                .file_id_by_rel_path(&from_root.id, from.as_str())?
+                .filter(|_| unchanged);
+            let pending = snapshot.pending_job_paths_under(&from_root.id, from.as_str())?;
+            (file, pending.iter().any(|path| path == from.as_str()))
+        }
+        _ => (None, false),
+    };
+    let Some(id) = file else {
+        remove_path(inner, &from_root, from)?;
+        return accept_path(inner, &to_root, to, JobTrigger::Watcher, at, None);
+    };
+    inner
+        .store
+        .writer()
+        .submit(WriteCommand::MoveFile {
+            id,
+            root_id: to_root.id.clone(),
+            rel_path: to.as_str().to_string(),
+            path: to_path.to_string_lossy().to_string(),
+        })?
+        .wait()?;
+    // The old root's jobs for the path end as vanished; the row has moved.
+    remove_path(inner, &from_root, from)?;
+    if had_pending {
+        rearm_path(inner, &to_root, to, at, observed)?;
     }
     Ok(())
 }

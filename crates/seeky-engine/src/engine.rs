@@ -2279,10 +2279,26 @@ impl Engine {
         root_id: &str,
         events: Vec<TestWatchEvent>,
     ) -> Result<()> {
+        self.submit_watch_batch_for_test(
+            events
+                .into_iter()
+                .map(|event| (root_id.to_string(), event))
+                .collect(),
+        )
+    }
+
+    /// [`Engine::submit_watch_events_for_test`] for events of several roots
+    /// in one batch, as cross-root moves arrive (SPEC-0007-R52).
+    ///
+    /// # Errors
+    ///
+    /// Store errors from the batch.
+    #[doc(hidden)]
+    pub fn submit_watch_batch_for_test(&self, events: Vec<(String, TestWatchEvent)>) -> Result<()> {
         use notify::event::{CreateKind, DataChange, RemoveKind};
         let messages = events
             .into_iter()
-            .map(|test_event| {
+            .map(|(root_id, test_event)| {
                 let (kind, path) = match test_event {
                     TestWatchEvent::Create(path) => (EventKind::Create(CreateKind::Any), path),
                     TestWatchEvent::Modify(path) => (
@@ -2298,7 +2314,7 @@ impl Engine {
                     }
                 };
                 WatchMessage::Fs {
-                    root_id: root_id.to_string(),
+                    root_id,
                     event: Event::new(kind).add_path(path),
                 }
             })
@@ -5431,6 +5447,92 @@ fn rename_event(root_path: &Path, from: &Path, to: &Path) -> RenameMapping {
     }
 }
 
+/// SPEC-0007-R52: pair a removal in one root with a new file in another
+/// root of the same batch when exactly one candidate on each side shares the
+/// file name and the new file's signature equals the removed row's stored
+/// one. Paired events leave `events` and come back as moves; everything else
+/// stays a removal plus a create. Folders are never paired.
+fn pair_cross_root_moves(
+    state: &Inner,
+    events: &mut Vec<FileChangeEvent>,
+    roots: &HashMap<String, Option<Root>>,
+) -> Result<Vec<crate::indexing::CrossRootMove>> {
+    let name_of = |rel_path: &seeky_core::RelPath| {
+        rel_path
+            .as_str()
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut removed: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut created: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, event) in events.iter().enumerate() {
+        match event.kind {
+            IndexChangeKind::Removed => removed.entry(name_of(&event.rel_path)).or_default(),
+            IndexChangeKind::Created | IndexChangeKind::Modified => {
+                created.entry(name_of(&event.rel_path)).or_default()
+            }
+            IndexChangeKind::Renamed { .. } => continue,
+        }
+        .push(index);
+    }
+    let mut paired = Vec::new();
+    for (name, sources) in &removed {
+        let ([source], Some([target])) = (sources.as_slice(), created.get(name).map(Vec::as_slice))
+        else {
+            continue;
+        };
+        let (source, target) = (&events[*source], &events[*target]);
+        if source.root_id == target.root_id {
+            continue;
+        }
+        let (Some(Some(from_root)), Some(Some(to_root))) =
+            (roots.get(&source.root_id), roots.get(&target.root_id))
+        else {
+            continue;
+        };
+        let to_root_path = Path::new(&to_root.path);
+        let mut to_path = to_root_path.to_path_buf();
+        to_path.extend(target.rel_path.as_str().split('/'));
+        let Ok(metadata) = indexer::local_metadata(to_root_path, &to_path) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let mut from_path = PathBuf::from(&from_root.path);
+        from_path.extend(source.rel_path.as_str().split('/'));
+        let stored = state.store.read()?.document_signature(&from_path)?;
+        if stored != Some(seeky_core::FileSignature::from_metadata(&metadata)) {
+            continue;
+        }
+        paired.push((sources[0], created[name][0]));
+    }
+    let mut moves = Vec::with_capacity(paired.len());
+    let mut taken = std::collections::HashSet::new();
+    for (source, target) in paired {
+        taken.insert(source);
+        taken.insert(target);
+        moves.push(crate::indexing::CrossRootMove {
+            from_root: events[source].root_id.clone(),
+            from: events[source].rel_path.clone(),
+            to_root: events[target].root_id.clone(),
+            to: events[target].rel_path.clone(),
+            observed_at_ms: events[target].observed_at_ms,
+        });
+    }
+    if !taken.is_empty() {
+        let mut index = 0;
+        events.retain(|_| {
+            let keep = !taken.contains(&index);
+            index += 1;
+            keep
+        });
+    }
+    Ok(moves)
+}
+
 /// Hand the watcher's batch to the scheduler (SPEC-0007 §4.2, R27, R42).
 ///
 /// The watcher owns debounce and path dedupe (ADR-0005); the scheduler owns the
@@ -5548,6 +5650,10 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
                 }
             }
         }
+    }
+    let moves = pair_cross_root_moves(state, &mut events, &roots)?;
+    for change in moves {
+        state.scheduler.submit_move(change);
     }
     state.scheduler.submit_batch(&events);
     update_health(state, |health| {

@@ -357,3 +357,71 @@ fn two_root_coverage_and_backfill_microbenchmarks() -> TestResult {
     }
     Ok(())
 }
+
+// SPEC-0007-R52, SPEC-0013-R19: `MoveFile` keeps the row, its passages, and
+// its vectors, replaces a row already at the destination, and both roots'
+// coverage follows the move at once.
+#[test]
+fn move_file_updates_root_and_coverage() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let first = add_root(&store, &test_dir.join("first"))?;
+    let second = add_root(&store, &test_dir.join("second"))?;
+    store.ensure_text_generation(semantic_recipe(4))?;
+    let source = test_dir.join("first").join("notice.txt");
+    write_file(
+        &store,
+        &first,
+        &source,
+        "notice",
+        "first passage line\nsecond passage line\nthird passage line",
+    )?;
+    let destination = test_dir.join("second").join("notice.txt");
+    write_file(&store, &second, &destination, "notice", "stale copy line")?;
+    let passages = passage_ids(&store, &first, &source);
+    embed_passages(&store, &passages)?;
+    let stale = passage_ids(&store, &second, &destination);
+    embed_passages(&store, &stale)?;
+    let id = {
+        let snapshot = store.read()?;
+        snapshot
+            .file_id_by_rel_path(&first, "notice.txt")?
+            .expect("file row")
+    };
+
+    store
+        .writer()
+        .submit(seeky_store::WriteCommand::MoveFile {
+            id,
+            root_id: second.clone(),
+            rel_path: "notice.txt".to_string(),
+            path: destination.to_string_lossy().to_string(),
+        })?
+        .wait()?;
+
+    let snapshot = store.read()?;
+    assert_eq!(snapshot.file_id_by_rel_path(&first, "notice.txt")?, None);
+    assert_eq!(
+        snapshot.file_id_by_rel_path(&second, "notice.txt")?,
+        Some(id),
+        "the moved row replaced the stale one and kept its id"
+    );
+    let moved: Vec<(i64, String)> = snapshot
+        .passages_for_file(id)?
+        .into_iter()
+        .map(|passage| (passage.id, passage.text))
+        .collect();
+    assert_eq!(moved, passages, "the passages moved with the row");
+    drop(snapshot);
+    let coverage = store.root_coverage()?;
+    let of = |root: &str| {
+        coverage
+            .iter()
+            .find(|reading| reading.root_id == root)
+            .expect("a reading per root")
+    };
+    assert_eq!(of(&first).passages_total, 0);
+    assert_eq!(of(&second).passages_total, 3);
+    assert_eq!(of(&second).passages_embedded, 3, "vectors moved too");
+    Ok(())
+}

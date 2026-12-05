@@ -1316,3 +1316,178 @@ fn rename_over_existing_indexed_path_replaces_it() -> common::TestResult {
     engine.shutdown()?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// R52: moves between two indexed roots, paired inside one watcher batch
+// ---------------------------------------------------------------------------
+
+/// One root's id and its stored path.
+type RootAt = (String, PathBuf);
+
+/// Index two roots, `one` and `two`, holding `files` files in all; returns
+/// each root's id and stored path.
+fn two_roots(
+    engine: &Engine,
+    test_dir: &TestDir,
+    files: u64,
+) -> Result<(RootAt, RootAt), Box<dyn std::error::Error>> {
+    let one = test_dir.join("one");
+    let two = test_dir.join("two");
+    engine.index_path(&one)?;
+    index_and_wait(engine, &two, files)?;
+    let roots = engine.status()?.roots;
+    let find = |dir: &str| {
+        roots
+            .iter()
+            .find(|root| Path::new(&root.path).ends_with(dir))
+            .map(|root| (root.id.clone(), PathBuf::from(&root.path)))
+            .ok_or("root not found")
+    };
+    Ok((find("one")?, find("two")?))
+}
+
+/// Semantic coverage of one root as `(passages_total, passages_embedded)`.
+fn root_passages(engine: &Engine, root_id: &str) -> Option<(u64, u64)> {
+    engine
+        .semantic_coverage()
+        .ok()?
+        .into_iter()
+        .find(|reading| reading.root_id == root_id)
+        .map(|reading| (reading.passages_total, reading.passages_embedded))
+}
+
+// SPEC-0007-R52: an unchanged file moved to another indexed root keeps its
+// `FileId`, runs no job and no embedding, and both roots' counts follow.
+#[test]
+fn cross_root_move_keeps_file_id() -> common::TestResult {
+    let test_dir = TestDir::new("cross-root-move")?;
+    write(&test_dir.join("one/renewal.txt"), &long_document(12))?;
+    write(&test_dir.join("two/other.txt"), &paragraph(7))?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/cross-root")?;
+    let ((one_id, one), (two_id, two)) = two_roots(&engine, &test_dir, 2)?;
+    let id = engine.file_id_for_test(&one_id, "renewal.txt")?;
+    assert!(id.is_some());
+    let (moved_passages, _) = root_passages(&engine, &one_id).ok_or("coverage of one")?;
+    let (other_passages, _) = root_passages(&engine, &two_id).ok_or("coverage of two")?;
+    let embedded = embedder.passages();
+    let events = engine.index_control().subscribe();
+
+    std::fs::rename(one.join("renewal.txt"), two.join("renewal.txt"))?;
+    engine.submit_watch_batch_for_test(vec![
+        (
+            one_id.clone(),
+            TestWatchEvent::Remove(one.join("renewal.txt")),
+        ),
+        (
+            two_id.clone(),
+            TestWatchEvent::Create(two.join("renewal.txt")),
+        ),
+    ])?;
+
+    assert!(wait_for_row(&engine, &two_id, "renewal.txt"));
+    assert_eq!(engine.file_id_for_test(&two_id, "renewal.txt")?, id);
+    assert_eq!(engine.file_id_for_test(&one_id, "renewal.txt")?, None);
+    assert_eq!(finished_jobs(&events), vec![], "no job ran for the move");
+    assert_eq!(embedder.passages(), embedded, "a move embeds no passage");
+    assert_eq!(root_passages(&engine, &one_id), Some((0, 0)));
+    let total = moved_passages + other_passages;
+    assert_eq!(root_passages(&engine, &two_id), Some((total, total)));
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R52: two removed files share the arriving file's name, so the
+// pair is ambiguous: removal plus create, served from the cache.
+#[test]
+fn ambiguous_cross_root_move_falls_back() -> common::TestResult {
+    let test_dir = TestDir::new("cross-root-ambiguous")?;
+    write(&test_dir.join("one/a/renewal.txt"), &long_document(12))?;
+    write(&test_dir.join("one/b/renewal.txt"), &long_document(12))?;
+    write(&test_dir.join("two/other.txt"), &paragraph(7))?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/cross-root-ambiguous")?;
+    let ((one_id, one), (two_id, two)) = two_roots(&engine, &test_dir, 3)?;
+    let embedded = embedder.passages();
+    let events = engine.index_control().subscribe();
+
+    std::fs::rename(one.join("a/renewal.txt"), two.join("renewal.txt"))?;
+    std::fs::remove_file(one.join("b/renewal.txt"))?;
+    engine.submit_watch_batch_for_test(vec![
+        (
+            one_id.clone(),
+            TestWatchEvent::Remove(one.join("a/renewal.txt")),
+        ),
+        (
+            one_id.clone(),
+            TestWatchEvent::Remove(one.join("b/renewal.txt")),
+        ),
+        (
+            two_id.clone(),
+            TestWatchEvent::Create(two.join("renewal.txt")),
+        ),
+    ])?;
+
+    assert!(
+        wait_until(|| lanes_idle(&engine)
+            && coverage_complete(&engine, 2)
+            && engine
+                .file_id_for_test(&two_id, "renewal.txt")
+                .is_ok_and(|id| id.is_some())),
+        "the arriving file is indexed: {:?}",
+        status(&engine)
+    );
+    assert_eq!(engine.file_id_for_test(&one_id, "a/renewal.txt")?, None);
+    assert_eq!(engine.file_id_for_test(&one_id, "b/renewal.txt")?, None);
+    assert!(
+        finished_jobs(&events)
+            .iter()
+            .any(|(lane, _)| *lane == seeky_core::Lane::Fast),
+        "the fallback extracted the file"
+    );
+    assert_eq!(
+        embedder.passages(),
+        embedded,
+        "the fallback is served from the cache"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R52: a move into an ignored folder of another root removes the
+// file and indexes nothing in its place.
+#[test]
+fn cross_root_move_into_excluded_path_removes_the_file() -> common::TestResult {
+    let test_dir = TestDir::new("cross-root-excluded")?;
+    write(&test_dir.join("one/renewal.txt"), &long_document(12))?;
+    write(&test_dir.join("two/other.txt"), &paragraph(7))?;
+    let (engine, _embedder) = fake_engine(&test_dir, "fake/cross-root-excluded")?;
+    let ((one_id, one), (two_id, two)) = two_roots(&engine, &test_dir, 2)?;
+
+    std::fs::create_dir_all(two.join("node_modules"))?;
+    std::fs::rename(
+        one.join("renewal.txt"),
+        two.join("node_modules").join("renewal.txt"),
+    )?;
+    engine.submit_watch_batch_for_test(vec![
+        (
+            one_id.clone(),
+            TestWatchEvent::Remove(one.join("renewal.txt")),
+        ),
+        (
+            two_id.clone(),
+            TestWatchEvent::Create(two.join("node_modules").join("renewal.txt")),
+        ),
+    ])?;
+
+    assert!(
+        wait_for_no_row(&engine, &one_id, "renewal.txt"),
+        "the old row left: {:?}",
+        status(&engine)
+    );
+    assert_eq!(
+        engine.file_id_for_test(&two_id, "node_modules/renewal.txt")?,
+        None
+    );
+    assert!(coverage_complete(&engine, 1));
+    engine.shutdown()?;
+    Ok(())
+}

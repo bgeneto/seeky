@@ -14,13 +14,13 @@
 
 ## Current state
 
-- **Next:** S3.1: `WriteCommand::MoveFile` (reuse the writer's
-  `rename_file` helper with `Some(root_id)`) and store test
-  `move_file_updates_root_and_coverage`; then S3.2 cross-root pairing in
-  `process_watch_batch` (a `Remove` in root A and an `Upsert` in root B,
-  same name + ext + signature, exactly one candidate).
+- **Next:** S4.1: `seeky-bench` I4/I5 run plus a store-size churn
+  measurement (delete and re-create a corpus share; size before, after, and
+  after the sweep); report under `docs/benchmarks/results/`. Then S4.2:
+  R51/R52 to Implemented, CHANGELOG line and manual Explorer check proposed
+  in the PR description (§4.6).
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-engine --test embedding_cache` and `cargo test -p seeky-engine --lib rename`
+- **Verify before continuing:** `cargo test -p seeky-engine --test embedding_cache` and `cargo test -p seeky-store --test root_coverage`
 - **Notes for the next agent:** Read the "Context" evidence first; the live
   watcher never emits `ChangeKind::Renamed` today, so the R23 test
   (`rename_keeps_vectors`) only covers the scheduler's synthetic path. Before
@@ -312,10 +312,10 @@ embedder) `watched_rename_keeps_file_id_and_skips_extraction` (SPEC-0007-R23),
 
 Gate: I5; `cargo test --workspace`.
 
-- [ ] S3.1 `MoveFile` writer command (root change, destination overwrite,
+- [x] S3.1 `MoveFile` writer command (root change, destination overwrite,
   `doc_id` update, `touched` refresh; per-root coverage read reflects the
   move) with store tests
-- [ ] S3.2 Cross-root pairing in the watcher batch by name plus signature,
+- [x] S3.2 Cross-root pairing in the watcher batch by name plus signature,
   refusing ambiguous matches; scheduler wiring
 
 **Acceptance:** moving an unchanged file from one indexed root to another
@@ -449,6 +449,17 @@ pre-churn size.
   coverage, findable) are unchanged.
 - Revert: call `rearm_path` unconditionally.
 
+### D5 — Cross-root moves travel on a crate-private intake message (S3.2, 2026-12-05)
+
+- By: llm:claude-opus-5-5
+- Options: a new public `indexing::ChangeKind` variant; a crate-private
+  `Intake::Move(CrossRootMove)` beside `Intake::Change`
+- Chosen: the crate-private message, so the public `ChangeKind` and
+  `FileChangeEvent` stay as they are (the plan promises no `Engine` API
+  change). `process_watch_batch` pairs after its per-event mapping, so a
+  destination the new root ignores never pairs and the source is removed.
+- Revert: drop `pair_cross_root_moves`; the batch is removal plus create.
+
 ## Log
 
 - 2026-12-05 — llm:claude-opus-5-5 — plan written after tracing deletion and
@@ -467,3 +478,4 @@ pre-churn size.
 - 2026-12-05 — llm:claude-opus-5-5 — S1.4: `crates/seeky-store/src/cache_orphans.rs` (sweep, cursor-resumed backfill, indexed reference check), `WriteCommand::SweepCacheOrphans`, `ReadSnapshot::cache_sweep_pending`; `RemoveRoot` prunes through the same check (no full `vector_entries` scan) and clears orphan records; space GC drops orphan records of collected spaces. Tests: the six R51 store tests and the property test.
 - 2026-12-05 — llm:claude-opus-5-5 — S1.5: the scheduler sweeps orphans when the semantic lane idles (first after each finished reconcile, then at most hourly; up to 8 batches of 1,000 per tick, yielding to queries; skipped while reconcile walks); test `delete_then_create_within_grace_embeds_nothing` and unit `cache_sweep_runs_first_after_reconcile_and_hourly`.
 - 2026-12-05 — llm:claude-opus-5-5 — S2.1–S2.4: rename shapes recorded (D3); `collect_watch_changes` pairs renames (`WatchCoalescer`), `process_watch_batch` applies ignore rules per endpoint, the scheduler's `Renamed` arm keeps the row (`RenameFile` with destination-collision delete and `doc_id` update) or falls back, and `RenamePrefix` moves folders on segment boundaries; re-arm per D4. Tests: the three watcher unit tests, eight `embedding_cache` integration tests, store `renamed_ocr_file_keeps_ocr_rows`; SPEC-0007 v0.16 (R23 Implemented, R52 Partially implemented).
+- 2026-12-05 — llm:claude-opus-5-5 — S3.1–S3.2: `WriteCommand::MoveFile` (the writer's `rename_file` with the new root), `pair_cross_root_moves` in `process_watch_batch` (one removal and one arrival with the same name in different roots, matching stored signature), scheduler `move_path` with fallback (D5). Tests: store `move_file_updates_root_and_coverage`; `cross_root_move_keeps_file_id`, `ambiguous_cross_root_move_falls_back`, `cross_root_move_into_excluded_path_removes_the_file`.
