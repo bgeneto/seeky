@@ -2039,7 +2039,7 @@ impl Engine {
             scheduler_config,
             code_indexing,
             metrics,
-            Arc::new(crate::indexing::UnknownMemory),
+            Arc::new(crate::extraction::ProcessMemory),
             reconcile,
         ));
         let control = IndexControl::new(scheduler.clone(), governor, store.clone());

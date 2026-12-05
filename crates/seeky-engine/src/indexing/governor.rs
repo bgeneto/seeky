@@ -38,13 +38,55 @@ impl MemoryGauge for UnknownMemory {
     }
 }
 
+/// Active pause reasons for one lane; multiple independent ceilings (disk,
+/// memory, battery, user) can pause the same lane without clobbering each other.
+#[derive(Clone, Debug, Default)]
+struct PauseReasonSet {
+    reasons: Vec<PauseReason>,
+}
+
+impl PauseReasonSet {
+    fn insert(&mut self, reason: PauseReason) -> bool {
+        if self.reasons.contains(&reason) {
+            return false;
+        }
+        self.reasons.push(reason);
+        true
+    }
+
+    fn remove(&mut self, reason: PauseReason) -> bool {
+        let before = self.reasons.len();
+        self.reasons.retain(|r| *r != reason);
+        self.reasons.len() != before
+    }
+
+    fn clear(&mut self) {
+        self.reasons.clear();
+    }
+
+    fn primary(&self) -> Option<PauseReason> {
+        // Deterministic priority: user > disk > memory > battery > anything else.
+        for candidate in [
+            PauseReason::UserPaused,
+            PauseReason::DiskFull,
+            PauseReason::MemoryPressure,
+            PauseReason::BatteryPolicy,
+        ] {
+            if self.reasons.contains(&candidate) {
+                return Some(candidate);
+            }
+        }
+        self.reasons.first().copied()
+    }
+}
+
 /// State behind the governor.
 struct GovernorState {
     status: GovernorStatus,
     /// User pause persisted across sessions (SPEC-0007-R1, Q5).
     paused_by_user: bool,
-    /// Per-lane pause reasons installed by the ceilings (memory, battery).
-    lane_pauses: [Option<PauseReason>; 3],
+    /// Per-lane pause reasons installed by the ceilings (memory, battery, disk).
+    lane_pauses: [PauseReasonSet; 3],
 }
 
 /// The governor.
@@ -91,7 +133,7 @@ impl Governor {
             state: RwLock::new(GovernorState {
                 status,
                 paused_by_user: start_paused,
-                lane_pauses: [None; 3],
+                lane_pauses: std::array::from_fn(|_| PauseReasonSet::default()),
             }),
             power,
             providers,
@@ -225,8 +267,55 @@ impl Governor {
         let Ok(mut state) = self.state.write() else {
             return None;
         };
-        let previous = state.lane_pauses[lane_index(lane)];
-        state.lane_pauses[lane_index(lane)] = reason;
+        let slot = &mut state.lane_pauses[lane_index(lane)];
+        let previous = slot.primary();
+        match reason {
+            Some(reason) => {
+                slot.insert(reason);
+            }
+            None => slot.clear(),
+        }
+        previous
+    }
+
+    /// Add one pause reason to a lane without clobbering other active reasons,
+    /// and emit if the lane's primary pause reason changed.
+    pub fn add_lane_pause_and_emit(&self, lane: Lane, reason: PauseReason) -> Option<PauseReason> {
+        let (previous, current) = {
+            let Ok(mut state) = self.state.write() else {
+                return None;
+            };
+            let slot = &mut state.lane_pauses[lane_index(lane)];
+            let previous = slot.primary();
+            slot.insert(reason);
+            (previous, slot.primary())
+        };
+        if previous != current {
+            self.emit_lane_pauses();
+        }
+        previous
+    }
+
+    /// Clear one specific pause reason from a lane, preserving any other active
+    /// reasons (such as `BatteryPolicy` or `MemoryPressure`), and emit if the
+    /// lane's primary pause reason changed.
+    pub fn clear_lane_pause_and_emit(
+        &self,
+        lane: Lane,
+        reason: PauseReason,
+    ) -> Option<PauseReason> {
+        let (previous, current) = {
+            let Ok(mut state) = self.state.write() else {
+                return None;
+            };
+            let slot = &mut state.lane_pauses[lane_index(lane)];
+            let previous = slot.primary();
+            slot.remove(reason);
+            (previous, slot.primary())
+        };
+        if previous != current {
+            self.emit_lane_pauses();
+        }
         previous
     }
 
@@ -256,8 +345,7 @@ impl Governor {
         if used_bytes > ceiling {
             let mut changed = false;
             for lane in [semantic, visual] {
-                if state.lane_pauses[lane].is_none() {
-                    state.lane_pauses[lane] = Some(PauseReason::MemoryPressure);
+                if state.lane_pauses[lane].insert(PauseReason::MemoryPressure) {
                     changed = true;
                 }
             }
@@ -272,8 +360,7 @@ impl Governor {
         if used_bytes < recovery_threshold {
             let mut changed = false;
             for lane in [semantic, visual] {
-                if state.lane_pauses[lane] == Some(PauseReason::MemoryPressure) {
-                    state.lane_pauses[lane] = None;
+                if state.lane_pauses[lane].remove(PauseReason::MemoryPressure) {
                     changed = true;
                 }
             }
@@ -292,8 +379,21 @@ impl Governor {
         lane: Lane,
         reason: Option<PauseReason>,
     ) -> Option<PauseReason> {
-        let previous = self.set_lane_pause(lane, reason);
-        if previous != reason {
+        let (previous, current) = {
+            let Ok(mut state) = self.state.write() else {
+                return None;
+            };
+            let slot = &mut state.lane_pauses[lane_index(lane)];
+            let previous = slot.primary();
+            match reason {
+                Some(reason) => {
+                    slot.insert(reason);
+                }
+                None => slot.clear(),
+            }
+            (previous, slot.primary())
+        };
+        if previous != current {
             self.emit_lane_pauses();
         }
         previous
@@ -314,7 +414,13 @@ impl Governor {
     pub fn lane_pauses(&self) -> [Option<PauseReason>; 3] {
         self.state
             .read()
-            .map(|state| state.lane_pauses)
+            .map(|state| {
+                [
+                    state.lane_pauses[0].primary(),
+                    state.lane_pauses[1].primary(),
+                    state.lane_pauses[2].primary(),
+                ]
+            })
             .unwrap_or([None; 3])
     }
 
@@ -333,7 +439,7 @@ impl Governor {
     /// Fill the per-lane pause reason for the status snapshot.
     pub(crate) fn lane_status(&self, lane: Lane, mut status: LaneStatus) -> LaneStatus {
         if let Ok(state) = self.state.read() {
-            status.paused = state.lane_pauses[lane_index(lane)];
+            status.paused = state.lane_pauses[lane_index(lane)].primary();
             if status.paused.is_none() && state.status.mode == GovernorMode::Paused {
                 status.paused = Some(PauseReason::UserPaused);
             }
@@ -404,16 +510,13 @@ fn apply_energy(state: &mut GovernorState, previous: PowerSource, observed: Powe
         state.status.reason = ModeChangeReason::PowerLost;
     }
     let semantic = lane_index(Lane::Semantic);
-    let current = state.lane_pauses[semantic];
-    if decision.pause_semantic && current.is_none() {
-        state.lane_pauses[semantic] = Some(PauseReason::BatteryPolicy);
-        true
-    } else if !decision.pause_semantic && current == Some(PauseReason::BatteryPolicy) {
-        state.lane_pauses[semantic] = None;
-        true
+    let before = state.lane_pauses[semantic].primary();
+    if decision.pause_semantic {
+        state.lane_pauses[semantic].insert(PauseReason::BatteryPolicy);
     } else {
-        false
+        state.lane_pauses[semantic].remove(PauseReason::BatteryPolicy);
     }
+    state.lane_pauses[semantic].primary() != before
 }
 
 fn lane_index(lane: Lane) -> usize {
@@ -970,5 +1073,37 @@ mod tests {
         let status = governor.poll_power().expect("due again");
         assert_eq!(status.power, PowerSource::Battery);
         assert_eq!(governor.lane_pauses()[1], Some(PauseReason::BatteryPolicy));
+    }
+
+    #[test]
+    fn disk_loop_preserves_battery_and_memory_pause_reasons() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Battery)));
+        let clock = Arc::new(FakeClock::new(10_000));
+        let (governor, _events) = pause_semantic_governor(power, clock);
+        governor.refresh_power();
+        assert_eq!(governor.lane_pauses()[1], Some(PauseReason::BatteryPolicy));
+
+        let ceiling = governor.ceilings().effective_memory_ceiling();
+        governor.observe_memory(ceiling.saturating_add(1024));
+        assert_eq!(governor.lane_pauses()[1], Some(PauseReason::MemoryPressure));
+
+        // Simulate disk_loop setting DiskFull and then clearing DiskFull on retry.
+        governor.add_lane_pause_and_emit(Lane::Semantic, PauseReason::DiskFull);
+        assert_eq!(governor.lane_pauses()[1], Some(PauseReason::DiskFull));
+
+        governor.clear_lane_pause_and_emit(Lane::Semantic, PauseReason::DiskFull);
+        assert_eq!(
+            governor.lane_pauses()[1],
+            Some(PauseReason::MemoryPressure),
+            "clearing DiskFull must preserve active MemoryPressure"
+        );
+
+        // Once memory recovers, BatteryPolicy must still remain active.
+        governor.observe_memory(1);
+        assert_eq!(
+            governor.lane_pauses()[1],
+            Some(PauseReason::BatteryPolicy),
+            "clearing MemoryPressure must preserve active BatteryPolicy"
+        );
     }
 }

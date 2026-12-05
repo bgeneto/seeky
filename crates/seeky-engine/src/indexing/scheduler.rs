@@ -1601,7 +1601,7 @@ fn disk_loop(inner: &Arc<Inner>) {
                 for lane in [Lane::Fast, Lane::Semantic] {
                     inner
                         .governor
-                        .set_lane_pause_and_emit(lane, Some(seeky_core::PauseReason::DiskFull));
+                        .add_lane_pause_and_emit(lane, seeky_core::PauseReason::DiskFull);
                 }
                 paused = true;
                 backoff = Duration::from_millis(next_disk_backoff(
@@ -1616,7 +1616,9 @@ fn disk_loop(inner: &Arc<Inner>) {
                     // still-full volume re-pauses on the next failure.
                     let _ = inner.store.resume_writes();
                     for lane in [Lane::Fast, Lane::Semantic] {
-                        inner.governor.set_lane_pause_and_emit(lane, None);
+                        inner
+                            .governor
+                            .clear_lane_pause_and_emit(lane, seeky_core::PauseReason::DiskFull);
                     }
                     paused = false;
                     backoff = Duration::from_millis(DISK_BACKOFF_START_MS);
