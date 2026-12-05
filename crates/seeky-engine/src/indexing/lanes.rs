@@ -70,6 +70,22 @@ fn content_may_have_changed(trigger: JobTrigger) -> bool {
     )
 }
 
+fn ocr_candidate_in(snapshot: &seeky_store::ReadSnapshot, job: &IndexJob) -> bool {
+    let fast = snapshot
+        .job_row(
+            &job.root_id,
+            job.rel_path.as_str(),
+            Lane::Fast,
+            GenerationId(0),
+        )
+        .ok()
+        .flatten();
+    matches!(
+        fast.and_then(|row| row.last_error),
+        Some(JobErrorKind::ImageOnly)
+    )
+}
+
 /// Where the semantic lane gets its embedder (the engine's lazy slot).
 pub type EmbedderSource = Arc<dyn Fn() -> Option<Arc<dyn TextEmbedder>> + Send + Sync>;
 
@@ -497,19 +513,7 @@ impl FileLaneExecutor {
         let Ok(snapshot) = self.store.read() else {
             return false;
         };
-        let fast = snapshot
-            .job_row(
-                &job.root_id,
-                job.rel_path.as_str(),
-                Lane::Fast,
-                GenerationId(0),
-            )
-            .ok()
-            .flatten();
-        matches!(
-            fast.and_then(|row| row.last_error),
-            Some(JobErrorKind::ImageOnly)
-        )
+        ocr_candidate_in(&snapshot, job)
     }
 
     fn semantic_windows_batch(
@@ -906,6 +910,7 @@ impl FileLaneExecutor {
                 && !self.control.is_cancelled(&JobKey::of(candidate))
                 && super::ingress::class_of_rel_path(candidate.rel_path.as_str())
                     != Some(super::ingress::FileClass::Code)
+                && !ocr_candidate_in(&snapshot, candidate)
         });
         candidates.sort_by_key(|(candidate, _)| {
             (candidate.priority, candidate.enqueued_at_ms, candidate.id)
@@ -1832,6 +1837,191 @@ mod tests {
         assert_eq!(
             embedder.hints.lock().unwrap().as_slice(),
             &[default_hint, full_hint]
+        );
+
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn companion_batching_never_steals_partial_ocr_pdf() {
+        let dir =
+            std::env::temp_dir().join(format!("seeky-lanes-companion-ocr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let corpus = dir.join("corpus");
+        std::fs::create_dir_all(&corpus).unwrap();
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.join("data")),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: corpus.to_string_lossy().into_owned(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        let root_id = store.read().unwrap().list_roots().unwrap()[0].id.clone();
+
+        let active_gen = GenerationId(1);
+
+        // File A: normal text file (head job).
+        let txt_path = corpus.join("note.txt");
+        std::fs::write(&txt_path, "normal text content").unwrap();
+        let txt_meta = std::fs::metadata(&txt_path).unwrap();
+        let mut txt_row = crate::indexer::file_row(&txt_path, &txt_meta);
+        txt_row.content = "normal text content".into();
+        let txt_file = file_record_of(&root_id, &txt_row);
+        store
+            .writer()
+            .submit(WriteCommand::CommitFile {
+                file: txt_file,
+                passages: vec![seeky_store::PassageRecord {
+                    ordinal: 0,
+                    text: "normal text content".into(),
+                    page: None,
+                    start: 0,
+                    end: 19,
+                    token_len: None,
+                    locator: None,
+                }],
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+
+        // File B: scanned PDF whose fast lane recorded `ImageOnly` and whose
+        // first OCR pass already committed page 1 passages, leaving its
+        // semantic job pending for pages 2..N.
+        let pdf_path = corpus.join("scanned.pdf");
+        std::fs::write(&pdf_path, b"%PDF-1.4\n%%EOF").unwrap();
+        let pdf_meta = std::fs::metadata(&pdf_path).unwrap();
+        let mut pdf_row = crate::indexer::file_row(&pdf_path, &pdf_meta);
+        pdf_row.content = "ocr page one text".into();
+        let pdf_file = file_record_of(&root_id, &pdf_row);
+        store
+            .writer()
+            .submit(WriteCommand::CommitFile {
+                file: pdf_file,
+                passages: vec![seeky_store::PassageRecord {
+                    ordinal: 0,
+                    text: "ocr page one text".into(),
+                    page: Some(1),
+                    start: 0,
+                    end: 17,
+                    token_len: None,
+                    locator: None,
+                }],
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        // Enqueue semantic jobs for both files + fast-lane `ImageOnly` for PDF.
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![
+                seeky_core::NewJob {
+                    root_id: root_id.clone(),
+                    rel_path: seeky_core::RelPath("note.txt".into()),
+                    lane: Lane::Semantic,
+                    generation: active_gen,
+                    trigger: seeky_core::JobTrigger::BulkScan,
+                    priority: seeky_core::BAND_BULK,
+                    enqueued_at_ms: 1,
+                },
+                seeky_core::NewJob {
+                    root_id: root_id.clone(),
+                    rel_path: seeky_core::RelPath("scanned.pdf".into()),
+                    lane: Lane::Semantic,
+                    generation: active_gen,
+                    trigger: seeky_core::JobTrigger::BulkScan,
+                    priority: seeky_core::BAND_BULK,
+                    enqueued_at_ms: 2,
+                },
+                seeky_core::NewJob {
+                    root_id: root_id.clone(),
+                    rel_path: seeky_core::RelPath("scanned.pdf".into()),
+                    lane: Lane::Fast,
+                    generation: GenerationId(0),
+                    trigger: seeky_core::JobTrigger::BulkScan,
+                    priority: seeky_core::BAND_BULK,
+                    enqueued_at_ms: 1,
+                },
+            ]))
+            .unwrap()
+            .wait()
+            .unwrap();
+        let fast_pdf = store
+            .read()
+            .unwrap()
+            .job_row(&root_id, "scanned.pdf", Lane::Fast, GenerationId(0))
+            .unwrap()
+            .unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::FinishJob {
+                id: fast_pdf.id,
+                outcome: JobOutcome::Skipped {
+                    reason: JobErrorKind::ImageOnly,
+                },
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+
+        let head_job = store
+            .read()
+            .unwrap()
+            .job_row(&root_id, "note.txt", Lane::Semantic, active_gen)
+            .unwrap()
+            .unwrap();
+
+        let control = Control::new();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        let embedder = Arc::new(RecordingEmbedder::new());
+        let executor = FileLaneExecutor::new(
+            store.clone(),
+            Arc::new(move || Some(Arc::clone(&embedder) as Arc<dyn TextEmbedder>)),
+            governor.clone(),
+            Arc::new(IndexMetrics::default()),
+            Arc::new(seeky_extract::InProcessExtraction::new()),
+            false,
+            None,
+            control,
+            None,
+        );
+        let mut combined = vec!["normal text content".to_string()];
+        let companions = executor.collect_companions(
+            &head_job,
+            active_gen,
+            "recording-space",
+            16,
+            &governor.hint(),
+            &mut combined,
+            &std::collections::HashSet::new(),
+        );
+        assert!(
+            companions
+                .iter()
+                .all(|comp| comp.job.rel_path.as_str() != "scanned.pdf"),
+            "companion batching must never steal an OCR-candidate PDF: {:?}",
+            companions
+                .iter()
+                .map(|c| c.job.rel_path.as_str())
+                .collect::<Vec<_>>()
         );
 
         let _ = store.shutdown();
