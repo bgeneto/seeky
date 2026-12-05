@@ -1,11 +1,10 @@
 name: Update site for release
 
-# Reacts to a release the maintainer already published (SPEC-0015-R33 and
-# AGENTS.md section 4.5 keep publication manual). It only rewrites the static
-# landing page and pushes one bot commit; the Pages workflow deploys it.
-#
-# workflow_dispatch renders a specific tag, or the latest published release,
-# and is the safe way to test the renderer without cutting a release.
+# Renders a published release into the static landing page, commits it, and
+# deploys Pages. A release published by the tag-triggered Release workflow is
+# invoked through workflow_call because GITHUB_TOKEN-created releases do not
+# emit a second event; a manually published release uses the release event.
+# This workflow never creates or publishes a release.
 
 on:
   release:
@@ -15,6 +14,12 @@ on:
       tag:
         description: "Release tag to render; empty uses the latest published release"
         required: false
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: "Published release tag to render"
+        required: true
         type: string
 
 permissions:
@@ -28,6 +33,8 @@ jobs:
   update:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.commit.outputs.changed }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -38,43 +45,56 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Test the renderer
+        run: python -m unittest discover -s tools/site-release/tests
+
       - name: Resolve the release payload
         id: release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-          INPUT_TAG: ${{ github.event.inputs.tag }}
+          CALL_TAG: ${{ inputs.tag }}
+          DISPATCH_TAG: ${{ github.event.inputs.tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ -n "$INPUT_TAG" ]; then
-              gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${INPUT_TAG}" \
-                > "$RUNNER_TEMP/release.json"
-            else
-              gh api "repos/${GITHUB_REPOSITORY}/releases/latest" \
-                > "$RUNNER_TEMP/release.json"
-            fi
-            echo "path=$RUNNER_TEMP/release.json" >> "$GITHUB_OUTPUT"
-            echo "tag=$(jq -r .tag_name "$RUNNER_TEMP/release.json")" >> "$GITHUB_OUTPUT"
-          else
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "release" ]; then
             echo "path=$GITHUB_EVENT_PATH" >> "$GITHUB_OUTPUT"
-            echo "tag=$(jq -r .release.tag_name "$GITHUB_EVENT_PATH")" >> "$GITHUB_OUTPUT"
+            echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          tag="$CALL_TAG"
+          if [ -z "$tag" ]; then
+            tag="$DISPATCH_TAG"
+          fi
+          if [ -n "$tag" ]; then
+            gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" \
+              > "$RUNNER_TEMP/release.json"
+          else
+            gh api "repos/${GITHUB_REPOSITORY}/releases/latest" \
+              > "$RUNNER_TEMP/release.json"
+            tag="$(jq -r .tag_name "$RUNNER_TEMP/release.json")"
+          fi
+          echo "path=$RUNNER_TEMP/release.json" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Update the landing page
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          RELEASE_PATH: ${{ steps.release.outputs.path }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+          if [ "$EVENT_NAME" = "release" ]; then
             python tools/site-release/site_release.py update \
-              --release "$RUNNER_TEMP/release.json" --root .
+              --event "$RELEASE_PATH" --root .
           else
             python tools/site-release/site_release.py update \
-              --event "$GITHUB_EVENT_PATH" --root .
+              --release "$RELEASE_PATH" --root .
           fi
 
       - name: Commit and push when the site changed
+        id: commit
         shell: bash
         env:
           TAG: ${{ steps.release.outputs.tag }}
@@ -82,6 +102,7 @@ jobs:
         run: |
           if git diff --quiet -- site; then
             echo "site already current for $TAG"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git config user.name "github-actions[bot]"
@@ -89,3 +110,14 @@ jobs:
           git add site/index.html site/sitemap.xml
           git commit -m "docs(site): release ${TAG}"
           git push origin "HEAD:${DEFAULT_BRANCH}"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy Pages
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml

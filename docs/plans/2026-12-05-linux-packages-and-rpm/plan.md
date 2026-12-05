@@ -11,8 +11,8 @@
 
 ## Current state
 
-- **Next:** S1.3: make `site-release.yml` reusable and deploy Pages, and make
-  `pages.yml` reusable.
+- **Next:** S2.1: commit the v0.7.2 version bump, user docs, site copy, and
+  CHANGELOG, then run the hardware-free suite.
 - **Work in progress:** none.
 - **Verify before continuing:** `python -m unittest discover -s tools/site-release/tests`
   and `python -m unittest discover -s tools/seeky-release/tests`.
@@ -98,7 +98,7 @@ Rejected alternatives:
 - [x] S1.2 Update the release workflow (tag trigger, Windows + Linux matrix,
   RPM, publish job, D1/digest verification, no macOS), `tauri.linux.conf.json`,
   `tools/seeky-release`, and `tools/site-release` (RPM button and tests).
-- [ ] S1.3 Make `site-release.yml` reusable (`workflow_call`) and deploy Pages
+- [x] S1.3 Make `site-release.yml` reusable (`workflow_call`) and deploy Pages
   itself; make `pages.yml` reusable.
 
 **Acceptance:** the workflow and tooling agree on five installers and the RPM
@@ -210,3 +210,5 @@ the release policy.
   builds Windows + Linux (AppImage, `.deb`, `.rpm`) from a tag, verifies D1 and
   digests, publishes, and calls the site workflow; the release and site tools
   gained RPM support and tests; next S1.3.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S1.3 landed: the site workflow is
+  callable, deploys Pages itself, and Pages is callable; next S2.1.
