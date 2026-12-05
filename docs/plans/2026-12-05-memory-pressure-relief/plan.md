@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.1: write `docs/adr/0064-memory-pressure-relief.md`, add it to `docs/adr/README.md`, update the R3 supersession note in `docs/adr/0040-locked-budgets-v1.md`, and update `R3 ≤ 1.75 GB` in `docs/benchmarks/methodology.md`; then S1.2/S1.3 amend the two specs and S1.4 runs the records review.
+- **Next:** S1.2: amend SPEC-0007 with R50 (memory-pressure relief: release indexing + OCR sessions, latched soft band), update §5.8's memory bullet and the R3 ≤ 1.75 GB reference, add the §6.1 test row, and update the changelog/version and the SPEC-0007 row in `docs/specs/README.md`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check` and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:** This plan was written at `86e3abd` and revised on 2026-12-05 per maintainer direction to (1) raise R3 and the default memory ceiling from 1.5 GB to 1.75 GB (`1_750_000_000` bytes) alongside the relief fix, (2) latch the 80 %/70 % soft band across a pressure pause until a loaded indexing window completes below 70 %, and (3) release any loaded OCR session immediately in `on_memory_pressure`. Do not implement before the plan and Wave 1 records are approved.
@@ -99,7 +99,7 @@ The current code explains both halves:
 
 ### Wave 1 — Records and acceptance
 
-- [ ] S1.1 Write `docs/adr/0064-memory-pressure-relief.md` from [`_template.md`](../../adr/_template.md), status Proposed: a releasable indexing-only ORT session, immediate release of both the text indexing session and any loaded OCR session on memory pressure, a latched 80 %/70 % soft band for batch caps, the query session resident, 90 % recovery unchanged, and R3 raised from 1.5 GB to 1.75 GB (`1_750_000_000` bytes, superseding ADR-0040's R3 value only). Update `docs/adr/README.md`, the supersession note in `docs/adr/0040-locked-budgets-v1.md`, and `docs/benchmarks/methodology.md` §5.3 (`R3 ≤ 1.75 GB`).
+- [x] S1.1 Write `docs/adr/0064-memory-pressure-relief.md` from [`_template.md`](../../adr/_template.md), status Proposed: a releasable indexing-only ORT session, immediate release of both the text indexing session and any loaded OCR session on memory pressure, a latched 80 %/70 % soft band for batch caps, the query session resident, 90 % recovery unchanged, and R3 raised from 1.5 GB to 1.75 GB (`1_750_000_000` bytes, superseding ADR-0040's R3 value only). Update `docs/adr/README.md`, the supersession note in `docs/adr/0040-locked-budgets-v1.md`, and `docs/benchmarks/methodology.md` §5.3 (`R3 ≤ 1.75 GB`).
 - [ ] S1.2 Amend SPEC-0007: add R50 (memory-pressure relief: release indexing + OCR sessions, latched soft band) after R31, update §5.8's memory bullet and the R3 ≤ 1.75 GB reference, add the §6.1 test row, and update the changelog/version and the SPEC-0007 row in `docs/specs/README.md`. R50 is Open until S4.3.
 - [ ] S1.3 Amend SPEC-0005: add R31 (releasable, lazily rebuilt indexing session; query session resident) after R30, add the §6.1 test row, and update the changelog/version and the SPEC-0005 row in `docs/specs/README.md`. R31 is Open until S4.3.
 - [ ] S1.4 Records review by a separate session that did not write this plan (ADR-0029): check ADR-0064 and both amendments against the vision, ADR-0040/ADR-0025/ADR-0062, SPEC-0007-R18/R31, SPEC-0009-R26, and SPEC-0005-R11; set the ADR Accepted and the spec amendments Accepted, or return them with findings.
@@ -204,3 +204,4 @@ The current code explains both halves:
 - 2026-12-05 — deepseek-v4.1-flash-fast — plan written at `86e3abd`; no code changed. Next: S1.1 ADR-0064.
 - 2026-12-05 — maintainer + review revision — updated draft plan: raised R3 / default ceiling to 1.75 GB (`1_750_000_000` bytes, superseding ADR-0040's R3 only), switched soft band to latched 80 %/70 % (clearing only after a loaded window completes below 70 %), added immediate OCR release in `on_memory_pressure`, and expanded S4.2 to check ORT arena extend/shrink options alongside `with_cpu_mem_arena(false)`. Next: S1.1 ADR-0064.
 - 2026-12-05 — deepseek-v4.1-flash-fast — approved by the maintainer; took ownership and opened `plan/2026-12-05-memory-pressure-relief`. Starting S1.1.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S1.1 done: ADR-0064 written (Proposed), indexed, ADR-0040's status notes the R3 supersession, and methodology §5.3 now reads R3 ≤ 1.75 GB. Next: S1.2 SPEC-0007 R50.
