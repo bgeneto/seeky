@@ -94,6 +94,7 @@ struct CacheEntry {
 #[derive(Debug, Default)]
 struct CacheState {
     entries: BTreeMap<CacheKey, CacheEntry>,
+    by_tick: BTreeMap<u64, CacheKey>,
     tick: u64,
 }
 
@@ -131,7 +132,9 @@ impl RerankCache {
 
     /// Remove every entry, used by a variant change or a benchmark reset.
     pub fn clear(&self) {
-        self.lock().entries.clear();
+        let mut state = self.lock();
+        state.entries.clear();
+        state.by_tick.clear();
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CacheState> {
@@ -145,9 +148,16 @@ impl RerankCache {
         let mut state = self.lock();
         state.tick = state.tick.wrapping_add(1);
         let tick = state.tick;
-        let entry = state.entries.get_mut(key)?;
-        entry.tick = tick;
-        Some(entry.score)
+        let (old_tick, score) = {
+            let entry = state.entries.get_mut(key)?;
+            let old_tick = entry.tick;
+            entry.tick = tick;
+            (old_tick, entry.score)
+        };
+        if let Some(existing) = state.by_tick.remove(&old_tick) {
+            state.by_tick.insert(tick, existing);
+        }
+        Some(score)
     }
 
     /// Insert one score, evicting the least recently used entry at capacity.
@@ -155,24 +165,18 @@ impl RerankCache {
         let mut state = self.lock();
         state.tick = state.tick.wrapping_add(1);
         let tick = state.tick;
-        state.entries.insert(key, CacheEntry { score, tick });
+        if let Some(previous) = state
+            .entries
+            .insert(key.clone(), CacheEntry { score, tick })
+        {
+            state.by_tick.remove(&previous.tick);
+        }
+        state.by_tick.insert(tick, key);
         while state.entries.len() > self.capacity {
-            let oldest = state
-                .entries
-                .iter()
-                .min_by(|left, right| {
-                    left.1
-                        .tick
-                        .cmp(&right.1.tick)
-                        .then_with(|| left.0.cmp(right.0))
-                })
-                .map(|(key, _)| key.clone());
-            match oldest {
-                Some(key) => {
-                    state.entries.remove(&key);
-                }
-                None => break,
-            }
+            let Some((_, oldest)) = state.by_tick.pop_first() else {
+                break;
+            };
+            state.entries.remove(&oldest);
         }
     }
 }
@@ -505,7 +509,7 @@ pub fn run(
             measured_per_pair.map(|per_pair| per_pair.max(0.0) * batch.len() as f64);
         if batch_index > 0 && predicted_batch.is_some_and(|cost| cost > remaining as f64) {
             // 5.5: reduce the pair count by whole micro-batches.
-            reduced_by_budget = uncached.len() - scored;
+            reduced_by_budget = pairs.len().saturating_sub(scored);
             break;
         }
         let passages: Vec<&str> = batch.iter().map(|(_, _, text)| *text).collect();
@@ -1532,6 +1536,66 @@ mod tests {
             report.outcome,
             RerankOutcome::Skipped {
                 reason: SkipReason::NoPairs
+            }
+        );
+    }
+
+    #[test]
+    fn budget_cutoff_with_cache_hits_does_not_underflow() {
+        // Warm 8 pairs in the cache, then rerank 12 pairs (8 cached + 4 uncached)
+        // with micro_batch = 2 and a budget that runs batch 0 then cuts off batch 1.
+        // Previously `uncached.len() - scored` underflowed (`4 - 10`).
+        let (documents, texts) = corpus(12, 1);
+        let warm_config = RerankConfig {
+            documents: 8,
+            passages_per_document: 1,
+            max_pairs: 8,
+            micro_batch: 4,
+            latency_budget_ms: Some(1_000),
+            ..enabled_config()
+        };
+        let reranker = FakeReranker::new(Behaviour::Scores);
+        let cache = RerankCache::new(64);
+        let warm = run(
+            &request(&warm_config, &documents[..8], &texts),
+            Some(&reranker),
+            None,
+            &cache,
+            &FakeClock::new(1),
+        )
+        .expect("warm run");
+        assert!(warm.applied);
+        assert_eq!(cache.len(), 8);
+
+        // Now run with 12 pairs: 8 hit the cache, 4 are uncached (2 batches of 2).
+        // FakeClock(step = 30):
+        //   started = 0
+        //   batch 0: elapsed = 30, before = 60, after = 90 -> cost = 30 <= remaining(70), measured = 15 ms/pair
+        //   batch 1: elapsed = 120 -> remaining = 0, predicted = 30 > 0 -> budget cutoff!
+        let full_config = RerankConfig {
+            documents: 12,
+            passages_per_document: 1,
+            max_pairs: 12,
+            micro_batch: 2,
+            latency_budget_ms: Some(100),
+            ..enabled_config()
+        };
+        let report = run(
+            &request(&full_config, &documents, &texts),
+            Some(&reranker),
+            None,
+            &cache,
+            &FakeClock::new(30),
+        )
+        .expect("not cancelled");
+        assert!(report.applied);
+        assert_eq!(report.cache_hits, 8);
+        assert_eq!(
+            report.outcome,
+            RerankOutcome::Applied {
+                pairs: 10,
+                reduced_by_budget: 2,
+                degraded: None,
             }
         );
     }

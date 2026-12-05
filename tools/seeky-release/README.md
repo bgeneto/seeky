@@ -65,7 +65,6 @@ that was bundled:
   linux-x86_64/       appimage/…  deb/…          pdfium/libpdfium.so
   macos-aarch64/      dmg/…                      pdfium/libpdfium.dylib
   macos-x86_64/       dmg/…                      pdfium/libpdfium.dylib
-  windows-aarch64/    nsis/…                     pdfium/pdfium.dll
   windows-x86_64/     msi/…  nsis/…              pdfium/pdfium.dll
 ```
 

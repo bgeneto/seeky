@@ -25,13 +25,16 @@ O Seeky não é um chatbot, não responde a perguntas e não resume nem gera tex
 
 ## Estado atual (0.7.0)
 
-O Seeky é uma prova de conceito para Windows, compilada e executada a partir do
-repositório.
+O Seeky é compilado e executado a partir do repositório, e a 1.0 distribui
+instaladores não assinados.
 
-- **Ainda não existe um instalador assinado.** Os instaladores assinados estão
-  previstos (WP-9.1 no [plano de implementação](../../archive/plans/seeky-implementation-plan.md)).
-- **Apenas Windows 10/11 x64.** macOS e Linux são objetivos para a versão 1.0,
-  não compilações atuais.
+- **Os instaladores não são assinados.** A 1.0 não tem certificado Windows,
+  Apple Developer ID nem notarização, por isso o sistema mostra o aviso de
+  publicador desconhecido; as notas de lançamento dizem que o artefacto não está
+  assinado.
+- **Sistemas suportados:** Windows 10 1809 ou mais recente (x64), macOS 12 ou
+  mais recente (Apple silicon e Intel) e Ubuntu 24.04 ou mais recente (x64).
+  Windows ARM64 e Ubuntu 22.04 não são suportados na 1.0.
 - **Ainda não existe ecrã de aprovisionamento.** A compilação atual espera que o
   modelo de inferência, o ONNX Runtime e o PDFium sejam fornecidos localmente:
   o PDFium obtido e colocado no lugar com
@@ -93,9 +96,10 @@ transferência em segundo plano:
 5. A reparação volta a verificar e a transferir recursos em falta ou corrompidos.
    É possível importar um pacote offline numa máquina sem rede.
 
-Objetivos: instalador ≤ 25 MB e transferência inicial predefinida ≤ 250 MB
-([metodologia](../../benchmarks/methodology.md), limites D1 e D2; são objetivos,
-não resultados medidos — nenhum conjunto de recursos medido cumpre ainda o D2). O
+Objetivos: instalador ≤ 200 MB e transferência inicial predefinida ≤ 350 MB
+([metodologia](../../benchmarks/methodology.md), limites D1 e D2; o D1 foi medido
+a 2026-11-30 — o AppImage é o maior artefacto, com 89 856 504 B — e nenhum
+conjunto de recursos medido cumpre ainda o D2). O
 contrato completo está na
 [SPEC-0013](../../specs/SPEC-0013-provisioning-and-distribution.md) e na
 [arquitetura de distribuição](../../architecture/distribution-and-provisioning.md).
@@ -213,7 +217,7 @@ de PDF não estão disponíveis.
 
 | Fluxo | Estado |
 |---|---|
-| Instaladores assinados (Windows MSI/NSIS, macOS DMG, Linux AppImage/deb) | WP-9.1 |
+| Instaladores não assinados (Windows MSI/NSIS, macOS DMG, Linux AppImage/deb) | Compilados pelo fluxo de lançamento; a publicação é um passo do responsável |
 | Aprovisionamento em segundo plano, reparação, importação de pacote offline | WP-6.3 (a transferência e a verificação existem, WP-6.2) |
 | Resultados progressivos e navegação por teclado | WP-7.3 |
 | Cobertura por pasta, exclusões e estado da indexação semântica | WP-7.4 |
@@ -222,7 +226,7 @@ de PDF não estão disponíveis.
 | Reranking | Fase 4 |
 | OCR para PDF digitalizados e imagens | WP-3.8 |
 | Pesquisa de imagens (pacote visual opcional) | Fase 10 |
-| Compilações para macOS e Linux | Antes da 1.0 GA |
+| Instalador para Windows ARM64 | Não incluído na 1.0 |
 
 ## Relacionado
 

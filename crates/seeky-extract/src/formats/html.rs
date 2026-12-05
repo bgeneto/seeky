@@ -60,37 +60,45 @@ pub(crate) fn build_html(builder: &mut Builder, html: &str) -> Result<HtmlOutcom
                 attrs,
                 self_closing,
             } => {
-                let local = local_name(name);
+                let local = local_name(name).to_ascii_lowercase();
                 if skip.is_some() {
                     continue;
                 }
-                if matches!(local, "script" | "style" | "noscript" | "template") {
-                    skip = Some(local.to_string());
+                if matches!(local.as_str(), "script" | "style" | "noscript" | "template") {
+                    if !self_closing {
+                        skip = Some(local);
+                    }
                     continue;
                 }
-                if matches!(local, "object" | "iframe" | "embed") {
+                if local == "embed" {
+                    // HTML5 void element: never has a closing `</embed>` tag.
                     outcome.skipped_objects = outcome.skipped_objects.saturating_add(1);
-                    skip = Some(local.to_string());
                     continue;
                 }
-                if let Some(kind) = block_kind(local, attrs) {
+                if matches!(local.as_str(), "object" | "iframe") {
+                    outcome.skipped_objects = outcome.skipped_objects.saturating_add(1);
+                    if !self_closing {
+                        skip = Some(local);
+                    }
+                    continue;
+                }
+                if let Some(kind) = block_kind(&local, attrs) {
                     builder.begin(kind, None, None)?;
                     open = true;
                 } else if local == "br" {
                     builder.end()?;
                     open = false;
                 }
-                let _ = self_closing;
             }
             Event::End { name } => {
-                let local = local_name(name);
+                let local = local_name(name).to_ascii_lowercase();
                 if let Some(skipping) = skip.as_deref() {
                     if skipping == local {
                         skip = None;
                     }
                     continue;
                 }
-                if block_kind(local, "").is_some() || matches!(local, "br" | "hr") {
+                if block_kind(&local, "").is_some() || matches!(local.as_str(), "br" | "hr") {
                     builder.end()?;
                     open = false;
                 }
@@ -212,5 +220,26 @@ mod tests {
         let raw = builder.finish().expect("raw");
         assert_eq!(outcome.text_blocks, 0);
         assert_eq!(raw.blocks.len(), 0);
+    }
+
+    #[test]
+    fn uppercase_tags_and_void_embed_or_self_closing_iframe_keep_visible_text() {
+        let html = "<HTML><BODY><SCRIPT>secret_js()</SCRIPT><H1>Heading</H1><embed src=\"a.swf\"><iframe src=\"b.html\" /><P>Visible after embed</P></BODY></HTML>";
+        let raw = build(html);
+        assert!(
+            !raw.text.contains("secret_js"),
+            "uppercase SCRIPT must be skipped: {:?}",
+            raw.text
+        );
+        assert!(
+            raw.text.contains("Heading"),
+            "uppercase H1 must be preserved: {:?}",
+            raw.text
+        );
+        assert!(
+            raw.text.contains("Visible after embed"),
+            "void embed and self-closing iframe must not swallow following text: {:?}",
+            raw.text
+        );
     }
 }

@@ -367,35 +367,38 @@ impl SessionState {
         });
     }
 
+    /// Atomically cancel and terminate a non-terminal session without wiping
+    /// queued updates of an already-terminal session.
+    fn cancel_with(
+        &self,
+        make_outcome: impl FnOnce(u32, Option<Emission>) -> SessionOutcome,
+    ) -> bool {
+        let outcome = {
+            let mut shared = self.lock();
+            if shared.terminal.is_some() || shared.cancelled {
+                return false;
+            }
+            shared.cancelled = true;
+            shared.queue.clear();
+            let outcome = Arc::new(make_outcome(shared.emissions, shared.last_stage));
+            shared.terminal = Some(Arc::clone(&outcome));
+            outcome
+        };
+        self.cancel.cancel();
+        self.registry.release(self.id);
+        self.registry
+            .record_outcome(matches!(*outcome, SessionOutcome::Failed { .. }));
+        self.changed.notify_all();
+        true
+    }
+
     /// A newer interactive query superseded this session (SPEC-0002-R33).
     pub(crate) fn supersede(&self, by: SessionId) -> bool {
-        let first = self.request_cancel();
-        if !first {
-            return false;
-        }
-        let (emissions, last_stage) = {
-            let shared = self.lock();
-            (shared.emissions, shared.last_stage)
-        };
-        self.terminate(SessionOutcome::Superseded {
+        self.cancel_with(|emissions, last_stage| SessionOutcome::Superseded {
             by,
             last_stage,
             emissions,
         })
-    }
-
-    /// Cancellation requested by the caller or by the engine's shutdown.
-    pub(crate) fn request_cancel(&self) -> bool {
-        let first = {
-            let mut shared = self.lock();
-            let first = !shared.cancelled;
-            shared.cancelled = true;
-            shared.queue.clear();
-            first
-        };
-        self.cancel.cancel();
-        self.changed.notify_all();
-        first
     }
 
     /// Shutdown begins: no update may be delivered and no `Cancelled` outcome
@@ -404,9 +407,11 @@ impl SessionState {
     pub(crate) fn begin_shutdown(&self) {
         {
             let mut shared = self.lock();
-            shared.cancelled = true;
-            shared.shutdown = true;
-            shared.queue.clear();
+            if shared.terminal.is_none() {
+                shared.cancelled = true;
+                shared.shutdown = true;
+                shared.queue.clear();
+            }
         }
         self.cancel.cancel();
         self.changed.notify_all();
@@ -511,22 +516,12 @@ impl SearchSession {
 
     /// Non-blocking, idempotent; true when it transitioned to cancelled.
     pub fn cancel(&self) -> bool {
-        if !self.inner.request_cancel() {
-            return false;
-        }
-        let (emissions, last_stage) = {
-            let shared = self.inner.lock();
-            (shared.emissions, shared.last_stage)
-        };
-        // `terminate` is first-wins: if the worker completed between the
-        // request and this publish, the session is already terminal and cancel
-        // did not transition it (SPEC-0002-R32). Returning the publish result
-        // keeps "true means Cancelled" true under that race.
-        self.inner.terminate(SessionOutcome::Cancelled {
-            last_stage,
-            emissions,
-            total_ns: self.inner.elapsed_ns(),
-        })
+        self.inner
+            .cancel_with(|emissions, last_stage| SessionOutcome::Cancelled {
+                last_stage,
+                emissions,
+                total_ns: self.inner.elapsed_ns(),
+            })
     }
 }
 
@@ -561,6 +556,13 @@ struct RegistryState {
     visible: Vec<Visible>,
     active_interactive: Option<SessionId>,
     live_workers: usize,
+}
+
+/// Atomic admission result returned by [`SessionRegistry::admit_session`].
+pub(crate) struct AdmittedSession {
+    pub(crate) id: SessionId,
+    pub(crate) state: Arc<SessionState>,
+    pub(crate) previous: Option<Arc<SessionState>>,
 }
 
 #[derive(Debug)]
@@ -602,7 +604,50 @@ impl SessionRegistry {
         }
     }
 
+    /// Atomically allocate a monotonic `SessionId`, capture any active
+    /// interactive session to supersede, and admit the new session under one
+    /// lock so concurrent `start_search` calls never invert active identity.
+    pub(crate) fn admit_session(
+        self: &Arc<Self>,
+        interactive: bool,
+        supersede_active: bool,
+    ) -> Result<AdmittedSession, EngineError> {
+        let mut registry = self.lock();
+        if registry.visible.len() >= MAX_VISIBLE_SESSIONS
+            || registry.live_workers >= MAX_LIVE_WORKERS
+        {
+            return Err(EngineError::SearchBusy);
+        }
+        let id = next_session_id();
+        let previous = if supersede_active {
+            registry.active_interactive.and_then(|active| {
+                registry
+                    .visible
+                    .iter()
+                    .find(|visible| visible.id == active)
+                    .and_then(|visible| visible.state.upgrade())
+            })
+        } else {
+            None
+        };
+        let state = SessionState::new(id, Arc::clone(self));
+        registry.visible.push(Visible {
+            id,
+            state: Arc::downgrade(&state),
+        });
+        if interactive {
+            registry.active_interactive = Some(id);
+        }
+        registry.live_workers += 1;
+        Ok(AdmittedSession {
+            id,
+            state,
+            previous,
+        })
+    }
+
     /// Admit one session, or report the engine as busy.
+    #[cfg(test)]
     pub(crate) fn admit(
         &self,
         id: SessionId,
@@ -662,17 +707,6 @@ impl SessionRegistry {
     /// Number of live session workers (tests and diagnostics).
     pub(crate) fn live_workers(&self) -> usize {
         self.lock().live_workers
-    }
-
-    /// The active interactive session's state, for supersession.
-    pub(crate) fn active_state(&self) -> Option<Arc<SessionState>> {
-        let registry = self.lock();
-        let active = registry.active_interactive?;
-        registry
-            .visible
-            .iter()
-            .find(|visible| visible.id == active)
-            .and_then(|visible| visible.state.upgrade())
     }
 
     /// The active interactive session, if any.
@@ -1284,6 +1318,31 @@ mod tests {
                 "no control message after a success or cancel"
             );
             assert_lifecycle(&session, &run);
+        }
+    }
+
+    #[test]
+    fn cancel_after_completed_preserves_queued_final_update() {
+        let registry = Arc::new(SessionRegistry::default());
+        let state = SessionState::new(SessionId(1), Arc::clone(&registry));
+        registry
+            .admit(SessionId(1), true, &state)
+            .expect("admitted");
+        let session = SearchSession::new(Arc::clone(&state));
+        assert!(state.push(update_for(SessionId(1), Emission::Refined, 0)));
+        state.worker_finished(true, None);
+        // Cancel races after worker_finished but before the consumer polled the
+        // final queued update: cancel must return false AND preserve the queue.
+        assert!(!session.cancel());
+        match session.next() {
+            SearchPoll::Update(update) => assert_eq!(update.stage, Emission::Refined),
+            other => panic!("expected queued final update, got {other:?}"),
+        }
+        match session.next() {
+            SearchPoll::Finished(outcome) => {
+                assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
+            }
+            other => panic!("expected Completed, got {other:?}"),
         }
     }
 }

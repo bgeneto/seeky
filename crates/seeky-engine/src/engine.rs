@@ -12,9 +12,7 @@ use crate::provider::{
     backend_policy, cpu_only_availability, parse_policy_or_error, policy_setting, refusal_events,
     session_decision,
 };
-use crate::session::{
-    SearchSession, SessionError, SessionOutcome, SessionRegistry, SessionState, next_session_id,
-};
+use crate::session::{SearchSession, SessionError, SessionOutcome, SessionRegistry, SessionState};
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
@@ -278,6 +276,11 @@ fn canonical_local_root(path: &Path) -> Result<PathBuf> {
     if is_network_root(&canonical) {
         return Err(EngineError::NetworkRoot);
     }
+    if !canonical.is_dir() {
+        return Err(EngineError::InvalidInput(
+            "root path must be a directory".into(),
+        ));
+    }
     Ok(canonical)
 }
 
@@ -455,6 +458,9 @@ pub struct Engine {
 struct Inner {
     store: Store,
     engine: Arc<Mutex<Option<Arc<dyn TextEmbedder>>>>,
+    /// Single-flight guard for multi-second ONNX model loading so `engine` is
+    /// only locked for nanoseconds when reading or swapping the installed slot.
+    engine_load: Mutex<()>,
     backend: Arc<Mutex<Backend>>,
     watcher: Arc<WatchManager>,
     health: Arc<Mutex<IndexHealth>>,
@@ -1311,7 +1317,10 @@ fn rebuild_after_measurement<T>(
         *slot = None;
     }
     if let Err(error) = load() {
-        tracing::debug!(error = %error, "post-measurement embedder load failed");
+        tracing::debug!(
+            error_kind = crate::diagnostics::error_kind(&error),
+            "post-measurement embedder load failed"
+        );
     }
     report
 }
@@ -1325,12 +1334,27 @@ fn text_model_dir(state: &Inner) -> Result<PathBuf> {
 }
 
 fn ensure_engine(state: &Inner) -> Result<()> {
-    let mut slot = state
-        .engine
+    {
+        let slot = state
+            .engine
+            .lock()
+            .map_err(|_| internal!("engine lock poisoned"))?;
+        if slot.is_some() {
+            return Ok(());
+        }
+    }
+    let _load_guard = state
+        .engine_load
         .lock()
-        .map_err(|_| internal!("engine lock poisoned"))?;
-    if slot.is_some() {
-        return Ok(());
+        .map_err(|_| internal!("engine load lock poisoned"))?;
+    {
+        let slot = state
+            .engine
+            .lock()
+            .map_err(|_| internal!("engine lock poisoned"))?;
+        if slot.is_some() {
+            return Ok(());
+        }
     }
     let model_dir = text_model_dir(state)?;
     let registry = provider_registry(state)?;
@@ -1375,8 +1399,13 @@ fn ensure_engine(state: &Inner) -> Result<()> {
         }
     };
     let descriptor = embedder.descriptor().clone();
-    *slot = Some(embedder);
-    drop(slot);
+    {
+        let mut slot = state
+            .engine
+            .lock()
+            .map_err(|_| internal!("engine lock poisoned"))?;
+        *slot = Some(embedder);
+    }
     crate::diagnostics::model_loaded(&descriptor);
     ensure_semantic_generation(&state.store, &descriptor, analyzer_policy(state))?;
     // A restart with a `building` generation resumes it rather than starting
@@ -1602,6 +1631,7 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
     health.last_indexed_at = last_indexed;
     health.watched_roots = state.watcher.count();
     health.watching = health.watched_roots > 0;
+    let live_model_dir = text_model_dir(state).ok();
     Ok(EngineStatus {
         roots,
         counts,
@@ -1612,8 +1642,7 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
             .unwrap_or_else(|| backend.label().to_string()),
         available_backends: available,
         engine,
-        model_root: state
-            .model_dir
+        model_root: live_model_dir
             .as_ref()
             .map(|path| path.to_string_lossy().to_string()),
         npu_model: String::new(),
@@ -1621,7 +1650,7 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default(),
         db_path: state.db_path.to_string_lossy().to_string(),
-        model_ready: state.model_dir.is_some(),
+        model_ready: live_model_dir.is_some(),
         health,
     })
 }
@@ -1915,16 +1944,21 @@ impl Engine {
                     indexing_embedder_power(&state, embedder.as_ref());
                     return Some(embedder);
                 }
-                let mut last = last_failure.lock().ok()?;
-                if last.is_some_and(|at| at.elapsed() < MODEL_LOAD_RETRY) {
-                    return None;
+                {
+                    let last = last_failure.lock().ok()?;
+                    if last.is_some_and(|at| at.elapsed() < MODEL_LOAD_RETRY) {
+                        return None;
+                    }
                 }
                 if ensure_engine(&state).is_err() {
-                    *last = Some(Instant::now());
+                    if let Ok(mut last) = last_failure.lock() {
+                        *last = Some(Instant::now());
+                    }
                     return None;
                 }
-                *last = None;
-                drop(last);
+                if let Ok(mut last) = last_failure.lock() {
+                    *last = None;
+                }
                 let embedder = slot.lock().ok().and_then(|slot| slot.clone())?;
                 indexing_embedder_power(&state, embedder.as_ref());
                 Some(embedder)
@@ -2012,6 +2046,7 @@ impl Engine {
         let inner = Arc::new(Inner {
             store,
             engine: engine_slot,
+            engine_load: Mutex::new(()),
             backend: Arc::new(Mutex::new(backend)),
             watcher,
             health,
@@ -3079,10 +3114,15 @@ impl Engine {
         if root.watch_enabled
             && let Err(err) = self.inner.watcher.start(&root)
         {
+            tracing::warn!(
+                root_id = %root.id,
+                error_kind = crate::diagnostics::error_kind(&err),
+                "folder watcher unavailable"
+            );
             let _ = disable_watching(&self.inner, &root.id);
             root.watch_enabled = false;
             update_health(&self.inner, |health| {
-                health.last_error = Some(format!("watching {}: {err}", root.path));
+                health.last_error = Some("folder watcher unavailable".to_string());
             });
         }
         update_health(&self.inner, |_| {});
@@ -3766,7 +3806,7 @@ impl Engine {
         // A test embedder can be injected without a deployed model. Only ask
         // the real loader when a manifest directory exists; otherwise the slot
         // itself decides availability.
-        if self.inner.model_dir.is_some() {
+        if text_model_dir(&self.inner).is_ok() {
             match ensure_engine(&self.inner) {
                 Ok(()) => {}
                 Err(EngineError::ModelUnavailable(_)) => {
@@ -3802,9 +3842,9 @@ impl Engine {
         let model = if self.inner.test_lexical {
             None
         } else {
-            match &self.inner.model_dir {
+            match text_model_dir(&self.inner).ok() {
                 Some(model_dir) => Some(
-                    seeky_infer::describe_model(model_dir, policy, &session_config_for(policy))
+                    seeky_infer::describe_model(&model_dir, policy, &session_config_for(policy))
                         .map_err(|_| EngineError::MetadataUnavailable("model.sha256".into()))?,
                 ),
                 None => None,
@@ -3990,22 +4030,16 @@ impl Engine {
         request: &SearchRequest,
         options: &SearchSessionOptions,
     ) -> Result<SearchSession> {
-        let limit = validate_session_request(self, request, options)?;
+        let (limit, filter) = validate_session_request(self, request, options)?;
         let interactive = options.search.mode == SearchMode::Interactive;
-        let filter = match &options.search.filters {
-            Some(filter) => Some(self.resolve_filter(filter)?),
-            None => None,
-        };
-        let id = next_session_id();
-        let state = SessionState::new(id, Arc::clone(&self.inner.sessions));
-        // The previous interactive session is captured before admission so a
-        // refused start supersedes nothing (SPEC-0002-R27).
-        let previous = if options.supersession == Supersession::CancelActiveInteractive {
-            self.inner.sessions.active_state()
-        } else {
-            None
-        };
-        self.inner.sessions.admit(id, interactive, &state)?;
+        let crate::session::AdmittedSession {
+            id,
+            state,
+            previous,
+        } = self.inner.sessions.admit_session(
+            interactive,
+            options.supersession == Supersession::CancelActiveInteractive,
+        )?;
         if let Some(previous) = previous {
             previous.supersede(id);
         }
@@ -4135,7 +4169,7 @@ fn validate_session_request(
     engine: &Engine,
     request: &SearchRequest,
     options: &SearchSessionOptions,
-) -> Result<usize> {
+) -> Result<(usize, Option<ResolvedFilter>)> {
     if options.supersession == Supersession::CancelActiveInteractive
         && options.search.mode == SearchMode::Evaluation
     {
@@ -4143,8 +4177,8 @@ fn validate_session_request(
             "evaluation sessions cannot supersede".into(),
         ));
     }
-    match options.search.mode {
-        SearchMode::Interactive => Ok(request.limit.unwrap_or(20).clamp(1, 50)),
+    let limit = match options.search.mode {
+        SearchMode::Interactive => request.limit.unwrap_or(20).clamp(1, 50),
         SearchMode::Evaluation => {
             let Some(limit) = request.limit else {
                 return Err(EngineError::InvalidInput(
@@ -4156,17 +4190,17 @@ fn validate_session_request(
                     "evaluation limit must be in 1..=1000".into(),
                 ));
             }
-            Ok(limit)
+            limit
         }
-    }
-    .and_then(|limit| {
-        // A filter's root must exist before a session is created, in either
-        // mode (SPEC-0002-R27, R45).
-        if let Some(filter) = &options.search.filters {
-            engine.resolve_filter(filter)?;
-        }
-        Ok(limit)
-    })
+    };
+    // A filter's root must exist before a session is created, in either
+    // mode (SPEC-0002-R27, R45). Return it directly so `start_search` does not
+    // resolve the same filter twice.
+    let filter = match &options.search.filters {
+        Some(filter) => Some(engine.resolve_filter(filter)?),
+        None => None,
+    };
+    Ok((limit, filter))
 }
 
 /// Run one session worker, mapping its end to exactly one outcome.
@@ -4293,6 +4327,23 @@ impl seeky_core::LexicalIndex for LeasedLexical<'_> {
             })?;
         index.search_with_bm25(query, bm25, filter, limit)
     }
+
+    fn matching_files(
+        &self,
+        expr: &seeky_core::BooleanExpr,
+        filter: seeky_core::UnitFilter<'_>,
+    ) -> std::result::Result<Option<seeky_core::FileSet>, seeky_core::IndexError> {
+        let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Lexical)?;
+        let index = snapshot
+            .lexical()
+            .map_err(|_| seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Lexical,
+            })?
+            .ok_or(seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Lexical,
+            })?;
+        index.matching_files(expr, filter)
+    }
 }
 
 impl seeky_core::FilenameIndex for LeasedFilename<'_> {
@@ -4411,6 +4462,7 @@ fn run_session_pass(
 ) -> std::result::Result<(), SessionError> {
     let _span =
         tracing::info_span!("search.session", session = state.id().0, limit = job.limit).entered();
+    let query_guard = inner.scheduler.query_guard();
     // A lease pins the generation for the session's whole life; each snapshot
     // opened from it reads that generation even if a writer promotes another
     // one mid-session (SPEC-0002 §10.5.3, R31). The lease is released when the
@@ -4506,6 +4558,8 @@ fn run_session_pass(
     let semantic_query = seeky_search::semantic_query(&job.query, &job.ranking.query, &environment);
     let mut dense = SessionDense {
         inner,
+        lease: &lease,
+        cancel: state.cancel_token(),
         query: &semantic_query,
         telemetry: job.options.search.telemetry,
     };
@@ -4515,6 +4569,7 @@ fn run_session_pass(
         inner,
         started: Instant::now(),
         sequence: 0,
+        query_guard: Some(query_guard),
     };
     let started = observer.started;
     let mut options = ProgressiveOptions {
@@ -4539,24 +4594,35 @@ fn run_session_pass(
 /// The engine's lazy dense-query source, backed by the query-embedding LRU.
 struct SessionDense<'a> {
     inner: &'a Arc<Inner>,
+    lease: &'a Arc<seeky_store::GenerationLease>,
+    cancel: &'a seeky_core::CancelToken,
     query: &'a str,
     telemetry: bool,
 }
 
 impl DenseQuerySource for SessionDense<'_> {
     fn dense_query(&mut self) -> Option<DenseQuery> {
-        if self.query.trim().is_empty() {
+        if self.cancel.is_cancelled() || self.query.trim().is_empty() {
             return None;
         }
         // A missing capability, model, space, or generation is the documented
         // fail-open path: the pass continues lexical-only (SPEC-0002-R35).
-        if !semantic_ready(self.inner) {
-            return None;
+        // When assets are installed on disk after a restart (`Provisioning`
+        // with `SemanticParity::NotRun`), call `ensure_engine` first so parity
+        // runs and transitions Semantic to `Ready` on demand.
+        if let Some(link) = provisioning(self.inner) {
+            match link.capabilities().state(CapabilityKind::Semantic) {
+                CapabilityState::Unavailable | CapabilityState::Failed(_) => return None,
+                CapabilityState::Provisioning | CapabilityState::Ready => {}
+            }
         }
         if ensure_engine(self.inner).is_err() {
             return None;
         }
-        let snapshot = self.inner.store.read().ok()?;
+        if !semantic_ready(self.inner) || self.cancel.is_cancelled() {
+            return None;
+        }
+        let snapshot = self.inner.store.read_leased(self.lease).ok()?;
         if !(snapshot.dense_available() && dense_space_matches(self.inner, &snapshot)) {
             return None;
         }
@@ -4617,6 +4683,10 @@ struct SessionObserver<'a> {
     inner: &'a Arc<Inner>,
     started: Instant,
     sequence: u32,
+    /// Held while actively computing stages so background indexing yields to
+    /// search, but released across `state.push()` so a stalled consumer can
+    /// never block indexing writes (SPEC-0002-R31).
+    query_guard: Option<crate::indexing::QueryGuard>,
 }
 
 impl EmissionObserver for SessionObserver<'_> {
@@ -4640,6 +4710,19 @@ impl EmissionObserver for SessionObserver<'_> {
             results_requested: self.job.limit,
             results_returned: payload.hits.len(),
         });
+        let backend = if payload.semantic_used && self.job.backend == "BM25" {
+            self.inner
+                .engine
+                .lock()
+                .ok()
+                .and_then(|slot| {
+                    slot.as_ref()
+                        .map(|engine| engine.descriptor().provider.label().to_ascii_uppercase())
+                })
+                .unwrap_or_else(|| self.job.backend.clone())
+        } else {
+            self.job.backend.clone()
+        };
         let update = SearchUpdate {
             session_id: self.job.id,
             stage: payload.emission,
@@ -4647,7 +4730,7 @@ impl EmissionObserver for SessionObserver<'_> {
             is_final: payload.is_final,
             response: SearchResponse {
                 hits: payload.hits,
-                backend: self.job.backend.clone(),
+                backend,
                 semantic_used: payload.semantic_used,
                 took_ms: elapsed_ns / 1_000_000,
             },
@@ -4661,8 +4744,14 @@ impl EmissionObserver for SessionObserver<'_> {
             config_version: self.job.ranking.version,
             config_hash: self.job.ranking.config_hash(),
         };
+        let is_final = update.is_final;
         self.sequence = self.sequence.saturating_add(1);
-        self.state.push(update)
+        drop(self.query_guard.take());
+        let pushed = self.state.push(update);
+        if pushed && !is_final {
+            self.query_guard = Some(self.inner.scheduler.query_guard());
+        }
+        pushed
     }
 }
 

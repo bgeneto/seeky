@@ -146,23 +146,29 @@ impl SnippetScorer for HeuristicScorer {
         if cancel.is_cancelled() {
             return Err(InferError::Cancelled);
         }
-        let terms = query_terms(query);
+        let terms: Vec<Vec<char>> = query_terms(query)
+            .into_iter()
+            .map(|term| term.chars().collect())
+            .collect();
         let phrases = quoted_phrases(query);
         let examined = sentences.len().min(options.max_sentences.max(1));
         let total = examined.max(1);
         let mut scores = Vec::with_capacity(examined);
+        let mut haystack: Vec<char> = Vec::new();
         for (index, sentence) in sentences.iter().take(examined).enumerate() {
+            let folded = normalize::fold(sentence);
             let coverage = if terms.is_empty() {
                 0.0
             } else {
+                haystack.clear();
+                haystack.extend(folded.chars());
                 let matched = terms
                     .iter()
-                    .filter(|term| super::highlight::contains_term(sentence, term))
+                    .filter(|term| super::highlight::contains_folded_term(&haystack, term))
                     .count();
                 matched as f32 / terms.len() as f32
             };
             let position = 1.0 - (index as f32 / total as f32);
-            let folded = normalize::fold(sentence);
             let exact_phrase = if phrases.iter().any(|phrase| folded.contains(phrase)) {
                 1.0
             } else {

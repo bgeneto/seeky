@@ -13,8 +13,8 @@ use seeky_core::{AssetClass, AssetEntry, AssetId, CpuIsaLevel, PlatformArch, Pla
 use crate::VerifiedManifest;
 
 /// D1: installer payload (methodology §5.3, decimal MB so the check never
-/// rounds in the client's favour).
-pub const INSTALLER_LIMIT_BYTES: u64 = 25_000_000;
+/// rounds in the client's favour). 200 MB per [ADR-0062].
+pub const INSTALLER_LIMIT_BYTES: u64 = 200_000_000;
 /// D2: default first-run download, CPU runtime + embedder + reranker
 /// (methodology §5.3, decimal MB so the check never rounds in the client's
 /// favour). The locked value is 350 MB: [ADR-0037] raised it from 250 MB after
@@ -462,8 +462,8 @@ mod tests {
         // The OCR pack is reported separately against O3.
         assert_eq!(first.ocr_pack_bytes.total, 44_229_476);
         assert!(first.o3.fits());
-        assert!(installer_payload(24_999_999).fits());
-        assert!(!installer_payload(25_000_001).fits());
+        assert!(installer_payload(199_999_999).fits());
+        assert!(!installer_payload(200_000_001).fits());
     }
 
     // SPEC-0013-R6: the smallest compatible CPU variant wins, not the first.

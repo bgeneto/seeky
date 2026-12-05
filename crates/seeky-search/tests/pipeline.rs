@@ -3165,3 +3165,151 @@ fn reranked_negative_logit_is_not_overridden_by_unscored_sibling_chunk() {
         "scored chunk 1 (-2.0) must not be replaced by unscored chunk 2 (+RRF)"
     );
 }
+
+#[test]
+fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel() {
+    use seeky_search::{
+        DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
+        search_progressive,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    struct CountingDense {
+        calls: AtomicUsize,
+    }
+    impl DenseQuerySource for CountingDense {
+        fn dense_query(&mut self) -> Option<DenseQuery> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Some(DenseQuery {
+                vector: dense_vec(3),
+                timing: None,
+            })
+        }
+    }
+
+    struct RecordingObserver {
+        payloads: Vec<EmissionPayload>,
+        cancel_on_instant: Option<CancelToken>,
+    }
+    impl EmissionObserver for RecordingObserver {
+        fn emit(&mut self, payload: EmissionPayload) -> bool {
+            if payload.emission == Emission::Instant
+                && let Some(token) = &self.cancel_on_instant
+            {
+                token.cancel();
+            }
+            self.payloads.push(payload);
+            true
+        }
+    }
+
+    let store = small_store();
+    let config = RankingConfig::default();
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    let vector = FakeVector { store: &store };
+    let params = SearchParameters {
+        query: "chunk text",
+        query_vector: None,
+        limit: 5,
+        candidate_depths: CandidateDepths {
+            filename: 10,
+            lexical: 10,
+            dense: 10,
+        },
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage: FirstStage {
+            lexical: Some(&lexical),
+            filename: Some(&filename),
+            vector: Some(&vector),
+        },
+        hydration: &store,
+        dedupe_hydration: None,
+        telemetry: true,
+    };
+
+    // 1. Progressive Refined must record Snippets as Enabled (not fabricated DisabledByConfig)
+    // and include SearchStage::Snippets in telemetry stages.
+    let mut dense = CountingDense {
+        calls: AtomicUsize::new(0),
+    };
+    let mut observer = RecordingObserver {
+        payloads: Vec::new(),
+        cancel_on_instant: None,
+    };
+    let mut options = ProgressiveOptions {
+        observer: &mut observer,
+        dense: &mut dense,
+        stop_after: None,
+        started: Instant::now(),
+    };
+    search_progressive(
+        &params,
+        &config,
+        None,
+        &QueryEnvironment::default(),
+        &RerankWiring::none(),
+        &seeky_search::SnippetWiring::none(),
+        &mut options,
+    )
+    .expect("progressive search");
+    let refined = observer
+        .payloads
+        .iter()
+        .find(|payload| payload.emission == Emission::Refined)
+        .expect("refined emission");
+    assert!(
+        refined.events.iter().any(|event| matches!(
+            event,
+            RankingEvent::Stage(stage)
+                if stage.emission == Emission::Refined
+                    && stage.stage == RankingStage::Snippets
+                    && stage.switch == seeky_core::StageSwitch::Enabled
+        )),
+        "Refined emission must report Snippets as Enabled, got {:?}",
+        refined.events
+    );
+    assert!(
+        refined
+            .stages
+            .iter()
+            .any(|timing| timing.stage == seeky_core::SearchStage::Snippets),
+        "Refined telemetry must include SearchStage::Snippets, got {:?}",
+        refined.stages
+    );
+
+    // 2. Cancellation triggered during Instant must prevent dense embedding from running.
+    let cancel = CancelToken::new();
+    let mut dense_cancelled = CountingDense {
+        calls: AtomicUsize::new(0),
+    };
+    let mut cancel_observer = RecordingObserver {
+        payloads: Vec::new(),
+        cancel_on_instant: Some(cancel.clone()),
+    };
+    let mut cancel_options = ProgressiveOptions {
+        observer: &mut cancel_observer,
+        dense: &mut dense_cancelled,
+        stop_after: None,
+        started: Instant::now(),
+    };
+    let err = search_progressive(
+        &params,
+        &config,
+        Some(&cancel),
+        &QueryEnvironment::default(),
+        &RerankWiring::none(),
+        &seeky_search::SnippetWiring::none(),
+        &mut cancel_options,
+    )
+    .expect_err("cancelled after instant");
+    assert!(matches!(err, RankingError::Cancelled));
+    assert_eq!(
+        dense_cancelled.calls.load(Ordering::SeqCst),
+        0,
+        "dense_query must not run after cancellation"
+    );
+}

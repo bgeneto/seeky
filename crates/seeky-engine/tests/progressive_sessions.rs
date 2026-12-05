@@ -2685,3 +2685,41 @@ impl CrossEncoderReranker for RecordingReranker {
         Ok(passages.iter().map(|_| 0.5).collect())
     }
 }
+
+/// Regression: `LeasedLexical` must forward `matching_files` so progressive
+/// `start_search` applies cross-chunk Boolean exclusion (`A -B`) just like
+/// `search_ranked`.
+#[test]
+fn start_search_enforces_cross_chunk_boolean_exclusion() -> TestResult {
+    let test_dir = TestDir::new("leased-lexical-bool-excl")?;
+    // Two long chunks in the same file: chunk 1 has "alpha", chunk 2 has "beta".
+    // Without `LeasedLexical::matching_files`, chunk-level post-filtering only
+    // inspects each chunk in isolation and falsely returns `excluded.txt`!
+    let pad_a = "northwind ".repeat(400);
+    let pad_b = "southport ".repeat(400);
+    let excluded = format!("alpha topic {pad_a} beta forbidden");
+    let kept = format!("alpha topic {pad_b} clean summary");
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[("excluded.txt", &excluded), ("kept.txt", &kept)],
+    )?;
+    let (updates, _outcome) =
+        drain(&engine.start_search(&request("alpha -beta", Some(10)), &interactive())?);
+    let final_update = updates.last().expect("final update");
+    let paths: Vec<&str> = final_update
+        .response
+        .hits
+        .iter()
+        .map(|hit| hit.path.as_str())
+        .collect();
+    assert!(
+        paths.iter().any(|path| path.ends_with("kept.txt")),
+        "kept.txt must match: {paths:?}"
+    );
+    assert!(
+        !paths.iter().any(|path| path.ends_with("excluded.txt")),
+        "excluded.txt must be excluded across chunks: {paths:?}"
+    );
+    engine.shutdown()?;
+    Ok(())
+}

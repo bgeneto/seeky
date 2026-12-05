@@ -470,11 +470,13 @@ fn run_layered(
     let strict_empty = strict_files
         .as_ref()
         .is_some_and(seeky_core::FileSet::is_empty);
+    retrieve::poll(cancel)?;
     if let Some(options) = progress.as_mut()
         && depths.dense > 0
         && !strict_empty
         && let Some(query) = options.dense.dense_query()
     {
+        retrieve::poll(cancel)?;
         let started = Instant::now();
         let dense = retrieve::dense::retrieve(
             params.first_stage.vector,
@@ -540,6 +542,7 @@ fn run_layered(
     );
 
     // Fuse, then hydrate and post-filter the fused pool (§5.1: Hybrid).
+    retrieve::poll(cancel)?;
     let started = Instant::now();
     let fused = {
         let _span = tracing::info_span!("search.fuse").entered();
@@ -569,6 +572,15 @@ fn run_layered(
         Some(fused.len()),
         fused_ns,
     );
+    if progressive {
+        stage_log.record(
+            Emission::Hybrid,
+            SearchStage::Fuse,
+            fused_ns,
+            Some(candidates_in),
+            fused.len(),
+        );
+    }
     let pool_len = fused_passages.len();
     let inline_filter = inline_filter(&analysis, environment);
     let inline_active = inline_filter.is_some();
@@ -595,6 +607,7 @@ fn run_layered(
         } else {
             pool_len.min(limit)
         };
+        retrieve::poll(cancel)?;
         let ids: Vec<PassageId> = fused_passages[..fetch].iter().map(|(id, _)| *id).collect();
         let contexts = params
             .hydration
@@ -674,6 +687,7 @@ fn run_layered(
     // document ordering and the exact/near collapse (§5.4 order).
     let passage_digests = match params.dedupe_hydration {
         Some(hydration) if ranking.dedupe.enabled => {
+            retrieve::poll(cancel)?;
             let ids: Vec<PassageId> = survivors
                 .iter()
                 .map(|(context, _)| PassageId(context.chunk_id))
@@ -740,11 +754,14 @@ fn run_layered(
             .filter_map(|candidate| candidate.content_hash)
             .collect();
         let frequencies = match params.dedupe_hydration {
-            Some(hydration) if !hashes.is_empty() => hydration
-                .passage_document_frequencies(&hashes)
-                .map_err(RankingError::Store)?
-                .into_iter()
-                .collect(),
+            Some(hydration) if !hashes.is_empty() => {
+                retrieve::poll(cancel)?;
+                hydration
+                    .passage_document_frequencies(&hashes)
+                    .map_err(RankingError::Store)?
+                    .into_iter()
+                    .collect()
+            }
             _ => HashMap::new(),
         };
         let mut down_weighted = 0;
@@ -874,12 +891,15 @@ fn run_layered(
             .map(|document| document.doc_id.to_string())
             .collect();
         let identities = match params.dedupe_hydration {
-            Some(hydration) => hydration
-                .document_digests(&doc_ids)
-                .map_err(RankingError::Store)?
-                .into_iter()
-                .map(|digest| (digest.doc_id.clone(), digest))
-                .collect(),
+            Some(hydration) => {
+                retrieve::poll(cancel)?;
+                hydration
+                    .document_digests(&doc_ids)
+                    .map_err(RankingError::Store)?
+                    .into_iter()
+                    .map(|digest| (digest.doc_id.clone(), digest))
+                    .collect()
+            }
             None => HashMap::new(),
         };
         let collapse =
@@ -1016,6 +1036,7 @@ fn run_layered(
     // the configured fallback otherwise (R51); a snapshot without vectors is a
     // counted fallback, never a failure.
     let diversity_vectors = if refine_allowed && ranking.diversity.enabled {
+        retrieve::poll(cancel)?;
         hydrate_diversity_vectors(params.dedupe_hydration, &grouping.candidates())?
     } else {
         None
@@ -1079,6 +1100,7 @@ fn run_layered(
     // delivered first and `is_final` is false (ADR-0027 decision 1,
     // SPEC-0002-R28).
     let selected = survivors.len().min(limit);
+    let mut refined_built: Option<outcome::BuiltHits> = None;
     if let Some(options) = progress.as_mut() {
         let options = &mut **options;
         let refined_top = if ranking.document.enabled {
@@ -1101,6 +1123,8 @@ fn run_layered(
             top.truncate(selected);
             top
         };
+        let selected_refined = refined_top.len();
+        let started_snippets = Instant::now();
         let refined = build_hit_list(
             &analysis,
             refined_top,
@@ -1111,6 +1135,39 @@ fn run_layered(
             snippet_wiring,
             cancel,
         )?;
+        let snippets_ns = retrieve::elapsed_ns(started_snippets);
+        for reason in &refined.degraded {
+            events.push(RankingEvent::Degraded {
+                emission: Emission::Refined,
+                stage: RankingStage::Snippets,
+                reason: *reason,
+            });
+        }
+        if selected_refined > 0 {
+            let switch = if refine_allowed {
+                switch_for(ranking.snippets.enabled)
+            } else {
+                StageSwitch::SkippedByQueryClass
+            };
+            record_event(
+                &mut events,
+                Emission::Refined,
+                RankingStage::Snippets,
+                switch,
+                Some(selected_refined),
+                Some(refined.hits.len()),
+                snippets_ns,
+            );
+            if refine_allowed {
+                stage_log.record(
+                    Emission::Refined,
+                    SearchStage::Snippets,
+                    snippets_ns,
+                    Some(selected_refined),
+                    refined.hits.len(),
+                );
+            }
+        }
         let mut refined_filter = filter_report.clone();
         if let Some(report) = refined_filter.as_mut() {
             report.returned = refined.hits.len();
@@ -1139,24 +1196,43 @@ fn run_layered(
         } else {
             None
         };
-        emit_payload(
-            options,
-            &events,
-            &mut stage_log,
-            EmissionPayload {
-                emission: Emission::Refined,
-                is_final: !will_rerank,
-                hits: refined.hits.clone(),
-                snippets: refined.snippets,
-                depth,
-                filter: refined_filter.clone(),
-                events: Vec::new(),
-                stages: Vec::new(),
-                semantic_used: semantic,
-                query_embedding: timing,
-            },
-        )?;
-        if !will_rerank {
+        if will_rerank {
+            emit_payload(
+                options,
+                &events,
+                &mut stage_log,
+                EmissionPayload {
+                    emission: Emission::Refined,
+                    is_final: false,
+                    hits: refined.hits.clone(),
+                    snippets: refined.snippets.clone(),
+                    depth,
+                    filter: refined_filter,
+                    events: Vec::new(),
+                    stages: Vec::new(),
+                    semantic_used: semantic,
+                    query_embedding: timing,
+                },
+            )?;
+            refined_built = Some(refined);
+        } else {
+            emit_payload(
+                options,
+                &events,
+                &mut stage_log,
+                EmissionPayload {
+                    emission: Emission::Refined,
+                    is_final: true,
+                    hits: refined.hits.clone(),
+                    snippets: refined.snippets,
+                    depth,
+                    filter: refined_filter.clone(),
+                    events: Vec::new(),
+                    stages: Vec::new(),
+                    semantic_used: semantic,
+                    query_embedding: timing,
+                },
+            )?;
             return Ok(partial_outcome(
                 refined.hits,
                 refined.report,
@@ -1177,6 +1253,7 @@ fn run_layered(
     let mut document = document;
     let mut rerank = seeky_core::RerankOutcome::Disabled;
     let mut reranked_passages: Option<HashSet<i64>> = None;
+    let mut rerank_applied = false;
     if !budget.rerank_allowed {
         // R19: the class forbids the reranked emission and says so.
         rerank = rerank::class_forbidden().0;
@@ -1224,6 +1301,7 @@ fn run_layered(
         }
         rerank = report.outcome;
         if report.applied {
+            rerank_applied = true;
             let scored_pairs = match report.outcome {
                 seeky_core::RerankOutcome::Applied { pairs, .. } => pairs,
                 _ => 0,
@@ -1378,86 +1456,130 @@ fn run_layered(
     // Snippets run last, in the Refined emission, over the results this
     // emission will show (SPEC-0011-R30). The class budget may stop the pass at
     // Hybrid; the stage still reports why.
-    let owned_clock = crate::snippet::SnippetPassClock::default();
-    let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
-    let expanded_sources = doc_sources
-        .as_ref()
-        .map(|sources| hit_sources_for_hits(&survivors, sources));
-    let hit_sources = match &expanded_sources {
-        Some((lexical, dense, filename)) => HitSources {
-            lexical,
-            dense,
-            filename,
-        },
-        None => HitSources {
-            lexical: &retrieval.lexical,
-            dense: &retrieval.dense,
-            filename: &retrieval.filename,
-        },
+    let (hits, built_snippets, snippet_report) = if progressive && !rerank_applied {
+        if let Some(reused) = refined_built.take() {
+            (reused.hits, reused.snippets, reused.report)
+        } else {
+            let owned_clock = crate::snippet::SnippetPassClock::default();
+            let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
+            let expanded_sources = doc_sources
+                .as_ref()
+                .map(|sources| hit_sources_for_hits(&survivors, sources));
+            let hit_sources = match &expanded_sources {
+                Some((lexical, dense, filename)) => HitSources {
+                    lexical,
+                    dense,
+                    filename,
+                },
+                None => HitSources {
+                    lexical: &retrieval.lexical,
+                    dense: &retrieval.dense,
+                    filename: &retrieval.filename,
+                },
+            };
+            let built = outcome::build_hits(
+                survivors,
+                &analysis.semantic_text,
+                &hit_sources,
+                &outcome::SnippetPass {
+                    enabled: refine_allowed && ranking.snippets.enabled,
+                    config: &ranking.snippets,
+                    lexical_keys: &analysis.lexical_keys,
+                    scorer: snippet_wiring.scorer,
+                    clock: snippet_clock,
+                    cancel,
+                    headroom_ms: snippet_wiring.headroom_ms,
+                },
+            )?;
+            (built.hits, built.snippets, built.report)
+        }
+    } else {
+        let owned_clock = crate::snippet::SnippetPassClock::default();
+        let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
+        let expanded_sources = doc_sources
+            .as_ref()
+            .map(|sources| hit_sources_for_hits(&survivors, sources));
+        let hit_sources = match &expanded_sources {
+            Some((lexical, dense, filename)) => HitSources {
+                lexical,
+                dense,
+                filename,
+            },
+            None => HitSources {
+                lexical: &retrieval.lexical,
+                dense: &retrieval.dense,
+                filename: &retrieval.filename,
+            },
+        };
+        let built = outcome::build_hits(
+            survivors,
+            &analysis.semantic_text,
+            &hit_sources,
+            &outcome::SnippetPass {
+                enabled: refine_allowed && ranking.snippets.enabled,
+                config: &ranking.snippets,
+                lexical_keys: &analysis.lexical_keys,
+                scorer: snippet_wiring.scorer,
+                clock: snippet_clock,
+                cancel,
+                headroom_ms: snippet_wiring.headroom_ms,
+            },
+        )?;
+        let degraded_emission = if progressive {
+            Emission::Reranked
+        } else {
+            Emission::Refined
+        };
+        for reason in built.degraded {
+            // R26, §4.6: snippet degradation travels in SPEC-0010's event type.
+            events.push(RankingEvent::Degraded {
+                emission: degraded_emission,
+                stage: RankingStage::Snippets,
+                reason,
+            });
+        }
+        let snippets_ns = retrieve::elapsed_ns(started);
+        if !progressive && selected > 0 {
+            let switch = if refine_allowed {
+                switch_for(ranking.snippets.enabled)
+            } else {
+                StageSwitch::SkippedByQueryClass
+            };
+            record_event(
+                &mut events,
+                Emission::Refined,
+                RankingStage::Snippets,
+                switch,
+                Some(selected),
+                Some(built.hits.len()),
+                snippets_ns,
+            );
+            if refine_allowed {
+                stage_log.record(
+                    Emission::Refined,
+                    SearchStage::Snippets,
+                    snippets_ns,
+                    Some(selected),
+                    built.hits.len(),
+                );
+            }
+        }
+        (built.hits, built.snippets, built.report)
     };
-    let built = outcome::build_hits(
-        survivors,
-        &analysis.semantic_text,
-        &hit_sources,
-        &outcome::SnippetPass {
-            enabled: refine_allowed && ranking.snippets.enabled,
-            config: &ranking.snippets,
-            lexical_keys: &analysis.lexical_keys,
-            scorer: snippet_wiring.scorer,
-            clock: snippet_clock,
-            cancel,
-            headroom_ms: snippet_wiring.headroom_ms,
-        },
-    )?;
-    let hits = built.hits;
-    let built_snippets = built.snippets;
-    let snippet_report = built.report;
     // SPEC-0002-R22: the final selection truncated the survivors again, so the
     // report's `returned` follows the hits this outcome carries.
     if let Some(report) = filter_report.as_mut() {
         report.returned = hits.len();
     }
-    for reason in built.degraded {
-        // R26, §4.6: snippet degradation travels in SPEC-0010's event type.
-        events.push(RankingEvent::Degraded {
-            emission: Emission::Refined,
-            stage: RankingStage::Snippets,
-            reason,
-        });
-    }
-    let snippets_ns = retrieve::elapsed_ns(started);
-    if selected > 0 {
-        let switch = if refine_allowed {
-            switch_for(ranking.snippets.enabled)
-        } else {
-            StageSwitch::SkippedByQueryClass
-        };
-        record_event(
-            &mut events,
-            Emission::Refined,
-            RankingStage::Snippets,
-            switch,
-            Some(selected),
-            Some(hits.len()),
-            snippets_ns,
+    if !progressive {
+        stage_log.record(
+            Emission::Hybrid,
+            SearchStage::Fuse,
+            fused_ns,
+            Some(candidates_in),
+            hits.len(),
         );
-        if refine_allowed {
-            stage_log.record(
-                Emission::Refined,
-                SearchStage::Snippets,
-                snippets_ns,
-                Some(selected),
-                hits.len(),
-            );
-        }
     }
-    stage_log.record(
-        Emission::Hybrid,
-        SearchStage::Fuse,
-        fused_ns,
-        Some(candidates_in),
-        hits.len(),
-    );
 
     let mut distinct_documents = HashSet::with_capacity(hits.len());
     for hit in &hits {
@@ -1802,7 +1924,8 @@ fn build_hit_list(
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
     cancel: Option<&CancelToken>,
 ) -> std::result::Result<outcome::BuiltHits, RankingError> {
-    let clock = crate::snippet::SnippetPassClock::default();
+    let owned_clock = crate::snippet::SnippetPassClock::default();
+    let clock = snippet_wiring.clock.unwrap_or(&owned_clock);
     let expanded = doc_sources.map(|sources| hit_sources_for_hits(&top, sources));
     let hit_sources = match &expanded {
         Some((lexical, dense, filename)) => outcome::HitSources {
@@ -1825,7 +1948,7 @@ fn build_hit_list(
             config: &ranking.snippets,
             lexical_keys: &analysis.lexical_keys,
             scorer: snippet_wiring.scorer,
-            clock: &clock,
+            clock,
             cancel,
             headroom_ms: snippet_wiring.headroom_ms,
         },

@@ -576,6 +576,7 @@ impl ModelRegistry {
                     return Ok(Arc::new(embedder));
                 }
                 Err(ParityFailure::Fallback { .. }) if provider != ProviderKind::Cpu => {
+                    self.refuse_parity(manifest, variant, provider);
                     self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
                     continue;
                 }
@@ -1160,8 +1161,14 @@ impl ModelRegistry {
             return Ok((runner, armed));
         }
         let from = spec.provider;
+        let cpu_cache_path = spec
+            .cache_path
+            .as_ref()
+            .and_then(|path| path.parent()?.parent())
+            .map(|dir| dir.join(ProviderKind::Cpu.label()).join("optimized.onnx"));
         let cpu_spec = SessionSpec {
             provider: ProviderKind::Cpu,
+            cache_path: cpu_cache_path,
             ..spec
         };
         let factory = Arc::clone(&self.factory);

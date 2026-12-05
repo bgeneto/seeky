@@ -88,6 +88,7 @@ export type SearchState = {
     status: SearchStatus;
     stage: StageLine | null;
     filters: MetadataFilter | null;
+    lastQuery: string | null;
   } | null;
   /** History disclosure open/closed; starts false, never persisted (R72). */
   historyOpen: boolean;
@@ -179,6 +180,7 @@ export function submitSearch(
       status: resumeStatus,
       stage: state.stage,
       filters: state.filters,
+      lastQuery: state.lastQuery,
     },
   };
 }
@@ -302,7 +304,15 @@ export function sessionFailed(
   if (state.status !== "starting" && state.status !== "streaming") return state;
   const id = Number(failure.session_id);
   if (!Number.isFinite(id) || id < 0) return state;
-  if (state.slot !== null && state.slot.id !== id) return state;
+  if (state.slot !== null) {
+    if (state.status === "starting") {
+      if (id < state.slot.id || (id === state.slot.id && state.slot.terminal)) {
+        return state;
+      }
+    } else if (state.slot.id !== id) {
+      return state;
+    }
+  }
   const query = state.lastQuery ?? state.draft.trim();
   return {
     ...state,
@@ -331,6 +341,7 @@ export function searchBusy(state: SearchState): SearchState {
     status: state.resume?.status ?? (state.view ? "settled" : "idle"),
     stage: state.resume?.stage ?? state.stage,
     filters: state.resume?.filters ?? state.filters,
+    lastQuery: state.resume?.lastQuery ?? state.lastQuery,
     busy: true,
     retry: null,
     filterUnavailable: null,
@@ -352,6 +363,7 @@ export function filterUnavailable(
     status: state.resume?.status ?? (state.view ? "settled" : "idle"),
     stage: state.resume?.stage ?? state.stage,
     filters: state.resume?.filters ?? state.filters,
+    lastQuery: state.resume?.lastQuery ?? state.lastQuery,
     filterUnavailable: kind,
     filterErrors: [],
     busy: false,

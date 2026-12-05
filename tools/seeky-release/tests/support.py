@@ -39,7 +39,6 @@ PDFIUM_PAYLOADS = {
 
 ARTIFACT_NAMES = {
     "windows-x86_64": {"msi": f"Seeky_{VERSION}_x64_en-US.msi", "nsis": f"Seeky_{VERSION}_x64-setup.exe"},
-    "windows-aarch64": {"nsis": f"Seeky_{VERSION}_arm64-setup.exe"},
     "macos-aarch64": {"dmg": f"Seeky_{VERSION}_aarch64.dmg"},
     "macos-x86_64": {"dmg": f"Seeky_{VERSION}_x64.dmg"},
     "linux-x86_64": {
@@ -50,7 +49,6 @@ ARTIFACT_NAMES = {
 
 BUILD_COMMANDS = {
     "windows-x86_64": "npm run tauri build -- --bundles msi,nsis",
-    "windows-aarch64": "npm run tauri build -- --target aarch64-pc-windows-msvc --bundles nsis",
     "macos-aarch64": "npm run tauri build -- --target aarch64-apple-darwin --bundles dmg",
     "macos-x86_64": "npm run tauri build -- --target x86_64-apple-darwin --bundles dmg",
     "linux-x86_64": "npm run tauri build -- --bundles appimage,deb",
@@ -58,7 +56,6 @@ BUILD_COMMANDS = {
 
 RUNNER_IMAGES = {
     "windows-x86_64": "windows-2025",
-    "windows-aarch64": "windows-2025",
     "macos-aarch64": "macos-15",
     "macos-x86_64": "macos-15-intel",
     "linux-x86_64": "ubuntu-24.04",
@@ -456,7 +453,7 @@ def checklist_evidence(commit: str) -> dict[str, object]:
             "tier": "T1",
             "locked": True,
             "measured_bytes": 11186176,
-            "threshold_bytes": 25_000_000,
+            "threshold_bytes": 200_000_000,
         }
     )
     budgets.append(

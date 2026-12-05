@@ -67,7 +67,7 @@ class ProvenanceTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, M.PROVENANCE_INCOMPLETE)
 
         broken = json.loads(json.dumps(record))
-        broken["artifacts"] = [a for a in broken["artifacts"] if a["build"] != "windows-aarch64"]
+        broken["artifacts"] = [a for a in broken["artifacts"] if a["build"] != "macos-x86_64"]
         with self.assertRaises(M.ReleaseError) as caught:
             M.validate_record(broken)
         self.assertEqual(caught.exception.code, M.PROVENANCE_INCOMPLETE)

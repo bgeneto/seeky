@@ -157,7 +157,7 @@ MATRIX: tuple[Target, ...] = (
         "x86_64",
         "x86_64-unknown-linux-gnu",
         ("appimage", "deb"),
-        "ubuntu-22.04",
+        "ubuntu-24.04",
         ("libwebkit2gtk-4.1-0", "libgtk-3-0"),
     ),
     Target(
@@ -177,15 +177,6 @@ MATRIX: tuple[Target, ...] = (
         ("dmg",),
         "12.0",
         (),
-    ),
-    Target(
-        "windows-aarch64",
-        "windows",
-        "aarch64",
-        "aarch64-pc-windows-msvc",
-        ("nsis",),
-        "10.0.22000",
-        ("webview2-evergreen",),
     ),
     Target(
         "windows-x86_64",

@@ -72,7 +72,7 @@ impl Extractor for TextExtractor {
         // Stop before the outer hard deadline can discard the whole document.
         builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
 
-        match input.format {
+        let consumed = match input.format {
             DocumentFormat::Csv => build_csv(&mut builder, text.as_ref())?,
             DocumentFormat::Rst => build_rst(&mut builder, text.as_ref())?,
             DocumentFormat::Json
@@ -81,9 +81,10 @@ impl Extractor for TextExtractor {
             | DocumentFormat::Yaml
             | DocumentFormat::Toml => build_data(&mut builder, text.as_ref())?,
             _ => build_plain(&mut builder, text.as_ref(), input.format)?,
-        }
+        };
         if builder.is_truncated() {
-            let next = limits.start_char.saturating_add(u64::from(builder.chars()));
+            let advance = consumed.max(u64::from(builder.chars())).max(1);
+            let next = limits.start_char.saturating_add(advance).min(total_chars);
             builder.set_next_char(next);
         }
 
@@ -91,14 +92,45 @@ impl Extractor for TextExtractor {
     }
 }
 
+fn strip_line_ending(raw_line: &str) -> &str {
+    let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+fn accepted_chars(before: u32, after: u32) -> u64 {
+    let sep = u32::from(before > 0);
+    u64::from(after.saturating_sub(before.saturating_add(sep)))
+}
+
+fn partial_line_advance(raw_line: &str, written: &str, accepted: u64) -> u64 {
+    if accepted == 0 {
+        return 0;
+    }
+    let written_chars = u64::try_from(written.chars().count()).unwrap_or(u64::MAX);
+    if accepted >= written_chars {
+        return u64::try_from(raw_line.chars().count()).unwrap_or(u64::MAX);
+    }
+    let leading_ws = raw_line
+        .chars()
+        .take_while(|character| character.is_whitespace())
+        .count();
+    u64::try_from(leading_ws)
+        .unwrap_or(u64::MAX)
+        .saturating_add(accepted)
+}
+
 fn build_plain(
     builder: &mut Builder,
     text: &str,
     format: DocumentFormat,
-) -> Result<(), ExtractError> {
-    for line in text.lines() {
+) -> Result<u64, ExtractError> {
+    let mut consumed = 0u64;
+    for raw_line in text.split_inclusive('\n') {
+        let line_chars = u64::try_from(raw_line.chars().count()).unwrap_or(u64::MAX);
+        let line = strip_line_ending(raw_line);
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            consumed = consumed.saturating_add(line_chars);
             continue;
         }
         let kind = match format {
@@ -108,20 +140,32 @@ fn build_plain(
             _ if line.starts_with("    ") || line.starts_with('\t') => BlockKind::Code,
             _ => BlockKind::Paragraph,
         };
+        let before = builder.chars();
         builder.block(kind, None, None, trimmed)?;
+        if builder.is_truncated() {
+            let accepted = accepted_chars(before, builder.chars());
+            consumed = consumed.saturating_add(partial_line_advance(raw_line, trimmed, accepted));
+            break;
+        }
+        consumed = consumed.saturating_add(line_chars);
     }
-    Ok(())
+    Ok(consumed)
 }
 
-fn build_data(builder: &mut Builder, text: &str) -> Result<(), ExtractError> {
+fn build_data(builder: &mut Builder, text: &str) -> Result<u64, ExtractError> {
     let mut fence: Option<&str> = None;
-    for line in text.lines() {
+    let mut consumed = 0u64;
+    for raw_line in text.split_inclusive('\n') {
+        let line_chars = u64::try_from(raw_line.chars().count()).unwrap_or(u64::MAX);
+        let line = strip_line_ending(raw_line);
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            consumed = consumed.saturating_add(line_chars);
             continue;
         }
         if trimmed.starts_with("```") {
             fence = if fence.is_some() { None } else { Some("```") };
+            consumed = consumed.saturating_add(line_chars);
             continue;
         }
         let kind = if fence.is_some() {
@@ -131,70 +175,113 @@ fn build_data(builder: &mut Builder, text: &str) -> Result<(), ExtractError> {
         } else {
             BlockKind::Code
         };
+        let before = builder.chars();
         builder.block(kind, None, None, line)?;
+        if builder.is_truncated() {
+            let accepted = accepted_chars(before, builder.chars());
+            consumed = consumed.saturating_add(partial_line_advance(raw_line, line, accepted));
+            break;
+        }
+        consumed = consumed.saturating_add(line_chars);
     }
-    Ok(())
+    Ok(consumed)
 }
 
-fn build_csv(builder: &mut Builder, text: &str) -> Result<(), ExtractError> {
-    for line in text.lines() {
+fn build_csv(builder: &mut Builder, text: &str) -> Result<u64, ExtractError> {
+    let mut consumed = 0u64;
+    for raw_line in text.split_inclusive('\n') {
+        let line_chars = u64::try_from(raw_line.chars().count()).unwrap_or(u64::MAX);
+        let line = strip_line_ending(raw_line);
         if line.trim().is_empty() {
+            consumed = consumed.saturating_add(line_chars);
             continue;
         }
+        let before = builder.chars();
         for field in split_csv_record(line) {
             let field = field.trim();
             if !field.is_empty() {
                 builder.block(BlockKind::TableCell, None, None, field)?;
+                if builder.is_truncated() {
+                    break;
+                }
             }
         }
+        if builder.is_truncated() {
+            let accepted = accepted_chars(before, builder.chars());
+            consumed = consumed.saturating_add(partial_line_advance(raw_line, line, accepted));
+            break;
+        }
+        consumed = consumed.saturating_add(line_chars);
     }
-    Ok(())
+    Ok(consumed)
 }
 
-fn build_rst(builder: &mut Builder, text: &str) -> Result<(), ExtractError> {
-    let lines: Vec<&str> = text.lines().collect();
+fn build_rst(builder: &mut Builder, text: &str) -> Result<u64, ExtractError> {
+    let raw_lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut index = 0usize;
-    while index < lines.len() {
-        let line = lines[index];
+    let mut consumed = 0u64;
+    while index < raw_lines.len() {
+        let raw_line = raw_lines[index];
+        let line_chars = u64::try_from(raw_line.chars().count()).unwrap_or(u64::MAX);
+        let line = strip_line_ending(raw_line);
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            consumed = consumed.saturating_add(line_chars);
             index += 1;
             continue;
         }
         // A section title is a line underlined (or overlined) with punctuation.
-        let underlined = lines
-            .get(index + 1)
-            .is_some_and(|next| is_rst_adornment(next) && !trimmed.is_empty());
+        let next_line = raw_lines.get(index + 1).map(|raw| strip_line_ending(raw));
+        let underlined =
+            next_line.is_some_and(|next| is_rst_adornment(next) && !trimmed.is_empty());
         if underlined && !is_rst_adornment(line) {
-            let character = lines
-                .get(index + 1)
+            let character = next_line
                 .and_then(|next| next.trim().chars().next())
                 .unwrap_or('=');
             let level = rst_heading_level(character);
+            let before = builder.chars();
             builder.block(BlockKind::Heading { level }, None, None, trimmed)?;
+            if builder.is_truncated() {
+                let accepted = accepted_chars(before, builder.chars());
+                consumed =
+                    consumed.saturating_add(partial_line_advance(raw_line, trimmed, accepted));
+                break;
+            }
+            let underline_chars = raw_lines.get(index + 1).map_or(0, |raw| {
+                u64::try_from(raw.chars().count()).unwrap_or(u64::MAX)
+            });
+            consumed = consumed
+                .saturating_add(line_chars)
+                .saturating_add(underline_chars);
             index += 2;
             continue;
         }
         if is_rst_adornment(line) {
+            consumed = consumed.saturating_add(line_chars);
             index += 1;
             continue;
         }
-        if line.starts_with("    ") || line.starts_with('\t') || trimmed.ends_with("::") {
-            builder.block(BlockKind::Code, None, None, trimmed)?;
-            index += 1;
-            continue;
-        }
-        let kind = if is_list_item(trimmed) {
+        let kind = if line.starts_with("    ") || line.starts_with('\t') || trimmed.ends_with("::")
+        {
+            BlockKind::Code
+        } else if is_list_item(trimmed) {
             BlockKind::ListItem
         } else if trimmed.starts_with('>') {
             BlockKind::Other
         } else {
             BlockKind::Paragraph
         };
+        let before = builder.chars();
         builder.block(kind, None, None, trimmed)?;
+        if builder.is_truncated() {
+            let accepted = accepted_chars(before, builder.chars());
+            consumed = consumed.saturating_add(partial_line_advance(raw_line, trimmed, accepted));
+            break;
+        }
+        consumed = consumed.saturating_add(line_chars);
         index += 1;
     }
-    Ok(())
+    Ok(consumed)
 }
 
 fn is_rst_adornment(line: &str) -> bool {
@@ -301,5 +388,55 @@ mod tests {
         assert!(is_list_item("- one"));
         assert!(is_list_item("1. first"));
         assert!(!is_list_item("-no space"));
+    }
+
+    #[test]
+    fn resumed_text_extraction_advances_past_blank_lines_and_crlf() {
+        let dir = std::env::temp_dir().join(format!("seeky-text-resume-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("sample.txt");
+        std::fs::write(&path, "   \r\n\r\nhello\r\n\r\nworld\r\n").expect("write");
+
+        let extractor = TextExtractor {
+            format: DocumentFormat::PlainText,
+        };
+        let mut limits = ExtractLimits {
+            max_chars: 5,
+            ..Default::default()
+        };
+        let cancel = CancelToken::new();
+
+        let first = extractor
+            .extract(
+                &ExtractInput {
+                    path: &path,
+                    format: DocumentFormat::PlainText,
+                    class: seeky_core::FileClass::Document,
+                },
+                &limits,
+                &cancel,
+            )
+            .expect("first pass");
+        assert_eq!(first.text, "hello");
+        let next_char = first
+            .partial
+            .coverage
+            .next_char
+            .expect("truncated next_char");
+
+        limits.start_char = next_char;
+        let second = extractor
+            .extract(
+                &ExtractInput {
+                    path: &path,
+                    format: DocumentFormat::PlainText,
+                    class: seeky_core::FileClass::Document,
+                },
+                &limits,
+                &cancel,
+            )
+            .expect("second pass");
+        assert_eq!(second.text, "world");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -15,11 +15,6 @@ name: Release bundles (unsigned, no publish)
 
 on:
   workflow_dispatch:
-    inputs:
-      include_windows_aarch64:
-        description: "Also build the Windows ARM64 NSIS bundle (unverified surface; off by default)"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -35,9 +30,8 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # The matrix is built here rather than inline because a job-level `if` is
-  # evaluated before the matrix exists: the Windows ARM64 entry is opt-in, so
-  # the plan job decides whether it is part of this run at all.
+  # The matrix is built here rather than inline so the build jobs stay a
+  # simple expansion of one list (SPEC-0015 §4.1).
   plan:
     name: Plan the bundle matrix
     runs-on: ubuntu-24.04
@@ -48,11 +42,9 @@ jobs:
       - name: Resolve the build matrix
         id: matrix
         shell: bash
-        env:
-          INCLUDE_WINDOWS_AARCH64: ${{ inputs.include_windows_aarch64 }}
         run: |
           matrix=$(python - <<'PY'
-          import json, os
+          import json
 
           # Windows x86_64: MSI (WiX) + NSIS. WebView2 is not bundled
           # (bundle.windows.webviewInstallMode = skip).
@@ -88,9 +80,9 @@ jobs:
               },
               # Linux x86_64 on 24.04, matching CI's pinned Linux legs (the
               # `ubuntu-latest` label moved past the Tauri/webkit packages).
-              # SPEC-0015 §4.1 declares Ubuntu 22.04 as the provisional
-              # minimum: this image raises the binary's glibc floor, so a
-              # release that keeps that minimum must pin ubuntu-22.04.
+              # SPEC-0015 §4.1 declares Ubuntu 24.04 / glibc 2.39 as the
+              # minimum (ADR-0063), so this image and the declared floor
+              # agree; Ubuntu 22.04 is not supported in 1.0.
               {
                   "id": "linux-x86_64",
                   "os_name": "linux",
@@ -101,21 +93,6 @@ jobs:
                   "pdfium": "linux-x86_64",
               },
           ]
-          # Windows ARM64 NSIS is part of the §4.1 matrix but its runner path is
-          # unverified, so it is built only when explicitly requested.
-          if os.environ.get("INCLUDE_WINDOWS_AARCH64", "").lower() == "true":
-              include.insert(
-                  1,
-                  {
-                      "id": "windows-aarch64",
-                      "os_name": "windows",
-                      "arch": "aarch64",
-                      "runner": "windows-11-arm",
-                      "target": "aarch64-pc-windows-msvc",
-                      "bundles": "nsis",
-                      "pdfium": "windows-aarch64",
-                  },
-              )
           print(json.dumps({"include": include}))
           PY
           )
@@ -232,7 +209,7 @@ jobs:
           BUILD_TARGET: ${{ matrix.target }}
           BUNDLE_FORMATS: ${{ matrix.bundles }}
           RUNNER_LABEL: ${{ matrix.runner }}
-          BUDGET_BYTES: "25000000"
+          BUDGET_BYTES: "200000000"
           SIGNATURE_REASON: "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
         run: |
           python - <<'PY'
@@ -385,9 +362,8 @@ jobs:
 
       - name: Print the per-platform D1 table
         env:
-          BUDGET_BYTES: "25000000"
-          # The required matrix of this workflow (SPEC-0015 §4.1 minus the
-          # opt-in Windows ARM64 entry).
+          BUDGET_BYTES: "200000000"
+          # The required matrix of this workflow (SPEC-0015 §4.1).
           REQUIRED_BUILDS: windows-x86_64,macos-aarch64,macos-x86_64,linux-x86_64
         run: |
           python - <<'PY'
