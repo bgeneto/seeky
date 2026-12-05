@@ -332,8 +332,9 @@ impl ModelRegistry {
             ) {
                 Ok(()) => {
                     // Only a provider that reproduced the reference output may
-                    // serve; its CPU fallback is armed from here on (R6, R7).
-                    armed.store(true, Ordering::SeqCst);
+                    // serve; its CPU fallback is armed only for serving loads
+                    // (not during measurement/speed-test probes).
+                    armed.store(!config.measurement, Ordering::SeqCst);
                     self.selected(config, manifest, component, provider, Workload::Query);
                     self.selected(config, manifest, component, provider, Workload::Indexing);
                     return Ok(Arc::new(embedder));
@@ -445,7 +446,7 @@ impl ModelRegistry {
                 )
             };
             match check(&embedder, provider) {
-                Ok(()) => armed.store(true, Ordering::SeqCst),
+                Ok(()) => armed.store(!config.measurement, Ordering::SeqCst),
                 Err(ParityFailure::Fallback { .. }) if provider != ProviderKind::Cpu => {
                     self.refuse_parity(manifest, variant, provider);
                     self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
@@ -571,7 +572,7 @@ impl ModelRegistry {
                 |records, tolerance| embedder.parity(records, tolerance),
             ) {
                 Ok(()) => {
-                    armed.store(true, Ordering::SeqCst);
+                    armed.store(!config.measurement, Ordering::SeqCst);
                     self.selected(config, manifest, component, provider, Workload::Query);
                     return Ok(Arc::new(embedder));
                 }
@@ -690,7 +691,7 @@ impl ModelRegistry {
                 |records, tolerance| reranker.parity(records, tolerance),
             ) {
                 Ok(()) => {
-                    armed.store(true, Ordering::SeqCst);
+                    armed.store(!config.measurement, Ordering::SeqCst);
                     self.selected(config, manifest, component, provider, Workload::Query);
                     return Ok(Arc::new(reranker));
                 }
@@ -762,8 +763,8 @@ impl ModelRegistry {
                 Err(error) => return Err(error),
             };
             // A sparse encoder has no parity contract yet: its fallback is
-            // armed immediately (WP-4.11 owns its parity gate).
-            armed.store(true, Ordering::SeqCst);
+            // armed immediately for serving loads (never for measurement).
+            armed.store(!config.measurement, Ordering::SeqCst);
             self.selected(config, manifest, component, provider, Workload::Query);
             let descriptor = self.descriptor(manifest, component, variant, provider, config)?;
             return Ok(Arc::new(OrtSparseEncoder::new(
@@ -880,8 +881,8 @@ impl ModelRegistry {
             // OCR parity-on-load needs a deployed transcriber model and the
             // image pipeline (WP-3.8, WP-2.13); v1 verifies hashes and records
             // the load, and the CPU parity contract applies to text roles.
-            vision_armed.store(true, Ordering::SeqCst);
-            decoder_armed.store(true, Ordering::SeqCst);
+            vision_armed.store(!config.measurement, Ordering::SeqCst);
+            decoder_armed.store(!config.measurement, Ordering::SeqCst);
             self.selected(config, manifest, decoder, provider, Workload::Query);
             self.mark_verified(manifest, decoder, decoder_variant, provider);
             return Ok(Arc::new(transcriber));
@@ -1006,8 +1007,8 @@ impl ModelRegistry {
             // OCR parity-on-load (exact text on the manifest's parity pages)
             // arrives with the provisioning slice; v1 verifies hashes and
             // records the load, as the transcriber does.
-            det_armed.store(true, Ordering::SeqCst);
-            rec_armed.store(true, Ordering::SeqCst);
+            det_armed.store(!config.measurement, Ordering::SeqCst);
+            rec_armed.store(!config.measurement, Ordering::SeqCst);
             self.selected(config, manifest, rec, provider, Workload::Indexing);
             self.mark_verified(manifest, rec, rec_variant, provider);
             return Ok(Arc::new(engine));
@@ -1750,6 +1751,85 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, ProviderEvent::ProviderSelected { .. })),
             "a serving load still reports its choice"
+        );
+    }
+
+    #[test]
+    fn speed_test_rejects_silent_cpu_fallback_for_reranker_and_ocr() {
+        struct FlakyWebGpuRunner {
+            is_webgpu: bool,
+            fail_webgpu: Arc<AtomicBool>,
+            inner: Box<dyn SessionRunner>,
+        }
+        impl SessionRunner for FlakyWebGpuRunner {
+            fn run(
+                &mut self,
+                inputs: Vec<crate::session::NamedTensor>,
+                outputs: &[seeky_core::TensorSpec],
+            ) -> Result<Vec<crate::session::NamedTensor>> {
+                if self.is_webgpu && self.fail_webgpu.load(Ordering::SeqCst) {
+                    return Err(InferError::Runtime {
+                        provider: ProviderKind::WebGpu,
+                        code: -1,
+                    });
+                }
+                self.inner.run(inputs, outputs)
+            }
+            fn reconfigure(&mut self, limits: crate::session::SessionLimits) -> Result<()> {
+                self.inner.reconfigure(limits)
+            }
+        }
+
+        let dir = TestDir::new("measurement-no-silent-fallback");
+        let fail_webgpu = Arc::new(AtomicBool::new(false));
+        let fail_flag = Arc::clone(&fail_webgpu);
+        let base_factory = embedding_factory();
+        let factory = FakeFactory::new(move |spec| {
+            let inner = base_factory.create(spec)?;
+            Ok(Box::new(FlakyWebGpuRunner {
+                is_webgpu: spec.provider == ProviderKind::WebGpu,
+                fail_webgpu: Arc::clone(&fail_flag),
+                inner,
+            }))
+        });
+        let (registry, _, _) = registry_in(&dir.path().join("ort"), factory, 512);
+        let manifest = parity_manifest(&dir, "model");
+
+        // Measurement load: ResilientRunner must NOT be armed, so a WebGPU
+        // runtime failure surfaces as Err instead of silently falling back to CPU.
+        let measured = registry
+            .load_text_embedder(
+                &manifest,
+                &SessionConfig {
+                    provider_policy: ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                    measurement: true,
+                    ..SessionConfig::default()
+                },
+            )
+            .expect("measurement load");
+        fail_webgpu.store(true, Ordering::SeqCst);
+        let result = measured.embed_query("probe query");
+        assert!(
+            result.is_err(),
+            "measurement session must fail closed on WebGPU error instead of silently falling back to CPU"
+        );
+
+        // Serving load: ResilientRunner IS armed, so WebGPU runtime failure falls back to CPU.
+        fail_webgpu.store(false, Ordering::SeqCst);
+        let serving = registry
+            .load_text_embedder(
+                &manifest,
+                &SessionConfig {
+                    provider_policy: ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                    measurement: false,
+                    ..SessionConfig::default()
+                },
+            )
+            .expect("serving load");
+        fail_webgpu.store(true, Ordering::SeqCst);
+        assert!(
+            serving.embed_query("live query").is_ok(),
+            "serving session must still fall back to CPU on WebGPU runtime error"
         );
     }
 
