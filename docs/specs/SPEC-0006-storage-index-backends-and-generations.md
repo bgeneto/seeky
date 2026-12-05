@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Implemented (Accepted 2026-11-27, gate H7; v0.11 adds schema v11 and R41–R43 with plan `2026-12-05-sota-vector-and-storage-engine`, ADR-0066/0067; schema step 10 added in v0.10; schema step 9 added in v0.9; schema steps 7 and 8 recorded in v0.8; `file_coverage` schema step added in v0.7; §4.5 amended in v0.3; schema step 4 added in v0.4; §4.6 amended in v0.5; R4/R5 retired; all 41 active requirements Implemented) |
-| Version | 0.11 |
+| Status | Implemented (Accepted 2026-11-27, gate H7; v0.12 adds R44/R45 with plan `2026-12-05-lexical-query-pruning-and-nfc`, ADR-0070; v0.11 adds schema v11 and R41-R43 with plan `2026-12-05-sota-vector-and-storage-engine`, ADR-0066/0067; schema step 10 added in v0.10; schema step 9 added in v0.9; schema steps 7 and 8 recorded in v0.8; `file_coverage` schema step added in v0.7; §4.5 amended in v0.3; schema step 4 added in v0.4; §4.6 amended in v0.5; R4/R5 retired; all 43 active requirements Implemented) |
+| Version | 0.12 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2 — WP-2.4, WP-2.5, WP-2.13 (storage side; SPEC-0005 owns the manifest and `Embedder` side); Phase 3 — WP-3.7 |
 | Crates touched | `seeky-core` (IDs, index traits, generation and channel types, `IndexError`), `seeky-store` (schema, migrations, writer actor, reader pool, as-built backends, generations, embedding-cache table), `seeky-search` (retrieval through the traits; fusion over N rankings), `seeky-engine` (generation manager, wiring) |
@@ -145,6 +145,8 @@ heading row so an implementer can pick the rows of one WP.
 | SPEC-0006-R41 | The embedding cache shall store `f16le` vectors in a `rowid` table with `UNIQUE(space_key, embed_key)`, shall decode IEEE-754 binary16 losslessly enough that a vector round-trips within one half-precision step, and shall reject a non-finite vector before writing. | unit `f16_codec_round_trips_unit_vectors_and_rejects_non_finite`; unit `embedding_cache_is_rowid_table_without_overflow_for_384d_f16` | Implemented (v0.11, ADR-0066) |
 | SPEC-0006-R42 | Passage text shall be stored only as bounded zstd-compressed `passages.text_zstd`; a corrupt, truncated, or decompression-bomb BLOB shall yield `StoreError::Corrupt` without panicking; document preview text shall be reconstructed from the ordered decompressed passages of the active chunking, stripping recorded overlaps, with no `file_contents` table. | unit `zstd_passage_codec_round_trips_and_rejects_corrupt_or_bomb_blobs`; unit `document_preview_reconstructs_overlapping_passages_without_file_contents` | Implemented (v0.11, ADR-0066) |
 | SPEC-0006-R43 | The default vector backend shall be `flat-int8-mmap`: immutable, checksummed, memory-mapped snapshots outside SQLite; per-vector symmetric int8 codes; file-filter push-down; an exact `f16le` second pass over the probe set; atomic snapshot publication; and readers that never observe a torn or mixed snapshot. | `flat_int8_mmap_conformance::*`; unit `flat_int8_mmap_rescore_matches_exact_f32_top_k`; unit `flat_int8_mmap_per_vector_scale_survives_outlier_appends`; concurrency `flat_int8_mmap_compaction_reclaims_tombstones_while_readers_pinned` | Implemented (v0.11, ADR-0067) |
+| SPEC-0006-R44 | The store shall maintain, per in-SQLite lexical instance, a read-only in-memory high-document-frequency term set built with `fts5vocab(..., 'row')`; it shall never be persisted, shall be refreshed on the writer connection at open, on generation promotion, and when the instance's unit count changes by at least 20%, and shall add no SQL query to the search path. A corpus below 1,000 passages, or a configured ratio of `1.0`, shall disable pruning. | unit `fts5vocab_reports_exact_term_document_frequencies`; integration `high_df_cache_refreshes_on_corpus_growth_and_generation_switch`; inspection: reader connections stay `query_only` | Implemented (ADR-0070) |
+| SPEC-0006-R45 | On ingest the store shall record `files.title` in Unicode NFC while leaving `files.path` as the exact OS bytes; it shall NFC-normalize filename query terms before matching; and its Rust-side BM25 term decomposition and term-frequency counting shall compare NFC-normalized, case- and diacritic-folded tokens identically to FTS5 `unicode61 remove_diacritics 2`. OCR passage text shall be NFC before it reaches the store commit. | integration `nfd_filename_matches_nfc_query_and_preserves_os_path`; unit + property `custom_bm25_matches_uppercase_diacritics_and_nfd_text`; integration in `seeky-engine` `nfd_ocr_passage_normalizes_to_nfc_before_commit` | Implemented (ADR-0070) |
 
 Status: `Open` → `Implemented` (code and its test merged; the WP is named, for
 example `Implemented (WP-2.4)`) → `Verified` (benchmark gate passed; report
@@ -855,6 +857,12 @@ variant is listed with the others rather than carried as free text.
 - Read transactions are short (one search); long reads would starve WAL
   checkpoints. Checkpointing stays SQLite's automatic one until WP-8.2 measures
   otherwise.
+- The high-DF term set of R44 lives on `StoreInner` beside the published
+  generation pointer. The writer refreshes it from `fts5vocab` after a commit
+  that moved an instance's units by at least 20%, at open, and on promotion,
+  then publishes an immutable `Arc<HashSet<String>>`; a reader only clones the
+  pointer. Reader connections stay `query_only` because `PRAGMA query_only=ON`
+  rejects the `temp` schema write `fts5vocab` needs.
 
 ### 5.3 Generation state machine
 
@@ -1026,6 +1034,11 @@ tests in `crates/seeky-store/tests/` and say so in their doc comment.
 | `flat_int8_mmap_conformance::*` | unit / property | R21, R22, R24, R43 |
 | `flat_int8_mmap_rescore_matches_exact_f32_top_k`, `flat_int8_mmap_per_vector_scale_survives_outlier_appends` | unit + property | R43 |
 | `flat_int8_mmap_compaction_reclaims_tombstones_while_readers_pinned`, `flat_int8_mmap_outbox_replay_converges_after_kill`, `flat_int8_mmap_corrupt_files_trigger_rebuild_from_cache`, `flat_int8_mmap_corrupt_bytes_never_panic` | concurrency / crash / property | R12, R16, R17, R19, R43 |
+| `fts5vocab_reports_exact_term_document_frequencies` | unit | R44 |
+| `high_df_cache_refreshes_on_corpus_growth_and_generation_switch` | integration | R44 |
+| `nfd_filename_matches_nfc_query_and_preserves_os_path` | integration | R45 |
+| `custom_bm25_matches_uppercase_diacritics_and_nfd_text` | unit + property | R45 |
+| `nfd_ocr_passage_normalizes_to_nfc_before_commit` | integration (`seeky-engine`) | R45 |
 
 Concurrency tests synchronize with barriers and channels, never sleeps
 (AGENTS.md §6 Tests). Unit tests never assert ranking quality.
@@ -1097,6 +1110,7 @@ progressive activation (Q2).
 
 | Version | Date | Change |
 |---|---|---|
+| 0.12 | 2026-12-05 | **ADR-0070 accepted (plan `2026-12-05-lexical-query-pruning-and-nfc`).** Adds R44 (read-only in-memory high-DF term set per lexical instance, built from `fts5vocab(..., 'row')`, writer-side refresh, no search-path SQL) and R45 (NFC `files.title`, exact OS-bytes `files.path`, NFC filename query terms, NFC/folded BM25 term counting, NFC OCR passage text). No schema change, no public contract change. §5.2 records the cache publication. §6.1 names the new tests. |
 | 0.11 | 2026-12-05 | **ADR-0066 and ADR-0067 accepted (plan `2026-12-05-sota-vector-and-storage-engine`).** Schema v11: `page_size=8192`, `auto_vacuum=INCREMENTAL`, `rowid` `embedding_cache` with `f16le`, `passages.text_zstd`, contentless-delete FTS5, no `file_contents`, `file_coverage.extracted_chars`; pre-release `< v11` stores quarantine and recreate. R4/R5 retired. R23 names `flat-int8-mmap` as the default vector backend with `exact-f32` as the diagnostic control. New R41–R43 (`f16le` cache, zstd passages and preview reconstruction, mmap vector snapshot isolation and rescoring). §4.4 `VectorChange::Upsert` carries `file: FileId`. §6.1 names the new tests. |
 | 0.10 | 2026-12-05 | Adds schema step 10 (`embedding_cache_orphans`, `idx_embedding_cache_orphans_age`, `idx_vector_entries_embed_key`, v9 → v10) and widens the cache's garbage collection from "by space" to also "by reference after a grace period" (ADR-0065, SPEC-0007-R51; plan `2026-12-05-deleted-file-cache-and-rename-reuse`, S1.1). Additive; no requirement text or status changed. |
 | 0.9 | 2026-12-04 | Adds schema step 9 (`idx_jobs_ready_trigger`, v8 → v9), the index SPEC-0007-R48's aged ready window seeks (plan `2026-12-04-indexing-ocr-and-provider-speed`, S2.4, D23). Additive; no requirement text or status changed. |
