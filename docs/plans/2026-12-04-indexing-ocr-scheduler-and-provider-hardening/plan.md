@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.5: skip already-indexed `vector_entries` in `semantic_windows_batch` to eliminate $O(N^2)$ redundant vector commits across multi-pass files (`lanes.rs`, `seeky-store`).
+- **Next:** S2.6: wire live `Arc<AtomicBool>` `ocr_enabled` into `OcrLane`/`OcrPass`, clear `SlotState::Loaded` in `OcrEngineSlot::reset()`, and invoke `release_if_idle()` from `lane_loop` (`SPEC-0009-R26`) (`engine.rs`, `ocr_lane.rs`, `ocr.rs`, `scheduler.rs`).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** written against `main` at `79f437b7` after PR #175 (`fix/pre-release-2026-12-04`) and PR #178 (`plan/2026-12-04-indexing-ocr-and-provider-speed`) both landed. Zero regressions from PR #175 were found. Every file:line reference below was verified at `79f437b7`. Keep steps small (one green commit per step) and write failing-first tests before each fix.
@@ -99,7 +99,7 @@ Re-auditing `main` (`79f437b7`) after integrating `plan/2026-12-04-indexing-ocr-
 - [x] S2.2 Base OCR resume trust (`trust_stored`) on unchanged file signature/hash rather than excluding `Watcher | Reconcile | UserReindex`, eliminating $O(N^2)$ PDFium re-rendering across 10 s passes (`lanes.rs`, `ocr.rs`).
 - [x] S2.3 Return an interrupted outcome when OCR stops on `GovernorMode::Paused` or `benchmark_quiesced()` (and re-check after `yield_to_queries()`) so `semantic_windows_batch` never runs embedding inference while paused or quiesced (`ocr.rs`, `lanes.rs`).
 - [x] S2.4 Propagate `commit_ocr` store errors instead of settling as `Skipped { Empty }`, preserve `ocr_files`/`ocr_pages` on `ImageOnly` metadata-only file updates (`SPEC-0009-R20`), and fix `reocr_candidates` (`generation_id = 0` + `partial_ocred`) and `next_page` (`ocr.rs`, `lanes.rs`, `seeky-store/src/{writer.rs, ocr.rs}`).
-- [ ] S2.5 Skip already-indexed `vector_entries` in `semantic_windows_batch` to eliminate $O(N^2)$ redundant vector commits across multi-pass files (`lanes.rs`, `seeky-store`).
+- [x] S2.5 Skip already-indexed `vector_entries` in `semantic_windows_batch` to eliminate $O(N^2)$ redundant vector commits across multi-pass files (`lanes.rs`, `seeky-store`).
 - [ ] S2.6 Wire live `Arc<AtomicBool>` `ocr_enabled` into `OcrLane`/`OcrPass`, clear `SlotState::Loaded` in `OcrEngineSlot::reset()`, and invoke `release_if_idle()` from `lane_loop` (`SPEC-0009-R26`) (`engine.rs`, `ocr_lane.rs`, `ocr.rs`, `scheduler.rs`).
 
 **Acceptance:** A scanned PDF with a failing page finishes in bounded passes without looping; a 30-page PDF added via watcher renders each page once across 10 s passes; pausing or quiescing during OCR runs zero embedding inference; modifying a scanned PDF reuses unchanged OCR pages; `set_ocr_enabled()` and post-speed-test OCR provider reload take effect immediately without restart.
@@ -167,3 +167,4 @@ Public contracts (`AGENTS.md` §4.2) and compatibility:
 - 2026-12-04 — antigravity — S2.2 done: tracked revalidated `(enqueued_at_ms, size, mtime_ns)` per partial-OCR file in `FileLaneExecutor` so resumed passes on `Watcher | Reconcile | UserReindex` jobs trust stored `ocr_pages` instead of re-rendering in O(N^2); verified with failing-first test `watcher_added_multipage_pdf_resumes_without_rerendering_committed_pages` (10 renders -> 4 renders).
 - 2026-12-04 — antigravity — S2.3 done: re-checked cancel/pause/quiesce/budget after `yield_to_queries()` in `OcrPass` and returned `JobExecution::interrupted()` after `lane.step` when paused or benchmark-quiesced so `semantic_windows_batch` never runs embedding inference; verified with failing-first test `ocr_pause_and_quiesce_skip_embedding_pass`.
 - 2026-12-04 — antigravity — S2.4 done: propagated `commit_ocr` store errors as `OcrStep::StoreFailed` -> transient `JobOutcome::Failed(Io)`, preserved `ocr_files`/`ocr_pages` in place on metadata-only `ImageOnly` updates (`SPEC-0009-R20`), revalidated `BulkScan` on existing non-partial OCR files, and fixed `reocr_candidates` (`partial_ocred` + `generation_id IN (?4, 0)`) and `next_page`; verified with `commit_ocr_store_error_is_deferred_not_skipped_empty` and `modified_scanned_pdf_reuses_unchanged_ocr_pages`.
+- 2026-12-04 — antigravity — S2.5 done: added `ReadSnapshot::indexed_passage_ids_for_file` and skipped already-indexed passages in `semantic_windows_batch` before `lookup_embeddings` and `commit_vectors`; verified with `semantic_windows_batch_skips_already_indexed_vectors`.

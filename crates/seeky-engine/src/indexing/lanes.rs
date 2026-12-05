@@ -572,7 +572,7 @@ impl FileLaneExecutor {
         let ocr_partial = ocr
             .as_ref()
             .is_some_and(|summary| summary.pages_deferred > 0);
-        let (generation, space_key, passages) = {
+        let (generation, space_key, passages, already_indexed) = {
             let snapshot = match self.store.read() {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
@@ -651,7 +651,18 @@ impl FileLaneExecutor {
                     ));
                 }
             };
-            (generation, space_key, passages)
+            let already_indexed = match snapshot.indexed_passage_ids_for_file(generation, file) {
+                Ok(ids) => ids,
+                Err(error) => {
+                    return super::BatchExecution::single(JobExecution::uncommitted(
+                        JobOutcome::Failed {
+                            reason: super::store_error_kind(&error),
+                            attempts: job.attempts,
+                        },
+                    ));
+                }
+            };
+            (generation, space_key, passages, already_indexed)
         };
         if passages.is_empty() {
             if ocr_partial {
@@ -678,33 +689,48 @@ impl FileLaneExecutor {
             .iter()
             .map(|passage| embedding_input(passage.heading_path.as_deref(), &passage.text))
             .collect();
-        let requests: Vec<EmbedRequest> = passages
+        // Skip passages that already have a vector entry in this generation so
+        // resumed multi-pass files do not re-read `embedding_cache` or rewrite
+        // `vector_entries` in O(N^2).
+        let unindexed_indices: Vec<usize> = passages
             .iter()
-            .zip(&inputs)
-            .map(|(passage, input)| EmbedRequest {
-                unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(passage.id)),
-                input: input.clone(),
+            .enumerate()
+            .filter_map(|(index, passage)| {
+                (!already_indexed.contains(&passage.id)).then_some(index)
             })
             .collect();
-        let lookups = match self
-            .store
-            .read()
-            .and_then(|snapshot| snapshot.lookup_embeddings(&space_key, &requests))
-        {
-            Ok(lookups) => lookups,
-            Err(error) => {
-                return super::BatchExecution::single(JobExecution::uncommitted(
-                    JobOutcome::Failed {
-                        reason: super::store_error_kind(&error),
-                        attempts: job.attempts,
-                    },
-                ));
+        let already_hits =
+            u32::try_from(passages.len() - unindexed_indices.len()).unwrap_or(u32::MAX);
+        let requests: Vec<EmbedRequest> = unindexed_indices
+            .iter()
+            .map(|&index| EmbedRequest {
+                unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(passages[index].id)),
+                input: inputs[index].clone(),
+            })
+            .collect();
+        let lookups = if requests.is_empty() {
+            Vec::new()
+        } else {
+            match self
+                .store
+                .read()
+                .and_then(|snapshot| snapshot.lookup_embeddings(&space_key, &requests))
+            {
+                Ok(lookups) => lookups,
+                Err(error) => {
+                    return super::BatchExecution::single(JobExecution::uncommitted(
+                        JobOutcome::Failed {
+                            reason: super::store_error_kind(&error),
+                            attempts: job.attempts,
+                        },
+                    ));
+                }
             }
         };
         let mut misses = Vec::new();
-        let mut hits = 0u32;
-        let mut cached_entries = Vec::with_capacity(passages.len());
-        for (index, lookup) in lookups.iter().enumerate() {
+        let mut hits = already_hits;
+        let mut cached_entries = Vec::with_capacity(unindexed_indices.len());
+        for (&index, lookup) in unindexed_indices.iter().zip(lookups.iter()) {
             match lookup {
                 seeky_store::CacheLookup::Hit(values) => {
                     hits += 1;
@@ -2359,5 +2385,179 @@ mod tests {
             let _ = store.shutdown();
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn semantic_windows_batch_skips_already_indexed_vectors() {
+        let dir =
+            std::env::temp_dir().join(format!("seeky-lanes-skip-indexed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let corpus = dir.join("corpus");
+        std::fs::create_dir_all(&corpus).unwrap();
+        let doc_path = corpus.join("doc.txt");
+        std::fs::write(&doc_path, "first passage\nsecond passage").unwrap();
+
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.join("data")),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: corpus.to_string_lossy().into_owned(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        let root_id = store.read().unwrap().list_roots().unwrap()[0].id.clone();
+        let meta = std::fs::metadata(&doc_path).unwrap();
+        let mut row = crate::indexer::file_row(&doc_path, &meta);
+        row.content = "first passage\nsecond passage".into();
+        store
+            .writer()
+            .submit(WriteCommand::CommitFile {
+                file: file_record_of(&root_id, &row),
+                passages: vec![
+                    seeky_store::PassageRecord {
+                        ordinal: 0,
+                        text: "first passage".into(),
+                        page: Some(1),
+                        start: 0,
+                        end: 13,
+                        token_len: None,
+                        locator: None,
+                    },
+                    seeky_store::PassageRecord {
+                        ordinal: 1,
+                        text: "second passage".into(),
+                        page: Some(2),
+                        start: 14,
+                        end: 28,
+                        token_len: None,
+                        locator: None,
+                    },
+                ],
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+
+        let descriptor = RecordingEmbedder::new().descriptor;
+        let defaults = seeky_store::BackendDefaults::default();
+        let recipe = seeky_core::GenerationRecipe {
+            format: seeky_core::GenerationRecipe::FORMAT,
+            channel: seeky_core::ChannelId::text(),
+            space: descriptor.space_recipe(seeky_store::TEXT_INPUT_RECIPE_VERSION),
+            chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.into()),
+            lexical: Some(defaults.lexical),
+            filename: Some(defaults.filename),
+            vectors: vec![seeky_core::VectorChoice {
+                modality: Modality::Text,
+                backend: defaults.vector,
+                encoding: "f32le".into(),
+                metric: seeky_core::Metric::Dot,
+            }],
+        };
+        store.ensure_text_generation(recipe).unwrap();
+        let active_gen = store.read().unwrap().text().expect("text gen").generation;
+        let file_id = store
+            .read()
+            .unwrap()
+            .file_id_by_rel_path(&root_id, "doc.txt")
+            .unwrap()
+            .unwrap();
+        let passages = store.read().unwrap().passages_for_file(file_id).unwrap();
+        assert_eq!(passages.len(), 2);
+
+        // Pre-index passage 0 into vector_entries + embedding_cache (as pass 1 did).
+        store
+            .writer()
+            .submit(WriteCommand::CommitEmbeddings {
+                generation: active_gen,
+                entries: vec![EmbeddedUnit {
+                    unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(passages[0].id)),
+                    parity_group: "cpu".into(),
+                    input: embedding_input(None, &passages[0].text),
+                    values: vec![1.0, 0.0, 0.0, 0.0],
+                }],
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+
+        let seq_before = store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+                root_id: root_id.clone(),
+                rel_path: seeky_core::RelPath("doc.txt".into()),
+                lane: Lane::Semantic,
+                generation: active_gen,
+                trigger: JobTrigger::BulkScan,
+                priority: seeky_core::BAND_BULK,
+                enqueued_at_ms: 1,
+            }]))
+            .unwrap()
+            .wait()
+            .unwrap()
+            .0;
+        let sem_job = store
+            .read()
+            .unwrap()
+            .job_row(&root_id, "doc.txt", Lane::Semantic, active_gen)
+            .unwrap()
+            .unwrap();
+
+        let control = Control::new();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        let embedder = Arc::new(RecordingEmbedder::new());
+        let executor = FileLaneExecutor::new(
+            store.clone(),
+            Arc::new(move || Some(Arc::clone(&embedder) as Arc<dyn TextEmbedder>)),
+            governor,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(seeky_extract::InProcessExtraction::new()),
+            false,
+            None,
+            control,
+            None,
+        );
+
+        let batch =
+            executor.semantic_windows_batch(&sem_job, None, &std::collections::HashSet::new());
+        let seq_after = batch
+            .pending_commit
+            .expect("semantic commit pending")
+            .wait()
+            .unwrap()
+            .0;
+        // Without skipping already-indexed vectors, `cached_entries` triggers an
+        // extra synchronous `commit_vectors` before embedding passage 1 (2 commits).
+        // With the fix, only the new passage 1 is committed (1 commit).
+        assert_eq!(
+            seq_after - seq_before,
+            1,
+            "already-indexed passage 0 must not trigger a redundant CommitEmbeddings write"
+        );
+        let indexed = store
+            .read()
+            .unwrap()
+            .indexed_passage_ids_for_file(active_gen, file_id)
+            .unwrap();
+        assert_eq!(indexed.len(), 2);
+
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
