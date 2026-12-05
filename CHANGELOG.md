@@ -65,6 +65,10 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- Focusing the search field (via click, `Ctrl+K`/`Cmd+K`, or initial focus) now
+  stops the ghost-writer hint and keeps the native text cursor and static
+  placeholder visible; the rotating hint resumes when the empty field loses
+  focus.
 - NFD-decomposed file names, OCR passages, and custom-BM25 passage tokens now
   normalize to NFC at the store and OCR boundaries, so they match their NFC
   query forms without changing the exact OS path used to open the file

@@ -81,6 +81,7 @@ function App({ api }: { api: DesktopApi }) {
   const theme = useTheme();
   const { t } = i18n;
   const [view, setView] = useState<View>("search");
+  const [queryFocused, setQueryFocused] = useState(false);
   const queryRef = useRef<HTMLInputElement>(null);
   const helpRef = useRef<HTMLButtonElement>(null);
   const openedHelp = useRef(false);
@@ -314,6 +315,7 @@ function App({ api }: { api: DesktopApi }) {
 
   useEffect(() => {
     if (view !== "search") {
+      setQueryFocused(false);
       setSelected(null);
       setPreview(null);
       previewRequest.current += 1;
@@ -530,11 +532,19 @@ function App({ api }: { api: DesktopApi }) {
           <div className="topbar" role="search">
             <div className="searchbox">
               <Icon name="search" />
-              <div className="search-field">
+              <div
+                className={
+                  query.length === 0 && !queryFocused
+                    ? "search-field has-ghost"
+                    : "search-field"
+                }
+              >
                 <input
                   id="search-query"
                   ref={queryRef}
                   value={query}
+                  onFocus={() => setQueryFocused(true)}
+                  onBlur={() => setQueryFocused(false)}
                   onChange={(event) =>
                     searchController.setDraft(event.target.value)
                   }
@@ -564,7 +574,9 @@ function App({ api }: { api: DesktopApi }) {
                   spellCheck={false}
                   autoFocus
                 />
-                <SearchPlaceholder active={query.length === 0} />
+                <SearchPlaceholder
+                  active={query.length === 0 && !queryFocused}
+                />
               </div>
               {searching && <span className="spinner" />}
               {query && !searching && (
