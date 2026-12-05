@@ -20,10 +20,10 @@
 
 use crate::{ensure_document_exists, openable_path, resolve_document_path};
 use seeky_engine::{
-    ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, DependencyLicense, Engine, EngineConfigSnapshot,
-    EngineError, GovernorMode, GovernorStatus, IndexStatus, OptionalPack,
-    PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
-    ProviderKind, ProviderPolicy, ProvisionCapabilities, ReindexScope, RootCoverage,
+    ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, ComponentRoutingEntry, DependencyLicense, Engine,
+    EngineConfigSnapshot, EngineError, GovernorMode, GovernorStatus, GpuInfo, IndexStatus,
+    OptionalPack, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics,
+    ProviderEvent, ProviderKind, ProviderPolicy, ProvisionCapabilities, ReindexScope, RootCoverage,
     SequencedProviderEventSink, ThirdPartyNotices,
 };
 use serde::Serialize;
@@ -384,17 +384,24 @@ pub(crate) struct ProviderDiagnosticsView {
     pub events: Vec<ProviderEvent>,
     /// Providers this process can offer.
     pub providers: Vec<ProviderAvailability>,
+    /// Physical GPUs detected in-process, ordered by preference (SPEC-0012-R61).
+    pub gpus: Vec<GpuInfo>,
+    /// Complete per-role component routing snapshot (SPEC-0012-R62).
+    pub routing: Vec<ComponentRoutingEntry>,
 }
 
 /// The diagnostics command payload.
 #[must_use]
 pub(crate) fn provider_diagnostics_view(engine: &Engine) -> ProviderDiagnosticsView {
     let diagnostics = engine.provider_diagnostics();
+    let hardware = engine.hardware_for_diagnostics();
     ProviderDiagnosticsView {
         schema_version: diagnostics.schema_version,
         first_seq: diagnostics.first_seq,
         events: diagnostics.events,
         providers: engine.provider_availability(),
+        gpus: hardware.gpus,
+        routing: engine.component_routing(),
     }
 }
 
@@ -1443,5 +1450,26 @@ mod tests {
 
         engine.shutdown().expect("shutdown engine");
         handle.join().expect("forwarder thread exits on shutdown");
+    }
+
+    /// SPEC-0012-R61/R62: `provider_diagnostics_view` carries detected GPUs and
+    /// all four component routing entries.
+    #[test]
+    fn diagnostics_projection_includes_gpus_and_routing() {
+        let dir = Scratch::new("diagnostics-routing");
+        let engine = Engine::open(
+            EngineConfig {
+                data_dir: dir.join("data"),
+                resource_dir: None,
+            },
+            Arc::new(NoopEvents),
+        )
+        .expect("open engine");
+        let view = provider_diagnostics_view(&engine);
+        assert_eq!(view.routing.len(), 4, "all four roles must be reported");
+        let json = serde_json::to_value(&view).expect("serialize diagnostics view");
+        assert!(json.get("gpus").is_some());
+        assert!(json.get("routing").is_some());
+        engine.shutdown().expect("shutdown engine");
     }
 }

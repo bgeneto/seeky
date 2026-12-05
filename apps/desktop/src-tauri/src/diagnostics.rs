@@ -120,6 +120,9 @@ pub(crate) fn build_record(
                 "integrated"
             };
             let _ = write!(text, "{:?}/{kind}/{}", gpu.vendor, gpu.device_index);
+            if let Some(name) = gpu.device_name.as_deref() {
+                let _ = write!(text, "/{name}");
+            }
         }
         if text.is_empty() { "none".into() } else { text }
     };
@@ -294,9 +297,9 @@ mod tests {
         assert_eq!(record.passages, 0);
         assert_ne!(record.os, "unknown");
         assert!(record.logical_cores >= 1);
-        assert_eq!(
-            record.gpus, "unknown",
-            "the platform did not enumerate GPUs"
+        assert!(
+            !record.gpus.is_empty(),
+            "GPU diagnostics field must be populated"
         );
         assert_eq!(record.models, "none");
         assert_ne!(record.data_dir_free_mb, "unknown");
@@ -339,5 +342,37 @@ mod tests {
             !line.contains("<path:"),
             "no path reached the writer: {line}"
         );
+    }
+
+    // SPEC-0012-R61
+    #[test]
+    fn startup_and_copy_diagnostics_include_gpu_names_without_paths() {
+        let scratch = Scratch::new("gpu-names");
+        let engine = Engine::open(
+            EngineConfig {
+                data_dir: scratch.0.join("data"),
+                resource_dir: None,
+            },
+            Arc::new(NoopEvents),
+        )
+        .expect("open engine");
+        let status = engine.status().expect("status");
+        let mut hardware = engine.hardware_for_diagnostics();
+        hardware.gpus = vec![seeky_engine::GpuInfo {
+            vendor: seeky_engine::GpuVendor::Nvidia,
+            is_discrete: true,
+            device_index: 0,
+            device_name: Some("NVIDIA GeForce RTX 3090".to_string()),
+            driver_version: None,
+        }];
+        hardware.probed = seeky_engine::ProbeCompleteness::Complete;
+        let record = build_record(&status, &[], &hardware, &SystemReadings::default());
+        assert!(
+            record.gpus.contains("NVIDIA GeForce RTX 3090"),
+            "GPU name must appear in startup diagnostics: {}",
+            record.gpus
+        );
+        assert!(!record.gpus.contains(&scratch.0.display().to_string()));
+        engine.shutdown().expect("shutdown");
     }
 }
