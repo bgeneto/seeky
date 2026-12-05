@@ -435,6 +435,11 @@ pub trait LaneExecutor: Send + Sync {
     /// Called by a lane thread when it has no ready work, allowing idle-timeout
     /// resources such as OCR sessions to unload (SPEC-0009-R26).
     fn on_idle(&self, _lane: seeky_core::Lane) {}
+
+    /// Called by a lane thread when `MemoryPressure` parks it, after the
+    /// in-flight commit is flushed: release indexing-only inference sessions
+    /// before waiting (ADR-0064, SPEC-0007-R50).
+    fn on_memory_pressure(&self, _lane: seeky_core::Lane) {}
 }
 
 /// A scope's completion handle; it mirrors the v1 `IndexSummary` shape

@@ -725,6 +725,12 @@ impl OcrPass {
         false
     }
 
+    /// Release the engine now, without waiting for the pressure signal or the
+    /// idle timeout (ADR-0064 / SPEC-0007-R50). Idempotent.
+    pub fn release_now(&self) -> bool {
+        self.engine.unload()
+    }
+
     /// Run one file's pass. Never panics on a malformed stored record.
     ///
     /// This is the resuming pass: within one OCR identity and an unchanged

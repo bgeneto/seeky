@@ -864,6 +864,11 @@ pub trait TextEmbedder: Send + Sync {
         cancel: &CancelToken,
     ) -> Result<Vec<TaggedVector>, InferError>;
     fn apply_governor_hint(&self, hint: GovernorHint) -> Result<(), InferError>;
+    /// Release the indexing session and its CPU arena without touching the
+    /// query session. Idempotent and safe when no indexing session is loaded;
+    /// the next `embed_passages` rebuilds it lazily (ADR-0064). The default is
+    /// a no-op for embedders that hold no separate indexing session.
+    fn release_indexing_session(&self) {}
 }
 
 /// Options for progressive cross-encoder reranking (ADR-0027).
@@ -1259,6 +1264,40 @@ mod tests {
         assert_send_sync::<dyn SparseEncoder>();
         assert_send_sync::<dyn OcrTranscriber>();
         assert_send_sync::<dyn VisionEmbedder>();
+    }
+
+    // SPEC-0005-R31: the default release is a safe no-op.
+    #[test]
+    fn default_indexing_session_release_is_a_noop() {
+        struct NoopEmbedder {
+            descriptor: ActiveModelDescriptor,
+        }
+        impl TextEmbedder for NoopEmbedder {
+            fn descriptor(&self) -> &ActiveModelDescriptor {
+                &self.descriptor
+            }
+            fn dimension(&self) -> u32 {
+                384
+            }
+            fn embed_query(&self, _text: &str) -> Result<TaggedVector, InferError> {
+                Err(InferError::Cancelled)
+            }
+            fn embed_passages(
+                &self,
+                _passages: &[&str],
+                _cancel: &CancelToken,
+            ) -> Result<Vec<TaggedVector>, InferError> {
+                Err(InferError::Cancelled)
+            }
+            fn apply_governor_hint(&self, _hint: GovernorHint) -> Result<(), InferError> {
+                Ok(())
+            }
+        }
+        let embedder = NoopEmbedder {
+            descriptor: descriptor(ModelRole::Embedding, None),
+        };
+        embedder.release_indexing_session();
+        embedder.release_indexing_session();
     }
 
     // SPEC-0005-R7

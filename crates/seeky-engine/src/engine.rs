@@ -1997,6 +1997,10 @@ impl Engine {
             })
         };
         let metrics = Arc::new(crate::indexing::IndexMetrics::default());
+        let loaded_embedder: EmbedderSource = {
+            let slot = engine_slot.clone();
+            Arc::new(move || slot.lock().ok().and_then(|slot| slot.clone()))
+        };
         let scheduler_config = SchedulerConfig::default();
         let code_indexing = Arc::new(AtomicBool::new(code_indexing));
         let reconcile = crate::indexing::ReconcileCoordinator::new(
@@ -2050,21 +2054,25 @@ impl Engine {
         let scheduler = Arc::new(Scheduler::new_unstarted(
             store.clone(),
             governor.clone(),
-            Arc::new(FileLaneExecutor::new(
-                store.clone(),
-                embedder_source,
-                governor.clone(),
-                metrics.clone(),
-                Arc::new(crate::extraction::GuardedExtraction::new(
-                    extraction,
-                    clock.clone(),
-                    Arc::new(crate::extraction::ProcessMemory),
-                )),
-                test_lexical,
-                chunk_plan,
-                control_channel.clone(),
-                Some(ocr.clone()),
-            )),
+            Arc::new(
+                FileLaneExecutor::new(
+                    store.clone(),
+                    embedder_source,
+                    governor.clone(),
+                    metrics.clone(),
+                    Arc::new(crate::extraction::GuardedExtraction::new(
+                        extraction,
+                        clock.clone(),
+                        Arc::new(crate::extraction::ProcessMemory),
+                    )),
+                    test_lexical,
+                    chunk_plan,
+                    control_channel.clone(),
+                    Some(ocr.clone()),
+                )
+                .with_memory_gauge(Arc::new(crate::extraction::ProcessMemory))
+                .with_loaded_embedder(loaded_embedder),
+            ),
             events_bus.clone(),
             control_channel,
             clock.clone(),

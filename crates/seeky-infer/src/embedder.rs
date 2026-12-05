@@ -24,6 +24,11 @@ pub(crate) struct BatchCaps {
     pub max_batch_tokens: usize,
 }
 
+/// Recreates the indexing session with the current limits, preserving the
+/// model, variant, provider, fallback wrapper, and fallback state (ADR-0064).
+pub(crate) type IndexingRebuild =
+    Arc<dyn Fn(SessionLimits) -> Result<Box<dyn SessionRunner>> + Send + Sync>;
+
 /// The measured CPU micro-batch beneath the pipeline window (SPEC-0005-R12,
 /// ADR-0056 and the 2026-12-01 batch sweep).
 const MICRO_BATCH_SIZE: usize = 32;
@@ -90,7 +95,9 @@ pub(crate) struct OrtTextEmbedder {
     prompts: Option<PromptTemplates>,
     tokenizer: Arc<dyn TokenizerBackend>,
     query: Mutex<Box<dyn SessionRunner>>,
-    indexing: Mutex<Box<dyn SessionRunner>>,
+    /// Releasable under memory pressure; rebuilt lazily by `indexing_rebuild`.
+    indexing: Mutex<Option<Box<dyn SessionRunner>>>,
+    indexing_rebuild: IndexingRebuild,
     caps: Mutex<BatchCaps>,
     limits: Mutex<SessionLimits>,
     pending_limits: Mutex<Option<SessionLimits>>,
@@ -110,6 +117,7 @@ impl OrtTextEmbedder {
         tokenizer: Arc<dyn TokenizerBackend>,
         query: Box<dyn SessionRunner>,
         indexing: Box<dyn SessionRunner>,
+        indexing_rebuild: IndexingRebuild,
         caps: BatchCaps,
         limits: SessionLimits,
         truncation: Option<u32>,
@@ -126,7 +134,8 @@ impl OrtTextEmbedder {
             prompts,
             tokenizer,
             query: Mutex::new(query),
-            indexing: Mutex::new(indexing),
+            indexing: Mutex::new(Some(indexing)),
+            indexing_rebuild,
             caps: Mutex::new(caps),
             limits: Mutex::new(limits),
             pending_limits: Mutex::new(None),
@@ -250,11 +259,34 @@ impl OrtTextEmbedder {
         records: &[ParityRecord],
         tolerance: f64,
     ) -> Result<f64> {
-        let (session, provider) = match session_workload {
-            seeky_core::Workload::Query => (&self.query, self.provider()),
-            seeky_core::Workload::Indexing => (&self.indexing, self.indexing_provider),
+        let provider = match session_workload {
+            seeky_core::Workload::Query => self.provider(),
+            seeky_core::Workload::Indexing => self.indexing_provider,
         };
-        let mut session = session.lock().map_err(|_| poisoned(provider))?;
+        match session_workload {
+            seeky_core::Workload::Query => {
+                let mut session = self.query.lock().map_err(|_| poisoned(provider))?;
+                self.parity_with(session.as_mut(), provider, records, tolerance)
+            }
+            seeky_core::Workload::Indexing => {
+                let mut slot = self.indexing.lock().map_err(|_| poisoned(provider))?;
+                if slot.is_none() {
+                    let limits = *self.limits.lock().map_err(|_| poisoned(provider))?;
+                    *slot = Some((self.indexing_rebuild)(limits)?);
+                }
+                let session = slot.as_mut().ok_or_else(|| poisoned(provider))?;
+                self.parity_with(session.as_mut(), provider, records, tolerance)
+            }
+        }
+    }
+
+    fn parity_with(
+        &self,
+        session: &mut dyn SessionRunner,
+        provider: ProviderKind,
+        records: &[ParityRecord],
+        tolerance: f64,
+    ) -> Result<f64> {
         let mut mean = 0.0;
         let mut count = 0.0;
         let mut worst: Option<f64> = None;
@@ -274,7 +306,7 @@ impl OrtTextEmbedder {
             let (batch, _) = self.static_shape(std::slice::from_ref(&encoding), batch)?;
             let inputs = self.build_inputs(&batch);
             let mut vectors = Self::run_batch(
-                session.as_mut(),
+                session,
                 &self.io,
                 inputs,
                 std::slice::from_ref(&encoding),
@@ -330,9 +362,15 @@ impl OrtTextEmbedder {
             }
             seeky_core::Workload::Indexing => {
                 self.indexing_provider = provider;
-                self.indexing = Mutex::new(runner);
+                self.indexing = Mutex::new(Some(runner));
             }
         }
+    }
+
+    /// Install the final indexing rebuild closure after load-time parity, when
+    /// a parity fallback may have changed the indexing provider (ADR-0064).
+    pub(crate) fn set_indexing_rebuild(&mut self, rebuild: IndexingRebuild) {
+        self.indexing_rebuild = rebuild;
     }
 
     pub(crate) fn set_indexing_provider(&mut self, provider: ProviderKind) {
@@ -487,10 +525,10 @@ impl TextEmbedder for OrtTextEmbedder {
 
     fn indexing_provider(&self) -> ProviderKind {
         if self.indexing_provider != ProviderKind::Cpu
-            && self
-                .indexing
-                .lock()
-                .is_ok_and(|runner| runner.serving_cpu_fallback())
+            && self.indexing.lock().is_ok_and(|slot| {
+                slot.as_ref()
+                    .is_some_and(|runner| runner.serving_cpu_fallback())
+            })
         {
             return ProviderKind::Cpu;
         }
@@ -499,7 +537,8 @@ impl TextEmbedder for OrtTextEmbedder {
 
     fn refresh_indexing_power_permission(&self, allowed: &dyn Fn() -> bool) {
         if self.indexing_provider == ProviderKind::WebGpu
-            && let Ok(mut session) = self.indexing.lock()
+            && let Ok(mut slot) = self.indexing.lock()
+            && let Some(session) = slot.as_mut()
         {
             session.set_accelerator_allowed(allowed());
         }
@@ -579,24 +618,34 @@ impl TextEmbedder for OrtTextEmbedder {
         let caps = *self.caps.lock().map_err(|_| poisoned(self.provider()))?;
         let batches = plan_batches(&order, &lengths, caps);
         let mut vectors: Vec<Option<TaggedVector>> = vec![None; passages.len()];
+        // One session acquisition for the whole call: a memory-pressure release
+        // tries the lock and defers while a batch is in flight (ADR-0064).
+        let mut slot = self
+            .indexing
+            .lock()
+            .map_err(|_| poisoned(self.indexing_provider))?;
+        if let Some(next) = self
+            .pending_limits
+            .lock()
+            .map_err(|_| poisoned(self.indexing_provider))?
+            .take()
+        {
+            *self
+                .limits
+                .lock()
+                .map_err(|_| poisoned(self.indexing_provider))? = next;
+            *slot = None;
+        }
+        if slot.is_none() {
+            let limits = *self
+                .limits
+                .lock()
+                .map_err(|_| poisoned(self.indexing_provider))?;
+            *slot = Some((self.indexing_rebuild)(limits)?);
+        }
         for batch_indices in batches {
             if cancel.is_cancelled() {
                 return Err(InferError::Cancelled);
-            }
-            if let Some(next) = self
-                .pending_limits
-                .lock()
-                .map_err(|_| poisoned(self.indexing_provider))?
-                .take()
-            {
-                self.indexing
-                    .lock()
-                    .map_err(|_| poisoned(self.indexing_provider))?
-                    .reconfigure(next)?;
-                *self
-                    .limits
-                    .lock()
-                    .map_err(|_| poisoned(self.indexing_provider))? = next;
             }
             let batch_encodings: Vec<Encoded> = batch_indices
                 .iter()
@@ -606,11 +655,10 @@ impl TextEmbedder for OrtTextEmbedder {
             let (padded, truncated) = self.static_shape(&batch_encodings, padded)?;
             truncated_total += truncated;
             let inputs = self.build_inputs(&padded);
-            let rows = {
-                let mut session = self
-                    .indexing
-                    .lock()
-                    .map_err(|_| poisoned(self.indexing_provider))?;
+            let session = slot
+                .as_mut()
+                .ok_or_else(|| poisoned(self.indexing_provider))?;
+            let rows =
                 tracing::info_span!("infer.indexing.run", batch_size = batch_encodings.len())
                     .in_scope(|| {
                         Self::run_batch(
@@ -622,8 +670,7 @@ impl TextEmbedder for OrtTextEmbedder {
                             self.truncation,
                             self.side(),
                         )
-                    })?
-            };
+                    })?;
             for (original, row) in batch_indices.iter().zip(rows) {
                 vectors[*original] = Some(self.tagged(row));
             }
@@ -658,6 +705,15 @@ impl TextEmbedder for OrtTextEmbedder {
         }
         Ok(())
     }
+
+    fn release_indexing_session(&self) {
+        // Non-blocking: the lane releases at a pause boundary after flushing
+        // its commit, so a run should not hold the lock. If one does, the next
+        // pause iteration retries; the query session is never touched.
+        if let Ok(mut slot) = self.indexing.try_lock() {
+            *slot = None;
+        }
+    }
 }
 
 impl OrtTextEmbedder {
@@ -688,7 +744,10 @@ mod tests {
     use crate::manifest::inspect_manifest;
     use crate::test_support::{TestDir, base_manifest_json, write_model_dir};
     use crate::tokens::{FakeTokenizer, TokenizerBackend};
-    use seeky_core::{ProviderKind, ProviderPolicy, SessionConfig, TextEmbedder, Workload};
+    use seeky_core::{
+        ProviderKind, ProviderPolicy, SessionConfig, TensorSpec, TextEmbedder, Workload,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -701,6 +760,28 @@ mod tests {
         query: Box<dyn SessionRunner>,
         indexing: Box<dyn SessionRunner>,
         caps: BatchCaps,
+    ) -> (OrtTextEmbedder, Arc<FakeTokenizer>) {
+        embedder_with_rebuild(
+            json,
+            query,
+            indexing,
+            caps,
+            Arc::new(|_| {
+                Ok(Box::new(FakeRunner::embedding(
+                    ProviderKind::Cpu,
+                    Workload::Indexing,
+                    8,
+                )))
+            }),
+        )
+    }
+
+    fn embedder_with_rebuild(
+        json: &str,
+        query: Box<dyn SessionRunner>,
+        indexing: Box<dyn SessionRunner>,
+        caps: BatchCaps,
+        indexing_rebuild: IndexingRebuild,
     ) -> (OrtTextEmbedder, Arc<FakeTokenizer>) {
         let dir = TestDir::new("embedder");
         let manifest = manifest(&dir, json);
@@ -722,6 +803,7 @@ mod tests {
             tokenizer.clone(),
             query,
             indexing,
+            indexing_rebuild,
             caps,
             SessionLimits {
                 intra_op_threads: 1,
@@ -1159,16 +1241,24 @@ mod tests {
     fn governor_hint_updates_indexing_caps_only() {
         let query = FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8);
         let query_reconfigures = Arc::clone(&query.reconfigures);
-        let indexing = FakeRunner::signature(ProviderKind::Cpu, Workload::Indexing);
-        let indexing_reconfigures = Arc::clone(&indexing.reconfigures);
-        let (embedder, _) = embedder_with(
+        let rebuilds = Arc::new(Mutex::new(Vec::<SessionLimits>::new()));
+        let seen = Arc::clone(&rebuilds);
+        let (embedder, _) = embedder_with_rebuild(
             &fixture(|value| {
                 value["components"][0]["io"]["dimension"] = serde_json::json!(2);
                 value["components"][0]["io"]["truncatable_to"] = serde_json::json!([]);
             }),
             Box::new(query),
-            Box::new(indexing),
+            Box::new(FakeRunner::signature(ProviderKind::Cpu, Workload::Indexing)),
             BatchCaps::default(),
+            Arc::new(move |limits| {
+                seen.lock().expect("rebuilds").push(limits);
+                Ok(Box::new(FakeRunner::embedding(
+                    ProviderKind::Cpu,
+                    Workload::Indexing,
+                    2,
+                )))
+            }),
         );
         let descriptor_before = embedder.descriptor().clone();
         embedder
@@ -1183,14 +1273,233 @@ mod tests {
         assert_eq!(embedder.caps.lock().expect("caps").max_batch_tokens, 1234);
         assert_eq!(embedder.descriptor(), &descriptor_before);
         assert!(query_reconfigures.lock().expect("query").is_empty());
-        // The next indexing batch applies the new thread count lazily.
+        // The next indexing batch rebuilds with the new thread count lazily.
         embedder
             .embed_passages(&["a", "b"], &CancelToken::new())
             .expect("passages");
-        let applied = indexing_reconfigures.lock().expect("indexing").clone();
-        assert_eq!(applied.len(), 1, "indexing session reconfigured once");
+        let applied = rebuilds.lock().expect("rebuilds").clone();
+        assert_eq!(applied.len(), 1, "indexing session rebuilt once");
         assert_eq!(applied[0].intra_op_threads, 3);
         assert!(query_reconfigures.lock().expect("query").is_empty());
+    }
+
+    // SPEC-0005-R31: release drops only the indexing session; the next call
+    // rebuilds it lazily with the current limits and provider.
+    #[test]
+    fn indexing_session_release_rebuilds_lazily() {
+        let query = FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8);
+        let query_live = Arc::new(AtomicUsize::new(0));
+        let query = query.counting_live(Arc::clone(&query_live));
+        let indexing_live = Arc::new(AtomicUsize::new(0));
+        let indexing = FakeRunner::embedding(ProviderKind::Cpu, Workload::Indexing, 8)
+            .counting_live(Arc::clone(&indexing_live));
+        let rebuilds = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&rebuilds);
+        let rebuilt_live = Arc::clone(&indexing_live);
+        let (embedder, _) = embedder_with_rebuild(
+            &base_manifest_json(),
+            Box::new(query),
+            Box::new(indexing),
+            BatchCaps::default(),
+            Arc::new(move |_limits| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(
+                    FakeRunner::embedding(ProviderKind::Cpu, Workload::Indexing, 8)
+                        .counting_live(Arc::clone(&rebuilt_live)),
+                ))
+            }),
+        );
+        embedder
+            .embed_passages(&["a"], &CancelToken::new())
+            .expect("initial passages");
+        assert_eq!(indexing_live.load(Ordering::SeqCst), 1);
+        embedder.release_indexing_session();
+        assert_eq!(
+            indexing_live.load(Ordering::SeqCst),
+            0,
+            "release drops the indexing session"
+        );
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 0);
+        embedder
+            .embed_passages(&["b"], &CancelToken::new())
+            .expect("rebuilt passages");
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 1);
+        assert_eq!(indexing_live.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            query_live.load(Ordering::SeqCst),
+            1,
+            "the query session is untouched"
+        );
+    }
+
+    // SPEC-0005-R31: the rebuild keeps the provider and the current limits.
+    #[test]
+    fn indexing_session_rebuild_keeps_provider_and_spec() {
+        let rebuilds = Arc::new(Mutex::new(Vec::<SessionLimits>::new()));
+        let seen = Arc::clone(&rebuilds);
+        let (embedder, _) = embedder_with_rebuild(
+            &base_manifest_json(),
+            Box::new(FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8)),
+            Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                Workload::Indexing,
+                8,
+            )),
+            BatchCaps::default(),
+            Arc::new(move |limits| {
+                seen.lock().expect("rebuilds").push(limits);
+                Ok(Box::new(FakeRunner::embedding(
+                    ProviderKind::Cpu,
+                    Workload::Indexing,
+                    8,
+                )))
+            }),
+        );
+        embedder
+            .apply_governor_hint(GovernorHint {
+                indexing_threads: 5,
+                indexing_max_batch_size: 16,
+                indexing_max_batch_tokens: 4096,
+                allow_discrete_gpu: false,
+            })
+            .expect("hint");
+        embedder.release_indexing_session();
+        embedder
+            .embed_passages(&["a"], &CancelToken::new())
+            .expect("rebuilt");
+        let applied = rebuilds.lock().expect("rebuilds").clone();
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].intra_op_threads, 5);
+        assert_eq!(applied[0].inter_op_threads, 1);
+        assert_eq!(embedder.indexing_provider(), ProviderKind::Cpu);
+    }
+
+    // SPEC-0005-R31: the query session serves across a release.
+    #[test]
+    fn query_session_survives_indexing_release() {
+        let query = FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8);
+        let calls = Arc::clone(&query.calls);
+        let (embedder, _) = embedder_with(
+            &base_manifest_json(),
+            Box::new(query),
+            Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                Workload::Indexing,
+                8,
+            )),
+            BatchCaps::default(),
+        );
+        embedder.embed_query("before").expect("before");
+        embedder.release_indexing_session();
+        embedder.embed_query("after").expect("after");
+        assert_eq!(calls.lock().expect("calls").len(), 2);
+    }
+
+    // SPEC-0005-R31/S2.3: a thread-hint change rebuilds the indexing session.
+    #[test]
+    fn governor_hint_change_rebuilds_the_indexing_session_with_new_threads() {
+        let rebuilds = Arc::new(Mutex::new(Vec::<SessionLimits>::new()));
+        let seen = Arc::clone(&rebuilds);
+        let (embedder, _) = embedder_with_rebuild(
+            &base_manifest_json(),
+            Box::new(FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8)),
+            Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                Workload::Indexing,
+                8,
+            )),
+            BatchCaps::default(),
+            Arc::new(move |limits| {
+                seen.lock().expect("rebuilds").push(limits);
+                Ok(Box::new(FakeRunner::embedding(
+                    ProviderKind::Cpu,
+                    Workload::Indexing,
+                    8,
+                )))
+            }),
+        );
+        embedder
+            .apply_governor_hint(GovernorHint {
+                indexing_threads: 7,
+                indexing_max_batch_size: 8,
+                indexing_max_batch_tokens: 2048,
+                allow_discrete_gpu: false,
+            })
+            .expect("hint");
+        embedder
+            .embed_passages(&["a"], &CancelToken::new())
+            .expect("passages");
+        let applied = rebuilds.lock().expect("rebuilds").clone();
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].intra_op_threads, 7);
+        assert_eq!(applied[0].inter_op_threads, 1);
+    }
+
+    // SPEC-0005-R31/S2.4: release during an active batch returns without
+    // blocking and defers the drop to the next release.
+    #[test]
+    fn release_during_an_active_batch_defers_until_the_run_returns() {
+        use std::sync::Barrier;
+
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let entered_hook = Arc::clone(&entered);
+        let release_hook = Arc::clone(&release);
+        let hook = Box::new(move |inputs: &[NamedTensor], outputs: &[TensorSpec]| {
+            let batch = inputs
+                .first()
+                .and_then(|input| input.shape.first())
+                .copied()
+                .unwrap_or(1);
+            entered_hook.wait();
+            release_hook.wait();
+            Ok(vec![NamedTensor::f32(
+                &outputs[0].name,
+                vec![batch, 8],
+                vec![0.5; batch * 8],
+            )])
+        });
+        let indexing = FakeRunner::new(ProviderKind::Cpu, Workload::Indexing, hook);
+        let live = Arc::new(AtomicUsize::new(0));
+        let indexing = indexing.counting_live(Arc::clone(&live));
+        let rebuilds = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&rebuilds);
+        let rebuilt_live = Arc::clone(&live);
+        let (embedder, _) = embedder_with_rebuild(
+            &base_manifest_json(),
+            Box::new(FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8)),
+            Box::new(indexing),
+            BatchCaps::default(),
+            Arc::new(move |_limits| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(
+                    FakeRunner::embedding(ProviderKind::Cpu, Workload::Indexing, 8)
+                        .counting_live(Arc::clone(&rebuilt_live)),
+                ))
+            }),
+        );
+        let embedder = Arc::new(embedder);
+        let worker = {
+            let embedder = Arc::clone(&embedder);
+            std::thread::spawn(move || {
+                embedder
+                    .embed_passages(&["a"], &CancelToken::new())
+                    .expect("blocked passages");
+            })
+        };
+        entered.wait();
+        // The batch holds the indexing lock; try_lock must return immediately.
+        embedder.release_indexing_session();
+        assert_eq!(live.load(Ordering::SeqCst), 1, "release deferred");
+        release.wait();
+        worker.join().expect("worker");
+        // The next release at the pause boundary drops the session.
+        embedder.release_indexing_session();
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+        embedder
+            .embed_passages(&["b"], &CancelToken::new())
+            .expect("rebuilt passages");
+        assert_eq!(rebuilds.load(Ordering::SeqCst), 1);
     }
 
     // SPEC-0005-R17

@@ -1797,6 +1797,12 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         if status.mode == seeky_core::GovernorMode::Paused || pauses[index].is_some() {
             flush_commit(inner, lane, &mut in_flight_commit);
             fast_prefetch.1.clear();
+            if inner
+                .governor
+                .lane_has_pause(lane, seeky_core::PauseReason::MemoryPressure)
+            {
+                inner.executor.on_memory_pressure(lane);
+            }
             inner.executor.on_idle(lane);
             inner
                 .control
@@ -2475,7 +2481,7 @@ mod tests {
     use seeky_store::{FileRecord, StoreConfig, VolumeDiskSpace};
     use std::collections::VecDeque;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
@@ -2551,6 +2557,10 @@ mod tests {
         step: Mutex<Option<(Arc<FakeClock>, i64)>>,
         /// Parks the call with this 1-based number, after the clock step.
         park_at: Mutex<Option<(usize, Arc<Gate>)>>,
+        /// Pressure-hook calls, for the memory-relief liveness test.
+        pressure_calls: AtomicUsize,
+        /// On a pressure hook, lower this gauge to the given value.
+        pressure_gauge: Mutex<Option<(Arc<AtomicU64>, u64)>>,
     }
 
     impl ScriptedExecutor {
@@ -2563,6 +2573,8 @@ mod tests {
                 gate,
                 step: Mutex::new(None),
                 park_at: Mutex::new(None),
+                pressure_calls: AtomicUsize::new(0),
+                pressure_gauge: Mutex::new(None),
             }
         }
 
@@ -2607,6 +2619,23 @@ mod tests {
             };
             self.completed.fetch_add(1, Ordering::SeqCst);
             JobExecution::uncommitted(outcome)
+        }
+
+        fn on_memory_pressure(&self, _lane: seeky_core::Lane) {
+            self.pressure_calls.fetch_add(1, Ordering::SeqCst);
+            if let Ok(gauge) = self.pressure_gauge.lock()
+                && let Some((gauge, value)) = gauge.as_ref()
+            {
+                gauge.store(*value, Ordering::SeqCst);
+            }
+        }
+    }
+
+    struct FakeMemory(Arc<AtomicU64>);
+
+    impl crate::indexing::MemoryGauge for FakeMemory {
+        fn used_bytes(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
         }
     }
 
@@ -3401,6 +3430,88 @@ mod tests {
         scheduler.start_threads(|| {});
         assert!(wait_until(|| executor.calls() == 1));
         assert!(wait_until(|| scheduler.status().lanes[0].pending == 0));
+
+        scheduler.shutdown(Duration::from_secs(2));
+        store.shutdown()?;
+        Ok(())
+    }
+
+    // SPEC-0007-R50: a pressure pause calls the relief hook; the gauge falls
+    // and the semantic lane resumes without a restart.
+    #[test]
+    fn memory_pressure_releases_the_indexing_session_and_resumes() -> seeky_store::Result<()> {
+        let dir = TestDir::new("memory-pressure-resume").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.0.clone()),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("root");
+        std::fs::create_dir_all(&root_path).unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                root_id,
+                rel_path: RelPath("doc.txt".into()),
+                lane: Lane::Semantic,
+                trigger: JobTrigger::BulkScan,
+                priority: 10,
+                generation: GenerationId(1),
+                enqueued_at_ms: 1_000,
+            }]))?
+            .wait()?;
+
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        let gauge = Arc::new(AtomicU64::new(ceiling + 1));
+        let executor = Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None));
+        *executor.pressure_gauge.lock().expect("gauge") = Some((Arc::clone(&gauge), ceiling / 2));
+        let control = Control::new();
+        let events = Arc::new(EventBus::default());
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            executor.clone(),
+            events,
+            control,
+            clock,
+            SchedulerConfig {
+                poll_ms: 5,
+                ..SchedulerConfig::default()
+            },
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(FakeMemory(Arc::clone(&gauge))),
+            reconcile,
+        );
+
+        scheduler.start_threads(|| {});
+        assert!(wait_until(|| executor.calls() == 1));
+        assert!(executor.pressure_calls.load(Ordering::SeqCst) >= 1);
 
         scheduler.shutdown(Duration::from_secs(2));
         store.shutdown()?;
