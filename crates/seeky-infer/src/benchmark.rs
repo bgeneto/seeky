@@ -535,11 +535,13 @@ pub(crate) fn run_provider_benchmark(
     let cancel = CancelToken::new();
     let mut samples: Vec<(BenchmarkComponentKind, ProbeTiming, Option<ProbeTiming>)> =
         Vec::with_capacity(3);
+    let mut model_ids: Vec<(BenchmarkComponentKind, String)> = Vec::with_capacity(3);
     let mut ocr_lines: Option<u32> = None;
 
     // 1. Embedder (required)
     let embed_manifest = registry.inspect_manifest(embedder_dir, false)?;
     let embed_key = selection_key(embed_manifest.manifest(), SelectionComponent::TextEmbedder);
+    model_ids.push((BenchmarkComponentKind::Embedder, embed_key.model_id.clone()));
     let embed_rev = embed_key.revision;
     let embed_var = embed_key.variant_id;
     // The indexing probe is a full production micro-batch of stored-length
@@ -655,6 +657,7 @@ pub(crate) fn run_provider_benchmark(
         && let Ok(manifest) = registry.inspect_manifest(rerank_dir, false)
     {
         let key = selection_key(manifest.manifest(), SelectionComponent::FirstComponent);
+        let rerank_model_id = key.model_id.clone();
         let (rev, var) = (key.revision, key.variant_id);
         // Production-sized pairs at production's pair-token limit and
         // micro-batches, not a handful of one-line snippets (SPEC-0012-R59).
@@ -721,6 +724,7 @@ pub(crate) fn run_provider_benchmark(
                 probe_timing(&cpu_ms),
                 gpu_ms.as_ref().map(probe_timing),
             ));
+            model_ids.push((BenchmarkComponentKind::Reranker, rerank_model_id));
         }
     }
 
@@ -730,6 +734,7 @@ pub(crate) fn run_provider_benchmark(
         && let Ok(manifest) = registry.inspect_manifest(ocr_dir, false)
     {
         let key = selection_key(manifest.manifest(), SelectionComponent::FirstComponent);
+        let ocr_model_id = key.model_id.clone();
         let (rev, var) = (key.revision, key.variant_id);
         // A deterministic 1,200 × 1,600 page of 24 text lines drawn from the
         // embedded bitmap font: the probe runs detection and recognition over a
@@ -795,11 +800,21 @@ pub(crate) fn run_provider_benchmark(
                 probe_timing(&cpu_ms),
                 gpu_ms.as_ref().map(probe_timing),
             ));
+            model_ids.push((BenchmarkComponentKind::Ocr, ocr_model_id));
         }
     }
 
     let elapsed_ms = overall_start.elapsed().as_millis() as u64;
     let mut report = summarize_provider_benchmark(&samples, min_improvement, elapsed_ms);
+    for (kind, id) in model_ids {
+        if let Some(component) = report
+            .components
+            .iter_mut()
+            .find(|component| component.component == kind)
+        {
+            component.model_id = Some(id);
+        }
+    }
     if let Some(lines) = ocr_lines
         && let Some(component) = report
             .components

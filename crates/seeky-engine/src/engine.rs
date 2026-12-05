@@ -2783,8 +2783,10 @@ impl Engine {
         }
         // Publish the runtime choices after the probe sessions have finished
         // (SPEC-0012-R51).
-        let final_report =
+        let mut final_report =
             rebuild_after_measurement(report, &self.inner.engine, || ensure_engine(&self.inner));
+        let hardware = self.hardware_for_diagnostics();
+        attach_benchmark_context(&mut final_report, &hardware.gpus, self.component_routing());
         drop(benchmark_guard);
         Ok(final_report)
     }
@@ -5384,6 +5386,15 @@ fn resolve_gpu_for_provider(
         .cloned()
 }
 
+fn attach_benchmark_context(
+    report: &mut seeky_core::ProviderBenchmarkReport,
+    gpus: &[seeky_core::GpuInfo],
+    routing: Vec<seeky_core::ComponentRoutingEntry>,
+) {
+    report.gpu_device = resolve_gpu_for_provider(provider_id_for_kind(ProviderKind::WebGpu), gpus);
+    report.routing = routing;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6090,5 +6101,54 @@ mod tests {
             Some("Intel(R) UHD Graphics 770")
         );
         assert!(!gpu1.is_discrete);
+    }
+
+    // SPEC-0012-R62
+    #[test]
+    fn benchmark_report_includes_model_ids_gpu_device_and_routing() {
+        let timing = seeky_core::ProbeTiming {
+            median_ms: 50.0,
+            spread: None,
+            samples: 5,
+            capped: false,
+        };
+        let mut report = seeky_core::summarize_provider_benchmark(
+            &[(
+                seeky_core::BenchmarkComponentKind::Embedder,
+                timing,
+                Some(seeky_core::ProbeTiming {
+                    median_ms: 20.0,
+                    ..timing
+                }),
+            )],
+            0.15,
+            120,
+        );
+        report.components[0].model_id = Some("bekko-a8m".to_string());
+        let gpus = vec![seeky_core::GpuInfo {
+            vendor: seeky_core::GpuVendor::Nvidia,
+            is_discrete: true,
+            device_index: 0,
+            device_name: Some("NVIDIA GeForce RTX 3090".to_string()),
+            driver_version: None,
+        }];
+        let routing = vec![seeky_core::ComponentRoutingEntry {
+            role: seeky_core::ComponentRole::QueryEmbedding,
+            status: seeky_core::ComponentStatus::Active,
+            model_id: Some("bekko-a8m".to_string()),
+            variant_id: Some("int8".to_string()),
+            provider: Some(ProviderId::cpu()),
+            gpu_device: None,
+        }];
+        attach_benchmark_context(&mut report, &gpus, routing.clone());
+        assert_eq!(report.components[0].model_id.as_deref(), Some("bekko-a8m"));
+        assert_eq!(
+            report
+                .gpu_device
+                .as_ref()
+                .and_then(|gpu| gpu.device_name.as_deref()),
+            Some("NVIDIA GeForce RTX 3090")
+        );
+        assert_eq!(report.routing, routing);
     }
 }
