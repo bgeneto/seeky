@@ -18,10 +18,12 @@ mod db;
 mod error;
 #[cfg(feature = "filename-challenger")]
 mod filename_challenger;
+mod flat_vector;
 mod generations;
 mod history;
 mod index;
 pub mod jobs;
+mod mmap;
 mod ocr;
 mod reader;
 mod report;
@@ -54,6 +56,7 @@ pub use filename_challenger::{
     Fts5FilenameBuilder, Fts5FilenameIndex, TrigramFilenameBuilder, TrigramFilenameIndex,
     filename_query_terms, fold,
 };
+pub use flat_vector::{FLAT_INT8_MMAP, FORMAT_VERSION, FlatInt8MmapVectorWriter, build_component};
 pub use history::{
     HISTORY_ENABLED_KEY, RecordedHistory, SEARCH_HISTORY_MAX_AGE, SEARCH_HISTORY_MAX_ENTRIES,
     StoredHistoryRow, canonical_history_filter, clear_history, clear_history_test_hooks,
@@ -224,9 +227,9 @@ impl Default for BackendDefaults {
                 config: "{}".to_string(),
             },
             vector: BackendChoice {
-                backend: "exact-f32".to_string(),
+                backend: crate::flat_vector::FLAT_INT8_MMAP.to_string(),
                 backend_version: 1,
-                config: "{}".to_string(),
+                config: "{\"probe_floor\":64,\"probe_multiplier\":4}".to_string(),
             },
         }
     }
@@ -324,6 +327,16 @@ pub trait ExternalIndexApplier: Send + Sync {
         instance_id: i64,
         entries: &[OutboxEntry],
     ) -> std::result::Result<(), IndexError>;
+
+    /// Rebuild one invalid instance from SQLite (SPEC-0006-R19). A backend
+    /// without an external copy leaves the default no-op.
+    ///
+    /// # Errors
+    ///
+    /// A typed index failure; the instance stays invalid.
+    fn rebuild(&self, _instance_id: i64) -> std::result::Result<(), IndexError> {
+        Ok(())
+    }
 }
 
 /// Injected seams for tests and child processes.
@@ -573,6 +586,12 @@ impl Store {
             .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
 
         let db_path = config.data_dir.join("seeky.db");
+        if hooks.external.is_none() {
+            hooks.external = Some(crate::flat_vector::applier(
+                index_dir.clone(),
+                db_path.clone(),
+            ));
+        }
         let existed = db_path.is_file();
         // Check the clean-shutdown stamp BEFORE opening SQLite so we read the
         // unmodified file length, mtime, SQLite header, and WAL state.
@@ -670,7 +689,7 @@ impl Store {
             elapsed_ms = step.elapsed().as_millis() as u64,
         );
         if let Some(applier) = hooks.external.as_ref() {
-            generations::apply_outbox(&connection, commit_seq, applier.as_ref())?;
+            generations::apply_outbox(&connection, &index_dir, commit_seq, applier.as_ref())?;
         }
         // Recovery finishes any interrupted collection; a bad stored location
         // is reported by the explicit `CollectGarbage` command instead of
@@ -823,6 +842,7 @@ impl Store {
             connection,
             self.inner.readers.clone(),
             Arc::clone(lease),
+            &self.inner.index_dir,
             self.inner.backend_counts.clone(),
         ))
     }
@@ -865,6 +885,7 @@ impl Store {
                         connection,
                         self.inner.readers.clone(),
                         lease,
+                        &self.inner.index_dir,
                         self.inner.backend_counts.clone(),
                     ));
                 }
@@ -1094,6 +1115,22 @@ impl Store {
         }
         self.writer
             .submit(WriteCommand::ReplayOutbox)?
+            .wait()
+            .map(|_| ())
+    }
+
+    /// Rebuild every invalid external vector instance from SQLite
+    /// (SPEC-0006-R19). Idempotent; a no-op without an external backend.
+    ///
+    /// # Errors
+    ///
+    /// The typed rebuild failure of the external applier.
+    pub fn rebuild_invalid_instances(&self) -> Result<()> {
+        if self.inner.external.is_none() {
+            return Ok(());
+        }
+        self.writer
+            .submit(WriteCommand::RebuildInvalidExternal)?
             .wait()
             .map(|_| ())
     }

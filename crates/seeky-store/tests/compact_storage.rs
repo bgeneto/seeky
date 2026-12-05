@@ -203,6 +203,52 @@ fn idle_incremental_vacuum_reclaims_freed_pages() -> TestResult {
 }
 
 #[test]
+fn commit_file_segment_uses_coverage_chars_not_document_text() -> TestResult {
+    // SPEC-0007-R53: the second segment's offset starts after the recorded
+    // character cursor, not after a stored document copy.
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    let root_id = add_root(&store, &root)?;
+    let path = root.join("cursor.txt");
+    let first = "cursor first";
+    let mut coverage = Coverage::complete();
+    coverage.chars_indexed = first.chars().count() as u64;
+    store
+        .writer()
+        .submit(WriteCommand::CommitFileWithCoverage {
+            file: file_record(&root_id, &path, "cursor", first),
+            passages: passages(first),
+            coverage,
+            pending_job: None,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    let second = "cursor second";
+    let mut coverage = Coverage::complete();
+    coverage.chars_indexed = second.chars().count() as u64;
+    store
+        .writer()
+        .submit(WriteCommand::CommitFileSegment {
+            file: file_record(&root_id, &path, "cursor", second),
+            passages: passages(second),
+            coverage,
+            pending_job: None,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    let connection = raw(&test_dir);
+    let start: i64 = connection.query_row(
+        "SELECT start_offset FROM passages ORDER BY ordinal DESC LIMIT 1",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(start, first.chars().count() as i64 + 1);
+    Ok(())
+}
+
+#[test]
 fn incremental_ocr_tracks_extracted_chars_without_file_contents() -> TestResult {
     // SPEC-0007-R53: the segment cursor and preview use stored metadata only.
     let test_dir = TestDir::new()?;

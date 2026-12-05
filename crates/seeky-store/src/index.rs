@@ -13,6 +13,7 @@
 //! (section 4.4, R17), so no adapter implements it yet.
 
 use crate::db;
+use crate::flat_vector::{FLAT_INT8_MMAP, FlatInt8MmapIndex};
 use crate::reader::InstanceRef;
 use crate::{LexicalAnalyzer, Result, StoreError};
 use rusqlite::Connection;
@@ -621,11 +622,73 @@ impl IndexBackends {
         &self,
         connection: SharedConnection,
         instance: &InstanceRef,
-    ) -> Opened<ExactF32VectorIndex> {
+        index_dir: &std::path::Path,
+    ) -> Opened<VectorBackend> {
+        if instance.backend == FLAT_INT8_MMAP {
+            if !instance.external {
+                return Opened::Unavailable;
+            }
+            let directory = index_dir.join(&instance.location);
+            let descriptor = BackendDescriptor {
+                kind: IndexKind::Vector,
+                backend: FLAT_INT8_MMAP,
+                backend_version: instance.backend_version,
+                build_key: instance.build_key.clone(),
+                supports_pushdown: true,
+            };
+            return match FlatInt8MmapIndex::open(
+                &directory,
+                space_of(instance),
+                instance.instance_id,
+                descriptor,
+                connection,
+            ) {
+                Ok(index) => Opened::Ready(Box::new(VectorBackend::Flat(index))),
+                Err(_) => Opened::Unavailable,
+            };
+        }
         if instance.external || instance.backend != "exact-f32" {
             return Opened::Unavailable;
         }
-        Opened::Ready(Box::new(ExactF32VectorIndex::new(connection, instance)))
+        Opened::Ready(Box::new(VectorBackend::Exact(ExactF32VectorIndex::new(
+            connection, instance,
+        ))))
+    }
+}
+
+/// One opened vector backend.
+pub(crate) enum VectorBackend {
+    /// The exact f32 diagnostic/control backend.
+    Exact(ExactF32VectorIndex),
+    /// The production external int8 backend.
+    Flat(FlatInt8MmapIndex),
+}
+
+impl VectorIndex for VectorBackend {
+    fn descriptor(&self) -> &BackendDescriptor {
+        match self {
+            Self::Exact(index) => index.descriptor(),
+            Self::Flat(index) => index.descriptor(),
+        }
+    }
+
+    fn space(&self) -> &VectorSpace {
+        match self {
+            Self::Exact(index) => index.space(),
+            Self::Flat(index) => index.space(),
+        }
+    }
+
+    fn search(
+        &self,
+        query: &QueryVector<'_>,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<Scored<UnitRef>>, IndexError> {
+        match self {
+            Self::Exact(index) => index.search(query, filter, limit),
+            Self::Flat(index) => index.search(query, filter, limit),
+        }
     }
 }
 
@@ -637,14 +700,11 @@ impl IndexBackends {
 /// owns one (SPEC-0006-R28); [`BackendOpenCounts`] lets tests prove it.
 pub(crate) struct GenerationIndexes {
     connection: SharedConnection,
+    index_dir: std::path::PathBuf,
     counts: Option<Arc<BackendOpenCounts>>,
     lexical: Opened<SqliteLexicalIndex>,
     filename: Opened<SqlFilenameIndex>,
-    vectors: Vec<(
-        Modality,
-        crate::Retriever,
-        OnceLock<Opened<ExactF32VectorIndex>>,
-    )>,
+    vectors: Vec<(Modality, crate::Retriever, OnceLock<Opened<VectorBackend>>)>,
 }
 
 /// Test seam that counts which index adapters a snapshot actually opens.
@@ -704,6 +764,7 @@ impl GenerationIndexes {
     /// vector adapters are constructed on first use (R28).
     pub(crate) fn open(
         connection: &SharedConnection,
+        index_dir: &std::path::Path,
         generation: Option<&crate::GenerationSnapshot>,
         counts: Option<Arc<BackendOpenCounts>>,
     ) -> Self {
@@ -711,6 +772,7 @@ impl GenerationIndexes {
         let Some(generation) = generation else {
             return Self {
                 connection: connection.clone(),
+                index_dir: index_dir.to_path_buf(),
                 counts,
                 lexical: Opened::Absent,
                 filename: Opened::Absent,
@@ -745,6 +807,7 @@ impl GenerationIndexes {
             .collect();
         Self {
             connection: connection.clone(),
+            index_dir: index_dir.to_path_buf(),
             counts,
             lexical,
             filename,
@@ -779,9 +842,11 @@ impl GenerationIndexes {
                 counts.record_vector(modality);
             }
             match retriever {
-                crate::Retriever::Ready(instance) => {
-                    IndexBackends::as_built().vector(self.connection.clone(), instance)
-                }
+                crate::Retriever::Ready(instance) => IndexBackends::as_built().vector(
+                    self.connection.clone(),
+                    instance,
+                    &self.index_dir,
+                ),
                 crate::Retriever::Unavailable(_) => Opened::Unavailable,
                 crate::Retriever::Absent => Opened::Absent,
             }
@@ -1003,6 +1068,7 @@ mod tests {
             applied_through: seeky_core::ChangeSeq(0),
             units: 1,
             external: false,
+            location: "sqlite".into(),
             analyzer: None,
         }
     }

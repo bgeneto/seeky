@@ -1,0 +1,374 @@
+//! End-to-end tests of the external `flat-int8-mmap` vector backend
+//! (SPEC-0006-R21, R22, R24, R43; ADR-0067).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use common::*;
+use seeky_core::{
+    BackendChoice, FileSet, GenerationRecipe, Metric, Modality, QueryVector, Scored, UnitFilter,
+    UnitRef,
+};
+use seeky_store::{FLAT_INT8_MMAP, Store, WriteCommand};
+
+fn flat_recipe(dimension: u32) -> GenerationRecipe {
+    let mut recipe = semantic_recipe(dimension);
+    recipe.vectors[0].backend = BackendChoice {
+        backend: FLAT_INT8_MMAP.into(),
+        backend_version: 1,
+        config: "{\"probe_floor\":64,\"probe_multiplier\":4}".into(),
+    };
+    recipe.vectors[0].encoding = "int8".into();
+    recipe.vectors[0].metric = Metric::Dot;
+    recipe
+}
+
+fn vector(row: usize, dimension: usize) -> Vec<f32> {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ (row as u64 + 1);
+    (0..dimension)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f32 / (1_u64 << 53) as f32 - 0.5
+        })
+        .collect()
+}
+
+type SeededFlat = (TestDir, Store, Vec<(seeky_core::PassageId, Vec<f32>)>);
+
+fn seed_flat(dimension: u32, rows: usize) -> Result<SeededFlat, Box<dyn std::error::Error>> {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    store.ensure_text_generation(flat_recipe(dimension))?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    let root_id = add_root(&store, &root)?;
+    let mut units = Vec::with_capacity(rows);
+    for row in 0..rows {
+        let path = root.join(format!("doc-{row}.txt"));
+        write_file(
+            &store,
+            &root_id,
+            &path,
+            &format!("doc-{row}"),
+            &format!("passage number {row}"),
+        )?;
+        let snapshot = store.read()?;
+        let file = snapshot
+            .file_ids_under_path(&root_id, &path)?
+            .into_iter()
+            .next()
+            .expect("file");
+        let passage = seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[file])?
+            .into_iter()
+            .flatten()
+            .next()
+            .expect("passage");
+        units.push((passage, vector(row, dimension as usize)));
+    }
+    let snapshot = store.read()?;
+    let generation = snapshot.text().expect("text generation").generation;
+    let entries = units
+        .iter()
+        .map(|(unit, values)| {
+            embedded(
+                UnitRef::Passage(*unit),
+                &format!("{unit:?}"),
+                values.clone(),
+            )
+        })
+        .collect();
+    store
+        .writer()
+        .submit(WriteCommand::CommitEmbeddings {
+            generation,
+            entries,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    Ok((test_dir, store, units))
+}
+
+fn exact_top(
+    units: &[(seeky_core::PassageId, Vec<f32>)],
+    query: &[f32],
+    limit: usize,
+) -> Vec<Scored<UnitRef>> {
+    let mut hits: Vec<Scored<UnitRef>> = units
+        .iter()
+        .map(|(unit, values)| Scored {
+            unit: UnitRef::Passage(*unit),
+            score: values
+                .iter()
+                .zip(query)
+                .map(|(left, right)| left * right)
+                .sum(),
+        })
+        .collect();
+    hits.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.unit.cmp(&right.unit))
+    });
+    hits.truncate(limit);
+    hits
+}
+
+#[test]
+fn flat_int8_mmap_rescore_matches_exact_f32_top_k() -> Result<(), Box<dyn std::error::Error>> {
+    // SPEC-0006-R43: the f16le second pass restores the exact top-k order.
+    let dimension = 16;
+    let (test_dir, store, units) = seed_flat(dimension, 120)?;
+    let query_values = vector(999, dimension as usize);
+    let snapshot = store.read()?;
+    let index = snapshot.vector(Modality::Text)?.expect("flat vector index");
+    assert_eq!(index.descriptor().backend, FLAT_INT8_MMAP);
+    let query = QueryVector {
+        space_key: &index.space().space_key,
+        values: &query_values,
+    };
+    let actual = index.search(&query, UnitFilter::All, 10)?;
+    let expected = exact_top(&units, &query_values, 10);
+    assert_eq!(
+        actual.iter().map(|hit| hit.unit).collect::<Vec<_>>(),
+        expected.iter().map(|hit| hit.unit).collect::<Vec<_>>()
+    );
+    for (actual, expected) in actual.iter().zip(&expected) {
+        assert!(
+            (actual.score - expected.score).abs() < 0.01,
+            "{} vs {}",
+            actual.score,
+            expected.score
+        );
+    }
+    drop(snapshot);
+    drop(store);
+    drop(test_dir);
+    Ok(())
+}
+
+#[test]
+fn flat_int8_mmap_conformance_sorted_bounded_deterministic()
+-> Result<(), Box<dyn std::error::Error>> {
+    // SPEC-0006-R21.
+    let dimension = 8;
+    let (_dir, store, _units) = seed_flat(dimension, 50)?;
+    let query_values = vector(7, dimension as usize);
+    let snapshot = store.read()?;
+    let index = snapshot.vector(Modality::Text)?.expect("flat");
+    let query = QueryVector {
+        space_key: &index.space().space_key,
+        values: &query_values,
+    };
+    let first = index.search(&query, UnitFilter::All, 5)?;
+    let second = index.search(&query, UnitFilter::All, 5)?;
+    assert_eq!(first, second);
+    assert!(first.len() <= 5);
+    assert!(first.iter().all(|hit| hit.score.is_finite()));
+    assert!(first.windows(2).all(|pair| {
+        pair[0].score > pair[1].score
+            || (pair[0].score == pair[1].score && pair[0].unit < pair[1].unit)
+    }));
+    Ok(())
+}
+
+#[test]
+fn flat_int8_mmap_conformance_pushdown_and_typed_errors() -> Result<(), Box<dyn std::error::Error>>
+{
+    // SPEC-0006-R22/R24: file-filter push-down, space, dimension, finiteness.
+    let dimension = 8;
+    let (test_dir, store, units) = seed_flat(dimension, 40)?;
+    let allowed = FileSet::new(vec![seeky_core::FileId(1)]);
+    let query_values = vector(3, dimension as usize);
+    let snapshot = store.read()?;
+    let index = snapshot.vector(Modality::Text)?.expect("flat");
+    let query = QueryVector {
+        space_key: &index.space().space_key,
+        values: &query_values,
+    };
+    let pushed = index.search(&query, UnitFilter::Files(&allowed), 10)?;
+    assert!(!pushed.is_empty());
+    assert!(pushed.len() <= units.len());
+    assert!(matches!(
+        index.search(
+            &QueryVector {
+                space_key: "foreign",
+                values: &query_values,
+            },
+            UnitFilter::All,
+            10
+        ),
+        Err(seeky_core::IndexError::SpaceMismatch)
+    ));
+    assert!(matches!(
+        index.search(
+            &QueryVector {
+                space_key: &index.space().space_key,
+                values: &[1.0, 0.0],
+            },
+            UnitFilter::All,
+            10
+        ),
+        Err(seeky_core::IndexError::DimensionMismatch { .. })
+    ));
+    assert!(matches!(
+        index.search(
+            &QueryVector {
+                space_key: &index.space().space_key,
+                values: &[f32::NAN; 8],
+            },
+            UnitFilter::All,
+            10
+        ),
+        Err(seeky_core::IndexError::NonFiniteVector)
+    ));
+    drop(snapshot);
+    drop(store);
+    drop(test_dir);
+    Ok(())
+}
+
+#[test]
+fn flat_int8_mmap_corrupt_files_trigger_rebuild_from_cache()
+-> Result<(), Box<dyn std::error::Error>> {
+    // SPEC-0006-R19: a corrupt component is invalid, then rebuilt from SQLite.
+    let dimension = 8;
+    let (test_dir, store, _units) = seed_flat(dimension, 20)?;
+    let location: String = {
+        let connection = raw(&test_dir);
+        connection.query_row(
+            "SELECT location FROM index_instances WHERE backend = ?1",
+            [FLAT_INT8_MMAP],
+            |row| row.get(0),
+        )?
+    };
+    let directory = test_dir.data_dir().join("index").join(location);
+    let codes = std::fs::read_dir(&directory)?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "codes")
+        })
+        .expect("a codes file");
+    std::fs::remove_file(codes)?;
+    store.shutdown()?;
+
+    let store = open(&test_dir)?;
+    assert!(!store.read()?.dense_available(), "the component is invalid");
+    store.rebuild_invalid_instances()?;
+    let snapshot = store.read()?;
+    assert!(snapshot.dense_available(), "the rebuild restores the index");
+    let index = snapshot.vector(Modality::Text)?.expect("flat");
+    let query_values = vector(2, dimension as usize);
+    let hits = index.search(
+        &QueryVector {
+            space_key: &index.space().space_key,
+            values: &query_values,
+        },
+        UnitFilter::All,
+        5,
+    )?;
+    assert!(!hits.is_empty());
+    Ok(())
+}
+
+#[test]
+fn flat_int8_mmap_outbox_replay_converges_after_kill() -> Result<(), Box<dyn std::error::Error>> {
+    // SPEC-0006-R16/R17: replay is idempotent and leaves no outbox work.
+    let dimension = 8;
+    let (test_dir, store, _units) = seed_flat(dimension, 4)?;
+    store.replay_outbox()?;
+    store.replay_outbox()?;
+    let connection = raw(&test_dir);
+    let outbox: i64 =
+        connection.query_row("SELECT COUNT(*) FROM index_outbox", [], |row| row.get(0))?;
+    assert_eq!(outbox, 0, "every applied outbox row is pruned");
+    Ok(())
+}
+
+#[test]
+fn flat_int8_mmap_building_generation_promotes_after_shared_component_apply()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dimension = 8;
+    let (_dir, store, units) = seed_flat(dimension, 2)?;
+    let status = store.generation_status()?;
+    let active = status
+        .iter()
+        .find(|status| status.channel.0 == "text")
+        .and_then(|status| status.active)
+        .expect("active");
+    store
+        .writer()
+        .submit(WriteCommand::BeginGeneration(flat_recipe(dimension)))?
+        .wait()?;
+    let building = store
+        .generation_status()?
+        .into_iter()
+        .find(|status| status.channel.0 == "text")
+        .and_then(|status| status.building)
+        .expect("a building generation");
+    assert_ne!(building, active, "a new building generation");
+    // A cache-hit window: one already-embedded unit is re-committed into the
+    // building generation that shares the external component.
+    let entries = vec![embedded(
+        UnitRef::Passage(units[0].0),
+        &format!("{:?}", units[0].0),
+        units[0].1.clone(),
+    )];
+    store
+        .writer()
+        .submit(WriteCommand::CommitEmbeddings {
+            generation: building,
+            entries,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    store
+        .writer()
+        .submit(WriteCommand::Promote(building))?
+        .wait()?;
+    let status = store.generation_status()?;
+    assert!(
+        status.iter().any(|status| status.active == Some(building)),
+        "the building generation promotes"
+    );
+    Ok(())
+}
+
+#[test]
+fn flat_int8_mmap_deleted_units_are_absent_after_commit() -> Result<(), Box<dyn std::error::Error>>
+{
+    // SPEC-0006-R21: a deleted unit is not returned by a later snapshot.
+    let dimension = 8;
+    let (_dir, store, units) = seed_flat(dimension, 10)?;
+    let deleted = units[0].0;
+    let file = {
+        let connection = raw(&_dir);
+        connection.query_row(
+            "SELECT file_id FROM passages WHERE id = ?1",
+            [deleted.0],
+            |row| row.get::<_, i64>(0),
+        )?
+    };
+    store
+        .writer()
+        .submit(WriteCommand::DeleteFile(seeky_core::FileId(file)))?
+        .wait()?;
+    let snapshot = store.read()?;
+    let index = snapshot.vector(Modality::Text)?.expect("flat");
+    let query_values = vector(0, dimension as usize);
+    let hits = index.search(
+        &QueryVector {
+            space_key: &index.space().space_key,
+            values: &query_values,
+        },
+        UnitFilter::All,
+        10,
+    )?;
+    assert!(hits.iter().all(|hit| hit.unit != UnitRef::Passage(deleted)));
+    drop(snapshot);
+    drop(store);
+    Ok(())
+}

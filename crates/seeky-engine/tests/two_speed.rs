@@ -980,11 +980,16 @@ fn window_writes_exactly_the_returned_vectors() -> common::TestResult {
     for (lookup, input) in lookups.iter().zip(inputs.keys()) {
         match lookup {
             seeky_store::CacheLookup::Hit(values) => {
-                assert_eq!(
-                    values.as_ref(),
-                    vector_for(input).as_slice(),
-                    "the cached vector is the returned vector"
-                );
+                let expected = vector_for(input);
+                assert_eq!(values.len(), expected.len());
+                // The cache stores f16le (ADR-0066), so a value keeps at most
+                // one half-precision step of error.
+                for (actual, expected) in values.iter().zip(&expected) {
+                    assert!(
+                        (actual - expected).abs() <= expected.abs().max(1.0) * 0.001,
+                        "cached {actual} vs returned {expected}"
+                    );
+                }
             }
             seeky_store::CacheLookup::Miss => {
                 panic!("every passage is cached after a complete run")

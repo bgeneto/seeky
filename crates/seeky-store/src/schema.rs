@@ -545,26 +545,24 @@ pub(crate) fn rebuild_lexical_instance(
                  WHERE chunking_id = ?1 ORDER BY id",
             )
             .map_err(sqlite_to_store_error)?;
-        let rows = statement
+        statement
             .query_map(params![chunking_id], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
             })
             .map_err(sqlite_to_store_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)?;
-        rows
+            .map_err(sqlite_to_store_error)?
     } else {
         let mut statement = conn
             .prepare("SELECT id, text_zstd FROM passages ORDER BY id")
             .map_err(sqlite_to_store_error)?;
-        let rows = statement
+        statement
             .query_map([], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
             })
             .map_err(sqlite_to_store_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)?;
-        rows
+            .map_err(sqlite_to_store_error)?
     };
     let mut insert = conn
         .prepare_cached(&format!("INSERT INTO {table}(rowid, text) VALUES (?1, ?2)"))

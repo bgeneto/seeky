@@ -226,6 +226,10 @@ pub enum WriteCommand {
     /// Rebuild every in-SQLite contentless FTS5 instance from the compressed
     /// passages (SPEC-0006-R23/R42). Used by recovery and tests.
     RebuildLexical,
+    /// Rebuild every invalid external vector instance from SQLite and mark it
+    /// ready again (SPEC-0006-R19). The engine calls this after a checksum or
+    /// presence failure.
+    RebuildInvalidExternal,
 }
 
 impl WriteCommand {
@@ -708,6 +712,7 @@ fn commit_batch(
     } else {
         (None, BTreeMap::new())
     };
+    let previous_seq = state.commit_seq;
     crate::schema::write_commit_seq(&state.conn, new_seq.0)?;
     for (instance_id, unit_kind, unit_id, op) in outbox {
         state
@@ -736,6 +741,24 @@ fn commit_batch(
             .map_err(sqlite_to_store_error)?;
         update_applied
             .execute(params![i64::try_from(new_seq.0).unwrap_or(i64::MAX)])
+            .map_err(sqlite_to_store_error)?;
+        drop(update_applied);
+        // A new external component created in this transaction has no outbox
+        // work yet; record it as caught up so an empty first generation can be
+        // promoted at once (SPEC-0006 §5.3). An instance with queued work stays
+        // at the previous sequence until its own apply succeeds.
+        state
+            .conn
+            .execute(
+                "UPDATE index_instances SET applied_through = ?1
+                 WHERE location != 'sqlite' AND applied_through = ?2
+                   AND NOT EXISTS (
+                     SELECT 1 FROM index_outbox o WHERE o.instance_id = index_instances.id)",
+                params![
+                    i64::try_from(new_seq.0).unwrap_or(i64::MAX),
+                    i64::try_from(previous_seq).unwrap_or(i64::MAX)
+                ],
+            )
             .map_err(sqlite_to_store_error)?;
     }
     if let Err(error) = state.conn.execute_batch("COMMIT") {
@@ -766,8 +789,12 @@ fn apply_external(inner: &Arc<StoreInner>, state: &mut WriterState) {
     let Some(applier) = inner.external.as_ref() else {
         return;
     };
-    if let Err(error) = generations::apply_outbox(&state.conn, state.commit_seq, applier.as_ref())
-        && matches!(error, StoreError::DiskFull)
+    if let Err(error) = generations::apply_outbox(
+        &state.conn,
+        &inner.index_dir,
+        state.commit_seq,
+        applier.as_ref(),
+    ) && matches!(error, StoreError::DiskFull)
     {
         state.paused = true;
         inner.paused.store(true, Ordering::SeqCst);
@@ -1041,7 +1068,7 @@ fn apply_one(
         }
         WriteCommand::ReplayOutbox => match inner.external.as_ref() {
             Some(applier) => {
-                generations::apply_outbox(conn, 0, applier.as_ref())?;
+                generations::apply_outbox(conn, &inner.index_dir, 0, applier.as_ref())?;
                 Ok(())
             }
             None => Ok(()),
@@ -1114,6 +1141,33 @@ fn apply_one(
         }
         WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(conn, *pages),
         WriteCommand::RebuildLexical => crate::schema::rebuild_all_lexical(conn),
+        WriteCommand::RebuildInvalidExternal => {
+            let Some(applier) = inner.external.as_ref() else {
+                return Ok(());
+            };
+            let invalid: Vec<i64> = {
+                let mut statement = conn
+                    .prepare(
+                        "SELECT id FROM index_instances
+                         WHERE kind = 'vector' AND location != 'sqlite' AND state = 'invalid'",
+                    )
+                    .map_err(sqlite_to_store_error)?;
+                statement
+                    .query_map([], |row| row.get(0))
+                    .map_err(sqlite_to_store_error)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(sqlite_to_store_error)?
+            };
+            for instance in invalid {
+                applier.rebuild(instance)?;
+                conn.execute(
+                    "UPDATE index_instances SET state = 'ready' WHERE id = ?1",
+                    params![instance],
+                )
+                .map_err(sqlite_to_store_error)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1337,6 +1391,7 @@ fn active_text_chunking(conn: &Connection) -> Result<i64> {
 pub(crate) struct LiveInstance {
     pub(crate) id: i64,
     pub(crate) kind: IndexKind,
+    pub(crate) backend: String,
     pub(crate) location: String,
     pub(crate) invalid: bool,
 }
@@ -1345,7 +1400,7 @@ pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
     let rows = {
         let mut statement = conn
             .prepare_cached(
-                "SELECT DISTINCT i.id, i.kind, i.location, i.state
+                "SELECT DISTINCT i.id, i.kind, i.backend, i.location, i.state
                  FROM index_instances i
                  JOIN generation_components gc ON gc.instance_id = i.id
                  JOIN generations g ON g.id = gc.generation_id
@@ -1360,6 +1415,7 @@ pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
                 ))
             })
             .map_err(sqlite_to_store_error)?
@@ -1367,7 +1423,7 @@ pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
             .map_err(sqlite_to_store_error)?
     };
     let mut live = Vec::with_capacity(rows.len());
-    for (id, kind, location, state) in rows {
+    for (id, kind, backend, location, state) in rows {
         let kind = match kind.as_str() {
             "lexical" => IndexKind::Lexical,
             "filename" => IndexKind::Filename,
@@ -1381,6 +1437,7 @@ pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
         live.push(LiveInstance {
             id,
             kind,
+            backend,
             location,
             invalid: state == "invalid",
         });

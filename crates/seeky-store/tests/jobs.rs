@@ -14,8 +14,6 @@ use seeky_core::{
 };
 use seeky_store::WriteCommand;
 
-/// The v2 `jobs` skeleton (SPEC-0006 §4.2), frozen for the migration test.
-
 fn job(
     root: &str,
     rel_path: &str,

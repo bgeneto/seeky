@@ -1414,9 +1414,14 @@ fn backend_defaults_match_the_helper_recipes() {
     assert_eq!(recipe.lexical.as_ref(), Some(&defaults.lexical));
     assert_eq!(recipe.filename.as_ref(), Some(&defaults.filename));
     assert_eq!(
-        semantic_recipe(4).vectors[0].backend,
-        defaults.vector,
-        "the semantic helper uses the as-built vector backend"
+        defaults.vector.backend,
+        seeky_store::FLAT_INT8_MMAP,
+        "the production vector backend is flat-int8-mmap"
+    );
+    assert_eq!(
+        semantic_recipe(4).vectors[0].backend.backend,
+        "exact-f32",
+        "the test helper keeps the exact control"
     );
     let _ = IndexKind::Vector;
 }

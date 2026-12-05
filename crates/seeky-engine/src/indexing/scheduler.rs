@@ -1870,6 +1870,11 @@ fn cache_sweep_due(
             .is_none_or(|last| now_ms.saturating_sub(last) >= interval_ms)
 }
 
+/// Whether the bounded idle `incremental_vacuum` may run (SPEC-0007-R54).
+fn idle_vacuum_allowed(stopping: bool, query_active: bool, walking: bool) -> bool {
+    !stopping && !query_active && !walking
+}
+
 /// Reclaim embedding-cache rows orphaned longer than the grace period while
 /// the semantic lane is idle and no walk runs (SPEC-0007-R51).
 fn cache_sweep_tick(inner: &Arc<Inner>) {
@@ -1901,7 +1906,11 @@ fn cache_sweep_tick(inner: &Arc<Inner>) {
     }
     // SPEC-0007-R54: only an idle, completed sweep tick triggers the bounded
     // vacuum; it never competes with a query or a lane's next job.
-    if inner.control.is_stopping() || inner.control.query_active() || inner.reconcile.walking() {
+    if !idle_vacuum_allowed(
+        inner.control.is_stopping(),
+        inner.control.query_active(),
+        inner.reconcile.walking(),
+    ) {
         return;
     }
     let _ = inner
@@ -2501,6 +2510,15 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
+
+    #[test]
+    fn idle_vacuum_is_bounded_and_runs_only_when_idle() {
+        // SPEC-0007-R54: no stop, query, or walk may be in flight.
+        assert!(idle_vacuum_allowed(false, false, false));
+        assert!(!idle_vacuum_allowed(true, false, false));
+        assert!(!idle_vacuum_allowed(false, true, false));
+        assert!(!idle_vacuum_allowed(false, false, true));
+    }
     use std::time::{Duration, Instant};
 
     static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
