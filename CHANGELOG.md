@@ -40,8 +40,11 @@ lines, the oldest released versions move to
 - Dense search runs on the external memory-mapped `flat-int8-mmap` backend with
   per-vector int8 codes and exact `f16le` rescoring, replacing the SQLite exact
   scan as the default ([ADR-0067](docs/adr/0067-mmap-int8-flat-vector-backend.md)).
-- Chunking now uses the structure-aware `384/48` recipe with the in-document
-  heading path in the embedding input ([ADR-0068](docs/adr/0068-structure-aware-chunking-default.md)).
+- The structure-aware `384/48` chunker and heading-path embedding input are
+  implemented and selectable through `SEEKY_CHUNK_PROFILE`; the deployed default
+  stays the PoC `1200/200` window until the bake-off and smoke gate pass
+  ([ADR-0068](docs/adr/0068-structure-aware-chunking-default.md),
+  [ADR-0069](docs/adr/0069-defer-structure-chunking-default.md)).
 - Development is now plan-driven: substantial changes start from an
   approved plan in `docs/plans/`, recorded step by step so any agent can
   resume it ([ADR-0059](docs/adr/0059-plan-driven-change-process.md)).

@@ -16,16 +16,12 @@
 //! The heading path is a property of the extractor's chunks
 //! (`seeky_extract::Chunk::heading_path`) and of the embedding-input format
 //! (SPEC-0008-R18, `seeky_extract::embedding_input`). The store's
-//! `PassageRecord` does not carry a heading path yet, so the deployed pipeline
-//! embeds passage text alone; a plan's heading paths are computed and available
-//! for the dense lane the day that record grows the field.
+//! `PassageRecord` carries it; the deployed character window has no headings,
+//! while a structure-aware benchmark profile passes the path into the embedding
+//! input. The default switch waits for the chunking bake-off (ADR-0069).
 
 use crate::EngineError;
 use seeky_extract::ChunkPlan;
-
-/// The deployed chunking plan: structure-aware 384/48 with the heading header
-/// (ADR-0068). `SEEKY_CHUNK_PROFILE` remains a benchmark override.
-pub const DEFAULT_PLAN: ChunkPlan = ChunkPlan::STRUCTURE_DEFAULT;
 
 /// Environment override that selects a non-default chunking profile.
 pub const PROFILE_ENV: &str = "SEEKY_CHUNK_PROFILE";

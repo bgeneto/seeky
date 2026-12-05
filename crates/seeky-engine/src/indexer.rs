@@ -175,31 +175,60 @@ pub fn prepare_file(
     if document.text.trim().chars().count() < 20 {
         return Err(PrepareError::TooShort);
     }
-    let default_plan = crate::chunker::DEFAULT_PLAN;
-    let plan = plan.unwrap_or(&default_plan);
-    let planned = {
-        let _span = tracing::info_span!("index.chunk", characters = document.text.chars().count())
-            .entered();
-        seeky_extract::chunk_with_plan(&document, plan, cancel).0
+    let (content, chunks, chunk_locators, chunk_headings) = match plan {
+        None => {
+            // ADR-0069: the deployed default stays the as-built 1,200/200
+            // character window until the chunking bake-off and the smoke gate
+            // authorize a switch. The structure-aware plan is the benchmark
+            // profile selected by `SEEKY_CHUNK_PROFILE`.
+            let trimmed_start = document.text.trim_start();
+            let leading_bytes = document.text.len() - trimmed_start.len();
+            let leading_chars = document.text[..leading_bytes].chars().count();
+            let text = trimmed_start.trim_end().to_string();
+            let chunks = {
+                let _span =
+                    tracing::info_span!("index.chunk", characters = text.chars().count()).entered();
+                seeky_extract::chunk_text(&text)
+            };
+            let locators = chunks
+                .iter()
+                .map(|(_, start, end)| {
+                    locator_for_char_span(
+                        &document.blocks,
+                        leading_chars + *start,
+                        leading_chars + *end,
+                    )
+                })
+                .collect();
+            let headings = vec![None; chunks.len()];
+            (text, chunks, locators, headings)
+        }
+        Some(plan) => {
+            let planned = {
+                let _span =
+                    tracing::info_span!("index.chunk", characters = document.text.chars().count())
+                        .entered();
+                seeky_extract::chunk_with_plan(&document, plan, cancel).0
+            };
+            let locators: Vec<Option<seeky_core::Locator>> =
+                planned.iter().map(|chunk| chunk.locator).collect();
+            let headings: Vec<Option<String>> = planned
+                .iter()
+                .map(|chunk| seeky_extract::heading_path_text(&chunk.heading_path))
+                .collect();
+            let chunks: Vec<(String, usize, usize)> = planned
+                .iter()
+                .map(|chunk| {
+                    (
+                        seeky_extract::chunk_text_of(&document, chunk),
+                        usize::try_from(chunk.span.start).unwrap_or(0),
+                        usize::try_from(chunk.span.end).unwrap_or(0),
+                    )
+                })
+                .collect();
+            (document.text.clone(), chunks, locators, headings)
+        }
     };
-    let locators: Vec<Option<seeky_core::Locator>> =
-        planned.iter().map(|chunk| chunk.locator).collect();
-    let chunk_headings: Vec<Option<String>> = planned
-        .iter()
-        .map(|chunk| seeky_extract::heading_path_text(&chunk.heading_path))
-        .collect();
-    let chunks: Vec<(String, usize, usize)> = planned
-        .iter()
-        .map(|chunk| {
-            (
-                seeky_extract::chunk_text_of(&document, chunk),
-                usize::try_from(chunk.span.start).unwrap_or(0),
-                usize::try_from(chunk.span.end).unwrap_or(0),
-            )
-        })
-        .collect();
-    let content = document.text.clone();
-    let chunk_locators = locators;
     if chunks.is_empty() {
         return Err(PrepareError::NoChunks);
     }
@@ -224,6 +253,27 @@ pub fn prepare_file(
     prepared.chunk_locators = chunk_locators;
     prepared.coverage = document.partial.coverage.clone();
     Ok(prepared)
+}
+
+/// The locator of the first block a character span overlaps.
+///
+/// The as-built character window has no structured chunk to carry a locator,
+/// so the legacy path maps its spans back to the extracted blocks.
+fn locator_for_char_span(
+    blocks: &[seeky_core::Block],
+    start: usize,
+    end: usize,
+) -> Option<seeky_core::Locator> {
+    let start_u32 = u32::try_from(start).unwrap_or(u32::MAX);
+    let end_u32 = u32::try_from(end).unwrap_or(u32::MAX);
+    // Blocks are ordered by span; skip directly to the first block that can
+    // overlap `[start_u32, end_u32)`.
+    let first = blocks.partition_point(|block| block.span.end <= start_u32);
+    blocks[first..]
+        .iter()
+        .take_while(|block| block.span.start < end_u32)
+        .find(|block| block.locator.is_some())
+        .and_then(|block| block.locator)
 }
 
 /// The file-row fields of one path, with no extracted text or chunks.
@@ -533,15 +583,20 @@ mod tests {
     }
 
     #[test]
-    fn default_chunking_uses_structure_384_48_and_records_profile_in_snapshot() {
-        // ADR-0068: the store's initial generation and the engine pipeline
-        // record the same structure-aware recipe.
-        assert_eq!(seeky_store::TEXT_CHUNKING_KEY, "structure-384-48");
+    fn structure_chunking_is_available_but_poc_v1_remains_default() {
+        // ADR-0069: the deployed key stays `poc-v1` until the chunking
+        // bake-off and smoke gate authorize the switch; the structure-aware
+        // target recipe is still available through `SEEKY_CHUNK_PROFILE`.
+        assert_eq!(seeky_store::TEXT_CHUNKING_KEY, "poc-v1");
         let recipe = seeky_core::ChunkRecipe::DEFAULT;
         assert_eq!(recipe.target_tokens, 384);
         assert_eq!(recipe.overlap_tokens, 48);
         assert_eq!(recipe.min_tokens, 24);
         assert_eq!(recipe.heading_path_format, 1);
+        assert_eq!(
+            seeky_extract::ChunkPlan::STRUCTURE_DEFAULT.strategy,
+            seeky_extract::ChunkStrategy::Structure(recipe)
+        );
     }
 
     #[test]
@@ -566,7 +621,7 @@ mod tests {
             &HeadingExtraction,
             &ExtractLimits::for_format(DocumentFormat::PlainText),
             &CancelToken::new(),
-            None,
+            Some(&seeky_extract::ChunkPlan::STRUCTURE_DEFAULT),
         )
         .expect("prepared");
         let position = prepared
@@ -732,13 +787,12 @@ mod tests {
         assert!(!is_supported_file(Path::new("a.doc")));
     }
 
-    // ADR-0068 retired the 40-character chunk floor: a well-formed file of
-    // 20–40 characters clears the 20-character text floor and becomes one
-    // passage instead of a `NoChunks`/`Empty` outcome. The malformed mapping
-    // below still reports `Corrupt`; this test pins that well-formed short
-    // input never does.
+    // A well-formed file of 20–39 characters clears the 20-character text
+    // floor and misses the deployed character window's 40-character floor, so
+    // `prepare_file` returns `NoChunks`. That outcome is `Empty`; the malformed
+    // mapping below is `Corrupt`. ADR-0069 keeps this behavior deployed.
     #[test]
-    fn short_well_formed_document_is_chunked_not_corrupt() {
+    fn short_well_formed_document_is_empty_not_corrupt() {
         assert_eq!(
             PrepareError::Extraction(ExtractError::Malformed {
                 format: DocumentFormat::PlainText,
@@ -762,12 +816,12 @@ mod tests {
         let extraction = seeky_extract::InProcessExtraction::new();
         let limits = ExtractLimits::for_format(DocumentFormat::PlainText);
 
-        for chars in [20_usize, 39, 40] {
+        for chars in [20_usize, 39] {
             let text: String = ('a'..='z').cycle().take(chars).collect();
             let path = root.join(format!("note-{chars}.txt"));
             std::fs::write(&path, &text).expect("the short fixture is written");
             let metadata = std::fs::metadata(&path).expect("the short fixture is readable");
-            let prepared = prepare_file(
+            let error = prepare_file(
                 &path,
                 &metadata,
                 &extraction,
@@ -775,13 +829,29 @@ mod tests {
                 &CancelToken::new(),
                 None,
             )
-            .expect("a short well-formed document is chunked, not a corruption");
-            assert_eq!(prepared.chunks.len(), 1, "{chars} characters");
+            .expect_err("20-39 characters stay below the 40-character chunk floor");
+            assert_eq!(error, PrepareError::NoChunks, "{chars} characters");
             assert_eq!(
-                prepared.chunks[0].0, text,
-                "{chars} characters stay in one chunk"
+                error.job_error_kind(),
+                JobErrorKind::Empty,
+                "{chars} characters must not be reported as Corrupt"
             );
         }
+
+        let text: String = ('a'..='z').cycle().take(40).collect();
+        let path = root.join("note-40.txt");
+        std::fs::write(&path, &text).expect("the 40-character fixture is written");
+        let metadata = std::fs::metadata(&path).expect("the 40-character fixture is readable");
+        let prepared = prepare_file(
+            &path,
+            &metadata,
+            &extraction,
+            &limits,
+            &CancelToken::new(),
+            None,
+        )
+        .expect("40 characters still clears the chunk floor");
+        assert_eq!(prepared.chunks.len(), 1);
     }
 
     struct RemoveOnDrop(PathBuf);

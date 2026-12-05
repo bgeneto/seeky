@@ -1,6 +1,6 @@
 # ADR-0068 — Structure-aware `384/48` chunking with the heading header is the default
 
-- **Status:** Accepted (delegated: llm:deepseek-v4.1-flash@2026-12-05, ADR-0029; plan `2026-12-05-sota-vector-and-storage-engine`)
+- **Status:** Superseded for the deployed default switch by [0069](0069-defer-structure-chunking-default.md); the recipe selection, heading-path plumbing, and measurement record remain binding
 - **Date:** 2026-12-05
 - **Related:** supersedes [ADR-0033](0033-chunking-recipe-and-context-header.md)
   decisions 1–2 and ADR-0048's chunker line; SPEC-0008,

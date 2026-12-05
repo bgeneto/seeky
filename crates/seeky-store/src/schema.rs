@@ -22,13 +22,16 @@ pub(crate) const LATEST_SCHEMA: u32 = COMPACT_STORAGE_SCHEMA;
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
 
-/// Default chunking key (ADR-0068): structure-aware 384/48 with the heading
-/// header. The value is recorded on the initial generation.
-pub(crate) const POC_CHUNKING_KEY: &str = "structure-384-48";
+/// Default chunking key (ADR-0069): the as-built 1,200/200 character window
+/// stays deployed until the chunking bake-off and the smoke gate authorize the
+/// structure-aware switch.
+pub(crate) const POC_CHUNKING_KEY: &str = "poc-v1";
 
-/// Default chunker recipe (canonical JSON of `ChunkRecipe::DEFAULT`). The
-/// heading path is part of the embedding input (SPEC-0008-R18).
-pub(crate) const POC_CHUNKING_RECIPE: &str = r#"{"estimator":{"name":"chars-per-token","version":1},"format":1,"heading_path_format":1,"max_chunks_per_file":0,"min_tokens":24,"normalization_format":1,"overlap_tokens":48,"target_tokens":384}"#;
+/// Default chunker recipe (canonical JSON of the as-built character window).
+/// The structure-aware recipes are benchmark profiles selected through
+/// `SEEKY_CHUNK_PROFILE`; only the deployed recipe is recorded here.
+pub(crate) const POC_CHUNKING_RECIPE: &str =
+    r#"{"chunk_chars":1200,"chunker":"seeky-extract/chunk_text","overlap_chars":200,"version":1}"#;
 
 /// Input-recipe version of the as-built embedding input (heading path + text).
 pub(crate) const TEXT_INPUT_RECIPE_VERSION: u32 = 1;

@@ -94,23 +94,28 @@ keeps rescoring mandatory (plan D4). A follow-up may benchmark codes-only on
 all `Q5` slices and, only if it clears `Q5 ≥ 0.99` unconditionally, make the
 f16 copy optional.
 
-## 6. Post-chunking projection
+## 6. Post-chunking projection (conditional)
 
 The compact format measurement above is per passage. The field corpus's
-190,771 passages are the PoC 1,200/200 window; ADR-0033's post-fix measurement
-and the structure chunker's ~35–40 % fewer passages put the same corpus at
-roughly **115k–125k passages**. Applying the 412-byte component and 768-byte
-`f16le` cache per 384-d vector gives:
+190,771 passages are the PoC 1,200/200 window. The WP-1.8 smoke gate measured a
+2.33-point lexical regression when `structure-384-48` became the default, so
+ADR-0069 keeps the PoC window deployed and the passage-count reduction is not
+part of the shipped v11 result. The structure projection below applies only if
+S5.2 passes and a later ADR re-selects it. Applying the 412-byte component and
+768-byte `f16le` cache per 384-d vector gives:
 
 | Corpus | Passages | Vector component | `f16le` cache | Vector total |
 |---|---:|---:|---:|---:|
 | 6,490 files, PoC window (measured) | 190,771 | ~78.6 MB | ~146.5 MB | ~225 MB |
 | Same files, `structure-384-48` (projected) | ~115k–125k | ~47–52 MB | ~88–96 MB | ~136–148 MB |
+| 1M passages, format projection | 1,000,000 | ~412 MB | ~768 MB | ~1.18 GB |
 
 The SQLite DB on the field store was 1,447 MB. Removing `file_contents`
 (195 MB), replacing f32 cache overflow pages (835 MB) with the ~147 MB f16
-cache, and compressing passages bring the projected total to **~300–350 MB**
-for the 6,490-file corpus, and **≤ 1.6 GB at 1M passages**, clearing
+cache, and compressing passages are independent wins. The projected
+**~300–350 MB** total for the 6,490-file corpus and **≤ 1.6 GB at 1M passages**
+assume the deferred structure recipe; with the deployed PoC window the final
+DB total is higher and must be re-measured before it is claimed against
 `R4 ≤ 2.5 GB`.
 
 ## 7. Reproduction
