@@ -15,6 +15,7 @@ keeping only items that are still real
 
 | Item | Options | Recommendation | Unlocks / blocks |
 |---|---|---|---|
+| **Release-triggered site update, first live run** (`2026-12-05-release-triggered-site-update`): confirm the **Update site for release** workflow runs on the first release published after this lands (v0.7.2), makes the `docs(site): release v0.7.2` bot commit, and Pages deploys it. The v0.7.1 manual dispatch (run 47575778505) is green and a no-op; the `release: published` event path cannot be exercised without publishing a new release | observe the first release; if it fails, run the dispatch and fix forward | confirm on v0.7.2 | hands-free site updates; no agent work waits on it |
 | **Legacy `golden_hybrid_cpu` fixture** (SPEC-0002 R3, R15) | provide an ADR-0022-compliant fixture that reproduces the existing golden; approve a replacement baseline built on a redistributable model | approve a reproducible replacement if no compliant matching fixture exists | full local `hw-tests` verification |
 | **Repository settings**: make `Smoke gate` a required check; automatically delete merged head branches; apply the `smoke-rebaseline` label to PRs that carry an ADR-authorized config-hash change | change the settings; leave them | do all three | the smoke gate protects `main`; no stale branches pile up |
 | **Agent permissions**: let the orchestrator run `gh pr merge` without a prompt (Claude Code permission settings) | allow the rule; keep prompting | allow | unattended merges of reviewed, green plan PRs |

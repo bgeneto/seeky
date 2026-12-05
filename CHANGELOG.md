@@ -18,6 +18,13 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Changed
+
+- The landing page now updates itself when a release is published: a workflow
+  validates the release assets and commits the new version, download links,
+  sizes, JSON-LD, and sitemap date, so the page no longer needs a manual edit
+  ([plan](docs/plans/2026-12-05-release-triggered-site-update/plan.md)).
+
 ## 0.7.1 — 2026-12-05
 
 ### Added

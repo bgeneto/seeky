@@ -1,6 +1,6 @@
 # Release-triggered landing-page update
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** deepseek-v4.1-flash-fast
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-05
 - **Updated:** 2026-12-05
@@ -9,12 +9,16 @@
 
 ## Current state
 
-- **Next:** S2.2: document the workflow in `site/README.md`, run
-  `workflow_dispatch` against v0.7.1, and confirm it is green and makes no
-  commit.
+- **Next:** none. All waves are complete; the plan is `done`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python -m unittest discover -s tools/site-release/tests`
-  and `python -c "import yaml; yaml.safe_load(open('.github/workflows/site-release.yml'))"`.
+  and `python tools/site-release/site_release.py update --event <v0.7.1 event> --root . --check`.
+- **Notes for the next agent:** the first real `release: published` run is
+  queued in [`maintainer-queue.md`](../maintainer-queue.md); the v0.7.1
+  dispatch (run 47575778505) and the real v0.7.1 event payload both report
+  already current, and a temp-clone v0.7.2 fixture commits exactly
+  `site/index.html` and `site/sitemap.xml`. Never let the workflow create or
+  publish a release.
 - **Notes for the next agent:** the manual v0.7.1 site update landed as
   `953c050` and `8d86f0d`; the live page shows v0.7.1. The generator must
   reproduce the checked-in v0.7.1 blocks from the real release payload with no
@@ -113,10 +117,10 @@ updates every reference in a temporary copy of `site/`.
 - [x] S2.1 Add `.github/workflows/site-release.yml` with `release: published`
   and `workflow_dispatch` (optional tag), `contents: write`, a concurrency
   group, and a no-change fast path.
-- [ ] S2.2 Document the workflow in `site/README.md`, run the manual dispatch
+- [x] S2.2 Document the workflow in `site/README.md`, run the manual dispatch
   against v0.7.1, and confirm it is green and makes no commit (the manual site
   is already current).
-- [ ] S2.3 Add the `CHANGELOG.md` entry, mark the plan done, and queue the
+- [x] S2.3 Add the `CHANGELOG.md` entry, mark the plan done, and queue the
   first real post-release observation (v0.7.2) in the maintainer queue if the
   event-triggered run cannot be exercised in this session.
 
@@ -199,3 +203,12 @@ decision, not the site's.
   reference in a temp copy, and the tool tests run in CI; next S2.1.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S2.1 landed: release-published and
   dispatch workflow with a no-change fast path; next S2.2.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S2.2 landed: dispatch run
+  `47575778505` is green, reports `site-release: already current for v0.7.1`,
+  and leaves `origin/main` at `01c1837` (no bot commit). The real event
+  payload with `action: published` also reports already current. A temp-clone
+  v0.7.2 fixture produces the expected two-file bot commit; next S2.3.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S2.3 landed: CHANGELOG entry and a
+  maintainer-queue row for the first live `release: published` run; plan done.
+  The v0.7.1 page is live at <https://bgeneto.github.io/seeky/> with version
+  0.7.1, the 10.3 MB setup, and the 14.3 MB MSI.

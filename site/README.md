@@ -15,6 +15,22 @@ Push to `main` with a change under `site/`, or run the **Pages** workflow from
 the Actions tab. The workflow uploads this directory as the Pages artifact and
 deploys it; GitHub Pages is configured for workflow builds.
 
+## Release updates
+
+The **Update site for release** workflow runs when a release is published. It
+validates the release payload with
+[`tools/site-release/site_release.py`](../tools/site-release/README.md), then
+rewrites the version, JSON-LD, download buttons, checksum/release links, and
+the sitemap date. If a site file changed it pushes one
+`docs(site): release <tag>` commit; the Pages workflow deploys that commit. A
+release that is a draft, a prerelease, or an `assets-*` release is skipped.
+
+Publishing the release is still a maintainer action (SPEC-0015-R33); the
+workflow only reflects an already-published release. To test it without
+cutting a release, run **Update site for release** from the Actions tab with
+the `tag` input set to an existing tag. The run is safe to repeat: it reports
+`already current` and makes no commit when the page already matches.
+
 ## Assets
 
 - `assets/search-light-2x.png`, `assets/search-dark-2x.png`, and
