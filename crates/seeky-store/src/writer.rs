@@ -23,6 +23,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError};
+use unicode_normalization::UnicodeNormalization;
+
+/// Unicode NFC for stored display text (SPEC-0006-R45).
+fn nfc(text: &str) -> String {
+    text.nfc().collect()
+}
 
 /// One submitted write command (SPEC-0006 §4.5 as amended by SPEC-0007 §4.6).
 #[derive(Clone, Debug)]
@@ -554,6 +560,16 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
     let mut events: Vec<StorageEvent> = Vec::new();
     let mut batch_delta = UnitDelta::default();
     let mut resolved: Vec<(InFlight, Result<()>)> = Vec::with_capacity(batch.len());
+    let lifecycle_changed = batch.iter().any(|flight| {
+        matches!(
+            &flight.command,
+            WriteCommand::BeginGeneration(_)
+                | WriteCommand::Promote(_)
+                | WriteCommand::Abandon(_)
+                | WriteCommand::CollectGarbage
+                | WriteCommand::RebuildLexical
+        )
+    });
 
     for flight in batch {
         let savepoint = state.conn.execute_batch("SAVEPOINT cmd");
@@ -621,6 +637,24 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                 std::process::abort();
             }
             apply_external(inner, state);
+            // ADR-0070 / SPEC-0006-R44: refresh the high-DF sets on the writer
+            // connection before the new snapshots are published. A failed
+            // refresh keeps the previous set (pruning stays conservative) and
+            // never fails the commit.
+            if let Err(error) = inner.high_df.refresh_touched(&state.conn, &touched_vectors) {
+                tracing::debug!(
+                    target: "seeky::store",
+                    error = %error,
+                    "high-DF cache refresh after commit failed"
+                );
+            }
+            if lifecycle_changed && let Err(error) = inner.high_df.refresh_active(&state.conn) {
+                tracing::debug!(
+                    target: "seeky::store",
+                    error = %error,
+                    "high-DF cache refresh after promotion failed"
+                );
+            }
             // Publish before resolving: after a submission resolves, every new
             // read snapshot must observe the write (SPEC-0006-R8).
             crate::publish(inner, &state.conn, state.commit_seq);
@@ -1337,10 +1371,10 @@ fn rename_file(
         delete_file(conn, other, touched, touched_vectors, outbox, delta)?;
     }
     let file_path = std::path::Path::new(path);
-    let title = file_path
+    let title = nfc(file_path
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .unwrap_or("Untitled");
+        .unwrap_or("Untitled"));
     let ext = file_path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -1674,6 +1708,9 @@ fn commit_file(
     let root_path = db::root_path(conn, &file.root_id)?;
     let doc_id = crate::hash_key(path.as_bytes());
     let rel_path = crate::schema::root_relative(&root_path, &path);
+    // SPEC-0006-R45: the display title is NFC; the path keeps the exact OS
+    // bytes so opening an NFD-named file still works.
+    let title = nfc(&file.title);
     let existing: Option<i64> = conn
         .query_row(
             "SELECT id FROM files WHERE path = ?1",
@@ -1708,7 +1745,7 @@ fn commit_file(
                   WHERE id = ?1",
                 params![
                     id,
-                    file.title,
+                    title,
                     file.ext,
                     file.size,
                     file.modified,
@@ -1755,7 +1792,7 @@ fn commit_file(
             file.root_id,
             rel_path,
             path,
-            file.title,
+            title,
             file.ext,
             file.size,
             file.modified,

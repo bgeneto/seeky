@@ -19,6 +19,9 @@
 //! arithmetic is `f64` and never `f32`, so a large corpus keeps precise scores.
 
 use seeky_core::Bm25Parameters;
+use std::borrow::Cow;
+use std::collections::HashSet;
+use unicode_normalization::UnicodeNormalization;
 
 /// One term of a decomposed FTS5 expression.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,6 +43,39 @@ impl Term {
     }
 }
 
+/// A query after high-DF pruning, with the number of terms removed.
+#[derive(Clone, Debug)]
+pub(crate) struct PrunedQuery<'a> {
+    /// The expression the backend should run.
+    pub(crate) text: Cow<'a, str>,
+    /// Terms omitted from the original expression (never the whole query).
+    pub(crate) pruned_terms: usize,
+}
+
+/// Decompose one `"term"` or `"term"*` part of an expression.
+fn parse_part(part: &str) -> Option<Term> {
+    let part = part.trim();
+    let inner = part.strip_prefix('"')?;
+    let (text, prefix) = match inner.strip_suffix("\"*") {
+        Some(text) => (text, true),
+        None => (inner.strip_suffix('"')?, false),
+    };
+    if text.is_empty()
+        || text.chars().any(char::is_whitespace)
+        || text.contains('"')
+        || text.contains('(')
+        || text.contains(')')
+        || text.contains(':')
+    {
+        return None;
+    }
+    let text = fold_token(text);
+    if text.is_empty() {
+        return None;
+    }
+    Some(Term { text, prefix })
+}
+
 /// Decompose the ranking pipeline's lexical expression into its terms.
 ///
 /// Returns `None` for an expression this module does not understand (a `NEAR`,
@@ -48,26 +84,7 @@ impl Term {
 pub(crate) fn terms(expression: &str) -> Option<Vec<Term>> {
     let mut terms: Vec<Term> = Vec::new();
     for part in expression.split(" OR ") {
-        let part = part.trim();
-        let inner = part.strip_prefix('"')?;
-        let (text, prefix) = match inner.strip_suffix("\"*") {
-            Some(text) => (text, true),
-            None => (inner.strip_suffix('"')?, false),
-        };
-        if text.is_empty()
-            || text.chars().any(char::is_whitespace)
-            || text.contains('"')
-            || text.contains('(')
-            || text.contains(')')
-            || text.contains(':')
-        {
-            return None;
-        }
-        let text = fold_token(text);
-        if text.is_empty() {
-            return None;
-        }
-        let term = Term { text, prefix };
+        let term = parse_part(part)?;
         if !terms.contains(&term) {
             terms.push(term);
         }
@@ -75,15 +92,62 @@ pub(crate) fn terms(expression: &str) -> Option<Vec<Term>> {
     if terms.is_empty() { None } else { Some(terms) }
 }
 
+/// Prune high-document-frequency terms from a pure unquoted `OR` expression.
+///
+/// ADR-0070 / SPEC-0010-R63: only a flat list of at least two quoted terms is
+/// eligible; a prefix term is pruned only while its folded text has at most four
+/// characters, so a content prefix such as `"contract"*` is always kept. If
+/// every term would be pruned, the original query is returned unchanged: search
+/// never turns into an empty constraint.
+pub(crate) fn prune_high_df_or_query<'a>(
+    query: &'a str,
+    high_df: &HashSet<String>,
+) -> PrunedQuery<'a> {
+    let borrowed = PrunedQuery {
+        text: Cow::Borrowed(query),
+        pruned_terms: 0,
+    };
+    // `terms` is the eligibility gate: it rejects AND/NOT/NEAR, column
+    // filters, nested expressions, and quoted multi-word phrases.
+    if terms(query).is_none() {
+        return borrowed;
+    }
+    let parts: Vec<&str> = query.split(" OR ").collect();
+    if parts.len() < 2 {
+        return borrowed;
+    }
+    let mut kept: Vec<&str> = Vec::with_capacity(parts.len());
+    let mut pruned_terms = 0_usize;
+    for part in parts {
+        let Some(term) = parse_part(part) else {
+            return borrowed;
+        };
+        let short_prefix = term.prefix && term.text.chars().count() <= 4;
+        let prunable = high_df.contains(&term.text) && (!term.prefix || short_prefix);
+        if prunable {
+            pruned_terms = pruned_terms.saturating_add(1);
+        } else {
+            kept.push(part);
+        }
+    }
+    if pruned_terms == 0 || kept.is_empty() {
+        return borrowed;
+    }
+    PrunedQuery {
+        text: Cow::Owned(kept.join(" OR ")),
+        pruned_terms,
+    }
+}
+
 /// Fold one token the way FTS5's `unicode61 remove_diacritics 2` does for the
-/// Latin scripts Seeky ships for: lowercase, then strip the diacritic that the
-/// tokenizer would remove. Unknown scripts keep their code points.
+/// Latin scripts Seeky ships for: NFC-normalize, lowercase, then strip the
+/// diacritic that the tokenizer would remove. Unknown scripts keep their code
+/// points.
 fn fold_token(token: &str) -> String {
     let mut folded = String::with_capacity(token.len());
-    for character in token.chars() {
-        // An NFD input carries the accent as a separate combining mark. FTS5
-        // `remove_diacritics 2` composes/strips it, so dropping the mark here
-        // keeps the Rust term frequency aligned with the stored tokens.
+    // NFC composes a base letter and its combining mark before folding, so
+    // `e` + U+0301 and `é` reach the same branch (SPEC-0006-R45).
+    for character in token.nfc() {
         if is_combining_mark(character) {
             continue;
         }
@@ -212,6 +276,7 @@ pub(crate) fn score(
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use rusqlite::{Connection, params};
 
     #[test]
     fn terms_of_the_pipeline_expression_are_extracted() {
@@ -254,6 +319,88 @@ mod tests {
         }
     }
 
+    fn high_df(terms: &[&str]) -> HashSet<String> {
+        terms.iter().map(|term| (*term).to_string()).collect()
+    }
+
+    // SPEC-0010-R63 / ADR-0070: common function words leave a natural-language
+    // OR expression while the content terms stay.
+    #[test]
+    fn high_df_pruning_skips_common_or_terms_when_content_terms_remain() {
+        let high_df = high_df(&["de", "o", "the"]);
+        let pruned =
+            prune_high_df_or_query("\"de\"* OR \"contrato\"* OR \"o\"* OR \"the\"*", &high_df);
+        assert_eq!(pruned.text, "\"contrato\"*");
+        assert_eq!(pruned.pruned_terms, 3);
+    }
+
+    // SPEC-0010-R63 / ADR-0070: an all-high-DF query keeps the original
+    // expression; search never turns into an empty constraint.
+    #[test]
+    fn high_df_pruning_keeps_all_terms_when_every_term_is_high_df() {
+        let high_df = high_df(&["de", "o"]);
+        let pruned = prune_high_df_or_query("\"de\"* OR \"o\"*", &high_df);
+        assert!(matches!(pruned.text, Cow::Borrowed(_)));
+        assert_eq!(pruned.text, "\"de\"* OR \"o\"*");
+        assert_eq!(pruned.pruned_terms, 0);
+    }
+
+    // SPEC-0010-R63 / ADR-0070: phrases, Boolean operators, identifiers, and
+    // single-term queries are byte-identical.
+    #[test]
+    fn high_df_pruning_never_alters_phrases_boolean_or_identifiers() {
+        let high_df = high_df(&["de", "o", "contrato", "the"]);
+        for expression in [
+            "\"de contrato\"",
+            "\"de contrato\" OR \"the\"",
+            "\"de\"* AND \"contrato\"*",
+            "\"de\"* NOT \"o\"*",
+            "\"de\"* NEAR \"o\"",
+            "title:\"de\"",
+            "(\"de\"* OR \"o\"*) AND (\"id\")",
+            "(\"de\"* OR \"o\"*) AND (\"cli-1234\")",
+            "\"de\"*",
+            "",
+        ] {
+            let pruned = prune_high_df_or_query(expression, &high_df);
+            assert!(
+                matches!(pruned.text, Cow::Borrowed(_)),
+                "{expression:?} must stay byte-identical"
+            );
+            assert_eq!(pruned.text, expression, "{expression:?}");
+            assert_eq!(pruned.pruned_terms, 0, "{expression:?}");
+        }
+
+        // A long content prefix is never pruned even when the bare term is
+        // high-DF: `"contract"*` also matches `contractor`, `contractual`, ...
+        let pruned = prune_high_df_or_query("\"contrato\"* OR \"x\"*", &high_df);
+        assert_eq!(pruned.text, "\"contrato\"* OR \"x\"*");
+        assert_eq!(pruned.pruned_terms, 0);
+
+        // A short prefix may prune; that is the function-word shape.
+        let pruned = prune_high_df_or_query("\"the\"* OR \"x\"*", &high_df);
+        assert_eq!(pruned.text, "\"x\"*");
+        assert_eq!(pruned.pruned_terms, 1);
+    }
+
+    #[test]
+    fn custom_bm25_matches_uppercase_diacritics_and_nfd_text() {
+        // SPEC-0006-R45 / SPEC-0010-R34: the custom scorer sees the same
+        // tokens FTS5 `unicode61 remove_diacritics 2` indexes.
+        let upper = terms("\"RELATÓRIO\" OR \"MANUTENÇÃO\"").expect("terms");
+        assert_eq!(upper[0].text, "relatorio");
+        assert_eq!(upper[1].text, "manutencao");
+        assert_eq!(term_frequency("Relatório anual", &upper[0]), 1);
+        assert_eq!(term_frequency("RELATÓRIO ANUAL", &upper[0]), 1);
+        // NFD: `Relato` + U+0301 + `rio`; the composed token still matches.
+        let nfd = "Relato\u{301}rio anual";
+        assert_eq!(term_frequency(nfd, &upper[0]), 1);
+        assert_eq!(
+            term_frequency(nfd, &terms("\"relatorio\"").expect("nfd query")[0]),
+            1
+        );
+    }
+
     #[test]
     fn docsize_varints_decode() {
         // SPEC-0010-R34: the FTS5 shadow table's token counts.
@@ -286,8 +433,52 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
 
-        // SPEC-0010-R34: every admissible pair yields a finite, non-negative
-        // score, and a longer document never scores higher as b grows.
+        // SPEC-0010-R63: arbitrary input never panics, an eligible expression
+        // stays eligible after pruning, and a query with no pruned term is
+        // returned byte-identically.
+        #[test]
+        fn high_df_pruning_is_total_and_preserves_eligibility(
+            input in ".{0,120}",
+            terms in proptest::collection::vec("[a-z]{1,8}", 0..8),
+        ) {
+            let high_df: HashSet<String> = terms.into_iter().collect();
+            let pruned = prune_high_df_or_query(&input, &high_df);
+            if pruned.pruned_terms == 0 {
+                prop_assert_eq!(pruned.text.as_ref(), input.as_str());
+            } else {
+                prop_assert!(prune_high_df_or_query(&input, &HashSet::new()).pruned_terms == 0);
+                prop_assert!(terms_are_parseable(&pruned.text));
+            }
+        }
+
+        // SPEC-0006-R45: an NFC text and its NFD form produce the same term
+        // frequency (and therefore the same custom BM25 score) for a term
+        // written in either form.
+        #[test]
+        fn custom_bm25_term_frequency_is_normalization_invariant(
+            base in "[a-z]{1,8}",
+            mark in prop_oneof![Just('\u{301}'), Just('\u{300}'), Just('\u{303}'), Just('\u{327}')],
+            upper in any::<bool>(),
+        ) {
+            let decomposed = format!("{base}{mark}");
+            let composed: String = decomposed.nfc().collect();
+            let text = format!("{decomposed} {composed} {}", base.to_uppercase());
+            let term = terms(&format!("\"{decomposed}\"")).expect("term").remove(0);
+            prop_assert_eq!(
+                term_frequency(&text, &term),
+                term_frequency(&text.nfc().collect::<String>(), &term)
+            );
+            if upper {
+                let upper_term = terms(&format!("\"{}\"", composed.to_uppercase()))
+                    .expect("upper")
+                    .remove(0);
+                prop_assert_eq!(
+                    term_frequency(&text, &upper_term),
+                    term_frequency(&text.nfc().collect::<String>(), &upper_term)
+                );
+            }
+        }
+
         #[test]
         fn bm25_is_finite_non_negative_and_monotone_in_b(
             tf in 1u64..50,
@@ -331,6 +522,92 @@ mod tests {
             let many = score(tf, df, documents, document_length, average_length as f64, parameters);
             prop_assert!((one - many).abs() < 1e-9);
         }
+    }
+
+    /// Release-only evidence for ADR-0070: a natural-language `OR` query that
+    /// includes a 100%-DF function word scans the whole corpus; the pruned
+    /// expression scans only the content postings.
+    ///
+    /// Run with:
+    /// `cargo test --release -p seeky-store --lib high_df_pruning_microbenchmark -- --ignored --nocapture`
+    #[test]
+    #[ignore = "release microbenchmark; run explicitly with --release --ignored"]
+    #[allow(clippy::print_stdout)]
+    fn high_df_pruning_microbenchmark() {
+        use std::time::Instant;
+        let connection = Connection::open_in_memory().expect("in-memory sqlite");
+        connection
+            .execute_batch(
+                "CREATE VIRTUAL TABLE bench_fts USING fts5(
+                   text, content='', contentless_delete=1,
+                   tokenize='unicode61 remove_diacritics 2'
+                 );
+                 BEGIN;",
+            )
+            .expect("bench schema");
+        {
+            let mut insert = connection
+                .prepare("INSERT INTO bench_fts(rowid, text) VALUES (?1, ?2)")
+                .expect("insert");
+            for rowid in 1_i64..=190_000 {
+                let text = if rowid % 100 == 0 {
+                    format!("documento {rowid} de contrato anual")
+                } else {
+                    format!("documento {rowid} de rotina")
+                };
+                insert.execute(params![rowid, text]).expect("bench row");
+            }
+        }
+        connection.execute_batch("COMMIT;").expect("commitbench");
+
+        let high_df = high_df(&["de"]);
+        let original = "\"de\"* OR \"contrato\"*";
+        let pruned = prune_high_df_or_query(original, &high_df);
+        assert_eq!(pruned.text, "\"contrato\"*");
+        assert_eq!(pruned.pruned_terms, 1);
+
+        let run = |expression: &str| -> Vec<u128> {
+            let mut samples = Vec::with_capacity(30);
+            for _ in 0..30 {
+                let started = Instant::now();
+                let count: i64 = connection
+                    .query_row(
+                        "SELECT COUNT(*) FROM (
+                           SELECT rowid, bm25(bench_fts) AS rank
+                           FROM bench_fts WHERE bench_fts MATCH ?1
+                           ORDER BY rank LIMIT 10
+                         )",
+                        params![expression],
+                        |row| row.get(0),
+                    )
+                    .expect("bench query");
+                let elapsed = started.elapsed().as_micros();
+                assert!(count > 0);
+                samples.push(elapsed);
+            }
+            samples
+        };
+        // Warm the page cache before timing.
+        let _ = run(original);
+        let _ = run(&pruned.text);
+        let mut baseline = run(original);
+        let mut improved = run(&pruned.text);
+        baseline.sort_unstable();
+        improved.sort_unstable();
+        let baseline_median = baseline[baseline.len() / 2];
+        let improved_median = improved[improved.len() / 2];
+        println!(
+            "high_df_pruning_microbenchmark: 190k passages, unpruned p50 {baseline_median} us, pruned p50 {improved_median} us, ratio {:.2}x",
+            baseline_median as f64 / improved_median.max(1) as f64
+        );
+        assert!(
+            improved_median < baseline_median,
+            "pruning must reduce the postings walk (baseline {baseline_median} us, pruned {improved_median} us)"
+        );
+    }
+
+    fn terms_are_parseable(expression: &str) -> bool {
+        terms(expression).is_some()
     }
 
     #[test]

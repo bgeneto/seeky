@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29 for v0.2; llm:deepseek-flash@2026-11-30 for v0.3, ADR-0029; maintainer direction, 2026-12-01 for v0.4, ADR-0055) |
-| Version | 0.4 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29 for v0.2; llm:deepseek-flash@2026-11-30 for v0.3, ADR-0029; maintainer direction, 2026-12-01 for v0.4, ADR-0055; maintainer directive 2026-12-05 for v0.5, ADR-0070) |
+| Version | 0.5 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 4 — WP-4.1, WP-4.2, WP-4.4, WP-4.5, WP-4.6, WP-4.7, WP-4.8, WP-4.9 |
 | Crates touched | `seeky-core` (`RankingConfig` and its sub-configs, ranking-diagnostics types, `RankingStage`, `RankingConfigError` — data only, `std`/`serde`/`thiserror`); `seeky-search` (stage modules, `RankingError`, fusion, document layer, dedupe, rerank orchestration, diversity, `RankingOutcome`); `seeky-engine` (wiring, `search_ranked`, outcome assembly); no schema change (SPEC-0006 owns storage) |
@@ -173,6 +173,8 @@ set, an ADR (ADR-0029).
 | SPEC-0010-R60 | When a query carries a `BooleanQuery` constraint, the analyzer shall produce a semantic query string (`semantic_text`) with Boolean keywords (`AND`, `OR`), parentheses, unary `+`, and all `-excluded` terms and phrases removed, so dense embedding and reranking never embed excluded concepts. | unit `semantic_text_strips_operators_and_excluded_terms` | Implemented (ADR-0055) |
 | SPEC-0010-R61 | When a query carries a `BooleanQuery` constraint, the engine shall resolve the exact set of matching documents at document scope for terms (`AND`/`OR`/`+`/`-` using whole folded tokens) and contiguous passage scope for phrases (`"phrase"`), intersected with any metadata filter (`ext:`, `in:`, dates), and shall push that `FileSet` down as `UnitFilter::Files` to every retriever (lexical, dense, filename) and enforce it as a post-filter invariant so zero documents missing a mandatory term or containing an excluded term can appear regardless of semantic similarity. | integration `strict_boolean_and_plus_have_zero_tolerance_against_dense`; integration `strict_boolean_or_and_exclusion_are_enforced_at_document_scope`; integration `strict_boolean_composes_with_ext_filter`; property `strict_boolean_never_surfaces_non_matching_documents` | Implemented (ADR-0055) |
 | SPEC-0010-R62 | When a strict `BooleanQuery` matches at least one document and dense embeddings are available, semantic similarity and fusion shall still rank the surviving matching documents without introducing any non-matching document. | integration `strict_boolean_ranks_survivors_with_semantic_complement` | Implemented (ADR-0055) |
+| | **Query-time high-DF pruning (ADR-0070)** | | |
+| SPEC-0010-R63 | For a pure flat unquoted FTS5 `OR` expression with at least two terms and a corpus of at least 1,000 passages, the lexical backend may omit a term whose NFC-normalized, case- and diacritic-folded text is in the lexical instance's high-DF set, pruning a prefix term only when the folded text has at most four characters; it shall never prune every term (the unmodified expression is used), and it shall never alter an expression containing `AND`, `NOT`, `NEAR`, a column filter, a nested expression, a quoted multi-word phrase, or an identifier-required form. The rule shall apply identically to stock FTS5 `bm25()` and to an explicit `k1`/`b` pair, and shall choose terms with no additional SQL on the search path. | unit `high_df_pruning_skips_common_or_terms_when_content_terms_remain`; unit `high_df_pruning_keeps_all_terms_when_every_term_is_high_df`; unit + property `high_df_pruning_never_alters_phrases_boolean_or_identifiers`; integration `high_df_cache_refreshes_on_corpus_growth_and_generation_switch`; microbenchmark `high_df_pruning_microbenchmark` | Implemented (ADR-0070) |
 
 ## 4. Interfaces
 
@@ -768,6 +770,10 @@ snapshot.
 | `semantic_text_strips_operators_and_excluded_terms` | unit | R60 |
 | `strict_boolean_and_plus_have_zero_tolerance_against_dense`, `strict_boolean_or_and_exclusion_are_enforced_at_document_scope`, `strict_boolean_composes_with_ext_filter`, `strict_boolean_never_surfaces_non_matching_documents` | integration / property | R61 |
 | `strict_boolean_ranks_survivors_with_semantic_complement` | integration | R62 |
+| `high_df_pruning_skips_common_or_terms_when_content_terms_remain`, `high_df_pruning_keeps_all_terms_when_every_term_is_high_df` | unit | R63 |
+| `high_df_pruning_never_alters_phrases_boolean_or_identifiers` | unit + property | R63 |
+| `high_df_cache_refreshes_on_corpus_growth_and_generation_switch` | integration (`seeky-store`) | R63 (with SPEC-0006-R44) |
+| `high_df_pruning_microbenchmark` | microbenchmark (`#[ignore]`, release) | R63 |
 
 Concurrency and timing tests synchronize with barriers and channels, never
 `sleep` (AGENTS.md §6). A test that must observe a budget (`slow_reranker_*`,
@@ -875,6 +881,7 @@ Cross-spec positions this draft takes, stated so a reviewer can check them:
 
 | Version | Date | Change |
 |---|---|---|
+| 0.5 | 2026-12-05 | **ADR-0070 accepted (plan `2026-12-05-lexical-query-pruning-and-nfc`).** Adds R63: corpus-adaptive, query-time high-DF pruning for pure flat unquoted FTS5 `OR` expressions (at least two terms, prefix pruning only at four characters or fewer, never prune every term, never alter phrases/Boolean/identifier forms), applied identically to stock and explicit BM25 with no extra search-path SQL. No other requirement text changed. |
 | 0.4 | 2026-12-01 | Maintainer decision (ADR-0055): tightened R14 so quoted phrases are strict inclusion constraints; added R59–R62 for strict Boolean query syntax (`AND`, `OR`, `+term`, `-term`, `"phrase"`, `(...)`), clean semantic query text stripping excluded terms, document-level strict candidate gating across all retrievers, and semantic ranking over strictly matching survivors. |
 | 0.3 | 2026-12-01 | Records only: section 6.1 now names the test that exists for R17, R35 (`config_resolves_explicit_locations`, `inline_filter_is_applied_before_the_first_ranking_stage`, `dense_calibration_precedes_the_ranking`, `highlight_ranges_are_valid_into_the_hit_snippet`, `pending_jobs_replay_after_a_restart`), as `tools/spec-tests` reports them; no requirement text changed. |
 | 0.1 | 2026-11-29 | Initial Draft for WP-4.1, WP-4.2, WP-4.4–WP-4.9 |

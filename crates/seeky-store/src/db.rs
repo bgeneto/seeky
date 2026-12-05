@@ -17,6 +17,7 @@ use seeky_core::{
     Locator, Modality, PartialReason, PartialReasonCount, PassageDigest, PassageId, ResolvedFilter,
     Root, SkippedReasonCount, StoreComponent, VectorSpace,
 };
+use unicode_normalization::UnicodeNormalization;
 
 /// One chunk as the indexing pipeline prepared it.
 #[derive(Clone, Debug)]
@@ -796,12 +797,24 @@ pub(crate) fn bm25_filtered(
     query: &str,
     limit: usize,
     files: Option<&FileSet>,
+    high_df: Option<&std::collections::HashSet<String>>,
 ) -> Result<Vec<(i64, f64)>> {
     if limit == 0 {
         return Ok(Vec::new());
     }
     if files.is_some_and(FileSet::is_empty) {
         return Ok(Vec::new());
+    }
+    let pruned = high_df.map(|terms| crate::bm25::prune_high_df_or_query(query, terms));
+    let query = pruned.as_ref().map_or(query, |pruned| pruned.text.as_ref());
+    if let Some(pruned) = &pruned
+        && pruned.pruned_terms > 0
+    {
+        tracing::debug!(
+            target: "seeky::store",
+            pruned_terms = pruned.pruned_terms,
+            "high-DF terms pruned from a lexical query"
+        );
     }
     let table = lexical_table_name(instance_id);
     let inline_files = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS);
@@ -1009,9 +1022,21 @@ pub(crate) fn bm25_filtered_with(
     parameters: seeky_core::Bm25Parameters,
     limit: usize,
     files: Option<&FileSet>,
+    high_df: Option<&std::collections::HashSet<String>>,
 ) -> Result<Option<Vec<(i64, f64)>>> {
     if limit == 0 || files.is_some_and(FileSet::is_empty) {
         return Ok(Some(Vec::new()));
+    }
+    let pruned = high_df.map(|terms| crate::bm25::prune_high_df_or_query(query, terms));
+    let query = pruned.as_ref().map_or(query, |pruned| pruned.text.as_ref());
+    if let Some(pruned) = &pruned
+        && pruned.pruned_terms > 0
+    {
+        tracing::debug!(
+            target: "seeky::store",
+            pruned_terms = pruned.pruned_terms,
+            "high-DF terms pruned from a lexical query"
+        );
     }
     let Some(terms) = crate::bm25::terms(query) else {
         return Ok(None);
@@ -1215,9 +1240,13 @@ pub(crate) fn filename_files(
 }
 
 /// The lowercase, deduplicated, at-least-two-character terms of a query.
+///
+/// The query is NFC-normalized before lowercasing so an NFD name and its NFC
+/// form produce the same bytes (SPEC-0006-R45).
 pub(crate) fn filename_terms(query: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
-    for token in query.split(|character: char| !character.is_alphanumeric()) {
+    let normalized: String = query.nfc().collect();
+    for token in normalized.split(|character: char| !character.is_alphanumeric()) {
         let term = token.trim().to_lowercase();
         if term.chars().count() >= 2 && !terms.contains(&term) {
             terms.push(term);

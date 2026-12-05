@@ -33,6 +33,10 @@ lines, the oldest released versions move to
 
 ### Changed
 
+- Natural-language lexical queries on corpora of 1,000+ passages now skip
+  high-document-frequency function words at query time from a cached
+  `fts5vocab` set, leaving the FTS5 index, exact phrases, and Boolean queries
+  unchanged ([ADR-0070](docs/adr/0070-query-time-high-df-lexical-pruning.md)).
 - Memory pressure now scales its runtime process ceiling dynamically with host
   RAM (`25%` of physical RAM, `1.75 GB` floor, `16 GB` cap) plus a host
   available-RAM guard, reduces resident footprint via shared ORT prepacked
@@ -41,7 +45,6 @@ lines, the oldest released versions move to
   intact), and guarantees automatic indexing resumption via 3-stage escalating
   relief and bounded-cooldown crawl mode ([ADR-0071](docs/adr/0071-memory-footprint-and-pressure-liveness.md),
   [plan](docs/plans/2026-12-05-memory-footprint-and-pressure-liveness/plan.md)).
-
 - The store now uses the compact v11 format: 8 KiB pages, incremental vacuum,
   an `f16le` embedding cache, zstd-compressed passages, contentless-delete FTS5,
   and no duplicate `file_contents`; pre-release stores below v11 are quarantined
@@ -62,6 +65,10 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- NFD-decomposed file names, OCR passages, and custom-BM25 passage tokens now
+  normalize to NFC at the store and OCR boundaries, so they match their NFC
+  query forms without changing the exact OS path used to open the file
+  ([ADR-0070](docs/adr/0070-query-time-high-df-lexical-pruning.md)).
 - The external vector index now compacts at 16 segments, reuses one mmap
   snapshot per manifest, publishes the manifest before removing old payloads,
   and streams compaction/rebuild instead of buffering the corpus. Outbox

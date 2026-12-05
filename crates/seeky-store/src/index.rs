@@ -176,6 +176,7 @@ pub struct SqliteLexicalIndex {
     descriptor: BackendDescriptor,
     instance_id: i64,
     analyzer: LexicalAnalyzer,
+    high_df: crate::high_df::HighDfCache,
 }
 
 impl SqliteLexicalIndex {
@@ -183,13 +184,27 @@ impl SqliteLexicalIndex {
         connection: SharedConnection,
         instance: &InstanceRef,
         analyzer: LexicalAnalyzer,
+        high_df: crate::high_df::HighDfCache,
     ) -> Self {
         Self {
             connection,
             descriptor: descriptor_for(instance, analyzer.backend_name()),
             instance_id: instance.instance_id,
             analyzer,
+            high_df,
         }
+    }
+
+    /// The cached high-DF terms for this instance, when pruning is available.
+    ///
+    /// The trigram variant never prunes: its vocabulary holds trigrams, not the
+    /// folded word tokens the pipeline queries, so a shared set would be a
+    /// different decision with different evidence.
+    fn high_df_terms(&self) -> Option<std::sync::Arc<crate::high_df::HighDfTerms>> {
+        if self.analyzer.is_trigram() {
+            return None;
+        }
+        self.high_df.terms_for(self.instance_id)
     }
 
     /// The FTS5 `MATCH` expression this analyzer accepts.
@@ -237,10 +252,18 @@ impl LexicalIndex for SqliteLexicalIndex {
         let Some(expression) = self.match_expression(&query.text) else {
             return Ok(Vec::new());
         };
+        let high_df = self.high_df_terms();
         let rows = self
             .connection
             .with(|connection| {
-                db::bm25_filtered(connection, self.instance_id, &expression, limit, files)
+                db::bm25_filtered(
+                    connection,
+                    self.instance_id,
+                    &expression,
+                    limit,
+                    files,
+                    high_df.as_ref().map(|terms| &terms.terms),
+                )
             })
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
         Ok(self.collect(rows, limit))
@@ -268,6 +291,7 @@ impl LexicalIndex for SqliteLexicalIndex {
         let Some(expression) = self.match_expression(&query.text) else {
             return Ok(Vec::new());
         };
+        let high_df = self.high_df_terms();
         let rows = self
             .connection
             .with(|connection| {
@@ -278,6 +302,7 @@ impl LexicalIndex for SqliteLexicalIndex {
                     parameters,
                     limit,
                     files,
+                    high_df.as_ref().map(|terms| &terms.terms),
                 )
             })
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
@@ -592,6 +617,7 @@ impl IndexBackends {
         &self,
         connection: SharedConnection,
         instance: &InstanceRef,
+        high_df: &crate::high_df::HighDfCache,
     ) -> Opened<SqliteLexicalIndex> {
         if instance.external {
             return Opened::Unavailable;
@@ -603,7 +629,10 @@ impl IndexBackends {
             return Opened::Unavailable;
         }
         Opened::Ready(Box::new(SqliteLexicalIndex::new(
-            connection, instance, analyzer,
+            connection,
+            instance,
+            analyzer,
+            high_df.clone(),
         )))
     }
 
@@ -767,6 +796,7 @@ impl GenerationIndexes {
         index_dir: &std::path::Path,
         generation: Option<&crate::GenerationSnapshot>,
         counts: Option<Arc<BackendOpenCounts>>,
+        high_df: &crate::high_df::HighDfCache,
     ) -> Self {
         let backends = IndexBackends::as_built();
         let Some(generation) = generation else {
@@ -785,7 +815,7 @@ impl GenerationIndexes {
                 if let Some(counts) = &counts {
                     counts.record_lexical();
                 }
-                backends.lexical(connection.clone(), instance)
+                backends.lexical(connection.clone(), instance, high_df)
             }
             (crate::Retriever::Unavailable(_), true) => Opened::Unavailable,
             _ => Opened::Absent,

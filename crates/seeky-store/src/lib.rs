@@ -20,6 +20,7 @@ mod error;
 mod filename_challenger;
 mod flat_vector;
 mod generations;
+mod high_df;
 mod history;
 mod index;
 pub mod jobs;
@@ -351,6 +352,12 @@ pub struct TestHooks {
     pub external: Option<Arc<dyn ExternalIndexApplier>>,
     /// Counts the index adapters a snapshot opens (SPEC-0006-R28).
     pub backend_counts: Option<Arc<index::BackendOpenCounts>>,
+    /// High-DF pruning ratio override (ADR-0070). `None` keeps the shipped
+    /// `0.50`; `1.0` disables pruning. Test and benchmark seam only.
+    pub high_df_ratio: Option<f64>,
+    /// Minimum corpus size for high-DF pruning (ADR-0070). `None` keeps the
+    /// shipped 1,000 passages. Test seam only.
+    pub high_df_min_passages: Option<u64>,
 }
 
 /// The published generation snapshot of every channel.
@@ -493,6 +500,8 @@ pub(crate) struct StoreInner {
     pub(crate) paused: Arc<AtomicBool>,
     pub(crate) external: Option<Arc<dyn ExternalIndexApplier>>,
     pub(crate) backend_counts: Option<Arc<index::BackendOpenCounts>>,
+    /// Corpus-adaptive high-DF term sets (ADR-0070, SPEC-0006-R44).
+    pub(crate) high_df: high_df::HighDfCache,
     pub(crate) hooks: TestHooks,
     /// Set when a history deletion must truncate the WAL on writer exit.
     pub(crate) history_deleted: Arc<AtomicBool>,
@@ -741,6 +750,22 @@ impl Store {
         )? {
             let _ = generations::write_generation_file(&connection, &index_dir, generation.id);
         }
+        // ADR-0070: warm the high-DF set of the served lexical instance on the
+        // writer connection. A failure keeps the store open and simply disables
+        // pruning for this instance.
+        let high_df = high_df::HighDfCache::new(
+            hooks.high_df_ratio.unwrap_or(high_df::HIGH_DF_RATIO),
+            hooks
+                .high_df_min_passages
+                .unwrap_or(high_df::MIN_PASSAGES_FOR_PRUNING),
+        );
+        if let Err(error) = high_df.refresh_active(&connection) {
+            tracing::debug!(
+                target: "seeky::store",
+                error = %error,
+                "high-DF term cache could not be warmed at open"
+            );
+        }
         let mut published = reader::build_snapshots(&connection)?;
         published.commit_seq = ChangeSeq(commit_seq);
         tracing::info!(
@@ -771,6 +796,7 @@ impl Store {
             paused: paused.clone(),
             external: hooks.external.clone(),
             backend_counts,
+            high_df,
             hooks,
             history_deleted: Arc::new(AtomicBool::new(history_deleted_on_open)),
         });
@@ -845,6 +871,7 @@ impl Store {
             Arc::clone(lease),
             &self.inner.index_dir,
             self.inner.backend_counts.clone(),
+            &self.inner.high_df,
         ))
     }
 
@@ -853,6 +880,14 @@ impl Store {
     #[must_use]
     pub fn job_queue_seq(&self) -> u64 {
         self.inner.job_queue_seq.load(Ordering::Acquire)
+    }
+
+    /// Unit count the high-DF set of one lexical instance was built at, when a
+    /// set exists (ADR-0070 test/diagnostic seam; not a public contract).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn high_df_cached_units(&self, instance_id: i64) -> Option<u64> {
+        self.inner.high_df.cached_units(instance_id)
     }
 
     /// Open one read snapshot of the last committed state (R11).
@@ -888,6 +923,7 @@ impl Store {
                         lease,
                         &self.inner.index_dir,
                         self.inner.backend_counts.clone(),
+                        &self.inner.high_df,
                     ));
                 }
                 Ok(_) => {
@@ -1248,6 +1284,16 @@ impl Store {
 }
 
 fn hooks_with_environment(mut hooks: TestHooks) -> TestHooks {
+    if let Ok(value) = std::env::var("SEEKY_HIGH_DF_RATIO")
+        && let Ok(ratio) = value.parse::<f64>()
+    {
+        hooks.high_df_ratio = Some(ratio);
+    }
+    if let Ok(value) = std::env::var("SEEKY_HIGH_DF_MIN_PASSAGES")
+        && let Ok(passages) = value.parse::<u64>()
+    {
+        hooks.high_df_min_passages = Some(passages);
+    }
     let Ok(value) = std::env::var("SEEKY_STORE_FAIL_POINT") else {
         return hooks;
     };
