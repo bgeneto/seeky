@@ -735,10 +735,36 @@ fn root_prefix(path: &str) -> String {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum ChangeKind {
-    Upsert { scan_dir: bool },
+    Upsert {
+        scan_dir: bool,
+    },
     Remove,
+    /// The path is the destination of a rename inside its root; `from` is the
+    /// source (SPEC-0007-R52).
+    Rename {
+        from: PathBuf,
+    },
+    /// The path was the source of a paired rename; the destination's
+    /// `Rename` carries it, so it emits nothing of its own.
+    MovedAway,
+}
+
+/// One raw watcher event for [`Engine::submit_watch_events_for_test`].
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub enum TestWatchEvent {
+    /// A path appeared.
+    Create(PathBuf),
+    /// A path's content changed.
+    Modify(PathBuf),
+    /// A path disappeared.
+    Remove(PathBuf),
+    /// The source half of a rename.
+    RenameFrom(PathBuf),
+    /// The destination half of a rename.
+    RenameTo(PathBuf),
 }
 
 #[derive(Clone, Debug)]
@@ -2237,6 +2263,63 @@ impl Engine {
     #[doc(hidden)]
     pub fn submit_index_change_for_test(&self, change: FileChangeEvent) {
         self.inner.scheduler.submit(change);
+    }
+
+    /// Feed raw watcher events through the watcher's batch path (pairing,
+    /// ignore rules, scheduler hand-off) as one debounced batch, for tests
+    /// that must not depend on the OS delivering events (SPEC-0007-R52).
+    /// Renames use the Windows shape: `From` then `To`, no tracker.
+    ///
+    /// # Errors
+    ///
+    /// Store errors from the batch.
+    #[doc(hidden)]
+    pub fn submit_watch_events_for_test(
+        &self,
+        root_id: &str,
+        events: Vec<TestWatchEvent>,
+    ) -> Result<()> {
+        use notify::event::{CreateKind, DataChange, RemoveKind};
+        let messages = events
+            .into_iter()
+            .map(|test_event| {
+                let (kind, path) = match test_event {
+                    TestWatchEvent::Create(path) => (EventKind::Create(CreateKind::Any), path),
+                    TestWatchEvent::Modify(path) => (
+                        EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+                        path,
+                    ),
+                    TestWatchEvent::Remove(path) => (EventKind::Remove(RemoveKind::Any), path),
+                    TestWatchEvent::RenameFrom(path) => {
+                        (EventKind::Modify(ModifyKind::Name(RenameMode::From)), path)
+                    }
+                    TestWatchEvent::RenameTo(path) => {
+                        (EventKind::Modify(ModifyKind::Name(RenameMode::To)), path)
+                    }
+                };
+                WatchMessage::Fs {
+                    root_id: root_id.to_string(),
+                    event: Event::new(kind).add_path(path),
+                }
+            })
+            .collect();
+        process_watch_batch(&self.inner, messages)
+    }
+
+    /// The store's `FileId` for one root-relative path, so a test can tell a
+    /// row that moved from one that was deleted and re-created.
+    ///
+    /// # Errors
+    ///
+    /// Store errors.
+    #[doc(hidden)]
+    pub fn file_id_for_test(&self, root_id: &str, rel_path: &str) -> Result<Option<i64>> {
+        Ok(self
+            .inner
+            .store
+            .read()?
+            .file_id_by_rel_path(root_id, rel_path)?
+            .map(|id| id.0))
     }
 
     /// Run the embedding-cache orphan sweep to completion now, as an idle
@@ -5079,8 +5162,174 @@ fn delivery_stage(emission: seeky_core::Emission) -> DeliveryStage {
     }
 }
 
+/// Coalesces one batch of watcher events per path and pairs renames
+/// (SPEC-0007-R52). Events are applied in arrival order, so pairing sees the
+/// backends' ordering: Windows reports a rename as an adjacent `From` then
+/// `To` without a tracker, inotify as `From`/`To` with a cookie tracker and
+/// then a `Both`, FSEvents as unpaired single-path `Any` events.
+#[derive(Default)]
+struct WatchCoalescer {
+    changes: HashMap<(String, PathBuf), ChangeKind>,
+    /// Unpaired rename sources in arrival order: root, path, tracker, and the
+    /// origin when the source is itself the destination of an earlier rename.
+    sources: Vec<(String, PathBuf, Option<usize>, Option<PathBuf>)>,
+    /// Paired renames by source: `(root, from) -> to`.
+    paired: HashMap<(String, PathBuf), PathBuf>,
+}
+
+impl WatchCoalescer {
+    /// A plain event on `path` breaks any pairing through it: the pair falls
+    /// back to a removal of the source and a create of the destination.
+    fn touch(&mut self, root: &str, path: &Path) {
+        let key = (root.to_string(), path.to_path_buf());
+        match self.changes.get(&key).cloned() {
+            Some(ChangeKind::Rename { from }) => {
+                self.paired.remove(&(root.to_string(), from.clone()));
+                self.changes
+                    .insert((root.to_string(), from), ChangeKind::Remove);
+            }
+            Some(ChangeKind::MovedAway) => {
+                if let Some(to) = self.paired.remove(&key) {
+                    self.changes.insert(
+                        (root.to_string(), to),
+                        ChangeKind::Upsert { scan_dir: true },
+                    );
+                }
+            }
+            _ => {}
+        }
+        self.sources
+            .retain(|(source_root, source, _, _)| !(source_root == root && source == path));
+    }
+
+    fn upsert(&mut self, root: &str, path: &Path, scan_dir: bool) {
+        self.touch(root, path);
+        let key = (root.to_string(), path.to_path_buf());
+        let merged = match self.changes.get(&key) {
+            Some(ChangeKind::Upsert { scan_dir: previous }) => ChangeKind::Upsert {
+                scan_dir: *previous || scan_dir,
+            },
+            _ => ChangeKind::Upsert { scan_dir },
+        };
+        self.changes.insert(key, merged);
+    }
+
+    fn remove(&mut self, root: &str, path: &Path) {
+        self.touch(root, path);
+        self.changes
+            .insert((root.to_string(), path.to_path_buf()), ChangeKind::Remove);
+    }
+
+    /// `path` was renamed away; it stays a removal unless a `To` pairs it.
+    fn rename_from(&mut self, root: &str, path: &Path, tracker: Option<usize>) {
+        let key = (root.to_string(), path.to_path_buf());
+        // A source that is itself a rename destination continues a chain
+        // (A -> B -> C becomes A -> C); B is then only removed.
+        let origin = match self.changes.get(&key) {
+            Some(ChangeKind::Rename { from }) => Some(from.clone()),
+            _ => None,
+        };
+        if let Some(origin) = &origin {
+            self.paired.remove(&(root.to_string(), origin.clone()));
+        } else {
+            self.touch(root, path);
+        }
+        self.changes.insert(key, ChangeKind::Remove);
+        self.sources
+            .push((root.to_string(), path.to_path_buf(), tracker, origin));
+    }
+
+    /// `path` is a rename destination: pair it with the newest unpaired
+    /// source of the same root whose tracker agrees, or treat it as a create.
+    fn rename_to(&mut self, root: &str, path: &Path, tracker: Option<usize>) {
+        let position = self
+            .sources
+            .iter()
+            .rposition(|(source_root, _, source_tracker, _)| {
+                source_root == root
+                    && (tracker.is_none() || source_tracker.is_none() || *source_tracker == tracker)
+            });
+        let Some(position) = position else {
+            self.upsert(root, path, true);
+            return;
+        };
+        let (_, source, _, origin) = self.sources.remove(position);
+        let from = origin.unwrap_or(source);
+        self.pair(root, &from, path);
+    }
+
+    /// One event naming both paths (`Both`, or `Any`/`Other` with two).
+    fn rename_both(&mut self, root: &str, from: &Path, to: &Path) {
+        if self.paired.get(&(root.to_string(), from.to_path_buf())) == Some(&to.to_path_buf()) {
+            return; // inotify's `Both` after its `From`/`To` pair
+        }
+        let key = (root.to_string(), from.to_path_buf());
+        let origin = match self.changes.get(&key) {
+            Some(ChangeKind::Rename { from: origin }) => Some(origin.clone()),
+            _ => None,
+        };
+        match origin {
+            Some(origin) => {
+                self.paired.remove(&(root.to_string(), origin.clone()));
+                self.changes.insert(key, ChangeKind::Remove);
+                self.pair(root, &origin, to);
+            }
+            None => {
+                self.touch(root, from);
+                self.pair(root, from, to);
+            }
+        }
+    }
+
+    fn pair(&mut self, root: &str, from: &Path, to: &Path) {
+        if from == to {
+            self.upsert(root, to, true);
+            return;
+        }
+        self.touch(root, to);
+        self.changes.insert(
+            (root.to_string(), to.to_path_buf()),
+            ChangeKind::Rename {
+                from: from.to_path_buf(),
+            },
+        );
+        self.changes.insert(
+            (root.to_string(), from.to_path_buf()),
+            ChangeKind::MovedAway,
+        );
+        self.paired
+            .insert((root.to_string(), from.to_path_buf()), to.to_path_buf());
+    }
+
+    fn finish(mut self) -> Vec<WatchChange> {
+        // A chained source left unpaired: its origin was renamed away and is
+        // gone too.
+        for (root, _, _, origin) in std::mem::take(&mut self.sources) {
+            if let Some(origin) = origin {
+                self.changes.insert((root, origin), ChangeKind::Remove);
+            }
+        }
+        let mut changes: Vec<WatchChange> = self
+            .changes
+            .into_iter()
+            .filter(|(_, kind)| *kind != ChangeKind::MovedAway)
+            .map(|((root_id, path), kind)| WatchChange {
+                root_id,
+                path,
+                kind,
+            })
+            .collect();
+        changes.sort_by(|left, right| {
+            left.root_id
+                .cmp(&right.root_id)
+                .then_with(|| left.path.cmp(&right.path))
+        });
+        changes
+    }
+}
+
 fn collect_watch_changes(messages: Vec<WatchMessage>) -> (Vec<WatchChange>, Vec<String>) {
-    let mut changes: HashMap<(String, PathBuf), ChangeKind> = HashMap::new();
+    let mut coalescer = WatchCoalescer::default();
     let mut errors = Vec::new();
     for message in messages {
         match message {
@@ -5089,95 +5338,97 @@ fn collect_watch_changes(messages: Vec<WatchMessage>) -> (Vec<WatchChange>, Vec<
             }
             WatchMessage::Shutdown => {}
             WatchMessage::Fs { root_id, event } => {
-                let upsert =
-                    |path: &PathBuf,
-                     scan_dir: bool,
-                     changes: &mut HashMap<(String, PathBuf), ChangeKind>| {
-                        let key = (root_id.clone(), path.clone());
-                        let merged = match changes.get(&key) {
-                            Some(ChangeKind::Upsert {
-                                scan_dir: prev_scan,
-                            }) => ChangeKind::Upsert {
-                                scan_dir: *prev_scan || scan_dir,
-                            },
-                            _ => ChangeKind::Upsert { scan_dir },
-                        };
-                        changes.insert(key, merged);
-                    };
-                let remove = |path: &PathBuf, changes: &mut HashMap<_, _>| {
-                    changes.insert((root_id.clone(), path.clone()), ChangeKind::Remove);
-                };
+                let root = root_id.as_str();
+                let tracker = event.attrs.tracker();
                 match &event.kind {
                     EventKind::Access(_) => {}
                     EventKind::Create(_) => {
                         for path in &event.paths {
-                            upsert(path, true, &mut changes);
+                            coalescer.upsert(root, path, true);
                         }
                     }
                     EventKind::Remove(_) => {
                         for path in &event.paths {
-                            remove(path, &mut changes);
-                        }
-                    }
-                    EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
-                        if let Some(old) = event.paths.first() {
-                            remove(old, &mut changes);
-                        }
-                        for path in event.paths.iter().skip(1) {
-                            upsert(path, true, &mut changes);
+                            coalescer.remove(root, path);
                         }
                     }
                     EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
                         for path in &event.paths {
-                            remove(path, &mut changes);
+                            coalescer.rename_from(root, path, tracker);
+                        }
+                    }
+                    EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
+                        for path in &event.paths {
+                            coalescer.rename_to(root, path, tracker);
+                        }
+                    }
+                    EventKind::Modify(ModifyKind::Name(
+                        RenameMode::Both | RenameMode::Any | RenameMode::Other,
+                    )) if event.paths.len() >= 2 => {
+                        let from = &event.paths[0];
+                        for to in event.paths.iter().skip(1) {
+                            coalescer.rename_both(root, from, to);
                         }
                     }
                     EventKind::Modify(ModifyKind::Name(RenameMode::Any | RenameMode::Other)) => {
-                        if event.paths.len() >= 2 {
-                            if let Some(old) = event.paths.first() {
-                                remove(old, &mut changes);
-                            }
-                            for path in event.paths.iter().skip(1) {
-                                upsert(path, true, &mut changes);
-                            }
-                        } else {
-                            for path in &event.paths {
-                                if path.exists() {
-                                    upsert(path, true, &mut changes);
-                                } else {
-                                    remove(path, &mut changes);
-                                }
+                        for path in &event.paths {
+                            if path.exists() {
+                                coalescer.upsert(root, path, true);
+                            } else {
+                                coalescer.remove(root, path);
                             }
                         }
                     }
                     EventKind::Modify(ModifyKind::Name(_)) => {
                         for path in &event.paths {
-                            upsert(path, true, &mut changes);
+                            coalescer.upsert(root, path, true);
                         }
                     }
                     EventKind::Modify(_) | EventKind::Any | EventKind::Other => {
                         for path in &event.paths {
-                            upsert(path, false, &mut changes);
+                            coalescer.upsert(root, path, false);
                         }
                     }
                 }
             }
         }
     }
-    let mut changes: Vec<WatchChange> = changes
-        .into_iter()
-        .map(|((root_id, path), kind)| WatchChange {
-            root_id,
-            path,
-            kind,
-        })
-        .collect();
-    changes.sort_by(|left, right| {
-        left.root_id
-            .cmp(&right.root_id)
-            .then_with(|| left.path.cmp(&right.path))
-    });
-    (changes, errors)
+    (coalescer.finish(), errors)
+}
+
+/// How one paired rename reaches the scheduler (SPEC-0007-R52).
+#[derive(Debug, PartialEq, Eq)]
+enum RenameMapping {
+    /// A rename from this root-relative source path.
+    Renamed(seeky_core::RelPath),
+    /// The destination is ignored or gone: only the source leaves the index.
+    RemoveSource(seeky_core::RelPath),
+    /// The source was never indexable: the destination is a create.
+    Create,
+    /// Neither endpoint is indexable.
+    Nothing,
+}
+
+/// Each endpoint is checked on its own, so a rename into an ignored path
+/// still removes the source, and one out of an ignored path is a create.
+fn rename_event(root_path: &Path, from: &Path, to: &Path) -> RenameMapping {
+    let from_rel = indexer::relative_rel_path(root_path, from);
+    let to_rel = indexer::relative_rel_path(root_path, to);
+    let from_ok = from_rel.is_safe_root_relative() && !indexer::is_ignored_under(root_path, from);
+    let to_ok = to_rel.is_safe_root_relative() && !indexer::is_ignored_under(root_path, to);
+    match (from_ok, to_ok) {
+        (true, true) => {
+            let mut path = root_path.to_path_buf();
+            path.extend(to_rel.as_str().split('/'));
+            match indexer::local_metadata(root_path, &path) {
+                Ok(_) => RenameMapping::Renamed(from_rel),
+                Err(_) => RenameMapping::RemoveSource(from_rel),
+            }
+        }
+        (true, false) => RenameMapping::RemoveSource(from_rel),
+        (false, true) => RenameMapping::Create,
+        (false, false) => RenameMapping::Nothing,
+    }
 }
 
 /// Hand the watcher's batch to the scheduler (SPEC-0007 §4.2, R27, R42).
@@ -5226,10 +5477,39 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
             continue;
         };
         let root_path = Path::new(&root.path);
+        let kind = match change.kind {
+            ChangeKind::Rename { from } => match rename_event(root_path, &from, &change.path) {
+                RenameMapping::Renamed(from) => {
+                    events.push(FileChangeEvent {
+                        root_id: change.root_id.clone(),
+                        rel_path: indexer::relative_rel_path(root_path, &change.path),
+                        kind: IndexChangeKind::Renamed { from },
+                        observed_at_ms: now,
+                        file_key: None,
+                    });
+                    continue;
+                }
+                RenameMapping::RemoveSource(from) => {
+                    events.push(FileChangeEvent {
+                        root_id: change.root_id.clone(),
+                        rel_path: from,
+                        kind: IndexChangeKind::Removed,
+                        observed_at_ms: now,
+                        file_key: None,
+                    });
+                    continue;
+                }
+                RenameMapping::Create => ChangeKind::Upsert { scan_dir: true },
+                RenameMapping::Nothing => continue,
+            },
+            ChangeKind::MovedAway => continue,
+            other => other,
+        };
         if indexer::is_ignored_under(root_path, &change.path) {
             continue;
         }
-        match change.kind {
+        match kind {
+            ChangeKind::Rename { .. } | ChangeKind::MovedAway => {}
             ChangeKind::Remove => events.push(FileChangeEvent {
                 root_id: change.root_id.clone(),
                 rel_path: indexer::relative_rel_path(root_path, &change.path),
@@ -5837,7 +6117,7 @@ mod tests {
             changes
                 .iter()
                 .find(|change| change.path == *path)
-                .map(|change| change.kind)
+                .map(|change| change.kind.clone())
         };
         assert_eq!(
             find("C:/docs/new.txt"),
@@ -5848,14 +6128,172 @@ mod tests {
             Some(ChangeKind::Upsert { scan_dir: false })
         );
         assert_eq!(find("C:/docs/deleted.txt"), Some(ChangeKind::Remove));
-        assert_eq!(find("C:/docs/old.txt"), Some(ChangeKind::Remove));
+        // SPEC-0007-R52: two-path renames pair into one `Rename`.
+        assert_eq!(find("C:/docs/old.txt"), None);
         assert_eq!(
             find("C:/docs/new-name.txt"),
-            Some(ChangeKind::Upsert { scan_dir: true })
+            Some(ChangeKind::Rename {
+                from: PathBuf::from("C:/docs/old.txt")
+            })
         );
-        assert_eq!(find("C:/docs/old-any.txt"), Some(ChangeKind::Remove));
+        assert_eq!(find("C:/docs/old-any.txt"), None);
         assert_eq!(
             find("C:/docs/new-any.txt"),
+            Some(ChangeKind::Rename {
+                from: PathBuf::from("C:/docs/old-any.txt")
+            })
+        );
+    }
+
+    fn fs(kind: EventKind, paths: &[&str], tracker: Option<usize>) -> WatchMessage {
+        let mut event = notify::Event::new(kind);
+        for path in paths {
+            event = event.add_path(PathBuf::from(path));
+        }
+        if let Some(tracker) = tracker {
+            event = event.set_tracker(tracker);
+        }
+        WatchMessage::Fs {
+            root_id: "r1".into(),
+            event,
+        }
+    }
+
+    fn name(mode: RenameMode) -> EventKind {
+        EventKind::Modify(ModifyKind::Name(mode))
+    }
+
+    fn kind_of(changes: &[WatchChange], path: &str) -> Option<ChangeKind> {
+        changes
+            .iter()
+            .find(|change| change.path == Path::new(path))
+            .map(|change| change.kind.clone())
+    }
+
+    fn renamed_from(from: &str) -> Option<ChangeKind> {
+        Some(ChangeKind::Rename {
+            from: PathBuf::from(from),
+        })
+    }
+
+    // SPEC-0007-R52: every backend's rename shape becomes one `Rename` keyed by
+    // the destination, and the source emits nothing of its own.
+    #[test]
+    fn watcher_rename_pair_maps_to_renamed() {
+        // Windows: adjacent `From` then `To`, no tracker.
+        let (changes, _) = collect_watch_changes(vec![
+            fs(name(RenameMode::From), &["/r/a.txt"], None),
+            fs(name(RenameMode::To), &["/r/b.txt"], None),
+        ]);
+        assert_eq!(kind_of(&changes, "/r/b.txt"), renamed_from("/r/a.txt"));
+        assert_eq!(kind_of(&changes, "/r/a.txt"), None, "{changes:?}");
+
+        // inotify: `From`/`To` with a cookie, then `Both` for the same pair.
+        let (changes, _) = collect_watch_changes(vec![
+            fs(name(RenameMode::From), &["/r/a.txt"], Some(7)),
+            fs(name(RenameMode::To), &["/r/sub/a.txt"], Some(7)),
+            fs(
+                name(RenameMode::Both),
+                &["/r/a.txt", "/r/sub/a.txt"],
+                Some(7),
+            ),
+        ]);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(kind_of(&changes, "/r/sub/a.txt"), renamed_from("/r/a.txt"));
+
+        // Trackers keep interleaved pairs apart.
+        let (changes, _) = collect_watch_changes(vec![
+            fs(name(RenameMode::From), &["/r/a.txt"], Some(1)),
+            fs(name(RenameMode::From), &["/r/b.txt"], Some(2)),
+            fs(name(RenameMode::To), &["/r/a2.txt"], Some(1)),
+            fs(name(RenameMode::To), &["/r/b2.txt"], Some(2)),
+        ]);
+        assert_eq!(kind_of(&changes, "/r/a2.txt"), renamed_from("/r/a.txt"));
+        assert_eq!(kind_of(&changes, "/r/b2.txt"), renamed_from("/r/b.txt"));
+
+        // A rename over an existing file: Windows reports the removal first.
+        let (changes, _) = collect_watch_changes(vec![
+            fs(
+                EventKind::Remove(notify::event::RemoveKind::File),
+                &["/r/b.txt"],
+                None,
+            ),
+            fs(name(RenameMode::From), &["/r/a.txt"], None),
+            fs(name(RenameMode::To), &["/r/b.txt"], None),
+        ]);
+        assert_eq!(kind_of(&changes, "/r/b.txt"), renamed_from("/r/a.txt"));
+
+        // Renamed twice in one batch: the chain collapses to the origin, and
+        // the intermediate path is only removed.
+        let (changes, _) = collect_watch_changes(vec![
+            fs(name(RenameMode::From), &["/r/a.txt"], None),
+            fs(name(RenameMode::To), &["/r/b.txt"], None),
+            fs(name(RenameMode::From), &["/r/b.txt"], None),
+            fs(name(RenameMode::To), &["/r/c.txt"], None),
+        ]);
+        assert_eq!(kind_of(&changes, "/r/c.txt"), renamed_from("/r/a.txt"));
+        assert_eq!(kind_of(&changes, "/r/b.txt"), Some(ChangeKind::Remove));
+        assert_eq!(kind_of(&changes, "/r/a.txt"), None);
+    }
+
+    // SPEC-0007-R52: a source with no destination in the batch (moved out of
+    // the root) is a removal; a destination with no source is a create.
+    #[test]
+    fn unpaired_rename_from_falls_back_to_remove() {
+        let (changes, _) =
+            collect_watch_changes(vec![fs(name(RenameMode::From), &["/r/gone.txt"], None)]);
+        assert_eq!(kind_of(&changes, "/r/gone.txt"), Some(ChangeKind::Remove));
+
+        let (changes, _) =
+            collect_watch_changes(vec![fs(name(RenameMode::To), &["/r/new.txt"], None)]);
+        assert_eq!(
+            kind_of(&changes, "/r/new.txt"),
+            Some(ChangeKind::Upsert { scan_dir: true })
+        );
+
+        // Different trackers never pair.
+        let (changes, _) = collect_watch_changes(vec![
+            fs(name(RenameMode::From), &["/r/a.txt"], Some(1)),
+            fs(name(RenameMode::To), &["/r/b.txt"], Some(2)),
+        ]);
+        assert_eq!(kind_of(&changes, "/r/a.txt"), Some(ChangeKind::Remove));
+        assert_eq!(
+            kind_of(&changes, "/r/b.txt"),
+            Some(ChangeKind::Upsert { scan_dir: true })
+        );
+    }
+
+    // SPEC-0007-R52: a later plain event on either endpoint cancels the pair;
+    // both fall back to a removal and a create.
+    #[test]
+    fn later_remove_cancels_rename_pairing() {
+        let (changes, _) = collect_watch_changes(vec![
+            fs(name(RenameMode::From), &["/r/a.txt"], None),
+            fs(name(RenameMode::To), &["/r/b.txt"], None),
+            fs(
+                EventKind::Remove(notify::event::RemoveKind::File),
+                &["/r/b.txt"],
+                None,
+            ),
+        ]);
+        assert_eq!(kind_of(&changes, "/r/a.txt"), Some(ChangeKind::Remove));
+        assert_eq!(kind_of(&changes, "/r/b.txt"), Some(ChangeKind::Remove));
+
+        let (changes, _) = collect_watch_changes(vec![
+            fs(name(RenameMode::From), &["/r/a.txt"], None),
+            fs(name(RenameMode::To), &["/r/b.txt"], None),
+            fs(
+                EventKind::Create(notify::event::CreateKind::File),
+                &["/r/a.txt"],
+                None,
+            ),
+        ]);
+        assert_eq!(
+            kind_of(&changes, "/r/a.txt"),
+            Some(ChangeKind::Upsert { scan_dir: true })
+        );
+        assert_eq!(
+            kind_of(&changes, "/r/b.txt"),
             Some(ChangeKind::Upsert { scan_dir: true })
         );
     }

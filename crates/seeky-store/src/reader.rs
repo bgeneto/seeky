@@ -828,6 +828,45 @@ impl ReadSnapshot {
         })
     }
 
+    /// Root-relative paths of the files at `rel_path` or below it on a
+    /// path-segment boundary (SPEC-0007-R52 folder renames).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn file_rel_paths_under(&self, root_id: &str, rel_path: &str) -> Result<Vec<String>> {
+        let descendants = format!("{rel_path}/");
+        let descendants_end = format!("{rel_path}0");
+        self.with(|connection| {
+            let mut statement = connection
+                .prepare_cached(
+                    "SELECT rel_path FROM files WHERE root_id = ?1 AND rel_path = ?2
+                     UNION ALL
+                     SELECT rel_path FROM files
+                     WHERE root_id = ?1 AND rel_path >= ?3 AND rel_path < ?4",
+                )
+                .map_err(sqlite_to_store_error)?;
+            statement
+                .query_map(
+                    params![root_id, rel_path, descendants, descendants_end],
+                    |row| row.get(0),
+                )
+                .map_err(sqlite_to_store_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sqlite_to_store_error)
+        })
+    }
+
+    /// Root-relative paths with a pending job at `rel_path` or below it, so a
+    /// rename can re-arm them at the destination (SPEC-0007-R52).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn pending_job_paths_under(&self, root_id: &str, rel_path: &str) -> Result<Vec<String>> {
+        self.with(|connection| crate::jobs::pending_paths_under(connection, root_id, rel_path))
+    }
+
     /// The job rows of one path, for the live-removal path (SPEC-0007-R42).
     ///
     /// # Errors

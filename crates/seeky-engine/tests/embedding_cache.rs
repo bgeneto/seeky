@@ -17,7 +17,7 @@ use seeky_core::{
     ProviderKind, RelPath, SpaceRecipe, TaggedVector, TextEmbedder,
 };
 use seeky_engine::indexing::{ChangeKind, FileChangeEvent};
-use seeky_engine::{Engine, EngineConfig, SearchRequest};
+use seeky_engine::{Engine, EngineConfig, SearchRequest, TestWatchEvent};
 use seeky_store::{
     BackendDefaults, GenerationRecipe, Store, StoreConfig, TEXT_CHUNKING_KEY,
     TEXT_INPUT_RECIPE_VERSION, VectorChoice, VolumeDiskSpace, WriteCommand,
@@ -270,6 +270,16 @@ fn index_and_wait(
     Ok(())
 }
 
+/// Whether a content search returns a hit whose path ends with `suffix`.
+fn indexed_path_ends_with(engine: &Engine, suffix: &str) -> bool {
+    engine
+        .search(&SearchRequest {
+            query: "renovação contratual".into(),
+            limit: Some(5),
+        })
+        .is_ok_and(|response| response.hits.iter().any(|hit| hit.path.ends_with(suffix)))
+}
+
 /// Assert the active generation has a committed vector for every passage.
 fn assert_full_coverage(engine: &Engine) {
     let coverage = active_coverage(engine);
@@ -316,17 +326,19 @@ fn rename_keeps_vectors() -> common::TestResult {
         },
     );
 
+    // SPEC-0007-R52: the row moves with the file, so there is no embedding
+    // work at all, not even cache lookups.
     assert!(
-        wait_until(|| status(&engine).cache.hits > before.hits && lanes_idle(&engine)),
-        "the renamed file was served from the cache: {:?}",
+        wait_until(|| lanes_idle(&engine) && indexed_path_ends_with(&engine, "renewal-renamed.txt")),
+        "the rename reached the index: {:?}",
         status(&engine)
     );
     assert_eq!(embedder.passages(), embedded, "a rename embeds no passage");
     assert_full_coverage(&engine);
     let after = status(&engine).cache;
-    assert!(
-        after.hits >= before.hits + u64::try_from(embedded)?,
-        "every passage of the renamed file was a hit: {after:?}"
+    assert_eq!(
+        after.hits, before.hits,
+        "a rename needs no cache lookup: {after:?}"
     );
     // The renamed path is the one the index holds and it is content-searchable.
     let response = engine.search(&SearchRequest {
@@ -370,12 +382,20 @@ fn move_keeps_vectors() -> common::TestResult {
     );
 
     assert!(
-        wait_until(|| status(&engine).cache.hits > before.hits && lanes_idle(&engine)),
-        "the moved file was served from the cache: {:?}",
+        wait_until(|| lanes_idle(&engine)
+            && indexed_path_ends_with(&engine, "renewal.txt")
+            && !indexed_path_ends_with(&engine, "corpus/renewal.txt")
+            && !indexed_path_ends_with(&engine, "corpus\renewal.txt")),
+        "the move reached the index: {:?}",
         status(&engine)
     );
     assert_eq!(embedder.passages(), embedded, "a move embeds no passage");
     assert_full_coverage(&engine);
+    assert_eq!(
+        status(&engine).cache.hits,
+        before.hits,
+        "a move needs no cache lookup"
+    );
     engine.shutdown()?;
     Ok(())
 }
@@ -933,6 +953,365 @@ fn kill_between_embed_and_commit_embeds_again_on_replay() -> common::TestResult 
         0,
         "nothing was cached before the kill"
     );
+    assert_full_coverage(&engine);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R52: watched renames keep the file row through the real watcher batch path
+// ---------------------------------------------------------------------------
+
+/// The root's id and its stored path (the watcher reports paths under it).
+fn only_root(engine: &Engine) -> Result<(String, PathBuf), Box<dyn std::error::Error>> {
+    let root = engine.status()?.roots.remove(0);
+    Ok((root.id, PathBuf::from(root.path)))
+}
+
+/// Jobs that finished since the receiver was drained last, per lane.
+fn finished_jobs(
+    events: &seeky_core::IndexerEventReceiver,
+) -> Vec<(seeky_core::Lane, seeky_core::JobOutcome)> {
+    events
+        .try_iter()
+        .filter_map(|event| match event {
+            seeky_core::IndexerEvent::JobFinished { lane, outcome, .. } => Some((lane, outcome)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Feed one Windows-shaped rename through the watcher batch.
+fn watch_rename(
+    engine: &Engine,
+    root_id: &str,
+    from: &Path,
+    to: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    engine.submit_watch_events_for_test(
+        root_id,
+        vec![
+            TestWatchEvent::RenameFrom(from.to_path_buf()),
+            TestWatchEvent::RenameTo(to.to_path_buf()),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Wait until the lanes drained and `rel_path` holds a file row.
+fn wait_for_row(engine: &Engine, root_id: &str, rel_path: &str) -> bool {
+    wait_until(|| {
+        lanes_idle(engine)
+            && engine
+                .file_id_for_test(root_id, rel_path)
+                .is_ok_and(|id| id.is_some())
+    })
+}
+
+/// Wait until the lanes drained and `rel_path` holds no file row.
+fn wait_for_no_row(engine: &Engine, root_id: &str, rel_path: &str) -> bool {
+    wait_until(|| {
+        lanes_idle(engine)
+            && engine
+                .file_id_for_test(root_id, rel_path)
+                .is_ok_and(|id| id.is_none())
+    })
+}
+
+// SPEC-0007-R23, R52: an unchanged file renamed under the watcher keeps its
+// `FileId` and runs no extraction and no embedding.
+#[test]
+fn watched_rename_keeps_file_id_and_skips_extraction() -> common::TestResult {
+    let test_dir = TestDir::new("watched-rename")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/watched-rename")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let (root_id, root) = only_root(&engine)?;
+    let id = engine.file_id_for_test(&root_id, "renewal.txt")?;
+    assert!(id.is_some());
+    let embedded = embedder.passages();
+    let events = engine.index_control().subscribe();
+
+    std::fs::create_dir_all(root.join("archive"))?;
+    std::fs::rename(
+        root.join("renewal.txt"),
+        root.join("archive/renewal-2026.txt"),
+    )?;
+    watch_rename(
+        &engine,
+        &root_id,
+        &root.join("renewal.txt"),
+        &root.join("archive").join("renewal-2026.txt"),
+    )?;
+
+    assert!(wait_for_row(&engine, &root_id, "archive/renewal-2026.txt"));
+    assert_eq!(
+        engine.file_id_for_test(&root_id, "archive/renewal-2026.txt")?,
+        id,
+        "the row moved with the file"
+    );
+    assert_eq!(engine.file_id_for_test(&root_id, "renewal.txt")?, None);
+    assert_eq!(finished_jobs(&events), vec![], "no job ran for the rename");
+    assert_eq!(embedder.passages(), embedded, "a rename embeds no passage");
+    assert_full_coverage(&engine);
+    assert!(indexed_path_ends_with(&engine, "renewal-2026.txt"));
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R23, R52: a folder rename moves every row under it on a segment
+// boundary; a sibling whose name only shares the prefix stays put.
+#[test]
+fn watched_folder_rename_keeps_every_file_id() -> common::TestResult {
+    let test_dir = TestDir::new("watched-folder-rename")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus.join("docs/a.txt"), &long_document(3))?;
+    write(&corpus.join("docs/deep/b.txt"), &long_document(4))?;
+    write(&corpus.join("docs2/c.txt"), &long_document(5))?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/watched-folder")?;
+    index_and_wait(&engine, &corpus, 3)?;
+    let (root_id, root) = only_root(&engine)?;
+    let a = engine.file_id_for_test(&root_id, "docs/a.txt")?;
+    let b = engine.file_id_for_test(&root_id, "docs/deep/b.txt")?;
+    let c = engine.file_id_for_test(&root_id, "docs2/c.txt")?;
+    let embedded = embedder.passages();
+    let events = engine.index_control().subscribe();
+
+    std::fs::rename(root.join("docs"), root.join("papers"))?;
+    watch_rename(&engine, &root_id, &root.join("docs"), &root.join("papers"))?;
+
+    assert!(wait_for_row(&engine, &root_id, "papers/deep/b.txt"));
+    assert_eq!(engine.file_id_for_test(&root_id, "papers/a.txt")?, a);
+    assert_eq!(engine.file_id_for_test(&root_id, "papers/deep/b.txt")?, b);
+    assert_eq!(engine.file_id_for_test(&root_id, "docs2/c.txt")?, c);
+    assert_eq!(engine.file_id_for_test(&root_id, "docs/a.txt")?, None);
+    let embedding_jobs = finished_jobs(&events)
+        .into_iter()
+        .filter(|(_, outcome)| {
+            matches!(outcome, seeky_core::JobOutcome::Done { embedded, .. } if *embedded > 0)
+        })
+        .count();
+    assert_eq!(embedding_jobs, 0, "no job embedded anything");
+    assert_eq!(
+        embedder.passages(),
+        embedded,
+        "a folder rename embeds nothing"
+    );
+    assert!(coverage_complete(&engine, 3));
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R52: the rename updates `doc_id`, so a new file at the old path
+// indexes without a collision.
+#[test]
+fn rename_then_create_at_old_path_succeeds() -> common::TestResult {
+    let test_dir = TestDir::new("rename-then-create")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, _embedder) = fake_engine(&test_dir, "fake/rename-create")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let (root_id, root) = only_root(&engine)?;
+    let id = engine.file_id_for_test(&root_id, "renewal.txt")?;
+
+    std::fs::rename(root.join("renewal.txt"), root.join("moved.txt"))?;
+    watch_rename(
+        &engine,
+        &root_id,
+        &root.join("renewal.txt"),
+        &root.join("moved.txt"),
+    )?;
+    assert!(wait_for_row(&engine, &root_id, "moved.txt"));
+
+    write(&root.join("renewal.txt"), &paragraph(99))?;
+    engine.submit_watch_events_for_test(
+        &root_id,
+        vec![TestWatchEvent::Create(root.join("renewal.txt"))],
+    )?;
+    assert!(
+        wait_until(|| coverage_complete(&engine, 2) && lanes_idle(&engine)),
+        "both files are indexed: {:?}",
+        status(&engine)
+    );
+    assert_eq!(engine.file_id_for_test(&root_id, "moved.txt")?, id);
+    let created = engine.file_id_for_test(&root_id, "renewal.txt")?;
+    assert!(
+        created.is_some() && created != id,
+        "a new row at the old path"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R52: a rename whose content also changed falls back to a removal
+// plus a create, which runs exactly one fast-lane job.
+#[test]
+fn renamed_with_changed_signature_gets_one_modify_job() -> common::TestResult {
+    let test_dir = TestDir::new("rename-changed")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, _embedder) = fake_engine(&test_dir, "fake/rename-changed")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let (root_id, root) = only_root(&engine)?;
+    let events = engine.index_control().subscribe();
+
+    std::fs::rename(root.join("renewal.txt"), root.join("edited.txt"))?;
+    write(&root.join("edited.txt"), &long_document(13))?;
+    watch_rename(
+        &engine,
+        &root_id,
+        &root.join("renewal.txt"),
+        &root.join("edited.txt"),
+    )?;
+
+    assert!(
+        wait_until(|| lanes_idle(&engine)
+            && coverage_complete(&engine, 1)
+            && engine
+                .file_id_for_test(&root_id, "edited.txt")
+                .is_ok_and(|id| id.is_some())),
+        "the edited file is indexed: {:?}",
+        status(&engine)
+    );
+    let fast = finished_jobs(&events)
+        .into_iter()
+        .filter(|(lane, _)| *lane == seeky_core::Lane::Fast)
+        .count();
+    assert_eq!(fast, 1, "one fast-lane job for the changed file");
+    assert_eq!(engine.file_id_for_test(&root_id, "renewal.txt")?, None);
+    assert_full_coverage(&engine);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R52: a changed extension re-extracts with the new format.
+#[test]
+fn rename_changing_extension_reextracts() -> common::TestResult {
+    let test_dir = TestDir::new("rename-ext")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, _embedder) = fake_engine(&test_dir, "fake/rename-ext")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let (root_id, root) = only_root(&engine)?;
+    let events = engine.index_control().subscribe();
+
+    std::fs::rename(root.join("renewal.txt"), root.join("renewal.md"))?;
+    watch_rename(
+        &engine,
+        &root_id,
+        &root.join("renewal.txt"),
+        &root.join("renewal.md"),
+    )?;
+
+    assert!(wait_for_row(&engine, &root_id, "renewal.md"));
+    assert!(coverage_complete(&engine, 1));
+    assert!(
+        finished_jobs(&events).iter().any(|(lane, outcome)| {
+            *lane == seeky_core::Lane::Fast
+                && matches!(outcome, seeky_core::JobOutcome::Done { passages, .. } if *passages > 0)
+        }),
+        "the file was extracted again"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R40, R42, R52: renamed to an extension the index does not take,
+// the file leaves the index.
+#[test]
+fn rename_to_unaccepted_extension_removes_the_file() -> common::TestResult {
+    let test_dir = TestDir::new("rename-unaccepted")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, _embedder) = fake_engine(&test_dir, "fake/rename-unaccepted")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let (root_id, root) = only_root(&engine)?;
+
+    std::fs::rename(root.join("renewal.txt"), root.join("renewal.seekyunknown"))?;
+    watch_rename(
+        &engine,
+        &root_id,
+        &root.join("renewal.txt"),
+        &root.join("renewal.seekyunknown"),
+    )?;
+
+    assert!(
+        wait_for_no_row(&engine, &root_id, "renewal.txt"),
+        "the old row left: {:?}",
+        status(&engine)
+    );
+    assert_eq!(
+        engine.file_id_for_test(&root_id, "renewal.seekyunknown")?,
+        None
+    );
+    assert!(!indexed_path_ends_with(&engine, "renewal.txt"));
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R52: a rename into an ignored folder removes the source.
+#[test]
+fn rename_into_ignored_path_removes_the_file() -> common::TestResult {
+    let test_dir = TestDir::new("rename-ignored")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, _embedder) = fake_engine(&test_dir, "fake/rename-ignored")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let (root_id, root) = only_root(&engine)?;
+
+    std::fs::create_dir_all(root.join("node_modules"))?;
+    std::fs::rename(
+        root.join("renewal.txt"),
+        root.join("node_modules").join("renewal.txt"),
+    )?;
+    watch_rename(
+        &engine,
+        &root_id,
+        &root.join("renewal.txt"),
+        &root.join("node_modules").join("renewal.txt"),
+    )?;
+
+    assert!(
+        wait_for_no_row(&engine, &root_id, "renewal.txt"),
+        "the old row left: {:?}",
+        status(&engine)
+    );
+    assert_eq!(
+        engine.file_id_for_test(&root_id, "node_modules/renewal.txt")?,
+        None
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R52: a rename over an indexed file replaces its row; the moved
+// row survives and nothing is embedded.
+#[test]
+fn rename_over_existing_indexed_path_replaces_it() -> common::TestResult {
+    let test_dir = TestDir::new("rename-over")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus.join("a.txt"), &long_document(3))?;
+    write(&corpus.join("b.txt"), &paragraph(42))?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/rename-over")?;
+    index_and_wait(&engine, &corpus, 2)?;
+    let (root_id, root) = only_root(&engine)?;
+    let a = engine.file_id_for_test(&root_id, "a.txt")?;
+    let embedded = embedder.passages();
+
+    std::fs::remove_file(root.join("b.txt"))?;
+    std::fs::rename(root.join("a.txt"), root.join("b.txt"))?;
+    engine.submit_watch_events_for_test(
+        &root_id,
+        vec![
+            TestWatchEvent::Remove(root.join("b.txt")),
+            TestWatchEvent::RenameFrom(root.join("a.txt")),
+            TestWatchEvent::RenameTo(root.join("b.txt")),
+        ],
+    )?;
+
+    assert!(
+        wait_until(|| lanes_idle(&engine) && coverage_complete(&engine, 1)),
+        "one file is left: {:?}",
+        status(&engine)
+    );
+    assert_eq!(engine.file_id_for_test(&root_id, "b.txt")?, a);
+    assert_eq!(engine.file_id_for_test(&root_id, "a.txt")?, None);
+    assert_eq!(embedder.passages(), embedded, "nothing is embedded");
     assert_full_coverage(&engine);
     engine.shutdown()?;
     Ok(())

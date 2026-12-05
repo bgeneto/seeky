@@ -14,12 +14,13 @@
 
 ## Current state
 
-- **Next:** S2.1: record the `notify` 9 rename shapes in Decisions, then
-  S2.2–S2.4 together (pairing in `collect_watch_changes`, scheduler
-  `Renamed` arm, `RenameFile` hardening, `RenamePrefix`); they land in one
-  commit because S2.2 alone would route folder renames to the old arm.
+- **Next:** S3.1: `WriteCommand::MoveFile` (reuse the writer's
+  `rename_file` helper with `Some(root_id)`) and store test
+  `move_file_updates_root_and_coverage`; then S3.2 cross-root pairing in
+  `process_watch_batch` (a `Remove` in root A and an `Upsert` in root B,
+  same name + ext + signature, exactly one candidate).
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-store --test cache_orphans` and `cargo test -p seeky-engine --test embedding_cache`
+- **Verify before continuing:** `cargo test -p seeky-engine --test embedding_cache` and `cargo test -p seeky-engine --lib rename`
 - **Notes for the next agent:** Read the "Context" evidence first; the live
   watcher never emits `ChangeKind::Renamed` today, so the R23 test
   (`rename_keeps_vectors`) only covers the scheduler's synthetic path. Before
@@ -273,16 +274,16 @@ from the previous `user_version`, run twice); property
 
 Gate: I5, I4; `cargo test --workspace`.
 
-- [ ] S2.1 Characterize `notify` 9 rename events per platform (file rename,
+- [x] S2.1 Characterize `notify` 9 rename events per platform (file rename,
   move to a sibling folder, folder rename) into fixtures for
   `collect_watch_changes` unit tests; record findings in Decisions
-- [ ] S2.2 Pair renames in `collect_watch_changes` (Both, Any/Other with two
+- [x] S2.2 Pair renames in `collect_watch_changes` (Both, Any/Other with two
   paths, adjacent From/To, tracker ids) into a watch-side `Rename`
-- [ ] S2.3 Scheduler `Renamed` arm and `RenameFile` hardening: ignored-path
+- [x] S2.3 Scheduler `Renamed` arm and `RenameFile` hardening: ignored-path
   handling in `process_watch_batch`, signature + `ext` check, destination
   overwrite deletion and `doc_id` update in `RenameFile`, job settlement and
   re-arm, fallback to remove plus accept
-- [ ] S2.4 `RenamePrefix` writer command (segment-boundary match, destination
+- [x] S2.4 `RenamePrefix` writer command (segment-boundary match, destination
   overwrite deletion, `doc_id` + OS `path` update, `touched` refresh) and
   folder rename handling (including settling old-prefix pending jobs)
 
@@ -413,6 +414,41 @@ pre-churn size.
   files (AGENTS.md §4.6) and are proposed in the PR description instead
 - Revert: renumber at merge if the other plan is abandoned
 
+### D3 — What `notify` 9 emits for renames (S2.1, 2026-12-05)
+
+- By: llm:claude-opus-5-5
+- Findings (from the `notify` 9 backends' source, recorded as the unit
+  fixtures in `engine.rs` tests):
+  - Windows (`ReadDirectoryChangesW`): `Modify(Name(From))` then
+    `Modify(Name(To))`, adjacent, one path each, no tracker; a folder rename
+    is the same pair for the folder only. A rename over an existing file
+    reports `Remove` of the target first.
+  - Linux (inotify): `From` and `To` with the same cookie as tracker, then a
+    synthesized `Both` with both paths and that tracker.
+  - macOS (FSEvents): single-path `Modify(Name(Any))` per endpoint, which
+    stays unpaired (falls back to removal plus create; reconcile pairs it).
+- Chosen: pair on `Both`/two-path `Any`, on tracker ids, and on adjacent
+  untracked `From`→`To`; a later plain event on either endpoint cancels the
+  pair; a rename chain collapses to its origin; a duplicate `Both` after a
+  tracked pair is ignored.
+- Revert: restore the old mapping (`Remove` + `Upsert`).
+
+### D4 — Re-arm only paths that had pending work; R23 tests tightened (2026-12-05)
+
+- By: llm:claude-opus-5-5
+- Options: re-arm every renamed path (the plan's text); re-arm only paths
+  whose old key had pending jobs
+- Chosen: re-arm only those. A path with no pending job is fully indexed;
+  its re-armed jobs would be signature-guard no-ops that still cost a
+  `JobFinished` per file and a cache lookup per passage. Paths with pending
+  work get it back at the new key, so nothing is lost.
+- `rename_keeps_vectors` and `move_keeps_vectors` waited for a cache hit,
+  which the old remove-plus-create path produced; with the row kept there is
+  no lookup at all, so they now wait for the new path to be searchable and
+  assert zero new hits. Their outcome assertions (no embedding, full
+  coverage, findable) are unchanged.
+- Revert: call `rearm_path` unconditionally.
+
 ## Log
 
 - 2026-12-05 — llm:claude-opus-5-5 — plan written after tracing deletion and
@@ -430,3 +466,4 @@ pre-churn size.
 - 2026-12-05 — llm:claude-opus-5-5 — S1.3: `delete_unit_vectors_tracked` records orphans for every non-`RemoveRoot` delete (file delete, `RemovePath`, re-chunk, OCR page replacement); test `vector_deletes_record_cache_orphans`.
 - 2026-12-05 — llm:claude-opus-5-5 — S1.4: `crates/seeky-store/src/cache_orphans.rs` (sweep, cursor-resumed backfill, indexed reference check), `WriteCommand::SweepCacheOrphans`, `ReadSnapshot::cache_sweep_pending`; `RemoveRoot` prunes through the same check (no full `vector_entries` scan) and clears orphan records; space GC drops orphan records of collected spaces. Tests: the six R51 store tests and the property test.
 - 2026-12-05 — llm:claude-opus-5-5 — S1.5: the scheduler sweeps orphans when the semantic lane idles (first after each finished reconcile, then at most hourly; up to 8 batches of 1,000 per tick, yielding to queries; skipped while reconcile walks); test `delete_then_create_within_grace_embeds_nothing` and unit `cache_sweep_runs_first_after_reconcile_and_hourly`.
+- 2026-12-05 — llm:claude-opus-5-5 — S2.1–S2.4: rename shapes recorded (D3); `collect_watch_changes` pairs renames (`WatchCoalescer`), `process_watch_batch` applies ignore rules per endpoint, the scheduler's `Renamed` arm keeps the row (`RenameFile` with destination-collision delete and `doc_id` update) or falls back, and `RenamePrefix` moves folders on segment boundaries; re-arm per D4. Tests: the three watcher unit tests, eight `embedding_cache` integration tests, store `renamed_ocr_file_keeps_ocr_rows`; SPEC-0007 v0.16 (R23 Implemented, R52 Partially implemented).

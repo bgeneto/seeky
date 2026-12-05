@@ -989,16 +989,7 @@ fn ingest_change(inner: &Arc<Inner>, change: FileChangeEvent) -> Result<(), Inde
             Ok(())
         }
         ChangeKind::Renamed { from } => {
-            // The old entry leaves the index first; the new path is a create.
-            remove_path(inner, &root, &from)?;
-            accept_path(
-                inner,
-                &root,
-                &change.rel_path,
-                JobTrigger::Watcher,
-                change.observed_at_ms,
-                None,
-            )
+            rename_path(inner, &root, &from, &change.rel_path, change.observed_at_ms)
         }
         ChangeKind::Created | ChangeKind::Modified => accept_path(
             inner,
@@ -1009,6 +1000,191 @@ fn ingest_change(inner: &Arc<Inner>, change: FileChangeEvent) -> Result<(), Inde
             None,
         ),
     }
+}
+
+/// R52: a watched rename inside one root. An unchanged file with the same
+/// extension keeps its row (`FileId`, passages, vectors, OCR rows) and costs
+/// no extraction and no embedding; anything else is a removal plus a create.
+fn rename_path(
+    inner: &Arc<Inner>,
+    root: &seeky_core::Root,
+    from: &RelPath,
+    to: &RelPath,
+    observed_at_ms: i64,
+) -> Result<(), IndexerError> {
+    let root_path = std::path::Path::new(&root.path);
+    let to_path = absolute_path(&root.path, to.as_str());
+    let Ok(metadata) = crate::indexer::local_metadata(root_path, &to_path) else {
+        // The destination is already gone: only the source leaves.
+        remove_path(inner, root, from)?;
+        return Ok(());
+    };
+    if metadata.is_dir() {
+        return rename_folder(inner, root, from, to, observed_at_ms);
+    }
+    if !path_accepted(inner, to) {
+        // R40/R42: renamed to an extension the index does not take.
+        remove_path(inner, root, from)?;
+        return Ok(());
+    }
+    let observed = FileSignature::from_metadata(&metadata);
+    let from_path = absolute_path(&root.path, from.as_str());
+    let (file, had_pending) = {
+        let snapshot = inner.store.read()?;
+        let unchanged = snapshot.document_signature(&from_path)? == Some(observed);
+        let file = snapshot
+            .file_id_by_rel_path(&root.id, from.as_str())?
+            .filter(|_| unchanged && same_extension(from, to));
+        let pending = snapshot.pending_job_paths_under(&root.id, from.as_str())?;
+        (file, pending.iter().any(|path| path == from.as_str()))
+    };
+    let Some(id) = file else {
+        remove_path(inner, root, from)?;
+        return accept_path(inner, root, to, JobTrigger::Watcher, observed_at_ms, None);
+    };
+    inner
+        .store
+        .writer()
+        .submit(WriteCommand::RenameFile {
+            id,
+            rel_path: to.as_str().to_string(),
+            path: to_path.to_string_lossy().to_string(),
+        })?
+        .wait()?;
+    // The old path's jobs end as vanished; its row has already moved.
+    remove_path(inner, root, from)?;
+    if had_pending {
+        rearm_path(inner, root, to, observed_at_ms, Some(observed))?;
+    }
+    Ok(())
+}
+
+/// R52: a watched folder rename inside one root. Every file row under the
+/// folder moves with it; files whose signature changed get a modify job, and
+/// files that still had work pending get it back at the new path.
+fn rename_folder(
+    inner: &Arc<Inner>,
+    root: &seeky_core::Root,
+    from: &RelPath,
+    to: &RelPath,
+    observed_at_ms: i64,
+) -> Result<(), IndexerError> {
+    let (moved, pending) = {
+        let snapshot = inner.store.read()?;
+        (
+            snapshot.file_rel_paths_under(&root.id, from.as_str())?,
+            snapshot.pending_job_paths_under(&root.id, from.as_str())?,
+        )
+    };
+    inner
+        .store
+        .writer()
+        .submit(WriteCommand::RenamePrefix {
+            root_id: root.id.clone(),
+            from: from.as_str().to_string(),
+            to: to.as_str().to_string(),
+        })?
+        .wait()?;
+    remove_path(inner, root, from)?;
+    let pending: std::collections::HashSet<String> = pending.into_iter().collect();
+    for old in moved {
+        let Some(new) = rebase_rel_path(&old, from.as_str(), to.as_str()) else {
+            continue;
+        };
+        let new = RelPath(new);
+        if pending.contains(&old) {
+            rearm_path(inner, root, &new, observed_at_ms, None)?;
+        } else {
+            accept_path(inner, root, &new, JobTrigger::Watcher, observed_at_ms, None)?;
+        }
+    }
+    // Files the store did not hold yet (a new file in the moved folder).
+    let to_path = absolute_path(&root.path, to.as_str());
+    for file in crate::indexer::scan_root(&to_path) {
+        let rel = rel_path_of(std::path::Path::new(&root.path), &file);
+        let known = inner
+            .store
+            .read()?
+            .file_id_by_rel_path(&root.id, rel.as_str())?
+            .is_some();
+        if !known {
+            accept_path(inner, root, &rel, JobTrigger::Watcher, observed_at_ms, None)?;
+        }
+    }
+    Ok(())
+}
+
+/// `old` moved from under `from` to under `to`, on a path-segment boundary.
+fn rebase_rel_path(old: &str, from: &str, to: &str) -> Option<String> {
+    if old == from {
+        return Some(to.to_string());
+    }
+    let rest = old.strip_prefix(from)?.strip_prefix('/')?;
+    Some(format!("{to}/{rest}"))
+}
+
+/// Whether the ingress gate takes this path (SPEC-0007-R40).
+fn path_accepted(inner: &Arc<Inner>, rel_path: &RelPath) -> bool {
+    match super::ingress::class_of_rel_path(rel_path.as_str()) {
+        None => false,
+        Some(super::ingress::FileClass::Code) => inner.code_indexing.load(Ordering::Acquire),
+        Some(_) => true,
+    }
+}
+
+/// Whether a rename kept the normalized extension, so the stored extraction
+/// still matches the format (SPEC-0007-R52).
+fn same_extension(from: &RelPath, to: &RelPath) -> bool {
+    let ext = |path: &RelPath| {
+        std::path::Path::new(path.as_str())
+            .extension()
+            .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+    };
+    ext(from) == ext(to)
+}
+
+/// Enqueue one path's jobs again after a rename moved its pending work: the
+/// fast lane's signature guard makes its job a no-op, and the semantic lane
+/// embeds only what the cache misses.
+fn rearm_path(
+    inner: &Arc<Inner>,
+    root: &seeky_core::Root,
+    rel_path: &RelPath,
+    observed_at_ms: i64,
+    observed: Option<FileSignature>,
+) -> Result<(), IndexerError> {
+    if !path_accepted(inner, rel_path) {
+        return Ok(());
+    }
+    let jobs = {
+        let snapshot = inner.store.read()?;
+        let band = band_for_change(
+            JobTrigger::Watcher,
+            observed_at_ms,
+            observed.map(|signature| signature.modified_ns / 1_000_000),
+            observed.map(|signature| signature.size),
+        );
+        new_jobs(
+            inner,
+            &snapshot,
+            &root.id,
+            rel_path,
+            JobTrigger::Watcher,
+            band,
+        )?
+    };
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    for job in &jobs {
+        inner.control.uncancel(&JobKey::of_new(job));
+    }
+    inner
+        .store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(jobs))?
+        .wait()?;
+    Ok(())
 }
 
 /// One accepted change: stat, compare the committed signature, enqueue.

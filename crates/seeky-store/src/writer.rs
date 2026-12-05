@@ -117,6 +117,18 @@ pub enum WriteCommand {
         /// New absolute path.
         path: String,
     },
+    /// Move every file row under one folder to a new folder of the same root,
+    /// keeping each `FileId` (SPEC-0007-R52). Rows already under the
+    /// destination are deleted first. Matching is on path-segment boundaries,
+    /// so renaming `foo` never touches `foo2`.
+    RenamePrefix {
+        /// Owning root.
+        root_id: RootId,
+        /// Root-relative folder before the rename, `/`-separated.
+        from: String,
+        /// Root-relative folder after the rename, `/`-separated.
+        to: String,
+    },
     /// Enqueue durable jobs, coalescing onto the `(root, path, lane,
     /// generation)` key (SPEC-0007-R9).
     EnqueueJobs(Vec<NewJob>),
@@ -859,26 +871,27 @@ fn apply_one(
             }
             Ok(())
         }
-        WriteCommand::RenameFile { id, rel_path, path } => {
-            // SPEC-0007-R23/R28: a rename updates the path, the title, and the
-            // filename entry; the passages and vectors stay with the row.
-            let title = std::path::Path::new(path)
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("Untitled");
-            let ext = std::path::Path::new(path)
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            conn.execute(
-                "UPDATE files SET rel_path = ?1, path = ?2, title = ?3, ext = ?4 WHERE id = ?5",
-                params![rel_path, path, title, ext, id.0],
-            )
-            .map_err(sqlite_to_store_error)?;
-            touched.insert(id.0);
-            Ok(())
-        }
+        WriteCommand::RenameFile { id, rel_path, path } => rename_file(
+            conn,
+            *id,
+            None,
+            rel_path,
+            path,
+            touched,
+            touched_vectors,
+            outbox,
+            delta,
+        ),
+        WriteCommand::RenamePrefix { root_id, from, to } => rename_prefix(
+            conn,
+            root_id,
+            from,
+            to,
+            touched,
+            touched_vectors,
+            outbox,
+            delta,
+        ),
         WriteCommand::CommitEmbeddings {
             generation,
             entries,
@@ -1041,6 +1054,153 @@ fn apply_one(
             prune_missing(conn, root_id, keep, touched, touched_vectors, outbox, delta)
         }
     }
+}
+
+/// File rows of one root at `rel_path` or below it on a segment boundary.
+fn files_under_rel_path(
+    conn: &Connection,
+    root_id: &str,
+    rel_path: &str,
+) -> Result<Vec<(i64, String)>> {
+    // In SQLite's binary collation the character after '/' is '0', so
+    // `[rel/, rel0)` is exactly the paths below `rel` (`foo2` is outside).
+    let descendants = format!("{rel_path}/");
+    let descendants_end = format!("{rel_path}0");
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT id, rel_path FROM files WHERE root_id = ?1 AND rel_path = ?2
+             UNION ALL
+             SELECT id, rel_path FROM files
+             WHERE root_id = ?1 AND rel_path >= ?3 AND rel_path < ?4",
+        )
+        .map_err(sqlite_to_store_error)?;
+    statement
+        .query_map(
+            params![root_id, rel_path, descendants, descendants_end],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
+/// `RenamePrefix` (SPEC-0007-R52): clear the destination, then move every
+/// row under `from` to the same place under `to`.
+#[allow(clippy::too_many_arguments)]
+fn rename_prefix(
+    conn: &Connection,
+    root_id: &str,
+    from: &str,
+    to: &str,
+    touched: &mut BTreeSet<i64>,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
+) -> Result<()> {
+    if from.is_empty() || to.is_empty() || from == to {
+        return Ok(());
+    }
+    let root_path = db::root_path(conn, root_id)?;
+    let moving = files_under_rel_path(conn, root_id, from)?;
+    let moving_ids: BTreeSet<i64> = moving.iter().map(|(id, _)| *id).collect();
+    for (id, _) in files_under_rel_path(conn, root_id, to)? {
+        if !moving_ids.contains(&id) {
+            delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
+        }
+    }
+    for (id, old) in moving {
+        let rest = if old == from {
+            ""
+        } else {
+            match old
+                .strip_prefix(from)
+                .and_then(|rest| rest.strip_prefix('/'))
+            {
+                Some(rest) => rest,
+                None => continue,
+            }
+        };
+        let rel_path = if rest.is_empty() {
+            to.to_string()
+        } else {
+            format!("{to}/{rest}")
+        };
+        let mut path = std::path::PathBuf::from(&root_path);
+        path.extend(
+            rel_path
+                .split('/')
+                .filter(|component| !component.is_empty()),
+        );
+        rename_file(
+            conn,
+            FileId(id),
+            None,
+            &rel_path,
+            &path.to_string_lossy(),
+            touched,
+            touched_vectors,
+            outbox,
+            delta,
+        )?;
+    }
+    Ok(())
+}
+
+/// Point one file row at a new path, keeping its `FileId`, passages, vectors,
+/// and OCR rows (SPEC-0007-R23, R28, R52). A row already at the destination
+/// (a rename over an indexed file) is deleted first, releasing its cache keys
+/// as orphans; `doc_id` follows the path hash so a new file at the old path
+/// never collides on `files.doc_id`. `root_id`, when given, moves the row to
+/// another root (SPEC-0007-R52 cross-root move).
+#[allow(clippy::too_many_arguments)]
+fn rename_file(
+    conn: &Connection,
+    id: FileId,
+    root_id: Option<&str>,
+    rel_path: &str,
+    path: &str,
+    touched: &mut BTreeSet<i64>,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
+) -> Result<()> {
+    let doc_id = crate::hash_key(path.as_bytes());
+    let colliding: Vec<i64> = {
+        let mut statement = conn
+            .prepare_cached("SELECT id FROM files WHERE (path = ?1 OR doc_id = ?2) AND id != ?3")
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(params![path, doc_id, id.0], |row| row.get(0))
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    for other in colliding {
+        delete_file(conn, other, touched, touched_vectors, outbox, delta)?;
+    }
+    let file_path = std::path::Path::new(path);
+    let title = file_path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("Untitled");
+    let ext = file_path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let changed = conn
+        .execute(
+            "UPDATE files SET root_id = COALESCE(?1, root_id), rel_path = ?2, path = ?3,
+                    doc_id = ?4, title = ?5, ext = ?6
+             WHERE id = ?7",
+            params![root_id, rel_path, path, doc_id, title, ext, id.0],
+        )
+        .map_err(sqlite_to_store_error)?;
+    if changed == 0 {
+        return Err(StoreError::NotFound(EntityKind::File));
+    }
+    touched.insert(id.0);
+    Ok(())
 }
 
 /// Free bytes when `generation` is a `building` one and the volume is below
