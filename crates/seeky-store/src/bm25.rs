@@ -22,6 +22,7 @@ use seeky_core::Bm25Parameters;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 /// One term of a decomposed FTS5 expression.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -107,18 +108,16 @@ pub(crate) fn prune_high_df_or_query<'a>(
         text: Cow::Borrowed(query),
         pruned_terms: 0,
     };
-    // `terms` is the eligibility gate: it rejects AND/NOT/NEAR, column
-    // filters, nested expressions, and quoted multi-word phrases.
-    if terms(query).is_none() {
-        return borrowed;
-    }
-    let parts: Vec<&str> = query.split(" OR ").collect();
-    if parts.len() < 2 {
-        return borrowed;
-    }
-    let mut kept: Vec<&str> = Vec::with_capacity(parts.len());
+    // Eligibility and pruning share one pass: each ` OR ` part is parsed and
+    // folded exactly once. The expression is eligible only when it has at
+    // least two parts and every part is a quoted single term (`"t"` or
+    // `"t"*`), which rejects AND/NOT/NEAR, column filters, nested expressions,
+    // and quoted multi-word phrases.
+    let mut kept: Vec<&str> = Vec::new();
     let mut pruned_terms = 0_usize;
-    for part in parts {
+    let mut part_count = 0_usize;
+    for part in query.split(" OR ") {
+        part_count = part_count.saturating_add(1);
         let Some(term) = parse_part(part) else {
             return borrowed;
         };
@@ -130,7 +129,7 @@ pub(crate) fn prune_high_df_or_query<'a>(
             kept.push(part);
         }
     }
-    if pruned_terms == 0 || kept.is_empty() {
+    if part_count < 2 || pruned_terms == 0 || kept.is_empty() {
         return borrowed;
     }
     PrunedQuery {
@@ -177,15 +176,6 @@ fn fold_token(token: &str) -> String {
         folded.push(mapped);
     }
     folded
-}
-
-fn is_combining_mark(character: char) -> bool {
-    matches!(character as u32,
-        0x0300..=0x036F
-        | 0x1AB0..=0x1AFF
-        | 0x1DC0..=0x1DFF
-        | 0x20D0..=0x20FF
-        | 0xFE20..=0xFE2F)
 }
 
 /// Count one decomposed term's occurrences in a passage.

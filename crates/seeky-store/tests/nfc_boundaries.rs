@@ -5,6 +5,35 @@ mod common;
 use common::{TestDir, TestResult};
 
 #[test]
+fn nfd_parent_folder_matches_nfc_filename_query() -> TestResult {
+    let dir = TestDir::new()?;
+    let store = common::open(&dir)?;
+    let root_path = dir.join("corpus");
+    let nfd_folder = "Relato\u{301}rio";
+    let folder = root_path.join(nfd_folder);
+    std::fs::create_dir_all(&folder)?;
+    let root = common::add_root(&store, &root_path)?;
+    let path = folder.join("budget.txt");
+    common::write_file(&store, &root, &path, "budget", "Conteudo anual.")?;
+
+    let snapshot = store.read()?;
+    let id = snapshot
+        .file_id_by_rel_path(&root, &format!("{nfd_folder}/budget.txt"))?
+        .expect("the file row");
+    let nfc_hits = common::filename_file_ids(&snapshot, "Relatório", 10)?;
+    assert_eq!(
+        nfc_hits,
+        vec![id.0],
+        "the NFC query finds the NFD parent folder through files.path"
+    );
+    let nfd_hits = common::filename_file_ids(&snapshot, "Relato\u{301}rio", 10)?;
+    assert_eq!(nfd_hits, vec![id.0]);
+
+    store.shutdown()?;
+    Ok(())
+}
+
+#[test]
 fn nfd_filename_matches_nfc_query_and_preserves_os_path() -> TestResult {
     let dir = TestDir::new()?;
     let store = common::open(&dir)?;

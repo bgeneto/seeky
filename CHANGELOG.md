@@ -69,10 +69,10 @@ lines, the oldest released versions move to
   stops the ghost-writer hint and keeps the native text cursor and static
   placeholder visible; the rotating hint resumes when the empty field loses
   focus.
-- NFD-decomposed file names, OCR passages, and custom-BM25 passage tokens now
-  normalize to NFC at the store and OCR boundaries, so they match their NFC
-  query forms without changing the exact OS path used to open the file
-  ([ADR-0070](docs/adr/0070-query-time-high-df-lexical-pruning.md)).
+- NFD-decomposed file names, parent folders, OCR passages, and custom-BM25
+  passage tokens now normalize to NFC at the store and OCR boundaries, so they
+  match their NFC query forms without changing the exact OS path used to open
+  the file ([ADR-0070](docs/adr/0070-query-time-high-df-lexical-pruning.md)).
 - The external vector index now compacts at 16 segments, reuses one mmap
   snapshot per manifest, publishes the manifest before removing old payloads,
   and streams compaction/rebuild instead of buffering the corpus. Outbox
