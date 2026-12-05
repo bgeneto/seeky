@@ -33,4 +33,9 @@ lines, the oldest released versions move to
   are in `docs/archive/changelog/`.
 - ADR-0060 (wall-clock OCR pass budget) and ADR-0061 (stable speed-test
   median; a tie keeps CPU) accepted, with SPEC-0007 v0.13, SPEC-0009 v0.7,
-  SPEC-0012 v0.11, and SPEC-0014 v0.18; implementation follows in Waves 2–5.
+  SPEC-0012 v0.11, and SPEC-0014 v0.18; implementation follows in Waves 2-5.
+- OCR passes commit about every 10 s and resume without re-rendering committed
+  pages; OCR backfill runs behind text embedding. The footer reports the real
+  indexing state, the Folders lane shows the OCR page or embedding window, and
+  the speed test reports a per-component winner with a tie reading "about the
+  same" ([plan](docs/plans/2026-12-04-indexing-ocr-and-provider-speed/plan.md)).

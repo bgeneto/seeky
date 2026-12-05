@@ -9,17 +9,17 @@
 
 ## Current state
 
-- **Next:** S3.7 (queue the RTX 3090 repeatability check, the `hw-tests`
-  OCR probe run, and the end-to-end OCR reload; add the shared-file rows for
-  the Wave 3 PR), then S4.5 (the ADR-0060 before/after `seeky-bench` report
-  on the image-only PDF set; the default values stay provisional until it
-  lands). Waves 4 and 5 are merged; only S3.7 and S4.5 remain open.
-- **Wave 3 PR (after S3.7):** it must carry the shared-file edits for the
-  merger (AGENTS.md §4.6): the SPEC-0012 index row (0.11; R49 Superseded, R55
-  implemented), a `CHANGELOG.md` line, and the S3.7 hardware items in
-  `maintainer-queue.md` (the RTX 3090 five-run repeatability check, the
-  `hw-tests` OCR probe run, and the end-to-end OCR reload with an installed
-  pack that D25 records as having no hardware-free seam).
+- **Next:** S4.5 (the ADR-0060 before/after `seeky-bench` report on the
+  image-only PDF set; the default values stay provisional until it lands).
+  S3.7 is done: the hardware checks, the spec rows, the changelog line, and
+  the maintainer-queue item are on this branch. Waves 4 and 5 are merged;
+  S4.5 is the last open step.
+- **Wave 3 PR (after S3.7):** the shared-file edits are carried on this
+  branch: the SPEC-0007/0009/0012/0014 index rows and requirement status
+  cells, the `CHANGELOG.md` line, and the combined OCR/provider hardware
+  item in `maintainer-queue.md` (the live two-root restart, the RTX 3090
+  five-run repeatability check, the `hw-tests` OCR probe run, the end-to-end
+  OCR reload, and the status bar in both themes × locales).
 - **Work in progress:** S3.1-S3.6 are complete; S3.5 added the in-memory
   benchmark quiesce (lanes stop claiming, an embedding job stops between
   windows, an OCR pass keeps its finished pages as a counted partial, and a
@@ -379,7 +379,7 @@ a database escalated by earlier builds is repaired once.
 - [x] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font (provenance per WS-3 item 2) and the 10-line warmup check.
 - [x] S3.5 `BenchmarkQuiesceGuard`: lanes stop claiming, OCR stops between pages as a counted partial (commits the pages done), embedding yields between windows; `benchmark_contended` on timeout.
 - [x] S3.6 Structured per-component speed-test log line; Settings breakdown copy and "about the same" for ties, en/pt.
-- [ ] S3.7 Queue the RTX 3090 repeatability check (5 back-to-back runs) and the `hw-tests` OCR probe run for the maintainer.
+- [x] S3.7 Queue the RTX 3090 repeatability check (5 back-to-back runs) and the `hw-tests` OCR probe run for the maintainer.
 
 **Acceptance:** OCR selects WebGPU under `Auto` when measured faster
 outside the tie band, with no `NotMeasured` or `WorkloadSplit` refusal; a
@@ -1043,3 +1043,10 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
   `speed_test_runs_contended_after_the_wait_bound`, and
   `ocr_pass_commits_completed_pages_when_benchmark_guard_is_taken`; engine
   lib 182, `ocr_scheduling` 36, clippy green. Next: S3.7 and S4.5.
+- 2026-12-04 - deepseek-v4.1-flash-fast - S3.7: queued the combined
+  OCR/provider hardware item in `maintainer-queue.md` (live two-root restart,
+  five RTX 3090 speed-test runs, the `hw-tests` OCR probe, the end-to-end OCR
+  reload, and the status bar in both themes × locales) and carried the
+  shared-file rows on this branch: SPEC-0007 R46–R49, SPEC-0009 R32–R34,
+  SPEC-0012 R55–R60, and SPEC-0014 R101–R102 read Implemented; the specs
+  index and the changelog line are updated. Next: S4.5.
