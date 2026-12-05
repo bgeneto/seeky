@@ -1389,3 +1389,47 @@ fn unscoped_refusal_omits_scope_in_json() {
         scoped
     );
 }
+
+#[test]
+fn overall_winner_is_not_webgpu_when_all_components_tie() {
+    // Both components have medians > 1.25x faster on WebGPU, but overlapping
+    // IQR spreads cause every component's individual verdict to be Tie.
+    let cpu = ProbeTiming {
+        median_ms: 100.0,
+        spread: Some(MetricSpread {
+            p25: 50.0,
+            p75: 150.0,
+        }),
+        samples: 5,
+        capped: false,
+    };
+    let gpu = ProbeTiming {
+        median_ms: 70.0,
+        spread: Some(MetricSpread {
+            p25: 40.0,
+            p75: 90.0,
+        }),
+        samples: 5,
+        capped: false,
+    };
+    let report = summarize_provider_benchmark(
+        &[
+            (BenchmarkComponentKind::Embedder, cpu, Some(gpu)),
+            (BenchmarkComponentKind::Reranker, cpu, Some(gpu)),
+        ],
+        0.25,
+        500,
+    );
+    assert!(
+        report
+            .components
+            .iter()
+            .all(|component| component.winner == BenchmarkWinner::Tie),
+        "each component should be Tie due to overlapping IQR"
+    );
+    assert_ne!(
+        report.winner,
+        BenchmarkWinner::WebGpu,
+        "overall report must not headline WebGpu when zero components won WebGpu"
+    );
+}

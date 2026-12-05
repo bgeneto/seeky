@@ -232,82 +232,114 @@ impl Measurement {
     }
 }
 
-/// The nearest-rank percentile of `samples`, which the caller has sorted.
+/// Linearly interpolated percentile of `samples`, which the caller has sorted.
+///
+/// Linear interpolation ensures 3-sample probes (`[a, b, c]`) include `c` in
+/// `p75` instead of collapsing `p75 == p50 == b`.
 fn percentile(samples: &[u64], percent: u32) -> f64 {
     if samples.is_empty() {
         return 0.0;
     }
-    let rank = (samples.len() - 1) as u64 * u64::from(percent) / 100;
-    let index = usize::try_from(rank).unwrap_or(0).min(samples.len() - 1);
-    samples[index] as f64
+    let pos = (samples.len() - 1) as f64 * f64::from(percent) / 100.0;
+    let lo = (pos.floor() as usize).min(samples.len() - 1);
+    let hi = (pos.ceil() as usize).min(samples.len() - 1);
+    let frac = pos - lo as f64;
+    samples[lo] as f64 * (1.0 - frac) + samples[hi] as f64 * frac
 }
 
-/// Time `f` the way ADR-0061 requires: a warmup that clears the GPU clock ramp
-/// and the pipeline compile, then enough samples for a median that one spike
-/// cannot move, all under the spec's time caps.
-///
-/// `now_ms` is the monotonic clock, injected so a test can make a spike or a
-/// budget cap deterministic without sleeping.
-fn measure_median_ms<E>(
+/// Time `f` in microseconds the way ADR-0061 requires, optionally starting with
+/// `initial_warmup_runs` already completed since `warmup_started_us`.
+fn measure_median_us<E>(
     spec: &MeasureSpec,
-    mut now_ms: impl FnMut() -> u64,
+    mut now_us: impl FnMut() -> u64,
+    warmup_started_us: u64,
+    initial_warmup_runs: u32,
     mut f: impl FnMut() -> std::result::Result<(), E>,
 ) -> Option<Measurement> {
+    let min_warmup_us = spec.min_warmup_ms.saturating_mul(1_000);
+    let max_warmup_us = spec.max_warmup_ms.saturating_mul(1_000);
+    let min_measure_us = spec.min_measure_ms.saturating_mul(1_000);
+    let max_measure_us = spec.max_measure_ms.saturating_mul(1_000);
+
     // Warmup: at least `min_warmup_runs`, then until `min_warmup_ms`, and never
     // past `max_warmup_ms`.
-    let warmup_started = now_ms();
-    let mut runs = 0_u32;
+    let mut runs = initial_warmup_runs;
     loop {
-        f().ok()?;
-        runs = runs.saturating_add(1);
-        let elapsed = now_ms().saturating_sub(warmup_started);
-        if (runs >= spec.min_warmup_runs && elapsed >= spec.min_warmup_ms)
-            || elapsed >= spec.max_warmup_ms
+        let elapsed = now_us().saturating_sub(warmup_started_us);
+        if runs > 0
+            && ((runs >= spec.min_warmup_runs && elapsed >= min_warmup_us)
+                || elapsed >= max_warmup_us)
         {
             break;
         }
+        f().ok()?;
+        runs = runs.saturating_add(1);
     }
 
     // Measurement: stop at `max_samples`, or once the sample and time targets
     // are both met, but never before three samples.
-    let measure_started = now_ms();
+    let measure_started = now_us();
     let mut samples: Vec<u64> = Vec::new();
     let mut capped = false;
     loop {
-        let started = now_ms();
+        let started = now_us();
         f().ok()?;
-        let finished = now_ms();
+        let finished = now_us();
         samples.push(finished.saturating_sub(started));
         let count = u32::try_from(samples.len()).unwrap_or(u32::MAX);
         let elapsed = finished.saturating_sub(measure_started);
         if count >= spec.max_samples {
             break;
         }
-        if count >= 3 && elapsed >= spec.max_measure_ms {
+        if count >= 3 && elapsed >= max_measure_us {
             capped = count < spec.max_samples;
             break;
         }
-        if count >= spec.min_samples.max(3) && elapsed >= spec.min_measure_ms {
+        if count >= spec.min_samples.max(3) && elapsed >= min_measure_us {
             break;
         }
     }
     samples.sort_unstable();
     Some(Measurement {
-        median_ms: percentile(&samples, 50),
-        p25_ms: percentile(&samples, 25),
-        p75_ms: percentile(&samples, 75),
+        median_ms: percentile(&samples, 50) / 1_000.0,
+        p25_ms: percentile(&samples, 25) / 1_000.0,
+        p75_ms: percentile(&samples, 75) / 1_000.0,
         samples: u32::try_from(samples.len()).unwrap_or(u32::MAX),
         capped,
     })
 }
 
-/// `measure_median_ms` on the process clock.
+/// Time `f` the way ADR-0061 requires on an injected millisecond clock.
+#[cfg(test)]
+fn measure_median_ms<E>(
+    spec: &MeasureSpec,
+    mut now_ms: impl FnMut() -> u64,
+    f: impl FnMut() -> std::result::Result<(), E>,
+) -> Option<Measurement> {
+    let warmup_started_us = now_ms().saturating_mul(1_000);
+    measure_median_us(
+        spec,
+        || now_ms().saturating_mul(1_000),
+        warmup_started_us,
+        0,
+        f,
+    )
+}
+
+/// `measure_median_us` on the process clock (microsecond resolution so fast
+/// sub-millisecond probes never truncate to `0.0 ms`).
 fn measure<E>(
     spec: &MeasureSpec,
     f: impl FnMut() -> std::result::Result<(), E>,
 ) -> Option<Measurement> {
     let started = Instant::now();
-    measure_median_ms(spec, || started.elapsed().as_millis() as u64, f)
+    measure_median_us(
+        spec,
+        || u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+        0,
+        0,
+        f,
+    )
 }
 
 /// The probe spec for the shipped components.
@@ -428,6 +460,7 @@ fn measure_ocr_probe(
     spec: &MeasureSpec,
     mut recognize: impl FnMut() -> std::result::Result<OcrPageText, InferError>,
 ) -> Option<(Measurement, u32)> {
+    let started = Instant::now();
     let lines = match recognize() {
         Ok(page) if page.lines.len() >= OCR_PROBE_MIN_LINES => {
             tracing::info!(
@@ -454,7 +487,15 @@ fn measure_ocr_probe(
             return None;
         }
     };
-    measure(spec, || recognize().map(|_| ())).map(|measured| (measured, lines))
+    // The validation call above already served as warmup run 1 within `max_warmup_ms`.
+    measure_median_us(
+        spec,
+        || u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+        0,
+        1,
+        || recognize().map(|_| ()),
+    )
+    .map(|measured| (measured, lines))
 }
 
 /// A measurement-purpose load: it reports no `ProviderSelected` (R50).
@@ -1117,6 +1158,51 @@ mod tests {
         assert_eq!(gpu.max_pair_tokens, 192);
         assert_eq!(cpu.max_pairs, RERANK_PROBE_PAIRS);
         assert_eq!(gpu.max_pairs, RERANK_PROBE_PAIRS);
+    }
+
+    #[test]
+    fn sub_millisecond_probe_does_not_truncate_to_zero_ms() {
+        let clock = std::cell::Cell::new(0_u64);
+        let spec = MeasureSpec {
+            min_warmup_runs: 1,
+            min_warmup_ms: 0,
+            max_warmup_ms: 100,
+            min_samples: 3,
+            min_measure_ms: 0,
+            max_samples: 3,
+            max_measure_ms: 100,
+        };
+        // Simulate a 400-microsecond probe (0.4 ms): whole-ms truncation would
+        // have produced 0.0 ms and triggered a false CPU win.
+        let measured = measure_median_us(
+            &spec,
+            || clock.get(),
+            0,
+            0,
+            || -> std::result::Result<(), ()> {
+                clock.set(clock.get() + 400);
+                Ok(())
+            },
+        )
+        .expect("sub-millisecond measurement");
+        assert!(
+            (measured.median_ms() - 0.4).abs() < 1e-6,
+            "expected 0.4 ms, got {}",
+            measured.median_ms()
+        );
+        assert!(measured.p25_ms() > 0.0 && measured.p75_ms() > 0.0);
+    }
+
+    #[test]
+    fn three_sample_percentile_includes_upper_sample_in_p75() {
+        let samples = [10_u64, 20, 40];
+        assert!((percentile(&samples, 25) - 15.0).abs() < 1e-9);
+        assert!((percentile(&samples, 50) - 20.0).abs() < 1e-9);
+        assert!(
+            (percentile(&samples, 75) - 30.0).abs() < 1e-9,
+            "3-sample p75 must interpolate between samples[1]=20 and samples[2]=40, got {}",
+            percentile(&samples, 75)
+        );
     }
 }
 
