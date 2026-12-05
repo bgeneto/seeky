@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.1: add `TextEmbedder::release_indexing_session()` as a default no-op in `crates/seeky-core/src/infer.rs`, document it as indexing-only, and add `default_indexing_session_release_is_a_noop`.
+- **Next:** S2.2: store the indexing `SessionSpec` and a rebuild closure in `OrtTextEmbedder`; make the indexing session a releasable slot; implement `release_indexing_session` and lazy rebuild; add the three S2.2 tests.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check` and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:** This plan was written at `86e3abd` and revised on 2026-12-05 per maintainer direction to (1) raise R3 and the default memory ceiling from 1.5 GB to 1.75 GB (`1_750_000_000` bytes) alongside the relief fix, (2) latch the 80 %/70 % soft band across a pressure pause until a loaded indexing window completes below 70 %, and (3) release any loaded OCR session immediately in `on_memory_pressure`. Do not implement before the plan and Wave 1 records are approved.
@@ -110,7 +110,7 @@ The current code explains both halves:
 
 ### Wave 2 — A releasable indexing session in `seeky-infer`
 
-- [ ] S2.1 Add `TextEmbedder::release_indexing_session()` as a default no-op in `crates/seeky-core/src/infer.rs`, documented as indexing-only and safe to call when no session is loaded; add a unit `default_indexing_session_release_is_a_noop` and make every fake compile.
+- [x] S2.1 Add `TextEmbedder::release_indexing_session()` as a default no-op in `crates/seeky-core/src/infer.rs`, documented as indexing-only and safe to call when no session is loaded; add a unit `default_indexing_session_release_is_a_noop` and make every fake compile.
 - [ ] S2.2 Store the indexing `SessionSpec` and a rebuild closure in `OrtTextEmbedder`; change the indexing field to a releasable slot; implement `release_indexing_session` to drop the runner and `embed_passages` to rebuild lazily with the same model, variant, fallback wrapper, fallback state, and input recipe, with the provider selected for the indexing workload under the current hint, without re-running parity. Tests: `indexing_session_release_rebuilds_lazily`, `indexing_session_rebuild_keeps_provider_and_spec`, `query_session_survives_indexing_release`.
 - [ ] S2.3 Make `apply_governor_hint` rebuild the indexing session when the thread limits change, using the stored factory, instead of only updating `SessionLimits` bookkeeping. This is required for the full-speed path and removes the misleading "rebuild lazily" comment. Test: `governor_hint_change_rebuilds_the_indexing_session_with_new_threads`.
 - [ ] S2.4 Test release during an active batch with a fake session parked on a barrier (no sleeps): `release_during_an_active_batch_defers_until_the_run_returns`; the release must not deadlock and must not drop a session mid-run.
@@ -225,3 +225,4 @@ The current code explains both halves:
 - 2026-12-05 — deepseek-v4.1-flash-fast — S1.3 done: SPEC-0005 v1.3 adds R31 (releasable indexing session, lazy rebuild, query resident), the trait sketch, §6.1 row, R3 and risk R-a; R31 is Open. Next: S1.4 records review.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S1.5 done (before S1.4 so the review sees every R3 row): SPEC-0006/0008/0010/0012 now quote R3 ≤ 1.75 GB and link ADR-0064; SPEC-0012 v0.13 records the R25 value change. Next: S1.4 review.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S1.4 done: separate-session review returned B1–B3; fixed R50's pause/latch split, qualified the provider rule and dropped S3.4 (D6), and repaired the SPEC-0012 changelog/version and ADR links. ADR-0064, SPEC-0007 v0.14, and SPEC-0005 v1.3 are Accepted with R50/R31 Open; same-model-family limitation recorded. Next: S2.1 trait stub.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S2.1 done: `TextEmbedder::release_indexing_session()` default no-op + `default_indexing_session_release_is_a_noop`; all existing fakes compile. Next: S2.2 releasable indexing slot.
