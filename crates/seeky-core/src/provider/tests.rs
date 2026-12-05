@@ -1223,9 +1223,22 @@ fn measurement_record_is_keyed_by_tuple() {
 
 #[test]
 fn summarize_provider_benchmark_weights_geometric_mean_and_renormalizes() {
+    fn timing(median_ms: f64) -> ProbeTiming {
+        ProbeTiming {
+            median_ms,
+            spread: None,
+            samples: 5,
+            capped: false,
+        }
+    }
+
     // Embedder only: weight renormalizes to 1.0, 5.0x -> WebGpu winner.
     let embed_only = summarize_provider_benchmark(
-        &[(BenchmarkComponentKind::Embedder, 50.0, Some(10.0))],
+        &[(
+            BenchmarkComponentKind::Embedder,
+            timing(50.0),
+            Some(timing(10.0)),
+        )],
         0.15,
         250,
     );
@@ -1236,8 +1249,16 @@ fn summarize_provider_benchmark_weights_geometric_mean_and_renormalizes() {
     // Slow iGPU (0.5x on embedder, 0.7x on OCR) -> Cpu winner.
     let slow_igpu = summarize_provider_benchmark(
         &[
-            (BenchmarkComponentKind::Embedder, 40.0, Some(80.0)),
-            (BenchmarkComponentKind::Ocr, 14.0, Some(20.0)),
+            (
+                BenchmarkComponentKind::Embedder,
+                timing(40.0),
+                Some(timing(80.0)),
+            ),
+            (
+                BenchmarkComponentKind::Ocr,
+                timing(14.0),
+                Some(timing(20.0)),
+            ),
         ],
         0.15,
         300,
@@ -1247,17 +1268,91 @@ fn summarize_provider_benchmark_weights_geometric_mean_and_renormalizes() {
 
     // Within 15% margin -> Tie.
     let tie = summarize_provider_benchmark(
-        &[(BenchmarkComponentKind::Embedder, 100.0, Some(95.0))],
+        &[(
+            BenchmarkComponentKind::Embedder,
+            timing(100.0),
+            Some(timing(95.0)),
+        )],
         0.15,
         150,
     );
     assert_eq!(tie.winner, BenchmarkWinner::Tie);
 
     // WebGPU unavailable for all components -> Cpu winner with 0.0 ratio.
-    let failed =
-        summarize_provider_benchmark(&[(BenchmarkComponentKind::Embedder, 50.0, None)], 0.15, 100);
+    let failed = summarize_provider_benchmark(
+        &[(BenchmarkComponentKind::Embedder, timing(50.0), None)],
+        0.15,
+        100,
+    );
     assert_eq!(failed.winner, BenchmarkWinner::Cpu);
     assert_eq!(failed.weighted_speedup, 0.0);
+}
+
+// SPEC-0012-R58: the report marks a tie per component and workload. A median
+// lead beyond the threshold is still a tie when the interquartile spans
+// overlap; a spread-less record falls back to the threshold alone.
+#[test]
+fn provider_report_marks_a_tie_per_workload() {
+    fn timing(median_ms: f64, p25: f64, p75: f64) -> ProbeTiming {
+        ProbeTiming {
+            median_ms,
+            spread: Some(MetricSpread { p25, p75 }),
+            samples: 5,
+            capped: false,
+        }
+    }
+    let min_improvement = 0.15;
+
+    // Indexing: 25% median lead, but the spans overlap -> Tie.
+    let indexing_cpu = timing(100.0, 80.0, 120.0);
+    let indexing_gpu = timing(80.0, 70.0, 95.0);
+    let indexing = summarize_provider_benchmark(
+        &[(
+            BenchmarkComponentKind::Embedder,
+            indexing_cpu,
+            Some(indexing_gpu),
+        )],
+        min_improvement,
+        10,
+    );
+    assert_eq!(indexing.components[0].winner, BenchmarkWinner::Tie);
+
+    // Query: the same 25% median lead with disjoint spans -> WebGpu.
+    let query_cpu = timing(100.0, 90.0, 110.0);
+    let query_gpu = timing(80.0, 60.0, 75.0);
+    let mut report = summarize_provider_benchmark(
+        &[(BenchmarkComponentKind::Embedder, query_cpu, Some(query_gpu))],
+        min_improvement,
+        10,
+    );
+    assert_eq!(report.components[0].winner, BenchmarkWinner::WebGpu);
+    report.embedder_winners = Some(EmbedderWorkloadWinners {
+        query: judge_provider_speed(query_cpu, Some(query_gpu), min_improvement),
+        indexing: judge_provider_speed(indexing_cpu, Some(indexing_gpu), min_improvement),
+    });
+    let winners = report
+        .embedder_winners
+        .expect("both workloads carry a verdict");
+    assert_eq!(winners.query, BenchmarkWinner::WebGpu);
+    assert_eq!(winners.indexing, BenchmarkWinner::Tie);
+
+    // A record without a spread is judged by the threshold alone.
+    let no_spread = ProbeTiming {
+        median_ms: 100.0,
+        spread: None,
+        samples: 3,
+        capped: true,
+    };
+    let gpu_no_spread = ProbeTiming {
+        median_ms: 80.0,
+        spread: None,
+        samples: 3,
+        capped: true,
+    };
+    assert_eq!(
+        judge_provider_speed(no_spread, Some(gpu_no_spread), min_improvement),
+        BenchmarkWinner::WebGpu
+    );
 }
 
 // SPEC-0012-R47

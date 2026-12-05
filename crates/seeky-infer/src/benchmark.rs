@@ -11,9 +11,10 @@ use crate::manifest::{SelectionComponent, selection_key};
 use crate::runtime::ModelRegistry;
 use seeky_core::{
     ActiveModelDescriptor, BenchmarkComponentKind, CancelToken, EmbedderWorkloadWinners,
-    EnergySample, ImageInput, InferError, MEASUREMENT_SCHEMA_VERSION, MetricSpread,
+    EnergySample, ImageInput, InferError, MEASUREMENT_SCHEMA_VERSION, MetricSpread, ProbeTiming,
     ProviderBenchmarkReport, ProviderId, ProviderKind, ProviderPolicy, RerankOptions,
-    SessionConfig, Workload, WorkloadMeasurement, WorkloadMetric, summarize_provider_benchmark,
+    SessionConfig, Workload, WorkloadMeasurement, WorkloadMetric, judge_provider_speed,
+    summarize_provider_benchmark,
 };
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -120,6 +121,20 @@ fn record_metric(
 
 fn ms_to_us(ms: f64) -> u64 {
     (ms.max(0.0) * 1000.0).round() as u64
+}
+
+/// The report's view of one probe sample: the median and the interquartile
+/// span, both in milliseconds (ADR-0061, SPEC-0012-R58).
+fn probe_timing(measured: &Measurement) -> ProbeTiming {
+    ProbeTiming {
+        median_ms: measured.median_ms(),
+        spread: Some(MetricSpread {
+            p25: measured.p25_ms(),
+            p75: measured.p75_ms(),
+        }),
+        samples: u16::try_from(measured.samples()).unwrap_or(u16::MAX),
+        capped: measured.capped(),
+    }
 }
 
 /// How one component's probe is timed (ADR-0061).
@@ -324,7 +339,8 @@ pub(crate) fn run_provider_benchmark(
 ) -> Result<ProviderBenchmarkReport> {
     let overall_start = Instant::now();
     let cancel = CancelToken::new();
-    let mut samples: Vec<(BenchmarkComponentKind, f64, Option<f64>)> = Vec::with_capacity(3);
+    let mut samples: Vec<(BenchmarkComponentKind, ProbeTiming, Option<ProbeTiming>)> =
+        Vec::with_capacity(3);
 
     // 1. Embedder (required)
     let embed_manifest = registry.inspect_manifest(embedder_dir, false)?;
@@ -431,8 +447,8 @@ pub(crate) fn run_provider_benchmark(
     };
     samples.push((
         BenchmarkComponentKind::Embedder,
-        cpu_idx_ms.median_ms(),
-        gpu_idx_ms.map(|measured| measured.median_ms()),
+        probe_timing(&cpu_idx_ms),
+        gpu_idx_ms.as_ref().map(probe_timing),
     ));
 
     // 2. Reranker (optional, only if installed)
@@ -508,8 +524,8 @@ pub(crate) fn run_provider_benchmark(
                 };
             samples.push((
                 BenchmarkComponentKind::Reranker,
-                cpu_ms.median_ms(),
-                gpu_ms.map(|measured| measured.median_ms()),
+                probe_timing(&cpu_ms),
+                gpu_ms.as_ref().map(probe_timing),
             ));
         }
     }
@@ -579,33 +595,22 @@ pub(crate) fn run_provider_benchmark(
             };
             samples.push((
                 BenchmarkComponentKind::Ocr,
-                cpu_ms.median_ms(),
-                gpu_ms.map(|measured| measured.median_ms()),
+                probe_timing(&cpu_ms),
+                gpu_ms.as_ref().map(probe_timing),
             ));
         }
     }
 
     let elapsed_ms = overall_start.elapsed().as_millis() as u64;
     let mut report = summarize_provider_benchmark(&samples, min_improvement, elapsed_ms);
-    let winner = |cpu_ms, gpu_ms| {
-        summarize_provider_benchmark(
-            &[(BenchmarkComponentKind::Embedder, cpu_ms, gpu_ms)],
-            min_improvement,
-            0,
-        )
-        .winner
+    // A query measurement is latency; indexing compares throughput, but both
+    // verdicts read the same median-and-spread rule (R58).
+    let winner = |cpu: &Measurement, gpu: Option<&Measurement>| {
+        judge_provider_speed(probe_timing(cpu), gpu.map(probe_timing), min_improvement)
     };
-    // A query measurement is latency; indexing compares throughput, which is
-    // the same speedup ratio for identical input batches.
     report.embedder_winners = Some(EmbedderWorkloadWinners {
-        query: winner(
-            cpu_q_ms.median_ms(),
-            gpu_q_ms.map(|measured| measured.median_ms()),
-        ),
-        indexing: winner(
-            cpu_idx_ms.median_ms(),
-            gpu_idx_ms.map(|measured| measured.median_ms()),
-        ),
+        query: winner(&cpu_q_ms, gpu_q_ms.as_ref()),
+        indexing: winner(&cpu_idx_ms, gpu_idx_ms.as_ref()),
     });
     Ok(report)
 }

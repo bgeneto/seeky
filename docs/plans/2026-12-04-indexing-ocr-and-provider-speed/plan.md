@@ -1,7 +1,7 @@
 # Indexing responsiveness, OCR scheduling, status UX, and provider speed test
 
 - **Status:** in progress
-- **Owner:** mistral-vibe
+- **Owner:** deepseek-v4.1-flash-fast
 - **Approved:** llm:claude-opus-5-5@2ec1c841, 2026-12-04
 - **Updated:** 2026-12-04
 - **Branch:** `plan/2026-12-04-indexing-ocr-and-provider-speed`
@@ -9,39 +9,37 @@
 
 ## Current state
 
-- **Next:** S3.4 (representative probes: an embedder indexing batch, reranker
-  passages, and a synthetic OCR page drawn from an authored bitmap font with the
-  ten-line warmup check), then S3.5, S3.6, S3.7. Waves 4 and 5 are being worked
-  in parallel sessions on their own worktrees (`plan/…-wave4-ocr-pass`,
-  `plan/…-wave5-status-bar`), each owning disjoint paths; this plan file, the
-  catalogs, `CHANGELOG.md`, and the specs index stay with the orchestrator, who
-  integrates their branches and ticks their steps.
+- **Next:** S3.4 (representative probes: production-sized embedder indexing
+  batch, reranker passages, synthetic OCR page with the ten-line warmup check)
+  is written and verified green on `plan/…-s34-probes` (`2b19ed33`); merge it
+  into this branch, then adapt the report's probe timings and set the OCR line
+  count. After that: S3.5 (after Wave 4, which touches the same
+  `ocr.rs`/`scheduler.rs`), then S3.7. Wave 5 is green on
+  `plan/…-wave5` (`1c98aa80`); Wave 4's S4.1 is a wip on
+  `plan/…-wave4` (`e5cad73f`). Integrate those branches before ticking their
+  waves.
 - **Wave 3 PR (after S3.7):** it must carry the shared-file edits for the
   merger (AGENTS.md §4.6): the SPEC-0012 index row (0.11; R49 Superseded, R55
   implemented), a `CHANGELOG.md` line, and the S3.7 hardware items in
   `maintainer-queue.md` (the RTX 3090 five-run repeatability check, the
   `hw-tests` OCR probe run, and the end-to-end OCR reload with an installed
   pack that D25 records as having no hardware-free seam).
-- **Work in progress:** none. Wave 1 is merged (PR bgeneto/seeky#174,
-  `b862c7d7`; specs index and changelog rows `51ac8996`). S2.1 added
-  `JobTrigger::OcrBackfill` (string `"OcrBackfill"`, band
-  `BAND_OCR_BACKFILL = 5`, aging floor `BAND_BULK`) with no writer. S2.2
-  added schema step v7 → v8 (`OCR_BACKFILL_SCHEMA`, `migrate_v7_to_v8` in
-  `seeky-store/src/schema.rs`), so `'OcrBackfill'` may now be written (D7);
-  SPEC-0007-R47 is Implemented. S2.3: the OCR re-enqueue writes
-  `OcrBackfill`, `reocr_candidates` takes the active generation and skips
-  files pending in it, and an `OcrBackfill` enqueue onto a pending row is a
-  no-op (D22); SPEC-0009-R31 is Implemented. S2.4: the scheduler's windows
-  are the top `k` by aged priority (`ready_jobs_aged`,
-  `ready_semantic_jobs_aged`), read per `(priority, trigger)` partition over
-  schema step 9's `idx_jobs_ready_trigger` and merged with `aged_priority`
-  (D23); `JobTrigger::ALL` lists the triggers; SPEC-0007-R48 is Implemented,
-  SPEC-0006 v0.9 records step 9. S2.5 added
-  `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr`
-  (crates/seeky-engine/tests/ocr_integration.rs, D24); SPEC-0007-R46 is
-  Implemented.
-- **Verify before continuing:** `cargo test -p seeky-store --test ready_window --test jobs` and
-  `cargo test -p seeky-engine --test ocr_integration`
+- **Work in progress:** S3.6 is complete on this branch: `ProbeTiming`,
+  `judge_provider_speed`, the per-component `winner`, the additive
+  `ocr_lines`, the R57 `provider.speed_test` record, the Settings chip
+  reading the engine's verdict, and the en/pt "about the same" copy. S3.4's
+  wip `2b19ed33` passes its crate tests and clippy but is not on this branch
+  yet. Wave 5 (S5.1/S5.2) is green on `1c98aa80` and still needs ticking and
+  integration. Wave 4's wip `e5cad73f` contains the S4.1 resume cursor and
+  its tests; S4.2/S4.3 (the `ocr.max_pass_ms` budget and `LaneActivity`) are
+  not written. Wave 1 is merged (PR #174, `b862c7d7`; rows `51ac8996`) and
+  Wave 2 is merged (PR #176, `9a1503fe`); S2.1-S2.5 and S3.1-S3.3 landed as
+  the Log records.
+- **Verify before continuing:** `cargo test -p seeky-core --lib`,
+  `cargo test -p seeky-infer --lib`,
+  `cargo test -p seeky-engine --lib diagnostics`,
+  `cargo clippy -p seeky-core -p seeky-infer -p seeky-engine --all-targets -- -D warnings`;
+  in `apps/desktop`: `npm run build`, `npm run test:unit`.
 - **Notes for the next agent:** the field evidence was measured at baseline
   commit `716b0236`; the acceptance review ([`review-1.md`](review-1.md) §2)
   re-located every cited root cause in the tree at `2ec1c841`; line numbers
@@ -380,7 +378,7 @@ a database escalated by earlier builds is repaired once.
 - [x] S3.3 `measure_median_ms` with `MeasureSpec` cap precedence; median, IQR, `samples`, `capped` in the measurement record (old records still load; confirm a measurement-file parse failure means "not measured", never a startup error); the tie rule in `Auto` (ADR-0061).
 - [ ] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font (provenance per WS-3 item 2) and the 10-line warmup check.
 - [ ] S3.5 `BenchmarkQuiesceGuard`: lanes stop claiming, OCR stops between pages as a counted partial (commits the pages done), embedding yields between windows; `benchmark_contended` on timeout.
-- [ ] S3.6 Structured per-component speed-test log line; Settings breakdown copy and "about the same" for ties, en/pt.
+- [x] S3.6 Structured per-component speed-test log line; Settings breakdown copy and "about the same" for ties, en/pt.
 - [ ] S3.7 Queue the RTX 3090 repeatability check (5 back-to-back runs) and the `hw-tests` OCR probe run for the maintainer.
 
 **Acceptance:** OCR selects WebGPU under `Auto` when measured faster
@@ -957,4 +955,20 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — mistral-vibe — S3.1: `ComponentWorkloads` (`QueryOnly` reranker, `IndexingOnly` OCR, `QueryAndIndexing` embedder) replaces `session_decision`'s `indexing_running` flag; OCR loads through `session_config_with_hint` and no longer refuses WebGPU with `NotMeasured` for the query workload it does not serve; the shared-session machinery and its three R49 tests are removed (D25, SPEC-0012-R55/R49); a mode-change hook rebuilds an installed OCR session and the background-GPU setting reloads it. Tests `ocr_indexing_only_auto_selects_webgpu_when_measured_faster`, `ocr_indexing_only_auto_respects_battery_and_background_gpu_policy`, `reranker_query_only_auto_never_evaluates_indexing`, `ocr_cpu_session_takes_the_governor_indexing_threads`, `ocr_reloads_when_the_gpu_policy_changes_its_provider`, `auto_divergent_workloads_keep_independent_sessions`. Next: S3.2.
 - 2026-12-04 — mistral-vibe — stopping at a clean boundary: Wave 2 is complete and its PR (bgeneto/seeky#176) is open for review, S3.1 is committed and pushed, the tree is clean. Owner set to `unassigned` per AGENTS.md §4.7; resume at S3.2 (`embedder_workloads`), and the Wave 3 PR carries the SPEC-0012 index row, the changelog line, and the S3.7 hardware queue items.
 - 2026-12-04 — mistral-vibe — resumed by mistral-vibe at S3.2. S3.2: `SessionDecision::session_policies(paused)` keeps both workloads selected while paused (the diagnostics show the measured winner) and builds no indexing session; `ensure_engine` applies it; the governor-mode hook drops the cached text session and reloads an installed OCR session, but only when a model can replace it (D26). Tests `paused_indexing_builds_no_accelerator_session`, `paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing`. Next: S3.3.
-- 2026-12-04 — mistral-vibe — S3.3: `measure_median_ms` (`MeasureSpec` caps, median, p25/p75, `samples`, `capped`) replaces `time_mean_ms`, so one spike cannot move the verdict; the record carries the spread additively (D27) and `Auto` treats overlapping interquartile spans, or a gap under `auto_min_improvement`, as a tie that keeps CPU. Tests `measure_median_ms_ignores_single_outlier_spike`, `measure_median_ms_honors_warmup_and_budget_caps`, `measure_median_ms_keeps_three_samples_when_time_cap_hits_first`, `auto_treats_overlapping_iqrs_as_a_cpu_tie`, `record_without_spread_is_judged_by_threshold_only`, `measurement_file_without_spread_still_loads`, `unparseable_measurement_file_means_not_measured`. Next: S3.4, in parallel with the Wave 4 and Wave 5 sessions.
+- 2026-12-04 - mistral-vibe - S3.3: `measure_median_ms` (`MeasureSpec` caps, median, p25/p75, `samples`, `capped`) replaces `time_mean_ms`, so one spike cannot move the verdict; the record carries the spread additively (D27) and `Auto` treats overlapping interquartile spans, or a gap under `auto_min_improvement`, as a tie that keeps CPU. Tests `measure_median_ms_ignores_single_outlier_spike`, `measure_median_ms_honors_warmup_and_budget_caps`, `measure_median_ms_keeps_three_samples_when_time_cap_hits_first`, `auto_treats_overlapping_iqrs_as_a_cpu_tie`, `record_without_spread_is_judged_by_threshold_only`, `measurement_file_without_spread_still_loads`, `unparseable_measurement_file_means_not_measured`. Next: S3.4, in parallel with the Wave 4 and Wave 5 sessions.
+- 2026-12-04 - deepseek-v4.1-flash-fast - took over from mistral-vibe on the
+  written handover. S3.6: `summarize_provider_benchmark` now takes
+  `(kind, ProbeTiming, Option<ProbeTiming>)`, fills each component's
+  `winner` from `judge_provider_speed` (R58's threshold **and** IQR rule),
+  and the report carries the optional OCR line count. `seeky-infer` builds
+  the timings from the measurement's median/p25/p75/samples/capped and uses
+  the same judge for the embedder's query/indexing winners; the engine emits
+  one `provider.speed_test` record per component with counts and timings only
+  (R57); the Settings chip reads the engine's `winner` instead of the
+  hardcoded 1.15 and en/pt show "about the same". Tests
+  `provider_report_marks_a_tie_per_workload` (core),
+  `speed_test_log_carries_counts_and_timings_only` (engine), and
+  `benchmark_component_chip_reads_the_engine_winner` (desktop);
+  `provider_report_shows_independent_embedder_workload_winners` still passes.
+  S3.4's wip `2b19ed33` was verified green in its worktree (180 infer tests,
+  clippy) and is next to merge. Next: merge S3.4, set `ocr_lines`, then S3.5.

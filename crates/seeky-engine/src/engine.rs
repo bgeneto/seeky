@@ -2440,6 +2440,7 @@ impl Engine {
             ocr_dir.as_deref(),
             min_improvement,
         )?;
+        crate::diagnostics::benchmark_report(&report);
         // Rebuild cached sessions so `Auto` picks up the newly persisted
         // measurements without requiring a restart.
         let reranker_loaded = self

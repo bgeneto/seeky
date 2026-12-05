@@ -655,13 +655,25 @@ export type BenchmarkComponentKind = "embedder" | "reranker" | "ocr";
 /** Recommended provider from `benchmark_providers`. */
 export type BenchmarkWinner = "web_gpu" | "cpu" | "tie";
 
+/** One provider's probe sample from `benchmark_providers` (ADR-0061). */
+export type ProbeTiming = {
+  median_ms: number;
+  spread?: { p25: number; p75: number };
+  samples: number;
+  capped: boolean;
+};
+
 /** One component's CPU vs WebGPU timing from `benchmark_providers`. */
 export type ComponentBenchmarkResult = {
   component: BenchmarkComponentKind;
   weight: number;
-  cpu_ms: number;
-  webgpu_ms: number | null;
+  cpu: ProbeTiming;
+  webgpu: ProbeTiming | null;
   speedup_ratio: number | null;
+  /** R58's per-component verdict; a tie reads "about the same". */
+  winner: BenchmarkWinner;
+  /** Lines the OCR probe recognized, when OCR was measured. */
+  ocr_lines?: number;
 };
 
 /** Path-free summary returned by `benchmark_providers`. */

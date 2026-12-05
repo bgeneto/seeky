@@ -67,10 +67,10 @@ pub use provider::{
     EmbedderWorkloadWinners, EnergySample, GpuInfo, GpuVendor, HardwareProfile,
     MEASUREMENT_SCHEMA_VERSION, MeasurementTable, MetricSpread, NoopProviderEventSink, NpuInfo,
     NpuVendor, Os, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, PowerState, ProbeCompleteness, ProbeField,
-    ProviderAvailability, ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent,
+    ProbeTiming, ProviderAvailability, ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent,
     ProviderEventSink, ProviderRefusal, ProviderState, RefusalScope, Selection, SelectionInputs,
-    SequencedProviderEventSink, WorkloadMeasurement, WorkloadMetric, select_provider, select_with,
-    summarize_provider_benchmark,
+    SequencedProviderEventSink, WorkloadMeasurement, WorkloadMetric, judge_provider_speed,
+    select_provider, select_with, summarize_provider_benchmark,
 };
 pub use provision::{
     ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetFile, AssetId, AssetLicense,
