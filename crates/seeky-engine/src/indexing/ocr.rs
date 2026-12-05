@@ -24,7 +24,9 @@ use super::Clock;
 // field (SPEC-0007 v0.5 A-3); this module re-exports it so its own tests and the
 // lane keep one path (SPEC-0009-R28).
 pub use seeky_core::OcrJobSummary;
-use seeky_core::{CancelToken, GovernorMode, ImageInput, InferError, JobErrorKind, OcrEngine};
+use seeky_core::{
+    CancelToken, GovernorMode, ImageInput, InferError, JobErrorKind, LaneActivity, OcrEngine,
+};
 use seeky_extract::{
     LanguageDecision, OcrFailure, OcrFileOutcome, OcrPageOutcome, OcrRasterConfig,
     OcrUnavailableReason, PageImage, PageRasterizer, RasterError, decide_language,
@@ -58,6 +60,9 @@ pub struct OcrRunConfig {
     pub max_pixels_per_page: u32,
     /// `ocr.max_pages_per_pass`; a cap is counted, never silent (ADR-0058).
     pub max_pages_per_pass: u32,
+    /// `ocr.max_pass_ms`; a pass stops before its next page once this much wall
+    /// time has passed, after at least one page (ADR-0060, R32). Hidden.
+    pub max_pass_ms: u32,
     /// `ocr.session_idle_seconds`.
     pub session_idle_seconds: u32,
     /// `extract.ocr.text_threshold_chars_per_page` (R11, R12).
@@ -73,6 +78,7 @@ impl Default for OcrRunConfig {
             preprocessing_version: 1,
             max_pixels_per_page: 16_777_216,
             max_pages_per_pass: 500,
+            max_pass_ms: 10_000,
             session_idle_seconds: 120,
             text_threshold_chars_per_page: 40,
         }
@@ -129,6 +135,9 @@ impl OcrRunConfig {
             ))
             .unwrap_or(defaults.max_pages_per_pass)
             .max(1),
+            max_pass_ms: u32::try_from(number("ocr.max_pass_ms", u64::from(defaults.max_pass_ms)))
+                .unwrap_or(defaults.max_pass_ms)
+                .clamp(1_000, 120_000),
             session_idle_seconds: u32::try_from(number(
                 "ocr.session_idle_seconds",
                 u64::from(defaults.session_idle_seconds),
@@ -590,6 +599,26 @@ pub enum OcrOutcome {
     Finished(OcrFinished),
 }
 
+/// The side effects a pass reports through while it runs (SPEC-0007-R49,
+/// SPEC-0009-R32): yield to an interactive query between pages, and publish the
+/// page it is on. The defaults are no-ops for tests and the bench harness.
+#[derive(Clone)]
+pub struct OcrPassHooks {
+    /// Park while an interactive query is served, before the next page.
+    pub yield_to_queries: Arc<dyn Fn() + Send + Sync>,
+    /// Publish the pass's current page, or clear it when the pass ends.
+    pub report_activity: Arc<dyn Fn(Option<LaneActivity>) + Send + Sync>,
+}
+
+impl Default for OcrPassHooks {
+    fn default() -> Self {
+        Self {
+            yield_to_queries: Arc::new(|| {}),
+            report_activity: Arc::new(|_| {}),
+        }
+    }
+}
+
 /// The OCR pass over one file.
 pub struct OcrPass {
     config: OcrRunConfig,
@@ -600,6 +629,7 @@ pub struct OcrPass {
     pressure: Arc<dyn OcrMemorySignal>,
     engine: Arc<OcrEngineSlot>,
     last_used_ms: AtomicI64,
+    hooks: OcrPassHooks,
 }
 
 impl OcrPass {
@@ -622,7 +652,16 @@ impl OcrPass {
             pressure,
             engine,
             last_used_ms: AtomicI64::new(0),
+            hooks: OcrPassHooks::default(),
         }
+    }
+
+    /// Install the lane hooks this pass reports through (SPEC-0007-R49,
+    /// SPEC-0009-R32).
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: OcrPassHooks) -> Self {
+        self.hooks = hooks;
+        self
     }
 
     /// The settings in force.
@@ -828,6 +867,7 @@ impl OcrPass {
         let mut replaced_pages = Vec::new();
         let mut failure: Option<OcrFailure> = None;
         let max_pages = self.config.max_pages_per_pass.max(1);
+        let pass_started = self.clock.now_ms();
         let pages_total = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
         // ADR-0060 item 4 (R33): with the identity and the candidate set
         // unchanged since the last committed pass, a resumed pass starts at the
@@ -839,17 +879,24 @@ impl OcrPass {
             None
         };
         let mut attempts = 0u32;
-        for page in &candidates {
+        for (index, page) in candidates.iter().enumerate() {
             // Stop before the next page, never inside a committed file (R25).
             if request.cancel.is_cancelled() {
+                (self.hooks.report_activity)(None);
                 return OcrOutcome::Deferred {
                     interrupt: OcrInterrupt::Cancelled,
                 };
             }
             if (self.mode)() == GovernorMode::Paused {
-                return OcrOutcome::Deferred {
-                    interrupt: OcrInterrupt::Paused,
-                };
+                if attempts == 0 {
+                    (self.hooks.report_activity)(None);
+                    return OcrOutcome::Deferred {
+                        interrupt: OcrInterrupt::Paused,
+                    };
+                }
+                // A pause after at least one page keeps the pages done as a
+                // counted partial (R34, ADR-0060 item 3).
+                break;
             }
             // A page the file already has provenance for is folded, never
             // rendered (R33).
@@ -864,6 +911,20 @@ impl OcrPass {
             if attempts >= max_pages {
                 break;
             }
+            // The wall-clock budget stops before the next page after at least
+            // one attempt (R32, ADR-0060 item 1).
+            let elapsed = self.clock.now_ms().saturating_sub(pass_started);
+            if attempts > 0 && elapsed >= i64::from(self.config.max_pass_ms) {
+                break;
+            }
+            // Between pages, let an interactive query finish (R23, R32).
+            if index > 0 {
+                (self.hooks.yield_to_queries)();
+            }
+            (self.hooks.report_activity)(Some(LaneActivity::Ocr {
+                page: *page,
+                total_pages: pages_total,
+            }));
             in_flight = in_flight.saturating_add(1);
             in_flight_high = in_flight_high.max(in_flight);
             debug_assert!(in_flight <= in_flight_cap);
@@ -932,6 +993,7 @@ impl OcrPass {
                 }
                 Err(InferError::Cancelled) => {
                     // Cancelled inside the decoder: commit nothing (R25).
+                    (self.hooks.report_activity)(None);
                     return OcrOutcome::Deferred {
                         interrupt: OcrInterrupt::Cancelled,
                     };
@@ -946,6 +1008,7 @@ impl OcrPass {
                 }
             }
         }
+        (self.hooks.report_activity)(None);
         let mut file_outcome = fold_page_outcomes(&outcomes);
         // ADR-0058: pages left for a later pass make this a counted partial
         // outcome, never a permanent skip and never a silent truncation.
@@ -1125,4 +1188,30 @@ fn decode_outcome(label: &str, pages_ocred: i64) -> Option<OcrFileOutcome> {
 #[must_use]
 pub const fn write_error_kind(_error: OcrWriteError) -> JobErrorKind {
     JobErrorKind::Store
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read_max_pass_ms(value: Option<&str>) -> u32 {
+        OcrRunConfig::from_lookup(|key| {
+            (key == "ocr.max_pass_ms").then(|| value.unwrap_or_default().to_string())
+        })
+        .max_pass_ms
+    }
+
+    // SPEC-0009-R32, ADR-0060 item 5: the hidden budget defaults to 10 s,
+    // clamps to 1,000-120,000 ms, and a malformed or absent value falls back
+    // instead of failing the open.
+    #[test]
+    fn ocr_max_pass_ms_is_clamped_and_defaults_when_malformed() {
+        assert_eq!(OcrRunConfig::default().max_pass_ms, 10_000);
+        assert_eq!(read_max_pass_ms(None), 10_000);
+        assert_eq!(read_max_pass_ms(Some("")), 10_000);
+        assert_eq!(read_max_pass_ms(Some("soon")), 10_000);
+        assert_eq!(read_max_pass_ms(Some("1")), 1_000);
+        assert_eq!(read_max_pass_ms(Some("999999")), 120_000);
+        assert_eq!(read_max_pass_ms(Some("25000")), 25_000);
+    }
 }

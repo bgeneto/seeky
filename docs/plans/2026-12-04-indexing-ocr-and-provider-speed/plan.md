@@ -9,29 +9,29 @@
 
 ## Current state
 
-- **Next:** S4.2 (`ocr.max_pass_ms`), S4.3 (`LaneActivity` with the settled
-  `total_pages` wire name), S4.4 (the Folders secondary line), and S4.5 (the
-  ADR-0060 bench report). Then S3.5 (the quiesce guard, which shares
-  `ocr.rs`/`scheduler.rs` with Wave 4) and S3.7. Wave 5 is merged and ticked.
+- **Next:** S4.5 (the ADR-0060 before/after `seeky-bench` report on the
+  image-only PDF set; the default values stay provisional until it lands),
+  then S3.5 (the benchmark quiesce guard, which shares
+  `ocr.rs`/`scheduler.rs` with Wave 4) and S3.7 (the shared-file rows and
+  hardware queue). Waves 4 and 5 are merged; Wave 3 lacks S3.5 and S3.7.
 - **Wave 3 PR (after S3.7):** it must carry the shared-file edits for the
   merger (AGENTS.md §4.6): the SPEC-0012 index row (0.11; R49 Superseded, R55
   implemented), a `CHANGELOG.md` line, and the S3.7 hardware items in
   `maintainer-queue.md` (the RTX 3090 five-run repeatability check, the
   `hw-tests` OCR probe run, and the end-to-end OCR reload with an installed
   pack that D25 records as having no hardware-free seam).
-- **Work in progress:** Wave 5 is merged and green: `statusBarView`, the
-  `App.tsx` wiring, the en/pt states, and the two unit suites; the wire name
-  is settled to `total_pages` (Rust snake_case) across the TS type and tests.
-  S3.6 is complete on this branch (commit `1bffde79`); S3.4 is merged
-  (`2d718b0b`) and the OCR line count now rides the report. S4.1 is merged:
-  an unchanged job trusts stored provenance and rasterizes no committed page,
-  while a watcher/reconcile/user-reindex job revalidates the rasters; S4.2
-  (the `ocr.max_pass_ms` budget), S4.3 (`LaneActivity`), and S4.4 (the
-  Folders line) are next. Wave 1 is merged (PR #174, `b862c7d7`; rows
-  `51ac8996`) and Wave 2 is merged (PR #176, `9a1503fe`); S2.1-S2.5 and
-  S3.1-S3.3 landed as the Log records. `IndexProgress.file` is still
-  `String::new()` in both emitters, so the reindex state names only the root;
-  a follow-up if it should persist.
+- **Work in progress:** Wave 4's S4.1-S4.4 are merged: the resume cursor,
+  the `ocr.max_pass_ms` wall-clock budget (clamped 1,000-120,000 ms, at least
+  one page, counted partial, query yield), `LaneActivity` on `LaneStatus`
+  (OCR page and embedding window, cleared by a guard), and the Folders
+  secondary line with en/pt strings. S4.5 (the ADR-0060 bench report) is
+  next. Wave 5 is merged and green: `statusBarView`, the `App.tsx` wiring,
+  the en/pt states, and the two unit suites; the `LaneActivity` wire name is
+  `total_pages`. S3.6 is complete (`1bffde79`); S3.4 is merged (`2d718b0b`).
+  Wave 1 is merged (PR #174, `b862c7d7`; rows `51ac8996`) and Wave 2 is
+  merged (PR #176, `9a1503fe`); S2.1-S2.5 and S3.1-S3.3 landed as the Log
+  records. `IndexProgress.file` is still `String::new()` in both emitters, so
+  the reindex state names only the root; a follow-up if it should persist.
 - **Verify before continuing:** `cargo test -p seeky-core --lib`,
   `cargo test -p seeky-infer --lib`,
   `cargo test -p seeky-engine --lib diagnostics`,
@@ -412,9 +412,9 @@ The names are SPEC-0012 v0.11 §6.1 (R55–R60).
 ### Wave 4 — Incremental OCR passes and lane activity (WS-5)
 
 - [x] S4.1 Resume cursor: a resumed pass starts at the first page without stored provenance and never rasterizes committed pages; raster-hash reuse only after an identity or content change.
-- [ ] S4.2 `ocr.max_pass_ms` pass budget (hidden setting, clamped, at least one page, page cap as ceiling); yield to queries between pages; a mid-pass pause stops as a counted partial instead of discarding the pass (D8); the setting loads from old settings files.
-- [ ] S4.3 `LaneActivity` on `LaneStatus` in the engine, set per OCR page and embedding window, cleared on finish or yield.
-- [ ] S4.4 TypeScript types, `laneView`, Folders secondary line, en/pt strings.
+- [x] S4.2 `ocr.max_pass_ms` pass budget (hidden setting, clamped, at least one page, page cap as ceiling); yield to queries between pages; a mid-pass pause stops as a counted partial instead of discarding the pass (D8); the setting loads from old settings files.
+- [x] S4.3 `LaneActivity` on `LaneStatus` in the engine, set per OCR page and embedding window, cleared on finish or yield.
+- [x] S4.4 TypeScript types, `laneView`, Folders secondary line, en/pt strings.
 - [ ] S4.5 `seeky-bench` before/after report on the image-only PDF set for the ADR-0060 gate; confirm or change the provisional values through ADR-0060's follow-up.
 
 **Acceptance:** a large scanned PDF commits passages about every 10 s with
@@ -1004,3 +1004,25 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
   `changed_identity_or_content_falls_back_to_raster_hash_reuse`, plus the
   updated revalidation tests; `ocr_scheduling` 31 and `ocr_store` 2 pass.
   Next: S4.2.
+- 2026-12-04 - deepseek-v4.1-flash-fast - S4.2-S4.4: `ocr.max_pass_ms`
+  (hidden, default 10,000 ms, clamped 1,000-120,000, malformed falls back)
+  stops a pass before the next page after at least one attempt; the page cap
+  stays as the ceiling; a pause after a page now commits the counted partial
+  instead of discarding it (R32, R34); the pass yields to an interactive
+  query between pages. `LaneActivity::{Extracting, Embedding, Ocr}` is an
+  optional `LaneStatus.activity` (`total_pages`, omitted when absent) set per
+  OCR page and embedding window through `OcrPassHooks`/an `ActivityGuard`,
+  and cleared on finish, yield, pause, or cancellation (R49). The desktop
+  maps it in `laneView` and shows the Folders secondary line while keeping
+  the real rate (SPEC-0014-R102). Tests
+  `ocr_pass_commits_incrementally_at_time_budget_and_resumes_without_redoing_pages`,
+  `ocr_pass_always_commits_at_least_one_page`,
+  `ocr_pass_yields_to_an_active_query_between_pages`,
+  `ocr_pass_paused_mid_pass_commits_completed_pages`,
+  `ocr_max_pass_ms_is_clamped_and_defaults_when_malformed`,
+  `lane_status_reports_ocr_and_embedding_activity_without_paths`,
+  `lane_status_without_activity_omits_the_field`,
+  `lane_view_maps_ocr_and_embedding_activity`, and
+  `lane_activity_line_keeps_the_engine_rate`; core 112, engine 180,
+  `ocr_scheduling` 35, `ocr_store` 2, desktop 468, clippy and build green.
+  Next: S4.5 (bench report), then S3.5/S3.7.

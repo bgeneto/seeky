@@ -13,8 +13,9 @@ use seeky_core::{
 use seeky_engine::indexing::{
     Clock, FakeClock, NoMemoryPressure, OcrAvailability, OcrEngineSlot, OcrFileProvenance,
     OcrFinished, OcrInterrupt, OcrJobSummary, OcrMemorySignal, OcrOutcome, OcrPageProvenance,
-    OcrPageSource, OcrPass, OcrPassRequest, OcrProvenanceStore, OcrRunConfig, OcrWrite,
-    OcrWriteError, RawOcrFileRow, RawOcrPageRow, decode_provenance, outcome_label, page_hashes,
+    OcrPageSource, OcrPass, OcrPassHooks, OcrPassRequest, OcrProvenanceStore, OcrRunConfig,
+    OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow, decode_provenance, outcome_label,
+    page_hashes,
 };
 use seeky_extract::{
     OcrFailure, OcrFileOutcome, OcrPageOutcome, OcrUnavailableReason, PageImage, RasterError,
@@ -30,6 +31,11 @@ struct FakePages {
     rendered: Mutex<Vec<u32>>,
     cancel_on: Option<u32>,
     cancel: Option<Arc<CancelToken>>,
+    /// Advance this clock after each render, so a pass's wall-clock budget is
+    /// exercised without sleeping.
+    advance: Option<(Arc<FakeClock>, i64)>,
+    /// Observe each rendered page, to flip a governor mode between pages.
+    on_page: Option<Arc<dyn Fn(u32) + Send + Sync>>,
 }
 
 impl FakePages {
@@ -38,6 +44,8 @@ impl FakePages {
             rendered: Mutex::new(Vec::new()),
             cancel_on: None,
             cancel: None,
+            advance: None,
+            on_page: None,
         }
     }
 
@@ -47,6 +55,20 @@ impl FakePages {
             cancel: Some(Arc::clone(cancel)),
             ..Self::new()
         }
+    }
+
+    /// A source whose clock advances after every rendered page.
+    fn advancing(clock: Arc<FakeClock>, step_ms: i64) -> Self {
+        Self {
+            advance: Some((clock, step_ms)),
+            ..Self::new()
+        }
+    }
+
+    /// A source that observes each rendered page.
+    fn on_page(mut self, hook: Arc<dyn Fn(u32) + Send + Sync>) -> Self {
+        self.on_page = Some(hook);
+        self
     }
 
     fn rendered(&self) -> Vec<u32> {
@@ -79,8 +101,15 @@ impl OcrPageSource for FakePages {
         {
             cancel.cancel();
         }
+        if let Some(hook) = &self.on_page {
+            hook(page);
+        }
         self.rendered.lock().expect("rendered").push(page);
-        Ok(page_image(page))
+        let image = page_image(page);
+        if let Some((clock, step_ms)) = &self.advance {
+            clock.advance(*step_ms);
+        }
+        Ok(image)
     }
 }
 
@@ -246,6 +275,22 @@ impl Harness {
         mode: GovernorMode,
         loader: Option<EngineLoader>,
     ) -> Self {
+        Self::with_mode_hooks(
+            config,
+            availability,
+            steady(mode),
+            OcrPassHooks::default(),
+            loader,
+        )
+    }
+
+    fn with_mode_hooks(
+        config: OcrRunConfig,
+        availability: OcrAvailability,
+        mode: Arc<dyn Fn() -> GovernorMode + Send + Sync>,
+        hooks: OcrPassHooks,
+        loader: Option<EngineLoader>,
+    ) -> Self {
         let engine = Arc::new(FakeEngine::new());
         let loads = Arc::new(AtomicUsize::new(0));
         let slot = Arc::new(match loader {
@@ -265,11 +310,12 @@ impl Harness {
             config,
             availability,
             vec!["pt".into(), "en".into()],
-            steady(mode),
+            mode,
             Arc::clone(&clock) as Arc<dyn Clock>,
             Arc::clone(&pressure) as Arc<dyn OcrMemorySignal>,
             Arc::clone(&slot),
-        );
+        )
+        .with_hooks(hooks);
         Self {
             pass,
             engine,
@@ -531,6 +577,170 @@ fn ocr_page_budget_is_per_pass_and_resumes() {
     assert_eq!(third.file_outcome, OcrFileOutcome::Ocred { pages: 3 });
     assert_eq!(third.summary.pages_deferred, 0);
     assert_eq!(harness.engine.calls(), vec![1, 2, 3]);
+}
+
+// SPEC-0009-R32, ADR-0060: the wall-clock budget stops a pass before the next
+// page, commits the pages done, and a resumed pass folds them without
+// re-rendering.
+#[test]
+fn ocr_pass_commits_incrementally_at_time_budget_and_resumes_without_redoing_pages() {
+    let config = OcrRunConfig {
+        max_pass_ms: 10_000,
+        ..OcrRunConfig::default()
+    };
+    let harness = Harness::with(config, OcrAvailability::Ready, GovernorMode::Default, None);
+    // Each rendered page spends 6 s of the 10 s budget.
+    let source = FakePages::advancing(Arc::clone(&harness.clock), 6_000);
+    let store = FakeStore::default();
+    let pages = [1, 2, 3, 4, 5];
+    let chars = [0_u32; 5];
+
+    let first = finished(harness.run_with(1, &pages, &chars, Some("en"), &source, &store));
+    assert_eq!(
+        first.file_outcome,
+        OcrFileOutcome::PartialOcred {
+            pages: 2,
+            pages_skipped: 3
+        }
+    );
+    assert_eq!(first.summary.pages_deferred, 3);
+    assert_eq!(source.rendered(), vec![1, 2]);
+
+    let second = finished(harness.run_with(1, &pages, &chars, Some("en"), &source, &store));
+    assert_eq!(
+        second.file_outcome,
+        OcrFileOutcome::PartialOcred {
+            pages: 4,
+            pages_skipped: 1
+        }
+    );
+    assert_eq!(second.summary.pages_deferred, 1);
+    assert_eq!(
+        source.rendered(),
+        vec![1, 2, 3, 4],
+        "the resumed pass folds committed pages instead of re-rendering"
+    );
+
+    let third = finished(harness.run_with(1, &pages, &chars, Some("en"), &source, &store));
+    assert_eq!(third.file_outcome, OcrFileOutcome::Ocred { pages: 5 });
+    assert_eq!(third.summary.pages_deferred, 0);
+    assert_eq!(
+        source.rendered(),
+        vec![1, 2, 3, 4, 5],
+        "each page is rendered exactly once across the budgeted passes"
+    );
+    assert_eq!(harness.engine.calls(), vec![1, 2, 3, 4, 5]);
+}
+
+// SPEC-0009-R32: a page slower than the whole budget still gets its one
+// attempt; the pass then commits it as a counted partial.
+#[test]
+fn ocr_pass_always_commits_at_least_one_page() {
+    let config = OcrRunConfig {
+        max_pass_ms: 1_000,
+        ..OcrRunConfig::default()
+    };
+    let harness = Harness::with(config, OcrAvailability::Ready, GovernorMode::Default, None);
+    // The first render alone spends ten times the budget.
+    let source = FakePages::advancing(Arc::clone(&harness.clock), 10_000);
+    let store = FakeStore::default();
+
+    let outcome =
+        finished(harness.run_with(1, &[1, 2, 3], &[0, 0, 0], Some("en"), &source, &store));
+    assert_eq!(source.rendered(), vec![1], "the first page is always tried");
+    assert_eq!(harness.engine.calls(), vec![1]);
+    assert_eq!(
+        outcome.file_outcome,
+        OcrFileOutcome::PartialOcred {
+            pages: 1,
+            pages_skipped: 2
+        }
+    );
+    assert_eq!(outcome.summary.pages_deferred, 2);
+}
+
+// SPEC-0009-R32, R23: the pass yields to an active query between pages, not
+// inside one.
+#[test]
+fn ocr_pass_yields_to_an_active_query_between_pages() {
+    let yields = Arc::new(AtomicUsize::new(0));
+    let hooks = OcrPassHooks {
+        yield_to_queries: Arc::new({
+            let yields = Arc::clone(&yields);
+            move || {
+                yields.fetch_add(1, Ordering::SeqCst);
+            }
+        }),
+        report_activity: Arc::new(|_| {}),
+    };
+    let harness = Harness::with_mode_hooks(
+        OcrRunConfig::default(),
+        OcrAvailability::Ready,
+        steady(GovernorMode::Default),
+        hooks,
+        None,
+    );
+    let store = FakeStore::default();
+    let outcome = finished(harness.run_with(
+        1,
+        &[1, 2, 3],
+        &[0, 0, 0],
+        Some("en"),
+        &FakePages::new(),
+        &store,
+    ));
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 3 });
+    assert_eq!(
+        yields.load(Ordering::SeqCst),
+        2,
+        "one yield before each page after the first"
+    );
+}
+
+// SPEC-0009-R34, ADR-0060 item 3: a pause after a page commits the pages done
+// as a counted partial instead of discarding the pass.
+#[test]
+fn ocr_pass_paused_mid_pass_commits_completed_pages() {
+    let paused = Arc::new(AtomicBool::new(false));
+    let mode = {
+        let paused = Arc::clone(&paused);
+        Arc::new(move || {
+            if paused.load(Ordering::SeqCst) {
+                GovernorMode::Paused
+            } else {
+                GovernorMode::Default
+            }
+        }) as Arc<dyn Fn() -> GovernorMode + Send + Sync>
+    };
+    let source = FakePages::new().on_page(Arc::new({
+        let paused = Arc::clone(&paused);
+        move |page| {
+            if page == 1 {
+                paused.store(true, Ordering::SeqCst);
+            }
+        }
+    }));
+    let harness = Harness::with_mode_hooks(
+        OcrRunConfig::default(),
+        OcrAvailability::Ready,
+        mode,
+        OcrPassHooks::default(),
+        None,
+    );
+    let store = FakeStore::default();
+    let outcome =
+        finished(harness.run_with(1, &[1, 2, 3], &[0, 0, 0], Some("en"), &source, &store));
+    assert_eq!(source.rendered(), vec![1], "the pause starts no next page");
+    assert_eq!(harness.engine.calls(), vec![1]);
+    assert_eq!(
+        outcome.file_outcome,
+        OcrFileOutcome::PartialOcred {
+            pages: 1,
+            pages_skipped: 2
+        }
+    );
+    assert_eq!(outcome.summary.pages_deferred, 2);
+    assert_eq!(store.writes().len(), 1, "the finished page is committed");
 }
 
 // SPEC-0009-R14: with no pack, a candidate page produces no passages, the file

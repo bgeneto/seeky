@@ -736,6 +736,7 @@ impl Scheduler {
                 throughput_per_s: throughput[index],
                 eta_s: None,
                 paused: None,
+                activity: self.inner.control.activity(lane),
             };
             lanes[index] = self.inner.governor.lane_status(lane, lanes[index]);
             // A paused lane drains nothing, whatever it did a moment ago.

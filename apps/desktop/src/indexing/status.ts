@@ -176,6 +176,36 @@ export function coverageView(
   };
 }
 
+export type LaneActivityView =
+  | { stage: "extracting" }
+  | { stage: "embedding"; done: number; total: number }
+  | { stage: "ocr"; page: number; total: number };
+
+/** The in-flight counts an older engine omits, or a malformed row hides. */
+function laneActivityView(
+  activity: LaneActivity | null | undefined,
+): LaneActivityView | null {
+  if (!activity || typeof activity !== "object") return null;
+  switch (activity.stage) {
+    case "extracting":
+      return { stage: "extracting" };
+    case "embedding": {
+      const { done, total } = activity;
+      if (!Number.isInteger(done) || done < 0) return null;
+      if (!Number.isInteger(total) || total <= 0) return null;
+      return { stage: "embedding", done: Math.min(done, total), total };
+    }
+    case "ocr": {
+      const { page, total_pages: total } = activity;
+      if (!Number.isInteger(page) || page < 1) return null;
+      if (!Number.isInteger(total) || total <= 0 || page > total) return null;
+      return { stage: "ocr", page, total };
+    }
+    default:
+      return null;
+  }
+}
+
 export type LaneView = {
   lane: Lane | "unknown";
   labelKey: MessageKey;
@@ -192,6 +222,8 @@ export type LaneView = {
   /** The typed reason token, kept as data and never rendered as copy. */
   paused: string | null;
   pausedKey: MessageKey | null;
+  /** The in-flight stage, counts only (SPEC-0014-R102); null when idle. */
+  activity: LaneActivityView | null;
 };
 
 function laneView(lane: LaneStatus): LaneView {
@@ -217,7 +249,31 @@ function laneView(lane: LaneStatus): LaneView {
         : Object.hasOwn(PAUSE_KEYS, paused)
           ? PAUSE_KEYS[paused]
           : "folders.pause.unknown",
+    activity: laneActivityView(lane.activity),
   };
+}
+
+export type LaneActivityLine = {
+  key: MessageKey;
+  values: MessageValues;
+};
+
+/** The secondary line under a lane's real rate (SPEC-0014-R102). */
+export function laneActivityText(activity: LaneActivityView): LaneActivityLine {
+  switch (activity.stage) {
+    case "ocr":
+      return {
+        key: "folders.lane.activityOcr",
+        values: { page: activity.page, total: activity.total },
+      };
+    case "embedding":
+      return {
+        key: "folders.lane.activityEmbedding",
+        values: { done: activity.done, total: activity.total },
+      };
+    case "extracting":
+      return { key: "folders.lane.activityExtracting", values: {} };
+  }
 }
 
 export type ReconcileView = {

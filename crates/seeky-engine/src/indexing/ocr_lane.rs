@@ -16,7 +16,8 @@
 use super::Clock;
 use super::ocr::{
     OcrActiveIdentity, OcrAvailability, OcrAvailabilitySignal, OcrEngineSlot, OcrMemorySignal,
-    OcrOutcome, OcrPass, OcrPassRequest, OcrProvenanceStore, OcrRunConfig, RasterPages,
+    OcrOutcome, OcrPass, OcrPassHooks, OcrPassRequest, OcrProvenanceStore, OcrRunConfig,
+    RasterPages,
 };
 use seeky_core::{CancelToken, GovernorMode, OcrEngine, OcrJobSummary, OcrUnavailableReason};
 use seeky_extract::{PageRasterizer, PdfiumRasterizer};
@@ -131,6 +132,7 @@ impl OcrLane {
         clock: Arc<dyn Clock>,
         pressure: Arc<dyn OcrMemorySignal>,
         mode: Arc<dyn Fn() -> GovernorMode + Send + Sync>,
+        hooks: OcrPassHooks,
     ) -> Self {
         let installed: Arc<Mutex<Option<Arc<dyn OcrEngine>>>> = Arc::new(Mutex::new(None));
         let ready = Arc::new(AtomicBool::new(false));
@@ -152,7 +154,8 @@ impl OcrLane {
                 clock,
                 pressure,
                 slot,
-            ),
+            )
+            .with_hooks(hooks),
             rasterizers,
             installed,
             ready,

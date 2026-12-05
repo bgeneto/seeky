@@ -124,6 +124,113 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
     assert.equal(view.reconcile.scanned, 9);
   });
 
+  // SPEC-0014-R102: laneView maps the engine's OCR and embedding counts into
+  // the view, and a malformed row is hidden rather than rendered.
+  test("lane_view_maps_ocr_and_embedding_activity", () => {
+    const view = governorView(
+      sampleIndexStatus({
+        lanes: [
+          {
+            lane: "semantic",
+            pending: 2,
+            in_flight: 1,
+            failed: 0,
+            throughput_per_s: 3.25,
+            eta_s: null,
+            paused: null,
+            activity: { stage: "ocr", page: 3, total_pages: 120 },
+          },
+          {
+            lane: "fast",
+            pending: 1,
+            in_flight: 1,
+            failed: 0,
+            throughput_per_s: 8,
+            eta_s: null,
+            paused: null,
+            activity: { stage: "embedding", done: 4, total: 9 },
+          },
+          {
+            lane: "visual",
+            pending: 0,
+            in_flight: 1,
+            failed: 0,
+            throughput_per_s: 0,
+            eta_s: null,
+            paused: null,
+            activity: { stage: "ocr", page: 0, total_pages: 0 },
+          },
+        ],
+      }),
+    );
+    assert.deepEqual(view.lanes[0].activity, {
+      stage: "ocr",
+      page: 3,
+      total: 120,
+    });
+    assert.deepEqual(view.lanes[1].activity, {
+      stage: "embedding",
+      done: 4,
+      total: 9,
+    });
+    assert.equal(view.lanes[2].activity, null, "malformed counts are hidden");
+  });
+
+  // SPEC-0014-R102: the Folders secondary line names the OCR page while the
+  // engine's real throughput stays visible above it.
+  test("lane_activity_line_keeps_the_engine_rate", () => {
+    const view = foldersView({
+      roots: [],
+      coverage: [],
+      index: sampleIndexStatus({
+        lanes: [
+          {
+            lane: "semantic",
+            pending: 2,
+            in_flight: 1,
+            failed: 0,
+            throughput_per_s: 3.25,
+            eta_s: null,
+            paused: null,
+            activity: { stage: "ocr", page: 3, total_pages: 120 },
+          },
+        ],
+      }),
+      health: sampleHealth(),
+      capabilities: sampleCapabilities(),
+      provisioning: { assets: [], failure: null },
+      pendingScope: null,
+    });
+    const rendered = renderLocalized(
+      createElement(FoldersScreen, {
+        view,
+        busy: false,
+        onAdd: () => undefined,
+        onRemove: () => undefined,
+        onToggleWatch: () => undefined,
+        onReindexRoot: () => undefined,
+        onReindexAll: () => undefined,
+        onCancel: () => undefined,
+        onPause: () => undefined,
+        onResume: () => undefined,
+        onFullSpeed: () => undefined,
+      }),
+    );
+    const cell = document.querySelector(".lane-cell");
+    assert.ok(cell, "the semantic lane cell renders");
+    assert.equal(
+      cell.querySelector(".lane-activity")?.textContent,
+      "Running OCR — page 3 of 120",
+    );
+    assert.match(
+      cell.querySelector(".lane-throughput")?.textContent ?? "",
+      /3\.3\/s/,
+      "the engine's throughput is not replaced by the activity line",
+    );
+    rendered.unmount();
+    resetDom();
+  });
+
   test("pause_and_resume_call_set_index_mode", async () => {
     // SPEC-0014-R35: Pause sends `paused`; Resume returns to `default`, never
     // to the temporary full speed.

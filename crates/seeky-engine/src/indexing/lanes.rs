@@ -14,8 +14,8 @@ use super::{Control, IndexMetrics, JobExecution, JobKey, LaneExecutor};
 use crate::indexing::governor::Governor;
 use seeky_core::{
     CancelToken, Coverage, ExtractError, ExtractLimits, ExtractionService, FileSignature,
-    GenerationId, IndexJob, JobErrorKind, JobOutcome, JobTrigger, Lane, OcrFileOutcome,
-    PartialReason, TextEmbedder,
+    GenerationId, IndexJob, JobErrorKind, JobOutcome, JobTrigger, Lane, LaneActivity,
+    OcrFileOutcome, PartialReason, TextEmbedder,
 };
 use seeky_store::{
     EmbedRequest, EmbeddedUnit, FileRecord, PassageRecord, Store, TEXT_INPUT_RECIPE_VERSION,
@@ -27,7 +27,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// How long a preempted lane parks before it re-checks the query gate.
-const LANE_POLL: Duration = Duration::from_millis(20);
+pub(crate) const LANE_POLL: Duration = Duration::from_millis(20);
 
 /// Cache-missing passages one file may embed in one semantic pass (ADR-0058).
 /// The remaining passages keep the job pending and are the next pass's work.
@@ -713,6 +713,7 @@ impl FileLaneExecutor {
         }
         let mut embedded = 0u32;
         let mut cursor = 0_usize;
+        let activity = self.control.activity_guard(Lane::Semantic);
         while cursor < misses.len() {
             if self.interrupted(job) {
                 return super::BatchExecution::single(JobExecution::interrupted());
@@ -721,6 +722,12 @@ impl FileLaneExecutor {
             if self.interrupted(job) {
                 return super::BatchExecution::single(JobExecution::interrupted());
             }
+            activity.set(Some(LaneActivity::Embedding {
+                done: u32::try_from(cursor)
+                    .unwrap_or(u32::MAX)
+                    .saturating_add(hits),
+                total: u32::try_from(passages.len()).unwrap_or(u32::MAX),
+            }));
             let hint = self.governor.hint();
             self.sync_embedder_hint(embedder.as_ref(), hint);
             let max_window = hint.indexing_max_batch_size.max(1);

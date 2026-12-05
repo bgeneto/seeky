@@ -827,6 +827,32 @@ pub enum PauseReason {
     GenerationNotReady,
 }
 
+/// What a lane's in-flight job is doing now (SPEC-0007-R49).
+///
+/// Path-free and text-free: counts only. `Embedding` counts the passages of the
+/// current window; `Ocr` counts the pages of the current file. A lane that has
+/// nothing to report omits the field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum LaneActivity {
+    /// Extracting or chunking the current file.
+    Extracting,
+    /// Embedding the current window of a file's passages.
+    Embedding {
+        /// Passages finished in this file.
+        done: u32,
+        /// Candidate passages in this file.
+        total: u32,
+    },
+    /// Transcribing one page of the current file.
+    Ocr {
+        /// Page being transcribed.
+        page: u32,
+        /// Candidate pages in this file.
+        total_pages: u32,
+    },
+}
+
 /// One lane's status (SPEC-0007 §4.4).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LaneStatus {
@@ -847,6 +873,10 @@ pub struct LaneStatus {
     pub eta_s: Option<u32>,
     /// Why the lane is not starting work, if it is not.
     pub paused: Option<PauseReason>,
+    /// What the in-flight job is doing, when the engine reports it (R49).
+    /// Older payloads omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<LaneActivity>,
 }
 
 impl LaneStatus {
@@ -861,6 +891,7 @@ impl LaneStatus {
             throughput_per_s: 0.0,
             eta_s: None,
             paused: None,
+            activity: None,
         }
     }
 }

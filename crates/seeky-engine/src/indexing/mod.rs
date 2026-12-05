@@ -33,15 +33,16 @@ pub use governor::{
     CpuOnlyProvider, CpuShare, Governor, MemoryGauge, PowerStatus, ProviderSelector, UnknownMemory,
 };
 pub use ingress::{FileClass, class_of_ext, class_of_rel_path};
+pub(crate) use lanes::LANE_POLL;
 pub use lanes::{EmbedderSource, FileLaneExecutor, embedding_input};
 pub use lock::{InstanceLock, InstanceLockError};
 pub use ocr::OcrAvailabilitySignal;
 pub use ocr::{
     MAX_OCR_CONCURRENCY, NoMemoryPressure, OcrActiveIdentity, OcrAvailability, OcrEngineSlot,
     OcrFileProvenance, OcrFinished, OcrInterrupt, OcrJobSummary, OcrMemorySignal, OcrOutcome,
-    OcrPageProvenance, OcrPageSource, OcrPass, OcrPassRequest, OcrPassage, OcrProvenance,
-    OcrProvenanceStore, OcrRunConfig, OcrWrite, OcrWriteError, RasterPages, RawOcrFileRow,
-    RawOcrPageRow, decode_provenance, outcome_label, page_hashes, write_error_kind,
+    OcrPageProvenance, OcrPageSource, OcrPass, OcrPassHooks, OcrPassRequest, OcrPassage,
+    OcrProvenance, OcrProvenanceStore, OcrRunConfig, OcrWrite, OcrWriteError, RasterPages,
+    RawOcrFileRow, RawOcrPageRow, decode_provenance, outcome_label, page_hashes, write_error_kind,
 };
 pub use ocr_lane::{CeilingPressure, OcrLane, OcrRasterizers, OcrStep, PdfiumPages};
 pub use ocr_store::StoreOcrProvenance;
@@ -49,7 +50,9 @@ pub(crate) use reconcile::ReconcileCoordinator;
 pub use reconcile::{JournalMode, ReconcileConfig, ReconcileScope};
 pub use scheduler::{Scheduler, SchedulerConfig, ShutdownReport};
 
-use seeky_core::{IndexerEvent, JobErrorKind, JobOutcome, Lane, ReindexScope, RelPath, RootId};
+use seeky_core::{
+    IndexerEvent, JobErrorKind, JobOutcome, Lane, LaneActivity, ReindexScope, RelPath, RootId,
+};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The pipeline's only error type (SPEC-0007 §4.5, R36).
@@ -520,6 +523,9 @@ pub(crate) struct Control {
     queries: Arc<std::sync::atomic::AtomicUsize>,
     /// The job keys a cancelled scope still owns (SPEC-0007-R12).
     cancelled: Arc<Mutex<std::collections::HashSet<JobKey>>>,
+    /// What each lane's in-flight job is doing (SPEC-0007-R49). In memory only:
+    /// no path, file name, or text, and nothing persisted.
+    activity: Arc<Mutex<[Option<LaneActivity>; 3]>>,
 }
 
 impl Default for Control {
@@ -535,6 +541,7 @@ impl Control {
             notify: Arc::new((Mutex::new(false), std::sync::Condvar::new())),
             queries: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             cancelled: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            activity: Arc::new(Mutex::new([None; 3])),
         }
     }
 
@@ -550,6 +557,32 @@ impl Control {
     /// Whether any interactive query is being served right now.
     pub(crate) fn query_active(&self) -> bool {
         self.queries.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+
+    /// Record what one lane's in-flight job is doing (SPEC-0007-R49).
+    ///
+    /// Counts only; the snapshot reads this slot on the next poll. In memory, so
+    /// nothing about a file survives a restart.
+    pub(crate) fn set_activity(&self, lane: Lane, activity: Option<LaneActivity>) {
+        if let Ok(mut slots) = self.activity.lock() {
+            slots[lane_slot(lane)] = activity;
+        }
+    }
+
+    /// The activity one lane last reported, if any.
+    pub(crate) fn activity(&self, lane: Lane) -> Option<LaneActivity> {
+        self.activity
+            .lock()
+            .ok()
+            .and_then(|slots| slots[lane_slot(lane)])
+    }
+
+    /// A guard that clears the lane's activity on every exit path.
+    pub(crate) fn activity_guard(&self, lane: Lane) -> ActivityGuard {
+        ActivityGuard {
+            control: self.clone(),
+            lane,
+        }
     }
 
     /// Yield to interactive queries between batch windows: while one is being
@@ -665,6 +698,35 @@ impl Control {
     }
 }
 
+/// The in-memory activity slot of one lane (SPEC-0007-R49).
+const fn lane_slot(lane: Lane) -> usize {
+    match lane {
+        Lane::Fast => 0,
+        Lane::Semantic => 1,
+        Lane::Visual => 2,
+    }
+}
+
+/// Clears a lane's reported activity when the work that set it ends, however it
+/// ends (SPEC-0007-R49).
+pub(crate) struct ActivityGuard {
+    control: Control,
+    lane: Lane,
+}
+
+impl ActivityGuard {
+    /// Replace the activity the lane reports while this guard is held.
+    pub(crate) fn set(&self, activity: Option<LaneActivity>) {
+        self.control.set_activity(self.lane, activity);
+    }
+}
+
+impl Drop for ActivityGuard {
+    fn drop(&mut self) {
+        self.control.set_activity(self.lane, None);
+    }
+}
+
 /// One interactive search's lifetime (SPEC-0007-R6).
 pub(crate) struct QueryGuard {
     control: Control,
@@ -725,5 +787,83 @@ pub fn store_error_kind(error: &seeky_store::StoreError) -> JobErrorKind {
         seeky_store::StoreError::Io(_) => JobErrorKind::Io,
         seeky_store::StoreError::NotFound(_) => JobErrorKind::Vanished,
         _ => JobErrorKind::Store,
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+    use seeky_core::{LaneActivity, LaneStatus};
+
+    // SPEC-0007-R49: the snapshot carries the OCR page and embedding window as
+    // counts only, and the guard clears the slot on every exit path.
+    #[test]
+    fn lane_status_reports_ocr_and_embedding_activity_without_paths() {
+        let control = Control::new();
+        control.set_activity(
+            Lane::Semantic,
+            Some(LaneActivity::Ocr {
+                page: 3,
+                total_pages: 120,
+            }),
+        );
+        let status = LaneStatus {
+            activity: control.activity(Lane::Semantic),
+            ..LaneStatus::idle(Lane::Semantic)
+        };
+        let json = serde_json::to_string(&status).expect("serializes");
+        assert!(
+            json.contains("{\"stage\":\"ocr\",\"page\":3,\"total_pages\":120}"),
+            "{json}"
+        );
+        assert!(!json.contains('/'), "no path separator: {json}");
+        assert!(!json.contains("\\\\"), "no Windows path: {json}");
+
+        control.set_activity(
+            Lane::Semantic,
+            Some(LaneActivity::Embedding { done: 4, total: 9 }),
+        );
+        let status = LaneStatus {
+            activity: control.activity(Lane::Semantic),
+            ..LaneStatus::idle(Lane::Semantic)
+        };
+        let json = serde_json::to_string(&status).expect("serializes");
+        assert!(
+            json.contains("{\"stage\":\"embedding\",\"done\":4,\"total\":9}"),
+            "{json}"
+        );
+
+        let guard = control.activity_guard(Lane::Semantic);
+        guard.set(Some(LaneActivity::Ocr {
+            page: 1,
+            total_pages: 2,
+        }));
+        assert_eq!(
+            control.activity(Lane::Semantic),
+            Some(LaneActivity::Ocr {
+                page: 1,
+                total_pages: 2
+            })
+        );
+        drop(guard);
+        assert_eq!(
+            control.activity(Lane::Semantic),
+            None,
+            "the guard clears the slot however the work ends"
+        );
+    }
+
+    // SPEC-0007-R49: an older payload without the optional field still loads,
+    // and an idle lane omits it entirely.
+    #[test]
+    fn lane_status_without_activity_omits_the_field() {
+        let json = serde_json::to_string(&LaneStatus::idle(Lane::Semantic)).expect("serializes");
+        assert!(!json.contains("activity"), "{json}");
+        let parsed: LaneStatus = serde_json::from_str(&json).expect("old payload loads");
+        assert_eq!(parsed.activity, None);
+
+        let with_null = json.replacen('}', ",\"activity\":null}", 1);
+        let parsed: LaneStatus = serde_json::from_str(&with_null).expect("a null loads");
+        assert_eq!(parsed.activity, None);
     }
 }

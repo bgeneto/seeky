@@ -21,13 +21,13 @@ use seeky_core::{
     Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, DeliveryStage,
     DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FilterSupport,
     GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexStatus,
-    IndexSummary, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs, ProviderAvailability,
-    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
-    ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe,
-    QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root,
-    RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
-    SearchSessionOptions, SearchTelemetry, SearchUpdate, SequencedProviderEventSink, SessionConfig,
-    SessionId, Supersession, TextEmbedder, Workload,
+    IndexSummary, Lane, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs,
+    ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
+    ProviderKind, ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig,
+    QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope,
+    ResolvedFilter, Root, RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome,
+    SearchRequest, SearchResponse, SearchSessionOptions, SearchTelemetry, SearchUpdate,
+    SequencedProviderEventSink, SessionConfig, SessionId, Supersession, TextEmbedder, Workload,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_infer::{SelectionComponent, SelectionKey, selection_key};
@@ -1965,6 +1965,16 @@ impl Engine {
                     let governor = governor.clone();
                     move || governor.status().mode
                 }),
+                crate::indexing::OcrPassHooks {
+                    yield_to_queries: Arc::new({
+                        let control = control_channel.clone();
+                        move || control.yield_to_queries(crate::indexing::LANE_POLL)
+                    }),
+                    report_activity: Arc::new({
+                        let control = control_channel.clone();
+                        move |activity| control.set_activity(Lane::Semantic, activity)
+                    }),
+                },
             ))
         });
         let scheduler = Arc::new(Scheduler::new_unstarted(
