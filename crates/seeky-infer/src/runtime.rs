@@ -289,7 +289,7 @@ impl ModelRegistry {
             }
             verify_component_files(manifest, component, variant)?;
             let tokenizer = self.tokenizer(manifest, component)?;
-            let (query, indexing, armed) =
+            let (query, indexing, armed, rebuild) =
                 match self.create_pair(manifest, component, variant, provider, config) {
                     Ok(sessions) => sessions,
                     Err(error) if provider != ProviderKind::Cpu => {
@@ -312,6 +312,7 @@ impl ModelRegistry {
                 tokenizer,
                 query,
                 indexing,
+                rebuild,
                 BatchCaps {
                     max_batch_size: config.indexing_max_batch_size,
                     max_batch_tokens: config.indexing_max_batch_tokens,
@@ -412,6 +413,20 @@ impl ModelRegistry {
         let (query_provider, query, query_armed) = load(config.provider_policy, Workload::Query)?;
         let (indexing_provider, indexing, indexing_armed) =
             load(indexing_policy, Workload::Indexing)?;
+        let initial_specs = self.session_specs(
+            manifest,
+            component,
+            variant,
+            indexing_provider,
+            config,
+            &[Workload::Indexing],
+        )?;
+        let initial_rebuild = self.indexing_rebuild(
+            manifest,
+            component,
+            initial_specs[0].clone(),
+            Arc::clone(&indexing_armed),
+        );
         let descriptor = self.descriptor(manifest, component, variant, query_provider, config)?;
         let mut embedder = OrtTextEmbedder::new(
             descriptor,
@@ -420,6 +435,7 @@ impl ModelRegistry {
             tokenizer,
             query,
             indexing,
+            initial_rebuild,
             BatchCaps {
                 max_batch_size: config.indexing_max_batch_size,
                 max_batch_tokens: config.indexing_max_batch_tokens,
@@ -434,7 +450,11 @@ impl ModelRegistry {
         embedder.set_indexing_provider(indexing_provider);
         for (workload, provider, armed) in [
             (Workload::Query, query_provider, query_armed),
-            (Workload::Indexing, indexing_provider, indexing_armed),
+            (
+                Workload::Indexing,
+                indexing_provider,
+                Arc::clone(&indexing_armed),
+            ),
         ] {
             let check = |embedder: &OrtTextEmbedder, provider| {
                 self.verify_parity(
@@ -461,6 +481,23 @@ impl ModelRegistry {
                 Err(error) => return Err(error.into_infer(provider)),
             }
         }
+        // Parity may have replaced the indexing session with the CPU fallback;
+        // install the rebuild closure for the provider that actually serves it.
+        let final_specs = self.session_specs(
+            manifest,
+            component,
+            variant,
+            embedder.indexing_provider(),
+            config,
+            &[Workload::Indexing],
+        )?;
+        let final_rebuild = self.indexing_rebuild(
+            manifest,
+            component,
+            final_specs[0].clone(),
+            Arc::clone(&indexing_armed),
+        );
+        embedder.set_indexing_rebuild(final_rebuild);
         self.selected(
             config,
             manifest,
@@ -1128,7 +1165,43 @@ impl ModelRegistry {
             indexing,
             Arc::clone(&armed),
         )?;
-        Ok((query, indexing, armed))
+        let rebuild =
+            self.indexing_rebuild(manifest, component, specs[1].clone(), Arc::clone(&armed));
+        Ok((query, indexing, armed, rebuild))
+    }
+
+    /// The lazy rebuild closure for one indexing session (ADR-0064). It keeps
+    /// the model, variant, provider, fallback wrapper, and fallback state.
+    fn indexing_rebuild(
+        &self,
+        manifest: &ValidatedManifest,
+        component: &ComponentSpec,
+        spec: SessionSpec,
+        armed: Arc<AtomicBool>,
+    ) -> crate::embedder::IndexingRebuild {
+        let factory = Arc::clone(&self.factory);
+        let events = Arc::clone(&self.events);
+        let fallbacks = Arc::clone(&self.fallbacks);
+        let model_id = manifest.manifest().id.clone();
+        let revision = manifest.manifest().revision.clone();
+        let component_name = component.name.clone();
+        Arc::new(move |limits| {
+            let mut spec = spec.clone();
+            spec.intra_op_threads = limits.intra_op_threads.max(1);
+            spec.inter_op_threads = limits.inter_op_threads;
+            let runner = factory.create(&spec)?;
+            Ok(wrap_resilient_runner(
+                Arc::clone(&factory),
+                Arc::clone(&events),
+                Arc::clone(&fallbacks),
+                model_id.clone(),
+                revision.clone(),
+                component_name.clone(),
+                spec,
+                runner,
+                &armed,
+            ))
+        })
     }
 
     /// Wrap a non-CPU session so a runtime failure is redone on CPU, armed only
@@ -1157,37 +1230,17 @@ impl ModelRegistry {
         runner: Box<dyn SessionRunner>,
         armed: Arc<AtomicBool>,
     ) -> Result<(Box<dyn SessionRunner>, Arc<AtomicBool>)> {
-        if spec.provider == ProviderKind::Cpu {
-            armed.store(true, Ordering::SeqCst);
-            return Ok((runner, armed));
-        }
-        let from = spec.provider;
-        let cpu_cache_path = spec
-            .cache_path
-            .as_ref()
-            .and_then(|path| path.parent()?.parent())
-            .map(|dir| dir.join(ProviderKind::Cpu.label()).join("optimized.onnx"));
-        let cpu_spec = SessionSpec {
-            provider: ProviderKind::Cpu,
-            cache_path: cpu_cache_path,
-            ..spec
-        };
-        let factory = Arc::clone(&self.factory);
-        let notifier = FallbackNotifier {
-            events: Arc::clone(&self.events),
-            seen: Arc::clone(&self.fallbacks),
-            model_id: manifest.manifest().id.clone(),
-            revision: manifest.manifest().revision.clone(),
-            component: component.name.clone(),
-            from,
-        };
-        let armed_for_runner = Arc::clone(&armed);
-        let runner: Box<dyn SessionRunner> = Box::new(ResilientRunner::new(
+        let runner = wrap_resilient_runner(
+            Arc::clone(&self.factory),
+            Arc::clone(&self.events),
+            Arc::clone(&self.fallbacks),
+            manifest.manifest().id.clone(),
+            manifest.manifest().revision.clone(),
+            component.name.clone(),
+            spec,
             runner,
-            Box::new(move || factory.create(&cpu_spec)),
-            Box::new(move || notifier.emit(FallbackReason::RuntimeFailed)),
-            armed_for_runner,
-        ));
+            &armed,
+        );
         Ok((runner, armed))
     }
 
@@ -1470,12 +1523,61 @@ impl FallbackNotifier {
     }
 }
 
+/// Wrap a non-CPU session so a runtime failure is redone on CPU, armed only
+/// after parity passes (SPEC-0012-R6, R7). Shared by the initial load and the
+/// lazy indexing rebuild (ADR-0064).
+#[allow(clippy::too_many_arguments)]
+fn wrap_resilient_runner(
+    factory: Arc<dyn SessionFactory>,
+    events: Arc<dyn InferEventSink>,
+    fallbacks: Arc<Mutex<HashSet<String>>>,
+    model_id: String,
+    revision: String,
+    component: String,
+    spec: SessionSpec,
+    runner: Box<dyn SessionRunner>,
+    armed: &Arc<AtomicBool>,
+) -> Box<dyn SessionRunner> {
+    if spec.provider == ProviderKind::Cpu {
+        armed.store(true, Ordering::SeqCst);
+        return runner;
+    }
+    let from = spec.provider;
+    let cpu_cache_path = spec
+        .cache_path
+        .as_ref()
+        .and_then(|path| path.parent()?.parent())
+        .map(|dir| dir.join(ProviderKind::Cpu.label()).join("optimized.onnx"));
+    let cpu_spec = SessionSpec {
+        provider: ProviderKind::Cpu,
+        cache_path: cpu_cache_path,
+        ..spec
+    };
+    let notifier = FallbackNotifier {
+        events,
+        seen: fallbacks,
+        model_id,
+        revision,
+        component,
+        from,
+    };
+    let armed_for_runner = Arc::clone(armed);
+    Box::new(ResilientRunner::new(
+        runner,
+        Box::new(move || factory.create(&cpu_spec)),
+        Box::new(move || notifier.emit(FallbackReason::RuntimeFailed)),
+        armed_for_runner,
+    ))
+}
+
 /// The two sessions of one component plus the flag that arms their CPU
-/// fallback once parity passes (SPEC-0012-R6, R7).
+/// fallback once parity passes (SPEC-0012-R6, R7) and the lazy indexing
+/// rebuild closure (ADR-0064).
 type ComponentSessions = (
     Box<dyn SessionRunner>,
     Box<dyn SessionRunner>,
     Arc<AtomicBool>,
+    crate::embedder::IndexingRebuild,
 );
 
 /// Provider identity of one provider kind on the first device.

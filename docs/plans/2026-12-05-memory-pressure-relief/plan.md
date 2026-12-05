@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.2: store the indexing `SessionSpec` and a rebuild closure in `OrtTextEmbedder`; make the indexing session a releasable slot; implement `release_indexing_session` and lazy rebuild; add the three S2.2 tests.
+- **Next:** S3.1: raise `GovernorCeilings::R3_BUDGET_BYTES` and `R3_PEAK_RSS_BYTES` to `1_750_000_000`, add the latched 80/70 scale state to the governor, and add the four governor tests.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check` and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:** This plan was written at `86e3abd` and revised on 2026-12-05 per maintainer direction to (1) raise R3 and the default memory ceiling from 1.5 GB to 1.75 GB (`1_750_000_000` bytes) alongside the relief fix, (2) latch the 80 %/70 % soft band across a pressure pause until a loaded indexing window completes below 70 %, and (3) release any loaded OCR session immediately in `on_memory_pressure`. Do not implement before the plan and Wave 1 records are approved.
@@ -111,9 +111,9 @@ The current code explains both halves:
 ### Wave 2 — A releasable indexing session in `seeky-infer`
 
 - [x] S2.1 Add `TextEmbedder::release_indexing_session()` as a default no-op in `crates/seeky-core/src/infer.rs`, documented as indexing-only and safe to call when no session is loaded; add a unit `default_indexing_session_release_is_a_noop` and make every fake compile.
-- [ ] S2.2 Store the indexing `SessionSpec` and a rebuild closure in `OrtTextEmbedder`; change the indexing field to a releasable slot; implement `release_indexing_session` to drop the runner and `embed_passages` to rebuild lazily with the same model, variant, fallback wrapper, fallback state, and input recipe, with the provider selected for the indexing workload under the current hint, without re-running parity. Tests: `indexing_session_release_rebuilds_lazily`, `indexing_session_rebuild_keeps_provider_and_spec`, `query_session_survives_indexing_release`.
-- [ ] S2.3 Make `apply_governor_hint` rebuild the indexing session when the thread limits change, using the stored factory, instead of only updating `SessionLimits` bookkeeping. This is required for the full-speed path and removes the misleading "rebuild lazily" comment. Test: `governor_hint_change_rebuilds_the_indexing_session_with_new_threads`.
-- [ ] S2.4 Test release during an active batch with a fake session parked on a barrier (no sleeps): `release_during_an_active_batch_defers_until_the_run_returns`; the release must not deadlock and must not drop a session mid-run.
+- [x] S2.2 Store the indexing `SessionSpec` and a rebuild closure in `OrtTextEmbedder`; change the indexing field to a releasable slot; implement `release_indexing_session` to drop the runner and `embed_passages` to rebuild lazily with the same model, variant, fallback wrapper, fallback state, and input recipe, with the provider selected for the indexing workload under the current hint, without re-running parity. Tests: `indexing_session_release_rebuilds_lazily`, `indexing_session_rebuild_keeps_provider_and_spec`, `query_session_survives_indexing_release`.
+- [x] S2.3 Make `apply_governor_hint` rebuild the indexing session when the thread limits change, using the stored factory, instead of only updating `SessionLimits` bookkeeping. This is required for the full-speed path and removes the misleading "rebuild lazily" comment. Test: `governor_hint_change_rebuilds_the_indexing_session_with_new_threads`.
+- [x] S2.4 Test release during an active batch with a fake session parked on a barrier (no sleeps): `release_during_an_active_batch_defers_until_the_run_returns`; the release must not deadlock and must not drop a session mid-run.
 
 **Acceptance:** `cargo test -p seeky-core --lib` and `cargo test -p seeky-infer --lib` pass; the query path has no new locking or reload; clippy with `-D warnings`.
 **Tests:** the named unit tests above; existing parity, fallback, and split-session tests unchanged.
@@ -226,3 +226,4 @@ The current code explains both halves:
 - 2026-12-05 — deepseek-v4.1-flash-fast — S1.5 done (before S1.4 so the review sees every R3 row): SPEC-0006/0008/0010/0012 now quote R3 ≤ 1.75 GB and link ADR-0064; SPEC-0012 v0.13 records the R25 value change. Next: S1.4 review.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S1.4 done: separate-session review returned B1–B3; fixed R50's pause/latch split, qualified the provider rule and dropped S3.4 (D6), and repaired the SPEC-0012 changelog/version and ADR links. ADR-0064, SPEC-0007 v0.14, and SPEC-0005 v1.3 are Accepted with R50/R31 Open; same-model-family limitation recorded. Next: S2.1 trait stub.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S2.1 done: `TextEmbedder::release_indexing_session()` default no-op + `default_indexing_session_release_is_a_noop`; all existing fakes compile. Next: S2.2 releasable indexing slot.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S2.2-S2.4 done: `OrtTextEmbedder` holds an optional indexing session + rebuild closure; release is non-blocking and drops only that session; `embed_passages` rebuilds lazily with the current limits/fallback state; the runtime rebuilds from the same spec and re-installs the closure after split-parity fallback. 192 `seeky-infer` tests and clippy pass. Next: S3.1 governor scale.
