@@ -678,3 +678,76 @@ fn ocr_commit_replaces_changed_pages_only() {
         "one file row, replaced in place"
     );
 }
+
+// SPEC-0007-R52: a rename keeps the file row, so its OCR provenance and its
+// OCR passages stay; nothing has to be OCR'd again.
+#[test]
+fn renamed_ocr_file_keeps_ocr_rows() {
+    let test_dir = TestDir::new().unwrap();
+    let store = seeded(&test_dir);
+    let file_id = seeded_file_id(&test_dir);
+    commit_ocr(
+        &store,
+        ocr_commit(
+            file_id,
+            vec![page_record(1, 16, 1)],
+            vec![OcrPassageRecord {
+                page: 1,
+                text: "page one transcribed".to_string(),
+            }],
+        ),
+    );
+    let before = {
+        let connection = raw(&test_dir);
+        (
+            dump(&connection, "SELECT * FROM ocr_files"),
+            dump(&connection, "SELECT * FROM ocr_pages ORDER BY page"),
+            dump(
+                &connection,
+                "SELECT source, page, text FROM passages ORDER BY source, ordinal",
+            ),
+        )
+    };
+
+    let new_path = test_dir
+        .path()
+        .join("docs")
+        .join("scans")
+        .join("renamed.txt");
+    store
+        .writer()
+        .submit(WriteCommand::RenameFile {
+            id: FileId(file_id),
+            rel_path: "scans/renamed.txt".to_string(),
+            path: new_path.to_string_lossy().to_string(),
+        })
+        .unwrap()
+        .wait()
+        .unwrap();
+
+    let connection = raw(&test_dir);
+    let after = (
+        dump(&connection, "SELECT * FROM ocr_files"),
+        dump(&connection, "SELECT * FROM ocr_pages ORDER BY page"),
+        dump(
+            &connection,
+            "SELECT source, page, text FROM passages ORDER BY source, ordinal",
+        ),
+    );
+    assert_eq!(after, before, "OCR rows and passages are untouched");
+    let rel_path: String = connection
+        .query_row(
+            "SELECT rel_path FROM files WHERE id = ?1",
+            [file_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rel_path, "scans/renamed.txt");
+    let (file, pages) = store
+        .read()
+        .unwrap()
+        .ocr_provenance(FileId(file_id))
+        .unwrap();
+    assert!(file.is_some());
+    assert_eq!(pages.len(), 1);
+}

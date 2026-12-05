@@ -1055,6 +1055,14 @@ pub(crate) fn collect_garbage(
         [],
     )
     .map_err(sqlite_to_store_error)?;
+    // Their orphan records go with them (SPEC-0007-R51).
+    conn.execute(
+        "DELETE FROM embedding_cache_orphans WHERE space_key NOT IN (
+           SELECT space_key FROM generations
+           WHERE state != 'collected' AND space_key IS NOT NULL)",
+        [],
+    )
+    .map_err(sqlite_to_store_error)?;
     tracing::debug!(
         generations = events.len(),
         bytes = freed,

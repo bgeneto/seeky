@@ -1,8 +1,8 @@
 # Prune deleted files' embedding cache and keep watched renames and moves in place
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** done
+- **Owner:** llm:claude-opus-5-5
+- **Approved:** maintainer, 2026-12-05 ("implement it as-is", after commit c8abdec)
 - **Updated:** 2026-12-05
 - **Branch:** plan/2026-12-05-deleted-file-cache-and-rename-reuse
 - **Records:** new ADR-0065 (embedding-cache retention after deletion; number
@@ -14,15 +14,15 @@
 
 ## Current state
 
-- **Next:** get this plan reviewed and approved (AGENTS.md §4.3 step 2). After
-  approval: S1.1, write ADR-0065 and the SPEC-0006/SPEC-0007 amendments.
+- **Next:** none; the plan is done. The PR (do not self-merge) carries
+  the proposed shared-file edits (CHANGELOG, ADR index, specs index,
+  maintainer-queue entry for the manual Windows Explorer check) and lands
+  after the memory-pressure plan or rebases on it.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-store --test embedding_cache && cargo test -p seeky-engine --test embedding_cache`
-- **Notes for the next agent:** Read the "Context" evidence first; the live
-  watcher never emits `ChangeKind::Renamed` today, so the R23 test
-  (`rename_keeps_vectors`) only covers the scheduler's synthetic path. Before
-  S2.2, record what `notify` 9 actually emits for renames and moves on Windows
-  (S2.1); do not assume `RenameMode::Both`.
+- **Verify before continuing:** `cargo test -p seeky-engine --test embedding_cache` and `cargo test -p seeky-store --test cache_orphans`
+- **Notes for the next agent:** ADR-0065, R51, and R52 are numbered after the
+  memory-pressure plan (D2); renumber at merge only if that plan is
+  abandoned.
 
 ## Context and goal
 
@@ -240,17 +240,17 @@ Rejected:
 Gate: I5 (0 passages re-embedded on rename/move), I4, R3 (sweep memory),
 S5 (search latency while sweeping); `cargo test --workspace`.
 
-- [ ] S1.1 Write ADR-0065 and the SPEC-0006 / SPEC-0007 (R51, R52, R23
+- [x] S1.1 Write ADR-0065 and the SPEC-0006 / SPEC-0007 (R51, R52, R23
   tests) amendments with their §6.1 test names; get them accepted (ADR-0029)
-- [ ] S1.2 Schema step: `embedding_cache_orphans` and
+- [x] S1.2 Schema step: `embedding_cache_orphans` and
   `idx_vector_entries_embed_key`; upgrade and idempotence tests
-- [ ] S1.3 Record orphans on every non-`RemoveRoot` vector-entry delete (file
+- [x] S1.3 Record orphans on every non-`RemoveRoot` vector-entry delete (file
   delete, re-chunk, OCR page replacement via `delete_unit_vectors`) in the
   same transaction
-- [ ] S1.4 `SweepCacheOrphans` writer command with the indexed reference
+- [x] S1.4 `SweepCacheOrphans` writer command with the indexed reference
   check and the bounded batch; `RemoveRoot` uses the same indexed check and
   clears matching orphan rows
-- [ ] S1.5 Scheduler issues the sweep (idle semantic lane, after reconcile,
+- [x] S1.5 Scheduler issues the sweep (idle semantic lane, after reconcile,
   once per grace interval) and the one-time backfill pass
 
 **Acceptance:** after a deletion and the grace period, the deleted file's
@@ -271,16 +271,16 @@ from the previous `user_version`, run twice); property
 
 Gate: I5, I4; `cargo test --workspace`.
 
-- [ ] S2.1 Characterize `notify` 9 rename events per platform (file rename,
+- [x] S2.1 Characterize `notify` 9 rename events per platform (file rename,
   move to a sibling folder, folder rename) into fixtures for
   `collect_watch_changes` unit tests; record findings in Decisions
-- [ ] S2.2 Pair renames in `collect_watch_changes` (Both, Any/Other with two
+- [x] S2.2 Pair renames in `collect_watch_changes` (Both, Any/Other with two
   paths, adjacent From/To, tracker ids) into a watch-side `Rename`
-- [ ] S2.3 Scheduler `Renamed` arm and `RenameFile` hardening: ignored-path
+- [x] S2.3 Scheduler `Renamed` arm and `RenameFile` hardening: ignored-path
   handling in `process_watch_batch`, signature + `ext` check, destination
   overwrite deletion and `doc_id` update in `RenameFile`, job settlement and
   re-arm, fallback to remove plus accept
-- [ ] S2.4 `RenamePrefix` writer command (segment-boundary match, destination
+- [x] S2.4 `RenamePrefix` writer command (segment-boundary match, destination
   overwrite deletion, `doc_id` + OS `path` update, `touched` refresh) and
   folder rename handling (including settling old-prefix pending jobs)
 
@@ -309,10 +309,10 @@ embedder) `watched_rename_keeps_file_id_and_skips_extraction` (SPEC-0007-R23),
 
 Gate: I5; `cargo test --workspace`.
 
-- [ ] S3.1 `MoveFile` writer command (root change, destination overwrite,
+- [x] S3.1 `MoveFile` writer command (root change, destination overwrite,
   `doc_id` update, `touched` refresh; per-root coverage read reflects the
   move) with store tests
-- [ ] S3.2 Cross-root pairing in the watcher batch by name plus signature,
+- [x] S3.2 Cross-root pairing in the watcher batch by name plus signature,
   refusing ambiguous matches; scheduler wiring
 
 **Acceptance:** moving an unchanged file from one indexed root to another
@@ -325,10 +325,10 @@ plus create with zero embeddings.
 
 ### Wave 4 — Evidence and close
 
-- [ ] S4.1 `seeky-bench` I4/I5 run and a store-size churn measurement
+- [x] S4.1 `seeky-bench` I4/I5 run and a store-size churn measurement
   (delete and re-create a corpus share, before and after the sweep); report
   under `docs/benchmarks/results/`
-- [ ] S4.2 Spec requirement statuses to Implemented, CHANGELOG entry (in the
+- [x] S4.2 Spec requirement statuses to Implemented, CHANGELOG entry (in the
   PR description, §4.6), manual Windows Explorer check (rename, move between
   folders and roots, cut and paste) queued in the maintainer queue
 
@@ -402,6 +402,61 @@ pre-churn size.
   must be true
 - Revert: restore the status line
 
+### D2 — Records numbering and shared indexes (2026-12-05)
+
+- By: llm:claude-opus-5-5
+- Options: wait for the memory-pressure plan to merge; number after it now
+- Chosen: number after it now (ADR-0065, SPEC-0007 v0.15, R51, R52) so the
+  two plans never collide; the ADR index line and the specs index are shared
+  files (AGENTS.md §4.6) and are proposed in the PR description instead
+- Revert: renumber at merge if the other plan is abandoned
+
+### D3 — What `notify` 9 emits for renames (S2.1, 2026-12-05)
+
+- By: llm:claude-opus-5-5
+- Findings (from the `notify` 9 backends' source, recorded as the unit
+  fixtures in `engine.rs` tests):
+  - Windows (`ReadDirectoryChangesW`): `Modify(Name(From))` then
+    `Modify(Name(To))`, adjacent, one path each, no tracker; a folder rename
+    is the same pair for the folder only. A rename over an existing file
+    reports `Remove` of the target first.
+  - Linux (inotify): `From` and `To` with the same cookie as tracker, then a
+    synthesized `Both` with both paths and that tracker.
+  - macOS (FSEvents): single-path `Modify(Name(Any))` per endpoint, which
+    stays unpaired (falls back to removal plus create; reconcile pairs it).
+- Chosen: pair on `Both`/two-path `Any`, on tracker ids, and on adjacent
+  untracked `From`→`To`; a later plain event on either endpoint cancels the
+  pair; a rename chain collapses to its origin; a duplicate `Both` after a
+  tracked pair is ignored.
+- Revert: restore the old mapping (`Remove` + `Upsert`).
+
+### D4 — Re-arm only paths that had pending work; R23 tests tightened (2026-12-05)
+
+- By: llm:claude-opus-5-5
+- Options: re-arm every renamed path (the plan's text); re-arm only paths
+  whose old key had pending jobs
+- Chosen: re-arm only those. A path with no pending job is fully indexed;
+  its re-armed jobs would be signature-guard no-ops that still cost a
+  `JobFinished` per file and a cache lookup per passage. Paths with pending
+  work get it back at the new key, so nothing is lost.
+- `rename_keeps_vectors` and `move_keeps_vectors` waited for a cache hit,
+  which the old remove-plus-create path produced; with the row kept there is
+  no lookup at all, so they now wait for the new path to be searchable and
+  assert zero new hits. Their outcome assertions (no embedding, full
+  coverage, findable) are unchanged.
+- Revert: call `rearm_path` unconditionally.
+
+### D5 — Cross-root moves travel on a crate-private intake message (S3.2, 2026-12-05)
+
+- By: llm:claude-opus-5-5
+- Options: a new public `indexing::ChangeKind` variant; a crate-private
+  `Intake::Move(CrossRootMove)` beside `Intake::Change`
+- Chosen: the crate-private message, so the public `ChangeKind` and
+  `FileChangeEvent` stay as they are (the plan promises no `Engine` API
+  change). `process_watch_batch` pairs after its per-event mapping, so a
+  destination the new root ignores never pairs and the source is removed.
+- Revert: drop `pair_cross_root_moves`; the batch is removal plus create.
+
 ## Log
 
 - 2026-12-05 — llm:claude-opus-5-5 — plan written after tracing deletion and
@@ -414,3 +469,12 @@ pre-churn size.
   coverage, `ext`-change fallback, `RenamePrefix` segment-boundary and
   pending-job rules, backfill grace preservation, `user_version` rollback
   correction, and cross-root folder moves explicitly out of scope.
+- 2026-12-05 — llm:claude-opus-5-5 — approved by the maintainer; took ownership on `plan/2026-12-05-deleted-file-cache-and-rename-reuse`; S1.1: ADR-0065, SPEC-0006 v0.10 (schema step 10), SPEC-0007 v0.15 (R51, R52, R23 Partially implemented per D1).
+- 2026-12-05 — llm:claude-opus-5-5 — S1.2: schema step 10 (v9 → v10) with `schema_upgrade_adds_cache_orphans_and_embed_key_index`.
+- 2026-12-05 — llm:claude-opus-5-5 — S1.3: `delete_unit_vectors_tracked` records orphans for every non-`RemoveRoot` delete (file delete, `RemovePath`, re-chunk, OCR page replacement); test `vector_deletes_record_cache_orphans`.
+- 2026-12-05 — llm:claude-opus-5-5 — S1.4: `crates/seeky-store/src/cache_orphans.rs` (sweep, cursor-resumed backfill, indexed reference check), `WriteCommand::SweepCacheOrphans`, `ReadSnapshot::cache_sweep_pending`; `RemoveRoot` prunes through the same check (no full `vector_entries` scan) and clears orphan records; space GC drops orphan records of collected spaces. Tests: the six R51 store tests and the property test.
+- 2026-12-05 — llm:claude-opus-5-5 — S1.5: the scheduler sweeps orphans when the semantic lane idles (first after each finished reconcile, then at most hourly; up to 8 batches of 1,000 per tick, yielding to queries; skipped while reconcile walks); test `delete_then_create_within_grace_embeds_nothing` and unit `cache_sweep_runs_first_after_reconcile_and_hourly`.
+- 2026-12-05 — llm:claude-opus-5-5 — S2.1–S2.4: rename shapes recorded (D3); `collect_watch_changes` pairs renames (`WatchCoalescer`), `process_watch_batch` applies ignore rules per endpoint, the scheduler's `Renamed` arm keeps the row (`RenameFile` with destination-collision delete and `doc_id` update) or falls back, and `RenamePrefix` moves folders on segment boundaries; re-arm per D4. Tests: the three watcher unit tests, eight `embedding_cache` integration tests, store `renamed_ocr_file_keeps_ocr_rows`; SPEC-0007 v0.16 (R23 Implemented, R52 Partially implemented).
+- 2026-12-05 — llm:claude-opus-5-5 — S3.1–S3.2: `WriteCommand::MoveFile` (the writer's `rename_file` with the new root), `pair_cross_root_moves` in `process_watch_batch` (one removal and one arrival with the same name in different roots, matching stored signature), scheduler `move_path` with fallback (D5). Tests: store `move_file_updates_root_and_coverage`; `cross_root_move_keeps_file_id`, `ambiguous_cross_root_move_falls_back`, `cross_root_move_into_excluded_path_removes_the_file`.
+- 2026-12-05 — llm:claude-opus-5-5 — S4.1: report `docs/benchmarks/results/2026-12-05-rename-reuse/` (harness `rename_reuse_r52.rs`). I5 = 0 passages, 0 extractions, 0 cache lookups, 800/800 `FileId`s kept for watched rename, move, and folder rename; delete-then-paste within grace embeds 0; churn after sweep + re-create is +0.72 % (tolerance 1 %); I4 startup reconcile 39 ms.
+- 2026-12-05 — llm:claude-opus-5-5 — S4.2: SPEC-0007 v0.17 (R51, R52 Implemented); CHANGELOG line, ADR/spec index lines, and the manual Windows Explorer check proposed in the PR description (§4.6). Plan done; evidence: `docs/benchmarks/results/2026-12-05-rename-reuse/report.md`.

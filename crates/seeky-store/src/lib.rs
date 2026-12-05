@@ -12,6 +12,7 @@
 
 mod analyzer;
 mod bm25;
+mod cache_orphans;
 mod db;
 mod error;
 #[cfg(feature = "filename-challenger")]

@@ -616,6 +616,36 @@ pub fn job_for_key(
 }
 
 /// The job rows of one path (SPEC-0007-R42's per-job removal).
+/// Distinct root-relative paths with a pending job, at `rel_path` or under it
+/// on a path-segment boundary (SPEC-0007-R52: a rename re-arms them at the
+/// destination).
+pub(crate) fn pending_paths_under(
+    conn: &Connection,
+    root_id: &str,
+    rel_path: &str,
+) -> Result<Vec<String>> {
+    // In SQLite's binary collation the character after '/' is '0', so
+    // `[rel/, rel0)` is exactly the paths below `rel` (`foo2` is outside).
+    let descendants = format!("{rel_path}/");
+    let descendants_end = format!("{rel_path}0");
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT DISTINCT rel_path FROM jobs
+             WHERE root_id = ?1 AND state = 'pending'
+               AND (rel_path = ?2 OR (rel_path >= ?3 AND rel_path < ?4))
+             ORDER BY rel_path",
+        )
+        .map_err(sqlite_to_store_error)?;
+    statement
+        .query_map(
+            params![root_id, rel_path, descendants, descendants_end],
+            |row| row.get(0),
+        )
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
 pub(crate) fn ids_for_path(conn: &Connection, root_id: &str, rel_path: &str) -> Result<Vec<JobId>> {
     let mut statement = conn
         .prepare("SELECT id FROM jobs WHERE root_id = ?1 AND rel_path = ?2 ORDER BY id")

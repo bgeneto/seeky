@@ -51,6 +51,15 @@ pub struct SchedulerConfig {
     pub shutdown_budget_ms: u64,
     /// Startup reconcile knobs (SPEC-0007 §4.7, WP-3.6).
     pub reconcile: super::ReconcileConfig,
+    /// Embedding-cache orphan grace in seconds (ADR-0065: 24 h).
+    pub cache_orphan_grace_secs: i64,
+    /// Least time between idle cache sweeps when no reconcile finished
+    /// (ADR-0065: one hour).
+    pub cache_sweep_interval_ms: i64,
+    /// Orphan records per sweep batch (ADR-0065: 1,000).
+    pub cache_sweep_batch: u32,
+    /// Sweep batches per idle tick; the rest continues on the next tick.
+    pub cache_sweep_batches_per_tick: u32,
 }
 
 impl Default for SchedulerConfig {
@@ -64,8 +73,23 @@ impl Default for SchedulerConfig {
             ready_window: 64,
             shutdown_budget_ms: 2_000,
             reconcile: super::ReconcileConfig::default(),
+            cache_orphan_grace_secs: 24 * 60 * 60,
+            cache_sweep_interval_ms: 60 * 60 * 1_000,
+            cache_sweep_batch: 1_000,
+            cache_sweep_batches_per_tick: 8,
         }
     }
+}
+
+/// When the idle cache sweep last ran (SPEC-0007-R51).
+#[derive(Debug, Default)]
+struct CacheSweepState {
+    /// Clock time of the last sweep tick, `None` before the first.
+    last_ms: Option<i64>,
+    /// Reconcile runs seen at the last tick.
+    reconciles_seen: u64,
+    /// A tick stopped with work left; continue at the next idle tick.
+    unfinished: bool,
 }
 
 /// What a shutdown managed to do (SPEC-0007-R38).
@@ -259,7 +283,25 @@ impl ScopeTracker {
 /// What the ingest thread receives.
 enum Intake {
     Change(FileChangeEvent),
+    Move(CrossRootMove),
     Stop,
+}
+
+/// A file the watcher batch paired across two indexed roots: removed from one
+/// and created in the other with the same name (SPEC-0007-R52). Crate-private,
+/// so the public `ChangeKind` does not change.
+#[derive(Clone, Debug)]
+pub(crate) struct CrossRootMove {
+    /// Root the file left.
+    pub(crate) from_root: String,
+    /// Its root-relative path there.
+    pub(crate) from: RelPath,
+    /// Root the file arrived in.
+    pub(crate) to_root: String,
+    /// Its root-relative path there.
+    pub(crate) to: RelPath,
+    /// When the watcher saw it.
+    pub(crate) observed_at_ms: i64,
 }
 
 struct Inner {
@@ -291,6 +333,8 @@ struct Inner {
     code_indexing: Arc<AtomicBool>,
     committed_status: Mutex<Option<CommittedStatus>>,
     reconcile: Arc<super::ReconcileCoordinator>,
+    /// The idle embedding-cache sweep's cadence (SPEC-0007-R51).
+    cache_sweep: Mutex<CacheSweepState>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
@@ -379,6 +423,7 @@ impl Scheduler {
             code_indexing,
             committed_status: Mutex::new(None),
             reconcile,
+            cache_sweep: Mutex::new(CacheSweepState::default()),
             threads: Mutex::new(Vec::new()),
         });
         Scheduler { inner }
@@ -587,11 +632,23 @@ impl Scheduler {
         let _ = self.inner.intake.send(Intake::Change(change));
     }
 
+    /// Submit one cross-root move paired by the watcher (SPEC-0007-R52).
+    pub(crate) fn submit_move(&self, change: CrossRootMove) {
+        self.inner.control.wake();
+        let _ = self.inner.intake.send(Intake::Move(change));
+    }
+
     /// Submit a batch of changes.
     pub fn submit_batch(&self, changes: &[FileChangeEvent]) {
         for change in changes {
             self.submit(change.clone());
         }
+    }
+
+    /// Run the embedding-cache sweep to completion now, with the configured
+    /// grace period (tests; production sweeps on idle ticks, SPEC-0007-R51).
+    pub(crate) fn sweep_cache_now(&self) {
+        let _ = run_cache_sweep(&self.inner, u32::MAX);
     }
 
     /// Start a startup or watcher-resume reconcile (SPEC-0007-R27).
@@ -933,6 +990,15 @@ fn ingest_loop(inner: &Arc<Inner>, receiver: &Receiver<Intake>) {
                 }
                 inner.control.wake();
             }
+            Intake::Move(change) => {
+                if inner.control.is_stopping() {
+                    break;
+                }
+                if let Err(error) = move_path(inner, &change) {
+                    tracing::warn!(error = ?error, "watcher move ingest failed");
+                }
+                inner.control.wake();
+            }
         }
     }
 }
@@ -956,16 +1022,7 @@ fn ingest_change(inner: &Arc<Inner>, change: FileChangeEvent) -> Result<(), Inde
             Ok(())
         }
         ChangeKind::Renamed { from } => {
-            // The old entry leaves the index first; the new path is a create.
-            remove_path(inner, &root, &from)?;
-            accept_path(
-                inner,
-                &root,
-                &change.rel_path,
-                JobTrigger::Watcher,
-                change.observed_at_ms,
-                None,
-            )
+            rename_path(inner, &root, &from, &change.rel_path, change.observed_at_ms)
         }
         ChangeKind::Created | ChangeKind::Modified => accept_path(
             inner,
@@ -976,6 +1033,250 @@ fn ingest_change(inner: &Arc<Inner>, change: FileChangeEvent) -> Result<(), Inde
             None,
         ),
     }
+}
+
+/// R52: a watched rename inside one root. An unchanged file with the same
+/// extension keeps its row (`FileId`, passages, vectors, OCR rows) and costs
+/// no extraction and no embedding; anything else is a removal plus a create.
+fn rename_path(
+    inner: &Arc<Inner>,
+    root: &seeky_core::Root,
+    from: &RelPath,
+    to: &RelPath,
+    observed_at_ms: i64,
+) -> Result<(), IndexerError> {
+    let root_path = std::path::Path::new(&root.path);
+    let to_path = absolute_path(&root.path, to.as_str());
+    let Ok(metadata) = crate::indexer::local_metadata(root_path, &to_path) else {
+        // The destination is already gone: only the source leaves.
+        remove_path(inner, root, from)?;
+        return Ok(());
+    };
+    if metadata.is_dir() {
+        return rename_folder(inner, root, from, to, observed_at_ms);
+    }
+    if !path_accepted(inner, to) {
+        // R40/R42: renamed to an extension the index does not take.
+        remove_path(inner, root, from)?;
+        return Ok(());
+    }
+    let observed = FileSignature::from_metadata(&metadata);
+    let from_path = absolute_path(&root.path, from.as_str());
+    let (file, had_pending) = {
+        let snapshot = inner.store.read()?;
+        let unchanged = snapshot.document_signature(&from_path)? == Some(observed);
+        let file = snapshot
+            .file_id_by_rel_path(&root.id, from.as_str())?
+            .filter(|_| unchanged && same_extension(from, to));
+        let pending = snapshot.pending_job_paths_under(&root.id, from.as_str())?;
+        (file, pending.iter().any(|path| path == from.as_str()))
+    };
+    let Some(id) = file else {
+        remove_path(inner, root, from)?;
+        return accept_path(inner, root, to, JobTrigger::Watcher, observed_at_ms, None);
+    };
+    inner
+        .store
+        .writer()
+        .submit(WriteCommand::RenameFile {
+            id,
+            rel_path: to.as_str().to_string(),
+            path: to_path.to_string_lossy().to_string(),
+        })?
+        .wait()?;
+    // The old path's jobs end as vanished; its row has already moved.
+    remove_path(inner, root, from)?;
+    if had_pending {
+        rearm_path(inner, root, to, observed_at_ms, Some(observed))?;
+    }
+    Ok(())
+}
+
+/// R52: a file moved between two indexed roots. An unchanged file with the
+/// same extension keeps its row and moves to the new root; anything else, a
+/// destination the new root does not accept included, is a removal from the
+/// old root plus a create in the new one.
+fn move_path(inner: &Arc<Inner>, change: &CrossRootMove) -> Result<(), IndexerError> {
+    if !change.from.is_safe_root_relative() || !change.to.is_safe_root_relative() {
+        return Err(IndexerError::InvalidRelPath);
+    }
+    let (from_root, to_root) = {
+        let snapshot = inner.store.read()?;
+        (
+            snapshot.get_root(&change.from_root)?,
+            snapshot.get_root(&change.to_root)?,
+        )
+    };
+    let (from, to, at) = (&change.from, &change.to, change.observed_at_ms);
+    let (Some(from_root), Some(to_root)) = (from_root, to_root) else {
+        return Ok(());
+    };
+    let to_path = absolute_path(&to_root.path, to.as_str());
+    let metadata = crate::indexer::local_metadata(std::path::Path::new(&to_root.path), &to_path)
+        .ok()
+        .filter(std::fs::Metadata::is_file);
+    let observed = metadata.as_ref().map(FileSignature::from_metadata);
+    let (file, had_pending) = match observed {
+        Some(observed) if path_accepted(inner, to) && same_extension(from, to) => {
+            let snapshot = inner.store.read()?;
+            let from_path = absolute_path(&from_root.path, from.as_str());
+            let unchanged = snapshot.document_signature(&from_path)? == Some(observed);
+            let file = snapshot
+                .file_id_by_rel_path(&from_root.id, from.as_str())?
+                .filter(|_| unchanged);
+            let pending = snapshot.pending_job_paths_under(&from_root.id, from.as_str())?;
+            (file, pending.iter().any(|path| path == from.as_str()))
+        }
+        _ => (None, false),
+    };
+    let Some(id) = file else {
+        remove_path(inner, &from_root, from)?;
+        return accept_path(inner, &to_root, to, JobTrigger::Watcher, at, None);
+    };
+    inner
+        .store
+        .writer()
+        .submit(WriteCommand::MoveFile {
+            id,
+            root_id: to_root.id.clone(),
+            rel_path: to.as_str().to_string(),
+            path: to_path.to_string_lossy().to_string(),
+        })?
+        .wait()?;
+    // The old root's jobs for the path end as vanished; the row has moved.
+    remove_path(inner, &from_root, from)?;
+    if had_pending {
+        rearm_path(inner, &to_root, to, at, observed)?;
+    }
+    Ok(())
+}
+
+/// R52: a watched folder rename inside one root. Every file row under the
+/// folder moves with it; files whose signature changed get a modify job, and
+/// files that still had work pending get it back at the new path.
+fn rename_folder(
+    inner: &Arc<Inner>,
+    root: &seeky_core::Root,
+    from: &RelPath,
+    to: &RelPath,
+    observed_at_ms: i64,
+) -> Result<(), IndexerError> {
+    let (moved, pending) = {
+        let snapshot = inner.store.read()?;
+        (
+            snapshot.file_rel_paths_under(&root.id, from.as_str())?,
+            snapshot.pending_job_paths_under(&root.id, from.as_str())?,
+        )
+    };
+    inner
+        .store
+        .writer()
+        .submit(WriteCommand::RenamePrefix {
+            root_id: root.id.clone(),
+            from: from.as_str().to_string(),
+            to: to.as_str().to_string(),
+        })?
+        .wait()?;
+    remove_path(inner, root, from)?;
+    let pending: std::collections::HashSet<String> = pending.into_iter().collect();
+    for old in moved {
+        let Some(new) = rebase_rel_path(&old, from.as_str(), to.as_str()) else {
+            continue;
+        };
+        let new = RelPath(new);
+        if pending.contains(&old) {
+            rearm_path(inner, root, &new, observed_at_ms, None)?;
+        } else {
+            accept_path(inner, root, &new, JobTrigger::Watcher, observed_at_ms, None)?;
+        }
+    }
+    // Files the store did not hold yet (a new file in the moved folder).
+    let to_path = absolute_path(&root.path, to.as_str());
+    for file in crate::indexer::scan_root(&to_path) {
+        let rel = rel_path_of(std::path::Path::new(&root.path), &file);
+        let known = inner
+            .store
+            .read()?
+            .file_id_by_rel_path(&root.id, rel.as_str())?
+            .is_some();
+        if !known {
+            accept_path(inner, root, &rel, JobTrigger::Watcher, observed_at_ms, None)?;
+        }
+    }
+    Ok(())
+}
+
+/// `old` moved from under `from` to under `to`, on a path-segment boundary.
+fn rebase_rel_path(old: &str, from: &str, to: &str) -> Option<String> {
+    if old == from {
+        return Some(to.to_string());
+    }
+    let rest = old.strip_prefix(from)?.strip_prefix('/')?;
+    Some(format!("{to}/{rest}"))
+}
+
+/// Whether the ingress gate takes this path (SPEC-0007-R40).
+fn path_accepted(inner: &Arc<Inner>, rel_path: &RelPath) -> bool {
+    match super::ingress::class_of_rel_path(rel_path.as_str()) {
+        None => false,
+        Some(super::ingress::FileClass::Code) => inner.code_indexing.load(Ordering::Acquire),
+        Some(_) => true,
+    }
+}
+
+/// Whether a rename kept the normalized extension, so the stored extraction
+/// still matches the format (SPEC-0007-R52).
+fn same_extension(from: &RelPath, to: &RelPath) -> bool {
+    let ext = |path: &RelPath| {
+        std::path::Path::new(path.as_str())
+            .extension()
+            .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+    };
+    ext(from) == ext(to)
+}
+
+/// Enqueue one path's jobs again after a rename moved its pending work: the
+/// fast lane's signature guard makes its job a no-op, and the semantic lane
+/// embeds only what the cache misses.
+fn rearm_path(
+    inner: &Arc<Inner>,
+    root: &seeky_core::Root,
+    rel_path: &RelPath,
+    observed_at_ms: i64,
+    observed: Option<FileSignature>,
+) -> Result<(), IndexerError> {
+    if !path_accepted(inner, rel_path) {
+        return Ok(());
+    }
+    let jobs = {
+        let snapshot = inner.store.read()?;
+        let band = band_for_change(
+            JobTrigger::Watcher,
+            observed_at_ms,
+            observed.map(|signature| signature.modified_ns / 1_000_000),
+            observed.map(|signature| signature.size),
+        );
+        new_jobs(
+            inner,
+            &snapshot,
+            &root.id,
+            rel_path,
+            JobTrigger::Watcher,
+            band,
+        )?
+    };
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    for job in &jobs {
+        inner.control.uncancel(&JobKey::of_new(job));
+    }
+    inner
+        .store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(jobs))?
+        .wait()?;
+    Ok(())
 }
 
 /// One accepted change: stat, compare the committed signature, enqueue.
@@ -1533,6 +1834,9 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
             flush_commit(inner, lane, &mut in_flight_commit);
             mark_drained(inner, lane);
             inner.executor.on_idle(lane);
+            if lane == Lane::Semantic {
+                cache_sweep_tick(inner);
+            }
             inner
                 .control
                 .wait_for_work(Duration::from_millis(inner.config.poll_ms));
@@ -1543,6 +1847,89 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
             meters[index].start(inner.clock.now_ms());
         }
         run_job(inner, lane, &job, &mut in_flight_commit);
+    }
+}
+
+/// Whether the idle cache sweep is due (SPEC-0007-R51, ADR-0065 decision 3):
+/// on the first idle tick, after a reconcile finished, when the last tick left
+/// work, and otherwise once per `interval_ms`.
+fn cache_sweep_due(
+    state: &CacheSweepState,
+    now_ms: i64,
+    reconciles: u64,
+    interval_ms: i64,
+) -> bool {
+    state.unfinished
+        || state.reconciles_seen != reconciles
+        || state
+            .last_ms
+            .is_none_or(|last| now_ms.saturating_sub(last) >= interval_ms)
+}
+
+/// Reclaim embedding-cache rows orphaned longer than the grace period while
+/// the semantic lane is idle and no walk runs (SPEC-0007-R51).
+fn cache_sweep_tick(inner: &Arc<Inner>) {
+    let now_ms = inner.clock.now_ms();
+    let reconciles = inner.reconcile.finished_runs();
+    {
+        let Ok(mut state) = inner.cache_sweep.lock() else {
+            return;
+        };
+        if !cache_sweep_due(
+            &state,
+            now_ms,
+            reconciles,
+            inner.config.cache_sweep_interval_ms,
+        ) || inner.reconcile.walking()
+        {
+            return;
+        }
+        state.last_ms = Some(now_ms);
+        state.reconciles_seen = reconciles;
+        state.unfinished = false;
+    }
+    if run_cache_sweep(inner, inner.config.cache_sweep_batches_per_tick)
+        && let Ok(mut state) = inner.cache_sweep.lock()
+    {
+        state.unfinished = true;
+    }
+}
+
+/// Submit at most `max_batches` bounded sweep batches, yielding to a query or
+/// a stop between them. Returns true when work is left.
+fn run_cache_sweep(inner: &Arc<Inner>, max_batches: u32) -> bool {
+    // Orphan records carry wall-clock seconds, so the cut-off does too.
+    let older_than_secs = super::now_ms().div_euclid(1_000) - inner.config.cache_orphan_grace_secs;
+    let mut batches = 0;
+    loop {
+        let pending = inner
+            .store
+            .read()
+            .and_then(|snapshot| snapshot.cache_sweep_pending(older_than_secs));
+        match pending {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(error) => {
+                tracing::debug!(error = ?error, "cache sweep check failed");
+                return false;
+            }
+        }
+        if batches >= max_batches || inner.control.is_stopping() || inner.control.query_active() {
+            return true;
+        }
+        let submitted = inner
+            .store
+            .writer()
+            .submit(seeky_store::WriteCommand::SweepCacheOrphans {
+                older_than_secs,
+                limit: inner.config.cache_sweep_batch,
+            })
+            .and_then(seeky_store::Pending::wait);
+        if let Err(error) = submitted {
+            tracing::debug!(error = ?error, "cache sweep batch failed");
+            return false;
+        }
+        batches += 1;
     }
 }
 
@@ -2404,6 +2791,31 @@ mod tests {
             poll_ms: 1,
             ..SchedulerConfig::default()
         }
+    }
+
+    // SPEC-0007-R51, ADR-0065 decision 3: the idle sweep runs on the first
+    // tick, after a reconcile, while work is left, and otherwise hourly.
+    #[test]
+    fn cache_sweep_runs_first_after_reconcile_and_hourly() {
+        let hour = 3_600_000;
+        let fresh = CacheSweepState::default();
+        assert!(cache_sweep_due(&fresh, 0, 0, hour), "first idle tick");
+        let swept = CacheSweepState {
+            last_ms: Some(10_000),
+            reconciles_seen: 2,
+            unfinished: false,
+        };
+        assert!(!cache_sweep_due(&swept, 10_000 + hour - 1, 2, hour));
+        assert!(cache_sweep_due(&swept, 10_000 + hour, 2, hour), "hourly");
+        assert!(
+            cache_sweep_due(&swept, 10_001, 3, hour),
+            "after a reconcile"
+        );
+        let unfinished = CacheSweepState {
+            unfinished: true,
+            ..swept
+        };
+        assert!(cache_sweep_due(&unfinished, 10_001, 2, hour), "work left");
     }
 
     // SPEC-0007-R10: a transient failure backs off (the delay grows with the

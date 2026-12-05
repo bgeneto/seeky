@@ -221,6 +221,9 @@ pub(crate) struct ReconcileCoordinator {
     pause: PauseGate,
     /// Roots whose walk completed in this process (SPEC-0017-R13).
     walked: Mutex<HashSet<String>>,
+    /// Runs finished in this process; the cache sweep runs after each one
+    /// (SPEC-0007-R51, ADR-0065 decision 3).
+    finished_runs: AtomicU64,
 }
 
 impl ReconcileCoordinator {
@@ -245,7 +248,13 @@ impl ReconcileCoordinator {
             scanned: AtomicU64::new(0),
             pause: PauseGate::default(),
             walked: Mutex::new(HashSet::new()),
+            finished_runs: AtomicU64::new(0),
         })
+    }
+
+    /// Runs finished in this process.
+    pub(crate) fn finished_runs(&self) -> u64 {
+        self.finished_runs.load(Ordering::Acquire)
     }
 
     /// Record that a walk of `root_id` completed (SPEC-0017-R13).
@@ -716,6 +725,7 @@ impl ReconcileCoordinator {
 
     fn finish(&self, report: ReconcileReport) {
         self.pause.release();
+        self.finished_runs.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut state) = self.state.lock() {
             state.running = false;
             state.cancel = None;

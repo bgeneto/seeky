@@ -48,7 +48,7 @@ pub use ocr_lane::{CeilingPressure, OcrLane, OcrRasterizers, OcrStep, PdfiumPage
 pub use ocr_store::StoreOcrProvenance;
 pub(crate) use reconcile::ReconcileCoordinator;
 pub use reconcile::{JournalMode, ReconcileConfig, ReconcileScope};
-pub(crate) use scheduler::BENCHMARK_QUIESCE_WAIT;
+pub(crate) use scheduler::{BENCHMARK_QUIESCE_WAIT, CrossRootMove};
 pub use scheduler::{Scheduler, SchedulerConfig, ShutdownReport};
 
 use seeky_core::{
