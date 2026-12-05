@@ -472,6 +472,10 @@ impl ReconcileCoordinator {
                 report.degraded = true;
                 continue;
             }
+            if cancel.load(Ordering::SeqCst) {
+                report.cancelled = true;
+                break 'roots;
+            }
             report.scanned += walk.scanned;
             if !walk.unreadable.is_empty() {
                 report.degraded = true;

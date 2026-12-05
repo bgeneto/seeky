@@ -3137,6 +3137,7 @@ impl Engine {
             .writer()
             .submit(WriteCommand::RemoveRoot { id: id.clone() })?
             .wait()?;
+        self.inner.scheduler.on_root_removed(id);
         update_health(&self.inner, |_| {});
         Ok(())
     }

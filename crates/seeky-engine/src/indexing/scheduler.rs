@@ -189,6 +189,51 @@ impl ScopeTracker {
         self.cancelled.load(Ordering::SeqCst)
     }
 
+    fn drop_root(&self, root_id: &str) -> Vec<JobKey> {
+        let Ok(mut state) = self.state.lock() else {
+            return Vec::new();
+        };
+        if state.resolved {
+            return Vec::new();
+        }
+        let mut dropped = Vec::new();
+        state.keys.retain(|key| {
+            if key.root_id == root_id {
+                dropped.push(key.clone());
+                false
+            } else {
+                true
+            }
+        });
+        state.outstanding = state.keys.len();
+        Self::resolve_locked(&mut state, &self.sender, false);
+        dropped
+    }
+
+    fn drop_path(&self, root_id: &str, rel_path: &str) -> Vec<JobKey> {
+        let Ok(mut state) = self.state.lock() else {
+            return Vec::new();
+        };
+        if state.resolved {
+            return Vec::new();
+        }
+        let prefix = format!("{}/", rel_path.trim_end_matches('/'));
+        let mut dropped = Vec::new();
+        state.keys.retain(|key| {
+            if key.root_id == root_id
+                && (key.rel_path.as_str() == rel_path || key.rel_path.as_str().starts_with(&prefix))
+            {
+                dropped.push(key.clone());
+                false
+            } else {
+                true
+            }
+        });
+        state.outstanding = state.keys.len();
+        Self::resolve_locked(&mut state, &self.sender, false);
+        dropped
+    }
+
     fn resolve_locked(
         state: &mut TrackerState,
         sender: &Mutex<Option<Sender<IndexSummary>>>,
@@ -691,6 +736,27 @@ impl Scheduler {
         Ok(super::JobHandle::new(scope, receiver))
     }
 
+    /// Settle any `ScopeTracker` keys belonging to a removed root so callers
+    /// blocked on [`JobHandle::wait`] unblock cleanly.
+    pub(crate) fn on_root_removed(&self, root_id: &str) {
+        let mut dropped = Vec::new();
+        if let Ok(mut trackers) = self.inner.trackers.lock() {
+            for tracker in trackers.iter() {
+                dropped.extend(tracker.drop_root(root_id));
+            }
+            trackers.retain(|tracker| {
+                tracker
+                    .state
+                    .lock()
+                    .map(|state| !state.resolved)
+                    .unwrap_or(false)
+            });
+        }
+        if !dropped.is_empty() {
+            self.inner.control.cancel_keys(dropped);
+        }
+    }
+
     /// A cheap status snapshot (SPEC-0007-R14).
     ///
     /// It reads the committed job rows and counters only: no user file, no
@@ -1018,11 +1084,16 @@ fn remove_path(
             rel_path: rel_path.as_str().to_string(),
         })?
         .wait()?;
-    if !files.is_empty()
-        && let Ok(trackers) = inner.trackers.lock()
-    {
+    if let Ok(trackers) = inner.trackers.lock() {
+        let mut dropped = Vec::new();
         for tracker in trackers.iter() {
-            tracker.removed(files.len());
+            if !files.is_empty() {
+                tracker.removed(files.len());
+            }
+            dropped.extend(tracker.drop_path(&root.id, rel_path.as_str()));
+        }
+        if !dropped.is_empty() {
+            inner.control.cancel_keys(dropped);
         }
     }
     Ok(())
@@ -1054,6 +1125,9 @@ fn walk_root(
     let files = crate::indexer::scan_root(&root_path);
     tracker.scanned(files.len());
     for paths in files.chunks(128) {
+        if tracker.is_cancelled() || inner.control.is_stopping() {
+            return Ok(());
+        }
         let observed = paths
             .iter()
             .filter_map(|path| {
@@ -1105,6 +1179,9 @@ fn walk_root(
                 .wait()?;
             inner.control.wake();
         }
+    }
+    if tracker.is_cancelled() || inner.control.is_stopping() {
+        return Ok(());
     }
     // Files whose rows are gone from the walk leave the index (v1 behavior).
     // Compute missing paths right before pruning so concurrent fast-lane
@@ -3514,6 +3591,87 @@ mod tests {
             claimed.as_ref().map(|j| j.rel_path.as_str()),
             Some("live.txt"),
             "70 cancelled head-of-line jobs must not starve the 71st live job"
+        );
+
+        store.shutdown()?;
+        Ok(())
+    }
+
+    #[test]
+    fn remove_root_unblocks_pending_job_handle_wait() -> seeky_store::Result<()> {
+        let dir = TestDir::new("remove-root-unblock").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("corpus");
+        std::fs::create_dir_all(&root_path).unwrap();
+        std::fs::write(root_path.join("a.txt"), "hello world").unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+
+        let events = Arc::new(EventBus::default());
+        let control = Control::new();
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        // Pause governor so the queued jobs stay pending and never finish via lanes.
+        governor.set_mode(seeky_core::GovernorMode::Paused).unwrap();
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None)),
+            events,
+            control,
+            clock,
+            SchedulerConfig::default(),
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        );
+
+        let handle = scheduler
+            .reindex(ReindexScope::Root(root_id.clone()))
+            .unwrap();
+        // Remove the root while jobs for that root are still pending.
+        store
+            .writer()
+            .submit(WriteCommand::RemoveRoot {
+                id: root_id.clone(),
+            })?
+            .wait()?;
+        scheduler.on_root_removed(&root_id);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(handle.wait());
+        });
+        let result = rx.recv_timeout(Duration::from_secs(1));
+        assert!(
+            result.is_ok(),
+            "remove_root must settle ScopeTracker keys so JobHandle::wait() never hangs: {result:?}"
         );
 
         store.shutdown()?;
