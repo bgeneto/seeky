@@ -74,6 +74,65 @@ pub(crate) fn terms(expression: &str) -> Option<Vec<Term>> {
     if terms.is_empty() { None } else { Some(terms) }
 }
 
+/// Fold one token the way FTS5's `unicode61 remove_diacritics 2` does for the
+/// Latin scripts Seeky ships for: lowercase, then strip the diacritic that the
+/// tokenizer would remove. Unknown scripts keep their code points.
+fn fold_token(token: &str) -> String {
+    let mut folded = String::with_capacity(token.len());
+    for character in token.chars() {
+        let lower = character.to_lowercase().next().unwrap_or(character);
+        let mapped = match lower {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+            'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+            'ď' | 'đ' => 'd',
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+            'ĥ' | 'ħ' => 'h',
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+            'ĵ' => 'j',
+            'ķ' => 'k',
+            'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => 'l',
+            'ñ' | 'ń' | 'ņ' | 'ň' | 'ŉ' | 'ŋ' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ơ' => 'o',
+            'ŕ' | 'ŗ' | 'ř' => 'r',
+            'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => 's',
+            'ţ' | 'ť' | 'ŧ' | 'ț' => 't',
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ư' => 'u',
+            'ŵ' => 'w',
+            'ý' | 'ÿ' | 'ŷ' => 'y',
+            'ź' | 'ż' | 'ž' => 'z',
+            other => other,
+        };
+        folded.push(mapped);
+    }
+    folded
+}
+
+/// Count one decomposed term's occurrences in a passage.
+///
+/// Terms are folded and each alphanumeric run is one token, matching the
+/// `unicode61` tokenizer the analyzer records. A prefix term counts tokens that
+/// start with it; a quoted term counts exact tokens.
+#[must_use]
+pub(crate) fn term_frequency(text: &str, term: &Term) -> u64 {
+    let mut frequency = 0_u64;
+    for token in text.split(|character: char| !character.is_alphanumeric()) {
+        if token.is_empty() {
+            continue;
+        }
+        let folded = fold_token(token);
+        let matches = if term.prefix {
+            folded.starts_with(&term.text)
+        } else {
+            folded == term.text
+        };
+        if matches {
+            frequency = frequency.saturating_add(1);
+        }
+    }
+    frequency
+}
+
 /// Decode one `%_docsize.sz` value.
 ///
 /// FTS5 stores the row's token count as a big-endian base-128 varint; a value

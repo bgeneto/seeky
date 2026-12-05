@@ -1403,6 +1403,7 @@ pub fn passage_records_of(prepared: &crate::indexer::PreparedFile) -> Vec<Passag
                 end: *end as i64,
                 token_len: Some(seeky_extract::estimate_tokens(text)),
                 locator,
+                heading_path: None,
             }
         })
         .collect()
@@ -1779,6 +1780,7 @@ mod tests {
                     end: 39,
                     token_len: None,
                     locator: None,
+                    heading_path: None,
                 }],
                 coverage: initial_coverage.clone(),
                 pending_job: None,
@@ -2254,6 +2256,7 @@ mod tests {
                     end: 19,
                     token_len: None,
                     locator: None,
+                    heading_path: None,
                 }],
                 jobs_done: Vec::new(),
             })
@@ -2282,6 +2285,7 @@ mod tests {
                     end: 17,
                     token_len: None,
                     locator: None,
+                    heading_path: None,
                 }],
                 jobs_done: Vec::new(),
             })
@@ -2722,6 +2726,7 @@ mod tests {
                         end: 13,
                         token_len: None,
                         locator: None,
+                        heading_path: None,
                     },
                     seeky_store::PassageRecord {
                         ordinal: 1,
@@ -2731,6 +2736,7 @@ mod tests {
                         end: 28,
                         token_len: None,
                         locator: None,
+                        heading_path: None,
                     },
                 ],
                 jobs_done: Vec::new(),

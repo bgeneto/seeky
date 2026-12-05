@@ -64,15 +64,14 @@ impl ReaderPool {
 
 /// Bytes of the index file one reader memory-maps at a time (R3).
 ///
-/// A vector scan reads one page per stored vector, in `unit_id` order, which is
-/// hash order in the embedding cache, so through the VFS that is one `pread`
-/// per vector: WP-2.9 measured ≈30 µs per random page against ≈3.5 µs
-/// sequentially, which was the whole query minus the ~6 ms of decode and dot
-/// products at 6.5k vectors. Mapped pages are file-backed and reclaimable, so
-/// the window bounds what the process can hold while removing the syscall per
-/// row; an index larger than the window keeps using the VFS beyond it, and
-/// SQLite falls back to the VFS on its own when it cannot map at all.
-const READER_MMAP_BYTES: i64 = 256 * 1024 * 1024;
+/// Schema v11 keeps a 384-d `f16le` cache and compressed passages, so the
+/// whole database of a large corpus fits in a 1 GiB file-backed mapping:
+/// deeper cache rescoring, preview hydration, and FTS shadow lookups then avoid
+/// VFS `pread` stalls. Mapped pages are file-backed and reclaimable, so the
+/// window bounds what the process can hold; a database larger than the window
+/// keeps using the VFS beyond it, and SQLite falls back on its own when it
+/// cannot map at all.
+const READER_MMAP_BYTES: i64 = 1024 * 1024 * 1024;
 
 /// Open one `query_only` reader (SPEC-0006-R7).
 pub(crate) fn open_reader(path: &std::path::Path) -> Result<Connection> {

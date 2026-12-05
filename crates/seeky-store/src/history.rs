@@ -421,37 +421,46 @@ pub(crate) fn execute(conn: &Connection, request: HistoryRequest) -> Result<Hist
         effect.secure_delete_after = value;
         return Ok(effect);
     }
+    // Secure delete must remain on through COMMIT: a page freed at commit is
+    // zeroed only while the connection setting is on.
+    let guard = SecureDelete::enable(conn)?;
+    let during = guard.during;
     conn.execute_batch("BEGIN IMMEDIATE")
         .map_err(sqlite_to_store_error)?;
-    let outcome = apply_in_transaction(conn, request);
+    let outcome = apply_in_transaction(conn, request, during);
     match outcome {
         Ok(mut effect) => {
             if !effect.wrote {
                 let _ = conn.execute_batch("ROLLBACK");
+                drop(guard);
                 effect.secure_delete_after = read_secure_delete(conn).unwrap_or(0);
                 return Ok(effect);
             }
             if let Err(error) = conn.execute_batch("COMMIT").map_err(sqlite_to_store_error) {
                 let _ = conn.execute_batch("ROLLBACK");
+                drop(guard);
                 return Err(error);
             }
+            drop(guard);
             effect.secure_delete_after = read_secure_delete(conn).unwrap_or(0);
             checkpoint(conn, effect.checkpoint);
             Ok(effect)
         }
         Err(error) => {
             let _ = conn.execute_batch("ROLLBACK");
+            drop(guard);
             Err(error)
         }
     }
 }
 
-fn apply_in_transaction(conn: &Connection, request: HistoryRequest) -> Result<HistoryEffect> {
-    let guard = SecureDelete::enable(conn)?;
-    let during = guard.during;
+fn apply_in_transaction(
+    conn: &Connection,
+    request: HistoryRequest,
+    during: i64,
+) -> Result<HistoryEffect> {
     let mut effect = dispatch(conn, request)?;
     effect.secure_delete_during = during;
-    drop(guard);
     Ok(effect)
 }
 
@@ -736,7 +745,7 @@ pub(crate) fn checkpoint_truncate(conn: &Connection) {
 }
 
 /// Age, cap, malformed-row, and disabled-key retention before the writer starts.
-pub(crate) fn retain_on_open(conn: &Connection) -> Result<()> {
+pub(crate) fn retain_on_open(conn: &Connection) -> Result<bool> {
     if FAIL_OPEN.with(|cell| cell.replace(false)) {
         return Err(StoreError::Io(std::io::ErrorKind::Other));
     }
@@ -762,7 +771,7 @@ pub(crate) fn retain_on_open(conn: &Connection) -> Result<()> {
         "duration_ns",
         u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
     );
-    Ok(())
+    Ok(effect.deleted > 0)
 }
 
 struct Handle {
@@ -1183,38 +1192,23 @@ mod tests {
         let _hooks = Hooks;
         let (dir, store, db) = fresh();
         store.shutdown().unwrap();
-        // The store is put back to the version the history step starts from,
-        // so this test proves its own step. Later steps (the OCR provenance
-        // tables, step 5) run on the same open, so their tables are dropped
-        // here as well and expected back afterwards.
-        let previous = crate::schema::HISTORY_SCHEMA - 1;
+        // Schema v11 creates `search_history` with the rest of the schema; the
+        // table and its index are present and reopening runs no DDL.
         let conn = rusqlite::Connection::open(&db).unwrap();
-        conn.execute_batch(&format!(
-            "DROP TABLE search_history;
-             DROP TABLE ocr_pages;
-             DROP TABLE ocr_files;
-             PRAGMA user_version = {previous};"
-        ))
-        .unwrap();
-        let before = names(&conn, "table");
-        let before_sql = schema_sql(&conn);
-        assert!(!before.contains("search_history"));
-        drop(conn);
-        let store = open_dir(dir.path());
-        store.shutdown().unwrap();
-        let conn = rusqlite::Connection::open(&db).unwrap();
-        let after = names(&conn, "table");
-        let mut expected = before.clone();
-        expected.insert("search_history".into());
-        expected.insert("ocr_files".into());
-        expected.insert("ocr_pages".into());
-        assert_eq!(after, expected);
+        let tables = names(&conn, "table");
+        assert!(tables.contains("search_history"));
+        assert!(tables.contains("ocr_files") && tables.contains("ocr_pages"));
         let indexes = names(&conn, "index");
         assert!(indexes.contains("idx_search_history_recorded_at"));
+        let before_sql = schema_sql(&conn);
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version as u32, crate::LATEST_SCHEMA_VERSION);
+        drop(conn);
+        let store = open_dir(dir.path());
+        store.shutdown().unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
         for (name, sql) in before_sql {
             let now = schema_sql(&conn);
             assert_eq!(now.get(&name), Some(&sql), "{name}");
@@ -1227,16 +1221,8 @@ mod tests {
         let _hooks = Hooks;
         let (dir, store, db) = fresh();
         store.shutdown().unwrap();
-        let previous = crate::schema::HISTORY_SCHEMA - 1;
         {
             let conn = rusqlite::Connection::open(&db).unwrap();
-            conn.execute_batch(&format!(
-                "DROP TABLE search_history;
-                 DROP TABLE ocr_pages;
-                 DROP TABLE ocr_files;
-                 PRAGMA user_version = {previous};"
-            ))
-            .unwrap();
             conn.execute(
                 "INSERT INTO settings(key, value) VALUES ('migration-sentinel', 'kept-7f3a9c2e')",
                 [],

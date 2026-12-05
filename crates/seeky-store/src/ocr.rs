@@ -135,7 +135,7 @@ pub(crate) fn read(
         .prepare(
             "SELECT p.page, p.mean_confidence, p.raster_sha256, p.text_sha256,
                     p.characters,
-                    (SELECT s.text FROM passages s
+                    (SELECT s.text_zstd FROM passages s
                       WHERE s.file_id = p.file_id AND s.source = 'ocr' AND s.page = p.page
                       ORDER BY s.ordinal LIMIT 1)
              FROM ocr_pages p
@@ -143,20 +143,33 @@ pub(crate) fn read(
              ORDER BY p.page",
         )
         .map_err(sqlite_to_store_error)?;
-    let pages = statement
+    let rows = statement
         .query_map(params![file_id], |row| {
-            Ok(OcrPageRow {
-                page: row.get(0)?,
-                mean_confidence: row.get(1)?,
-                raster_sha256: row.get(2)?,
-                text_sha256: row.get(3)?,
-                characters: row.get(4)?,
-                stored_text: row.get(5)?,
-            })
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<f32>>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, Option<Vec<u8>>>(5)?,
+            ))
         })
         .map_err(sqlite_to_store_error)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)?;
+    let mut pages = Vec::with_capacity(rows.len());
+    for (page, mean_confidence, raster_sha256, text_sha256, characters, stored) in rows {
+        pages.push(OcrPageRow {
+            page,
+            mean_confidence,
+            raster_sha256,
+            text_sha256,
+            characters,
+            stored_text: stored
+                .map(|compressed| crate::codec::decompress_passage(&compressed))
+                .transpose()?,
+        });
+    }
     Ok((file, pages))
 }
 
@@ -253,27 +266,25 @@ pub(crate) fn commit(
     replaced.sort_unstable();
     replaced.dedup();
     for page in &replaced {
-        let previous: Vec<(i64, String)> = {
+        let previous: Vec<i64> = {
             let mut statement = conn
                 .prepare(
-                    "SELECT id, text FROM passages
+                    "SELECT id FROM passages
                      WHERE file_id = ?1 AND source = 'ocr' AND page = ?2",
                 )
                 .map_err(sqlite_to_store_error)?;
             statement
-                .query_map(params![commit.file_id, i64::from(*page)], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })
+                .query_map(params![commit.file_id, i64::from(*page)], |row| row.get(0))
                 .map_err(sqlite_to_store_error)?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(sqlite_to_store_error)?
         };
-        for (id, text) in &previous {
+        for id in &previous {
             for instance in lexical {
                 let table = db::lexical_table_name(*instance);
                 conn.execute(
-                    &format!("INSERT INTO {table}({table}, rowid, text) VALUES ('delete', ?1, ?2)"),
-                    params![id, text],
+                    &format!("DELETE FROM {table} WHERE rowid = ?1"),
+                    params![id],
                 )
                 .map_err(sqlite_to_store_error)?;
                 touched.insert(*instance);
@@ -299,16 +310,17 @@ pub(crate) fn commit(
     for (passage_id, passage) in (first_id..).zip(commit.passages.iter()) {
         ordinal += 1;
         let characters = i64::from(u32::try_from(passage.text.chars().count()).unwrap_or(u32::MAX));
+        let text_zstd = crate::codec::compress_passage(&passage.text)?;
         conn.execute(
             "INSERT INTO passages(
-               file_id, chunking_id, ordinal, text, start_offset, end_offset, page,
+               file_id, chunking_id, ordinal, text_zstd, start_offset, end_offset, page,
                locator, heading_path, token_len, text_hash, source, id
              ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, NULL, NULL, ?7, 'ocr', ?8)",
             params![
                 commit.file_id,
                 chunking_id,
                 ordinal,
-                passage.text,
+                text_zstd,
                 characters,
                 i64::from(passage.page),
                 blake3::hash(passage.text.as_bytes()).as_bytes().as_slice(),

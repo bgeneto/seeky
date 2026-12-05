@@ -926,9 +926,9 @@ mod tests {
         connection
             .execute(
                 "INSERT INTO passages(
-                   id, file_id, chunking_id, ordinal, text, start_offset, end_offset
-                 ) VALUES (1, 1, 1, 0, 'alpha', 0, 5)",
-                [],
+                   id, file_id, chunking_id, ordinal, text_zstd, start_offset, end_offset
+                 ) VALUES (1, 1, 1, 0, ?1, 0, 5)",
+                params![crate::codec::compress_passage("alpha").unwrap()],
             )
             .unwrap();
         SharedConnection::new(connection)
@@ -1184,9 +1184,8 @@ mod tests {
             index
                 .search(&query, UnitFilter::All, 5)
                 .expect_err("reject"),
-            IndexError::DimensionMismatch {
-                expected: 4,
-                got: 0
+            IndexError::Corrupt {
+                kind: IndexKind::Vector
             }
         ));
         db(&shared, |connection| {
@@ -1201,7 +1200,9 @@ mod tests {
             index
                 .search(&query, UnitFilter::All, 5)
                 .expect_err("reject"),
-            IndexError::NonFiniteVector
+            IndexError::Corrupt {
+                kind: IndexKind::Vector
+            }
         ));
         db(&shared, |connection| {
             connection
@@ -1283,8 +1284,8 @@ mod tests {
                 let mut passage = connection
                     .prepare(
                         "INSERT INTO passages(
-                           id, file_id, chunking_id, ordinal, text, start_offset, end_offset
-                         ) VALUES (?1, ?2, 1, ?3, 'row', 0, 3)",
+                           id, file_id, chunking_id, ordinal, text_zstd, start_offset, end_offset
+                         ) VALUES (?1, ?2, 1, ?3, ?4, 0, 3)",
                     )
                     .unwrap();
                 let mut cache = connection
@@ -1309,7 +1310,14 @@ mod tests {
                         bytes.extend_from_slice(&value.to_le_bytes());
                     }
                     let file = i64::try_from(row % 2).unwrap() + 1;
-                    passage.execute(params![unit_id, file, unit_id]).unwrap();
+                    passage
+                        .execute(params![
+                            unit_id,
+                            file,
+                            unit_id,
+                            crate::codec::compress_passage("row").unwrap()
+                        ])
+                        .unwrap();
                     cache
                         .execute(params![
                             format!("space-{dimension}"),

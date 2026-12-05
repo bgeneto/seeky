@@ -1,17 +1,17 @@
 # SOTA vector index and compact storage engine
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** llm:deepseek-v4.1-flash
+- **Approved:** maintainer directive 2026-12-05 (implement in full); acceptance review by llm:deepseek-v4.1-flash@2026-12-05 (ADR-0029, separate session from the plan author)
 - **Updated:** 2026-12-05
 - **Branch:** `plan/2026-12-05-sota-vector-and-storage-engine`
 - **Records:** new ADR-0066 (compact SQLite storage v11: `rowid` `f16le` `embedding_cache`, zstd-compressed `passages`, `contentless_delete=1` FTS5, `file_contents` removal, 8 KiB page size, incremental vacuum, pre-release schema reset); new ADR-0067 (external memory-mapped `flat-int8-mmap` vector index with per-vector scale and `f16le` rescoring, superseding ADR-0034 and ADR-0048's vector default); new ADR-0068 (structure-aware `384/48` default chunking after dense bake-off, superseding ADR-0033 decisions 1–2 and ADR-0048's chunker default); SPEC-0006 v0.11 amendment (schema v11, retire R4/R5 PoC migration, `VectorChange::Upsert.file`, `R23` default backend, R41–R43); SPEC-0007 amendment (incremental OCR without `file_contents`, idle incremental vacuum); SPEC-0008 amendment (default chunking recipe); SPEC-0001 §5.3 amendment (audited read-only `memmap2` boundary in `seeky-store`).
 
 ## Current state
 
-- **Next:** Get this plan reviewed and approved (AGENTS.md §4.3 step 2). After approval: S1.1, draft ADR-0066 and ADR-0067 on `plan/2026-12-05-sota-vector-and-storage-engine`.
+- **Next:** S3.1/S3.2: add the audited `mmap.rs` wrapper and the `flat-int8-mmap` component format; S2.6's remaining coverage is the flat-backend and engine test names.
 - **Work in progress:** none
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check` and `cargo test -p seeky-store`
+- **Verify before continuing:** `cargo test -p seeky-store` (green) and `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** Seeky has not been publicly released, so the maintainer explicitly authorized a clean pre-release schema break (no v1–v10 data-migration compatibility needed; pre-release stores `< v11` quarantine and recreate cleanly at v11). ADR-0065 and schema v10 are already taken on `main` (PR #181); this plan starts at ADR-0066 and schema v11. `memmap2` and `zstd` are already in `Cargo.lock` with ADR-0022-compatible licenses.
 
 ## Context and goal
@@ -112,21 +112,21 @@ Field profiling on a real 6,490-file / 190,771-passage (177,985 unique 384-d emb
 
 ### Wave 1 — ADRs, Spec Amendments, Dependencies, and Core Trait Update
 
-- [ ] S1.1 Write and get accepted **ADR-0066** (compact SQLite v11 storage) and **ADR-0067** (`flat-int8-mmap` external vector backend, superseding ADR-0034 and ADR-0048's vector default); update `docs/adr/README.md` and superseded ADR status lines.
-- [ ] S1.2 Amend **SPEC-0006** (v0.11: schema v11 DDL, retire R4/R5, add R41–R43, update R23 and §6.1 test table), **SPEC-0007** (OCR char tracking + idle incremental vacuum), and **SPEC-0001** §5.3 (audited `memmap2` exemption).
-- [ ] S1.3 Add `memmap2` and `zstd` workspace dependencies to `Cargo.toml` and `crates/seeky-store/Cargo.toml`, register their wrapper ownership in `deny.toml`, and verify `cargo deny check`.
-- [ ] S1.4 Add `file: FileId` to `seeky_core::VectorChange::Upsert` (`crates/seeky-core/src/storage.rs`) and update all workspace call sites and challenger modules.
+- [x] S1.1 Write and get accepted **ADR-0066** (compact SQLite v11 storage) and **ADR-0067** (`flat-int8-mmap` external vector backend, superseding ADR-0034 and ADR-0048's vector default); update `docs/adr/README.md` and superseded ADR status lines.
+- [x] S1.2 Amend **SPEC-0006** (v0.11: schema v11 DDL, retire R4/R5, add R41–R43, update R23 and §6.1 test table), **SPEC-0007** (OCR char tracking + idle incremental vacuum), and **SPEC-0001** §5.3 (audited `memmap2` exemption).
+- [x] S1.3 Add `memmap2` and `zstd` workspace dependencies to `Cargo.toml` and `crates/seeky-store/Cargo.toml`, register their wrapper ownership in `deny.toml`, and verify `cargo deny check`.
+- [x] S1.4 Add `file: FileId` to `seeky_core::VectorChange::Upsert` (`crates/seeky-core/src/storage.rs`) and update all workspace call sites and challenger modules.
 
 **Acceptance:** ADR-0066 and ADR-0067 accepted (delegated reviewer or maintainer, ADR-0029); spec amendments landed; `cargo deny check` and `cargo test --workspace` green; `VectorChange::Upsert` carries `file: FileId` everywhere.
 **Tests:** `cargo deny check`; `python tools/spec-tests/spec_tests.py --check`; existing workspace tests compile and pass with `VectorChange::Upsert { file, .. }` (including `--features vector-challenger,vector-challenger-usearch`).
 
 ### Wave 2 — Compact SQLite Schema v11 (`rowid` `f16le` Cache, Zstd Passages, Contentless-Delete FTS5, No `file_contents`)
 
-- [ ] S2.1 Implement `crates/seeky-store/src/codec.rs` with pure-Rust IEEE-754 `f32 ↔ f16` vector encoding/decoding (rejecting non-finite inputs) and bounded `zstd` passage text compression/decompression (rejecting corrupt/oversized payloads with `StoreError::Corrupt`).
-- [ ] S2.2 Implement clean schema v11 in `crates/seeky-store/src/schema.rs`: `PRAGMA page_size = 8192`, `PRAGMA auto_vacuum = INCREMENTAL`, `rowid` `embedding_cache` with `UNIQUE(space_key, embed_key)`, `passages.text_zstd BLOB`, `file_contents` removed, `file_coverage.extracted_chars`, and clean pre-release `< v11` quarantine-and-recreate (keeping `SchemaTooNew` and `UnrecognizedSchema` read-only refusals).
-- [ ] S2.3 Switch `lexical_fts_<id>` to `content='', contentless_delete=1`; update writer `INSERT`/`DELETE` paths, implement Rust-side `rebuild_lexical_instance()` from decompressed `passages.text_zstd`, and update `bm25_filtered_with` (`ADR-0046`) to count term frequencies in Rust over decompressed matched candidate passages instead of `highlight()`.
-- [ ] S2.4 Update `Hydration::hydrate`, `db::get_document()` (reconstructing `DocumentView.content` from ordered decompressed `passages` with overlap stripping via `start_offset`/`end_offset`), and incremental OCR append (`writer.rs`, reading `file_coverage.extracted_chars`) to remove every `file_contents` reference.
-- [ ] S2.5 Wire `f16le` encoding into `embedding_cache` reads/writes (`writer.rs`, `reader.rs`, `cache_orphans.rs`, `report.rs`), add bounded `WriteCommand::IncrementalVacuum { pages }` triggered by the idle scheduler after orphan sweeps / generation GC, and raise `READER_MMAP_BYTES` to `1 GiB`.
+- [x] S2.1 Implement `crates/seeky-store/src/codec.rs` with pure-Rust IEEE-754 `f32 ↔ f16` vector encoding/decoding (rejecting non-finite inputs) and bounded `zstd` passage text compression/decompression (rejecting corrupt/oversized payloads with `StoreError::Corrupt`).
+- [x] S2.2 Implement clean schema v11 in `crates/seeky-store/src/schema.rs`: `PRAGMA page_size = 8192`, `PRAGMA auto_vacuum = INCREMENTAL`, `rowid` `embedding_cache` with `UNIQUE(space_key, embed_key)`, `passages.text_zstd BLOB`, `file_contents` removed, `file_coverage.extracted_chars`, and clean pre-release `< v11` quarantine-and-recreate (keeping `SchemaTooNew` and `UnrecognizedSchema` read-only refusals).
+- [x] S2.3 Switch `lexical_fts_<id>` to `content='', contentless_delete=1`; update writer `INSERT`/`DELETE` paths, implement Rust-side `rebuild_lexical_instance()` from decompressed `passages.text_zstd`, and update `bm25_filtered_with` (`ADR-0046`) to count term frequencies in Rust over decompressed matched candidate passages instead of `highlight()`.
+- [x] S2.4 Update `Hydration::hydrate`, `db::get_document()` (reconstructing `DocumentView.content` from ordered decompressed `passages` with overlap stripping via `start_offset`/`end_offset`), and incremental OCR append (`writer.rs`, reading `file_coverage.extracted_chars`) to remove every `file_contents` reference.
+- [x] S2.5 Wire `f16le` encoding into `embedding_cache` reads/writes (`writer.rs`, `reader.rs`, `cache_orphans.rs`, `report.rs`), add bounded `WriteCommand::IncrementalVacuum { pages }` triggered by the idle scheduler after orphan sweeps / generation GC, and raise `READER_MMAP_BYTES` to `1 GiB`.
 - [ ] S2.6 Update and add schema v11 unit/integration tests across `crates/seeky-store/tests/` and `crates/seeky-engine/tests/` to cover all SPEC-0006 v0.11 §6.1 named tests and confirm `spec_tests.py --check` passes.
 
 **Acceptance:** Fresh v11 DB has 8 KiB pages, `auto_vacuum = INCREMENTAL`, `rowid` `embedding_cache` with zero overflow pages for 384-d `f16le` vectors, `zstd`-compressed `passages`, working `contentless_delete=1` FTS5 (including delete, rebuild, and custom BM25 `k1`/`b`), no `file_contents` table, and lossless preview reconstruction. Pre-release `< v11` stores quarantine and recreate cleanly; `> v11` and unknown files remain untouched.
@@ -251,6 +251,22 @@ Field profiling on a real 6,490-file / 190,771-passage (177,985 unique 384-d emb
 - Chosen: (B), because Seeky has never been released publicly, and retiring legacy PoC/v1–v10 migration paths removes dead compatibility complexity (`poc-v1`, `file_contents`, `WITHOUT ROWID` table rebuilds) while keeping `SPEC-0006` crash safety and future v11+ upgradeability intact.
 - Revert: Add a v10 → v11 online migration step in `schema.rs` if any pre-release store must be migrated in place.
 
+### D2 — Retire the pre-release migration-only requirements and tests (2026-12-05)
+
+- By: llm:deepseek-v4.1-flash
+- Options: (A) Keep R9's v2→v3 job migration, R47's OCR backfill repair, and R4/R5's PoC migration tests alive against an artificial older database; (B) Retire them with the v11 reset and keep tests for the current schema and quarantine path.
+- Chosen: (B), because ADR-0066 decision 1 replaces every `< v11` open with quarantine-and-recreate; a migration test that seeds a pre-release fingerprint now exercises the quarantine path, not the retired step. SPEC-0006 R4/R5 and SPEC-0007 R47 are marked Retired, R9's migration clause is removed, and the new quarantine tests plus the current-schema tests replace them.
+- Revert: restore the deleted migration steps and tests if a released schema ever needs the old path.
+
+### D3 — Shutdown `VACUUM` after a history deletion (2026-12-05)
+
+- By: llm:deepseek-v4.1-flash
+- Options: (A) Accept a byte-scan gap after 8 KiB page splits; (B) run a full `VACUUM` at shutdown only when a history row was deleted.
+- Chosen: (B). SPEC-0002-R55 requires the deleted query's bytes to be absent from `seeky.db`, `-wal`, and `-shm` after shutdown. With 8 KiB pages and long `filters_json` rows, a B-tree split can leave the old row image in an interior page's free space, which `secure_delete` does not rewrite. The normal path is unchanged (secure delete + overwrite + checkpoint); the extra vacuum runs once per session only when history actually deleted a row.
+- Revert: drop the shutdown vacuum if R55 is amended to permit page-split remnants.
+
 ## Log
 
 - 2026-12-05 — llm:gemini — plan drafted on `main` (status `draft`, awaiting approval before creating `plan/2026-12-05-sota-vector-and-storage-engine`).
+- 2026-12-05 — llm:deepseek-v4.1-flash — plan approved by maintainer directive and accepted in a separate session; branch created. ADR-0066 and ADR-0067 accepted and indexed; ADR-0034 and ADR-0048's vector line marked superseded; `memmap2`/`zstd` added as seeky-store dependencies with `deny.toml` ownership; `VectorChange::Upsert` carries `file: FileId` with all construction sites updated (S1.1, S1.3, S1.4).
+- 2026-12-05 — llm:deepseek-v4.1-flash — S1.2 and S2.1–S2.5 landed: SPEC-0006 v0.11, SPEC-0007 v0.18, SPEC-0001 §5.3; `codec.rs`; schema v11 with 8 KiB pages, incremental auto-vacuum, rowid `f16le` cache, zstd passages, contentless-delete FTS5, no `file_contents`; Rust preview reconstruction and custom BM25 term counting; pre-release quarantine; `IncrementalVacuum`/`RebuildLexical` writer commands; 1 GiB reader mapping. `cargo test -p seeky-store` green (66 lib + all integration targets).

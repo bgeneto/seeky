@@ -718,6 +718,9 @@ pub enum VectorChange<'a> {
     Upsert {
         /// Retrieval unit.
         unit: UnitRef,
+        /// Owning file, so an external backend can apply a file filter during
+        /// its scan (SPEC-0006-R22).
+        file: FileId,
         /// Space the vector belongs to.
         space_key: &'a str,
         /// Parity group of the producing variant.

@@ -457,6 +457,7 @@ fn build_resumes_after_restart_without_reembedding() -> common::TestResult {
                     start: start as i64,
                     end: end as i64,
                     locator: None,
+                    heading_path: None,
                 })
                 .collect();
             store
@@ -571,6 +572,7 @@ fn commit_keyword_only(
             start: start as i64,
             end: end as i64,
             locator: None,
+            heading_path: None,
         })
         .collect();
     let count = passages.len();

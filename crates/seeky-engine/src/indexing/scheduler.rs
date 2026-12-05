@@ -60,6 +60,9 @@ pub struct SchedulerConfig {
     pub cache_sweep_batch: u32,
     /// Sweep batches per idle tick; the rest continues on the next tick.
     pub cache_sweep_batches_per_tick: u32,
+    /// Freelist pages an idle bounded `incremental_vacuum` releases after a
+    /// completed cache sweep (SPEC-0007-R54).
+    pub vacuum_pages_per_tick: u32,
 }
 
 impl Default for SchedulerConfig {
@@ -77,6 +80,7 @@ impl Default for SchedulerConfig {
             cache_sweep_interval_ms: 60 * 60 * 1_000,
             cache_sweep_batch: 1_000,
             cache_sweep_batches_per_tick: 8,
+            vacuum_pages_per_tick: 256,
         }
     }
 }
@@ -1888,11 +1892,25 @@ fn cache_sweep_tick(inner: &Arc<Inner>) {
         state.reconciles_seen = reconciles;
         state.unfinished = false;
     }
-    if run_cache_sweep(inner, inner.config.cache_sweep_batches_per_tick)
-        && let Ok(mut state) = inner.cache_sweep.lock()
-    {
-        state.unfinished = true;
+    let left = run_cache_sweep(inner, inner.config.cache_sweep_batches_per_tick);
+    if left {
+        if let Ok(mut state) = inner.cache_sweep.lock() {
+            state.unfinished = true;
+        }
+        return;
     }
+    // SPEC-0007-R54: only an idle, completed sweep tick triggers the bounded
+    // vacuum; it never competes with a query or a lane's next job.
+    if inner.control.is_stopping() || inner.control.query_active() || inner.reconcile.walking() {
+        return;
+    }
+    let _ = inner
+        .store
+        .writer()
+        .submit(seeky_store::WriteCommand::IncrementalVacuum {
+            pages: inner.config.vacuum_pages_per_tick,
+        })
+        .and_then(seeky_store::Pending::wait);
 }
 
 /// Submit at most `max_batches` bounded sweep batches, yielding to a query or
@@ -3828,6 +3846,7 @@ mod tests {
                     end: 5,
                     token_len: None,
                     locator: None,
+                    heading_path: None,
                 }],
                 jobs_done: Vec::new(),
             })?
@@ -4265,6 +4284,7 @@ mod tests {
                     end: 34,
                     token_len: None,
                     locator: None,
+                    heading_path: None,
                 }],
                 jobs_done: Vec::new(),
             })?

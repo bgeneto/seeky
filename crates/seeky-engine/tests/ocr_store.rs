@@ -132,6 +132,7 @@ fn seeded(name: &str) -> (TestDir, Store, i64) {
                 end: 10,
                 token_len: None,
                 locator: None,
+                heading_path: None,
             }],
             jobs_done: Vec::new(),
         })

@@ -84,6 +84,8 @@ pub struct PassageRecord {
     /// Passage locator inside its document, when extraction supplied one
     /// (SPEC-0006 §4.2, SPEC-0011-R21).
     pub locator: Option<Locator>,
+    /// In-document heading path the embedding input carries (SPEC-0008-R18).
+    pub heading_path: Option<String>,
 }
 
 /// Retrieval-unit kind of a vector entry.
@@ -337,23 +339,23 @@ pub(crate) fn prune_dead_index_rows(conn: &Connection) -> Result<(usize, usize)>
             .map_err(sqlite_to_store_error)?;
         }
 
-        let passages: i64 = conn
-            .query_row("SELECT COUNT(*) FROM passages", [], |row| row.get(0))
-            .map_err(sqlite_to_store_error)?;
-        let lexical: Vec<i64> = {
+        let lexical: Vec<(i64, Option<i64>)> = {
             let mut statement = conn
                 .prepare(
-                    "SELECT id FROM index_instances WHERE kind = 'lexical' AND location = 'sqlite'",
+                    "SELECT i.id, g.chunking_id FROM index_instances i
+                     LEFT JOIN generation_components gc ON gc.instance_id = i.id
+                     LEFT JOIN generations g ON g.id = gc.generation_id
+                     WHERE i.kind = 'lexical' AND i.location = 'sqlite'",
                 )
                 .map_err(sqlite_to_store_error)?;
             statement
-                .query_map([], |row| row.get(0))
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
                 .map_err(sqlite_to_store_error)?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(sqlite_to_store_error)?
         };
         let mut rebuilt = 0;
-        for instance in lexical {
+        for (instance, chunking_id) in lexical {
             let table = lexical_table_name(instance);
             let docsize = format!("{table}_docsize");
             let present: Option<String> = conn
@@ -367,14 +369,23 @@ pub(crate) fn prune_dead_index_rows(conn: &Connection) -> Result<(usize, usize)>
             if present.is_none() {
                 continue;
             }
+            let passages: i64 = if let Some(chunking_id) = chunking_id {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM passages WHERE chunking_id = ?1",
+                    params![chunking_id],
+                    |row| row.get(0),
+                )
+            } else {
+                conn.query_row("SELECT COUNT(*) FROM passages", [], |row| row.get(0))
+            }
+            .map_err(sqlite_to_store_error)?;
             let rows: i64 = conn
                 .query_row(&format!("SELECT COUNT(*) FROM \"{docsize}\""), [], |row| {
                     row.get(0)
                 })
                 .map_err(sqlite_to_store_error)?;
             if rows != passages {
-                conn.execute_batch(&format!("INSERT INTO {table}({table}) VALUES('rebuild');"))
-                    .map_err(sqlite_to_store_error)?;
+                crate::schema::rebuild_lexical_instance(conn, instance, chunking_id)?;
                 rebuilt += 1;
             }
         }
@@ -489,8 +500,8 @@ pub(crate) fn get_document(
 ) -> Result<Option<seeky_core::DocumentView>> {
     let record = conn
         .query_row(
-            "SELECT f.doc_id, f.title, f.path, f.ext, f.size, f.modified, c.text, f.id
-             FROM files f LEFT JOIN file_contents c ON c.file_id = f.id
+            "SELECT f.doc_id, f.title, f.path, f.ext, f.size, f.modified, f.id
+             FROM files f
              WHERE f.doc_id = ?1",
             params![doc_id],
             |row| {
@@ -502,10 +513,10 @@ pub(crate) fn get_document(
                         ext: row.get(3)?,
                         size: row.get(4)?,
                         modified: row.get(5)?,
-                        content: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                        content: String::new(),
                         coverage: None,
                     },
-                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(6)?,
                 ))
             },
         )
@@ -514,8 +525,121 @@ pub(crate) fn get_document(
     let Some((mut document, file_id)) = record else {
         return Ok(None);
     };
+    document.content = reconstruct_document_content(conn, file_id)?;
     document.coverage = file_coverage(conn, file_id)?;
     Ok(Some(document))
+}
+
+/// Reconstruct a document preview from its ordered passages (SPEC-0006-R42).
+///
+/// Extracted passages carry character offsets into the normalized document, so
+/// overlapping passages are stitched by skipping the repeated prefix. OCR
+/// passages and capped files reset or omit their offsets; those fall back to a
+/// newline join, which never duplicates or drops characters.
+fn reconstruct_document_content(conn: &Connection, file_id: i64) -> Result<String> {
+    let chunking: Option<i64> = conn
+        .query_row(
+            "SELECT chunking_id FROM generations
+             WHERE channel_id = 'text' AND state = 'active' AND chunking_id IS NOT NULL
+             ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?
+        .flatten();
+    let rows: Vec<(Vec<u8>, i64, i64, String)> = if let Some(chunking) = chunking {
+        let mut statement = conn
+            .prepare(
+                "SELECT text_zstd, start_offset, end_offset, source FROM passages
+                 WHERE file_id = ?1 AND chunking_id = ?2 ORDER BY ordinal",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(params![file_id, chunking], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    } else {
+        let mut statement = conn
+            .prepare(
+                "SELECT text_zstd, start_offset, end_offset, source FROM passages
+                 WHERE file_id = ?1 ORDER BY ordinal",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(params![file_id], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    let mut passages = Vec::with_capacity(rows.len());
+    for (compressed, start, end, source) in rows {
+        passages.push((
+            crate::codec::decompress_passage(&compressed)?,
+            start,
+            end,
+            source == "extracted",
+        ));
+    }
+    Ok(stitch_document(&passages))
+}
+
+/// Stitch ordered passages into the document preview.
+///
+/// `(text, start, end, extracted)` rows are in document order. Overlapping
+/// extracted spans contribute only their new suffix; a gap or a non-extracted
+/// (OCR/capped) row starts a new line. Pure so a property test can compare it
+/// with the source string.
+fn stitch_document(passages: &[(String, i64, i64, bool)]) -> String {
+    let mut content = String::new();
+    let mut cursor = 0_usize;
+    for (text, start, end, extracted) in passages {
+        if text.is_empty() {
+            continue;
+        }
+        let start = usize::try_from((*start).max(0)).unwrap_or(0);
+        let end = usize::try_from((*end).max(0)).unwrap_or(start);
+        if *extracted && start <= cursor && end >= cursor {
+            // Overlap: append only the part after the last stitched position.
+            let skip = cursor.saturating_sub(start).min(text.chars().count());
+            for character in text.chars().skip(skip) {
+                content.push(character);
+            }
+            cursor = cursor
+                .max(end)
+                .max(start.saturating_add(text.chars().count()));
+        } else if *extracted && start >= cursor {
+            if !content.is_empty() {
+                content.push('\n');
+            }
+            content.push_str(text);
+            cursor = start.saturating_add(text.chars().count()).max(end);
+        } else {
+            if !content.is_empty() && !content.ends_with('\n') {
+                content.push('\n');
+            }
+            content.push_str(text);
+            cursor = cursor
+                .max(start.saturating_add(text.chars().count()))
+                .max(end);
+        }
+    }
+    content
 }
 
 /// One file's persisted extraction coverage (ADR-0058 decision 9).
@@ -528,7 +652,7 @@ pub(crate) fn file_coverage(conn: &Connection, file_id: i64) -> Result<Option<Co
     let coverage = conn
         .query_row(
             "SELECT complete, chars_indexed, chars_total, pages_indexed,
-                    pages_total, reason, next_char, next_page
+                    pages_total, reason, next_char, next_page, extracted_chars
              FROM file_coverage WHERE file_id = ?1",
             params![file_id],
             |row| {
@@ -572,8 +696,8 @@ pub(crate) fn write_file_coverage(
     conn.execute(
         "INSERT INTO file_coverage(
            file_id, complete, chars_indexed, chars_total, pages_indexed,
-           pages_total, reason, next_char, next_page, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+           pages_total, reason, next_char, next_page, extracted_chars, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT(file_id) DO UPDATE SET
            complete = excluded.complete,
            chars_indexed = excluded.chars_indexed,
@@ -583,6 +707,7 @@ pub(crate) fn write_file_coverage(
            reason = excluded.reason,
            next_char = excluded.next_char,
            next_page = excluded.next_page,
+           extracted_chars = excluded.extracted_chars,
            updated_at = excluded.updated_at",
         params![
             file_id,
@@ -598,6 +723,7 @@ pub(crate) fn write_file_coverage(
                 .next_char
                 .and_then(|value| i64::try_from(value).ok()),
             coverage.next_page.map(i64::from),
+            i64::try_from(coverage.chars_indexed).unwrap_or(i64::MAX),
             crate::now_secs(),
         ],
     )
@@ -962,6 +1088,30 @@ pub(crate) fn bm25_filtered_with(
         total_tokens as f64 / documents as f64
     };
 
+    // The contentless FTS5 table stores no text, so term frequencies come from
+    // the compressed passages. Fetch each candidate once and count in Rust;
+    // this replaces one FTS5 `highlight()` scan per term.
+    let mut texts = std::collections::HashMap::<i64, String>::new();
+    for chunk in candidates.chunks(MAX_INLINE_FILE_BINDS) {
+        let placeholders = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let mut statement = conn
+            .prepare(&format!(
+                "SELECT id, text_zstd FROM passages WHERE id IN ({placeholders})"
+            ))
+            .map_err(sqlite_to_store_error)?;
+        let parameters: Vec<&dyn rusqlite::ToSql> =
+            chunk.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        let rows = statement
+            .query_map(parameters.as_slice(), |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(sqlite_to_store_error)?;
+        for row in rows {
+            let (id, compressed) = row.map_err(sqlite_to_store_error)?;
+            texts.insert(id, crate::codec::decompress_passage(&compressed)?);
+        }
+    }
+
     let mut scored: Vec<(i64, f64)> = candidates.iter().map(|id| (*id, 0.0_f64)).collect();
     for term in &terms {
         let expression = term.expression();
@@ -974,41 +1124,16 @@ pub(crate) fn bm25_filtered_with(
             .map(|count| u64::try_from(count).unwrap_or(0))
             .map_err(sqlite_to_store_error)?;
         let df = documents_with_term.min(documents.max(1));
-
-        // `highlight()` marks every match in the content; counting the start
-        // marker yields this term's frequency per row.
-        let mut sql = format!(
-            "SELECT p.id, highlight({table}, 0, char(1), char(2)), p.file_id
-             FROM {table}
-             JOIN passages p ON p.id = {table}.rowid
-             WHERE {table} MATCH ?"
-        );
-        let mut values = vec![rusqlite::types::Value::Text(expression.clone())];
-        if !push_file_predicate(inline_files, "p.file_id", &mut sql, &mut values) {
-            continue;
-        }
-        let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-        let mut rows = statement
-            .query(rusqlite::params_from_iter(values.iter()))
-            .map_err(sqlite_to_store_error)?;
-        while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
-            if let Some(allowed) = post_filter {
-                let file_id: i64 = row.get(2).map_err(sqlite_to_store_error)?;
-                if !allowed.contains(FileId(file_id)) {
-                    continue;
-                }
-            }
-            let id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
-            let marked: String = row.get(1).map_err(sqlite_to_store_error)?;
-            let frequency = marked.matches('\u{1}').count() as u64;
+        for (id, value) in &mut scored {
+            let Some(text) = texts.get(id) else {
+                continue;
+            };
+            let frequency = crate::bm25::term_frequency(text, term);
             if frequency == 0 {
                 continue;
             }
-            let length = lengths.get(&id).copied().unwrap_or(0);
-            let value = crate::bm25::score(frequency, df, documents, length, average, parameters);
-            if let Ok(index) = scored.binary_search_by_key(&id, |(row_id, _)| *row_id) {
-                scored[index].1 += value;
-            }
+            let length = lengths.get(id).copied().unwrap_or(0);
+            *value += crate::bm25::score(frequency, df, documents, length, average, parameters);
         }
     }
 
@@ -1223,7 +1348,7 @@ struct PassageRow {
     title: String,
     path: String,
     ext: String,
-    text: String,
+    text_zstd: Vec<u8>,
     page: Option<i64>,
     start: i64,
     end: i64,
@@ -1241,7 +1366,7 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
     }
     let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
     let sql = format!(
-        "SELECT p.id, f.doc_id, f.title, f.path, f.ext, p.text, p.page,
+        "SELECT p.id, f.doc_id, f.title, f.path, f.ext, p.text_zstd, p.page,
                 p.start_offset, p.end_offset, f.size, f.modified_ns,
                 CASE
                   WHEN EXISTS(SELECT 1 FROM ocr_files o
@@ -1273,7 +1398,7 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
                 title: row.get(2)?,
                 path: row.get(3)?,
                 ext: row.get(4)?,
-                text: row.get(5)?,
+                text_zstd: row.get(5)?,
                 page: row.get(6)?,
                 start: row.get(7)?,
                 end: row.get(8)?,
@@ -1295,7 +1420,7 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
             title: row.title,
             path: row.path,
             ext: row.ext,
-            text: row.text,
+            text: crate::codec::decompress_passage(&row.text_zstd)?,
             page: row.page,
             start: row.start,
             end: row.end,
@@ -1331,32 +1456,19 @@ pub(crate) fn scan_chunk_rows(dimension: u32) -> usize {
 ///
 /// The vector is decoded in place, so a scan reuses one buffer instead of
 /// allocating a `Vec<f32>` per row.
-fn decode_into(space: &VectorSpace, bytes: &[u8], values: &mut Vec<f32>) -> Result<()> {
-    if !space.encoding.eq_ignore_ascii_case("f32le") {
-        return Err(IndexError::Unavailable {
-            kind: IndexKind::Vector,
-        }
-        .into());
-    }
-    let expected = usize::try_from(space.dimension).unwrap_or(0);
-    if bytes.len() != expected.saturating_mul(4) {
-        return Err(IndexError::DimensionMismatch {
-            expected: space.dimension,
-            got: u32::try_from(bytes.len() / 4).unwrap_or(u32::MAX),
-        }
-        .into());
-    }
-    let start = values.len();
-    values.extend(
-        bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
-    );
-    if values[start..].iter().any(|value| !value.is_finite()) {
-        return Err(IndexError::NonFiniteVector.into());
-    }
+fn decode_into(
+    space: &VectorSpace,
+    encoding: &str,
+    bytes: &[u8],
+    values: &mut Vec<f32>,
+) -> Result<()> {
+    let decoded =
+        crate::codec::decode_cached_vector(encoding, bytes, space.dimension).map_err(|_| {
+            StoreError::Index(IndexError::Corrupt {
+                kind: IndexKind::Vector,
+            })
+        })?;
+    values.extend(decoded);
     Ok(())
 }
 
@@ -1398,7 +1510,7 @@ pub(crate) fn scan_embeddings(
         ""
     };
     let mut sql = format!(
-        "SELECT ve.unit_id, c.vector{file_col}
+        "SELECT ve.unit_id, c.encoding, c.vector{file_col}
          FROM vector_entries ve
          JOIN embedding_cache c
            ON c.space_key = ?1 AND c.embed_key = ve.embed_key
@@ -1422,20 +1534,21 @@ pub(crate) fn scan_embeddings(
         .map_err(sqlite_to_store_error)?;
     while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
         if let Some(allowed) = post_filter {
-            let file_id: i64 = row.get(2).map_err(sqlite_to_store_error)?;
+            let file_id: i64 = row.get(3).map_err(sqlite_to_store_error)?;
             if !allowed.contains(FileId(file_id)) {
                 continue;
             }
         }
         let unit_id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
+        let encoding: String = row.get(1).map_err(sqlite_to_store_error)?;
         let rusqlite::types::ValueRef::Blob(bytes) =
-            row.get_ref(1).map_err(sqlite_to_store_error)?
+            row.get_ref(2).map_err(sqlite_to_store_error)?
         else {
             return Err(StoreError::Corrupt {
                 component: StoreComponent::Index,
             });
         };
-        decode_into(space, bytes, &mut vectors)?;
+        decode_into(space, &encoding, bytes, &mut vectors)?;
         ids.push(unit_id);
         if ids.len() == chunk_rows {
             visit(&ids, &vectors)?;
@@ -1648,26 +1761,37 @@ pub(crate) fn hydrate_passages(conn: &Connection, ids: &[i64]) -> Result<Vec<Pas
     }
     let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
     let sql = format!(
-        "SELECT id, file_id, ordinal, text, page, text_hash FROM passages WHERE id IN ({placeholders})"
+        "SELECT id, file_id, ordinal, text_zstd, page, text_hash
+         FROM passages WHERE id IN ({placeholders})"
     );
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
     let parameters: Vec<&dyn rusqlite::ToSql> =
         ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
     let rows = statement
         .query_map(parameters.as_slice(), |row| {
-            Ok(PassageView {
-                id: PassageId(row.get(0)?),
-                file_id: FileId(row.get(1)?),
-                ordinal: row.get(2)?,
-                text: row.get(3)?,
-                page: row.get(4)?,
-                text_hash: row.get(5)?,
-            })
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<Vec<u8>>>(5)?,
+            ))
         })
-        .map_err(sqlite_to_store_error)?;
-    let mut result = rows
+        .map_err(sqlite_to_store_error)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)?;
+    let mut result = Vec::with_capacity(rows.len());
+    for (id, file_id, ordinal, compressed, page, text_hash) in rows {
+        result.push(PassageView {
+            id: PassageId(id),
+            file_id: FileId(file_id),
+            ordinal,
+            text: crate::codec::decompress_passage(&compressed)?,
+            page,
+            text_hash,
+        });
+    }
     result.sort_by_key(|view| {
         ids.iter()
             .position(|id| *id == view.id.0)
@@ -1772,24 +1896,31 @@ pub struct FilePassage {
 pub(crate) fn passages_for_file(conn: &Connection, file_id: i64) -> Result<Vec<FilePassage>> {
     let mut statement = conn
         .prepare_cached(
-            "SELECT id, text, heading_path, token_len FROM passages
+            "SELECT id, text_zstd, heading_path, token_len FROM passages
              WHERE file_id = ?1 ORDER BY ordinal",
         )
         .map_err(sqlite_to_store_error)?;
     let rows = statement
         .query_map(params![file_id], |row| {
-            Ok(FilePassage {
-                id: row.get(0)?,
-                text: row.get(1)?,
-                heading_path: row.get(2)?,
-                token_len: row
-                    .get::<_, Option<i64>>(3)?
-                    .and_then(|value| u32::try_from(value).ok()),
-            })
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+            ))
         })
         .map_err(sqlite_to_store_error)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(sqlite_to_store_error)
+    let mut result = Vec::new();
+    for row in rows {
+        let (id, compressed, heading_path, token_len) = row.map_err(sqlite_to_store_error)?;
+        result.push(FilePassage {
+            id,
+            text: crate::codec::decompress_passage(&compressed)?,
+            heading_path,
+            token_len: token_len.and_then(|value| u32::try_from(value).ok()),
+        });
+    }
+    Ok(result)
 }
 
 /// Per-root coverage of the active semantic generation (SPEC-0013-R19).
@@ -2259,4 +2390,54 @@ pub(crate) fn rebuild_targets(
         .map_err(sqlite_to_store_error)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::stitch_document;
+    use proptest::prelude::*;
+
+    #[test]
+    fn document_preview_reconstructs_overlapping_passages_without_file_contents() {
+        let rows = vec![
+            ("abcdefghij".to_string(), 0, 10, true),
+            ("fghijklmno".to_string(), 5, 15, true),
+            ("klmnopqrst".to_string(), 10, 20, true),
+        ];
+        assert_eq!(stitch_document(&rows), "abcdefghijklmnopqrst");
+    }
+
+    proptest! {
+        #[test]
+        fn overlapping_windows_reconstruct_the_source(
+            base in proptest::collection::vec(
+                proptest::char::range('a', 'z'),
+                20..200,
+            ),
+            width in 8usize..40,
+            step in 1usize..40,
+        ) {
+            let step = step.min(width);
+            let source: String = base.into_iter().collect();
+            let characters: Vec<char> = source.chars().collect();
+            let mut rows = Vec::new();
+            let mut start = 0usize;
+            while start < characters.len() {
+                let end = (start + width).min(characters.len());
+                rows.push((
+                    characters[start..end].iter().collect::<String>(),
+                    start as i64,
+                    end as i64,
+                    true,
+                ));
+                if end == characters.len() {
+                    break;
+                }
+                start += step;
+            }
+            prop_assert_eq!(stitch_document(&rows), source);
+        }
+    }
 }

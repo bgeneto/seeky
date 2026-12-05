@@ -8,11 +8,12 @@
 //! 4.4). This crate depends on neither `seeky-infer` nor `seeky-extract`
 //! (SPEC-0006-R10): the writer accepts prepared data only.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod analyzer;
 mod bm25;
 mod cache_orphans;
+mod codec;
 mod db;
 mod error;
 #[cfg(feature = "filename-challenger")]
@@ -607,25 +608,34 @@ impl Store {
         // the next launch.
         remove_clean_shutdown_stamp(&config.data_dir);
         let step = std::time::Instant::now();
-        let schema_state = schema::inspect_schema(&connection)?;
-        if matches!(
-            schema_state,
-            schema::SchemaState::Current
-                | schema::SchemaState::Empty
-                | schema::SchemaState::Older(_)
-        ) {
-            apply_pragmas(&connection)?;
-        }
+        let mut schema_state = schema::inspect_schema(&connection)?;
         match schema_state {
-            schema::SchemaState::Current => {}
+            schema::SchemaState::Current => apply_pragmas(&connection)?,
             schema::SchemaState::Empty => {
+                // `page_size` and `auto_vacuum` are fixed before the first
+                // table exists and before WAL mode creates the header.
                 schema::create_latest_schema(&mut connection, &config.backends)?;
+                apply_pragmas(&connection)?;
+                schema_state = schema::SchemaState::Current;
             }
-            schema::SchemaState::Older(version) => schema::migrate(
-                &mut connection,
-                version,
-                hooks.fail_point == Some(FailPoint::MigrationStep),
-            )?,
+            schema::SchemaState::Older(version) => {
+                // ADR-0066 decision 1: no public release exists, so a
+                // pre-release store is moved aside and recreated at v11. The
+                // connection must be closed before Windows will rename the
+                // database file.
+                drop(connection);
+                schema::quarantine_database(&config.data_dir)?;
+                connection = open_write_connection(&db_path)?;
+                schema::create_latest_schema(&mut connection, &config.backends)?;
+                apply_pragmas(&connection)?;
+                schema_state = schema::SchemaState::Current;
+                tracing::warn!(
+                    target: "seeky::startup",
+                    step = "store.pre_release_schema_quarantined",
+                    from_version = version,
+                    "pre-release store quarantined and recreated at v11"
+                );
+            }
             schema::SchemaState::TooNew(found) => {
                 return Err(seeky_core::StoreError::SchemaTooNew {
                     found,
@@ -644,7 +654,7 @@ impl Store {
         // Retention finishes before the writer, readers, and watchers exist
         // (SPEC-0002-R54, R59). A failure aborts open.
         let step = std::time::Instant::now();
-        history::retain_on_open(&connection)?;
+        let history_deleted_on_open = history::retain_on_open(&connection)?;
         tracing::info!(
             target: "seeky::startup",
             step = "store.history_retain",
@@ -742,7 +752,7 @@ impl Store {
             external: hooks.external.clone(),
             backend_counts,
             hooks,
-            history_deleted: Arc::new(AtomicBool::new(false)),
+            history_deleted: Arc::new(AtomicBool::new(history_deleted_on_open)),
         });
         let writer = WriterHandle { sender, paused };
         let registry_guard = history::install(&inner, &writer, &db_path);
@@ -1134,8 +1144,8 @@ impl Store {
             }
         }
         let mut connection = open_write_connection(&database)?;
-        apply_pragmas(&connection)?;
         schema::create_latest_schema(&mut connection, &config.backends)?;
+        apply_pragmas(&connection)?;
         Ok(())
     }
 
@@ -1167,6 +1177,18 @@ impl Store {
             && let Ok(connection) = open_write_connection(&db_path)
             && connection.busy_timeout(std::time::Duration::ZERO).is_ok()
         {
+            history::checkpoint_truncate(&connection);
+        }
+        // SPEC-0002-R55 requires a post-shutdown byte scan of the database. An
+        // 8 KiB page can keep a pre-delete row image in an interior page's
+        // free space after a B-tree split, which `secure_delete` does not
+        // rewrite. A full `VACUUM` when — and only when — a history row was
+        // deleted rewrites every page and removes that image. This is the one
+        // deliberate shutdown cost of the compact 8 KiB format.
+        if self.inner.history_deleted.load(Ordering::SeqCst)
+            && let Ok(connection) = open_write_connection(&db_path)
+        {
+            let _ = connection.execute_batch("PRAGMA busy_timeout=5000; VACUUM;");
             history::checkpoint_truncate(&connection);
         }
         write_clean_shutdown_stamp(&self.inner.data_dir, &db_path);

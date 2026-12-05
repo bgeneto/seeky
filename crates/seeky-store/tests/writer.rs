@@ -387,6 +387,7 @@ fn writer_api_takes_prepared_data_only() {
         end: 5,
         token_len: None,
         locator: None,
+        heading_path: None,
     };
 }
 
@@ -768,15 +769,8 @@ fn file_coverage_round_trips_and_segment_merges() -> TestResult {
         "the completed segment clears the partial health count and its reasons"
     );
     assert_eq!(snapshot.passages_for_file(file)?.len(), 2);
+    assert_eq!(completed_document.content, format!("{first}\n{second}"));
     let connection = raw(&test_dir);
-    let content: String = connection
-        .query_row(
-            "SELECT text FROM file_contents WHERE file_id = ?1",
-            [file.0],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(content, format!("{first}\n{second}"));
     let second_start: i64 = connection
         .query_row(
             "SELECT start_offset FROM passages WHERE file_id = ?1 ORDER BY ordinal DESC LIMIT 1",

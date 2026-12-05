@@ -1184,6 +1184,7 @@ fn seed_two_generations(
                 start: start as i64,
                 end: end as i64,
                 locator: None,
+                heading_path: None,
             })
             .collect();
         store
@@ -1660,6 +1661,7 @@ fn kill_during_semantic_batch_keeps_vectors_and_replays() -> common::TestResult 
             start: start as i64,
             end: end as i64,
             locator: None,
+            heading_path: None,
         })
         .collect();
     let total = passages.len() as u64;
@@ -1994,6 +1996,7 @@ fn commit_file_with_passages(
             start: start as i64,
             end: end as i64,
             locator: None,
+            heading_path: None,
         })
         .collect();
     store

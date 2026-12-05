@@ -1,6 +1,6 @@
 # ADR-0034 - Dense-vector index backend and quantization
 
-- **Status:** Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)
+- **Status:** Superseded by [0067](0067-mmap-int8-flat-vector-backend.md) (vector backend and quantization default; the exact-f32 control remains available behind the off-by-default `vector-challenger` feature for benchmark comparison)
 - **Date:** 2026-11-29
 - **Related:** [ADR-0020](0020-pluggable-index-backends.md),
   [ADR-0019](0019-single-inference-engine.md),
