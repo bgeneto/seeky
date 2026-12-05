@@ -158,11 +158,20 @@ fn wait_for_idle(engine: &Engine) {
     let control = engine.index_control();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let settled = || {
-        control
-            .status()
+        let status = control.status();
+        let lanes_idle = status
             .lanes
             .iter()
-            .all(|lane| lane.pending == 0 && lane.in_flight == 0)
+            .all(|lane| lane.pending == 0 && lane.in_flight == 0);
+        // A start-up race can observe the semantic lane before its job is
+        // enqueued. Waiting for every active passage to have a vector keeps the
+        // dense complement deterministic under parallel CI load.
+        let embeddings_done = status.coverage.iter().any(|coverage| {
+            coverage.active
+                && coverage.passages_total > 0
+                && coverage.passages_embedded == coverage.passages_total
+        });
+        lanes_idle && embeddings_done
     };
     while !settled() && std::time::Instant::now() < deadline {
         std::thread::yield_now();
