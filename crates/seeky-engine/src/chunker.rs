@@ -23,6 +23,10 @@
 use crate::EngineError;
 use seeky_extract::ChunkPlan;
 
+/// The deployed chunking plan: structure-aware 384/48 with the heading header
+/// (ADR-0068). `SEEKY_CHUNK_PROFILE` remains a benchmark override.
+pub const DEFAULT_PLAN: ChunkPlan = ChunkPlan::STRUCTURE_DEFAULT;
+
 /// Environment override that selects a non-default chunking profile.
 pub const PROFILE_ENV: &str = "SEEKY_CHUNK_PROFILE";
 

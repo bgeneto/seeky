@@ -132,9 +132,12 @@ self-contained context for an LLM.
 - **Stable boundaries**: chunk boundaries depend on local structure, not on
   global offsets, so an edit re-chunks only the affected region.
 - **Embedding input recipe** = optional in-document heading path + passage text.
-  The filename and folder path are **never** part of the embedding input, so
-  renames and moves never invalidate embeddings; filename relevance is handled
-  by the filename retriever.
+  The heading path is stored on the passage; the filename and folder path are
+  **never** part of the embedding input, so renames and moves never invalidate
+  embeddings; filename relevance is handled by the filename retriever.
+- **Deployed recipe:** structure-aware `384/48` (min 24, heading header on),
+  recorded as chunking key `structure-384-48` ([ADR-0068](../adr/0068-structure-aware-chunking-default.md)).
+  The PoC 1,200/200 character window remains only as an extraction-test control.
 - Chunker version is part of the index generation.
 
 ### 2.5 Fast-lane commit

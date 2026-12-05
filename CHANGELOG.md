@@ -33,6 +33,15 @@ lines, the oldest released versions move to
 
 ### Changed
 
+- The store now uses the compact v11 format: 8 KiB pages, incremental vacuum,
+  an `f16le` embedding cache, zstd-compressed passages, contentless-delete FTS5,
+  and no duplicate `file_contents`; pre-release stores below v11 are quarantined
+  and recreated ([ADR-0066](docs/adr/0066-compact-sqlite-v11-storage.md)).
+- Dense search runs on the external memory-mapped `flat-int8-mmap` backend with
+  per-vector int8 codes and exact `f16le` rescoring, replacing the SQLite exact
+  scan as the default ([ADR-0067](docs/adr/0067-mmap-int8-flat-vector-backend.md)).
+- Chunking now uses the structure-aware `384/48` recipe with the in-document
+  heading path in the embedding input ([ADR-0068](docs/adr/0068-structure-aware-chunking-default.md)).
 - Development is now plan-driven: substantial changes start from an
   approved plan in `docs/plans/`, recorded step by step so any agent can
   resume it ([ADR-0059](docs/adr/0059-plan-driven-change-process.md)).

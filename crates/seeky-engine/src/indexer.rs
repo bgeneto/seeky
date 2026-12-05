@@ -37,6 +37,9 @@ pub struct PreparedFile {
     pub content: String,
     /// Chunks as `(text, start, end)`.
     pub chunks: Vec<(String, usize, usize)>,
+    /// In-document heading path per chunk, aligned 1-to-1 with `chunks`
+    /// (SPEC-0008-R18).
+    pub chunk_headings: Vec<Option<String>>,
     /// Optional locator per chunk, aligned 1-to-1 with `chunks` (SPEC-0008, SPEC-0011-R21).
     pub chunk_locators: Vec<Option<seeky_core::Locator>>,
     /// How much of the source this pass covered (ADR-0058).
@@ -172,51 +175,31 @@ pub fn prepare_file(
     if document.text.trim().chars().count() < 20 {
         return Err(PrepareError::TooShort);
     }
-    let (content, chunks, chunk_locators) = match plan {
-        None => {
-            let trimmed_start = document.text.trim_start();
-            let leading_bytes = document.text.len() - trimmed_start.len();
-            let leading_chars = document.text[..leading_bytes].chars().count();
-            let text = trimmed_start.trim_end().to_string();
-            let chunks = {
-                let _span =
-                    tracing::info_span!("index.chunk", characters = text.chars().count()).entered();
-                seeky_extract::chunk_text(&text)
-            };
-            let locators = chunks
-                .iter()
-                .map(|(_, start, end)| {
-                    locator_for_char_span(
-                        &document.blocks,
-                        leading_chars + *start,
-                        leading_chars + *end,
-                    )
-                })
-                .collect();
-            (text, chunks, locators)
-        }
-        Some(plan) => {
-            let planned = {
-                let _span =
-                    tracing::info_span!("index.chunk", characters = document.text.chars().count())
-                        .entered();
-                seeky_extract::chunk_with_plan(&document, plan, cancel).0
-            };
-            let locators: Vec<Option<seeky_core::Locator>> =
-                planned.iter().map(|chunk| chunk.locator).collect();
-            let chunks = planned
-                .iter()
-                .map(|chunk| {
-                    (
-                        seeky_extract::chunk_text_of(&document, chunk),
-                        usize::try_from(chunk.span.start).unwrap_or(0),
-                        usize::try_from(chunk.span.end).unwrap_or(0),
-                    )
-                })
-                .collect();
-            (document.text.clone(), chunks, locators)
-        }
+    let default_plan = crate::chunker::DEFAULT_PLAN;
+    let plan = plan.unwrap_or(&default_plan);
+    let planned = {
+        let _span = tracing::info_span!("index.chunk", characters = document.text.chars().count())
+            .entered();
+        seeky_extract::chunk_with_plan(&document, plan, cancel).0
     };
+    let locators: Vec<Option<seeky_core::Locator>> =
+        planned.iter().map(|chunk| chunk.locator).collect();
+    let chunk_headings: Vec<Option<String>> = planned
+        .iter()
+        .map(|chunk| seeky_extract::heading_path_text(&chunk.heading_path))
+        .collect();
+    let chunks: Vec<(String, usize, usize)> = planned
+        .iter()
+        .map(|chunk| {
+            (
+                seeky_extract::chunk_text_of(&document, chunk),
+                usize::try_from(chunk.span.start).unwrap_or(0),
+                usize::try_from(chunk.span.end).unwrap_or(0),
+            )
+        })
+        .collect();
+    let content = document.text.clone();
+    let chunk_locators = locators;
     if chunks.is_empty() {
         return Err(PrepareError::NoChunks);
     }
@@ -237,27 +220,10 @@ pub fn prepare_file(
         });
     prepared.content = content;
     prepared.chunks = chunks;
+    prepared.chunk_headings = chunk_headings;
     prepared.chunk_locators = chunk_locators;
     prepared.coverage = document.partial.coverage.clone();
     Ok(prepared)
-}
-
-/// Find the locator of the first extracted block overlapping `[start, end)`.
-fn locator_for_char_span(
-    blocks: &[seeky_core::Block],
-    start: usize,
-    end: usize,
-) -> Option<seeky_core::Locator> {
-    let start_u32 = u32::try_from(start).unwrap_or(u32::MAX);
-    let end_u32 = u32::try_from(end).unwrap_or(u32::MAX);
-    // Blocks are ordered by span; skip directly to the first block that can
-    // overlap `[start_u32, end_u32)`.
-    let first = blocks.partition_point(|block| block.span.end <= start_u32);
-    blocks[first..]
-        .iter()
-        .take_while(|block| block.span.start < end_u32)
-        .find(|block| block.locator.is_some())
-        .and_then(|block| block.locator)
 }
 
 /// The file-row fields of one path, with no extracted text or chunks.
@@ -299,6 +265,7 @@ pub fn file_row(path: &Path, metadata: &std::fs::Metadata) -> PreparedFile {
         language: None,
         content: String::new(),
         chunks: Vec::new(),
+        chunk_headings: Vec::new(),
         chunk_locators: Vec::new(),
         coverage: Coverage::complete(),
     }
@@ -527,6 +494,94 @@ mod tests {
             }];
             Ok(document)
         }
+    }
+
+    struct HeadingExtraction;
+
+    impl ExtractionService for HeadingExtraction {
+        fn extract(
+            &self,
+            _input: &ExtractInput<'_>,
+            _limits: &ExtractLimits,
+            _cancel: &CancelToken,
+        ) -> Result<seeky_core::ExtractedDocument, ExtractError> {
+            let heading = "Contract Terms";
+            let body = "The renewal term is twelve months and renews automatically. ".repeat(60);
+            let body = body.trim_end();
+            let text = format!("{heading}\n\n{body}");
+            let heading_end = u32::try_from(heading.chars().count()).unwrap_or(u32::MAX);
+            let body_start = heading_end + 2;
+            let body_end = body_start + u32::try_from(body.chars().count()).unwrap_or(u32::MAX);
+            let mut document = seeky_core::ExtractedDocument::empty(DocumentFormat::PlainText);
+            document.text = text;
+            document.blocks = vec![
+                seeky_core::Block {
+                    kind: seeky_core::BlockKind::Heading { level: 1 },
+                    span: seeky_core::TextSpan::new(0, heading_end),
+                    locator: None,
+                    language: None,
+                },
+                seeky_core::Block {
+                    kind: seeky_core::BlockKind::Paragraph,
+                    span: seeky_core::TextSpan::new(body_start, body_end),
+                    locator: None,
+                    language: None,
+                },
+            ];
+            Ok(document)
+        }
+    }
+
+    #[test]
+    fn default_chunking_uses_structure_384_48_and_records_profile_in_snapshot() {
+        // ADR-0068: the store's initial generation and the engine pipeline
+        // record the same structure-aware recipe.
+        assert_eq!(seeky_store::TEXT_CHUNKING_KEY, "structure-384-48");
+        let recipe = seeky_core::ChunkRecipe::DEFAULT;
+        assert_eq!(recipe.target_tokens, 384);
+        assert_eq!(recipe.overlap_tokens, 48);
+        assert_eq!(recipe.min_tokens, 24);
+        assert_eq!(recipe.heading_path_format, 1);
+    }
+
+    #[test]
+    fn heading_path_enters_embedding_input_without_filename_or_path() {
+        // SPEC-0008-R18: the in-document heading is in the embedding input; the
+        // file name, folder, and extension never are.
+        let root = std::env::temp_dir().join(format!(
+            "seeky-private-folder-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let path = root.join("secret-contract.txt");
+        std::fs::write(&path, "placeholder").expect("write");
+        let metadata = std::fs::metadata(&path).expect("metadata");
+        let prepared = prepare_file(
+            &path,
+            &metadata,
+            &HeadingExtraction,
+            &ExtractLimits::for_format(DocumentFormat::PlainText),
+            &CancelToken::new(),
+            None,
+        )
+        .expect("prepared");
+        let position = prepared
+            .chunk_headings
+            .iter()
+            .position(Option::is_some)
+            .expect("a later chunk carries the heading path");
+        let heading = prepared.chunk_headings[position].clone().expect("heading");
+        assert_eq!(heading, "# Contract Terms");
+        let input = crate::indexing::embedding_input(Some(&heading), &prepared.chunks[position].0);
+        assert!(input.starts_with("# Contract Terms\n"));
+        for forbidden in ["secret-contract", "private-folder", ".txt"] {
+            assert!(!input.contains(forbidden), "{forbidden} in {input:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // SPEC-0008-R7, ADR-0058: a 30 MiB text file is over the retired 25 MiB

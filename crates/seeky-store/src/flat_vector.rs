@@ -1579,6 +1579,35 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release storage microbenchmark; run with --release --ignored"]
+    fn flat_int8_mmap_storage_microbenchmark() -> Result<()> {
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(384);
+        let mut writer = FlatInt8MmapWriter::open(directory.path(), &space)?;
+        let values = vec![0.25_f32; 384];
+        for unit in 0..100_000_i64 {
+            writer.upsert(
+                UnitRef::Passage(PassageId(unit)),
+                FileId(1),
+                &values,
+                &space.space_key,
+            )?;
+        }
+        writer.commit(ChangeSeq(1))?;
+        let mut component = 0_u64;
+        for entry in std::fs::read_dir(directory.path()).unwrap() {
+            let entry = entry.unwrap();
+            component = component.saturating_add(entry.metadata().unwrap().len());
+        }
+        let cache_f16 = 100_000_u64 * 384 * 2;
+        println!(
+            "flat_int8_mmap_storage rows=100000 dimensions=384 component_bytes={component} cache_f16_bytes={cache_f16} total_vector_bytes={}",
+            component.saturating_add(cache_f16)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn flat_int8_mmap_compaction_reclaims_tombstones_while_readers_pinned() -> Result<()> {
         let directory = tempfile::tempdir().unwrap();
         let space = space(4);

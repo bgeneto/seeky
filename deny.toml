@@ -109,9 +109,13 @@ deny = [
     # Native OpenVINO was deleted in WP-2.1 (SPEC-0005-R6, decision log D-0004);
     # WP-5.2 re-adds a wrapper only if it compares a native IR path.
     { crate = "tokenizers", wrappers = ["seeky-infer"] },
-    { crate = "half", wrappers = ["seeky-infer", "ort"] }
-    { crate = "memmap2", wrappers = ["seeky-store"] }
-    { crate = "zstd", wrappers = ["seeky-store"] },
+    { crate = "half", wrappers = ["seeky-infer", "ort"] },
+    # memmap2 is direct in seeky-store and transitive through the optional
+    # tantivy lexical challenger, which also lives in that crate.
+    { crate = "memmap2", wrappers = ["seeky-store", "tantivy"] },
+    # zstd is a direct seeky-store dependency for passages; `zip` already
+    # carries it transitively for archive decompression.
+    { crate = "zstd", wrappers = ["seeky-store", "zip"] },
     { crate = "pdfium-render", wrappers = ["seeky-extract"] },
     { crate = "calamine", wrappers = ["seeky-extract"] },
     { crate = "zip", wrappers = ["seeky-extract", "calamine"] },

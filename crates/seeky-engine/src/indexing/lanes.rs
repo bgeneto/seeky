@@ -1403,7 +1403,7 @@ pub fn passage_records_of(prepared: &crate::indexer::PreparedFile) -> Vec<Passag
                 end: *end as i64,
                 token_len: Some(seeky_extract::estimate_tokens(text)),
                 locator,
-                heading_path: None,
+                heading_path: prepared.chunk_headings.get(ordinal).cloned().flatten(),
             }
         })
         .collect()

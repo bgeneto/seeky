@@ -679,6 +679,30 @@ fn build_units(doc: &ExtractedDocument, characters: &[char]) -> Vec<Unit> {
     units
 }
 
+/// The stored heading path of one chunk, or `None` when it has no headings.
+///
+/// The lines are `#`-prefixed headings in document order, exactly the header
+/// [`embedding_input`] renders before the passage text. The file name, folder,
+/// and extension never appear (SPEC-0008-R18).
+#[must_use]
+pub fn heading_path_text(heading_path: &[HeadingRef]) -> Option<String> {
+    if heading_path.is_empty() {
+        return None;
+    }
+    Some(
+        heading_path
+            .iter()
+            .map(|heading| {
+                let mut line = "#".repeat(usize::from(heading.level.max(1)));
+                line.push(' ');
+                line.push_str(&heading.text);
+                line
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
 /// The embedding input of one chunk: the heading path, then the chunk text
 /// (SPEC-0008-R18, `heading_path_format = 1`).
 ///

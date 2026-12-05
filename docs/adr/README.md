@@ -90,3 +90,4 @@ Template: [`_template.md`](_template.md).
 | [0065](0065-embedding-cache-orphan-grace.md) | Embedding-cache rows of deleted units are reclaimed after a 24-hour grace | Accepted (maintainer, 2026-12-05) |
 | [0066](0066-compact-sqlite-v11-storage.md) | Compact SQLite storage v11: `f16le` cache, zstd passages, contentless FTS5, no `file_contents` | Accepted (delegated: llm:deepseek-v4.1-flash@2026-12-05, ADR-0029) |
 | [0067](0067-mmap-int8-flat-vector-backend.md) | External memory-mapped `flat-int8-mmap` vector backend (supersedes 0034 and 0048's vector line) | Accepted (delegated: llm:deepseek-v4.1-flash@2026-12-05, ADR-0029) |
+| [0068](0068-structure-aware-chunking-default.md) | Structure-aware `384/48` chunking with the heading header is the default (supersedes 0033 decisions 1–2 and 0048's chunker line) | Accepted (delegated: llm:deepseek-v4.1-flash@2026-12-05, ADR-0029) |
