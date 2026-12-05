@@ -15,10 +15,6 @@ keeping only items that are still real
 
 | Item | Options | Recommendation | Unlocks / blocks |
 |---|---|---|---|
-| **Signing certificates and notarization** (Windows code signing; Apple notarization for a macOS build) | provide them; ship unsigned | required before 1.0 GA | signed installers and update manifests for 1.0 |
-| **Clean-machine validation** on VMs: Windows x64 CPU-only, and Windows x64 with a supported GPU and the WebGPU pack | provide VMs; defer to the release run | run it on the 1.0 release candidate | confidence that a fresh install provisions, indexes, and searches |
-| **AppImage size**: 89,856,504 B against the 25 MB D1 download budget (linuxdeploy bundles the WebKit/GTK closure) | exclude system libraries and declare runtime dependencies (needs an ADR); drop AppImage; a per-format budget (needs an ADR) | exclusion plus declared runtime dependencies, keeping the format | the Linux release |
-| **Linux glibc floor**: building on Ubuntu 24.04 raises it above the provisional Ubuntu 22.04 minimum (SPEC-0015 §4.1) | pin the build to `ubuntu-22.04`; change SPEC-0015 §4.1 by ADR | pin 22.04 | Linux release compatibility |
 | **Legacy `golden_hybrid_cpu` fixture** (SPEC-0002 R3, R15) | provide an ADR-0022-compliant fixture that reproduces the existing golden; approve a replacement baseline built on a redistributable model | approve a reproducible replacement if no compliant matching fixture exists | full local `hw-tests` verification |
 | **Repository settings**: make `Smoke gate` a required check; automatically delete merged head branches; apply the `smoke-rebaseline` label to PRs that carry an ADR-authorized config-hash change | change the settings; leave them | do all three | the smoke gate protects `main`; no stale branches pile up |
 | **Agent permissions**: let the orchestrator run `gh pr merge` without a prompt (Claude Code permission settings) | allow the rule; keep prompting | allow | unattended merges of reviewed, green plan PRs |

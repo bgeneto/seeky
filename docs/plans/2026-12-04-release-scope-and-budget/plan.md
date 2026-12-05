@@ -14,10 +14,11 @@
 
 ## Current state
 
-- **Next:** S2.4 — remove the signing, clean-VM, and glibc rows from
-  `maintainer-queue.md` and close the AppImage row as resolved by ADR-0062.
-- **Work in progress:** none. Both user-doc locales state the new budgets, the
-  unsigned artifacts, and the supported systems.
+- **Next:** S2.5 — full green suite plus the guard grep for the retired numbers
+  and names (`25 MB`, `25_000_000`, `25000000`, `ubuntu-22.04`,
+  `windows-aarch64`).
+- **Work in progress:** none. The maintainer queue holds five items; the four
+  release blockers are closed.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
   and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
@@ -236,7 +237,7 @@ wave.
   24.04 or newer; remove the "Windows ARM64 (configured but unverified)" row in
   `docs/user/build-and-install-windows.md:13` and the "signed installers" claim
   in `docs/user/README.md` and `docs/user/getting-started.md`.
-- [ ] S2.4 Remove the **Signing certificates and notarization**,
+- [x] S2.4 Remove the **Signing certificates and notarization**,
   **Clean-machine validation**, and **Linux glibc floor** rows from
   `docs/plans/maintainer-queue.md`, rewrite the **AppImage size** row as resolved
   by ADR-0062, and record the outcome in this plan's Log. Only after Wave 1 is
@@ -449,3 +450,6 @@ maintainer:
   D2 350 MB, unsigned artifacts, and the supported systems (Windows 10 1809 x64,
   macOS 12 arm64/x64, Ubuntu 24.04+); the ARM64 rows, the signed-installer
   claims, and the privacy uninstall sentence are corrected. Next: S2.4.
+- 2026-12-04 — deepseek-ultrafast — S2.4: the signing, clean-VM, AppImage, and
+  glibc rows are gone from `maintainer-queue.md`; the outcomes are ADR-0062,
+  ADR-0063, and the SPEC-0015 v0.6 amendment. Five items remain. Next: S2.5.
