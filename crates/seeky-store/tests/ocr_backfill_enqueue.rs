@@ -213,3 +213,61 @@ fn repeated_capability_ready_rewrites_no_pending_row() {
     assert_eq!(semantic_rows(&test_dir), first);
     store.shutdown().unwrap();
 }
+
+// Regression: a `partial_ocred` file whose pages were all already attempted
+// (permanent per-page failure) must not be re-enqueued on every startup, while
+// a `partial_ocred` file deferred by a pass budget (fewer `ocr_pages` rows than
+// `pages_total`) must still be resumed.
+#[test]
+fn partial_ocred_only_reenqueues_when_unattempted_pages_remain() {
+    let test_dir = TestDir::new().unwrap();
+    let names = ["deferred.pdf", "permanent-partial.pdf"];
+    let (store, root_id) = image_only_store(&test_dir, &names);
+    let connection = raw(&test_dir);
+
+    for (name, attempted_pages) in [("deferred.pdf", 1_i64), ("permanent-partial.pdf", 2_i64)] {
+        let file_id: i64 = connection
+            .query_row(
+                "SELECT id FROM files WHERE root_id = ?1 AND rel_path = ?2",
+                rusqlite::params![&root_id, name],
+                |row| row.get(0),
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO ocr_files (
+                    file_id, engine_id, engine_revision, preprocessing_version,
+                    outcome, pages_total, pages_ocred, updated_at
+                 ) VALUES (?1, 'eng', 'rev1', 1, 'partial_ocred', 2, 1, 0)",
+                rusqlite::params![file_id],
+            )
+            .unwrap();
+        for page in 1..=attempted_pages {
+            connection
+                .execute(
+                    "INSERT INTO ocr_pages (
+                        file_id, page, engine_id, engine_revision, preprocessing_version,
+                        mean_confidence, raster_sha256, text_sha256, characters, updated_at
+                     ) VALUES (?1, ?2, 'eng', 'rev1', 1, NULL, X'01', X'02', 0, 0)",
+                    rusqlite::params![file_id, page],
+                )
+                .unwrap();
+        }
+    }
+    drop(connection);
+
+    let found: Vec<String> = store
+        .read()
+        .unwrap()
+        .ocr_reocr_candidates(Some(("eng", "rev1", 1)), ACTIVE)
+        .unwrap()
+        .into_iter()
+        .map(|(_, rel_path)| rel_path)
+        .collect();
+    assert_eq!(
+        found,
+        vec!["deferred.pdf".to_string()],
+        "only the budget-deferred partial_ocred file has unattempted pages left"
+    );
+    store.shutdown().unwrap();
+}

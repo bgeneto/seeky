@@ -205,7 +205,9 @@ pub(crate) fn reocr_candidates(
               AND j.lane = 'fast' AND j.generation_id = 0
              WHERE ((o.file_id IS NULL AND j.last_error_kind = 'image_only')
                 OR (o.file_id IS NOT NULL
-                    AND (o.outcome IN ('image_only', 'unavailable', 'partial_ocred')
+                    AND (o.outcome IN ('image_only', 'unavailable')
+                      OR (o.outcome = 'partial_ocred'
+                          AND (SELECT COUNT(*) FROM ocr_pages p WHERE p.file_id = f.id) < o.pages_total)
                       OR o.engine_id <> ?1
                       OR o.engine_revision <> ?2
                       OR o.preprocessing_version <> ?3)))
