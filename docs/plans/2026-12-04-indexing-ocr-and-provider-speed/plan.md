@@ -9,12 +9,10 @@
 
 ## Current state
 
-- **Next:** Wave 4: merge the S4.1 resume-cursor wip
-  (`plan/…-wave4`, `e5cad73f`), then S4.2 (`ocr.max_pass_ms`), S4.3
-  (`LaneActivity` with the settled `total_pages` wire name), S4.4 (the
-  Folders secondary line), and S4.5 (the ADR-0060 bench report). Then S3.5
-  (the quiesce guard, which shares `ocr.rs`/`scheduler.rs` with Wave 4) and
-  S3.7. Wave 5 is merged and ticked.
+- **Next:** S4.2 (`ocr.max_pass_ms`), S4.3 (`LaneActivity` with the settled
+  `total_pages` wire name), S4.4 (the Folders secondary line), and S4.5 (the
+  ADR-0060 bench report). Then S3.5 (the quiesce guard, which shares
+  `ocr.rs`/`scheduler.rs` with Wave 4) and S3.7. Wave 5 is merged and ticked.
 - **Wave 3 PR (after S3.7):** it must carry the shared-file edits for the
   merger (AGENTS.md §4.6): the SPEC-0012 index row (0.11; R49 Superseded, R55
   implemented), a `CHANGELOG.md` line, and the S3.7 hardware items in
@@ -25,13 +23,15 @@
   `App.tsx` wiring, the en/pt states, and the two unit suites; the wire name
   is settled to `total_pages` (Rust snake_case) across the TS type and tests.
   S3.6 is complete on this branch (commit `1bffde79`); S3.4 is merged
-  (`2d718b0b`) and the OCR line count now rides the report. Wave 4's wip
-  `e5cad73f` contains the S4.1 resume cursor and its tests; S4.2/S4.3 (the
-  `ocr.max_pass_ms` budget and `LaneActivity`) are not written. Wave 1 is
-  merged (PR #174, `b862c7d7`; rows `51ac8996`) and Wave 2 is merged
-  (PR #176, `9a1503fe`); S2.1-S2.5 and S3.1-S3.3 landed as the Log records.
-  `IndexProgress.file` is still `String::new()` in both emitters, so the
-  reindex state names only the root; a follow-up if it should persist.
+  (`2d718b0b`) and the OCR line count now rides the report. S4.1 is merged:
+  an unchanged job trusts stored provenance and rasterizes no committed page,
+  while a watcher/reconcile/user-reindex job revalidates the rasters; S4.2
+  (the `ocr.max_pass_ms` budget), S4.3 (`LaneActivity`), and S4.4 (the
+  Folders line) are next. Wave 1 is merged (PR #174, `b862c7d7`; rows
+  `51ac8996`) and Wave 2 is merged (PR #176, `9a1503fe`); S2.1-S2.5 and
+  S3.1-S3.3 landed as the Log records. `IndexProgress.file` is still
+  `String::new()` in both emitters, so the reindex state names only the root;
+  a follow-up if it should persist.
 - **Verify before continuing:** `cargo test -p seeky-core --lib`,
   `cargo test -p seeky-infer --lib`,
   `cargo test -p seeky-engine --lib diagnostics`,
@@ -411,7 +411,7 @@ The names are SPEC-0012 v0.11 §6.1 (R55–R60).
 
 ### Wave 4 — Incremental OCR passes and lane activity (WS-5)
 
-- [ ] S4.1 Resume cursor: a resumed pass starts at the first page without stored provenance and never rasterizes committed pages; raster-hash reuse only after an identity or content change.
+- [x] S4.1 Resume cursor: a resumed pass starts at the first page without stored provenance and never rasterizes committed pages; raster-hash reuse only after an identity or content change.
 - [ ] S4.2 `ocr.max_pass_ms` pass budget (hidden setting, clamped, at least one page, page cap as ceiling); yield to queries between pages; a mid-pass pause stops as a counted partial instead of discarding the pass (D8); the setting loads from old settings files.
 - [ ] S4.3 `LaneActivity` on `LaneStatus` in the engine, set per OCR page and embedding window, cleared on finish or yield.
 - [ ] S4.4 TypeScript types, `laneView`, Folders secondary line, en/pt strings.
@@ -992,3 +992,15 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
   `npm run build`, `format:check`, `theme:check`, `i18n:check`, and
   `test:unit` (466 tests) green. Next: Wave 4 (S4.1 merge, S4.2, S4.3,
   S4.4), then S4.5 and S3.5/S3.7.
+- 2026-12-04 - deepseek-v4.1-flash-fast - S4.1 merged from `plan/…-wave4`
+  (`e5cad73f`): `OcrPass::run` trusts stored provenance when the job only
+  re-arms existing work and folds committed pages from their rows without
+  rendering them, while `run_revalidating` keeps raster-hash reuse for a
+  watcher/reconcile/user-reindex job whose pixels may have changed (R33,
+  R20). The page cap now stops before rendering the next page, so a folded
+  page does not consume it. Tests
+  `ocr_resume_skips_pages_with_stored_provenance_without_rendering_them`,
+  `resumed_ocr_pass_never_rasterizes_committed_pages`,
+  `changed_identity_or_content_falls_back_to_raster_hash_reuse`, plus the
+  updated revalidation tests; `ocr_scheduling` 31 and `ocr_store` 2 pass.
+  Next: S4.2.

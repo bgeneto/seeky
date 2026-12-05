@@ -313,6 +313,28 @@ impl Harness {
             cancel: &cancel,
         })
     }
+
+    /// A pass whose job reports that the file's content may have changed, so
+    /// stored provenance is revalidated against the page rasters (R33).
+    fn run_revalidating(
+        &self,
+        file_id: i64,
+        pages: &[u32],
+        chars: &[u32],
+        source: &FakePages,
+        store: &FakeStore,
+    ) -> OcrOutcome {
+        let cancel = CancelToken::new();
+        self.pass.run_revalidating(OcrPassRequest {
+            file_id,
+            pages,
+            chars_per_page: chars,
+            language: Some("en"),
+            source,
+            store,
+            cancel: &cancel,
+        })
+    }
 }
 
 fn finished(outcome: OcrOutcome) -> OcrFinished {
@@ -346,6 +368,15 @@ fn active_identity_row() -> RawOcrFileRow {
         outcome: "ocred".into(),
         pages_total: 2,
         pages_ocred: 2,
+    }
+}
+
+/// A file row whose recorded candidate count is `pages_total`.
+fn provenance_row(pages_total: i64) -> RawOcrFileRow {
+    RawOcrFileRow {
+        pages_total,
+        pages_ocred: pages_total,
+        ..active_identity_row()
     }
 }
 
@@ -721,16 +752,17 @@ fn malformed_provenance_is_treated_as_absent() {
     assert!(decode_provenance(None, Vec::new()).is_none());
 }
 
-// SPEC-0009-R20: an unchanged page reuses its stored text without any engine
-// call.
+// SPEC-0009-R20: on the revalidation path an unchanged page reuses its stored
+// text without any engine call.
 #[test]
 fn unchanged_pages_reuse_stored_text_without_engine_calls() {
     let harness = Harness::plain();
     let store = FakeStore::with_provenance(
-        active_identity_row(),
+        provenance_row(2),
         vec![page_row(1, raster_of(1), 20), page_row(2, [9_u8; 32], 20)],
     );
-    let outcome = finished(harness.run(1, &[1, 2], &[0, 0], &store));
+    let outcome =
+        finished(harness.run_revalidating(1, &[1, 2], &[0, 0], &FakePages::new(), &store));
     // Page 1's raster hash matches: page 2 alone is transcribed.
     assert_eq!(harness.engine.calls(), vec![2]);
     assert_eq!(
@@ -748,17 +780,18 @@ fn unchanged_pages_reuse_stored_text_without_engine_calls() {
     assert_eq!(writes[0].replaced_pages, vec![2]);
 }
 
-// SPEC-0009-R20: a changed page alone is re-transcribed, and its old passages
-// are replaced in the one write.
+// SPEC-0009-R20: after a reported content change a changed page alone is
+// re-transcribed, and its old passages are replaced in the one write.
 #[test]
 fn changed_page_is_reocred_alone_and_its_old_passages_replaced() {
     let harness = Harness::plain();
     let store = FakeStore::with_provenance(
-        active_identity_row(),
+        provenance_row(2),
         // Page 1's recorded raster is stale; page 2's is current.
         vec![page_row(1, [4_u8; 32], 20), page_row(2, raster_of(2), 20)],
     );
-    let outcome = finished(harness.run(1, &[1, 2], &[0, 0], &store));
+    let outcome =
+        finished(harness.run_revalidating(1, &[1, 2], &[0, 0], &FakePages::new(), &store));
     assert_eq!(harness.engine.calls(), vec![1]);
     let writes = store.writes();
     let write = &writes[0];
@@ -951,6 +984,144 @@ fn resume_reocrs_only_uncommitted_pages() {
     let writes = store.writes();
     assert_eq!(writes[0].pages.len(), 1);
     assert_eq!(writes[0].pages[0].page, 2);
+}
+
+// SPEC-0009-R33, ADR-0060 item 4: a resumed pass starts at the first page
+// without stored provenance and folds the stored outcomes of the committed
+// pages, so it never rasterizes a page it already has.
+#[test]
+fn ocr_resume_skips_pages_with_stored_provenance_without_rendering_them() {
+    let harness = Harness::plain();
+    // A four-page scan whose first two pages committed in earlier passes; page
+    // 2 recorded no recognised text.
+    let store = FakeStore::with_provenance(
+        provenance_row(4),
+        vec![page_row(1, raster_of(1), 20), page_row(2, raster_of(2), 0)],
+    );
+    let source = FakePages::new();
+    let outcome =
+        finished(harness.run_with(1, &[1, 2, 3, 4], &[0, 0, 0, 0], Some("en"), &source, &store));
+    // The committed pages are folded from their rows: no render, no engine call.
+    assert_eq!(source.rendered(), vec![3, 4]);
+    assert_eq!(harness.engine.calls(), vec![3, 4]);
+    assert_eq!(
+        outcome.pages,
+        vec![
+            OcrPageOutcome::Transcribed { chars: 20 },
+            OcrPageOutcome::NoText,
+            OcrPageOutcome::Transcribed { chars: 20 },
+            OcrPageOutcome::Transcribed { chars: 20 },
+        ]
+    );
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 3 });
+    assert_eq!(outcome.summary.pages_deferred, 0);
+    // Only the new pages are written; a committed page is not rewritten.
+    let writes = store.writes();
+    assert_eq!(
+        writes[0]
+            .pages
+            .iter()
+            .map(|row| row.page)
+            .collect::<Vec<_>>(),
+        vec![3, 4]
+    );
+    assert!(writes[0].replaced_pages.is_empty());
+}
+
+// SPEC-0009-R33: total pages rasterized for a file over all its passes is its
+// page count, so a page cap is no longer quadratic work.
+#[test]
+fn resumed_ocr_pass_never_rasterizes_committed_pages() {
+    let harness = Harness::with(
+        OcrRunConfig {
+            max_pages_per_pass: 2,
+            ..OcrRunConfig::default()
+        },
+        OcrAvailability::Ready,
+        GovernorMode::Default,
+        None,
+    );
+    let source = FakePages::new();
+    let store = FakeStore::default();
+    let pages = [1, 2, 3, 4, 5];
+    let chars = [0_u32; 5];
+
+    let first = finished(harness.run_with(1, &pages, &chars, Some("en"), &source, &store));
+    assert_eq!(
+        first.file_outcome,
+        OcrFileOutcome::PartialOcred {
+            pages: 2,
+            pages_skipped: 3
+        }
+    );
+    assert_eq!(source.rendered(), vec![1, 2]);
+
+    let second = finished(harness.run_with(1, &pages, &chars, Some("en"), &source, &store));
+    assert_eq!(
+        second.file_outcome,
+        OcrFileOutcome::PartialOcred {
+            pages: 4,
+            pages_skipped: 1
+        }
+    );
+    assert_eq!(
+        source.rendered(),
+        vec![1, 2, 3, 4],
+        "a resumed pass never renders a committed page"
+    );
+
+    let third = finished(harness.run_with(1, &pages, &chars, Some("en"), &source, &store));
+    assert_eq!(third.file_outcome, OcrFileOutcome::Ocred { pages: 5 });
+    assert_eq!(
+        source.rendered(),
+        vec![1, 2, 3, 4, 5],
+        "each page is rasterized exactly once across every pass"
+    );
+    assert_eq!(harness.engine.calls(), vec![1, 2, 3, 4, 5]);
+}
+
+// SPEC-0009-R33, R20: an identity change, or a job that reports the file may
+// have changed, falls back to raster-hash reuse — a page is rendered and its
+// stored text reused only while its pixels hash the same.
+#[test]
+fn changed_identity_or_content_falls_back_to_raster_hash_reuse() {
+    // A changed identity re-OCRs the file: every page is rendered and
+    // transcribed again (R20).
+    let harness = Harness::plain();
+    let stale = FakeStore::with_provenance(
+        RawOcrFileRow {
+            engine_revision: "old-revision".into(),
+            ..provenance_row(2)
+        },
+        vec![page_row(1, raster_of(1), 20), page_row(2, raster_of(2), 20)],
+    );
+    let source = FakePages::new();
+    let outcome = finished(harness.run_with(1, &[1, 2], &[0, 0], Some("en"), &source, &stale));
+    assert_eq!(source.rendered(), vec![1, 2]);
+    assert_eq!(harness.engine.calls(), vec![1, 2]);
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 2 });
+
+    // A reported content change revalidates the rasters: page 1's pixels are
+    // unchanged and its stored text is reused, page 2 is transcribed again.
+    let revalidating = Harness::plain();
+    let changed = FakeStore::with_provenance(
+        provenance_row(2),
+        vec![page_row(1, raster_of(1), 20), page_row(2, [4_u8; 32], 20)],
+    );
+    let source = FakePages::new();
+    let outcome = finished(revalidating.run_revalidating(1, &[1, 2], &[0, 0], &source, &changed));
+    assert_eq!(
+        source.rendered(),
+        vec![1, 2],
+        "a content change revalidates every page"
+    );
+    assert_eq!(
+        revalidating.engine.calls(),
+        vec![2],
+        "only the page whose pixels changed is transcribed again"
+    );
+    assert_eq!(changed.writes()[0].replaced_pages, vec![2]);
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 2 });
 }
 
 // SPEC-0009-R26: sessions are released after the idle window and on memory
