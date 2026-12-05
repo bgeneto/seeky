@@ -461,6 +461,9 @@ struct Inner {
     /// Single-flight guard for multi-second ONNX model loading so `engine` is
     /// only locked for nanoseconds when reading or swapping the installed slot.
     engine_load: Mutex<()>,
+    /// Single-flight guard for `benchmark_providers` so concurrent speed tests
+    /// cannot race each other or overlap session rebuilds.
+    benchmark_lock: Mutex<()>,
     backend: Arc<Mutex<Backend>>,
     watcher: Arc<WatchManager>,
     health: Arc<Mutex<IndexHealth>>,
@@ -2047,6 +2050,7 @@ impl Engine {
             store,
             engine: engine_slot,
             engine_load: Mutex::new(()),
+            benchmark_lock: Mutex::new(()),
             backend: Arc::new(Mutex::new(backend)),
             watcher,
             health,
@@ -2457,6 +2461,11 @@ impl Engine {
     /// `AssetUnavailable` if the default embedder, runtime or WebGPU pack is not
     /// installed, or a typed runtime error if CPU inference fails.
     pub fn benchmark_providers(&self) -> Result<seeky_core::ProviderBenchmarkReport> {
+        let _benchmark_single_flight = self
+            .inner
+            .benchmark_lock
+            .lock()
+            .map_err(|_| internal!("benchmark lock poisoned"))?;
         let embedder_dir = text_model_dir(&self.inner)?;
         let has_webgpu = self.inner.webgpu_lib.is_some()
             || provisioning(&self.inner)
@@ -2495,10 +2504,9 @@ impl Engine {
         );
         crate::diagnostics::benchmark_contended(contended);
         let report = measured?;
-        drop(benchmark_guard);
         crate::diagnostics::benchmark_report(&report);
-        // Rebuild cached sessions so `Auto` picks up the newly persisted
-        // measurements without requiring a restart.
+        // Rebuild cached sessions while `benchmark_guard` still quiesces the
+        // lanes so no indexing job runs against pre-benchmark sessions.
         let reranker_loaded = self
             .inner
             .reranker
@@ -2516,11 +2524,10 @@ impl Engine {
         }
         // Publish the runtime choices after the probe sessions have finished
         // (SPEC-0012-R51).
-        Ok(rebuild_after_measurement(
-            report,
-            &self.inner.engine,
-            || ensure_engine(&self.inner),
-        ))
+        let final_report =
+            rebuild_after_measurement(report, &self.inner.engine, || ensure_engine(&self.inner));
+        drop(benchmark_guard);
+        Ok(final_report)
     }
 
     /// Change the provider policy from its setting string
@@ -2570,8 +2577,8 @@ impl Engine {
             self.inner.control.wake();
         }
         // OCR reads the same rule (`indexing_accelerator_allowed`), so an
-        // installed engine is rebuilt from the changed policy (SPEC-0012-R49).
-        if self.inner.ocr.active_identity().is_some() {
+        // installed engine is rebuilt only when the flag actually changed (SPEC-0012-R49).
+        if changed && self.inner.ocr.active_identity().is_some() {
             let _ = self.load_installed_ocr_inner(true);
         }
         Ok(enabled)
