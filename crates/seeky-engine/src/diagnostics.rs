@@ -8,8 +8,8 @@
 
 use crate::EngineError;
 use seeky_core::{
-    ActiveModelDescriptor, Emission, GenerationState, GovernorStatus, JobCounts, ProviderEvent,
-    StorageEvent,
+    ActiveModelDescriptor, Emission, GenerationState, GovernorStatus, JobCounts,
+    ProviderBenchmarkReport, ProviderEvent, StorageEvent,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -113,6 +113,55 @@ pub(crate) fn provider_event(event: &ProviderEvent) {
             variant = %variant_id,
             "compiled cache miss"
         ),
+    }
+}
+
+/// One privacy-safe record per speed-test component (SPEC-0012-R57).
+/// Counts and timings only: never probe text, a document or query string, a
+/// file name, or a path (R29). The verdict is R58's, so the log names exactly
+/// what `Auto` will take for the component and, when measured, each text
+/// workload.
+pub(crate) fn benchmark_report(report: &ProviderBenchmarkReport) {
+    for component in &report.components {
+        let cpu = component.cpu;
+        let cpu_spread = cpu.spread;
+        let gpu = component.webgpu;
+        let gpu_spread = gpu.and_then(|timing| timing.spread);
+        let embedder = report.embedder_winners;
+        tracing::info!(
+            event = "provider.speed_test",
+            component = ?component.component,
+            weight = component.weight,
+            cpu_median_ms = cpu.median_ms,
+            cpu_p25_ms = ?cpu_spread.map(|spread| spread.p25),
+            cpu_p75_ms = ?cpu_spread.map(|spread| spread.p75),
+            cpu_samples = cpu.samples,
+            cpu_capped = cpu.capped,
+            webgpu_median_ms = ?gpu.map(|timing| timing.median_ms),
+            webgpu_p25_ms = ?gpu_spread.map(|spread| spread.p25),
+            webgpu_p75_ms = ?gpu_spread.map(|spread| spread.p75),
+            webgpu_samples = ?gpu.map(|timing| timing.samples),
+            webgpu_capped = ?gpu.map(|timing| timing.capped),
+            speedup_ratio = ?component.speedup_ratio,
+            winner = ?component.winner,
+            ocr_lines = ?component.ocr_lines,
+            embedder_query_winner = ?embedder.map(|winners| winners.query),
+            embedder_indexing_winner = ?embedder.map(|winners| winners.indexing),
+            elapsed_ms = report.elapsed_ms,
+            "provider speed test"
+        );
+    }
+}
+
+/// The speed test ran before the lanes yielded within the wait bound
+/// (SPEC-0012-R60). Counts and a flag only.
+pub(crate) fn benchmark_contended(contended: bool) {
+    if contended {
+        tracing::info!(
+            event = "provider.speed_test",
+            benchmark_contended = true,
+            "speed test ran while indexing was still in flight"
+        );
     }
 }
 
@@ -597,8 +646,10 @@ mod tests {
     use super::capture::{capture, named};
     use super::*;
     use seeky_core::{
-        ChannelId, EpSupplier, GenerationId, GovernorMode, Modality, ModeChangeReason, ModelRole,
-        PowerSource, Precision, ProviderId, ProviderKind, ProviderRefusal, RefusalScope,
+        BenchmarkComponentKind, BenchmarkWinner, ChannelId, ComponentBenchmarkResult,
+        EmbedderWorkloadWinners, EpSupplier, GenerationId, GovernorMode, MetricSpread, Modality,
+        ModeChangeReason, ModelRole, PowerSource, Precision, ProbeTiming, ProviderBenchmarkReport,
+        ProviderId, ProviderKind, ProviderRefusal, RefusalScope,
     };
 
     fn descriptor() -> ActiveModelDescriptor {
@@ -698,6 +749,90 @@ mod tests {
             .filter_map(|event| event.get("transition"))
             .collect();
         assert_eq!(generations, ["begun", "promoted", "collected"]);
+    }
+
+    // SPEC-0012-R57: one record per component with the medians, spans, sample
+    // counts, speedup, verdict, and (for OCR) the line count; counts and timings
+    // only, never a probe string or a path.
+    #[test]
+    fn speed_test_log_carries_counts_and_timings_only() {
+        let report = ProviderBenchmarkReport {
+            winner: BenchmarkWinner::WebGpu,
+            weighted_speedup: 1.4,
+            components: vec![
+                ComponentBenchmarkResult {
+                    component: BenchmarkComponentKind::Embedder,
+                    weight: 0.8,
+                    cpu: ProbeTiming {
+                        median_ms: 100.0,
+                        spread: Some(MetricSpread {
+                            p25: 90.0,
+                            p75: 110.0,
+                        }),
+                        samples: 5,
+                        capped: false,
+                    },
+                    webgpu: Some(ProbeTiming {
+                        median_ms: 75.0,
+                        spread: Some(MetricSpread {
+                            p25: 70.0,
+                            p75: 80.0,
+                        }),
+                        samples: 6,
+                        capped: true,
+                    }),
+                    speedup_ratio: Some(100.0 / 75.0),
+                    winner: BenchmarkWinner::WebGpu,
+                    ocr_lines: None,
+                },
+                ComponentBenchmarkResult {
+                    component: BenchmarkComponentKind::Ocr,
+                    weight: 0.2,
+                    cpu: ProbeTiming {
+                        median_ms: 1_340.0,
+                        spread: None,
+                        samples: 3,
+                        capped: true,
+                    },
+                    webgpu: None,
+                    speedup_ratio: None,
+                    winner: BenchmarkWinner::Cpu,
+                    ocr_lines: Some(24),
+                },
+            ],
+            elapsed_ms: 1_234,
+            embedder_winners: Some(EmbedderWorkloadWinners {
+                query: BenchmarkWinner::Cpu,
+                indexing: BenchmarkWinner::WebGpu,
+            }),
+        };
+        let events = capture(|| benchmark_report(&report));
+        let logged = named(&events, "provider.speed_test");
+        assert_eq!(logged.len(), 2, "{events:?}");
+
+        let embedder = logged[0];
+        assert_eq!(embedder.get("component"), Some("Embedder"));
+        assert_eq!(embedder.get("cpu_median_ms"), Some("100.0"));
+        assert_eq!(embedder.get("cpu_p25_ms"), Some("Some(90.0)"));
+        assert_eq!(embedder.get("cpu_samples"), Some("5"));
+        assert_eq!(embedder.get("webgpu_median_ms"), Some("Some(75.0)"));
+        assert_eq!(embedder.get("webgpu_capped"), Some("Some(true)"));
+        assert_eq!(embedder.get("winner"), Some("WebGpu"));
+        assert_eq!(embedder.get("embedder_query_winner"), Some("Some(Cpu)"));
+        assert_eq!(
+            embedder.get("embedder_indexing_winner"),
+            Some("Some(WebGpu)")
+        );
+
+        let ocr = logged[1];
+        assert_eq!(ocr.get("component"), Some("Ocr"));
+        assert_eq!(ocr.get("webgpu_median_ms"), Some("None"));
+        assert_eq!(ocr.get("ocr_lines"), Some("Some(24)"));
+
+        let all = format!("{events:?}");
+        assert!(!all.contains("quarterly"), "{all}");
+        assert!(!all.contains("synthetic"), "{all}");
+        assert!(!all.contains("C:\\"), "{all}");
     }
 
     // SPEC-0017-R4/R8: a failed load is logged by kind; the error's text,

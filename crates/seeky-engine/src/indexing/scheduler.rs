@@ -26,6 +26,10 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// How long a speed test waits for in-flight indexing windows to yield before
+/// it runs anyway and records that it was contended (SPEC-0012-R60).
+pub(crate) const BENCHMARK_QUIESCE_WAIT: Duration = Duration::from_millis(2_000);
+
 /// Scheduler knobs (SPEC-0007 §4.7). Every value has an owner; the defaults are
 /// WP-3.1's.
 #[derive(Clone, Copy, Debug)]
@@ -736,6 +740,7 @@ impl Scheduler {
                 throughput_per_s: throughput[index],
                 eta_s: None,
                 paused: None,
+                activity: self.inner.control.activity(lane),
             };
             lanes[index] = self.inner.governor.lane_status(lane, lanes[index]);
             // A paused lane drains nothing, whatever it did a moment ago.
@@ -755,6 +760,33 @@ impl Scheduler {
             cache: self.inner.metrics.counters(),
             reconcile,
             queued_since_ms: queued_since,
+        }
+    }
+
+    /// Quiesce the lanes for a speed test and wait up to `timeout` for the
+    /// in-flight windows to yield (SPEC-0012-R60). The returned guard releases
+    /// the lanes on drop; `true` means the wait expired with work still in
+    /// flight, and the test runs anyway.
+    pub(crate) fn begin_benchmark(
+        &self,
+        timeout: Duration,
+    ) -> (super::BenchmarkQuiesceGuard, bool) {
+        let guard = self.inner.control.begin_benchmark_quiesce();
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self
+                .inner
+                .in_flight
+                .lock()
+                .map(|ids| ids.is_empty())
+                .unwrap_or(true)
+            {
+                return (guard, false);
+            }
+            if Instant::now() >= deadline {
+                return (guard, true);
+            }
+            self.inner.control.wait_for_work(Duration::from_millis(5));
         }
     }
 
@@ -1237,6 +1269,16 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         let pauses = inner.governor.lane_pauses();
         let index = lane_slot(lane);
         if status.mode == seeky_core::GovernorMode::Paused || pauses[index].is_some() {
+            flush_commit(inner, lane, &mut in_flight_commit);
+            fast_prefetch.1.clear();
+            inner
+                .control
+                .wait_for_work(Duration::from_millis(inner.config.poll_ms));
+            continue;
+        }
+        // A speed test holds the lanes without presenting as the user's pause
+        // (SPEC-0012-R60): no new job is claimed until the guard drops.
+        if inner.control.benchmark_quiesced() {
             flush_commit(inner, lane, &mut in_flight_commit);
             fast_prefetch.1.clear();
             inner
@@ -2199,6 +2241,100 @@ mod tests {
             backoff = next_disk_backoff(backoff);
         }
         assert_eq!(backoff, DISK_BACKOFF_MAX_MS, "the backoff is capped");
+    }
+
+    // SPEC-0012-R60: the quiesce guard stops new claims without becoming the
+    // user's pause, waits for the in-flight window, and releases on drop.
+    #[test]
+    fn benchmark_providers_quiesces_and_restores_scheduler_without_persisting_user_pause()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let gate = Gate::new();
+        let harness = Harness::new(
+            "benchmark-quiesce",
+            SchedulerConfig::default(),
+            vec![Reply::Done],
+            Reply::Done,
+            Some(gate.clone()),
+            false,
+        )?;
+        assert!(
+            wait_until(|| harness.scheduler.status().lanes[0].in_flight == 1),
+            "the lane is inside its window"
+        );
+        let (guard, contended) = harness.scheduler.begin_benchmark(Duration::from_millis(0));
+        assert!(contended, "an in-flight window makes the wait expire");
+        assert_eq!(
+            harness.scheduler.status().lanes[0].paused,
+            None,
+            "the guard is not the user's pause"
+        );
+        assert_ne!(
+            harness.scheduler.status().governor.mode,
+            seeky_core::GovernorMode::Paused,
+            "the governor is not switched to paused"
+        );
+
+        gate.release();
+        assert!(
+            wait_until(|| harness.executor.completed.load(Ordering::SeqCst) == 1),
+            "the in-flight job finishes"
+        );
+        // A job enqueued while the guard is held waits for its release.
+        harness
+            .store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                root_id: harness.root.clone(),
+                rel_path: RelPath("job2.txt".into()),
+                lane: Lane::Fast,
+                trigger: JobTrigger::Watcher,
+                priority: seeky_core::BAND_WATCHER,
+                generation: GenerationId(0),
+                enqueued_at_ms: harness.clock.now_ms(),
+            }]))?
+            .wait()?;
+        assert_eq!(
+            harness.executor.calls(),
+            1,
+            "no new job is claimed while the guard is held"
+        );
+
+        drop(guard);
+        assert!(
+            wait_until(|| harness.executor.completed.load(Ordering::SeqCst) == 2),
+            "dropping the guard wakes the lanes"
+        );
+        harness.finish();
+        Ok(())
+    }
+
+    // SPEC-0012-R60: a wait that expires runs the test anyway and records the
+    // contention instead of waiting forever.
+    #[test]
+    fn speed_test_runs_contended_after_the_wait_bound() -> Result<(), Box<dyn std::error::Error>> {
+        let gate = Gate::new();
+        let harness = Harness::new(
+            "benchmark-contended",
+            SchedulerConfig::default(),
+            vec![Reply::Done],
+            Reply::Done,
+            Some(gate.clone()),
+            false,
+        )?;
+        assert!(
+            wait_until(|| harness.scheduler.status().lanes[0].in_flight == 1),
+            "the lane is inside its window"
+        );
+        let (guard, contended) = harness.scheduler.begin_benchmark(Duration::from_millis(10));
+        assert!(contended, "the bounded wait reports the contention");
+        gate.release();
+        drop(guard);
+        assert!(
+            wait_until(|| harness.executor.completed.load(Ordering::SeqCst) == 1),
+            "the lane finishes once the guard is released"
+        );
+        harness.finish();
+        Ok(())
     }
 
     // SPEC-0007-R38: an abandoned in-flight job stays pending and a committed

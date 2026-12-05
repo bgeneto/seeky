@@ -252,6 +252,9 @@
   "folders.lane.unknown": "Indexing lane",
   "folders.lane.counts": "{pending} pending · {inFlight} in flight · {failed} failed",
   "folders.lane.throughput": "{rate}/s",
+  "folders.lane.activityOcr": "Running OCR — page {page} of {total}",
+  "folders.lane.activityEmbedding": "Embedding passages — {done} of {total}",
+  "folders.lane.activityExtracting": "Extracting text",
   "folders.lane.eta": "about {time} left at this speed",
   "folders.lane.etaSoon": "less than a minute left at this speed",
   "folders.pause.userPaused": "paused by you",
@@ -346,6 +349,33 @@
     "other": "{count} files searchable"
   },
   "status.indexingFolder": "Indexing {folder}",
+  "status.reindexingFolder": "Reindexing {folder}",
+  "status.reindexing": "Reindexing",
+  "status.indexingPaused": {
+    "one": "Indexing paused · {count} remaining",
+    "other": "Indexing paused · {count} remaining"
+  },
+  "status.scanningFolders": {
+    "one": "Scanning folders · {scanned} checked",
+    "other": "Scanning folders · {scanned} checked"
+  },
+  "status.scanningFoldersNoCount": "Scanning folders",
+  "status.indexingFiles": {
+    "one": "Indexing files · {pending} remaining",
+    "other": "Indexing files · {pending} remaining"
+  },
+  "status.runningOcr": {
+    "one": "Running OCR · page {page}/{total} ({pending} file left)",
+    "other": "Running OCR · page {page}/{total} ({pending} files left)"
+  },
+  "status.embedding": {
+    "one": "Embedding · {pct} ({pending} file left)",
+    "other": "Embedding · {pct} ({pending} files left)"
+  },
+  "status.embeddingPending": {
+    "one": "Embedding · {pending} file left",
+    "other": "Embedding · {pending} files left"
+  },
   "status.watching": "Watching",
   "status.openFolders": "Open Local Files",
   "status.indexIssue": "Indexing needs attention",
@@ -593,7 +623,7 @@
   "settings.backend.webgpu.installHint": "Click to download the GPU pack ({size}). Seeky uses it after a restart.",
   "settings.benchmark.action": "Test speed (CPU vs GPU)",
   "settings.benchmark.running": "Testing CPU vs GPU…",
-  "settings.benchmark.hint": "Runs a quick check on your installed models so Auto can pick the fastest option.",
+  "settings.benchmark.hint": "Runs a quick check on your installed models. Auto decides per model and workload, not from the overall result.",
   "settings.benchmark.error": "Speed test failed. Try again or open local diagnostics for details.",
   "settings.benchmark.errorModel": "Speed test needs the text model. Wait for it to finish installing, then try again.",
   "settings.benchmark.errorWebGpu": "Speed test needs the WebGPU pack. Install it, then try again.",
@@ -601,17 +631,17 @@
   "settings.benchmark.result.webgpu": "WebGPU was {pct}% faster overall in this test ({factor}×).",
   "settings.benchmark.result.cpu": "CPU was {pct}% faster overall in this test ({factor}×).",
   "settings.benchmark.result.cpuOnly": "This test measured CPU speed only.",
-  "settings.benchmark.result.tie": "CPU and WebGPU had similar overall speeds in this test.",
+  "settings.benchmark.result.tie": "CPU and WebGPU were about the same overall in this test.",
   "settings.benchmark.embedderWinners": "Text model speed test — Query: {query} · Indexing: {indexing}",
   "settings.benchmark.winner.cpu": "CPU",
   "settings.benchmark.winner.webgpu": "WebGPU",
-  "settings.benchmark.winner.tie": "CPU and WebGPU tied",
+  "settings.benchmark.winner.tie": "About the same",
   "settings.benchmark.component.embedder": "Embeddings",
   "settings.benchmark.component.reranker": "Reranking",
   "settings.benchmark.component.ocr": "OCR",
   "settings.benchmark.component.gpuFaster": "{name}: GPU +{pct}%",
   "settings.benchmark.component.cpuFaster": "{name}: CPU +{pct}%",
-  "settings.benchmark.component.tie": "{name}: tie",
+  "settings.benchmark.component.tie": "{name}: about the same",
   "settings.benchmark.component.cpuOnly": "{name}: CPU only",
   "settings.packs.webgpu.title": "GPU acceleration (WebGPU)",
   "settings.packs.webgpu.description": "Run Seeky's existing models faster on your GPU. Search results do not change and no reindex is needed.",

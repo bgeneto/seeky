@@ -1,0 +1,43 @@
+{
+  "title": "OCR pass budget before/after on a synthetic image-only page set (S4.5)",
+  "date": "2026-12-04",
+  "commit": "636170c0",
+  "spec": "SPEC-0009 R32-R34, ADR-0060",
+  "method": "crates/seeky-engine/tests/ocr_pass_budget_hw.rs",
+  "engine": {
+    "model": "ocr/ppocrv6-tiny",
+    "revision": "2ba1506c-2612ab37",
+    "ort_version": "1.32.0",
+    "provider": "cpu"
+  },
+  "page": {
+    "width": 1200,
+    "height": 1600,
+    "lines": 24,
+    "pages": 24,
+    "synthetic": true
+  },
+  "page_latency": {
+    "source": "seeky-bench ocr",
+    "o1_p95_ms": 1668.5,
+    "pages": 1,
+    "repetitions": 1
+  },
+  "before": {
+    "max_pass_ms": 120000,
+    "first_commit_ms": 41483,
+    "total_ms": 41483,
+    "commits": 1,
+    "passes": 1,
+    "pages_rendered": 24
+  },
+  "after": {
+    "max_pass_ms": 10000,
+    "first_commit_ms": 10351,
+    "total_ms": 41443,
+    "commits": 4,
+    "passes": 4,
+    "pages_rendered": 24
+  },
+  "decision": "keep ocr.max_pass_ms at 10000; field image-only PDF confirmation queued"
+}

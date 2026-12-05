@@ -326,6 +326,17 @@ export type PauseReason =
   | "provider_unavailable"
   | "generation_not_ready";
 
+/**
+ * What a lane's in-flight job is doing now (SPEC-0007-R49), tagged by `stage`.
+ * Counts only: the payload carries no path, file name, or text. `Embedding`
+ * counts the passages of the current job; `Ocr` counts the pages of the
+ * current file.
+ */
+export type LaneActivity =
+  | { stage: "extracting" }
+  | { stage: "embedding"; done: number; total: number }
+  | { stage: "ocr"; page: number; total_pages: number };
+
 /** One lane's status, exactly as `get_index_status` returns it. */
 export type LaneStatus = {
   lane: Lane;
@@ -336,6 +347,12 @@ export type LaneStatus = {
   /** Seconds until the ready jobs drain at a steady rate; null otherwise. */
   eta_s: number | null;
   paused: PauseReason | null;
+  /**
+   * The in-flight job's stage (SPEC-0007-R49). Additive: an engine that does
+   * not report lane activity omits the field, so every reader must handle its
+   * absence.
+   */
+  activity?: LaneActivity | null;
 };
 
 /** The three governor modes (SPEC-0007-R1), as snake_case wire strings. */
@@ -655,13 +672,25 @@ export type BenchmarkComponentKind = "embedder" | "reranker" | "ocr";
 /** Recommended provider from `benchmark_providers`. */
 export type BenchmarkWinner = "web_gpu" | "cpu" | "tie";
 
+/** One provider's probe sample from `benchmark_providers` (ADR-0061). */
+export type ProbeTiming = {
+  median_ms: number;
+  spread?: { p25: number; p75: number };
+  samples: number;
+  capped: boolean;
+};
+
 /** One component's CPU vs WebGPU timing from `benchmark_providers`. */
 export type ComponentBenchmarkResult = {
   component: BenchmarkComponentKind;
   weight: number;
-  cpu_ms: number;
-  webgpu_ms: number | null;
+  cpu: ProbeTiming;
+  webgpu: ProbeTiming | null;
   speedup_ratio: number | null;
+  /** R58's per-component verdict; a tie reads "about the same". */
+  winner: BenchmarkWinner;
+  /** Lines the OCR probe recognized, when OCR was measured. */
+  ocr_lines?: number;
 };
 
 /** Path-free summary returned by `benchmark_providers`. */

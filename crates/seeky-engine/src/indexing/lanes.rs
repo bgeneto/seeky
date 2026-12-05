@@ -14,8 +14,8 @@ use super::{Control, IndexMetrics, JobExecution, JobKey, LaneExecutor};
 use crate::indexing::governor::Governor;
 use seeky_core::{
     CancelToken, Coverage, ExtractError, ExtractLimits, ExtractionService, FileSignature,
-    GenerationId, IndexJob, JobErrorKind, JobOutcome, Lane, OcrFileOutcome, PartialReason,
-    TextEmbedder,
+    GenerationId, IndexJob, JobErrorKind, JobOutcome, JobTrigger, Lane, LaneActivity,
+    OcrFileOutcome, PartialReason, TextEmbedder,
 };
 use seeky_store::{
     EmbedRequest, EmbeddedUnit, FileRecord, PassageRecord, Store, TEXT_INPUT_RECIPE_VERSION,
@@ -27,7 +27,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// How long a preempted lane parks before it re-checks the query gate.
-const LANE_POLL: Duration = Duration::from_millis(20);
+pub(crate) const LANE_POLL: Duration = Duration::from_millis(20);
 
 /// Cache-missing passages one file may embed in one semantic pass (ADR-0058).
 /// The remaining passages keep the job pending and are the next pass's work.
@@ -53,6 +53,21 @@ fn budget_semantic_misses(misses: &mut Vec<usize>) -> bool {
         misses.truncate(SEMANTIC_CHUNKS_PER_PASS);
     }
     budgeted
+}
+
+/// Whether a job's trigger means the file's pixels may have changed since its
+/// OCR provenance was written (SPEC-0009-R33).
+///
+/// The watcher observed a change, the reconcile found a difference, and a user
+/// reindex re-reads the file, so a pass over such a job revalidates the page
+/// rasters first. A capability transition, an OCR backfill, a bulk re-enqueue,
+/// or a generation build only re-arms work the file already has, so its stored
+/// provenance is trusted and no committed page is rasterized again.
+fn content_may_have_changed(trigger: JobTrigger) -> bool {
+    matches!(
+        trigger,
+        JobTrigger::Watcher | JobTrigger::Reconcile | JobTrigger::UserReindex
+    )
 }
 
 /// Where the semantic lane gets its embedder (the engine's lazy slot).
@@ -436,7 +451,13 @@ impl FileLaneExecutor {
             };
             let store = super::StoreOcrProvenance::new(self.store.clone());
             let (cancel, _guard) = self.control.cancel_token(job);
-            match lane.step(self.file_id_of(job), &path, &store, &cancel) {
+            match lane.step(
+                self.file_id_of(job),
+                &path,
+                &store,
+                &cancel,
+                content_may_have_changed(job.trigger),
+            ) {
                 super::OcrStep::Deferred => {
                     return super::BatchExecution::single(JobExecution::interrupted());
                 }
@@ -692,6 +713,7 @@ impl FileLaneExecutor {
         }
         let mut embedded = 0u32;
         let mut cursor = 0_usize;
+        let activity = self.control.activity_guard(Lane::Semantic);
         while cursor < misses.len() {
             if self.interrupted(job) {
                 return super::BatchExecution::single(JobExecution::interrupted());
@@ -700,6 +722,17 @@ impl FileLaneExecutor {
             if self.interrupted(job) {
                 return super::BatchExecution::single(JobExecution::interrupted());
             }
+            // A speed test stops the next embedding window here; the windows
+            // already committed stay committed (SPEC-0012-R60).
+            if self.control.benchmark_quiesced() {
+                return super::BatchExecution::single(JobExecution::interrupted());
+            }
+            activity.set(Some(LaneActivity::Embedding {
+                done: u32::try_from(cursor)
+                    .unwrap_or(u32::MAX)
+                    .saturating_add(hits),
+                total: u32::try_from(passages.len()).unwrap_or(u32::MAX),
+            }));
             let hint = self.governor.hint();
             self.sync_embedder_hint(embedder.as_ref(), hint);
             let max_window = hint.indexing_max_batch_size.max(1);

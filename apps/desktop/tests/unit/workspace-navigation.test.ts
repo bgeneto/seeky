@@ -53,8 +53,8 @@ test("workspace_navigation_keeps_search_scoped_and_keyboard_reachable", async ()
   );
   assert.equal(input.id, "search-query");
 });
-
-// SPEC-0014-R36: completed or failed indexing must clear stale progress.
+// SPEC-0014-R36, R101: completed or failed indexing must clear stale progress,
+// and the bar names a root, never the path the progress event carries.
 test("index_status_replaces_progress_when_the_run_finishes", async () => {
   const status = defaultStatus();
   const { fake } = renderApp("en", { status });
@@ -72,13 +72,16 @@ test("index_status_replaces_progress_when_the_run_finishes", async () => {
     });
   });
   await settle();
-  assert.ok(screen.getByRole("button", { name: /Indexing corpus/ }));
+  // No configured root holds that path, so the reindex shows no name at all
+  // instead of the path's last segment.
+  assert.ok(screen.getByRole("button", { name: "Reindexing" }));
+  assert.equal(screen.queryByRole("button", { name: /corpus/ }), null);
 
   act(() => {
     status.health = defaultHealth({ last_error: "synthetic failure" });
     fake.emitHealth(status.health);
   });
   await settle();
-  assert.equal(screen.queryByRole("button", { name: /Indexing corpus/ }), null);
+  assert.equal(screen.queryByRole("button", { name: /Reindexing/ }), null);
   assert.ok(screen.getByRole("button", { name: "Indexing needs attention" }));
 });

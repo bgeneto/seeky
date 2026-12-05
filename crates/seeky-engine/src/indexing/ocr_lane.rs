@@ -16,7 +16,8 @@
 use super::Clock;
 use super::ocr::{
     OcrActiveIdentity, OcrAvailability, OcrAvailabilitySignal, OcrEngineSlot, OcrMemorySignal,
-    OcrOutcome, OcrPass, OcrPassRequest, OcrProvenanceStore, OcrRunConfig, RasterPages,
+    OcrOutcome, OcrPass, OcrPassHooks, OcrPassRequest, OcrProvenanceStore, OcrRunConfig,
+    RasterPages,
 };
 use seeky_core::{CancelToken, GovernorMode, OcrEngine, OcrJobSummary, OcrUnavailableReason};
 use seeky_extract::{PageRasterizer, PdfiumRasterizer};
@@ -131,6 +132,7 @@ impl OcrLane {
         clock: Arc<dyn Clock>,
         pressure: Arc<dyn OcrMemorySignal>,
         mode: Arc<dyn Fn() -> GovernorMode + Send + Sync>,
+        hooks: OcrPassHooks,
     ) -> Self {
         let installed: Arc<Mutex<Option<Arc<dyn OcrEngine>>>> = Arc::new(Mutex::new(None));
         let ready = Arc::new(AtomicBool::new(false));
@@ -152,7 +154,8 @@ impl OcrLane {
                 clock,
                 pressure,
                 slot,
-            ),
+            )
+            .with_hooks(hooks),
             rasterizers,
             installed,
             ready,
@@ -197,13 +200,16 @@ impl OcrLane {
     ///
     /// `cancel` is the job's token: it is checked before the first page and
     /// inside the decoder, so a cancelled scope commits neither passages nor
-    /// provenance (R25).
+    /// provenance (R25). `content_changed` says the job came from a change that
+    /// may have altered the file's pixels, so the pass revalidates the stored
+    /// provenance instead of trusting it (R33).
     pub fn step(
         &self,
         file_id: i64,
         path: &Path,
         store: &dyn OcrProvenanceStore,
         cancel: &CancelToken,
+        content_changed: bool,
     ) -> OcrStep {
         let Some((rasterizer, count)) = self.rasterizers.rasterizer(path) else {
             return OcrStep::NotRun;
@@ -219,7 +225,7 @@ impl OcrLane {
             rasterizer,
             config: self.pass.config().raster(),
         };
-        let outcome = self.pass.run(OcrPassRequest {
+        let request = OcrPassRequest {
             file_id,
             pages: &pages,
             chars_per_page: &chars_per_page,
@@ -229,7 +235,14 @@ impl OcrLane {
             source: &source,
             store,
             cancel,
-        });
+        };
+        // A pass that only resumes trusts the stored provenance and rasterizes
+        // no committed page; a change revalidates it against the rasters (R33).
+        let outcome = if content_changed {
+            self.pass.run_revalidating(request)
+        } else {
+            self.pass.run(request)
+        };
         match outcome {
             OcrOutcome::Deferred { .. } => OcrStep::Deferred,
             OcrOutcome::Finished(finished) => OcrStep::Ran(finished.summary),

@@ -252,6 +252,9 @@
   "folders.lane.unknown": "Fila de indexação",
   "folders.lane.counts": "{pending} na fila · {inFlight} em andamento · {failed} com falha",
   "folders.lane.throughput": "{rate}/s",
+  "folders.lane.activityOcr": "Executando OCR — página {page} de {total}",
+  "folders.lane.activityEmbedding": "Gerando vetores — {done} de {total}",
+  "folders.lane.activityExtracting": "Extraindo texto",
   "folders.lane.eta": "faltam cerca de {time} neste ritmo",
   "folders.lane.etaSoon": "falta menos de um minuto neste ritmo",
   "folders.pause.userPaused": "pausada por você",
@@ -346,6 +349,33 @@
     "other": "{count} arquivos pesquisáveis"
   },
   "status.indexingFolder": "Indexando {folder}",
+  "status.reindexingFolder": "Reindexando {folder}",
+  "status.reindexing": "Reindexando",
+  "status.indexingPaused": {
+    "one": "Indexação pausada · {count} pendente",
+    "other": "Indexação pausada · {count} pendentes"
+  },
+  "status.scanningFolders": {
+    "one": "Verificando pastas · {scanned} verificado",
+    "other": "Verificando pastas · {scanned} verificados"
+  },
+  "status.scanningFoldersNoCount": "Verificando pastas",
+  "status.indexingFiles": {
+    "one": "Indexando arquivos · {pending} pendente",
+    "other": "Indexando arquivos · {pending} pendentes"
+  },
+  "status.runningOcr": {
+    "one": "Executando OCR · página {page}/{total} ({pending} arquivo restante)",
+    "other": "Executando OCR · página {page}/{total} ({pending} arquivos restantes)"
+  },
+  "status.embedding": {
+    "one": "Indexação semântica · {pct} ({pending} arquivo restante)",
+    "other": "Indexação semântica · {pct} ({pending} arquivos restantes)"
+  },
+  "status.embeddingPending": {
+    "one": "Indexação semântica · {pending} arquivo restante",
+    "other": "Indexação semântica · {pending} arquivos restantes"
+  },
   "status.watching": "Monitorando",
   "status.openFolders": "Abrir Arquivos locais",
   "status.indexIssue": "A indexação precisa de atenção",
@@ -593,7 +623,7 @@
   "settings.backend.webgpu.installHint": "Clique para baixar o pacote de GPU ({size}). O Seeky o usa após reiniciar.",
   "settings.benchmark.action": "Testar velocidade (CPU vs GPU)",
   "settings.benchmark.running": "Testando CPU vs GPU…",
-  "settings.benchmark.hint": "Executa um teste rápido nos modelos instalados para o modo Automático escolher a opção mais rápida.",
+  "settings.benchmark.hint": "Executa um teste rápido nos modelos instalados. O modo Automático decide por modelo e tipo de trabalho, não pelo resultado geral.",
   "settings.benchmark.error": "O teste de velocidade falhou. Tente novamente ou abra o diagnóstico local para ver os detalhes.",
   "settings.benchmark.errorModel": "O teste de velocidade precisa do modelo de texto. Aguarde a instalação e tente novamente.",
   "settings.benchmark.errorWebGpu": "O teste de velocidade precisa do pacote WebGPU. Instale o pacote e tente novamente.",
@@ -601,17 +631,17 @@
   "settings.benchmark.result.webgpu": "No resultado geral deste teste, a WebGPU foi {pct}% mais rápida ({factor}×).",
   "settings.benchmark.result.cpu": "No resultado geral deste teste, a CPU foi {pct}% mais rápida ({factor}×).",
   "settings.benchmark.result.cpuOnly": "Este teste mediu apenas a velocidade da CPU.",
-  "settings.benchmark.result.tie": "A CPU e a WebGPU tiveram velocidades gerais semelhantes neste teste.",
+  "settings.benchmark.result.tie": "No resultado geral deste teste, a CPU e a WebGPU ficaram praticamente iguais.",
   "settings.benchmark.embedderWinners": "Teste de velocidade do modelo de texto — Busca: {query} · Indexação: {indexing}",
   "settings.benchmark.winner.cpu": "CPU",
   "settings.benchmark.winner.webgpu": "WebGPU",
-  "settings.benchmark.winner.tie": "Empate entre CPU e WebGPU",
+  "settings.benchmark.winner.tie": "Praticamente igual",
   "settings.benchmark.component.embedder": "Busca e indexação",
   "settings.benchmark.component.reranker": "Reordenação",
   "settings.benchmark.component.ocr": "OCR",
   "settings.benchmark.component.gpuFaster": "{name}: GPU +{pct}%",
   "settings.benchmark.component.cpuFaster": "{name}: CPU +{pct}%",
-  "settings.benchmark.component.tie": "{name}: empate",
+  "settings.benchmark.component.tie": "{name}: praticamente igual",
   "settings.benchmark.component.cpuOnly": "{name}: apenas CPU",
   "settings.packs.webgpu.title": "Aceleração por GPU (WebGPU)",
   "settings.packs.webgpu.description": "Execute os modelos existentes do Seeky mais rápido na sua GPU. Os resultados da busca não mudam e não é necessário reindexar.",

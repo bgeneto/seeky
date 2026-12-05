@@ -10,13 +10,20 @@ import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { createDesktopApi } from "../../src/api/desktop.ts";
-import type { CapabilitiesProjection } from "../../src/api/types.ts";
+import type {
+  CapabilitiesProjection,
+  ComponentBenchmarkResult,
+} from "../../src/api/types.ts";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import { createSettingsController } from "../../src/settings/controller.ts";
 import { refusalKey } from "../../src/settings/diagnostics.ts";
 import { packEntries } from "../../src/settings/packs.ts";
-import { policyOptions, selectedPolicy } from "../../src/settings/providers.ts";
+import {
+  benchmarkComponentChip,
+  policyOptions,
+  selectedPolicy,
+} from "../../src/settings/providers.ts";
 import { SettingsView } from "../../src/settings/SettingsView.tsx";
 import type { Status } from "../../src/types.ts";
 import {
@@ -235,6 +242,49 @@ describe("provider override (SPEC-0014 R82)", () => {
       }),
     );
     assert.ok(await screen.findByText(/Busca: CPU · Indexação: WebGPU/));
+  });
+
+  // R58: the breakdown chip reads the engine's per-component verdict, so an
+  // interquartile tie reads "about the same" even when the medians differ.
+  test("benchmark_component_chip_reads_the_engine_winner", () => {
+    const base: Omit<ComponentBenchmarkResult, "winner"> = {
+      component: "embedder",
+      weight: 1,
+      cpu: {
+        median_ms: 100,
+        spread: { p25: 90, p75: 110 },
+        samples: 5,
+        capped: false,
+      },
+      webgpu: {
+        median_ms: 80,
+        spread: { p25: 60, p75: 95 },
+        samples: 5,
+        capped: false,
+      },
+      speedup_ratio: 1.25,
+    };
+    assert.equal(
+      benchmarkComponentChip({ ...base, winner: "tie" }).statusKey,
+      "settings.benchmark.component.tie",
+    );
+    assert.equal(
+      benchmarkComponentChip({ ...base, winner: "web_gpu" }).statusKey,
+      "settings.benchmark.component.gpuFaster",
+    );
+    assert.equal(
+      benchmarkComponentChip({ ...base, winner: "cpu" }).statusKey,
+      "settings.benchmark.component.cpuFaster",
+    );
+    assert.equal(
+      benchmarkComponentChip({
+        ...base,
+        webgpu: null,
+        speedup_ratio: null,
+        winner: "cpu",
+      }).statusKey,
+      "settings.benchmark.component.cpuOnly",
+    );
   });
 
   test("provider_report_keeps_cpu_only_headline_when_gpu_failed_to_run", async () => {

@@ -34,10 +34,10 @@ pub use indexing::{
     BAND_BULK, BAND_OCR_BACKFILL, BAND_RECENT, BAND_RECONCILE, BAND_USER_OPEN, BAND_WATCHER,
     BatteryBehavior, CacheCounters, ChannelCoverage, GovernorCeilings, GovernorMode,
     GovernorStatus, IndexJob, IndexStatus, IndexerEvent, IndexerEventReceiver, JobCounts,
-    JobErrorKind, JobId, JobOutcome, JobState, JobTrigger, Lane, LaneStatus, ModeChangeReason,
-    NewJob, PartialReasonCount, PauseReason, PowerSource, ProviderIdentity, RECENT_FILE_MS,
-    ReconcileState, ReindexScope, RelPath, SMALL_FILE_BYTES, SkippedReasonCount, aged_priority,
-    band_for_change,
+    JobErrorKind, JobId, JobOutcome, JobState, JobTrigger, Lane, LaneActivity, LaneStatus,
+    ModeChangeReason, NewJob, PartialReasonCount, PauseReason, PowerSource, ProviderIdentity,
+    RECENT_FILE_MS, ReconcileState, ReindexScope, RelPath, SMALL_FILE_BYTES, SkippedReasonCount,
+    aged_priority, band_for_change,
 };
 pub use infer::{
     ActiveModelDescriptor, ArtifactFile, AssetKind, CancelToken, ChannelId, ColorSpace,
@@ -67,10 +67,10 @@ pub use provider::{
     EmbedderWorkloadWinners, EnergySample, GpuInfo, GpuVendor, HardwareProfile,
     MEASUREMENT_SCHEMA_VERSION, MeasurementTable, MetricSpread, NoopProviderEventSink, NpuInfo,
     NpuVendor, Os, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, PowerState, ProbeCompleteness, ProbeField,
-    ProviderAvailability, ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent,
+    ProbeTiming, ProviderAvailability, ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent,
     ProviderEventSink, ProviderRefusal, ProviderState, RefusalScope, Selection, SelectionInputs,
-    SequencedProviderEventSink, WorkloadMeasurement, WorkloadMetric, select_provider, select_with,
-    summarize_provider_benchmark,
+    SequencedProviderEventSink, WorkloadMeasurement, WorkloadMetric, judge_provider_speed,
+    select_provider, select_with, summarize_provider_benchmark,
 };
 pub use provision::{
     ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetFile, AssetId, AssetLicense,

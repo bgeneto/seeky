@@ -20,12 +20,12 @@ import {
 import { Icon } from "./components/Icon.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { useI18n } from "./i18n/I18nProvider";
-import type { MessageKey } from "./i18n/messages";
+import type { MessageKey, MessageValues } from "./i18n/messages";
 import { OPERATION_ERROR_KEYS } from "./i18n/operations";
 import { createIndexingController } from "./indexing/controller.ts";
 import { foldersView } from "./indexing/folders.ts";
 import { FoldersView } from "./indexing/FoldersView.tsx";
-import { progressView } from "./indexing/status.ts";
+import { statusBarView, type StatusBarDot } from "./indexing/status.ts";
 import { useIndexingState } from "./indexing/useIndexing.ts";
 import {
   PREVIEW_DEFAULT,
@@ -36,7 +36,6 @@ import {
   maxPreviewWidth,
   parsePreviewWidth,
 } from "./layout/previewWidth";
-import { basename } from "./lib/paths.ts";
 import { Onboarding } from "./onboarding/Onboarding.tsx";
 import {
   ONBOARDING_KEY,
@@ -67,6 +66,14 @@ type PreviewTarget = {
 };
 
 const layoutStore = createPreferenceStore(browserStorage);
+
+/** The status bar's dot per state; `neutral` is the plain, unlit dot. */
+const DOT_CLASS: Record<StatusBarDot, string> = {
+  busy: "dot busy",
+  neutral: "dot",
+  issue: "dot issue",
+  ready: "dot ready",
+};
 
 function App({ api }: { api: DesktopApi }) {
   const { i18n, preference, setPreference } = useI18n();
@@ -150,8 +157,6 @@ function App({ api }: { api: DesktopApi }) {
   }, [indexing.notice, showToast]);
   const status = indexing.status;
   const health = status?.health;
-  const progress = indexing.progress;
-  const bar = progressView(progress);
   const folders = useMemo(
     () =>
       foldersView({
@@ -449,12 +454,31 @@ function App({ api }: { api: DesktopApi }) {
     }
   }
 
-  const counts = status?.counts;
-  const documents = counts?.documents ?? 0;
+  const documents = status?.counts?.documents ?? 0;
   const hasFolders = indexing.roots.length > 0;
-  const indexingActive = progress !== null || Boolean(health?.indexing);
-  const indexIssue =
-    folders.health.hasRecordedError || folders.health.errors > 0;
+  // SPEC-0014-R101: the bar is a projection of v2 engine data; `App.tsx` only
+  // formats its percentage and renders it.
+  const statusBar = statusBarView({
+    status: indexing.index?.status ?? null,
+    coverage: indexing.index?.coverage ?? [],
+    governor: indexing.governor,
+    health: health ?? null,
+    progress: indexing.progress,
+    pendingScope: indexing.pendingScope,
+    roots: indexing.roots,
+    documents,
+  });
+  const statusBarValues: MessageValues =
+    statusBar.percent === null
+      ? statusBar.values
+      : {
+          ...statusBar.values,
+          // Truncated by `displayRatio`, one decimal is all it keeps (R32).
+          pct: i18n.number(statusBar.percent, {
+            style: "percent",
+            maximumFractionDigits: 1,
+          }),
+        };
   const mac = navigator.platform.startsWith("Mac");
   const bannerError = error ?? (view === "files" ? indexing.error : null);
 
@@ -701,30 +725,12 @@ function App({ api }: { api: DesktopApi }) {
             onClick={() => setView("files")}
             title={t("status.openFolders")}
           >
-            <span
-              className={`dot ${indexingActive ? "busy" : indexIssue ? "issue" : documents > 0 ? "ready" : ""}`}
-            />
-            {indexingActive ? (
-              <span>
-                {progress
-                  ? `${t("status.indexingFolder", { folder: basename(progress.file) })} · ${t(bar?.phaseKey ?? "common.state.working")}`
-                  : `${t("status.watching")} · ${
-                      health?.current_file
-                        ? basename(health.current_file)
-                        : t("common.state.applyingChanges")
-                    }`}
-              </span>
-            ) : (
-              <span>
-                {indexIssue
-                  ? t("status.indexIssue")
-                  : t("status.filesSearchable", { count: documents })}
-              </span>
-            )}
+            <span className={DOT_CLASS[statusBar.dot]} />
+            <span>{t(statusBar.key, statusBarValues)}</span>
           </button>
-          {bar?.percent !== null && bar?.percent !== undefined && (
+          {statusBar.barPercent !== null && (
             <div className="progress">
-              <div style={{ width: `${bar.percent}%` }} />
+              <div style={{ width: `${statusBar.barPercent}%` }} />
             </div>
           )}
           <button

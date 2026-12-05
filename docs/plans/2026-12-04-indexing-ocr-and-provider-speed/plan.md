@@ -1,7 +1,7 @@
 # Indexing responsiveness, OCR scheduling, status UX, and provider speed test
 
-- **Status:** in progress
-- **Owner:** mistral-vibe
+- **Status:** done
+- **Owner:** deepseek-v4.1-flash-fast
 - **Approved:** llm:claude-opus-5-5@2ec1c841, 2026-12-04
 - **Updated:** 2026-12-04
 - **Branch:** `plan/2026-12-04-indexing-ocr-and-provider-speed`
@@ -9,39 +9,33 @@
 
 ## Current state
 
-- **Next:** S3.4 (representative probes: an embedder indexing batch, reranker
-  passages, and a synthetic OCR page drawn from an authored bitmap font with the
-  ten-line warmup check), then S3.5, S3.6, S3.7. Waves 4 and 5 are being worked
-  in parallel sessions on their own worktrees (`plan/…-wave4-ocr-pass`,
-  `plan/…-wave5-status-bar`), each owning disjoint paths; this plan file, the
-  catalogs, `CHANGELOG.md`, and the specs index stay with the orchestrator, who
-  integrates their branches and ticks their steps.
-- **Wave 3 PR (after S3.7):** it must carry the shared-file edits for the
-  merger (AGENTS.md §4.6): the SPEC-0012 index row (0.11; R49 Superseded, R55
-  implemented), a `CHANGELOG.md` line, and the S3.7 hardware items in
-  `maintainer-queue.md` (the RTX 3090 five-run repeatability check, the
-  `hw-tests` OCR probe run, and the end-to-end OCR reload with an installed
-  pack that D25 records as having no hardware-free seam).
-- **Work in progress:** none. Wave 1 is merged (PR bgeneto/seeky#174,
-  `b862c7d7`; specs index and changelog rows `51ac8996`). S2.1 added
-  `JobTrigger::OcrBackfill` (string `"OcrBackfill"`, band
-  `BAND_OCR_BACKFILL = 5`, aging floor `BAND_BULK`) with no writer. S2.2
-  added schema step v7 → v8 (`OCR_BACKFILL_SCHEMA`, `migrate_v7_to_v8` in
-  `seeky-store/src/schema.rs`), so `'OcrBackfill'` may now be written (D7);
-  SPEC-0007-R47 is Implemented. S2.3: the OCR re-enqueue writes
-  `OcrBackfill`, `reocr_candidates` takes the active generation and skips
-  files pending in it, and an `OcrBackfill` enqueue onto a pending row is a
-  no-op (D22); SPEC-0009-R31 is Implemented. S2.4: the scheduler's windows
-  are the top `k` by aged priority (`ready_jobs_aged`,
-  `ready_semantic_jobs_aged`), read per `(priority, trigger)` partition over
-  schema step 9's `idx_jobs_ready_trigger` and merged with `aged_priority`
-  (D23); `JobTrigger::ALL` lists the triggers; SPEC-0007-R48 is Implemented,
-  SPEC-0006 v0.9 records step 9. S2.5 added
-  `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr`
-  (crates/seeky-engine/tests/ocr_integration.rs, D24); SPEC-0007-R46 is
-  Implemented.
-- **Verify before continuing:** `cargo test -p seeky-store --test ready_window --test jobs` and
-  `cargo test -p seeky-engine --test ocr_integration`
+- **Next:** none - the plan is complete. The hardware and manual
+  confirmations (live two-root restart, five RTX 3090 speed-test runs, the
+  `hw-tests` OCR probe, the end-to-end OCR reload, and the status bar in both
+  themes × locales) are queued in
+  [`maintainer-queue.md`](../maintainer-queue.md) and do not block the code.
+- **Wave 3 PR (after S3.7):** the shared-file edits are carried on this
+  branch: the SPEC-0007/0009/0012/0014 index rows and requirement status
+  cells, the `CHANGELOG.md` line, and the combined OCR/provider hardware
+  item in `maintainer-queue.md` (the live two-root restart, the RTX 3090
+  five-run repeatability check, the `hw-tests` OCR probe run, the end-to-end
+  OCR reload, and the status bar in both themes × locales).
+- **Work in progress:** none. S1.1-S5.2 are complete and merged into this
+  branch. The S4.5 report is
+  [`2026-12-04-ocr-pass-budget`](../../benchmarks/results/2026-12-04-ocr-pass-budget/report.md):
+  on a 24-page synthetic image-only page set with the real PP-OCRv6 CPU pack,
+  the first commit landed at 10,351 ms with the 10,000 ms budget versus
+  41,483 ms without it, total wall time was 41,443 ms versus 41,483 ms
+  (-0.1 %), and each page was rendered once per arm; the 10,000 ms default is
+  confirmed, and the field image-only PDF set is queued with the hardware
+  checks. `IndexProgress.file` is still `String::new()` in both emitters, so
+  the reindex state names only the root; a follow-up if it should persist.
+- **Verify before continuing:** `cargo test -p seeky-core --lib`,
+  `cargo test -p seeky-infer --lib`,
+  `cargo test -p seeky-engine --lib`,
+  `cargo test -p seeky-engine --test ocr_scheduling --test ocr_store`,
+  `cargo clippy -p seeky-core -p seeky-infer -p seeky-engine --all-targets -- -D warnings`;
+  in `apps/desktop`: `npm run build`, `npm run test:unit`.
 - **Notes for the next agent:** the field evidence was measured at baseline
   commit `716b0236`; the acceptance review ([`review-1.md`](review-1.md) §2)
   re-located every cited root cause in the tree at `2ec1c841`; line numbers
@@ -378,10 +372,10 @@ a database escalated by earlier builds is repaired once.
 - [x] S3.1 `ComponentWorkloads` in `session_decision`; OCR as `IndexingOnly` with the governor hint; reload OCR on GPU-policy and `FullSpeed` changes.
 - [x] S3.2 Paused hybrid for `QueryAndIndexing`: select while paused, build on run, rebuild on resume or `FullSpeed`.
 - [x] S3.3 `measure_median_ms` with `MeasureSpec` cap precedence; median, IQR, `samples`, `capped` in the measurement record (old records still load; confirm a measurement-file parse failure means "not measured", never a startup error); the tie rule in `Auto` (ADR-0061).
-- [ ] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font (provenance per WS-3 item 2) and the 10-line warmup check.
-- [ ] S3.5 `BenchmarkQuiesceGuard`: lanes stop claiming, OCR stops between pages as a counted partial (commits the pages done), embedding yields between windows; `benchmark_contended` on timeout.
-- [ ] S3.6 Structured per-component speed-test log line; Settings breakdown copy and "about the same" for ties, en/pt.
-- [ ] S3.7 Queue the RTX 3090 repeatability check (5 back-to-back runs) and the `hw-tests` OCR probe run for the maintainer.
+- [x] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font (provenance per WS-3 item 2) and the 10-line warmup check.
+- [x] S3.5 `BenchmarkQuiesceGuard`: lanes stop claiming, OCR stops between pages as a counted partial (commits the pages done), embedding yields between windows; `benchmark_contended` on timeout.
+- [x] S3.6 Structured per-component speed-test log line; Settings breakdown copy and "about the same" for ties, en/pt.
+- [x] S3.7 Queue the RTX 3090 repeatability check (5 back-to-back runs) and the `hw-tests` OCR probe run for the maintainer.
 
 **Acceptance:** OCR selects WebGPU under `Auto` when measured faster
 outside the tie band, with no `NotMeasured` or `WorkloadSplit` refusal; a
@@ -416,11 +410,11 @@ The names are SPEC-0012 v0.11 §6.1 (R55–R60).
 
 ### Wave 4 — Incremental OCR passes and lane activity (WS-5)
 
-- [ ] S4.1 Resume cursor: a resumed pass starts at the first page without stored provenance and never rasterizes committed pages; raster-hash reuse only after an identity or content change.
-- [ ] S4.2 `ocr.max_pass_ms` pass budget (hidden setting, clamped, at least one page, page cap as ceiling); yield to queries between pages; a mid-pass pause stops as a counted partial instead of discarding the pass (D8); the setting loads from old settings files.
-- [ ] S4.3 `LaneActivity` on `LaneStatus` in the engine, set per OCR page and embedding window, cleared on finish or yield.
-- [ ] S4.4 TypeScript types, `laneView`, Folders secondary line, en/pt strings.
-- [ ] S4.5 `seeky-bench` before/after report on the image-only PDF set for the ADR-0060 gate; confirm or change the provisional values through ADR-0060's follow-up.
+- [x] S4.1 Resume cursor: a resumed pass starts at the first page without stored provenance and never rasterizes committed pages; raster-hash reuse only after an identity or content change.
+- [x] S4.2 `ocr.max_pass_ms` pass budget (hidden setting, clamped, at least one page, page cap as ceiling); yield to queries between pages; a mid-pass pause stops as a counted partial instead of discarding the pass (D8); the setting loads from old settings files.
+- [x] S4.3 `LaneActivity` on `LaneStatus` in the engine, set per OCR page and embedding window, cleared on finish or yield.
+- [x] S4.4 TypeScript types, `laneView`, Folders secondary line, en/pt strings.
+- [x] S4.5 `seeky-bench` before/after report on the image-only PDF set for the ADR-0060 gate; confirm or change the provisional values through ADR-0060's follow-up.
 
 **Acceptance:** a large scanned PDF commits passages about every 10 s with
 visible page progress; each page is rasterized once across passes; total OCR
@@ -441,8 +435,8 @@ source), `changed_identity_or_content_falls_back_to_raster_hash_reuse`,
 
 ### Wave 5 — The v2 status bar (WS-6)
 
-- [ ] S5.1 Pure `statusBarView` in `indexing/status.ts` with a unit test per state of the WS-6 table.
-- [ ] S5.2 Wire it into `App.tsx`, removing the legacy fallback; en/pt strings; queue the manual check in both themes and locales.
+- [x] S5.1 Pure `statusBarView` in `indexing/status.ts` with a unit test per state of the WS-6 table.
+- [x] S5.2 Wire it into `App.tsx`, removing the legacy fallback; en/pt strings; queue the manual check in both themes and locales.
 
 **Acceptance:** the footer never sticks on "Watching · applying changes…"
 during bulk indexing; it shows paused, scanning, fast, OCR, and embedding
@@ -957,4 +951,107 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — mistral-vibe — S3.1: `ComponentWorkloads` (`QueryOnly` reranker, `IndexingOnly` OCR, `QueryAndIndexing` embedder) replaces `session_decision`'s `indexing_running` flag; OCR loads through `session_config_with_hint` and no longer refuses WebGPU with `NotMeasured` for the query workload it does not serve; the shared-session machinery and its three R49 tests are removed (D25, SPEC-0012-R55/R49); a mode-change hook rebuilds an installed OCR session and the background-GPU setting reloads it. Tests `ocr_indexing_only_auto_selects_webgpu_when_measured_faster`, `ocr_indexing_only_auto_respects_battery_and_background_gpu_policy`, `reranker_query_only_auto_never_evaluates_indexing`, `ocr_cpu_session_takes_the_governor_indexing_threads`, `ocr_reloads_when_the_gpu_policy_changes_its_provider`, `auto_divergent_workloads_keep_independent_sessions`. Next: S3.2.
 - 2026-12-04 — mistral-vibe — stopping at a clean boundary: Wave 2 is complete and its PR (bgeneto/seeky#176) is open for review, S3.1 is committed and pushed, the tree is clean. Owner set to `unassigned` per AGENTS.md §4.7; resume at S3.2 (`embedder_workloads`), and the Wave 3 PR carries the SPEC-0012 index row, the changelog line, and the S3.7 hardware queue items.
 - 2026-12-04 — mistral-vibe — resumed by mistral-vibe at S3.2. S3.2: `SessionDecision::session_policies(paused)` keeps both workloads selected while paused (the diagnostics show the measured winner) and builds no indexing session; `ensure_engine` applies it; the governor-mode hook drops the cached text session and reloads an installed OCR session, but only when a model can replace it (D26). Tests `paused_indexing_builds_no_accelerator_session`, `paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing`. Next: S3.3.
-- 2026-12-04 — mistral-vibe — S3.3: `measure_median_ms` (`MeasureSpec` caps, median, p25/p75, `samples`, `capped`) replaces `time_mean_ms`, so one spike cannot move the verdict; the record carries the spread additively (D27) and `Auto` treats overlapping interquartile spans, or a gap under `auto_min_improvement`, as a tie that keeps CPU. Tests `measure_median_ms_ignores_single_outlier_spike`, `measure_median_ms_honors_warmup_and_budget_caps`, `measure_median_ms_keeps_three_samples_when_time_cap_hits_first`, `auto_treats_overlapping_iqrs_as_a_cpu_tie`, `record_without_spread_is_judged_by_threshold_only`, `measurement_file_without_spread_still_loads`, `unparseable_measurement_file_means_not_measured`. Next: S3.4, in parallel with the Wave 4 and Wave 5 sessions.
+- 2026-12-04 - mistral-vibe - S3.3: `measure_median_ms` (`MeasureSpec` caps, median, p25/p75, `samples`, `capped`) replaces `time_mean_ms`, so one spike cannot move the verdict; the record carries the spread additively (D27) and `Auto` treats overlapping interquartile spans, or a gap under `auto_min_improvement`, as a tie that keeps CPU. Tests `measure_median_ms_ignores_single_outlier_spike`, `measure_median_ms_honors_warmup_and_budget_caps`, `measure_median_ms_keeps_three_samples_when_time_cap_hits_first`, `auto_treats_overlapping_iqrs_as_a_cpu_tie`, `record_without_spread_is_judged_by_threshold_only`, `measurement_file_without_spread_still_loads`, `unparseable_measurement_file_means_not_measured`. Next: S3.4, in parallel with the Wave 4 and Wave 5 sessions.
+- 2026-12-04 - deepseek-v4.1-flash-fast - took over from mistral-vibe on the
+  written handover. S3.6: `summarize_provider_benchmark` now takes
+  `(kind, ProbeTiming, Option<ProbeTiming>)`, fills each component's
+  `winner` from `judge_provider_speed` (R58's threshold **and** IQR rule),
+  and the report carries the optional OCR line count. `seeky-infer` builds
+  the timings from the measurement's median/p25/p75/samples/capped and uses
+  the same judge for the embedder's query/indexing winners; the engine emits
+  one `provider.speed_test` record per component with counts and timings only
+  (R57); the Settings chip reads the engine's `winner` instead of the
+  hardcoded 1.15 and en/pt show "about the same". Tests
+  `provider_report_marks_a_tie_per_workload` (core),
+  `speed_test_log_carries_counts_and_timings_only` (engine), and
+  `benchmark_component_chip_reads_the_engine_winner` (desktop);
+  `provider_report_shows_independent_embedder_workload_winners` still passes.
+  S3.4's wip `2b19ed33` was verified green in its worktree (180 infer tests,
+  clippy) and is next to merge. Next: merge S3.4, set `ocr_lines`, then S3.5.
+- 2026-12-04 - deepseek-v4.1-flash-fast - S3.4 merged into the plan branch
+  from `plan/…-s34-probes` (`2b19ed33`): a production-sized embedder batch
+  (32 en/pt passages of 160-220 words), 16 reranker passages of 120-160 words
+  at the production pair limit and 4/16 micro-batches, and a 1,200 x 1,600
+  synthetic page of 24 lines in a 42-glyph 5 x 7 bitmap font authored for
+  Seeky (ADR-0022); `measure_ocr_probe` refuses fewer than 10 recognized
+  lines and carries the count into `ComponentBenchmarkResult.ocr_lines` for
+  the R57 record. Tests `indexing_probe_builds_thirty_two_long_passages`,
+  `reranker_probe_pairs_sixteen_representative_passages`,
+  `synthetic_ocr_probe_page_has_high_contrast_text_bands`,
+  `ocr_probe_with_too_few_lines_records_nothing`, plus the `hw-tests`
+  `ocr_probe_page_triggers_both_detector_and_recognizer`; the merged branch
+  passes `cargo test -p seeky-infer --lib` (180 tests). Next: Wave 5
+  integration, then Wave 4, then S3.5.
+- 2026-12-04 - deepseek-v4.1-flash-fast - Wave 5 merged from
+  `plan/…-wave5` (`1c98aa80`): a pure `statusBarView` with the SPEC-0014-R101
+  state order, `App.tsx` wired to it with the legacy fallback removed, the
+  en/pt state strings, and the state/app unit suites (15 new tests). The
+  `LaneActivity` TS wire shape is settled to the plan's Rust snake_case
+  `total_pages` now, so S4.3 only has to add the engine field. Checks:
+  `npm run build`, `format:check`, `theme:check`, `i18n:check`, and
+  `test:unit` (466 tests) green. Next: Wave 4 (S4.1 merge, S4.2, S4.3,
+  S4.4), then S4.5 and S3.5/S3.7.
+- 2026-12-04 - deepseek-v4.1-flash-fast - S4.1 merged from `plan/…-wave4`
+  (`e5cad73f`): `OcrPass::run` trusts stored provenance when the job only
+  re-arms existing work and folds committed pages from their rows without
+  rendering them, while `run_revalidating` keeps raster-hash reuse for a
+  watcher/reconcile/user-reindex job whose pixels may have changed (R33,
+  R20). The page cap now stops before rendering the next page, so a folded
+  page does not consume it. Tests
+  `ocr_resume_skips_pages_with_stored_provenance_without_rendering_them`,
+  `resumed_ocr_pass_never_rasterizes_committed_pages`,
+  `changed_identity_or_content_falls_back_to_raster_hash_reuse`, plus the
+  updated revalidation tests; `ocr_scheduling` 31 and `ocr_store` 2 pass.
+  Next: S4.2.
+- 2026-12-04 - deepseek-v4.1-flash-fast - S4.2-S4.4: `ocr.max_pass_ms`
+  (hidden, default 10,000 ms, clamped 1,000-120,000, malformed falls back)
+  stops a pass before the next page after at least one attempt; the page cap
+  stays as the ceiling; a pause after a page now commits the counted partial
+  instead of discarding it (R32, R34); the pass yields to an interactive
+  query between pages. `LaneActivity::{Extracting, Embedding, Ocr}` is an
+  optional `LaneStatus.activity` (`total_pages`, omitted when absent) set per
+  OCR page and embedding window through `OcrPassHooks`/an `ActivityGuard`,
+  and cleared on finish, yield, pause, or cancellation (R49). The desktop
+  maps it in `laneView` and shows the Folders secondary line while keeping
+  the real rate (SPEC-0014-R102). Tests
+  `ocr_pass_commits_incrementally_at_time_budget_and_resumes_without_redoing_pages`,
+  `ocr_pass_always_commits_at_least_one_page`,
+  `ocr_pass_yields_to_an_active_query_between_pages`,
+  `ocr_pass_paused_mid_pass_commits_completed_pages`,
+  `ocr_max_pass_ms_is_clamped_and_defaults_when_malformed`,
+  `lane_status_reports_ocr_and_embedding_activity_without_paths`,
+  `lane_status_without_activity_omits_the_field`,
+  `lane_view_maps_ocr_and_embedding_activity`, and
+  `lane_activity_line_keeps_the_engine_rate`; core 112, engine 180,
+  `ocr_scheduling` 35, `ocr_store` 2, desktop 468, clippy and build green.
+  Next: S4.5 (bench report), then S3.5/S3.7.
+- 2026-12-04 - deepseek-v4.1-flash-fast - S3.5: an in-memory
+  `BenchmarkQuiesceGuard` on `Control` (never persisted, never in
+  `LaneStatus.paused`) makes the lane loop claim nothing while a speed test
+  runs; `Scheduler::begin_benchmark` waits up to 2,000 ms for in-flight
+  windows, returns the guard, and reports whether the wait expired. An
+  embedding job stops at the next window boundary; the OCR pass checks the
+  guard between pages, keeps the finished pages as a counted partial, and
+  starts no new page (R60, R34). `Engine::benchmark_providers` holds the
+  guard for the measurement and logs `benchmark_contended = true` when the
+  wait expired. Tests
+  `benchmark_providers_quiesces_and_restores_scheduler_without_persisting_user_pause`,
+  `speed_test_runs_contended_after_the_wait_bound`, and
+  `ocr_pass_commits_completed_pages_when_benchmark_guard_is_taken`; engine
+  lib 182, `ocr_scheduling` 36, clippy green. Next: S3.7 and S4.5.
+- 2026-12-04 - deepseek-v4.1-flash-fast - S3.7: queued the combined
+  OCR/provider hardware item in `maintainer-queue.md` (live two-root restart,
+  five RTX 3090 speed-test runs, the `hw-tests` OCR probe, the end-to-end OCR
+  reload, and the status bar in both themes × locales) and carried the
+  shared-file rows on this branch: SPEC-0007 R46–R49, SPEC-0009 R32–R34,
+  SPEC-0012 R55–R60, and SPEC-0014 R101–R102 read Implemented; the specs
+  index and the changelog line are updated. Next: S4.5.
+- 2026-12-04 - deepseek-v4.1-flash-fast - S4.5: the pass-budget benchmark
+  ([`2026-12-04-ocr-pass-budget`](../../benchmarks/results/2026-12-04-ocr-pass-budget/report.md))
+  ran the product `OcrPass` with the installed PP-OCRv6 CPU pack over 24
+  synthetic 1,200 x 1,600 page slots. Without the budget the first commit
+  landed at 41,483 ms; with the 10,000 ms budget it landed at 10,351 ms
+  (4.0x earlier), total wall time was 41,443 ms versus 41,483 ms (-0.1 %),
+  and both arms rendered each page once. The 10,000 ms default is confirmed;
+  the field image-only PDF set is queued with the hardware checks. The plan is
+  complete; the hardware/manual confirmations are in `maintainer-queue.md`.

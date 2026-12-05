@@ -19,13 +19,13 @@ use seeky_core::{
     Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, DeliveryStage,
     DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FilterSupport,
     GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexStatus,
-    IndexSummary, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs, ProviderAvailability,
-    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
-    ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe,
-    QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root,
-    RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
-    SearchSessionOptions, SearchTelemetry, SearchUpdate, SequencedProviderEventSink, SessionConfig,
-    SessionId, Supersession, TextEmbedder, Workload,
+    IndexSummary, Lane, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs,
+    ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
+    ProviderKind, ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig,
+    QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope,
+    ResolvedFilter, Root, RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome,
+    SearchRequest, SearchResponse, SearchSessionOptions, SearchTelemetry, SearchUpdate,
+    SequencedProviderEventSink, SessionConfig, SessionId, Supersession, TextEmbedder, Workload,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_infer::{SelectionComponent, SelectionKey, selection_key};
@@ -1999,6 +1999,20 @@ impl Engine {
                     let governor = governor.clone();
                     move || governor.status().mode
                 }),
+                crate::indexing::OcrPassHooks {
+                    yield_to_queries: Arc::new({
+                        let control = control_channel.clone();
+                        move || control.yield_to_queries(crate::indexing::LANE_POLL)
+                    }),
+                    report_activity: Arc::new({
+                        let control = control_channel.clone();
+                        move |activity| control.set_activity(Lane::Semantic, activity)
+                    }),
+                    benchmark_quiesced: Arc::new({
+                        let control = control_channel.clone();
+                        move || control.benchmark_quiesced()
+                    }),
+                },
             ))
         });
         let scheduler = Arc::new(Scheduler::new_unstarted(
@@ -2469,12 +2483,20 @@ impl Engine {
         };
         let registry = provider_registry(&self.inner)?;
         let min_improvement = self.provider_settings().auto_min_improvement;
-        let report = registry.benchmark_providers(
+        let (benchmark_guard, contended) = self
+            .inner
+            .scheduler
+            .begin_benchmark(crate::indexing::BENCHMARK_QUIESCE_WAIT);
+        let measured = registry.benchmark_providers(
             &embedder_dir,
             reranker_dir.as_deref(),
             ocr_dir.as_deref(),
             min_improvement,
-        )?;
+        );
+        crate::diagnostics::benchmark_contended(contended);
+        let report = measured?;
+        drop(benchmark_guard);
+        crate::diagnostics::benchmark_report(&report);
         // Rebuild cached sessions so `Auto` picks up the newly persisted
         // measurements without requiring a restart.
         let reranker_loaded = self

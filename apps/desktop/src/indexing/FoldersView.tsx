@@ -14,7 +14,7 @@ import {
 } from "../provisioning/status.ts";
 import { downloadView } from "../onboarding/onboarding.ts";
 import { etaText } from "./eta.ts";
-import type { CoverageView } from "./status.ts";
+import { laneActivityText, type CoverageView } from "./status.ts";
 import type { FoldersView } from "./folders.ts";
 
 const SUPPORTED_TYPES: readonly [MessageKey, MessageKey][] = [
@@ -433,6 +433,10 @@ export function FoldersView({
             // The engine's estimate, worded; absent unless the engine has a
             // steady rate to base it on (SPEC-0007-R44).
             const eta = etaText(i18n, lane.etaSeconds);
+            // The in-flight stage, counts only; the real rate stays above it
+            // (SPEC-0014-R102).
+            const activity =
+              lane.activity === null ? null : laneActivityText(lane.activity);
             return (
               <div className="lane-cell" key={lane.lane}>
                 <span className="lane-label">{t(lane.labelKey)}</span>
@@ -450,6 +454,11 @@ export function FoldersView({
                     }),
                   })}
                 </span>
+                {activity && (
+                  <span className="lane-activity">
+                    {t(activity.key, activity.values)}
+                  </span>
+                )}
                 {eta && <span className="lane-eta">{eta}</span>}
                 {lane.pausedKey && (
                   <span className="lane-paused">{t(lane.pausedKey)}</span>

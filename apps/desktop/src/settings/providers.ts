@@ -130,17 +130,19 @@ export function benchmarkComponentChip(
       : entry.component === "reranker"
         ? "settings.benchmark.component.reranker"
         : "settings.benchmark.component.ocr";
-  if (entry.speedup_ratio === null) {
+  if (entry.webgpu === null || entry.speedup_ratio === null) {
     return { nameKey, statusKey: "settings.benchmark.component.cpuOnly" };
   }
-  if (entry.speedup_ratio >= 1.15) {
+  // The engine's R58 verdict, not a percentage threshold here: a tie reads
+  // "about the same" even when the medians happen to differ.
+  if (entry.winner === "web_gpu" && entry.speedup_ratio > 1) {
     return {
       nameKey,
       statusKey: "settings.benchmark.component.gpuFaster",
       pct: String(Math.round((entry.speedup_ratio - 1) * 100)),
     };
   }
-  if (entry.speedup_ratio <= 1 / 1.15) {
+  if (entry.winner === "cpu" && entry.speedup_ratio > 0) {
     return {
       nameKey,
       statusKey: "settings.benchmark.component.cpuFaster",

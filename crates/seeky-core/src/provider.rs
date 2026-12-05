@@ -838,15 +838,69 @@ impl BenchmarkComponentKind {
 }
 
 /// Which provider won the quick CPU-vs-WebGPU speed check.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BenchmarkWinner {
     /// WebGPU beat CPU by at least the improvement threshold.
     WebGpu,
     /// CPU beat WebGPU by at least the improvement threshold (or WebGPU failed).
+    #[default]
     Cpu,
     /// Within the improvement threshold; `Auto` stays on CPU.
     Tie,
+}
+
+/// One provider's probe sample for a component (ADR-0061): the median, the
+/// interquartile span the tie rule reads, and how the sample was taken.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProbeTiming {
+    /// Median sample, in milliseconds.
+    pub median_ms: f64,
+    /// 25th–75th percentile span; `None` when no spread was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread: Option<MetricSpread>,
+    /// Samples behind the median; `0` when unknown.
+    #[serde(default)]
+    pub samples: u16,
+    /// Whether a time budget ended the sample before its target.
+    #[serde(default)]
+    pub capped: bool,
+}
+
+/// Which provider serves one component under `Auto` (R58): a provider wins
+/// only by at least `min_improvement` **and** only when the two interquartile
+/// spans do not overlap, and CPU keeps a tie (P1).
+///
+/// The selection itself uses the same rule, so the report cannot name a winner
+/// `Auto` did not take. A span that was not recorded leaves the comparison to
+/// the threshold alone.
+#[must_use]
+pub fn judge_provider_speed(
+    cpu: ProbeTiming,
+    webgpu: Option<ProbeTiming>,
+    min_improvement: f64,
+) -> BenchmarkWinner {
+    let Some(gpu) = webgpu else {
+        return BenchmarkWinner::Cpu;
+    };
+    let (cpu_ms, gpu_ms) = (cpu.median_ms, gpu.median_ms);
+    if !(cpu_ms > 0.0 && gpu_ms > 0.0 && cpu_ms.is_finite() && gpu_ms.is_finite()) {
+        return BenchmarkWinner::Cpu;
+    }
+    if let (Some(cpu_span), Some(gpu_span)) = (cpu.spread, gpu.spread)
+        && cpu_span.overlaps(gpu_span)
+    {
+        return BenchmarkWinner::Tie;
+    }
+    let threshold = 1.0 + min_improvement.clamp(0.0, 1.0);
+    let ratio = cpu_ms / gpu_ms;
+    if ratio >= threshold {
+        BenchmarkWinner::WebGpu
+    } else if ratio <= 1.0 / threshold {
+        BenchmarkWinner::Cpu
+    } else {
+        BenchmarkWinner::Tie
+    }
 }
 
 /// One component's CPU vs WebGPU measurement in the quick speed check.
@@ -857,14 +911,22 @@ pub struct ComponentBenchmarkResult {
     /// Normalized weight used in the overall score (sums to 1.0 across
     /// measured components).
     pub weight: f64,
-    /// Mean CPU time for the probe workload, in milliseconds.
-    pub cpu_ms: f64,
-    /// Mean WebGPU time for the probe workload, in milliseconds (`None` if
-    /// WebGPU could not load or failed parity for this component).
-    pub webgpu_ms: Option<f64>,
-    /// `cpu_ms / webgpu_ms` when WebGPU succeeded (`> 1.0` means WebGPU is
-    /// faster).
+    /// CPU's probe sample.
+    pub cpu: ProbeTiming,
+    /// WebGPU's probe sample (`None` if WebGPU could not load or failed parity
+    /// for this component).
+    pub webgpu: Option<ProbeTiming>,
+    /// `cpu.median_ms / webgpu.median_ms` when WebGPU succeeded (`> 1.0` means
+    /// WebGPU is faster).
     pub speedup_ratio: Option<f64>,
+    /// R58's verdict for this component; the Settings breakdown shows
+    /// [`BenchmarkWinner::Tie`] as "about the same".
+    #[serde(default)]
+    pub winner: BenchmarkWinner,
+    /// Lines the OCR probe recognized, for the R57 log record; `None` for
+    /// every other component and when OCR did not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_lines: Option<u32>,
 }
 
 /// Result of the quick CPU vs WebGPU speed check.
@@ -894,14 +956,16 @@ pub struct EmbedderWorkloadWinners {
     pub indexing: BenchmarkWinner,
 }
 
-/// Combine per-component `(kind, cpu_ms, webgpu_ms)` timings into a
+/// Combine per-component [`ProbeTiming`] samples into a
 /// [`ProviderBenchmarkReport`] using renormalized weights and geometric mean.
 ///
 /// `min_improvement` is the fractional margin (e.g. `0.15` for 15%) required
-/// for either side to be declared the winner instead of [`BenchmarkWinner::Tie`].
+/// for either side to be declared the winner instead of [`BenchmarkWinner::Tie`];
+/// each component also carries R58's verdict, which adds the interquartile-span
+/// condition and keeps CPU on a tie.
 #[must_use]
 pub fn summarize_provider_benchmark(
-    samples: &[(BenchmarkComponentKind, f64, Option<f64>)],
+    samples: &[(BenchmarkComponentKind, ProbeTiming, Option<ProbeTiming>)],
     min_improvement: f64,
     elapsed_ms: u64,
 ) -> ProviderBenchmarkReport {
@@ -913,13 +977,14 @@ pub fn summarize_provider_benchmark(
     let mut log_sum = 0.0_f64;
     let mut gpu_weight_sum = 0.0_f64;
 
-    for &(component, cpu_ms, webgpu_ms) in samples {
+    for &(component, cpu, webgpu) in samples {
         let weight = if total_weight > 0.0 {
             component.default_weight() / total_weight
         } else {
             0.0
         };
-        let speedup_ratio = webgpu_ms.and_then(|gpu_ms| {
+        let speedup_ratio = webgpu.and_then(|gpu| {
+            let (cpu_ms, gpu_ms) = (cpu.median_ms, gpu.median_ms);
             if cpu_ms > 0.0 && gpu_ms > 0.0 && cpu_ms.is_finite() && gpu_ms.is_finite() {
                 Some(cpu_ms / gpu_ms)
             } else {
@@ -930,12 +995,15 @@ pub fn summarize_provider_benchmark(
             log_sum += weight * ratio.ln();
             gpu_weight_sum += weight;
         }
+        let winner = judge_provider_speed(cpu, webgpu, min_improvement);
         components.push(ComponentBenchmarkResult {
             component,
             weight,
-            cpu_ms,
-            webgpu_ms,
+            cpu,
+            webgpu,
             speedup_ratio,
+            winner,
+            ocr_lines: None,
         });
     }
 

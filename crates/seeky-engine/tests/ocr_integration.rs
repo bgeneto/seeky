@@ -18,7 +18,7 @@ use seeky_core::{
 };
 use seeky_engine::Engine;
 use seeky_engine::indexing::{
-    FakeClock, OcrLane, OcrMemorySignal, OcrRasterizers, OcrRunConfig, now_ms,
+    FakeClock, OcrLane, OcrMemorySignal, OcrPassHooks, OcrRasterizers, OcrRunConfig, now_ms,
 };
 use seeky_extract::{PageImage, PageRasterizer, RasterError, RasterRequest};
 use seeky_store::{Store, StoreConfig, VolumeDiskSpace, WriteCommand};
@@ -268,6 +268,7 @@ fn ocr_lane(run_config: OcrRunConfig) -> Arc<OcrLane> {
         Arc::new(FakeClock::new(1_000)),
         Arc::new(NoPressure(AtomicBool::new(false))),
         Arc::new(|| GovernorMode::Default),
+        OcrPassHooks::default(),
     ))
 }
 

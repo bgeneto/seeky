@@ -12,6 +12,7 @@ import {
 import type {
   CapabilitiesProjection,
   ConfigSnapshotView,
+  IndexStatusView,
   ProviderDiagnostics,
   ProvisionCapabilities,
   ThirdPartyNotices,
@@ -84,6 +85,11 @@ export type FakeTransportOptions = {
   capabilities?: ProvisionCapabilities | CapabilitiesProjection;
   /** The `get_notices` reply (R45). */
   notices?: ThirdPartyNotices;
+  /**
+   * The `get_index_status` reply (SPEC-0007-R14). Omitted means the shell
+   * answers nothing, as a build without the command does.
+   */
+  indexView?: IndexStatusView;
   /** The `get_code_indexing` reply. Omitted means off (R63). */
   codeIndexing?: boolean;
   /** The `get_reranking_enabled` reply. Omitted means off (WP-4.8 / U5, D-0177). */
@@ -183,6 +189,9 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
       }
       if (command === "list_roots") {
         return (options.roots ?? []) as T;
+      }
+      if (command === "get_index_status") {
+        return (replies.get(command) ?? options.indexView) as T;
       }
       if (command === "get_capabilities") {
         return (replies.get(command) ??
