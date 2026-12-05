@@ -9,14 +9,17 @@ import type {
   IndexStatus,
   JobErrorKind,
   Lane,
+  LaneActivity,
   LaneStatus,
   PowerSource,
   ReconcileState,
+  RootCoverage,
 } from "../api/types.ts";
-import type { MessageKey } from "../i18n/messages.ts";
+import type { MessageKey, MessageValues } from "../i18n/messages.ts";
 import { progressPhaseKey } from "../i18n/operations.ts";
+import { basename, cleanPath } from "../lib/paths.ts";
 import { partialReasonKey } from "../search/partial.ts";
-import type { IndexHealth, IndexProgress } from "../types.ts";
+import type { IndexHealth, IndexProgress, Root } from "../types.ts";
 
 const MODE_KEYS: Record<GovernorMode | "unknown", MessageKey> = {
   default: "folders.governor.mode.default",
@@ -534,4 +537,304 @@ export function isReindexPending(
   scope: string,
 ): boolean {
   return pendingScope !== null && pendingScope === scope;
+}
+
+/**
+ * The state the status bar shows, in the order SPEC-0014-R101 fixes: the first
+ * one that holds wins. Several can hold at once (paused while a reconcile
+ * walks, a fast job next to an OCR page), so the order is the contract.
+ */
+export type StatusBarState =
+  | "reindex"
+  | "paused"
+  | "scanning"
+  | "fast"
+  | "ocr"
+  | "embedding"
+  | "issue"
+  | "ready";
+
+/** The dot's meaning: work in progress, paused, an issue, or caught up. */
+export type StatusBarDot = "busy" | "neutral" | "issue" | "ready";
+
+export type StatusBarInput = {
+  /** The `get_index_status` snapshot, or null before the first read answers. */
+  status: IndexStatus | null | undefined;
+  /** Per-root semantic coverage (SPEC-0013-R19). */
+  coverage?: readonly RootCoverage[] | null;
+  /** The newest governor the engine reported; the snapshot's own otherwise. */
+  governor?: GovernorStatus | null;
+  /** `get_status().health`: the idle states' issue counters. */
+  health?: IndexHealth | null;
+  /** The v1 `index-progress` of an explicit reindex; null when none runs. */
+  progress?: IndexProgress | null;
+  /** `"all"` or a root id while a reindex call is in flight. */
+  pendingScope?: string | null;
+  /** The configured roots, for the reindexed root's display name. */
+  roots?: readonly Root[] | null;
+  /** `get_status().counts.documents`, for the searchable count. */
+  documents?: number;
+};
+
+export type StatusBarView = {
+  state: StatusBarState;
+  dot: StatusBarDot;
+  key: MessageKey;
+  /** Interpolation values: the engine's counts only, never a derivation. */
+  values: MessageValues;
+  /**
+   * The truncated coverage ratio for the message's `{pct}`, or null when the
+   * message carries no percentage (R101, R32: truncated, never rounded up).
+   */
+  percent: number | null;
+  /** The bar's width in whole truncated percent, or null when it has none. */
+  barPercent: number | null;
+};
+
+/** One engine count, or zero when the payload omits a usable number. */
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+    ? value
+    : 0;
+}
+
+/** The named lane of a status snapshot, or null when it reported none. */
+function laneOf(
+  status: IndexStatus | null | undefined,
+  name: Lane,
+): LaneStatus | null {
+  const lanes = Array.isArray(status?.lanes) ? status.lanes : [];
+  return lanes.find((entry) => entry?.lane === name) ?? null;
+}
+
+/** The pages an OCR activity reports, or null for another stage. */
+function ocrPages(
+  activity: LaneActivity | null | undefined,
+): { page: number; total: number } | null {
+  if (!activity || activity.stage !== "ocr") return null;
+  const { page, total_pages } = activity;
+  if (!Number.isInteger(page) || page < 0) return null;
+  if (!Number.isInteger(total_pages) || total_pages <= 0) return null;
+  return { page, total: total_pages };
+}
+
+/**
+ * The truncated ratio of the summed passage counts across roots (R101).
+ *
+ * The sum, not the mean of ratios: the counts are the engine's own, and a root
+ * with no generation or no passage has nothing to measure, so it is left out
+ * and a bar with no measurable root shows no percentage at all (R32).
+ */
+function coverageRatio(
+  coverage: readonly RootCoverage[] | null | undefined,
+): number | null {
+  let embedded = 0;
+  let total = 0;
+  for (const entry of Array.isArray(coverage) ? coverage : []) {
+    if (!entry || typeof entry !== "object") continue;
+    if (typeof entry.generation_id !== "number") continue;
+    const rootTotal = count(entry.passages_total);
+    const rootEmbedded = count(entry.passages_embedded);
+    if (rootTotal === 0) continue;
+    // A malformed row whose embedded count exceeds its total cannot inflate
+    // the sum into a percentage the engine never reported.
+    total += rootTotal;
+    embedded += Math.min(rootEmbedded, rootTotal);
+  }
+  return total === 0 ? null : embedded / total;
+}
+
+/** A root's display name: its last path segment, never a path (R101). */
+function rootName(path: unknown): string | null {
+  if (typeof path !== "string") return null;
+  const name = basename(cleanPath(path).replace(/[\\/]+$/, ""));
+  return name === "" || /[\/]/.test(name) ? null : name;
+}
+
+/**
+ * The display name of the root an explicit reindex names, or null (R101).
+ *
+ * The scope the caller asked for names the root while its call is in flight;
+ * otherwise the engine's `file`, when it reports one, is matched against the
+ * root it lies in. Only the root's last path segment becomes copy: the bar
+ * never shows a path or a file name.
+ */
+function reindexedRootName(
+  roots: readonly Root[] | null | undefined,
+  progress: IndexProgress,
+  pendingScope: string | null | undefined,
+): string | null {
+  const list = Array.isArray(roots) ? roots : [];
+  if (
+    typeof pendingScope === "string" &&
+    pendingScope !== "" &&
+    pendingScope !== "all"
+  ) {
+    const scope = list.find((root) => root?.id === pendingScope);
+    if (scope) return rootName(scope.path);
+  }
+  const file = typeof progress.file === "string" ? progress.file : "";
+  if (file === "") return null;
+  const target = cleanPath(file).toLowerCase();
+  let match: { root: Root; path: string } | null = null;
+  for (const root of list) {
+    if (!root || typeof root.path !== "string") continue;
+    const path = cleanPath(root.path)
+      .replace(/[\\/]+$/, "")
+      .toLowerCase();
+    if (path === "") continue;
+    if (!target.startsWith(`${path}/`) && !target.startsWith(`${path}\\`)) {
+      continue;
+    }
+    if (match === null || path.length > match.path.length) {
+      match = { root, path };
+    }
+  }
+  return match === null ? null : rootName(match.root.path);
+}
+
+/**
+ * The v2 status bar (SPEC-0014-R101), a pure projection of v2 engine data.
+ *
+ * The first state that holds wins, in the spec's order: an explicit reindex,
+ * the governor paused with work pending, a walking reconcile, the fast lane,
+ * the semantic lane's OCR activity, the semantic lane's embedding, an index
+ * issue, and finally the searchable count. Every count is the engine's own and
+ * every string is a catalog key, so `App.tsx` holds no state logic for the bar;
+ * no state fabricates a count, an ETA, or a name the engine did not report.
+ */
+export function statusBarView(input: StatusBarInput): StatusBarView {
+  const status = input.status ?? null;
+  const governor = input.governor ?? status?.governor ?? null;
+  const mode = governorMode(governor?.mode);
+  const documents = count(input.documents);
+
+  // (1) An explicit root reindex runs: busy, the root's name only, phase bar.
+  if (input.progress) {
+    const folder = reindexedRootName(
+      input.roots,
+      input.progress,
+      input.pendingScope,
+    );
+    return {
+      state: "reindex",
+      dot: "busy",
+      key: folder === null ? "status.reindexing" : "status.reindexingFolder",
+      values: folder === null ? {} : { folder },
+      percent: null,
+      barPercent: progressView(input.progress)?.percent ?? null,
+    };
+  }
+
+  // (2) Paused with jobs pending: a neutral dot, never a busy one.
+  const pending = (Array.isArray(status?.lanes) ? status.lanes : []).reduce(
+    (sum, entry) => sum + count(entry?.pending),
+    0,
+  );
+  if (mode === "paused" && pending > 0) {
+    return {
+      state: "paused",
+      dot: "neutral",
+      key: "status.indexingPaused",
+      values: { count: pending },
+      percent: null,
+      barPercent: null,
+    };
+  }
+
+  // (3) A walking reconcile: its checked count, or no count on a journal
+  // replay where the engine reports none.
+  const reconcile = reconcileView(status?.reconcile);
+  if (reconcile.state === "walking" || reconcile.state === "journal_replay") {
+    const scanned = reconcile.scanned;
+    return {
+      state: "scanning",
+      dot: "busy",
+      key:
+        scanned === null
+          ? "status.scanningFoldersNoCount"
+          : "status.scanningFolders",
+      values: scanned === null ? {} : { count: scanned, scanned },
+      percent: null,
+      barPercent: null,
+    };
+  }
+
+  // (4) The fast lane: pending or in flight, its own remaining count.
+  const fast = laneOf(status, "fast");
+  if (fast !== null && (count(fast.pending) > 0 || count(fast.in_flight) > 0)) {
+    const remaining = count(fast.pending);
+    return {
+      state: "fast",
+      dot: "busy",
+      key: "status.indexingFiles",
+      values: { count: remaining, pending: remaining },
+      percent: null,
+      barPercent: null,
+    };
+  }
+
+  // (5) The semantic lane's OCR page, when the engine reports one (R49).
+  const semantic = laneOf(status, "semantic");
+  const pages = ocrPages(semantic?.activity);
+  if (semantic !== null && pages !== null) {
+    const remaining = count(semantic.pending);
+    const ratio = coverageRatio(input.coverage);
+    return {
+      state: "ocr",
+      dot: "busy",
+      key: "status.runningOcr",
+      values: {
+        count: remaining,
+        pending: remaining,
+        page: pages.page,
+        total: pages.total,
+      },
+      percent: null,
+      barPercent: ratio === null ? null : Math.floor(displayRatio(ratio) * 100),
+    };
+  }
+
+  // (6) Embedding: the truncated coverage, left out when not measurable.
+  if (
+    semantic !== null &&
+    (count(semantic.pending) > 0 || count(semantic.in_flight) > 0)
+  ) {
+    const remaining = count(semantic.pending);
+    const ratio = coverageRatio(input.coverage);
+    const percent = ratio === null ? null : displayRatio(ratio);
+    return {
+      state: "embedding",
+      dot: "busy",
+      key: percent === null ? "status.embeddingPending" : "status.embedding",
+      values: { count: remaining, pending: remaining },
+      percent,
+      barPercent: percent === null ? null : Math.floor(percent * 100),
+    };
+  }
+
+  // (7) Idle with an index issue: the issue dot and the existing copy.
+  const issue =
+    typeof input.health?.last_error === "string" ||
+    count(input.health?.errors) > 0;
+  if (issue) {
+    return {
+      state: "issue",
+      dot: "issue",
+      key: "status.indexIssue",
+      values: {},
+      percent: null,
+      barPercent: null,
+    };
+  }
+
+  // (8) Caught up: the searchable count, with a ready dot once documents exist.
+  return {
+    state: "ready",
+    dot: documents > 0 ? "ready" : "neutral",
+    key: "status.filesSearchable",
+    values: { count: documents },
+    percent: null,
+    barPercent: null,
+  };
 }

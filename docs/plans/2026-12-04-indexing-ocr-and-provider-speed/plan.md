@@ -9,31 +9,29 @@
 
 ## Current state
 
-- **Next:** S3.5 (the benchmark quiesce guard) after Wave 4, because both
-  touch `ocr.rs`/`scheduler.rs`, then S3.7 (queue the hardware checks and the
-  shared-file rows for the Wave 3 PR). Wave 5 is green on
-  `plan/…-wave5` (`1c98aa80`) and its S5.1/S5.2 still need ticks and
-  integration; Wave 4's S4.1 is a wip on `plan/…-wave4` (`e5cad73f`), with
-  S4.2/S4.3 still to write. Integrate those branches before ticking their
-  waves.
+- **Next:** Wave 4: merge the S4.1 resume-cursor wip
+  (`plan/…-wave4`, `e5cad73f`), then S4.2 (`ocr.max_pass_ms`), S4.3
+  (`LaneActivity` with the settled `total_pages` wire name), S4.4 (the
+  Folders secondary line), and S4.5 (the ADR-0060 bench report). Then S3.5
+  (the quiesce guard, which shares `ocr.rs`/`scheduler.rs` with Wave 4) and
+  S3.7. Wave 5 is merged and ticked.
 - **Wave 3 PR (after S3.7):** it must carry the shared-file edits for the
   merger (AGENTS.md §4.6): the SPEC-0012 index row (0.11; R49 Superseded, R55
   implemented), a `CHANGELOG.md` line, and the S3.7 hardware items in
   `maintainer-queue.md` (the RTX 3090 five-run repeatability check, the
   `hw-tests` OCR probe run, and the end-to-end OCR reload with an installed
   pack that D25 records as having no hardware-free seam).
-- **Work in progress:** S3.6 is complete on this branch (commit `1bffde79`):
-  `ProbeTiming`, `judge_provider_speed`, the per-component `winner`, the
-  additive `ocr_lines`, the R57 `provider.speed_test` record, the Settings
-  chip reading the engine's verdict, and the en/pt "about the same" copy.
-  S3.4 is merged into this branch: the production-sized embedder and reranker
-  probes, the synthetic bitmap-font OCR page with the 10-line gate, and the
-  OCR line count now wired into the report. Wave 5 (S5.1/S5.2) is green on
-  `1c98aa80` and still needs ticking and integration. Wave 4's wip
+- **Work in progress:** Wave 5 is merged and green: `statusBarView`, the
+  `App.tsx` wiring, the en/pt states, and the two unit suites; the wire name
+  is settled to `total_pages` (Rust snake_case) across the TS type and tests.
+  S3.6 is complete on this branch (commit `1bffde79`); S3.4 is merged
+  (`2d718b0b`) and the OCR line count now rides the report. Wave 4's wip
   `e5cad73f` contains the S4.1 resume cursor and its tests; S4.2/S4.3 (the
   `ocr.max_pass_ms` budget and `LaneActivity`) are not written. Wave 1 is
   merged (PR #174, `b862c7d7`; rows `51ac8996`) and Wave 2 is merged
   (PR #176, `9a1503fe`); S2.1-S2.5 and S3.1-S3.3 landed as the Log records.
+  `IndexProgress.file` is still `String::new()` in both emitters, so the
+  reindex state names only the root; a follow-up if it should persist.
 - **Verify before continuing:** `cargo test -p seeky-core --lib`,
   `cargo test -p seeky-infer --lib`,
   `cargo test -p seeky-engine --lib diagnostics`,
@@ -438,8 +436,8 @@ source), `changed_identity_or_content_falls_back_to_raster_hash_reuse`,
 
 ### Wave 5 — The v2 status bar (WS-6)
 
-- [ ] S5.1 Pure `statusBarView` in `indexing/status.ts` with a unit test per state of the WS-6 table.
-- [ ] S5.2 Wire it into `App.tsx`, removing the legacy fallback; en/pt strings; queue the manual check in both themes and locales.
+- [x] S5.1 Pure `statusBarView` in `indexing/status.ts` with a unit test per state of the WS-6 table.
+- [x] S5.2 Wire it into `App.tsx`, removing the legacy fallback; en/pt strings; queue the manual check in both themes and locales.
 
 **Acceptance:** the footer never sticks on "Watching · applying changes…"
 during bulk indexing; it shows paused, scanning, fast, OCR, and embedding
@@ -985,3 +983,12 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
   `ocr_probe_page_triggers_both_detector_and_recognizer`; the merged branch
   passes `cargo test -p seeky-infer --lib` (180 tests). Next: Wave 5
   integration, then Wave 4, then S3.5.
+- 2026-12-04 - deepseek-v4.1-flash-fast - Wave 5 merged from
+  `plan/…-wave5` (`1c98aa80`): a pure `statusBarView` with the SPEC-0014-R101
+  state order, `App.tsx` wired to it with the legacy fallback removed, the
+  en/pt state strings, and the state/app unit suites (15 new tests). The
+  `LaneActivity` TS wire shape is settled to the plan's Rust snake_case
+  `total_pages` now, so S4.3 only has to add the engine field. Checks:
+  `npm run build`, `format:check`, `theme:check`, `i18n:check`, and
+  `test:unit` (466 tests) green. Next: Wave 4 (S4.1 merge, S4.2, S4.3,
+  S4.4), then S4.5 and S3.5/S3.7.

@@ -346,6 +346,33 @@
     "other": "{count} files searchable"
   },
   "status.indexingFolder": "Indexing {folder}",
+  "status.reindexingFolder": "Reindexing {folder}",
+  "status.reindexing": "Reindexing",
+  "status.indexingPaused": {
+    "one": "Indexing paused · {count} remaining",
+    "other": "Indexing paused · {count} remaining"
+  },
+  "status.scanningFolders": {
+    "one": "Scanning folders · {scanned} checked",
+    "other": "Scanning folders · {scanned} checked"
+  },
+  "status.scanningFoldersNoCount": "Scanning folders",
+  "status.indexingFiles": {
+    "one": "Indexing files · {pending} remaining",
+    "other": "Indexing files · {pending} remaining"
+  },
+  "status.runningOcr": {
+    "one": "Running OCR · page {page}/{total} ({pending} file left)",
+    "other": "Running OCR · page {page}/{total} ({pending} files left)"
+  },
+  "status.embedding": {
+    "one": "Embedding · {pct} ({pending} file left)",
+    "other": "Embedding · {pct} ({pending} files left)"
+  },
+  "status.embeddingPending": {
+    "one": "Embedding · {pending} file left",
+    "other": "Embedding · {pending} files left"
+  },
   "status.watching": "Watching",
   "status.openFolders": "Open Local Files",
   "status.indexIssue": "Indexing needs attention",
