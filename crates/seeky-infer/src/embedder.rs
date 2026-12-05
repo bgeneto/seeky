@@ -106,6 +106,7 @@ pub(crate) struct OrtTextEmbedder {
     parity_group: Option<String>,
     modality: Modality,
     shape_mode: ShapeMode,
+    shrink_arena: std::sync::atomic::AtomicBool,
 }
 
 impl OrtTextEmbedder {
@@ -144,6 +145,7 @@ impl OrtTextEmbedder {
             parity_group,
             modality,
             shape_mode,
+            shrink_arena: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -643,6 +645,10 @@ impl TextEmbedder for OrtTextEmbedder {
                 .map_err(|_| poisoned(self.indexing_provider))?;
             *slot = Some((self.indexing_rebuild)(limits)?);
         }
+        let shrink_arena = self.shrink_arena.load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(session) = slot.as_mut() {
+            session.set_shrink_arena(shrink_arena);
+        }
         for batch_indices in batches {
             if cancel.is_cancelled() {
                 return Err(InferError::Cancelled);
@@ -713,6 +719,11 @@ impl TextEmbedder for OrtTextEmbedder {
         if let Ok(mut slot) = self.indexing.try_lock() {
             *slot = None;
         }
+    }
+
+    fn set_indexing_arena_shrink(&self, shrink: bool) {
+        self.shrink_arena
+            .store(shrink, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1595,6 +1606,90 @@ mod tests {
             rows[0][1] > 0.99 && rows[0][0].abs() < 0.01,
             "left-padded mean pooling averaged padding tokens instead of valid suffix: {:?}",
             rows[0]
+        );
+    }
+
+    // SPEC-0005-R31, ADR-0071
+    #[test]
+    fn indexing_session_requests_arena_shrinkage_under_soft_pressure() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct ShrinkTrackingRunner {
+            inner: FakeRunner,
+            shrink_log: Arc<Mutex<Vec<bool>>>,
+            current_shrink: Arc<AtomicBool>,
+        }
+
+        impl SessionRunner for ShrinkTrackingRunner {
+            fn run(
+                &mut self,
+                inputs: Vec<NamedTensor>,
+                outputs: &[TensorSpec],
+            ) -> Result<Vec<NamedTensor>> {
+                self.shrink_log
+                    .lock()
+                    .expect("lock")
+                    .push(self.current_shrink.load(Ordering::Relaxed));
+                self.inner.run(inputs, outputs)
+            }
+
+            fn reconfigure(&mut self, limits: SessionLimits) -> Result<()> {
+                self.inner.reconfigure(limits)
+            }
+
+            fn set_shrink_arena(&mut self, shrink: bool) {
+                self.current_shrink.store(shrink, Ordering::Relaxed);
+            }
+        }
+
+        let query_log: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let indexing_log: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let query_runner = ShrinkTrackingRunner {
+            inner: FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8),
+            shrink_log: Arc::clone(&query_log),
+            current_shrink: Arc::new(AtomicBool::new(false)),
+        };
+        let indexing_log_rebuild = Arc::clone(&indexing_log);
+        let make_indexing = move || -> Box<dyn SessionRunner> {
+            Box::new(ShrinkTrackingRunner {
+                inner: FakeRunner::embedding(ProviderKind::Cpu, Workload::Indexing, 8),
+                shrink_log: Arc::clone(&indexing_log_rebuild),
+                current_shrink: Arc::new(AtomicBool::new(false)),
+            })
+        };
+        let (embedder, _) = embedder_with_rebuild(
+            &base_manifest_json(),
+            Box::new(query_runner),
+            make_indexing(),
+            BatchCaps::default(),
+            Arc::new(move |_| Ok(make_indexing())),
+        );
+
+        // Default: no arena shrinkage.
+        let _ = embedder
+            .embed_passages(&["first"], &CancelToken::new())
+            .expect("first");
+        // Soft pressure on: indexing shrinks, query never does.
+        embedder.set_indexing_arena_shrink(true);
+        let _ = embedder.embed_query("query stays warm").expect("query");
+        let _ = embedder
+            .embed_passages(&["second"], &CancelToken::new())
+            .expect("second");
+        // Survives release + lazy rebuild.
+        embedder.release_indexing_session();
+        let _ = embedder
+            .embed_passages(&["third"], &CancelToken::new())
+            .expect("third");
+        // Relax: off again.
+        embedder.set_indexing_arena_shrink(false);
+        let _ = embedder
+            .embed_passages(&["fourth"], &CancelToken::new())
+            .expect("fourth");
+
+        assert_eq!(*query_log.lock().expect("lock"), vec![false]);
+        assert_eq!(
+            *indexing_log.lock().expect("lock"),
+            vec![false, true, true, false]
         );
     }
 }

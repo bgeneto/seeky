@@ -376,6 +376,73 @@ impl MemoryGauge for ProcessMemory {
             0
         }
     }
+
+    fn snapshot(&self) -> crate::indexing::MemorySnapshot {
+        let process_used_bytes = self.used_bytes();
+        #[cfg(target_os = "linux")]
+        let (host_total_bytes, host_available_bytes) = host_memory_bytes().unwrap_or((0, 0));
+        #[cfg(windows)]
+        let (host_total_bytes, host_available_bytes) =
+            windows_rss::host_memory_bytes().unwrap_or((0, 0));
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let (host_total_bytes, host_available_bytes) = (0, 0);
+        crate::indexing::MemorySnapshot {
+            process_used_bytes,
+            host_total_bytes,
+            host_available_bytes,
+        }
+    }
+}
+
+/// Ask the OS allocator / memory manager to return unused freed heap and
+/// clean file-backed pages to the OS during Stage 2/3 memory-pressure relief
+/// (ADR-0071, SPEC-0007-R50, SPEC-0001 §5.3).
+pub fn trim_process_memory() {
+    #[cfg(windows)]
+    windows_rss::trim_working_set();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    linux_trim::trim_heap();
+}
+
+/// Host `(MemTotal, MemAvailable)` in bytes from `/proc/meminfo`.
+#[cfg(target_os = "linux")]
+fn host_memory_bytes() -> Option<(u64, u64)> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let mut total = None;
+    let mut avail = None;
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
+                .and_then(|kb| kb.checked_mul(1024));
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            avail = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
+                .and_then(|kb| kb.checked_mul(1024));
+        }
+    }
+    Some((total?, avail.unwrap_or(0)))
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod linux_trim {
+    // SAFETY: glibc `int malloc_trim(size_t pad)` takes no pointers and returns
+    // unused heap pages back to the OS. Audited in SPEC-0001 §5.3.
+    #[allow(unsafe_code)]
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn trim_heap() {
+        // SAFETY: `malloc_trim(0)` is thread-safe in glibc and takes no pointers.
+        // Audited in SPEC-0001 §5.3.
+        let _ = unsafe { malloc_trim(0) };
+    }
 }
 
 /// `/proc/self/status`'s `VmRSS` line, in bytes.
@@ -416,10 +483,28 @@ mod windows_rss {
         peak_pagefile_usage: usize,
     }
 
-    // SAFETY: declarations match `HANDLE GetCurrentProcess()` (processthreadsapi.h)
-    // and `BOOL K32GetProcessMemoryInfo(HANDLE, PPROCESS_MEMORY_COUNTERS, DWORD)`
-    // (psapi.h) in kernel32 under the `system` calling convention. Audited in
-    // SPEC-0001 §5.3.
+    /// `MEMORYSTATUSEX` from sysinfoapi.h: documented field order and widths;
+    /// `length` must hold the structure's size before the call.
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+
+    // SAFETY: declarations match `HANDLE GetCurrentProcess()` (processthreadsapi.h),
+    // `BOOL K32GetProcessMemoryInfo(HANDLE, PPROCESS_MEMORY_COUNTERS, DWORD)`
+    // (psapi.h), `BOOL GlobalMemoryStatusEx(LPMEMORYSTATUSEX)` (sysinfoapi.h),
+    // and `BOOL SetProcessWorkingSetSizeEx(HANDLE, SIZE_T, SIZE_T, DWORD)`
+    // (memoryapi.h) in kernel32 under the `system` calling convention. Audited
+    // in SPEC-0001 §5.3.
     #[allow(unsafe_code)]
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -428,6 +513,13 @@ mod windows_rss {
             process: *mut c_void,
             counters: *mut ProcessMemoryCounters,
             cb: u32,
+        ) -> i32;
+        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+        fn SetProcessWorkingSetSizeEx(
+            process: *mut c_void,
+            min_working_set_size: usize,
+            max_working_set_size: usize,
+            flags: u32,
         ) -> i32;
     }
 
@@ -449,6 +541,32 @@ mod windows_rss {
         (ok != 0)
             .then(|| u64::try_from(counters.working_set_size).ok())
             .flatten()
+    }
+
+    /// Host `(total_phys, avail_phys)` in bytes, or `None` if the call fails.
+    #[allow(unsafe_code)]
+    pub(super) fn host_memory_bytes() -> Option<(u64, u64)> {
+        let size = u32::try_from(std::mem::size_of::<MemoryStatusEx>()).ok()?;
+        let mut status = MemoryStatusEx {
+            length: size,
+            ..MemoryStatusEx::default()
+        };
+        // SAFETY: `GlobalMemoryStatusEx` writes only into the live,
+        // zero-initialised `MemoryStatusEx` whose exact byte size is set in
+        // `length`; nothing retains the pointer. Audited in SPEC-0001 §5.3.
+        let ok = unsafe { GlobalMemoryStatusEx(&raw mut status) };
+        (ok != 0).then_some((status.total_phys, status.avail_phys))
+    }
+
+    /// Ask Windows to trim unused pages from this process's working set.
+    #[allow(unsafe_code)]
+    pub(super) fn trim_working_set() {
+        // SAFETY: `GetCurrentProcess` is an always-valid pseudo-handle and
+        // passing `(usize::MAX, usize::MAX, 0)` is the documented Win32 idiom
+        // to trim the current process's working set with no pointer arguments.
+        // Audited in SPEC-0001 §5.3.
+        let _ =
+            unsafe { SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0) };
     }
 }
 
@@ -873,6 +991,32 @@ mod tests {
                 ProcessMemory.used_bytes() > 0,
                 "resident bytes should be positive on Windows/Linux"
             );
+        }
+    }
+
+    // SPEC-0001-R6, SPEC-0007-R31, ADR-0071
+    #[test]
+    fn process_memory_snapshot_reads_host_ram_on_supported_platforms() {
+        let snap = ProcessMemory.snapshot();
+        if cfg!(any(windows, target_os = "linux")) {
+            assert!(snap.process_used_bytes > 0);
+            assert!(
+                snap.host_total_bytes > 0,
+                "host total RAM should be positive on Windows/Linux"
+            );
+            assert!(
+                snap.host_available_bytes > 0 && snap.host_available_bytes <= snap.host_total_bytes,
+                "host available RAM should be within (0, total]: {snap:?}"
+            );
+        }
+    }
+
+    // SPEC-0001-R6, SPEC-0007-R50, ADR-0071
+    #[test]
+    fn trim_process_memory_succeeds_without_error() {
+        trim_process_memory();
+        if cfg!(any(windows, target_os = "linux")) {
+            assert!(ProcessMemory.used_bytes() > 0);
         }
     }
 }

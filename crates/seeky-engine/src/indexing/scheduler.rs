@@ -1785,11 +1785,37 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
             flush_commit(inner, lane, &mut in_flight_commit);
             break;
         }
-        // The memory ceiling is two-sided: the gauge pauses the semantic and
-        // visual lanes above it and resumes them below the recovery threshold
-        // (SPEC-0007-R31). Search holds no governor token, so it never waits.
+        // Dynamic host-RAM memory ceiling + host available-RAM guard (ADR-0071,
+        // SPEC-0007-R31/R50/R55). Search holds no governor token, so it never waits.
         if lane != Lane::Fast {
-            inner.governor.observe_memory(inner.memory.used_bytes());
+            let snap = inner.memory.snapshot();
+            if let Some((seeky_core::PauseReason::MemoryPressure, entered)) =
+                inner.governor.observe_memory_snapshot(snap)
+            {
+                let ceiling_mb = inner.governor.effective_memory_ceiling_bytes() / (1024 * 1024);
+                let rss_mb = snap.process_used_bytes / (1024 * 1024);
+                let host_avail_mb = snap.host_available_bytes / (1024 * 1024);
+                if entered {
+                    tracing::info!(
+                        target: "seeky_engine::diagnostics",
+                        event = "memory_pressure.entered",
+                        rss_mb,
+                        ceiling_mb,
+                        host_avail_mb,
+                        "memory pressure pause entered"
+                    );
+                } else {
+                    tracing::info!(
+                        target: "seeky_engine::diagnostics",
+                        event = "memory_pressure.resumed",
+                        reason = "recovered",
+                        rss_mb,
+                        host_avail_mb,
+                        batch_scale = inner.governor.indexing_batch_scale(),
+                        "memory pressure pause cleared"
+                    );
+                }
+            }
         }
         // Power is read at most once per poll interval across all lanes: AC
         // loss ends full speed and the battery policy pauses the semantic
@@ -1801,11 +1827,75 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         if status.mode == seeky_core::GovernorMode::Paused || pauses[index].is_some() {
             flush_commit(inner, lane, &mut in_flight_commit);
             fast_prefetch.1.clear();
-            if inner
-                .governor
-                .lane_has_pause(lane, seeky_core::PauseReason::MemoryPressure)
+            let mut resumed_now = false;
+            if lane == Lane::Semantic
+                && inner
+                    .governor
+                    .lane_has_pause(lane, seeky_core::PauseReason::MemoryPressure)
             {
-                inner.executor.on_memory_pressure(lane);
+                loop {
+                    let snap = inner.memory.snapshot();
+                    match inner
+                        .governor
+                        .memory_pressure_step(snap, inner.control.query_active())
+                    {
+                        super::governor::MemoryPressureAction::Relieve(stage) => {
+                            let before_rss_mb = snap.process_used_bytes / (1024 * 1024);
+                            inner.executor.on_memory_pressure_stage(lane, stage);
+                            let after = inner.memory.snapshot();
+                            let after_rss_mb = after.process_used_bytes / (1024 * 1024);
+                            let freed_mb = before_rss_mb.saturating_sub(after_rss_mb);
+                            let host_avail_mb = after.host_available_bytes / (1024 * 1024);
+                            tracing::info!(
+                                target: "seeky_engine::diagnostics",
+                                event = "memory_pressure.relief",
+                                stage = stage.as_str(),
+                                before_rss_mb,
+                                after_rss_mb,
+                                freed_mb,
+                                host_avail_mb,
+                                "memory pressure relief stage executed"
+                            );
+                        }
+                        super::governor::MemoryPressureAction::ResumeRecovered => {
+                            let rss_mb = snap.process_used_bytes / (1024 * 1024);
+                            let host_avail_mb = snap.host_available_bytes / (1024 * 1024);
+                            tracing::info!(
+                                target: "seeky_engine::diagnostics",
+                                event = "memory_pressure.resumed",
+                                reason = "recovered",
+                                rss_mb,
+                                host_avail_mb,
+                                batch_scale = inner.governor.indexing_batch_scale(),
+                                "memory pressure recovered after relief"
+                            );
+                            resumed_now = true;
+                            break;
+                        }
+                        super::governor::MemoryPressureAction::ResumeCrawl => {
+                            let rss_mb = snap.process_used_bytes / (1024 * 1024);
+                            let host_avail_mb = snap.host_available_bytes / (1024 * 1024);
+                            tracing::info!(
+                                target: "seeky_engine::diagnostics",
+                                event = "memory_pressure.resumed",
+                                reason = "crawl_cooldown",
+                                rss_mb,
+                                host_avail_mb,
+                                batch_scale = inner.governor.indexing_batch_scale(),
+                                "memory pressure cooldown expired; granting crawl micro-window"
+                            );
+                            resumed_now = true;
+                            break;
+                        }
+                        super::governor::MemoryPressureAction::WaitCooldown
+                        | super::governor::MemoryPressureAction::NotPaused => {
+                            break;
+                        }
+                    }
+                }
+            }
+            if resumed_now {
+                continue;
             }
             inner.executor.on_idle(lane);
             inner
@@ -1851,6 +1941,12 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
             meters[index].start(inner.clock.now_ms());
         }
         run_job(inner, lane, &job, &mut in_flight_commit);
+        if lane == Lane::Semantic && inner.governor.is_crawl_mode() {
+            flush_commit(inner, lane, &mut in_flight_commit);
+            inner
+                .governor
+                .note_indexing_window_completed_snapshot(inner.memory.snapshot());
+        }
     }
 }
 
@@ -3470,6 +3566,247 @@ mod tests {
         scheduler.shutdown(Duration::from_secs(2));
         store.shutdown()?;
         Ok(())
+    }
+
+    // SPEC-0007-R55, ADR-0071: even when the memory gauge stays permanently
+    // above the ceiling after all 3 relief stages, the scheduler automatically
+    // resumes in crawl mode on the injected clock and settles the job without
+    // any user action or restart.
+    #[test]
+    fn memory_pressure_resumes_automatically_in_crawl_mode_when_floor_stays_high()
+    -> seeky_store::Result<()> {
+        let dir = TestDir::new("memory-pressure-crawl-resume").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.0.clone()),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("root");
+        std::fs::create_dir_all(&root_path).unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                root_id,
+                rel_path: RelPath("stuck.txt".into()),
+                lane: Lane::Semantic,
+                trigger: JobTrigger::BulkScan,
+                priority: 10,
+                generation: GenerationId(1),
+                enqueued_at_ms: 1_000,
+            }]))?
+            .wait()?;
+
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        // Permanently pinned 256 MB above ceiling (relief does NOT lower it).
+        let gauge = Arc::new(AtomicU64::new(ceiling + 256 * 1024 * 1024));
+        let executor = Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None));
+        let control = Control::new();
+        let events = Arc::new(EventBus::default());
+        let fake_clock = Arc::new(FakeClock::new(1_000));
+        let clock: Arc<dyn Clock> = fake_clock.clone();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            code_indexing.clone(),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor.clone(),
+            executor.clone(),
+            events,
+            control,
+            clock,
+            SchedulerConfig {
+                poll_ms: 5,
+                ..SchedulerConfig::default()
+            },
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(FakeMemory(Arc::clone(&gauge))),
+            reconcile,
+        );
+        scheduler.start_threads(|| {});
+
+        // Wait until Stage 1 relief has fired and the lane is parked in cooldown.
+        assert!(wait_until(|| executor
+            .pressure_calls
+            .load(Ordering::SeqCst)
+            >= 1));
+        assert_eq!(executor.calls(), 0, "parked during initial cooldown");
+
+        // Advance injected clock past the 5 s cooldown -> crawl mode resumes
+        // automatically without any user action.
+        fake_clock.advance(crate::indexing::governor::INITIAL_PRESSURE_COOLDOWN_MS);
+        assert!(wait_until(|| scheduler.status().lanes[1].pending == 0));
+        assert_eq!(executor.calls(), 1);
+
+        scheduler.shutdown(Duration::from_secs(2));
+        store.shutdown()?;
+        Ok(())
+    }
+
+    // SPEC-0007-R55, ADR-0071: a multi-job semantic backlog drains to 100%
+    // under a permanent ceiling violation without user intervention while the
+    // fast lane remains completely unblocked.
+    #[test]
+    fn crawl_mode_drains_backlog_under_permanent_ceiling_violation_without_user_action()
+    -> seeky_store::Result<()> {
+        let dir = TestDir::new("memory-pressure-crawl-drain").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.0.clone()),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("root");
+        std::fs::create_dir_all(&root_path).unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        let jobs = vec![
+            NewJob {
+                root_id: root_id.clone(),
+                rel_path: RelPath("fast-1.txt".into()),
+                lane: Lane::Fast,
+                trigger: JobTrigger::BulkScan,
+                priority: 10,
+                generation: GenerationId(0),
+                enqueued_at_ms: 1_000,
+            },
+            NewJob {
+                root_id: root_id.clone(),
+                rel_path: RelPath("sem-1.txt".into()),
+                lane: Lane::Semantic,
+                trigger: JobTrigger::BulkScan,
+                priority: 10,
+                generation: GenerationId(1),
+                enqueued_at_ms: 1_000,
+            },
+            NewJob {
+                root_id: root_id.clone(),
+                rel_path: RelPath("sem-2.txt".into()),
+                lane: Lane::Semantic,
+                trigger: JobTrigger::BulkScan,
+                priority: 10,
+                generation: GenerationId(1),
+                enqueued_at_ms: 1_000,
+            },
+            NewJob {
+                root_id,
+                rel_path: RelPath("sem-3.txt".into()),
+                lane: Lane::Semantic,
+                trigger: JobTrigger::BulkScan,
+                priority: 10,
+                generation: GenerationId(1),
+                enqueued_at_ms: 1_000,
+            },
+        ];
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(jobs))?
+            .wait()?;
+
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        let gauge = Arc::new(AtomicU64::new(ceiling + 512 * 1024 * 1024));
+        let executor = Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None));
+        let control = Control::new();
+        let events = Arc::new(EventBus::default());
+        let fake_clock = Arc::new(FakeClock::new(1_000));
+        let clock: Arc<dyn Clock> = fake_clock.clone();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            code_indexing.clone(),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor.clone(),
+            executor.clone(),
+            events,
+            control,
+            clock,
+            SchedulerConfig {
+                poll_ms: 5,
+                ..SchedulerConfig::default()
+            },
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(FakeMemory(Arc::clone(&gauge))),
+            reconcile,
+        );
+        scheduler.start_threads(|| {});
+
+        // Fast lane drains immediately even while semantic lane is under pressure.
+        assert!(wait_until(|| scheduler.status().lanes[0].pending == 0));
+
+        // Advancing the injected clock once the lane re-parks drains all 3
+        // semantic jobs automatically.
+        for expected in 2..=4 {
+            assert!(wait_until(|| {
+                governor.lane_has_pause(Lane::Semantic, seeky_core::PauseReason::MemoryPressure)
+            }));
+            fake_clock.advance(crate::indexing::governor::MAX_PRESSURE_COOLDOWN_MS);
+            assert!(
+                wait_until(|| executor.calls() >= expected),
+                "semantic job {expected} must settle via crawl mode without user action"
+            );
+        }
+        assert!(wait_until(|| scheduler.status().lanes[1].pending == 0));
+        assert_eq!(executor.calls(), 4);
+
+        scheduler.shutdown(Duration::from_secs(2));
+        store.shutdown()?;
+        Ok(())
+    }
+
+    // SPEC-0017, ADR-0071: memory_pressure.* diagnostic events carry only
+    // counts, MB, stage, and reason — never user paths or document content.
+    #[test]
+    fn memory_pressure_events_emit_redacted_diagnostics() {
+        let stage = crate::indexing::PressureReliefStage::IndexingAndStore;
+        assert_eq!(stage.as_str(), "stage1_indexing_store");
+        assert_eq!(
+            crate::indexing::PressureReliefStage::RerankerAndTrim.as_str(),
+            "stage2_reranker_trim"
+        );
+        assert_eq!(
+            crate::indexing::PressureReliefStage::IdleEmbedderAndTrim.as_str(),
+            "stage3_idle_embedder_trim"
+        );
     }
 
     // SPEC-0007-R50: a pressure pause calls the relief hook; the gauge falls

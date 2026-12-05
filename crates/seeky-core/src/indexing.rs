@@ -701,18 +701,55 @@ impl Default for GovernorCeilings {
 }
 
 impl GovernorCeilings {
-    /// The R3 budget used when `memory_ceiling_bytes` is `0` (1.75 GB peak,
-    /// ADR-0064).
+    /// The R3 budget and dynamic-ceiling floor (1.75 GB decimal, ADR-0064 /
+    /// ADR-0071).
     pub const R3_BUDGET_BYTES: u64 = 1_750_000_000;
+    /// Upper cap for the dynamic host-RAM process ceiling (16 GB decimal,
+    /// ADR-0071).
+    pub const MAX_DYNAMIC_MEMORY_CEILING_BYTES: u64 = 16_000_000_000;
+    /// Minimum host available-RAM reserve below which protective pressure
+    /// activates (512 MiB, ADR-0071).
+    pub const MIN_HOST_AVAILABLE_RESERVE_BYTES: u64 = 512 * 1024 * 1024;
+    /// Maximum host available-RAM reserve (2 GiB, ADR-0071).
+    pub const MAX_HOST_AVAILABLE_RESERVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-    /// The ceiling in force.
+    /// The ceiling in force when host total physical RAM is unknown (`0`).
     #[must_use]
     pub fn effective_memory_ceiling(self) -> u64 {
-        if self.memory_ceiling_bytes == 0 {
-            Self::R3_BUDGET_BYTES
-        } else {
-            self.memory_ceiling_bytes
+        self.effective_memory_ceiling_for(0)
+    }
+
+    /// The ceiling in force for a host with `host_total_bytes` of installed
+    /// physical RAM (ADR-0071, SPEC-0007-R31).
+    ///
+    /// An explicit non-zero `memory_ceiling_bytes` always wins (for tests and
+    /// benchmarks). Otherwise `1.75 GB` is the floor and the ceiling scales to
+    /// `25%` of host RAM capped at `16 GB`.
+    #[must_use]
+    pub fn effective_memory_ceiling_for(self, host_total_bytes: u64) -> u64 {
+        if self.memory_ceiling_bytes != 0 {
+            return self.memory_ceiling_bytes;
         }
+        if host_total_bytes == 0 {
+            return Self::R3_BUDGET_BYTES;
+        }
+        (host_total_bytes / 4).clamp(
+            Self::R3_BUDGET_BYTES,
+            Self::MAX_DYNAMIC_MEMORY_CEILING_BYTES,
+        )
+    }
+
+    /// Host available-RAM reserve below which protective memory pressure
+    /// activates regardless of process RSS (ADR-0071, SPEC-0007-R31).
+    #[must_use]
+    pub fn host_available_reserve_bytes(host_total_bytes: u64) -> u64 {
+        if host_total_bytes == 0 {
+            return Self::MIN_HOST_AVAILABLE_RESERVE_BYTES;
+        }
+        (host_total_bytes / 10).clamp(
+            Self::MIN_HOST_AVAILABLE_RESERVE_BYTES,
+            Self::MAX_HOST_AVAILABLE_RESERVE_BYTES,
+        )
     }
 }
 
@@ -1389,6 +1426,62 @@ mod tests {
             }
             .effective_memory_ceiling(),
             42
+        );
+    }
+
+    // SPEC-0007-R31, ADR-0071
+    #[test]
+    fn dynamic_memory_ceiling_scales_with_host_ram_and_respects_floor_and_cap() {
+        let default = GovernorCeilings::default();
+        // Unknown or < 7 GB stays at the 1.75 GB floor.
+        assert_eq!(default.effective_memory_ceiling_for(0), 1_750_000_000);
+        assert_eq!(
+            default.effective_memory_ceiling_for(4_000_000_000),
+            1_750_000_000
+        );
+        // 8 GB -> 2.0 GB, 16 GB -> 4.0 GB, 32 GB -> 8.0 GB, 64 GB -> 16.0 GB.
+        assert_eq!(
+            default.effective_memory_ceiling_for(8_000_000_000),
+            2_000_000_000
+        );
+        assert_eq!(
+            default.effective_memory_ceiling_for(16_000_000_000),
+            4_000_000_000
+        );
+        assert_eq!(
+            default.effective_memory_ceiling_for(32_000_000_000),
+            8_000_000_000
+        );
+        assert_eq!(
+            default.effective_memory_ceiling_for(64_000_000_000),
+            16_000_000_000
+        );
+        // 128 GB caps at 16.0 GB.
+        assert_eq!(
+            default.effective_memory_ceiling_for(128_000_000_000),
+            16_000_000_000
+        );
+        // Explicit override always wins regardless of host RAM.
+        let explicit = GovernorCeilings {
+            memory_ceiling_bytes: 999_000_000,
+            ..GovernorCeilings::default()
+        };
+        assert_eq!(
+            explicit.effective_memory_ceiling_for(64_000_000_000),
+            999_000_000
+        );
+        // Host available reserve scales 10%, clamped to [512 MiB, 2 GiB].
+        assert_eq!(
+            GovernorCeilings::host_available_reserve_bytes(4 * 1024 * 1024 * 1024),
+            512 * 1024 * 1024
+        );
+        assert_eq!(
+            GovernorCeilings::host_available_reserve_bytes(16 * 1024 * 1024 * 1024),
+            (16 * 1024 * 1024 * 1024) / 10
+        );
+        assert_eq!(
+            GovernorCeilings::host_available_reserve_bytes(64 * 1024 * 1024 * 1024),
+            2 * 1024 * 1024 * 1024
         );
     }
 

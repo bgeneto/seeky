@@ -235,3 +235,64 @@ fn absent_pack_keeps_the_refined_ordering() -> TestResult {
     engine.shutdown()?;
     Ok(())
 }
+
+// SPEC-0010-R48, ADR-0071
+#[test]
+fn reranker_stays_unloaded_at_startup_and_reloads_after_pressure_release() -> TestResult {
+    let test_dir = TestDir::new("rerank-lazy-release")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus, "doc-0.txt", &format!("{NEEDLE} body"))?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.set_reranking_enabled(true)?;
+    engine.activate_installed_reranker();
+    // Startup activation never eagerly loads a reranker into RAM.
+    assert!(
+        !engine.release_idle_reranker(),
+        "no reranker session should be resident after startup activation"
+    );
+
+    // Once a reranker is loaded, Stage 2 pressure release frees it idempotently.
+    let mut cache = RerankerCache::new(RerankPackConfig::new(test_dir.join("pack")));
+    let status = cache.ensure(true, &FailingPackLoader);
+    engine.set_reranker_for_test(status.instance());
+    assert!(
+        engine.release_idle_reranker(),
+        "first pressure release must drop the loaded reranker"
+    );
+    assert!(
+        !engine.release_idle_reranker(),
+        "second pressure release must be an idempotent no-op"
+    );
+    // Cache reload after invalidation works cleanly.
+    cache.invalidate();
+    let reloaded = cache.ensure(true, &FailingPackLoader);
+    assert!(reloaded.is_ready());
+    assert_eq!(cache.loads(), 2);
+
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0010-R45, SPEC-0010-R48, ADR-0071
+#[test]
+fn reranker_lazy_load_never_blocks_instant_or_refined_search() -> TestResult {
+    let test_dir = TestDir::new("rerank-lazy-nonblocking")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus, "doc-0.txt", &format!("{NEEDLE} body"))?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.set_reranking_enabled(true)?;
+    engine.index_path(&corpus)?;
+    engine.activate_installed_reranker();
+
+    // Progressive search completes Instant + Refined immediately even while
+    // no reranker is loaded in RAM.
+    let ranked = engine.search_ranked(&request("needle", 3), &options())?;
+    assert!(!ranked.ranking.hits.is_empty());
+    assert!(matches!(
+        ranked.ranking.rerank,
+        RerankOutcome::Skipped { .. }
+    ));
+
+    engine.shutdown()?;
+    Ok(())
+}
