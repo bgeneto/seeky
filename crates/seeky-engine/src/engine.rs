@@ -898,7 +898,9 @@ fn install_ocr_engine(state: &Arc<Inner>, engine: Arc<dyn seeky_core::OcrEngine>
     });
     let count = state
         .scheduler
-        .reenqueue_ocr_candidates(active)
+        .reenqueue_ocr_candidates(active, |rel_path| {
+            state.ocr.supports_path(Path::new(rel_path))
+        })
         .map_err(|error| EngineError::Internal(indexer_error_label(&error)))?;
     state.control.wake();
     Ok(count)
@@ -3175,7 +3177,19 @@ impl Engine {
                 .map_err(|_| internal!("ranking config lock poisoned"))?;
             ranking.rerank.enabled = enabled;
         }
-        register_reranker_pack(&self.inner);
+        if enabled {
+            // Explicit user opt-in loads the installed reranker immediately so
+            // an immediate re-search after toggling the switch runs the
+            // Reranked stage instead of skipping it during background warm-up.
+            install_reranker(&self.inner);
+            if let Ok(clock) = self.inner.clock.read() {
+                self.inner
+                    .reranker_last_used_ms
+                    .store(clock.now_ms(), Ordering::Relaxed);
+            }
+        } else {
+            register_reranker_pack(&self.inner);
+        }
         Ok(enabled)
     }
 
