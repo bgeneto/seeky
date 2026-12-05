@@ -1,17 +1,17 @@
 # Dynamic host-RAM memory budget, footprint reduction, escalating relief, and guaranteed indexing liveness
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** llm:gemini-4-neon
+- **Approved:** maintainer, 2026-12-05
 - **Updated:** 2026-12-05
 - **Branch:** `plan/2026-12-05-memory-footprint-and-pressure-liveness`
-- **Records:** new ADR-0071 (supersedes ADR-0064 decisions 2, 3, and 5 and decouples the runtime memory ceiling from the `R3` benchmark gate: `1.75 GB` becomes the **floor**, while the runtime ceiling scales dynamically with host RAM plus an available-RAM pressure guard); SPEC-0001 §5.3 (`unsafe` audit for `GlobalMemoryStatusEx` in `seeky-engine` and OS working-set/heap trim); SPEC-0005-R31 (shared `PrepackedWeights` and per-run ORT arena shrinkage); SPEC-0007-R31/R50 amendments and new SPEC-0007-R53 (dynamic host-RAM ceiling, 3-stage escalating relief, and bounded-cooldown crawl-mode liveness guarantee); SPEC-0010-R48 note (lazy/pressure-releasable reranker); SPEC-0017 (`memory_pressure.*` redacted diagnostic events).
+- **Records:** new ADR-0071 (supersedes ADR-0064 decisions 2, 3, and 5 and decouples the runtime memory ceiling from the `R3` benchmark gate: `1.75 GB` becomes the **floor**, while the runtime ceiling scales dynamically with host RAM plus an available-RAM pressure guard); SPEC-0001 §5.3 (`unsafe` audit for `GlobalMemoryStatusEx` in `seeky-engine` and OS working-set/heap trim); SPEC-0005-R31 (shared `PrepackedWeights` and per-run ORT arena shrinkage); SPEC-0007-R31/R50 amendments and new SPEC-0007-R55 (dynamic host-RAM ceiling, 3-stage escalating relief, and bounded-cooldown crawl-mode liveness guarantee); SPEC-0010-R48 note (lazy/pressure-releasable reranker); SPEC-0017 (`memory_pressure.*` redacted diagnostic events).
 
 ## Current state
 
-- **Next:** Review and approve this draft plan (maintainer or delegated reviewer under ADR-0029), then begin S1.1 (write ADR-0071 and amend SPEC-0001, SPEC-0005, SPEC-0007, SPEC-0010, and SPEC-0017).
+- **Next:** S1.2: amend SPEC-0001, SPEC-0005, SPEC-0007, SPEC-0010, and SPEC-0017 to match ADR-0071.
 - **Work in progress:** none
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
+- **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** Branch `plan/2026-12-05-lexical-query-pruning-and-nfc` is currently active in parallel and modifies `crates/seeky-store/src/{reader.rs, writer.rs, lib.rs}` and `docs/specs/SPEC-0010-ranking-pipeline.md`. Sequence S2.3 and the shared spec/ADR index updates cleanly around that PR (rebase onto `main` after it merges) to avoid merge conflicts. Keep `READER_MMAP_BYTES = 1 GiB` intact (`2026-12-05-sota-vector-and-storage-engine` S2.5 / ADR-0066). Do **not** switch Windows process sampling to `PrivateUsage`: live measurements on release build `b8d3986` proved `PrivateUsage` is ~3.38 GiB under WebGPU/D3D12 (more than 2× WorkingSet) due to Dawn/D3D12 virtual staging pools. Keep `R3 ≤ 1.75 GB` strictly as the CPU-only `sdc-m` benchmark gate and the **floor** of the dynamic runtime ceiling — never throttle or pause a 16–64 GB workstation at 1.75 GB.
 
 ## Context and goal
@@ -43,7 +43,7 @@ Field testing on release build `b8d3986` (after PR #180 / ADR-0064 and PR #182 m
 
 - **In scope:**
   - New **ADR-0071** superseding ADR-0064 decisions 2, 3, and 5 (decoupling the dynamic host-RAM runtime ceiling from the `R3 = 1.75 GB` CPU `sdc-m` benchmark gate; preserving full-speed non-bypass and no user-facing memory-override escape hatch).
-  - Spec updates: `SPEC-0001 §5.3`, `SPEC-0005-R31`, `SPEC-0007-R31/R50`, new `SPEC-0007-R53`, `SPEC-0010-R48`, and `SPEC-0017`.
+  - Spec updates: `SPEC-0001 §5.3`, `SPEC-0005-R31`, `SPEC-0007-R31/R50`, new `SPEC-0007-R55`, `SPEC-0010-R48`, and `SPEC-0017`.
   - Dynamic host-RAM memory ceiling computation (`max(1.75 GB floor, min(25% of host total RAM, 16 GB cap))`) + host available-RAM low-memory guard (`avail < min(10% of total RAM, 2.0 GB)` floored at `512 MB`, recovering at `1.5×` reserve). Explicit `memory_ceiling_bytes > 0` continues to override for tests and benchmarks.
   - Shared `ort::PrepackedWeights` between `query` and `indexing` sessions of `OrtTextEmbedder` (including lazy rebuilds).
   - Per-run ORT arena shrinkage (`RunOptions::set("memory.enable_memory_arena_shrinkage", ...)`) on indexing runs when soft pressure (`> 80%` of the dynamic ceiling or low host available RAM) or latch is active, plus benchmark evaluation of `CPUExecutionProvider.use_arena = 0` on indexing sessions.
@@ -147,11 +147,11 @@ Even on a heavily loaded 8 GB laptop where all 3 relief stages still leave press
 
 ### Wave 1 — ADR-0071 and Spec Amendments
 
-- [ ] S1.1 Write and get accepted **ADR-0071** (*Dynamic host-RAM memory budget, footprint reduction, escalating relief, and guaranteed indexing liveness*, superseding ADR-0064 decisions 2, 3, and 5 and decoupling runtime ceilings from the `R3 = 1.75 GB` benchmark floor); update `docs/adr/0064-memory-pressure-relief.md` status line and `docs/adr/README.md`.
-- [ ] S1.2 Amend `SPEC-0001` (§5.3 `unsafe` audit for `GlobalMemoryStatusEx` in `seeky-engine` and `trim_process_memory`), `SPEC-0005` (R31 shared `PrepackedWeights` and per-run arena shrinkage), `SPEC-0007` (R31 dynamic host-RAM ceiling with 1.75 GB floor + available-RAM guard, R50 escalating 3-stage relief, new R53 bounded-cooldown crawl-mode liveness invariant, §6.1 named tests), `SPEC-0010` (R48 lazy/pressure-releasable reranker note), and `SPEC-0017` (`memory_pressure.*` redacted diagnostic events); update `docs/specs/README.md`.
+- [x] S1.1 Write and get accepted **ADR-0071** (*Dynamic host-RAM memory budget, footprint reduction, escalating relief, and guaranteed indexing liveness*, superseding ADR-0064 decisions 2, 3, and 5 and decoupling runtime ceilings from the `R3 = 1.75 GB` benchmark floor); update `docs/adr/0064-memory-pressure-relief.md` status line and `docs/adr/README.md`.
+- [ ] S1.2 Amend `SPEC-0001` (§5.3 `unsafe` audit for `GlobalMemoryStatusEx` in `seeky-engine` and `trim_process_memory`), `SPEC-0005` (R31 shared `PrepackedWeights` and per-run arena shrinkage), `SPEC-0007` (R31 dynamic host-RAM ceiling with 1.75 GB floor + available-RAM guard, R50 escalating 3-stage relief, new R55 bounded-cooldown crawl-mode liveness invariant, §6.1 named tests), `SPEC-0010` (R48 lazy/pressure-releasable reranker note), and `SPEC-0017` (`memory_pressure.*` redacted diagnostic events); update `docs/specs/README.md`.
 
 **Acceptance:** ADR-0071 accepted (maintainer or delegated ADR-0029 reviewer); all amended specs consistent with each other and ADR-0071; `python tools/spec-tests/spec_tests.py --check` and `python tools/plan-status/plan_status.py --check` pass.
-**Tests:** Spec/plan validator checks (`spec_tests.py --check`, `plan_status.py --check`); new requirement R53 recorded as Open until Wave 4 implements its named tests.
+**Tests:** Spec/plan validator checks (`spec_tests.py --check`, `plan_status.py --check`); new requirement R55 recorded as Open until Wave 4 implements its named tests.
 
 ### Wave 2 — Real Memory Footprint Reduction (`seeky-infer`, `seeky-store`, `seeky-engine`)
 
@@ -187,23 +187,23 @@ Even on a heavily loaded 8 GB laptop where all 3 relief stages still leave press
 - [ ] S4.2 Wire `memory.snapshot()`, `governor.memory_pressure_step`, and crawl-window batch clamping into `Scheduler::lane_loop` (`crates/seeky-engine/src/indexing/scheduler.rs`) and `FileLaneExecutor::semantic_windows_batch` (`crates/seeky-engine/src/indexing/lanes.rs`), emitting redacted `memory_pressure.entered`, `memory_pressure.relief`, and `memory_pressure.resumed` tracing events (`SPEC-0017`).
 - [ ] S4.3 Add end-to-end deterministic liveness tests, dynamic-ceiling table tests, property tests, and telemetry redaction tests proving: (a) a 64 GB host never throttles or pauses at 1.75–3.5 GB RSS while available RAM is healthy, (b) low host available RAM triggers protective relief even below process ceiling, and (c) even under a permanently elevated memory floor (`used_bytes > ceiling` forever), the semantic lane automatically drains 100% of pending jobs via crawl windows without user action while fast-lane indexing and search remain unblocked.
 
-**Acceptance:** All SPEC-0007-R31/R50/R53 tests pass deterministically under `FakeClock` (zero real sleeps); property test confirms zero absorbing deadlock states; redacted telemetry contains zero paths or document content.
+**Acceptance:** All SPEC-0007-R31/R50/R55 tests pass deterministically under `FakeClock` (zero real sleeps); property test confirms zero absorbing deadlock states; redacted telemetry contains zero paths or document content.
 **Tests:** Written first:
 - `dynamic_memory_ceiling_scales_with_host_ram_and_respects_floor_and_cap` (unit, `seeky-core`, SPEC-0007-R31)
 - `high_ram_host_never_pauses_at_floor_when_available_ram_is_healthy` (unit, `governor.rs`, SPEC-0007-R31)
 - `low_host_available_ram_triggers_and_recovers_memory_pressure` (unit, `governor.rs`, SPEC-0007-R31)
 - `memory_pressure_escalates_stages_only_until_recovered` (unit, `governor.rs` / `scheduler.rs`, SPEC-0007-R50)
-- `memory_pressure_resumes_automatically_in_crawl_mode_when_floor_stays_high` (integration, `scheduler.rs`, SPEC-0007-R53)
-- `crawl_mode_clamps_batch_caps_and_releases_between_windows` (unit, `governor.rs` / `lanes.rs`, SPEC-0007-R53)
-- `crawl_mode_drains_backlog_under_permanent_ceiling_violation_without_user_action` (integration, `scheduler.rs`, SPEC-0007-R53)
-- `crawl_mode_resets_backoff_once_memory_recovers` (unit, `governor.rs`, SPEC-0007-R53)
-- `governor_memory_state_machine_never_deadlocks` (proptest, `governor.rs`, SPEC-0007-R53)
+- `memory_pressure_resumes_automatically_in_crawl_mode_when_floor_stays_high` (integration, `scheduler.rs`, SPEC-0007-R55)
+- `crawl_mode_clamps_batch_caps_and_releases_between_windows` (unit, `governor.rs` / `lanes.rs`, SPEC-0007-R55)
+- `crawl_mode_drains_backlog_under_permanent_ceiling_violation_without_user_action` (integration, `scheduler.rs`, SPEC-0007-R55)
+- `crawl_mode_resets_backoff_once_memory_recovers` (unit, `governor.rs`, SPEC-0007-R55)
+- `governor_memory_state_machine_never_deadlocks` (proptest, `governor.rs`, SPEC-0007-R55)
 - `memory_pressure_events_emit_redacted_diagnostics` (unit, `scheduler.rs`, SPEC-0017)
 
 ### Wave 5 — Benchmark Verification, Green Suite, and Closeout
 
 - [ ] S5.1 Run `seeky-bench perf` (`sdc-s` / `sdc-m`, CPU-only and WebGPU arm where provisioned) measuring R1 idle RSS, R3 peak RSS (verifying `≤ 1.75 GB` on CPU `sdc-m`), I3 indexing throughput, S1/S2/S5/S6 search latencies, pressure relief counts, and `CPUExecutionProvider.use_arena = 0` ablation; commit report at `docs/benchmarks/results/2026-12-05-memory-footprint-and-pressure-liveness/report.md`.
-- [ ] S5.2 Run the full `AGENTS.md §5` hardware-free green suite (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy --workspace --all-targets --features hw-tests -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, frontend build/unit/theme/i18n checks), mark SPEC-0007-R53 Implemented, update `CHANGELOG.md` under `Unreleased`, queue live-corpus desktop verification in `docs/plans/maintainer-queue.md`, and set plan status to `done`.
+- [ ] S5.2 Run the full `AGENTS.md §5` hardware-free green suite (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy --workspace --all-targets --features hw-tests -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, frontend build/unit/theme/i18n checks), mark SPEC-0007-R55 Implemented, update `CHANGELOG.md` under `Unreleased`, queue live-corpus desktop verification in `docs/plans/maintainer-queue.md`, and set plan status to `done`.
 
 **Acceptance:** Every `AGENTS.md §5` check green; benchmark report committed with paired CIs proving R1/R3/I3/S1/S2/S5/S6 compliance (or documenting any tradeoff explicitly per §4.5); zero personal data or paths in diff.
 **Tests:** Full workspace suite + `seeky-bench perf` report (`docs/benchmarks/results/2026-12-05-memory-footprint-and-pressure-liveness/report.md`).
@@ -216,7 +216,7 @@ Even on a heavily loaded 8 GB laptop where all 3 relief stages still leave press
   - `docs/adr/README.md` (shared — update on merge if parallel PR active)
   - `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (§5.3)
   - `docs/specs/SPEC-0005-model-manifest-and-ort-adapter.md` (R31)
-  - `docs/specs/SPEC-0007-indexing-pipeline.md` (R31, R50, R53, §5.8, §6.1)
+  - `docs/specs/SPEC-0007-indexing-pipeline.md` (R31, R50, R55, §5.8, §6.1)
   - `docs/specs/SPEC-0010-ranking-pipeline.md` (R48 note — coordinate with `2026-12-05-lexical-query-pruning-and-nfc`)
   - `docs/specs/SPEC-0017-local-diagnostics-and-logging.md` (`memory_pressure.*` events)
   - `docs/specs/README.md` (shared)
@@ -255,3 +255,4 @@ Even on a heavily loaded 8 GB laptop where all 3 relief stages still leave press
 ## Log
 
 - 2026-12-05 — llm:gemini-4-neon — plan written from live release `b8d3986` forensic log and process memory telemetry; updated to keep `1 GiB` SQLite reader mmap intact and scale the runtime memory ceiling dynamically from host RAM with `1.75 GB` as the floor.
+- 2026-12-05 — llm:gemini-4-neon — approved by maintainer; S1.1 completed (ADR-0071 written and indexed, ADR-0064 status updated, R53 renumbered to R55 because SPEC-0007 already uses R53/R54 for ADR-0066). Next: S1.2.

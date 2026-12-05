@@ -1,6 +1,6 @@
 # ADR-0064 — Memory-pressure relief and the R3 budget at 1.75 GB
 
-- **Status:** Accepted (delegated: llm:deepseek-v4.1-flash-fast@revision-unavailable, 2026-12-05, ADR-0029; same-model-family limitation recorded)
+- **Status:** Accepted (delegated: llm:deepseek-v4.1-flash-fast@revision-unavailable, 2026-12-05, ADR-0029; same-model-family limitation recorded) — decisions 2, 3, and 5 and runtime-ceiling coupling superseded by [ADR-0071](0071-memory-footprint-and-pressure-liveness.md); R3 at 1.75 GB (benchmark gate), full-speed non-bypass, and no-override rule remain binding
 - **Date:** 2026-12-05
 - **Related:** [ADR-0040](0040-locked-budgets-v1.md) (supersedes its R3 value
   only), [ADR-0062](0062-installer-budget-200-mb.md) (the same decimal-budget
