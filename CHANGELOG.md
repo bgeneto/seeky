@@ -33,6 +33,18 @@ lines, the oldest released versions move to
 
 ### Changed
 
+- The store now uses the compact v11 format: 8 KiB pages, incremental vacuum,
+  an `f16le` embedding cache, zstd-compressed passages, contentless-delete FTS5,
+  and no duplicate `file_contents`; pre-release stores below v11 are quarantined
+  and recreated ([ADR-0066](docs/adr/0066-compact-sqlite-v11-storage.md)).
+- Dense search runs on the external memory-mapped `flat-int8-mmap` backend with
+  per-vector int8 codes and exact `f16le` rescoring, replacing the SQLite exact
+  scan as the default ([ADR-0067](docs/adr/0067-mmap-int8-flat-vector-backend.md)).
+- The structure-aware `384/48` chunker and heading-path embedding input are
+  implemented and selectable through `SEEKY_CHUNK_PROFILE`; the deployed default
+  stays the PoC `1200/200` window until the bake-off and smoke gate pass
+  ([ADR-0068](docs/adr/0068-structure-aware-chunking-default.md),
+  [ADR-0069](docs/adr/0069-defer-structure-chunking-default.md)).
 - Development is now plan-driven: substantial changes start from an
   approved plan in `docs/plans/`, recorded step by step so any agent can
   resume it ([ADR-0059](docs/adr/0059-plan-driven-change-process.md)).
@@ -41,6 +53,12 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- The external vector index now compacts at 16 segments, reuses one mmap
+  snapshot per manifest, publishes the manifest before removing old payloads,
+  and streams compaction/rebuild instead of buffering the corpus. Outbox
+  lookups are batched, `busy_timeout` is set, and `DiskFull` stays typed.
+- History deletion rewrites only the small `search_history` table under
+  `secure_delete` instead of vacuuming the whole corpus database at shutdown.
 - Indexing recovers from memory pressure without a restart: the text indexing
   session and any loaded OCR session are released at the pause boundary and
   rebuilt lazily, while the indexing batch caps halve in a latched 80/70 band.

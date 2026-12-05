@@ -216,6 +216,20 @@ pub enum WriteCommand {
         /// Absolute paths that still exist.
         keep: Vec<PathBuf>,
     },
+    /// Return up to `pages` freelist pages to the filesystem (SPEC-0007-R54).
+    /// Issued by idle maintenance after a cache-orphan sweep or generation GC;
+    /// `auto_vacuum = INCREMENTAL` is set when a v11 database is created.
+    IncrementalVacuum {
+        /// Maximum pages to release in this bounded step.
+        pages: u32,
+    },
+    /// Rebuild every in-SQLite contentless FTS5 instance from the compressed
+    /// passages (SPEC-0006-R23/R42). Used by recovery and tests.
+    RebuildLexical,
+    /// Rebuild every invalid external vector instance from SQLite and mark it
+    /// ready again (SPEC-0006-R19). The engine calls this after a checksum or
+    /// presence failure.
+    RebuildInvalidExternal,
 }
 
 impl WriteCommand {
@@ -480,6 +494,25 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
     if batch.is_empty() {
         return;
     }
+    // `PRAGMA incremental_vacuum` only releases pages outside a write
+    // transaction, so it is a standalone command rather than part of a batch
+    // (SPEC-0007-R54). It changes no data and does not advance `commit_seq`.
+    let (vacuum, batch): (Vec<_>, Vec<_>) = batch
+        .into_iter()
+        .partition(|flight| matches!(flight.command, WriteCommand::IncrementalVacuum { .. }));
+    for flight in vacuum {
+        let outcome = if let WriteCommand::IncrementalVacuum { pages } = &flight.command {
+            incremental_vacuum(&state.conn, *pages)
+        } else {
+            Ok(())
+        };
+        let _ = flight
+            .reply
+            .send(outcome.map(|()| ChangeSeq(state.commit_seq)));
+    }
+    if batch.is_empty() {
+        return;
+    }
     let span = tracing::info_span!(
         "store.write_batch",
         commands = batch.len(),
@@ -679,6 +712,7 @@ fn commit_batch(
     } else {
         (None, BTreeMap::new())
     };
+    let previous_seq = state.commit_seq;
     crate::schema::write_commit_seq(&state.conn, new_seq.0)?;
     for (instance_id, unit_kind, unit_id, op) in outbox {
         state
@@ -707,6 +741,24 @@ fn commit_batch(
             .map_err(sqlite_to_store_error)?;
         update_applied
             .execute(params![i64::try_from(new_seq.0).unwrap_or(i64::MAX)])
+            .map_err(sqlite_to_store_error)?;
+        drop(update_applied);
+        // A new external component created in this transaction has no outbox
+        // work yet; record it as caught up so an empty first generation can be
+        // promoted at once (SPEC-0006 §5.3). An instance with queued work stays
+        // at the previous sequence until its own apply succeeds.
+        state
+            .conn
+            .execute(
+                "UPDATE index_instances SET applied_through = ?1
+                 WHERE location != 'sqlite' AND applied_through = ?2
+                   AND NOT EXISTS (
+                     SELECT 1 FROM index_outbox o WHERE o.instance_id = index_instances.id)",
+                params![
+                    i64::try_from(new_seq.0).unwrap_or(i64::MAX),
+                    i64::try_from(previous_seq).unwrap_or(i64::MAX)
+                ],
+            )
             .map_err(sqlite_to_store_error)?;
     }
     if let Err(error) = state.conn.execute_batch("COMMIT") {
@@ -737,8 +789,12 @@ fn apply_external(inner: &Arc<StoreInner>, state: &mut WriterState) {
     let Some(applier) = inner.external.as_ref() else {
         return;
     };
-    if let Err(error) = generations::apply_outbox(&state.conn, state.commit_seq, applier.as_ref())
-        && matches!(error, StoreError::DiskFull)
+    if let Err(error) = generations::apply_outbox(
+        &state.conn,
+        &inner.index_dir,
+        state.commit_seq,
+        applier.as_ref(),
+    ) && matches!(error, StoreError::DiskFull)
     {
         state.paused = true;
         inner.paused.store(true, Ordering::SeqCst);
@@ -1012,7 +1068,7 @@ fn apply_one(
         }
         WriteCommand::ReplayOutbox => match inner.external.as_ref() {
             Some(applier) => {
-                generations::apply_outbox(conn, 0, applier.as_ref())?;
+                generations::apply_outbox(conn, &inner.index_dir, 0, applier.as_ref())?;
                 Ok(())
             }
             None => Ok(()),
@@ -1083,7 +1139,66 @@ fn apply_one(
             delta.queue_changed = true;
             prune_missing(conn, root_id, keep, touched, touched_vectors, outbox, delta)
         }
+        WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(conn, *pages),
+        WriteCommand::RebuildLexical => crate::schema::rebuild_all_lexical(conn),
+        WriteCommand::RebuildInvalidExternal => {
+            let Some(applier) = inner.external.as_ref() else {
+                return Ok(());
+            };
+            let invalid: Vec<i64> = {
+                let mut statement = conn
+                    .prepare(
+                        "SELECT id FROM index_instances
+                         WHERE kind = 'vector' AND location != 'sqlite' AND state = 'invalid'",
+                    )
+                    .map_err(sqlite_to_store_error)?;
+                statement
+                    .query_map([], |row| row.get(0))
+                    .map_err(sqlite_to_store_error)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(sqlite_to_store_error)?
+            };
+            for instance in invalid {
+                applier.rebuild(instance)?;
+                conn.execute(
+                    "UPDATE index_instances SET state = 'ready' WHERE id = ?1",
+                    params![instance],
+                )
+                .map_err(sqlite_to_store_error)?;
+            }
+            Ok(())
+        }
     }
+}
+
+/// Release up to `pages` freelist pages with `auto_vacuum = INCREMENTAL`.
+///
+/// SQLite's incremental vacuum advances one page per statement in this
+/// format, so the command steps it until the requested budget is spent or the
+/// freelist is empty. The loop is bounded by `pages` (never by database size)
+/// and each step shrinks the file, which is what R54 asks for without a
+/// blocking full `VACUUM`.
+fn incremental_vacuum(conn: &Connection, pages: u32) -> Result<()> {
+    let before: i64 = conn
+        .query_row("PRAGMA freelist_count", [], |row| row.get(0))
+        .map_err(sqlite_to_store_error)?;
+    if before <= 0 {
+        return Ok(());
+    }
+    let budget = pages
+        .min(100_000)
+        .min(u32::try_from(before).unwrap_or(u32::MAX));
+    // Ask SQLite for the whole budget in one statement first. Builds that
+    // honour the count finish here; this bundled SQLite advances one page per
+    // statement, so the remaining bounded steps stay in the same transaction
+    // and no longer issue two freelist reads per page.
+    conn.execute_batch(&format!("PRAGMA incremental_vacuum({budget});"))
+        .map_err(sqlite_to_store_error)?;
+    for _ in 1..budget {
+        conn.execute_batch("PRAGMA incremental_vacuum(1);")
+            .map_err(sqlite_to_store_error)?;
+    }
+    Ok(())
 }
 
 /// File rows of one root at `rel_path` or below it on a segment boundary.
@@ -1278,6 +1393,7 @@ fn active_text_chunking(conn: &Connection) -> Result<i64> {
 pub(crate) struct LiveInstance {
     pub(crate) id: i64,
     pub(crate) kind: IndexKind,
+    pub(crate) backend: String,
     pub(crate) location: String,
     pub(crate) invalid: bool,
 }
@@ -1286,7 +1402,7 @@ pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
     let rows = {
         let mut statement = conn
             .prepare_cached(
-                "SELECT DISTINCT i.id, i.kind, i.location, i.state
+                "SELECT DISTINCT i.id, i.kind, i.backend, i.location, i.state
                  FROM index_instances i
                  JOIN generation_components gc ON gc.instance_id = i.id
                  JOIN generations g ON g.id = gc.generation_id
@@ -1301,6 +1417,7 @@ pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
                 ))
             })
             .map_err(sqlite_to_store_error)?
@@ -1308,7 +1425,7 @@ pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
             .map_err(sqlite_to_store_error)?
     };
     let mut live = Vec::with_capacity(rows.len());
-    for (id, kind, location, state) in rows {
+    for (id, kind, backend, location, state) in rows {
         let kind = match kind.as_str() {
             "lexical" => IndexKind::Lexical,
             "filename" => IndexKind::Filename,
@@ -1322,6 +1439,7 @@ pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
         live.push(LiveInstance {
             id,
             kind,
+            backend,
             location,
             invalid: state == "invalid",
         });
@@ -1393,32 +1511,36 @@ fn commit_file_segment(
         );
     };
 
-    let old_content: String = conn
+    // SPEC-0007-R53: the incremental cursor comes from `file_coverage`, never
+    // from a stored copy of the document.
+    let old_chars: u64 = conn
         .query_row(
-            "SELECT text FROM file_contents WHERE file_id = ?1",
+            "SELECT MAX(extracted_chars, chars_indexed) FROM file_coverage WHERE file_id = ?1",
             params![file_id],
-            |row| row.get(0),
+            |row| row.get::<_, Option<i64>>(0),
         )
         .optional()
         .map_err(sqlite_to_store_error)?
-        .unwrap_or_default();
-    let old_chars = u64::try_from(old_content.chars().count()).unwrap_or(u64::MAX);
+        .flatten()
+        .and_then(|value| u64::try_from(value).ok())
+        .unwrap_or(0);
     let chunking_id = active_text_chunking(conn)?;
     let mut merged: Vec<PassageRecord> = {
         let mut statement = conn
             .prepare_cached(
-                "SELECT ordinal, text, page, start_offset, end_offset, token_len, locator
+                "SELECT ordinal, text_zstd, page, start_offset, end_offset, token_len,
+                        heading_path, locator
                  FROM passages WHERE file_id = ?1 AND chunking_id = ?2 ORDER BY ordinal",
             )
             .map_err(sqlite_to_store_error)?;
-        statement
+        let rows = statement
             .query_map(params![file_id, chunking_id], |row| {
-                let locator: Option<String> = row.get(6)?;
+                let locator: Option<String> = row.get(7)?;
                 let locator = locator
                     .map(|value| {
                         serde_json::from_str::<seeky_core::Locator>(&value).map_err(|_| {
                             rusqlite::Error::FromSqlConversionFailure(
-                                6,
+                                7,
                                 rusqlite::types::Type::Text,
                                 Box::new(std::io::Error::new(
                                     std::io::ErrorKind::InvalidData,
@@ -1428,23 +1550,36 @@ fn commit_file_segment(
                         })
                     })
                     .transpose()?;
-                Ok(PassageRecord {
-                    ordinal: row.get(0)?,
-                    text: row.get(1)?,
-                    page: row.get(2)?,
-                    start: row.get(3)?,
-                    end: row.get(4)?,
-                    token_len: row
-                        .get::<_, Option<i64>>(5)?
-                        .and_then(|v| u32::try_from(v).ok()),
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, Option<i64>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
                     locator,
-                })
+                ))
             })
             .map_err(sqlite_to_store_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)?
+            .map_err(sqlite_to_store_error)?;
+        let mut merged = Vec::with_capacity(rows.len());
+        for (ordinal, compressed, page, start, end, token_len, heading_path, locator) in rows {
+            merged.push(PassageRecord {
+                ordinal,
+                text: crate::codec::decompress_passage(&compressed)?,
+                page,
+                start,
+                end,
+                token_len: token_len.and_then(|value| u32::try_from(value).ok()),
+                locator,
+                heading_path,
+            });
+        }
+        merged
     };
-    let base = if old_content.is_empty() {
+    let base = if old_chars == 0 {
         0
     } else {
         old_chars.saturating_add(1)
@@ -1460,14 +1595,10 @@ fn commit_file_segment(
             .saturating_add(i64::try_from(base).unwrap_or(i64::MAX));
         merged.push(passage);
     }
+    // The full document is no longer stored; the preview is reconstructed from
+    // these passages. The file record keeps this range's content for its hash.
     let mut merged_file = file.clone();
-    merged_file.content = if old_content.is_empty() {
-        file.content.clone()
-    } else if file.content.is_empty() {
-        old_content
-    } else {
-        format!("{old_content}\n{}", file.content)
-    };
+    merged_file.content = file.content.clone();
     let old_coverage = conn
         .query_row(
             "SELECT chars_indexed, chars_total, pages_indexed, pages_total
@@ -1626,11 +1757,6 @@ fn commit_file(
     .map_err(sqlite_to_store_error)?;
     let file_id = conn.last_insert_rowid();
     touched.insert(file_id);
-    conn.execute(
-        "INSERT INTO file_contents(file_id, text) VALUES (?1, ?2)",
-        params![file_id, file.content],
-    )
-    .map_err(sqlite_to_store_error)?;
 
     // ADR-0058: the coverage row travels with the file in the same transaction.
     // A complete pass replaces a partial one; an absent `coverage` clears any
@@ -1674,13 +1800,14 @@ fn commit_file(
             Some(seeky_core::Locator::Page { page }) => Some(page),
             _ => None,
         });
+        let text_zstd = crate::codec::compress_passage(&passage.text)?;
         {
             let mut insert_passage = conn
                 .prepare_cached(
                     "INSERT INTO passages(
-                       file_id, chunking_id, ordinal, text, start_offset, end_offset, page,
+                       file_id, chunking_id, ordinal, text_zstd, start_offset, end_offset, page,
                        locator, heading_path, token_len, text_hash, source, id
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, 'extracted', ?11)",
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'extracted', ?12)",
                 )
                 .map_err(sqlite_to_store_error)?;
             insert_passage
@@ -1688,11 +1815,12 @@ fn commit_file(
                     file_id,
                     chunking_id,
                     passage.ordinal,
-                    passage.text,
+                    text_zstd,
                     passage.start,
                     passage.end,
                     page,
                     locator_json,
+                    passage.heading_path,
                     passage.token_len,
                     text_hash.as_bytes().as_slice(),
                     passage_id
@@ -1781,25 +1909,21 @@ fn validate_vector(values: &[f32], dimension: Option<u32>) -> Result<()> {
     Ok(())
 }
 
-fn encode_f32(values: &[f32]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(values.len() * 4);
-    for value in values {
-        bytes.extend_from_slice(&value.to_le_bytes());
-    }
-    bytes
-}
-
 fn write_cache(
     conn: &Connection,
     space_key: &str,
     embed_key: &[u8; 32],
     values: &[f32],
 ) -> Result<()> {
+    // SPEC-0006-R41: the cache stores one `f16le` vector in a `rowid` table;
+    // the unique key is the only index, so a 384-d vector never spills to an
+    // overflow page.
+    let encoded = crate::codec::encode_f16(values)?;
     let mut statement = conn
         .prepare_cached(
             "INSERT OR IGNORE INTO embedding_cache(
                space_key, embed_key, encoding, dimension, vector, created_at
-             ) VALUES (?1, ?2, 'f32le', ?3, ?4, ?5)",
+             ) VALUES (?1, ?2, 'f16le', ?3, ?4, ?5)",
         )
         .map_err(sqlite_to_store_error)?;
     statement
@@ -1807,7 +1931,7 @@ fn write_cache(
             space_key,
             embed_key.as_slice(),
             i64::try_from(values.len()).unwrap_or(i64::MAX),
-            encode_f32(values),
+            encoded,
             db::now_secs()
         ])
         .map_err(sqlite_to_store_error)?;
@@ -2008,27 +2132,24 @@ fn delete_file_with(
         .filter(|instance| instance.kind == IndexKind::Lexical && instance.location == "sqlite")
         .map(|instance| {
             let table = db::lexical_table_name(instance.id);
-            (
-                instance.id,
-                format!("INSERT INTO {table}({table}, rowid, text) VALUES ('delete', ?1, ?2)"),
-            )
+            (instance.id, format!("DELETE FROM {table} WHERE rowid = ?1"))
         })
         .collect();
-    let passages: Vec<(i64, String)> = {
+    let passages: Vec<i64> = {
         let mut statement = conn
-            .prepare_cached("SELECT id, text FROM passages WHERE file_id = ?1")
+            .prepare_cached("SELECT id FROM passages WHERE file_id = ?1")
             .map_err(sqlite_to_store_error)?;
         statement
-            .query_map(params![file_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_map(params![file_id], |row| row.get(0))
             .map_err(sqlite_to_store_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sqlite_to_store_error)?
     };
     crate::ocr::delete(conn, file_id)?;
-    for (passage_id, text) in &passages {
+    for passage_id in &passages {
         for (instance, sql) in &lexical_delete_sql {
             let mut stmt = conn.prepare_cached(sql).map_err(sqlite_to_store_error)?;
-            stmt.execute(params![passage_id, text])
+            stmt.execute(params![passage_id])
                 .map_err(sqlite_to_store_error)?;
             touched_vectors.insert(*instance);
         }
@@ -2396,6 +2517,7 @@ mod tests {
                 end: 1,
                 token_len: None,
                 locator: None,
+                heading_path: None,
             })
             .collect();
         WriteCommand::CommitFile {

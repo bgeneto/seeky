@@ -1,205 +1,99 @@
-//! PoC -> v2 migration tests (SPEC-0006-R4, R5).
+//! Pre-release schema reset tests (SPEC-0006-R2, R6; ADR-0066).
 //!
-//! The PoC database is built from the frozen DDL fixture in
-//! `tests/fixtures/poc-v1.sql`, never from the current schema code.
+//! Seeky has not been released publicly, so a database below schema v11 is
+//! quarantined and recreated instead of migrated. The PoC fixture is built
+//! from the frozen DDL in `tests/fixtures/poc-v1.sql`, never from the current
+//! schema code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 
 use common::*;
 
+fn quarantine_entries(test_dir: &TestDir) -> Vec<std::path::PathBuf> {
+    let directory = test_dir.data_dir().join("quarantine");
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect()
+}
+
 #[test]
-fn poc_db_migrates_without_loss() -> TestResult {
-    // SPEC-0006-R4
+fn pre_release_schema_quarantines_and_recreates_at_v11() -> TestResult {
+    // SPEC-0006-R2/R6: a PoC store is moved aside, never migrated.
     let test_dir = TestDir::new()?;
-    seed_poc(&test_dir);
+    let original = seed_poc(&test_dir);
     let store = open(&test_dir)?;
     let snapshot = store.read()?;
+    assert!(snapshot.list_roots()?.is_empty(), "the new store is empty");
+    assert_eq!(snapshot.counts()?.documents, 0);
+    drop(snapshot);
+    drop(store);
 
-    // Roots keep identity and watch state.
-    let roots = snapshot.list_roots()?;
-    assert_eq!(roots.len(), 1);
-    assert_eq!(roots[0].id, "root-1");
-    assert_eq!(roots[0].documents, 4);
-    assert!(roots[0].watch_enabled);
-
-    // Documents become files with their PoC DocId and a root-relative path.
     let connection = raw(&test_dir);
-    let rows: Vec<(String, String, String, i64, i64)> = {
-        let mut statement = connection
-            .prepare("SELECT doc_id, rel_path, title, size, modified_ns FROM files ORDER BY id")
-            .unwrap();
-        statement
-            .query_map([], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap()
-    };
-    assert_eq!(rows.len(), 4);
-    assert_eq!(rows[0].0, "doc-0");
-    assert_eq!(rows[0].1, "renewal.txt");
-    assert_eq!(rows[0].2, "renewal");
-    assert_eq!(rows[0].4, 1_700_000_000_000_000_000);
-    assert!(!rows[0].1.contains('\\'), "rel_path uses '/' separators");
-
-    // Chunks keep their IDs as passages under the PoC chunking.
-    let chunking: (i64, String) = connection
-        .query_row("SELECT id, chunking_key FROM chunkings", [], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(chunking.1, "poc-v1");
-    let passages: Vec<(i64, i64, String)> = {
-        let mut statement = connection
-            .prepare("SELECT id, ordinal, text FROM passages ORDER BY id")
-            .unwrap();
-        statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap()
-    };
-    assert_eq!(passages.len(), 4);
-    assert_eq!(passages[0].0, 1, "the first PoC chunk id is preserved");
-    assert_eq!(passages[0].1, 0);
-    assert!(passages[0].2.contains("renewal"));
-
-    // Document text survives in `file_contents`.
-    let contents: i64 = connection
+    assert_eq!(version as u32, seeky_store::LATEST_SCHEMA_VERSION);
+    let has_documents: i64 = connection
         .query_row(
-            "SELECT COUNT(*) FROM file_contents WHERE text LIKE '%renewal%'",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'documents'",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(contents, 1);
+    assert_eq!(has_documents, 0);
+    drop(connection);
 
-    // Settings survive; the always-present channel and generation exist.
-    let backend = snapshot.get_setting("backend")?;
-    assert_eq!(backend.as_deref(), Some("cpu"));
-    let generation = snapshot.text().expect("active text generation");
-    assert!(generation.lexical.is_ready());
-    assert!(generation.filename.is_ready());
-    assert!(generation.vectors.is_empty());
-    assert_eq!(generation.space_key, None);
+    let entries = quarantine_entries(&test_dir);
+    assert_eq!(entries.len(), 1, "exactly one quarantined database");
+    assert_ne!(entries[0], original);
+    let moved = rusqlite::Connection::open(&entries[0]).unwrap();
+    let documents: i64 = moved
+        .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(documents, 4, "the moved file is untouched");
     Ok(())
 }
 
 #[test]
-fn poc_migration_preserves_lexical_and_filename_results() -> TestResult {
-    // SPEC-0006-R4: identical ranked units and scores.
-    let test_dir = TestDir::new()?;
-    let db_path = seed_poc(&test_dir);
-    let queries = [
-        "renewal",
-        "contract renewal",
-        "budget",
-        "atlas",
-        "notice",
-        "zzznoresult",
-    ];
-    let mut before = Vec::new();
-    for query in queries {
-        let terms: Vec<String> = query
-            .split(|character: char| !character.is_alphanumeric())
-            .filter(|term| term.chars().count() >= 2)
-            .map(|term| format!("\"{term}\"*"))
-            .collect();
-        let fts = terms.join(" OR ");
-        before.push((
-            poc_bm25(&db_path, &fts, 20),
-            poc_filename(&db_path, query, 20),
-        ));
-    }
-
-    let store = open(&test_dir)?;
-    let snapshot = store.read()?;
-    for (index, query) in queries.iter().enumerate() {
-        let terms: Vec<String> = query
-            .split(|character: char| !character.is_alphanumeric())
-            .filter(|term| term.chars().count() >= 2)
-            .map(|term| format!("\"{term}\"*"))
-            .collect();
-        let fts = terms.join(" OR ");
-        let lexical: Vec<(i64, f64)> = if fts.is_empty() {
-            Vec::new()
-        } else {
-            lexical_bm25(&snapshot, &fts, 20)?
-        };
-        let filename = filename_passage_ids(&snapshot, query, 20)?;
-        assert_eq!(
-            lexical.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-            before[index]
-                .0
-                .iter()
-                .map(|(id, _)| *id)
-                .collect::<Vec<_>>(),
-            "lexical ranking changed for {query:?}"
-        );
-        for ((_, expected), (_, actual)) in before[index].0.iter().zip(&lexical) {
-            // SPEC-0006 section 4.4 fixes the trait score at f32, so the PoC
-            // f64 value is compared exactly at that precision.
-            assert!(
-                f64::from(*expected as f32) == *actual,
-                "lexical score changed for {query:?}: {expected} vs {actual}"
-            );
-        }
-        assert_eq!(
-            filename, before[index].1,
-            "filename ranking changed for {query:?}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn poc_vectors_are_not_imported() -> TestResult {
-    // SPEC-0006-R5: PoC embeddings are dropped, never carried into a space.
+fn pre_release_poc_fingerprint_is_quarantined() -> TestResult {
+    // SPEC-0006-R6: `user_version` 0 plus the PoC fingerprint is schema 1.
     let test_dir = TestDir::new()?;
     seed_poc(&test_dir);
     let store = open(&test_dir)?;
     drop(store);
+    assert_eq!(quarantine_entries(&test_dir).len(), 1);
     let connection = raw(&test_dir);
-    let embeddings_table: i64 = connection
+    let tables: i64 = connection
         .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'embeddings'",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'chunks'",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(embeddings_table, 0);
-    for table in ["vector_entries", "embedding_cache", "index_outbox"] {
-        let rows: i64 = connection
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(rows, 0, "{table} must stay empty after migration");
-    }
-    let vector_instances: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM index_instances WHERE kind = 'vector'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(vector_instances, 0);
+    assert_eq!(tables, 0, "the PoC tables are not copied");
+    Ok(())
+}
+
+#[test]
+fn pre_release_data_is_not_read_into_the_new_store() -> TestResult {
+    let test_dir = TestDir::new()?;
+    seed_poc(&test_dir);
+    let store = open(&test_dir)?;
+    let snapshot = store.read()?;
+    assert!(snapshot.get_setting("backend")?.is_none());
+    assert_eq!(snapshot.counts()?.documents, 0);
+    assert_eq!(snapshot.counts()?.chunks, 0);
     Ok(())
 }
 
 #[test]
 fn the_text_channel_and_generation_are_created_once() -> TestResult {
-    // SPEC-0006 section 4.2 PoC mapping: channel `text`, generation 1 active.
+    // SPEC-0006 section 4.2: channel `text`, generation 1 active.
     let test_dir = TestDir::new()?;
-    seed_poc(&test_dir);
     let store = open(&test_dir)?;
     drop(store);
     let connection = raw(&test_dir);
@@ -232,6 +126,6 @@ fn the_text_channel_and_generation_are_created_once() -> TestResult {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(fts_units, 4);
+    assert_eq!(fts_units, 0);
     Ok(())
 }

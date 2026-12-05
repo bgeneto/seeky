@@ -8,19 +8,22 @@
 //! 4.4). This crate depends on neither `seeky-infer` nor `seeky-extract`
 //! (SPEC-0006-R10): the writer accepts prepared data only.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod analyzer;
 mod bm25;
 mod cache_orphans;
+mod codec;
 mod db;
 mod error;
 #[cfg(feature = "filename-challenger")]
 mod filename_challenger;
+mod flat_vector;
 mod generations;
 mod history;
 mod index;
 pub mod jobs;
+mod mmap;
 mod ocr;
 mod reader;
 mod report;
@@ -53,6 +56,7 @@ pub use filename_challenger::{
     Fts5FilenameBuilder, Fts5FilenameIndex, TrigramFilenameBuilder, TrigramFilenameIndex,
     filename_query_terms, fold,
 };
+pub use flat_vector::{FLAT_INT8_MMAP, FORMAT_VERSION, FlatInt8MmapVectorWriter, build_component};
 pub use history::{
     HISTORY_ENABLED_KEY, RecordedHistory, SEARCH_HISTORY_MAX_AGE, SEARCH_HISTORY_MAX_ENTRIES,
     StoredHistoryRow, canonical_history_filter, clear_history, clear_history_test_hooks,
@@ -223,9 +227,9 @@ impl Default for BackendDefaults {
                 config: "{}".to_string(),
             },
             vector: BackendChoice {
-                backend: "exact-f32".to_string(),
+                backend: crate::flat_vector::FLAT_INT8_MMAP.to_string(),
                 backend_version: 1,
-                config: "{}".to_string(),
+                config: "{\"probe_floor\":64,\"probe_multiplier\":4}".to_string(),
             },
         }
     }
@@ -323,6 +327,16 @@ pub trait ExternalIndexApplier: Send + Sync {
         instance_id: i64,
         entries: &[OutboxEntry],
     ) -> std::result::Result<(), IndexError>;
+
+    /// Rebuild one invalid instance from SQLite (SPEC-0006-R19). A backend
+    /// without an external copy leaves the default no-op.
+    ///
+    /// # Errors
+    ///
+    /// A typed index failure; the instance stays invalid.
+    fn rebuild(&self, _instance_id: i64) -> std::result::Result<(), IndexError> {
+        Ok(())
+    }
 }
 
 /// Injected seams for tests and child processes.
@@ -572,6 +586,12 @@ impl Store {
             .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
 
         let db_path = config.data_dir.join("seeky.db");
+        if hooks.external.is_none() {
+            hooks.external = Some(crate::flat_vector::applier(
+                index_dir.clone(),
+                db_path.clone(),
+            ));
+        }
         let existed = db_path.is_file();
         // Check the clean-shutdown stamp BEFORE opening SQLite so we read the
         // unmodified file length, mtime, SQLite header, and WAL state.
@@ -607,25 +627,34 @@ impl Store {
         // the next launch.
         remove_clean_shutdown_stamp(&config.data_dir);
         let step = std::time::Instant::now();
-        let schema_state = schema::inspect_schema(&connection)?;
-        if matches!(
-            schema_state,
-            schema::SchemaState::Current
-                | schema::SchemaState::Empty
-                | schema::SchemaState::Older(_)
-        ) {
-            apply_pragmas(&connection)?;
-        }
+        let mut schema_state = schema::inspect_schema(&connection)?;
         match schema_state {
-            schema::SchemaState::Current => {}
+            schema::SchemaState::Current => apply_pragmas(&connection)?,
             schema::SchemaState::Empty => {
+                // `page_size` and `auto_vacuum` are fixed before the first
+                // table exists and before WAL mode creates the header.
                 schema::create_latest_schema(&mut connection, &config.backends)?;
+                apply_pragmas(&connection)?;
+                schema_state = schema::SchemaState::Current;
             }
-            schema::SchemaState::Older(version) => schema::migrate(
-                &mut connection,
-                version,
-                hooks.fail_point == Some(FailPoint::MigrationStep),
-            )?,
+            schema::SchemaState::Older(version) => {
+                // ADR-0066 decision 1: no public release exists, so a
+                // pre-release store is moved aside and recreated at v11. The
+                // connection must be closed before Windows will rename the
+                // database file.
+                drop(connection);
+                schema::quarantine_database(&config.data_dir)?;
+                connection = open_write_connection(&db_path)?;
+                schema::create_latest_schema(&mut connection, &config.backends)?;
+                apply_pragmas(&connection)?;
+                schema_state = schema::SchemaState::Current;
+                tracing::warn!(
+                    target: "seeky::startup",
+                    step = "store.pre_release_schema_quarantined",
+                    from_version = version,
+                    "pre-release store quarantined and recreated at v11"
+                );
+            }
             schema::SchemaState::TooNew(found) => {
                 return Err(seeky_core::StoreError::SchemaTooNew {
                     found,
@@ -644,7 +673,7 @@ impl Store {
         // Retention finishes before the writer, readers, and watchers exist
         // (SPEC-0002-R54, R59). A failure aborts open.
         let step = std::time::Instant::now();
-        history::retain_on_open(&connection)?;
+        let history_deleted_on_open = history::retain_on_open(&connection)?;
         tracing::info!(
             target: "seeky::startup",
             step = "store.history_retain",
@@ -659,8 +688,9 @@ impl Store {
             step = "store.verify_instances",
             elapsed_ms = step.elapsed().as_millis() as u64,
         );
+        generations::sweep_external_components(&index_dir);
         if let Some(applier) = hooks.external.as_ref() {
-            generations::apply_outbox(&connection, commit_seq, applier.as_ref())?;
+            generations::apply_outbox(&connection, &index_dir, commit_seq, applier.as_ref())?;
         }
         // Recovery finishes any interrupted collection; a bad stored location
         // is reported by the explicit `CollectGarbage` command instead of
@@ -742,7 +772,7 @@ impl Store {
             external: hooks.external.clone(),
             backend_counts,
             hooks,
-            history_deleted: Arc::new(AtomicBool::new(false)),
+            history_deleted: Arc::new(AtomicBool::new(history_deleted_on_open)),
         });
         let writer = WriterHandle { sender, paused };
         let registry_guard = history::install(&inner, &writer, &db_path);
@@ -813,6 +843,7 @@ impl Store {
             connection,
             self.inner.readers.clone(),
             Arc::clone(lease),
+            &self.inner.index_dir,
             self.inner.backend_counts.clone(),
         ))
     }
@@ -855,6 +886,7 @@ impl Store {
                         connection,
                         self.inner.readers.clone(),
                         lease,
+                        &self.inner.index_dir,
                         self.inner.backend_counts.clone(),
                     ));
                 }
@@ -1088,6 +1120,22 @@ impl Store {
             .map(|_| ())
     }
 
+    /// Rebuild every invalid external vector instance from SQLite
+    /// (SPEC-0006-R19). Idempotent; a no-op without an external backend.
+    ///
+    /// # Errors
+    ///
+    /// The typed rebuild failure of the external applier.
+    pub fn rebuild_invalid_instances(&self) -> Result<()> {
+        if self.inner.external.is_none() {
+            return Ok(());
+        }
+        self.writer
+            .submit(WriteCommand::RebuildInvalidExternal)?
+            .wait()
+            .map(|_| ())
+    }
+
     /// Rewrite `GENERATION.json` for every live generation.
     ///
     /// Public for recovery tests and WP-3.7 tooling; it writes only inside
@@ -1134,8 +1182,8 @@ impl Store {
             }
         }
         let mut connection = open_write_connection(&database)?;
-        apply_pragmas(&connection)?;
         schema::create_latest_schema(&mut connection, &config.backends)?;
+        apply_pragmas(&connection)?;
         Ok(())
     }
 
@@ -1167,6 +1215,18 @@ impl Store {
             && let Ok(connection) = open_write_connection(&db_path)
             && connection.busy_timeout(std::time::Duration::ZERO).is_ok()
         {
+            history::checkpoint_truncate(&connection);
+        }
+        crate::flat_vector::clear_snapshot_cache();
+        // SPEC-0002-R55 requires a post-shutdown byte scan of the database. An
+        // 8 KiB page can keep a pre-delete row image in a page split, which
+        // `secure_delete` alone does not rewrite. Rebuilding only the small
+        // history table (and freeing the old pages under secure_delete) removes
+        // that image without a full-database VACUUM or its 2x disk requirement.
+        if self.inner.history_deleted.load(Ordering::SeqCst)
+            && let Ok(connection) = open_write_connection(&db_path)
+        {
+            let _ = history::rebuild_storage(&connection);
             history::checkpoint_truncate(&connection);
         }
         write_clean_shutdown_stamp(&self.inner.data_dir, &db_path);

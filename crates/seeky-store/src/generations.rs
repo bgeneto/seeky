@@ -166,7 +166,7 @@ pub(crate) fn write_generation_file(
         .optional()
         .map_err(sqlite_to_store_error)?
         .ok_or(StoreError::NotFound(seeky_core::EntityKind::Generation))?;
-    let components = load_component_files(conn, generation)?;
+    let components = load_component_files(conn, generation, index_dir)?;
     let file = GenerationFile {
         format: 1,
         generation_id: generation.0,
@@ -190,7 +190,11 @@ pub(crate) fn write_generation_file(
     Ok(())
 }
 
-fn load_component_files(conn: &Connection, generation: GenerationId) -> Result<Vec<ComponentFile>> {
+fn load_component_files(
+    conn: &Connection,
+    generation: GenerationId,
+    index_dir: &Path,
+) -> Result<Vec<ComponentFile>> {
     let rows = {
         let mut statement = conn
             .prepare(
@@ -219,6 +223,23 @@ fn load_component_files(conn: &Connection, generation: GenerationId) -> Result<V
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sqlite_to_store_error)?
     };
+    let mut rows = rows;
+    for component in &mut rows {
+        if component.location == "sqlite" {
+            continue;
+        }
+        let directory = index_dir.join(&component.location);
+        if let Ok(artifacts) = crate::flat_vector::manifest_artifacts(&directory) {
+            component.files = artifacts
+                .into_iter()
+                .map(|(name, bytes, blake3)| GenerationArtifact {
+                    name,
+                    bytes,
+                    blake3,
+                })
+                .collect();
+        }
+    }
     Ok(rows)
 }
 
@@ -470,6 +491,24 @@ pub(crate) fn begin_generation(
             Some(space),
             Some(&vector),
         )?;
+        if choice.backend.backend == crate::flat_vector::FLAT_INT8_MMAP {
+            let vector_space = seeky_core::VectorSpace {
+                space_key: space.to_string(),
+                parity_group: recipe
+                    .space
+                    .as_ref()
+                    .map(|space| space.parity_group.clone())
+                    .unwrap_or_default(),
+                modality: choice.modality,
+                dimension: recipe.space.as_ref().map_or(0, |space| space.dimension),
+                encoding: choice.encoding.clone(),
+                metric: choice.metric,
+            };
+            let directory = index_dir.join(format!("components/{key}"));
+            let mut writer =
+                crate::flat_vector::FlatInt8MmapWriter::open(&directory, &vector_space)?;
+            writer.commit(seeky_core::ChangeSeq(crate::schema::read_commit_seq(conn)?))?;
+        }
         components.push(id);
     }
     for instance in components {
@@ -512,7 +551,11 @@ fn reuse_or_create(
     if let Some(id) = existing {
         return Ok(id);
     }
-    let location = "sqlite";
+    let location = if backend.backend == crate::flat_vector::FLAT_INT8_MMAP {
+        format!("components/{build_key}")
+    } else {
+        "sqlite".to_string()
+    };
     // A new instance is born empty and is therefore caught up with every change
     // committed so far: the writer applies each later change to it, and the
     // build supplies its historical units. Recording the sequence in force
@@ -702,6 +745,13 @@ pub(crate) fn promote(
             let live = LiveInstance {
                 id: component.id,
                 kind: kind_of(&component.kind)?,
+                backend: conn
+                    .query_row(
+                        "SELECT backend FROM index_instances WHERE id = ?1",
+                        params![component.id],
+                        |row| row.get(0),
+                    )
+                    .map_err(sqlite_to_store_error)?,
                 location: component.location.clone(),
                 invalid: false,
             };
@@ -1153,6 +1203,15 @@ fn instance_reason(
     if !path.is_dir() {
         return Ok(Some(UnavailableReason::Missing));
     }
+    if instance.kind == IndexKind::Vector && instance.backend == crate::flat_vector::FLAT_INT8_MMAP
+    {
+        let Some(component_applied) = crate::flat_vector::applied_through(&path) else {
+            return Ok(Some(UnavailableReason::Missing));
+        };
+        if component_applied > commit_seq {
+            return Ok(Some(UnavailableReason::AheadOfDatabase));
+        }
+    }
     let Some(manifest) = generation_manifest(index_dir, conn, instance.id)? else {
         return Ok(Some(UnavailableReason::Missing));
     };
@@ -1169,11 +1228,12 @@ fn instance_reason(
     };
     for artifact in &component.files {
         let file = path.join(&artifact.name);
-        let Ok(bytes) = std::fs::read(&file) else {
-            return Ok(Some(UnavailableReason::Missing));
-        };
-        if bytes.len() as u64 != artifact.bytes || hash_key(&bytes) != artifact.blake3 {
-            return Ok(Some(UnavailableReason::ChecksumMismatch));
+        if !crate::flat_vector::artifact_matches(&file, artifact.bytes, &artifact.blake3) {
+            return Ok(Some(if file.is_file() {
+                UnavailableReason::ChecksumMismatch
+            } else {
+                UnavailableReason::Missing
+            }));
         }
     }
     Ok(None)
@@ -1215,10 +1275,23 @@ fn generation_manifest(
     Ok(Some(manifest))
 }
 
+/// Sweep unreferenced payloads from every external component at startup.
+pub(crate) fn sweep_external_components(index_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(index_dir.join("components")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.path().is_dir() {
+            crate::flat_vector::sweep_component_orphans(&entry.path());
+        }
+    }
+}
+
 /// Replay outbox rows above every external instance's `applied_through` and
 /// prune what every live external instance has applied (SPEC-0006-R17).
 pub(crate) fn apply_outbox(
     conn: &Connection,
+    index_dir: &Path,
     _commit_seq: u64,
     applier: &dyn ExternalIndexApplier,
 ) -> Result<()> {
@@ -1235,6 +1308,7 @@ pub(crate) fn apply_outbox(
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sqlite_to_store_error)?
     };
+    let mut changed_instances = Vec::new();
     for (instance, applied) in &instances {
         let entries: Vec<OutboxEntry> = {
             let mut statement = conn
@@ -1272,13 +1346,38 @@ pub(crate) fn apply_outbox(
         if entries.is_empty() {
             continue;
         }
-        applier.apply(*instance, &entries)?;
-        let through = entries.iter().map(|entry| entry.seq.0).max().unwrap_or(0);
-        conn.execute(
-            "UPDATE index_instances SET applied_through = ?1 WHERE id = ?2",
-            params![i64::try_from(through).unwrap_or(i64::MAX), instance],
-        )
-        .map_err(sqlite_to_store_error)?;
+        // Bound the vectors decoded into heap at once; a crash can leave a
+        // million outbox rows, and the applier's fetched-vector map would
+        // otherwise be the whole corpus.
+        for chunk in entries.chunks(8_192) {
+            applier
+                .apply(*instance, chunk)
+                .map_err(|error| match error {
+                    seeky_core::IndexError::DiskFull => StoreError::DiskFull,
+                    other => StoreError::Index(other),
+                })?;
+            let through = chunk.iter().map(|entry| entry.seq.0).max().unwrap_or(0);
+            conn.execute(
+                "UPDATE index_instances SET applied_through = ?1 WHERE id = ?2",
+                params![i64::try_from(through).unwrap_or(i64::MAX), instance],
+            )
+            .map_err(sqlite_to_store_error)?;
+        }
+        changed_instances.push(*instance);
+    }
+    for instance in changed_instances {
+        let generation: Option<i64> = conn
+            .query_row(
+                "SELECT generation_id FROM generation_components
+                 WHERE instance_id = ?1 ORDER BY generation_id DESC LIMIT 1",
+                params![instance],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite_to_store_error)?;
+        if let Some(generation) = generation {
+            write_generation_file(conn, index_dir, GenerationId(generation))?;
+        }
     }
     // Prune rows every live external instance has applied.
     let minimum: Option<i64> = {

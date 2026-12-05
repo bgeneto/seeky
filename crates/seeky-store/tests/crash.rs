@@ -273,9 +273,26 @@ fn outbox_replay_after_kill_converges() -> TestResult {
     )?;
     let keys_after_replay = read_keys(&external_path);
     let documents = store.read()?.counts()?.documents;
+    let diagnostics = {
+        let connection = raw(&test_dir);
+        let outbox: i64 = connection
+            .query_row("SELECT COUNT(*) FROM index_outbox", [], |row| row.get(0))
+            .unwrap();
+        let applied: Vec<(i64, i64, String)> = {
+            let mut statement = connection
+                .prepare("SELECT id, applied_through, state FROM index_instances WHERE location != 'sqlite'")
+                .unwrap();
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        format!("outbox={outbox} applied={applied:?}")
+    };
     assert!(
         keys_after_replay.len() > keys_after_kill.len(),
-        "replay must apply the committed outbox rows: documents {documents}, before {keys_after_kill:?}, after {keys_after_replay:?}; child {output}"
+        "replay must apply the committed outbox rows: documents {documents}, before {keys_after_kill:?}, after {keys_after_replay:?}, {diagnostics}; child {output}"
     );
     assert_eq!(store.read()?.counts()?.documents, 2);
     let connection = raw(&test_dir);

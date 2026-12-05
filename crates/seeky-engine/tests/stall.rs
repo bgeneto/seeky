@@ -167,6 +167,7 @@ fn commit_keyword_only(
             start: start as i64,
             end: end as i64,
             locator: None,
+            heading_path: None,
         })
         .collect();
     store

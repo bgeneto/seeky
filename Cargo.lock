@@ -4864,6 +4864,7 @@ dependencies = [
  "blake3",
  "fs4",
  "fst",
+ "memmap2",
  "proptest",
  "rusqlite",
  "seeky-core",
@@ -4875,6 +4876,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "usearch",
+ "zstd",
 ]
 
 [[package]]

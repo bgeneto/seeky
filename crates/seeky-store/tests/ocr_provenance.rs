@@ -20,6 +20,18 @@ fn dump(connection: &rusqlite::Connection, query: &str) -> Vec<String> {
             let mut parts = Vec::with_capacity(columns);
             for index in 0..columns {
                 let value: rusqlite::types::Value = row.get(index)?;
+                let value = match value {
+                    rusqlite::types::Value::Blob(bytes) => {
+                        zstd::bulk::decompress(&bytes, 8 * 1024 * 1024)
+                            .ok()
+                            .and_then(|decoded| String::from_utf8(decoded).ok())
+                            .map_or_else(
+                                || rusqlite::types::Value::Blob(bytes),
+                                rusqlite::types::Value::Text,
+                            )
+                    }
+                    other => other,
+                };
                 parts.push(format!("{value:?}"));
             }
             Ok(parts.join("|"))
@@ -74,29 +86,21 @@ fn seeded(test_dir: &TestDir) -> Store {
     store
 }
 
-/// Put a store back to `user_version` 4 by dropping what later steps added.
-fn rewind_to_v4(connection: &rusqlite::Connection) {
-    connection
-        .execute_batch(
-            "DROP TABLE ocr_pages;
-             DROP TABLE ocr_files;
-             PRAGMA user_version = 4;",
-        )
-        .unwrap();
-}
-
-// SPEC-0009-R21 / SPEC-0006 §4.2: the OCR step adds the two tables and nothing
-// else, and every pre-existing row is unchanged.
+// SPEC-0009-R21 / SPEC-0006 §4.2: schema v11 carries the two OCR tables and a
+// reopen rewrites no existing row.
 #[test]
 fn ocr_step_adds_tables_and_leaves_existing_rows_unchanged() {
     let test_dir = TestDir::new().unwrap();
     let store = seeded(&test_dir);
     store.shutdown().unwrap();
     let connection = raw(&test_dir);
-    rewind_to_v4(&connection);
+    assert_eq!(
+        user_version(&connection),
+        seeky_store::LATEST_SCHEMA_VERSION
+    );
     let before_tables = table_names(&connection);
-    assert!(!before_tables.contains(&"ocr_files".to_string()));
-    assert!(!before_tables.contains(&"ocr_pages".to_string()));
+    assert!(before_tables.contains(&"ocr_files".to_string()));
+    assert!(before_tables.contains(&"ocr_pages".to_string()));
     let before = [
         dump(
             &connection,
@@ -104,7 +108,7 @@ fn ocr_step_adds_tables_and_leaves_existing_rows_unchanged() {
         ),
         dump(
             &connection,
-            "SELECT id, file_id, ordinal, text, source FROM passages ORDER BY id",
+            "SELECT id, file_id, ordinal, text_zstd, source FROM passages ORDER BY id",
         ),
         dump(&connection, "SELECT id, path FROM roots ORDER BY id"),
         dump(
@@ -118,20 +122,11 @@ fn ocr_step_adds_tables_and_leaves_existing_rows_unchanged() {
     ];
     drop(connection);
 
-    // Reopening applies the one forward step.
     let store = open(&test_dir).unwrap();
     store.shutdown().unwrap();
     let connection = raw(&test_dir);
-    assert_eq!(
-        user_version(&connection),
-        seeky_store::LATEST_SCHEMA_VERSION
-    );
     let after_tables = table_names(&connection);
-    let mut expected = before_tables.clone();
-    expected.push("ocr_files".to_string());
-    expected.push("ocr_pages".to_string());
-    expected.sort();
-    assert_eq!(after_tables, expected);
+    assert_eq!(after_tables, before_tables);
     let after = [
         dump(
             &connection,
@@ -139,7 +134,7 @@ fn ocr_step_adds_tables_and_leaves_existing_rows_unchanged() {
         ),
         dump(
             &connection,
-            "SELECT id, file_id, ordinal, text, source FROM passages ORDER BY id",
+            "SELECT id, file_id, ordinal, text_zstd, source FROM passages ORDER BY id",
         ),
         dump(&connection, "SELECT id, path FROM roots ORDER BY id"),
         dump(
@@ -151,7 +146,7 @@ fn ocr_step_adds_tables_and_leaves_existing_rows_unchanged() {
             "SELECT id, kind, location FROM index_instances ORDER BY id",
         ),
     ];
-    assert_eq!(after, before, "the step rewrites no existing row");
+    assert_eq!(after, before, "reopening rewrites no existing row");
     // The tables carry exactly the columns SPEC-0009 §4.3 names.
     assert_eq!(
         column_names(&connection, "ocr_files"),
@@ -191,7 +186,6 @@ fn ocr_never_creates_a_generation_or_channel() {
     let store = seeded(&test_dir);
     store.shutdown().unwrap();
     let connection = raw(&test_dir);
-    rewind_to_v4(&connection);
     let generations = dump(&connection, "SELECT id, state FROM generations ORDER BY id");
     let channels = dump(
         &connection,
@@ -383,7 +377,7 @@ fn ocr_persistence_writes_source_ocr_passages_and_provenance() {
     assert_eq!(
         dump(
             &connection,
-            "SELECT source, page, text FROM passages ORDER BY source, ordinal"
+            "SELECT source, page, text_zstd FROM passages ORDER BY source, ordinal"
         ),
         vec![
             "Text(\"extracted\")|Null|Text(\"first line\")".to_string(),
@@ -548,7 +542,7 @@ fn ocr_persistence_leaves_existing_rows_unchanged() {
         ),
         dump(
             &connection,
-            "SELECT id, file_id, ordinal, text, source FROM passages ORDER BY id",
+            "SELECT id, file_id, ordinal, text_zstd, source FROM passages ORDER BY id",
         ),
         dump(&connection, "SELECT id, state FROM generations ORDER BY id"),
         dump(
@@ -586,7 +580,7 @@ fn ocr_persistence_leaves_existing_rows_unchanged() {
     assert_eq!(
         dump(
             &connection,
-            "SELECT id, file_id, ordinal, text, source FROM passages
+            "SELECT id, file_id, ordinal, text_zstd, source FROM passages
              WHERE source = 'extracted' ORDER BY id"
         ),
         before.1,
@@ -654,7 +648,7 @@ fn ocr_commit_replaces_changed_pages_only() {
     assert_eq!(
         dump(
             &connection,
-            "SELECT page, text FROM passages WHERE source = 'ocr' ORDER BY page"
+            "SELECT page, text_zstd FROM passages WHERE source = 'ocr' ORDER BY page"
         ),
         vec![
             "Integer(1)|Text(\"page one first pass\")".to_string(),
@@ -704,7 +698,7 @@ fn renamed_ocr_file_keeps_ocr_rows() {
             dump(&connection, "SELECT * FROM ocr_pages ORDER BY page"),
             dump(
                 &connection,
-                "SELECT source, page, text FROM passages ORDER BY source, ordinal",
+                "SELECT source, page, text_zstd FROM passages ORDER BY source, ordinal",
             ),
         )
     };
@@ -731,7 +725,7 @@ fn renamed_ocr_file_keeps_ocr_rows() {
         dump(&connection, "SELECT * FROM ocr_pages ORDER BY page"),
         dump(
             &connection,
-            "SELECT source, page, text FROM passages ORDER BY source, ordinal",
+            "SELECT source, page, text_zstd FROM passages ORDER BY source, ordinal",
         ),
     );
     assert_eq!(after, before, "OCR rows and passages are untouched");

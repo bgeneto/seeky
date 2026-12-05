@@ -64,15 +64,14 @@ impl ReaderPool {
 
 /// Bytes of the index file one reader memory-maps at a time (R3).
 ///
-/// A vector scan reads one page per stored vector, in `unit_id` order, which is
-/// hash order in the embedding cache, so through the VFS that is one `pread`
-/// per vector: WP-2.9 measured ≈30 µs per random page against ≈3.5 µs
-/// sequentially, which was the whole query minus the ~6 ms of decode and dot
-/// products at 6.5k vectors. Mapped pages are file-backed and reclaimable, so
-/// the window bounds what the process can hold while removing the syscall per
-/// row; an index larger than the window keeps using the VFS beyond it, and
-/// SQLite falls back to the VFS on its own when it cannot map at all.
-const READER_MMAP_BYTES: i64 = 256 * 1024 * 1024;
+/// Schema v11 keeps a 384-d `f16le` cache and compressed passages, so the
+/// whole database of a large corpus fits in a 1 GiB file-backed mapping:
+/// deeper cache rescoring, preview hydration, and FTS shadow lookups then avoid
+/// VFS `pread` stalls. Mapped pages are file-backed and reclaimable, so the
+/// window bounds what the process can hold; a database larger than the window
+/// keeps using the VFS beyond it, and SQLite falls back on its own when it
+/// cannot map at all.
+const READER_MMAP_BYTES: i64 = 1024 * 1024 * 1024;
 
 /// Open one `query_only` reader (SPEC-0006-R7).
 pub(crate) fn open_reader(path: &std::path::Path) -> Result<Connection> {
@@ -127,6 +126,8 @@ pub struct InstanceRef {
     pub units: u64,
     /// Whether the instance lives outside SQLite.
     pub external: bool,
+    /// Recorded location: `sqlite` or `components/<build-key>`.
+    pub location: String,
     /// Analyzer of a lexical instance, from its generation recipe
     /// (SPEC-0006 section 4.4, "analyzer inside").
     pub analyzer: Option<crate::LexicalAnalyzer>,
@@ -232,11 +233,16 @@ impl ReadSnapshot {
         connection: Connection,
         pool: std::sync::Arc<ReaderPool>,
         lease: std::sync::Arc<crate::GenerationLease>,
+        index_dir: &std::path::Path,
         counts: Option<std::sync::Arc<BackendOpenCounts>>,
     ) -> Self {
         let connection = SharedConnection::new(connection);
-        let indexes =
-            GenerationIndexes::open(&connection, lease.channel(&ChannelId::text()), counts);
+        let indexes = GenerationIndexes::open(
+            &connection,
+            index_dir,
+            lease.channel(&ChannelId::text()),
+            counts,
+        );
         Self {
             connection,
             pool,
@@ -804,22 +810,34 @@ impl ReadSnapshot {
         self.with(|connection| {
             let mut statement = connection
                 .prepare_cached(
-                    "SELECT vector FROM embedding_cache WHERE space_key = ?1 AND embed_key = ?2",
+                    "SELECT encoding, dimension, vector FROM embedding_cache
+                     WHERE space_key = ?1 AND embed_key = ?2",
                 )
                 .map_err(sqlite_to_store_error)?;
             let mut results = Vec::with_capacity(requests.len());
             for request in requests {
                 let key = blake3::hash(request.input.as_bytes());
                 let embed_key: &[u8] = key.as_bytes();
-                let row: Option<Vec<u8>> = statement
-                    .query_row(params![space_key, embed_key], |row| row.get(0))
+                let row: Option<(String, i64, Vec<u8>)> = statement
+                    .query_row(params![space_key, embed_key], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })
                     .optional()
                     .map_err(sqlite_to_store_error)?;
-                // A row that is not a finite, non-empty f32 vector is not a hit:
-                // reusing it would write a corrupt vector into the index, and
-                // failing the job instead would leave the file unindexed. A
-                // miss re-embeds the passage (SPEC-0007-R22, R36).
-                results.push(match row.as_deref().and_then(readable_vector) {
+                // A row that is not a finite, non-empty vector in its recorded
+                // encoding is not a hit: reusing it would write a corrupt vector
+                // into the index, and failing the job instead would leave the
+                // file unindexed. A miss re-embeds the passage (R22, R36).
+                let decoded = row.and_then(|(encoding, dimension, bytes)| {
+                    crate::codec::decode_cached_vector(
+                        &encoding,
+                        &bytes,
+                        u32::try_from(dimension).ok()?,
+                    )
+                    .ok()
+                    .filter(|values| !values.is_empty())
+                });
+                results.push(match decoded {
                     Some(values) => crate::db::CacheLookup::Hit(values.into()),
                     None => crate::db::CacheLookup::Miss,
                 });
@@ -1164,28 +1182,6 @@ impl ReadSnapshot {
     }
 }
 
-/// Decode little-endian `f32` bytes; a length that is not a multiple of four is
-/// none, never a panic (SPEC-0007-R36).
-fn decode_f32(bytes: &[u8]) -> Option<Vec<f32>> {
-    if !bytes.len().is_multiple_of(4) {
-        return None;
-    }
-    let mut values = Vec::with_capacity(bytes.len() / 4);
-    for chunk in bytes.as_chunks::<4>().0 {
-        values.push(f32::from_le_bytes(*chunk));
-    }
-    Some(values)
-}
-
-/// A cache row that can be reused as-is: a non-empty vector of finite values.
-///
-/// The embedding-cache read path treats anything else as a miss so a corrupt
-/// row is re-embedded instead of poisoning the index or failing the job
-/// (SPEC-0007-R22, R36).
-fn readable_vector(bytes: &[u8]) -> Option<Vec<f32>> {
-    decode_f32(bytes).filter(|values| !values.is_empty() && values.iter().all(|v| v.is_finite()))
-}
-
 impl Drop for ReadSnapshot {
     fn drop(&mut self) {
         #[cfg(debug_assertions)]
@@ -1386,6 +1382,7 @@ fn build_generation_snapshot(
                 applied_through: ChangeSeq(u64::try_from(row.applied_through).unwrap_or(0)),
                 units: u64::try_from(row.units).unwrap_or(0),
                 external: row.location != "sqlite",
+                location: row.location,
                 analyzer: if kind == IndexKind::Lexical {
                     Some(analyzer)
                 } else {

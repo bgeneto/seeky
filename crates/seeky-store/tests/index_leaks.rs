@@ -271,14 +271,26 @@ fn replacing_ocr_text_deletes_the_old_passage_vectors() -> TestResult {
     );
     // The new passage may reuse the replaced row's id; it must not inherit
     // the vector of the text it replaced.
-    assert_eq!(
-        count(
-            &test_dir,
-            "SELECT COUNT(*) FROM vector_entries ve
-             JOIN passages p ON p.id = ve.unit_id AND ve.unit_kind = 'passage'
-             WHERE p.text = 'rescanned'"
-        ),
-        0,
+    let connection = raw(&test_dir);
+    let mut statement = connection
+        .prepare(
+            "SELECT p.text_zstd FROM vector_entries ve
+             JOIN passages p ON p.id = ve.unit_id AND ve.unit_kind = 'passage'",
+        )
+        .unwrap();
+    let embedded: Vec<String> = statement
+        .query_map([], |row| row.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .map(|row| {
+            let compressed = row.unwrap();
+            zstd::bulk::decompress(&compressed, 8 * 1024 * 1024)
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(
+        embedded.iter().all(|text| text != "rescanned"),
         "the new OCR text is not embedded until the semantic lane embeds it"
     );
     Ok(())

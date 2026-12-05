@@ -167,8 +167,9 @@ Rules:
 <app-data>/                          e.g. %APPDATA%\ai.seeky.desktop\
   seeky.db                           SQLite (WAL): source of truth
   index/
-    components/<build-key>/          one external index instance (lexical, filename, or vectors), shared by
-                                     every generation with the same build key; FTS5 and as-built indexes live in seeky.db
+    components/<build-key>/          one external index instance, shared by every generation with the
+                                     same build key; the dense backend keeps versioned MANIFEST.json +
+                                     v<seq>.header/.rows/.codes snapshots here (ADR-0067)
     gen-<id>/GENERATION.json         one per index generation (one lineage per embedding channel):
                                      recipe, space key, referenced instances, checksums
   cache/embeddings/                  content-addressed embedding cache (if outside SQLite)
@@ -182,13 +183,21 @@ Core tables in `seeky.db` (detailed in the storage spec):
 |---|---|
 | `roots` | Watched folders, watch state, exclusion rules |
 | `files` | Path, file identity, signature (size, mtime_ns, optional file ID), type, language, content hash, SimHash, duplicate cluster, length statistics, status |
-| `passages` | File, ordinal, compressed text, offsets, locator (page/slide/sheet/line), heading path, token length, passage hash, source (extracted or OCR) |
+| `passages` | File, ordinal, zstd-compressed text, offsets, locator (page/slide/sheet/line), heading path, token length, passage hash, source (extracted or OCR) |
 | `visual_units` | File, ordinal, kind (image, slide, figure, page region), locator, pixel size, content hash; populated only when the visual pack is enabled ([ADR-0023](../adr/0023-multimodal-ready-engine.md)) |
-| `embedding_cache` | (space key, embed key) → vector, for passages and visual units; reused by every generation of the same embedding space |
+| `embedding_cache` | `rowid` table keyed by `(space key, embed key)` → `f16le` vector; reused by every generation of the same embedding space |
 | `jobs` | Durable, idempotent indexing jobs with priority and attempts |
 | `generations` | Index generations per embedding channel: channel, recipe and space keys, referenced index instances, coverage, status ([SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)) |
 | `models` | Installed model manifests and verification state |
 | `settings` | Key/value user settings |
+
+Schema v11 uses 8 KiB pages and incremental auto-vacuum. Passage text is stored
+once as `text_zstd`; the lexical index is a contentless-delete FTS5 table whose
+text is rebuilt from those passages, so there is no `file_contents` copy. The
+dense backend is the external `flat-int8-mmap` component: immutable, checksummed
+snapshots of one int8 code per dimension plus a 28-byte row record, scanned in
+place and rescored against the `f16le` cache ([ADR-0066](../adr/0066-compact-sqlite-v11-storage.md),
+[ADR-0067](../adr/0067-mmap-int8-flat-vector-backend.md)).
 
 ## 6. Desktop shell contract
 

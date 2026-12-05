@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use seeky_core::{StoreComponent, StoreError};
-use seeky_store::{FailPoint, Store, StoreConfig, TestHooks};
+use seeky_store::{Store, StoreConfig};
 
 fn user_version(test_dir: &TestDir) -> u32 {
     let connection = raw(test_dir);
@@ -176,74 +176,28 @@ fn unknown_schema_is_refused_without_writes() -> TestResult {
 }
 
 #[test]
-fn failed_migration_leaves_db_at_previous_version() -> TestResult {
-    // SPEC-0006-R3: a failing step rolls back and keeps the PoC contents.
+fn older_known_schema_is_quarantined_at_open() -> TestResult {
+    // SPEC-0006-R2/R6 (ADR-0066): a pre-release v10 store is not migrated.
     let test_dir = TestDir::new()?;
-    seed_poc(&test_dir);
-    let hooks = TestHooks {
-        fail_point: Some(FailPoint::MigrationStep),
-        ..TestHooks::default()
-    };
-    let error = open_with(&test_dir, hooks).expect_err("migration must fail");
-    assert!(matches!(
-        error,
-        StoreError::MigrationFailed { from: 1, to: 2 }
-    ));
-    assert_eq!(user_version(&test_dir), 0);
-    assert!(table_exists(&test_dir, "documents"));
-    assert!(table_exists(&test_dir, "chunks_fts"));
-    assert!(!table_exists(&test_dir, "files"));
-    let connection = raw(&test_dir);
-    let documents: i64 = connection
-        .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(documents, 4);
-    Ok(())
-}
-
-#[test]
-fn each_migration_step_is_one_transaction() -> TestResult {
-    // SPEC-0006-R3: the failed step left neither the v2 tables nor
-    // user_version, and a clean reopen applies each forward step in its own
-    // transaction (1 -> 2, then 2 -> 3).
-    let test_dir = TestDir::new()?;
-    seed_poc(&test_dir);
-    let hooks = TestHooks {
-        fail_point: Some(FailPoint::MigrationStep),
-        ..TestHooks::default()
-    };
-    assert!(open_with(&test_dir, hooks).is_err());
-    assert!(!table_exists(&test_dir, "files"));
-    assert_eq!(user_version(&test_dir), 0);
-
+    drop(open(&test_dir)?);
+    {
+        let connection = raw(&test_dir);
+        connection
+            .execute_batch("PRAGMA user_version = 10")
+            .unwrap();
+    }
     let store = open(&test_dir)?;
     drop(store);
     assert_eq!(user_version(&test_dir), seeky_store::LATEST_SCHEMA_VERSION);
+    let quarantine = std::fs::read_dir(test_dir.data_dir().join("quarantine"))
+        .unwrap()
+        .count();
+    assert_eq!(quarantine, 1);
     let connection = raw(&test_dir);
-    let documents: i64 = connection
-        .query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
+    let roots: i64 = connection
+        .query_row("SELECT COUNT(*) FROM roots", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(documents, 4);
-    Ok(())
-}
-
-#[test]
-fn a_poc_fingerprint_is_recognized_without_a_version() -> TestResult {
-    // SPEC-0006 section 4.2: user_version 0 plus the PoC tables is schema 1.
-    let test_dir = TestDir::new()?;
-    seed_poc(&test_dir);
-    let store = open(&test_dir)?;
-    drop(store);
-    assert_eq!(user_version(&test_dir), seeky_store::LATEST_SCHEMA_VERSION);
-    let connection = raw(&test_dir);
-    let settings: String = connection
-        .query_row(
-            "SELECT value FROM settings WHERE key = 'backend'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(settings, "cpu");
+    assert_eq!(roots, 0, "the recreated store starts empty");
     Ok(())
 }
 

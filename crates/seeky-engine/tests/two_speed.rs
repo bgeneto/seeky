@@ -980,11 +980,16 @@ fn window_writes_exactly_the_returned_vectors() -> common::TestResult {
     for (lookup, input) in lookups.iter().zip(inputs.keys()) {
         match lookup {
             seeky_store::CacheLookup::Hit(values) => {
-                assert_eq!(
-                    values.as_ref(),
-                    vector_for(input).as_slice(),
-                    "the cached vector is the returned vector"
-                );
+                let expected = vector_for(input);
+                assert_eq!(values.len(), expected.len());
+                // The cache stores f16le (ADR-0066), so a value keeps at most
+                // one half-precision step of error.
+                for (actual, expected) in values.iter().zip(&expected) {
+                    assert!(
+                        (actual - expected).abs() <= expected.abs().max(1.0) * 0.001,
+                        "cached {actual} vs returned {expected}"
+                    );
+                }
             }
             seeky_store::CacheLookup::Miss => {
                 panic!("every passage is cached after a complete run")
@@ -1144,7 +1149,7 @@ fn generation_recipe(space: seeky_core::SpaceRecipe) -> GenerationRecipe {
         vectors: vec![VectorChoice {
             modality: Modality::Text,
             backend: defaults.vector,
-            encoding: "f32le".to_string(),
+            encoding: "int8".to_string(),
             metric: seeky_core::Metric::Dot,
         }],
     }
@@ -1184,6 +1189,7 @@ fn seed_two_generations(
                 start: start as i64,
                 end: end as i64,
                 locator: None,
+                heading_path: None,
             })
             .collect();
         store
@@ -1660,6 +1666,7 @@ fn kill_during_semantic_batch_keeps_vectors_and_replays() -> common::TestResult 
             start: start as i64,
             end: end as i64,
             locator: None,
+            heading_path: None,
         })
         .collect();
     let total = passages.len() as u64;
@@ -1994,6 +2001,7 @@ fn commit_file_with_passages(
             start: start as i64,
             end: end as i64,
             locator: None,
+            heading_path: None,
         })
         .collect();
     store

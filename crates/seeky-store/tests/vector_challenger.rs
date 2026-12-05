@@ -352,6 +352,7 @@ fn the_writer_round_trip_reaches_the_index() {
             &mut writer,
             &[VectorChange::Upsert {
                 unit: UnitRef::Passage(PassageId(7)),
+                file: seeky_core::FileId(1),
                 space_key: "space-vector-bakeoff",
                 parity_group: "pg-vector-bakeoff",
                 values: &values,
@@ -643,6 +644,7 @@ mod usearch_conformance {
             &mut writer,
             &[VectorChange::Upsert {
                 unit: UnitRef::Passage(PassageId(41)),
+                file: seeky_core::FileId(1),
                 space_key: "space-vector-bakeoff",
                 parity_group: "pg-vector-bakeoff",
                 values: &values,

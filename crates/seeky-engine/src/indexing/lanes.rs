@@ -1403,6 +1403,7 @@ pub fn passage_records_of(prepared: &crate::indexer::PreparedFile) -> Vec<Passag
                 end: *end as i64,
                 token_len: Some(seeky_extract::estimate_tokens(text)),
                 locator,
+                heading_path: prepared.chunk_headings.get(ordinal).cloned().flatten(),
             }
         })
         .collect()
@@ -1463,6 +1464,13 @@ mod tests {
                 .expect("resume at a range boundary");
             let mut document =
                 seeky_core::ExtractedDocument::empty(seeky_core::DocumentFormat::PlainText);
+            let chars = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+            document.blocks = vec![seeky_core::Block {
+                kind: seeky_core::BlockKind::Paragraph,
+                span: seeky_core::TextSpan::new(0, chars),
+                locator: None,
+                language: None,
+            }];
             document.text = (*text).to_string();
             if range + 1 < EXTRACTION_RANGES.len() {
                 document.partial.coverage = Coverage::partial(PartialReason::CharBudget);
@@ -1571,11 +1579,18 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let passages = snapshot.passages_for_file(file).unwrap();
-                let texts: Vec<_> = passages
+                let joined = passages
                     .iter()
                     .map(|passage| passage.text.as_str())
-                    .collect();
-                assert_eq!(texts, EXTRACTION_RANGES[..committed]);
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                for range in &EXTRACTION_RANGES[..committed] {
+                    let marker = range.split_whitespace().next().unwrap();
+                    assert!(
+                        joined.contains(marker),
+                        "committed range {marker:?} is missing after {committed} passes: {joined:?}"
+                    );
+                }
                 assert_eq!(
                     snapshot.file_coverage(file).unwrap().unwrap().complete,
                     committed == EXTRACTION_RANGES.len()
@@ -1779,6 +1794,7 @@ mod tests {
                     end: 39,
                     token_len: None,
                     locator: None,
+                    heading_path: None,
                 }],
                 coverage: initial_coverage.clone(),
                 pending_job: None,
@@ -2254,6 +2270,7 @@ mod tests {
                     end: 19,
                     token_len: None,
                     locator: None,
+                    heading_path: None,
                 }],
                 jobs_done: Vec::new(),
             })
@@ -2282,6 +2299,7 @@ mod tests {
                     end: 17,
                     token_len: None,
                     locator: None,
+                    heading_path: None,
                 }],
                 jobs_done: Vec::new(),
             })
@@ -2722,6 +2740,7 @@ mod tests {
                         end: 13,
                         token_len: None,
                         locator: None,
+                        heading_path: None,
                     },
                     seeky_store::PassageRecord {
                         ordinal: 1,
@@ -2731,6 +2750,7 @@ mod tests {
                         end: 28,
                         token_len: None,
                         locator: None,
+                        heading_path: None,
                     },
                 ],
                 jobs_done: Vec::new(),

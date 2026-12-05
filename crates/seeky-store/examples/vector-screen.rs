@@ -548,6 +548,7 @@ variants:
                             end: 4,
                             token_len: None,
                             locator: None,
+                            heading_path: None,
                         }],
                         jobs_done: Vec::new(),
                     })?
@@ -671,6 +672,7 @@ variants:
                 for (index, vector) in values.iter().enumerate() {
                     changes.push(VectorChange::Upsert {
                         unit: UnitRef::Passage(PassageId(999_000_000 + index as i64)),
+                        file: seeky_core::FileId(1),
                         space_key: &space_key,
                         parity_group: &parity_group,
                         values: vector,
@@ -698,6 +700,7 @@ variants:
                 for (index, vector) in values.iter().enumerate() {
                     changes.push(VectorChange::Upsert {
                         unit: UnitRef::Passage(PassageId(999_000_000 + index as i64)),
+                        file: seeky_core::FileId(1),
                         space_key: &space_key,
                         parity_group: &parity_group,
                         values: vector,

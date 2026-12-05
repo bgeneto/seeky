@@ -55,8 +55,8 @@ Template: [`_template.md`](_template.md).
 | [0030](0030-lexical-engine-and-analyzer.md) | Lexical engine and analyzer default | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
 | [0031](0031-filename-index.md) | Filename/path match index default | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
 | [0032](0032-release-builds-unwind-for-extraction-isolation.md) | Release builds unwind so extraction panics stay contained | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| [0033](0033-chunking-recipe-and-context-header.md) | Chunking recipe and the context header | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| [0034](0034-dense-vector-index-and-quantization.md) | Dense-vector index backend and quantization | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
+| [0033](0033-chunking-recipe-and-context-header.md) | Chunking recipe and the context header | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — decisions 1–2 superseded by [0068](0068-structure-aware-chunking-default.md); the budget-conformance fix and measurement record remain binding |
+| [0034](0034-dense-vector-index-and-quantization.md) | Dense-vector index backend and quantization | Superseded by [0067](0067-mmap-int8-flat-vector-backend.md) (vector backend and quantization default; the exact-f32 control remains behind the off-by-default `vector-challenger` feature) |
 | [0035](0035-fusion-default.md) | Fusion default after the WP-4.7 bake-off | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md); the identifier-emphasis candidate remains unselected |
 | [0036](0036-q4-gate-counts-collapsible-duplicates.md) | Gate Q4 counts only collapsible duplicates and family recall | Accepted (maintainer decision, 2026-11-29) |
 | [0037](0037-d2-default-download-350-mb.md) | Default first-run download budget D2 is 350 MB | Accepted (maintainer decision, 2026-11-29; amended by 0049) |
@@ -70,7 +70,7 @@ Template: [`_template.md`](_template.md).
 | [0045](0045-local-search-history.md) | Local search history is a required UI feature | Accepted (maintainer decision, 2026-11-30) |
 | [0046](0046-bm25-parameters-with-the-query.md) | BM25 k1/b travel with the lexical query | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0047](0047-release-1-0-decides-on-dev.md) | Release 1.0 decides on `dev`; the SDC `test` split stays sealed | Accepted (maintainer decision, 2026-11-30) |
-| [0048](0048-1-0-default-stack-confirmed-on-dev.md) | The 1.0 default retrieval stack is confirmed on dev | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
+| [0048](0048-1-0-default-stack-confirmed-on-dev.md) | The 1.0 default retrieval stack is confirmed on dev | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) — the dense-vector default is superseded by [0067](0067-mmap-int8-flat-vector-backend.md); the chunking target is [0068](0068-structure-aware-chunking-default.md), with the deployed switch deferred by [0069](0069-defer-structure-chunking-default.md) |
 | [0049](0049-cpu-ocr-default-ppocrv6-tiny.md) | CPU OCR default: PP-OCRv6 tiny, on by default (provisional) | Accepted (maintainer decision, 2026-11-30) |
 | [0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) | Release 1.0 offers an opt-in NVIDIA CUDA acceleration pack (amends 0016, 0022, 0025, 0038, 0042) | Superseded by 0053 |
 | [0051](0051-progressive-ranking-default.md) | MMR is off in the 1.0 progressive default (supersedes the MMR part of 0048/SPEC-0010; the fusion candidate remains unselected) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
@@ -87,3 +87,8 @@ Template: [`_template.md`](_template.md).
 | [0062](0062-installer-budget-200-mb.md) | D1 installer budget becomes 200 MB (supersedes 0040's D1 value only) | Accepted (maintainer, 2026-12-04) |
 | [0063](0063-linux-minimum-ubuntu-24-04.md) | The Linux minimum is Ubuntu 24.04 (glibc 2.39) | Accepted (maintainer, 2026-12-04) |
 | [0064](0064-memory-pressure-relief.md) | Memory-pressure relief and R3 at 1.75 GB (supersedes 0040's R3 value only) | Accepted (delegated: llm:deepseek-v4.1-flash-fast@revision-unavailable, 2026-12-05, ADR-0029; same-model-family limitation) |
+| [0065](0065-embedding-cache-orphan-grace.md) | Embedding-cache rows of deleted units are reclaimed after a 24-hour grace | Accepted (maintainer, 2026-12-05) |
+| [0066](0066-compact-sqlite-v11-storage.md) | Compact SQLite storage v11: `f16le` cache, zstd passages, contentless FTS5, no `file_contents` | Accepted (delegated: llm:deepseek-v4.1-flash@2026-12-05, ADR-0029) |
+| [0067](0067-mmap-int8-flat-vector-backend.md) | External memory-mapped `flat-int8-mmap` vector backend (supersedes 0034 and 0048's vector line) | Accepted (delegated: llm:deepseek-v4.1-flash@2026-12-05, ADR-0029) |
+| [0068](0068-structure-aware-chunking-default.md) | Structure-aware `384/48` chunking with the heading header is the target (supersedes 0033 decisions 1–2 and 0048's chunker line) | Superseded for the deployed default switch by [0069](0069-defer-structure-chunking-default.md); the recipe selection and evidence remain binding |
+| [0069](0069-defer-structure-chunking-default.md) | Keep the PoC `1200/200` window deployed until the chunking bake-off and smoke gate authorize the switch | Accepted (delegated: llm:deepseek-v4.1-flash@2026-12-05, ADR-0029) |

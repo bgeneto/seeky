@@ -208,7 +208,7 @@ fn generation_recipe(space: SpaceRecipe) -> GenerationRecipe {
         vectors: vec![VectorChoice {
             modality: Modality::Text,
             backend: defaults.vector,
-            encoding: "f32le".to_string(),
+            encoding: "int8".to_string(),
             metric: seeky_core::Metric::Dot,
         }],
     }
@@ -760,6 +760,7 @@ fn seed_semantic_job(
             start: start as i64,
             end: end as i64,
             locator: None,
+            heading_path: None,
         })
         .collect();
     let total = passages.len();

@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Implemented (Accepted 2026-11-27, gate H7; schema step 10 added in v0.10 (Accepted with plan `2026-12-05-deleted-file-cache-and-rename-reuse`, maintainer, 2026-12-05); schema step 9 added in v0.9; schema steps 7 and 8 recorded in v0.8; `file_coverage` schema step added in v0.7; §4.5 amended in v0.3; schema step 4 added in v0.4; §4.6 amended in v0.5; all 40 requirements Implemented) |
-| Version | 0.10 |
+| Status | Implemented (Accepted 2026-11-27, gate H7; v0.11 adds schema v11 and R41–R43 with plan `2026-12-05-sota-vector-and-storage-engine`, ADR-0066/0067; schema step 10 added in v0.10; schema step 9 added in v0.9; schema steps 7 and 8 recorded in v0.8; `file_coverage` schema step added in v0.7; §4.5 amended in v0.3; schema step 4 added in v0.4; §4.6 amended in v0.5; R4/R5 retired; all 41 active requirements Implemented) |
+| Version | 0.11 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2 — WP-2.4, WP-2.5, WP-2.13 (storage side; SPEC-0005 owns the manifest and `Embedder` side); Phase 3 — WP-3.7 |
 | Crates touched | `seeky-core` (IDs, index traits, generation and channel types, `IndexError`), `seeky-store` (schema, migrations, writer actor, reader pool, as-built backends, generations, embedding-cache table), `seeky-search` (retrieval through the traits; fusion over N rankings), `seeky-engine` (generation manager, wiring) |
@@ -99,9 +99,9 @@ heading row so an implementer can pick the rows of one WP.
 | | **Storage layout, schema, migrations (WP-2.4)** | | |
 | SPEC-0006-R1 | The store shall keep all of its files under the data directory given in `StoreConfig` (`seeky.db` and its WAL/SHM files, `index/`, `cache/`, `quarantine/`, §4.1), shall record locations inside the database only as paths relative to that directory, and shall never create, modify, or delete a file outside it. | unit `store_writes_only_under_data_dir`; unit `db_records_relative_locations_only`; fault test `gc_refuses_paths_outside_index_dir` | Implemented (WP-2.4) |
 | SPEC-0006-R2 | The store shall record its schema version in `PRAGMA user_version`; when it opens an empty database it shall create the latest schema, and when it opens a database already at the latest version it shall execute no DDL. | unit `empty_db_gets_latest_schema`; unit `current_db_open_runs_no_ddl` | Implemented (WP-2.4) |
-| SPEC-0006-R3 | When the store opens a database at an older supported version, it shall apply each forward migration step in its own `IMMEDIATE` transaction that also sets `user_version`; if a step fails, then the database shall remain at the previous version with its previous contents and the store shall return `StoreError::MigrationFailed { from, to }`. | unit `each_migration_step_is_one_transaction`; fault test `failed_migration_leaves_db_at_previous_version` (fail point inside step) | Implemented (WP-2.4) |
-| SPEC-0006-R4 | When the store opens a PoC database (`user_version` 0 with the PoC table fingerprint, treated as schema 1), it shall migrate it to v2 preserving every root (ID, path, watch state), document (as a file with its existing `DocId`), chunk (as a passage under the `poc-v1` chunking with its text, page, and offsets), document text, and setting; it shall create the text channel and one active lexical-only text generation; and lexical and filename retrieval on the migrated database shall return the same ranked units and scores as before migration. | integration `poc_db_migrates_without_loss` (fixture built from the frozen PoC DDL); integration `poc_migration_preserves_lexical_and_filename_results` | Implemented (WP-2.4) |
-| SPEC-0006-R5 | The PoC migration shall not carry PoC embedding vectors into any generation, because their space and precision are unknown (audit A5); it shall drop them, and the engine shall re-embed under a recorded recipe. | integration `poc_vectors_are_not_imported`; see §7 Q1 | Implemented (WP-2.4) |
+| SPEC-0006-R3 | When the store opens a database at an older supported version, it shall apply each forward migration step in its own `IMMEDIATE` transaction that also sets `user_version`; if a step fails, then the database shall remain at the previous version with its previous contents and the store shall return `StoreError::MigrationFailed { from, to }`. **At v0.11 no forward step exists:** v11 is the newest schema and every pre-release `< v11` store is quarantined (ADR-0066), so the harness is exercised only by the first released v11 → v12 step. | unit `current_db_open_runs_no_ddl`; unit `older_known_schema_is_quarantined_at_open` (no step runs) | Implemented (WP-2.4; v0.11 reset) |
+| SPEC-0006-R4 | **Retired in v0.11.** When the store opens a pre-release PoC database (`user_version` 0 with the PoC table fingerprint), it shall quarantine the database and create a fresh v11 store instead of migrating it (v0.11 D1, pre-release reset). | unit `pre_release_schema_quarantines_and_recreates_at_v11` (R2/R6 row) | Retired (v0.11, ADR-0066) |
+| SPEC-0006-R5 | **Retired in v0.11.** No PoC embedding vectors are imported because no PoC database is migrated; the quarantined file is never read. | unit `pre_release_schema_quarantines_and_recreates_at_v11` (R2/R6 row) | Retired (v0.11, ADR-0066) |
 | SPEC-0006-R6 | If the database's `user_version` is newer than the binary supports, then the store shall return `StoreError::SchemaTooNew { found, supported }`; if the database is non-empty but matches no known schema fingerprint, then it shall return `StoreError::UnrecognizedSchema`; in both cases it shall not write to the database. | unit `newer_schema_is_refused_without_writes`; unit `unknown_schema_is_refused_without_writes` (file hash unchanged) | Implemented (WP-2.4) |
 | | **Writer, readers, and concurrency (WP-2.4)** | | |
 | SPEC-0006-R7 | The store shall perform every write to SQLite and to every index instance through one store-writer actor; all other connections shall be opened read-only (`query_only`), so that a write attempted on a reader connection fails. | unit `reader_connections_reject_writes`; inspection: one constructor of the write connection, owned by the writer thread | Implemented (WP-2.4) |
@@ -122,7 +122,7 @@ heading row so an implementer can pick the rows of one WP.
 | SPEC-0006-R20 | `seeky-core` shall define the `LexicalIndex`, `FilenameIndex`, and `VectorIndex` read traits and their writer traits (§4.4) using only `seeky-core` types; `seeky-search` shall perform first-stage retrieval only through these traits and shall contain no SQL and no `rusqlite` type; the PoC `SearchStore` trait shall be removed. | inspection; `cargo tree -p seeky-search -e normal` shows no `rusqlite`; build fails if `SearchStore` is referenced | Implemented (WP-2.5) |
 | SPEC-0006-R21 | Every backend shall return at most `limit` hits, each with a finite score where higher is better, ordered by score descending and then by unit ID ascending, containing only units committed at or before its snapshot and not deleted in it, and identical output for identical snapshot and input. | generic conformance suite `backend_conformance::*` instantiated for every backend (§6.1); property `results_sorted_bounded_finite_deterministic` | Implemented (WP-2.5) |
 | SPEC-0006-R22 | Where a backend declares `supports_pushdown`, it shall apply a `UnitFilter` during retrieval so its hits are the top `limit` among allowed units only; where it does not, the caller shall post-filter and report the filter application as `Post` (SPEC-0002 §9.4.4), never as `Pushdown`. | conformance `pushdown_returns_top_k_of_allowed_units`; unit in `seeky-search` `non_pushdown_backend_reports_post` | Implemented (WP-2.5) |
-| SPEC-0006-R23 | The as-built backends (FTS5 lexical with `unicode61 remove_diacritics 2`, SQL filename matching, exact f32 scan) shall sit behind the traits with no behavior change: the SPEC-0002 golden tests shall pass with the committed snapshot unchanged. | `golden_lexical`; `golden_hybrid_cpu` (`hw-tests`); conformance suite | Implemented (WP-2.5) |
+| SPEC-0006-R23 | The default backends — FTS5 lexical with `unicode61 remove_diacritics 2` over contentless-delete tables, SQL filename matching, and `flat-int8-mmap` with `f16le` rescoring — shall sit behind the traits with no ranking change inside their documented tolerances: the SPEC-0002 golden lexical and hybrid tests shall pass with the committed snapshot unchanged, and the exact f32 scan remains the diagnostic control behind `vector-challenger`. | `golden_lexical`; `golden_hybrid_cpu` (`hw-tests`); conformance suite | Implemented (v0.11, ADR-0066/0067) |
 | SPEC-0006-R24 | A vector instance shall take its dimension, element encoding, metric, modality, and space key from its `VectorSpace` (recorded with the generation), never from a constant; if a vector to insert or a query vector has another length or contains a non-finite value, then the instance shall return `IndexError::DimensionMismatch` or `IndexError::NonFiniteVector` and change nothing. | property `vector_index_accepts_any_recorded_dimension` (1..=4096); unit `wrong_length_vector_is_rejected`; unit `non_finite_vector_is_rejected`; inspection: no dimension constant in `seeky-store`, `seeky-search`, `seeky-core` | Implemented (WP-2.5) |
 | | **Embedding channels and modality (WP-2.13)** | | |
 | SPEC-0006-R25 | The store shall always contain the `text` channel; every retrieval unit shall carry a modality (`text` for passages, `image` for visual units) and a locator; the `visual_units` table shall exist in schema v2 and stay empty unless a channel declaring the `image` modality exists. | unit `text_channel_always_exists`; unit `visual_units_empty_without_image_channel` | Implemented (WP-2.13) |
@@ -142,6 +142,9 @@ heading row so an implementer can pick the rows of one WP.
 | SPEC-0006-R38 | When the engine restarts with a `building` generation, it shall resume the build without re-embedding units whose vectors are committed or cached; when the engine requests a different recipe for the same channel, the store shall mark the current building generation `abandoned` and collect it. | integration `build_resumes_after_restart_without_reembedding` (counting fake `Embedder`); unit `new_request_abandons_building_generation` | Implemented (WP-3.7) |
 | SPEC-0006-R39 | Before a build starts, the store shall estimate the bytes it needs from the recipe and current unit counts; if free space minus the estimate is below `store.disk.min_free_bytes`, then it shall refuse with `StoreError::InsufficientDisk { needed, available }` and leave the active generation serving; if free space falls below the threshold during a build, then it shall pause the build (not search) and emit `StorageEvent::LowDisk`. | unit with fake `DiskSpace` `build_refused_when_disk_insufficient`; unit `build_pauses_on_low_disk` | Implemented (WP-3.7) |
 | SPEC-0006-R40 | The store shall expose per-channel `GenerationStatus` (active and building generation IDs, recipe summary without paths, per-component unit counts, coverage, state) for the engine; the engine shall start a generation only on an explicit recipe change and never because of detected hardware or a provider change inside one parity group (ADR-0025). | unit `generation_status_has_no_paths`; unit in `seeky-engine` `provider_change_in_parity_group_keeps_generation`; inspection | Implemented (WP-3.7) |
+| SPEC-0006-R41 | The embedding cache shall store `f16le` vectors in a `rowid` table with `UNIQUE(space_key, embed_key)`, shall decode IEEE-754 binary16 losslessly enough that a vector round-trips within one half-precision step, and shall reject a non-finite vector before writing. | unit `f16_codec_round_trips_unit_vectors_and_rejects_non_finite`; unit `embedding_cache_is_rowid_table_without_overflow_for_384d_f16` | Implemented (v0.11, ADR-0066) |
+| SPEC-0006-R42 | Passage text shall be stored only as bounded zstd-compressed `passages.text_zstd`; a corrupt, truncated, or decompression-bomb BLOB shall yield `StoreError::Corrupt` without panicking; document preview text shall be reconstructed from the ordered decompressed passages of the active chunking, stripping recorded overlaps, with no `file_contents` table. | unit `zstd_passage_codec_round_trips_and_rejects_corrupt_or_bomb_blobs`; unit `document_preview_reconstructs_overlapping_passages_without_file_contents` | Implemented (v0.11, ADR-0066) |
+| SPEC-0006-R43 | The default vector backend shall be `flat-int8-mmap`: immutable, checksummed, memory-mapped snapshots outside SQLite; per-vector symmetric int8 codes; file-filter push-down; an exact `f16le` second pass over the probe set; atomic snapshot publication; and readers that never observe a torn or mixed snapshot. | `flat_int8_mmap_conformance::*`; unit `flat_int8_mmap_rescore_matches_exact_f32_top_k`; unit `flat_int8_mmap_per_vector_scale_survives_outlier_appends`; concurrency `flat_int8_mmap_compaction_reclaims_tombstones_while_readers_pinned` | Implemented (v0.11, ADR-0067) |
 
 Status: `Open` → `Implemented` (code and its test merged; the WP is named, for
 example `Implemented (WP-2.4)`) → `Verified` (benchmark gate passed; report
@@ -194,19 +197,21 @@ dependency limit (SPEC-0001-R14): only `serde` and `thiserror`.
   to that location; no absolute path, no user path, no content. It is written to a
   temporary name, flushed, and renamed after the component files are flushed.
 
-### 4.2 Schema v2 (SQLite DDL)
+### 4.2 Schema v11 (SQLite DDL)
 
-`PRAGMA journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout`
-as built. `user_version`: 0 = empty or PoC (distinguished by fingerprint),
-1 = PoC schema (logical), 2 = this schema, 3 = the job-key migration
-(SPEC-0007 v0.4 §4.6), 4 = `search_history` (SPEC-0002 §11.4.3), 5 = the OCR
-provenance tables (v0.4, below), 6 = `file_coverage` (ADR-0058, below), 7 =
-the hot-path query indexes, 8 = the OCR backfill repair (SPEC-0007-R47)
-(both v0.8, below), 9 = the trigger-ordered ready index (SPEC-0007-R48, v0.9,
-below). Later
-specs add columns and tables only through numbered migrations (R3). A fresh
-database is created directly at the latest version; an older one walks the
-forward steps.
+`PRAGMA journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout;
+page_size=8192; auto_vacuum=INCREMENTAL` as built (the last two on a new
+database only). `user_version`: 0 = empty or PoC (distinguished by
+fingerprint), 1 = PoC schema (logical), 2 = the v2 schema, 3 = the job-key
+migration (SPEC-0007 v0.4 §4.6), 4 = `search_history` (SPEC-0002 §11.4.3),
+5 = the OCR provenance tables (v0.4, below), 6 = `file_coverage` (ADR-0058,
+below), 7 = the hot-path query indexes, 8 = the OCR backfill repair
+(SPEC-0007-R47), 9 = the trigger-ordered ready index (SPEC-0007-R48), 10 =
+the embedding-cache orphan tables (ADR-0065), 11 = the compact storage format
+(ADR-0066, below). A fresh database is created directly at v11. A non-empty
+pre-release database at `1 <= user_version < 11`, or a PoC fingerprint, is
+quarantined and a fresh v11 store is created (v0.11 D1); only v11+ walk the
+forward migration steps (R3).
 
 ```sql
 CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -534,17 +539,47 @@ ADR-0065 decision 5 in bounded batches and records completion in `store_meta`
 (`cache_orphan_backfill = done`). A binary that supports at most v9 refuses a
 v10 store with R6's `SchemaTooNew`.
 
-PoC → v2 mapping (R4, R5): `roots` → `roots`; `documents` → `files`
-(`doc_id` = old `id`, `rel_path` computed from the root path, `file_class`
-NULL until reconcile classifies it) and `file_contents`; `chunks` →
-`passages` (IDs kept) under chunking `poc-v1`; `chunks_fts` and its triggers →
-dropped and rebuilt as `lexical_fts_<n>` with the FTS5 `rebuild` command;
-`embeddings` → dropped; `settings` → `settings`. The migration creates channel
-`text`, one lexical instance, one filename instance (`location = 'sqlite'`, no
-data of its own), and generation 1 (`active`, `space_key` NULL, chunking
-`poc-v1`). When a model is configured, the engine then starts generation 2
-with the same chunking, which shares both instances and is promotable at once
-(§5.4).
+#### Schema step 11 — compact storage v11 (v10 → v11; pre-release reset)
+
+Added for [ADR-0066](../adr/0066-compact-sqlite-v11-storage.md) and
+[ADR-0067](../adr/0067-mmap-int8-flat-vector-backend.md). The software has not
+been released, so this step does **not** rewrite a v1–v10 database in place:
+any non-empty pre-release store below v11 is moved with its `-wal`/`-shm`
+files into `quarantine/<timestamp>-seeky.db*` and a fresh v11 database is
+created (R4/R5 retired). A v11 database differs from v10 in:
+
+```sql
+-- embedding_cache: a rowid table with one unique key, f16le vectors.
+CREATE TABLE embedding_cache (
+  id INTEGER PRIMARY KEY,
+  space_key TEXT NOT NULL,
+  embed_key BLOB NOT NULL,
+  encoding TEXT NOT NULL,                 -- 'f16le'
+  dimension INTEGER NOT NULL,
+  vector BLOB NOT NULL,                   -- dimension * 2 bytes, little-endian
+  created_at INTEGER NOT NULL,
+  UNIQUE (space_key, embed_key)
+);
+
+-- passages: no plain-text column, no file_contents table.
+-- (existing columns unchanged except `text` is replaced by:)
+--   text_zstd BLOB NOT NULL               -- bounded zstd frame of the passage text
+
+-- file_coverage gains the extracted character count used by incremental OCR.
+--   extracted_chars INTEGER NOT NULL DEFAULT 0
+```
+
+Each `lexical_fts_<n>` is created with `content='', contentless_delete=1`, so
+an insert stores `(rowid, text)`, a delete names the rowid, and a rebuild is
+performed by `seeky-store` streaming decompressed passages (FTS5's own
+`rebuild` command needs a content table and is not used). `file_contents` is
+removed; `db::get_document` reconstructs the preview from the ordered
+passages. A bounded `WriteCommand::IncrementalVacuum { pages }` is issued by
+idle maintenance after cache-orphan sweeps and generation GC.
+
+Future forward migrations (v11 → v12+) keep the transactional harness (R3). A
+v10 binary refuses a v11 store with R6's `SchemaTooNew`; an unknown non-empty
+file remains `UnrecognizedSchema` and is not written to.
 
 ### 4.3 Generation recipe and keys
 
@@ -641,8 +676,9 @@ pub struct QueryVector<'a> { pub space_key: &'a str, pub values: &'a [f32] }
 // Writer side: owned and driven only by the store-writer actor (R7).
 pub enum PassageChange<'a> { Upsert { id: PassageId, file: FileId, text: &'a str }, Delete { id: PassageId } }
 pub enum FileChange<'a>    { Upsert { id: FileId, title: &'a str, rel_path: &'a str }, Delete { id: FileId } }
-pub enum VectorChange<'a>  { Upsert { unit: UnitRef, space_key: &'a str, parity_group: &'a str,
-                                      values: &'a [f32] }, Delete { unit: UnitRef } }
+pub enum VectorChange<'a>  { Upsert { unit: UnitRef, file: FileId, space_key: &'a str,
+                                      parity_group: &'a str, values: &'a [f32] },
+                             Delete { unit: UnitRef } }
 
 pub trait LexicalIndexWriter: Send {
     fn apply(&mut self, changes: &[PassageChange<'_>]) -> Result<(), IndexError>;
@@ -801,8 +837,9 @@ variant is listed with the others rather than carried as free text.
 - `CommitFile` writes the file row, passages for every chunking referenced by a
   live (`active` or `building`) text generation (R34), and its `jobs_done`, in one
   transaction; the chunker output for each chunking is prepared by the caller.
-  Before deleting or replacing a passage the writer removes it from each
-  in-SQLite FTS5 instance (external content tables need the old text).
+  Passage text is written once as `text_zstd`; an in-SQLite contentless FTS5
+  instance receives `(rowid, text)` and a delete by rowid, so no second copy
+  of the document is stored.
 - Shutdown drains the queue, commits, and joins the thread (SPEC-0002-R14).
 
 ### 5.2 Readers and snapshots
@@ -880,9 +917,11 @@ variant is listed with the others rather than carried as free text.
 
 ### 5.5 Crash consistency and recovery on open
 
-1. Open SQLite; check `user_version` and fingerprint (R2, R6); migrate (R3).
-   A SQLite corruption code → `Corrupt { Database }` (R18). No full
-   `integrity_check` on open (R5 cold start); `quick_check` is WP-8.2's call.
+1. Open SQLite; check `user_version` and fingerprint (R2, R6). A pre-release
+   store below v11 is quarantined and recreated at v11 (ADR-0066 decision 1);
+   v11+ runs the forward steps (R3). A SQLite corruption code →
+   `Corrupt { Database }` (R18). No full `integrity_check` on open (R5 cold
+   start); `quick_check` is WP-8.2's call.
 2. For each live generation's instances: verify presence and
    `GENERATION.json` checksums (external only) and `applied_through ≤
    commit_seq`; mark failures `invalid` (R19).
@@ -936,8 +975,8 @@ tests in `crates/seeky-store/tests/` and say so in their doc comment.
 |---|---|---|
 | `store_writes_only_under_data_dir`, `db_records_relative_locations_only`, `gc_refuses_paths_outside_index_dir` | unit / fault | R1, R37 |
 | `empty_db_gets_latest_schema`, `current_db_open_runs_no_ddl` | unit | R2 |
-| `each_migration_step_is_one_transaction`, `failed_migration_leaves_db_at_previous_version` | unit / fault | R3 |
-| `poc_db_migrates_without_loss`, `poc_migration_preserves_lexical_and_filename_results`, `poc_vectors_are_not_imported` | integration | R4, R5 |
+| `current_db_open_runs_no_ddl`, `older_known_schema_is_quarantined_at_open` | unit | R3 (v0.11 has no forward step) |
+| `pre_release_schema_quarantines_and_recreates_at_v11`, `pre_release_poc_fingerprint_is_quarantined` | integration | R2, R6 (v0.11; R4/R5 retired) |
 | `newer_schema_is_refused_without_writes`, `unknown_schema_is_refused_without_writes` | unit | R6 |
 | `reader_connections_reject_writes` | unit | R7 |
 | `writer_batches_respect_unit_and_time_bounds`, `committed_write_visible_to_next_snapshot` | unit | R8 |
@@ -978,7 +1017,15 @@ tests in `crates/seeky-store/tests/` and say so in their doc comment.
 | `hot_queries_use_covering_indexes_not_full_table_scans` | integration | R3 (v0.8 step 7) |
 | `ready_window_index_exists_on_new_and_upgraded_stores` | integration | R2, R3 (v0.9 step 9; SPEC-0007-R48) |
 | `schema_upgrade_adds_cache_orphans_and_embed_key_index` | integration | R2, R3 (v0.10 step 10; SPEC-0007-R51) |
-| `migration_demotes_escalated_ocr_rows_and_keeps_model_retries`, `ocr_backfill_repair_is_idempotent`, `previous_schema_upgrades_through_the_ocr_backfill_step` | integration | R2, R3 (v0.8 step 8; SPEC-0007-R47) |
+| *(the v8 OCR-backfill repair test is retired with the v11 reset; SPEC-0007-R47 retired)* | — | R2, R3 |
+| `f16_codec_round_trips_unit_vectors_and_rejects_non_finite` | unit + property | R41 |
+| `embedding_cache_is_rowid_table_without_overflow_for_384d_f16` | unit | R41 |
+| `zstd_passage_codec_round_trips_and_rejects_corrupt_or_bomb_blobs` | unit + property | R42 |
+| `contentless_delete_fts5_deletes_rebuilds_and_scores_custom_bm25` | integration | R23, R42 |
+| `document_preview_reconstructs_overlapping_passages_without_file_contents` | unit + property | R42 |
+| `flat_int8_mmap_conformance::*` | unit / property | R21, R22, R24, R43 |
+| `flat_int8_mmap_rescore_matches_exact_f32_top_k`, `flat_int8_mmap_per_vector_scale_survives_outlier_appends` | unit + property | R43 |
+| `flat_int8_mmap_compaction_reclaims_tombstones_while_readers_pinned`, `flat_int8_mmap_outbox_replay_converges_after_kill`, `flat_int8_mmap_corrupt_files_trigger_rebuild_from_cache`, `flat_int8_mmap_corrupt_bytes_never_panic` | concurrency / crash / property | R12, R16, R17, R19, R43 |
 
 Concurrency tests synchronize with barriers and channels, never sleeps
 (AGENTS.md §6 Tests). Unit tests never assert ranking quality.
@@ -1024,7 +1071,7 @@ PoC database (no budget; §7 Q11).
 | Q5 | Default `store.disk.min_free_bytes` and the build-estimate formula. | Provisional 1 GiB or 5 % of the volume, whichever is smaller; measured in WP-3.7 | Maintainer; WP-3.7 report | Default accepted at H7 |
 | Q6 | Keep embedding-cache entries of a retired space for a while (fast rollback) or delete at GC (disk, R4)? | Delete at GC unless `retained` | Maintainer, WP-3.7 | Default accepted at H7 |
 | Q7 | Chunking depends on the embedding model's tokenizer (indexing.md §2.4). A lexical-only generation has no model tokenizer, so the first model may change the chunking key and force a full re-chunk and lexical rebuild. | Raise with SPEC-0008 / WP-2.10 (a model-independent chunking key would avoid it) | SPEC-0008 author | Default accepted at H7 |
-| Q8 | Full document text (`file_contents`) doubles passage text on disk; compression would need a new dependency (ADR-0022 review). | Keep uncompressed in WP-2.4; measure in the R4 report | Maintainer; WP-2.9/WP-8.1 | Default accepted at H7 |
+| Q8 | Full document text (`file_contents`) doubles passage text on disk; compression would need a new dependency (ADR-0022 review). | **Resolved in v0.11:** `file_contents` is removed and passage text is zstd-compressed; the preview is reconstructed from passages (ADR-0066). | Maintainer; ADR-0066 | Resolved |
 | Q9 | Public API for model selection, rebuild progress, and generation status (needed by WP-7.6 diagnostics) belongs to SPEC-0002 v2; WP-3.7 tests use the engine-internal generation manager. | Defer to SPEC-0002 v2 (WP-4.3) | Maintainer | Default accepted at H7 |
 | Q10 | After `quarantine_and_recreate`, roots are lost unless they can be read from the corrupt file. Keep a small roots sidecar (`roots.json`, paths only, local) or ask the user to re-add folders? | Ask the user (SPEC-0014 flow); no sidecar | Maintainer | Default accepted at H7 |
 | Q11 | PoC → v2 migration time on a large PoC database (FTS5 rebuild) is unbudgeted and runs at open. | Report it in WP-2.4; show progress if > R5 | Maintainer | Default accepted at H7 |
@@ -1050,6 +1097,7 @@ progressive activation (Q2).
 
 | Version | Date | Change |
 |---|---|---|
+| 0.11 | 2026-12-05 | **ADR-0066 and ADR-0067 accepted (plan `2026-12-05-sota-vector-and-storage-engine`).** Schema v11: `page_size=8192`, `auto_vacuum=INCREMENTAL`, `rowid` `embedding_cache` with `f16le`, `passages.text_zstd`, contentless-delete FTS5, no `file_contents`, `file_coverage.extracted_chars`; pre-release `< v11` stores quarantine and recreate. R4/R5 retired. R23 names `flat-int8-mmap` as the default vector backend with `exact-f32` as the diagnostic control. New R41–R43 (`f16le` cache, zstd passages and preview reconstruction, mmap vector snapshot isolation and rescoring). §4.4 `VectorChange::Upsert` carries `file: FileId`. §6.1 names the new tests. |
 | 0.10 | 2026-12-05 | Adds schema step 10 (`embedding_cache_orphans`, `idx_embedding_cache_orphans_age`, `idx_vector_entries_embed_key`, v9 → v10) and widens the cache's garbage collection from "by space" to also "by reference after a grace period" (ADR-0065, SPEC-0007-R51; plan `2026-12-05-deleted-file-cache-and-rename-reuse`, S1.1). Additive; no requirement text or status changed. |
 | 0.9 | 2026-12-04 | Adds schema step 9 (`idx_jobs_ready_trigger`, v8 → v9), the index SPEC-0007-R48's aged ready window seeks (plan `2026-12-04-indexing-ocr-and-provider-speed`, S2.4, D23). Additive; no requirement text or status changed. |
 | 0.8 | 2026-12-04 | Doc correction, approved by the maintainer (plan `2026-12-04-indexing-ocr-and-provider-speed`, D21): §4.2 records schema step 7 (the hot-path query indexes, v6 → v7), which the code already had, and step 8 (the OCR backfill repair, v7 → v8, SPEC-0007-R47). §6.1 names their tests. No requirement text or status changed. |

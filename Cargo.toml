@@ -34,6 +34,9 @@ fst = { version = "0.4.7", features = ["levenshtein"] }
 fs4 = { version = "0.13.1", default-features = false, features = ["sync"] }
 half = "2.7.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+# Read-only memory maps of external vector components (ADR-0067). MIT OR
+# Apache-2.0 (ADR-0022 allowed); wrapped and audited in seeky-store only.
+memmap2 = "0.9.12"
 notify = "9"
 openvino = { version = "0.11.2", features = ["runtime-linking"] }
 openvino-sys = { version = "0.11.2", features = ["runtime-linking"] }
@@ -90,6 +93,9 @@ usearch = "2.26.6"
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default"] }
 walkdir = "2.5.1"
 zip = "9.8.2"
+# Bounded passage-text compression (ADR-0066). MIT (ADR-0022 allowed); a
+# direct dependency of seeky-store only.
+zstd = "0.14.5"
 
 # Shared lints (SPEC-0001 section 4.3). `-D warnings` in CI turns every warn
 # into an error. Tests may unwrap (clippy.toml).

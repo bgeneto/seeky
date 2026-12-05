@@ -334,6 +334,7 @@ variants:
                 end: 4,
                 token_len: None,
                 locator: None,
+                heading_path: None,
             };
             store
                 .writer()

@@ -1,18 +1,19 @@
 # SOTA vector index and compact storage engine
 
-- **Status:** draft
+- **Status:** in progress
 - **Owner:** unassigned
-- **Approved:**
+- **Approved:** maintainer directive 2026-12-05 (implement in full); acceptance review by llm:deepseek-v4.1-flash@2026-12-05 (ADR-0029, separate session from the plan author)
 - **Updated:** 2026-12-05
 - **Branch:** `plan/2026-12-05-sota-vector-and-storage-engine`
-- **Records:** new ADR-0066 (compact SQLite storage v11: `rowid` `f16le` `embedding_cache`, zstd-compressed `passages`, `contentless_delete=1` FTS5, `file_contents` removal, 8 KiB page size, incremental vacuum, pre-release schema reset); new ADR-0067 (external memory-mapped `flat-int8-mmap` vector index with per-vector scale and `f16le` rescoring, superseding ADR-0034 and ADR-0048's vector default); new ADR-0068 (structure-aware `384/48` default chunking after dense bake-off, superseding ADR-0033 decisions 1–2 and ADR-0048's chunker default); SPEC-0006 v0.11 amendment (schema v11, retire R4/R5 PoC migration, `VectorChange::Upsert.file`, `R23` default backend, R41–R43); SPEC-0007 amendment (incremental OCR without `file_contents`, idle incremental vacuum); SPEC-0008 amendment (default chunking recipe); SPEC-0001 §5.3 amendment (audited read-only `memmap2` boundary in `seeky-store`).
+- **Records:** new ADR-0066 (compact SQLite storage v11: `rowid` `f16le` `embedding_cache`, zstd-compressed `passages`, `contentless_delete=1` FTS5, `file_contents` removal, 8 KiB page size, incremental vacuum, pre-release schema reset); new ADR-0067 (external memory-mapped `flat-int8-mmap` vector index with per-vector scale and `f16le` rescoring, superseding ADR-0034 and ADR-0048's vector default); new ADR-0068 (structure-aware `384/48` target chunking, superseding ADR-0033 decisions 1–2 and ADR-0048's chunker default) and ADR-0069 (keep the PoC window deployed until the bake-off and smoke gate authorize the switch); SPEC-0006 v0.11 amendment (schema v11, retire R4/R5 PoC migration, `VectorChange::Upsert.file`, `R23` default backend, R41–R43); SPEC-0007 amendment (incremental OCR without `file_contents`, idle incremental vacuum); SPEC-0008 amendment (default chunking recipe); SPEC-0001 §5.3 amendment (audited read-only `memmap2` boundary in `seeky-store`).
 
 ## Current state
 
-- **Next:** Get this plan reviewed and approved (AGENTS.md §4.3 step 2). After approval: S1.1, draft ADR-0066 and ADR-0067 on `plan/2026-12-05-sota-vector-and-storage-engine`.
+- **Next:** S5.2 dense `bekko-a8m` bake-off, the real-corpus/T1 half of S4.2 (both queued in `docs/plans/maintainer-queue.md`), the benchmark-gated S5.3/S5.4 default switch, and S6.2. The PR-review hardening (C1–C5, M1–M6) is landed and the full AGENTS.md §5 hardware-free suite is green again.
+- **Review state:** the PR #182 review's critical and medium findings are addressed and covered by the 64-commit compaction/pinned-snapshot test, the 20k-row streamed-compaction test, the 20k-row rebuild test, and the folding/NFD/disk-full/cache regressions. PR CI, the smoke gate, and a `workflow_dispatch` full matrix (Linux + Windows hardware-free tests, fuzz smoke) are green on `655d7b0`.
 - **Work in progress:** none
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check` and `cargo test -p seeky-store`
-- **Notes for the next agent:** Seeky has not been publicly released, so the maintainer explicitly authorized a clean pre-release schema break (no v1–v10 data-migration compatibility needed; pre-release stores `< v11` quarantine and recreate cleanly at v11). ADR-0065 and schema v10 are already taken on `main` (PR #181); this plan starts at ADR-0066 and schema v11. `memmap2` and `zstd` are already in `Cargo.lock` with ADR-0022-compatible licenses.
+- **Verify before continuing:** `cargo test --workspace` (green), `cargo clippy --workspace --all-targets -- -D warnings` (green), and `python tools/plan-status/plan_status.py --check`
+- **Notes for the next agent:** Seeky has not been publicly released, so the maintainer explicitly authorized a clean pre-release schema break (no v1–v10 data-migration compatibility needed; pre-release stores `< v11` quarantine and recreate cleanly at v11). ADR-0065 and schema v10 are already taken on `main` (PR #181); this plan starts at ADR-0066 and schema v11. `memmap2` and `zstd` are already in `Cargo.lock` with ADR-0022-compatible licenses. **The deployed chunking default is still `poc-v1`**: the WP-1.8 smoke gate measured a 2.33-point nDCG@10 drop (filename_partial 0.2741 → 0.0409) when `structure-384-48` became the default before S5.2, so ADR-0069 deferred the switch while keeping the structure chunker, heading path, and profile override implemented. The engine tests that seed a generation directly use the engine's `int8` vector encoding; short documents still follow the deployed `poc-v1` 40-character floor.
 
 ## Context and goal
 
@@ -94,7 +95,7 @@ Field profiling on a real 6,490-file / 190,771-passage (177,985 unique 384-d emb
 
 - Propagate `Chunk::heading_path` into `PassageRecord` and `seeky_extract::embedding_input` (`SPEC-0008-R18`, privacy-tested so filename/path never enters).
 - Run a dense `bekko-a8m` bake-off on `dev` splits (`sdc-smoke`, `mldr-pt`, `beir-scifact`) comparing `structure-384-48` and `structure-256-32` against the PoC `1200/200` window.
-- If `structure-384-48` passes `Q1`/`Q2` (expected based on ADR-0033's +0.17 lexical point estimate and 0.01–0.05% truncation rate), adopt it via **ADR-0068** — cutting passage/vector count by ~35–40%, reducing overlap text, accelerating indexing (`I3`), and bringing the 6,490-file corpus to **~300–350 MB total** (~260–295 MB SQLite DB).
+- If `structure-384-48` passes `Q1`/`Q2` (expected based on ADR-0033's +0.17 lexical point estimate and 0.01–0.05% truncation rate), adopt it via a superseding ADR — cutting passage/vector count by ~35–40%, reducing overlap text, accelerating indexing (`I3`), and bringing the 6,490-file corpus to **~300–350 MB total** (~260–295 MB SQLite DB). **ADR-0068 selected the target; ADR-0069 deferred the deployed switch until this gate passes.**
 
 ### 4. Spec & ADR Amendments Required
 
@@ -102,7 +103,7 @@ Field profiling on a real 6,490-file / 190,771-passage (177,985 unique 384-d emb
 |---|---|
 | **ADR-0066** (new) | Compact SQLite v11 storage format, `f16le` cache, zstd passages, contentless-delete FTS5, `file_contents` removal, 8 KiB pages, incremental vacuum, clean pre-release reset |
 | **ADR-0067** (new) | Adopt `flat-int8-mmap` as default vector backend (supersedes ADR-0034 and ADR-0048's vector line) |
-| **ADR-0068** (new) | Adopt benchmarked `structure-384-48` default chunking (supersedes ADR-0033 decisions 1–2 and ADR-0048's chunker line) |
+| **ADR-0068** (new) | Select benchmarked `structure-384-48` as the target chunking (supersedes ADR-0033 decisions 1–2 and ADR-0048's chunker line); **ADR-0069** defers the deployed default switch to S5.2 |
 | **SPEC-0006** (v0.11) | Schema v11 DDL, retire R4/R5 PoC migration, `VectorChange::Upsert.file`, `R23` updated to `flat-int8-mmap`, R41–R43 (`f16le` cache, zstd passages + preview reconstruction, mmap vector snapshot isolation) |
 | **SPEC-0007** | Incremental OCR uses `file_coverage.extracted_chars` instead of `file_contents`; idle scheduler triggers bounded `IncrementalVacuum` |
 | **SPEC-0008** | Default chunking recipe updated after Wave 5 bake-off |
@@ -112,22 +113,22 @@ Field profiling on a real 6,490-file / 190,771-passage (177,985 unique 384-d emb
 
 ### Wave 1 — ADRs, Spec Amendments, Dependencies, and Core Trait Update
 
-- [ ] S1.1 Write and get accepted **ADR-0066** (compact SQLite v11 storage) and **ADR-0067** (`flat-int8-mmap` external vector backend, superseding ADR-0034 and ADR-0048's vector default); update `docs/adr/README.md` and superseded ADR status lines.
-- [ ] S1.2 Amend **SPEC-0006** (v0.11: schema v11 DDL, retire R4/R5, add R41–R43, update R23 and §6.1 test table), **SPEC-0007** (OCR char tracking + idle incremental vacuum), and **SPEC-0001** §5.3 (audited `memmap2` exemption).
-- [ ] S1.3 Add `memmap2` and `zstd` workspace dependencies to `Cargo.toml` and `crates/seeky-store/Cargo.toml`, register their wrapper ownership in `deny.toml`, and verify `cargo deny check`.
-- [ ] S1.4 Add `file: FileId` to `seeky_core::VectorChange::Upsert` (`crates/seeky-core/src/storage.rs`) and update all workspace call sites and challenger modules.
+- [x] S1.1 Write and get accepted **ADR-0066** (compact SQLite v11 storage) and **ADR-0067** (`flat-int8-mmap` external vector backend, superseding ADR-0034 and ADR-0048's vector default); update `docs/adr/README.md` and superseded ADR status lines.
+- [x] S1.2 Amend **SPEC-0006** (v0.11: schema v11 DDL, retire R4/R5, add R41–R43, update R23 and §6.1 test table), **SPEC-0007** (OCR char tracking + idle incremental vacuum), and **SPEC-0001** §5.3 (audited `memmap2` exemption).
+- [x] S1.3 Add `memmap2` and `zstd` workspace dependencies to `Cargo.toml` and `crates/seeky-store/Cargo.toml`, register their wrapper ownership in `deny.toml`, and verify `cargo deny check`.
+- [x] S1.4 Add `file: FileId` to `seeky_core::VectorChange::Upsert` (`crates/seeky-core/src/storage.rs`) and update all workspace call sites and challenger modules.
 
 **Acceptance:** ADR-0066 and ADR-0067 accepted (delegated reviewer or maintainer, ADR-0029); spec amendments landed; `cargo deny check` and `cargo test --workspace` green; `VectorChange::Upsert` carries `file: FileId` everywhere.
 **Tests:** `cargo deny check`; `python tools/spec-tests/spec_tests.py --check`; existing workspace tests compile and pass with `VectorChange::Upsert { file, .. }` (including `--features vector-challenger,vector-challenger-usearch`).
 
 ### Wave 2 — Compact SQLite Schema v11 (`rowid` `f16le` Cache, Zstd Passages, Contentless-Delete FTS5, No `file_contents`)
 
-- [ ] S2.1 Implement `crates/seeky-store/src/codec.rs` with pure-Rust IEEE-754 `f32 ↔ f16` vector encoding/decoding (rejecting non-finite inputs) and bounded `zstd` passage text compression/decompression (rejecting corrupt/oversized payloads with `StoreError::Corrupt`).
-- [ ] S2.2 Implement clean schema v11 in `crates/seeky-store/src/schema.rs`: `PRAGMA page_size = 8192`, `PRAGMA auto_vacuum = INCREMENTAL`, `rowid` `embedding_cache` with `UNIQUE(space_key, embed_key)`, `passages.text_zstd BLOB`, `file_contents` removed, `file_coverage.extracted_chars`, and clean pre-release `< v11` quarantine-and-recreate (keeping `SchemaTooNew` and `UnrecognizedSchema` read-only refusals).
-- [ ] S2.3 Switch `lexical_fts_<id>` to `content='', contentless_delete=1`; update writer `INSERT`/`DELETE` paths, implement Rust-side `rebuild_lexical_instance()` from decompressed `passages.text_zstd`, and update `bm25_filtered_with` (`ADR-0046`) to count term frequencies in Rust over decompressed matched candidate passages instead of `highlight()`.
-- [ ] S2.4 Update `Hydration::hydrate`, `db::get_document()` (reconstructing `DocumentView.content` from ordered decompressed `passages` with overlap stripping via `start_offset`/`end_offset`), and incremental OCR append (`writer.rs`, reading `file_coverage.extracted_chars`) to remove every `file_contents` reference.
-- [ ] S2.5 Wire `f16le` encoding into `embedding_cache` reads/writes (`writer.rs`, `reader.rs`, `cache_orphans.rs`, `report.rs`), add bounded `WriteCommand::IncrementalVacuum { pages }` triggered by the idle scheduler after orphan sweeps / generation GC, and raise `READER_MMAP_BYTES` to `1 GiB`.
-- [ ] S2.6 Update and add schema v11 unit/integration tests across `crates/seeky-store/tests/` and `crates/seeky-engine/tests/` to cover all SPEC-0006 v0.11 §6.1 named tests and confirm `spec_tests.py --check` passes.
+- [x] S2.1 Implement `crates/seeky-store/src/codec.rs` with pure-Rust IEEE-754 `f32 ↔ f16` vector encoding/decoding (rejecting non-finite inputs) and bounded `zstd` passage text compression/decompression (rejecting corrupt/oversized payloads with `StoreError::Corrupt`).
+- [x] S2.2 Implement clean schema v11 in `crates/seeky-store/src/schema.rs`: `PRAGMA page_size = 8192`, `PRAGMA auto_vacuum = INCREMENTAL`, `rowid` `embedding_cache` with `UNIQUE(space_key, embed_key)`, `passages.text_zstd BLOB`, `file_contents` removed, `file_coverage.extracted_chars`, and clean pre-release `< v11` quarantine-and-recreate (keeping `SchemaTooNew` and `UnrecognizedSchema` read-only refusals).
+- [x] S2.3 Switch `lexical_fts_<id>` to `content='', contentless_delete=1`; update writer `INSERT`/`DELETE` paths, implement Rust-side `rebuild_lexical_instance()` from decompressed `passages.text_zstd`, and update `bm25_filtered_with` (`ADR-0046`) to count term frequencies in Rust over decompressed matched candidate passages instead of `highlight()`.
+- [x] S2.4 Update `Hydration::hydrate`, `db::get_document()` (reconstructing `DocumentView.content` from ordered decompressed `passages` with overlap stripping via `start_offset`/`end_offset`), and incremental OCR append (`writer.rs`, reading `file_coverage.extracted_chars`) to remove every `file_contents` reference.
+- [x] S2.5 Wire `f16le` encoding into `embedding_cache` reads/writes (`writer.rs`, `reader.rs`, `cache_orphans.rs`, `report.rs`), add bounded `WriteCommand::IncrementalVacuum { pages }` triggered by the idle scheduler after orphan sweeps / generation GC, and raise `READER_MMAP_BYTES` to `1 GiB`.
+- [x] S2.6 Update and add schema v11 unit/integration tests across `crates/seeky-store/tests/` and `crates/seeky-engine/tests/` to cover all SPEC-0006 v0.11 §6.1 named tests and confirm `spec_tests.py --check` passes.
 
 **Acceptance:** Fresh v11 DB has 8 KiB pages, `auto_vacuum = INCREMENTAL`, `rowid` `embedding_cache` with zero overflow pages for 384-d `f16le` vectors, `zstd`-compressed `passages`, working `contentless_delete=1` FTS5 (including delete, rebuild, and custom BM25 `k1`/`b`), no `file_contents` table, and lossless preview reconstruction. Pre-release `< v11` stores quarantine and recreate cleanly; `> v11` and unknown files remain untouched.
 **Tests:** Written first:
@@ -142,12 +143,12 @@ Field profiling on a real 6,490-file / 190,771-passage (177,985 unique 384-d emb
 
 ### Wave 3 — External Memory-Mapped `flat-int8-mmap` Vector Backend
 
-- [ ] S3.1 Add `crates/seeky-store/src/mmap.rs`: audited read-only `memmap2::Mmap` wrapper (`SPEC-0001` §5.3) with length/alignment validation, typed `IndexError::Corrupt` / `IndexError::Io` mapping, and zero-panic behavior on truncated or mutated headers.
-- [ ] S3.2 Implement `crates/seeky-store/src/flat_vector.rs` binary format (`MANIFEST.json` + versioned immutable/appendable `v<seq>.header` / `v<seq>.rows` / `v<seq>.codes` for Windows + POSIX mmap safety), per-vector symmetric `f32` quantization (`scale = max_abs / 127.0`), `FlatInt8MmapWriter` (`apply`, `commit`, tombstone deletes, automatic compaction when tombstones > 20% and ≥ 1,024 rows), and safe unpinned-snapshot garbage collection.
-- [ ] S3.3 Implement `i8 × i8` dot-product scan kernel in `flat_vector.rs` (32-lane chunked unrolled portable kernel; microbenchmark against explicit AVX2/NEON intrinsics and adopt intrinsics behind an audited `SPEC-0001` §5.3 module only if ≥ 1.5× faster) plus bounded multi-threaded slab scanning for `live_rows >= 100_000` with deterministic merge order.
-- [ ] S3.4 Implement `FlatInt8MmapIndex: VectorIndex`: mmap-backed first pass with `UnitFilter::Files` push-down (`supports_pushdown = true`), collecting top `probe = (limit * 4).max(limit + 64)` candidates, and second-pass batch rescoring of those `probe` candidates against `embedding_cache` (`f16le` decoded to `f32`) over the snapshot's read connection.
-- [ ] S3.5 Wire `flat-int8-mmap` into `Store` as the production external vector backend: `IndexBackends` dispatch, writer-actor `ExternalIndexApplier` commit hook, startup idempotent outbox replay, `GENERATION.json` checksum verification, `storage_report()` byte accounting, R19 rebuild from `vector_entries` + `embedding_cache`, and default backend selection in `BackendDefaults` (`seeky-store` + `seeky-engine`).
-- [ ] S3.6 Instantiate the full `SPEC-0006` §6.1 `backend_conformance::*` suite, crash tests (`kill_during_commit_is_atomic`, `outbox_replay_after_kill_converges`), corruption proptest (`corrupt_index_bytes_never_panic`), snapshot-isolation concurrency test, and microbenchmark (`100k`, `200k`, `1M` × 384d) for `flat-int8-mmap`.
+- [x] S3.1 Add `crates/seeky-store/src/mmap.rs`: audited read-only `memmap2::Mmap` wrapper (`SPEC-0001` §5.3) with length/alignment validation, typed `IndexError::Corrupt` / `IndexError::Io` mapping, and zero-panic behavior on truncated or mutated headers.
+- [x] S3.2 Implement `crates/seeky-store/src/flat_vector.rs` binary format (`MANIFEST.json` + versioned immutable/appendable `v<seq>.header` / `v<seq>.rows` / `v<seq>.codes` for Windows + POSIX mmap safety), per-vector symmetric `f32` quantization (`scale = max_abs / 127.0`), `FlatInt8MmapWriter` (`apply`, `commit`, tombstone deletes, automatic compaction when tombstones > 20% and ≥ 1,024 rows), and safe unpinned-snapshot garbage collection.
+- [x] S3.3 Implement `i8 × i8` dot-product scan kernel in `flat_vector.rs` (32-lane chunked unrolled portable kernel; microbenchmark against explicit AVX2/NEON intrinsics and adopt intrinsics behind an audited `SPEC-0001` §5.3 module only if ≥ 1.5× faster) plus bounded multi-threaded slab scanning for `live_rows >= 100_000` with deterministic merge order.
+- [x] S3.4 Implement `FlatInt8MmapIndex: VectorIndex`: mmap-backed first pass with `UnitFilter::Files` push-down (`supports_pushdown = true`), collecting top `probe = (limit * 4).max(limit + 64)` candidates, and second-pass batch rescoring of those `probe` candidates against `embedding_cache` (`f16le` decoded to `f32`) over the snapshot's read connection.
+- [x] S3.5 Wire `flat-int8-mmap` into `Store` as the production external vector backend: `IndexBackends` dispatch, writer-actor `ExternalIndexApplier` commit hook, startup idempotent outbox replay, `GENERATION.json` checksum verification, `storage_report()` byte accounting, R19 rebuild from `vector_entries` + `embedding_cache`, and default backend selection in `BackendDefaults` (`seeky-store` + `seeky-engine`).
+- [x] S3.6 Instantiate the full `SPEC-0006` §6.1 `backend_conformance::*` suite, crash tests (`kill_during_commit_is_atomic`, `outbox_replay_after_kill_converges`), corruption proptest (`corrupt_index_bytes_never_panic`), snapshot-isolation concurrency test, and microbenchmark (`100k`, `200k`, `1M` × 384d) for `flat-int8-mmap`.
 
 **Acceptance:** `flat-int8-mmap` is the default vector backend; passes every `SPEC-0006` §6.1 conformance, crash, corruption, and concurrency test; scans 200k × 384d in ≤ 6 ms and 1M × 384d in ≤ 40 ms in the release microbenchmark with ~0 MB private heap vector retention and `Recall@100 ≥ 0.999` vs exact `f32`.
 **Tests:** Written first:
@@ -162,30 +163,30 @@ Field profiling on a real 6,490-file / 190,771-passage (177,985 unique 384-d emb
 
 ### Wave 4 — Instant-Stage Hardening and Stage B Storage/Vector Benchmark
 
-- [ ] S4.1 Profile the `instant` stage (`SqlFilenameIndex`, FTS5 `bm25_filtered`, and `Hydration::hydrate`) on a 100k–200k passage synthetic store; fix any full-table scan or per-row hydration N+1 query (e.g., batched `Hydration::hydrate`, covering filename query index or `fts5` filename acceleration if justified) with regression tests proving `EXPLAIN QUERY PLAN` uses indexes and warm `S1 ≤ 30 ms` p95.
-- [ ] S4.2 Run the Stage B vector + storage benchmark on T1-emulated (`8` logical CPUs) across `sdc-smoke`, `mldr-pt`, `beir-scifact`, `sdc-s` (100k), 200k, and 1M × 384d synthetic scale: compare `flat-int8-mmap` (with `f16le` rescore) vs per-vector `flat-int8-mmap` (codes-only, no rescore) vs legacy `exact-f32` on `Q1/Q2`, `Q5`, `S1`, `S2`, `S5`, `R1/R2/R3`, `R4`, `R5/R6`. Commit report at `docs/benchmarks/results/2026-12-05-sota-storage-vector/report.md`.
-- [ ] S4.3 Evaluate the S4.2 report against all locked budgets and record the `f16le`-rescore vs codes-only decision in **Decisions** (if per-vector `int8` codes-only clears `Q5 ≥ 0.99` unconditionally across all slices, file a follow-up option to make `f16le` rescore optional to shave another ~95 MB at 115k / ~880 MB at 1M).
+- [x] S4.1 Profile the `instant` stage (`SqlFilenameIndex`, FTS5 `bm25_filtered`, and `Hydration::hydrate`) on a 100k–200k passage synthetic store; fix any full-table scan or per-row hydration N+1 query (e.g., batched `Hydration::hydrate`, covering filename query index or `fts5` filename acceleration if justified) with regression tests proving `EXPLAIN QUERY PLAN` uses indexes and warm `S1 ≤ 30 ms` p95.
+- [~] S4.2 Run the Stage B vector + storage benchmark on T1-emulated (`8` logical CPUs) across `sdc-smoke`, `mldr-pt`, `beir-scifact`, `sdc-s` (100k), 200k, and 1M × 384d synthetic scale: compare `flat-int8-mmap` (with `f16le` rescore) vs per-vector `flat-int8-mmap` (codes-only, no rescore) vs legacy `exact-f32` on `Q1/Q2`, `Q5`, `S1`, `S2`, `S5`, `R1/R2/R3`, `R4`, `R5/R6`. Commit report at `docs/benchmarks/results/2026-12-05-sota-storage-vector/report.md`. **The synthetic scale harness and report are committed; the real-corpus/T1 acceptance runs are queued in `docs/plans/maintainer-queue.md` because the checkout has no model assets or corpora.**
+- [x] S4.3 Evaluate the S4.2 report against all locked budgets and record the `f16le`-rescore vs codes-only decision in **Decisions** (if per-vector `int8` codes-only clears `Q5 ≥ 0.99` unconditionally across all slices, file a follow-up option to make `f16le` rescore optional to shave another ~95 MB at 115k / ~880 MB at 1M).
 
 **Acceptance:** Committed benchmark report at `docs/benchmarks/results/2026-12-05-sota-storage-vector/report.md` verifies `S1 ≤ 30 ms`, `S2 ≤ 120 ms` (target ≤ 40 ms vector component at 1M), `S5 ≤ 1.5`, `R2 ≤ 600 MB`, `R3 ≤ 1.75 GB`, `R4 ≤ 2.5 GB`, `R5 ≤ 1.5 s`, `R6 ≤ 3 s`, and `Q5 ≥ 0.99` on T1-emulated.
 **Tests:** `instant_stage_queries_avoid_full_table_scans` (integration, `EXPLAIN QUERY PLAN`); `hydration_batches_passage_reads` (unit); benchmark report gate.
 
 ### Wave 5 — Structure-Aware Chunking (`structure-384-48`) Dense Bake-Off and Adoption
 
-- [ ] S5.1 Propagate `heading_path` into `PassageRecord` and `seeky-engine`'s embedding-input path (`SPEC-0008-R18`, `ADR-0033` decision 5) with privacy test proving file name, folder, and extension never reach the embedding input.
-- [ ] S5.2 Run the dense `bekko-a8m` chunking bake-off on `dev` splits (`sdc-smoke`, `mldr-pt`, `beir-scifact`) comparing `structure-384-48` and `structure-256-32` (with heading path) against the PoC `1200/200` window with paired randomization CIs (`Q1`, `Q2`, `I3`, `R4`, passage count). Commit report at `docs/benchmarks/results/2026-12-05-chunking-dense-bakeoff/report.md`.
-- [ ] S5.3 Write and get accepted **ADR-0068** adopting the winning structure-aware recipe (expected `structure-384-48`) as the default `TEXT_CHUNKING_KEY` (superseding ADR-0033 decisions 1–2 and ADR-0048's chunker line) and recording the chunking profile in the engine config snapshot; amend **SPEC-0008** and `docs/adr/README.md`.
-- [ ] S5.4 Switch `seeky-engine` and `seeky-store` default chunking to the ADR-0068 recipe, remove dead `poc-v1` chunker fallback, update golden/engine tests, and append the final post-chunking disk & latency numbers to `docs/benchmarks/results/2026-12-05-sota-storage-vector/report.md`.
+- [x] S5.1 Propagate `heading_path` into `PassageRecord` and `seeky-engine`'s embedding-input path (`SPEC-0008-R18`, `ADR-0033` decision 5) with privacy test proving file name, folder, and extension never reach the embedding input.
+- [~] S5.2 Run the dense `bekko-a8m` chunking bake-off on `dev` splits (`sdc-smoke`, `mldr-pt`, `beir-scifact`) comparing `structure-384-48` and `structure-256-32` (with heading path) against the PoC `1200/200` window with paired randomization CIs (`Q1`, `Q2`, `I3`, `R4`, passage count). Commit report at `docs/benchmarks/results/2026-12-05-chunking-dense-bakeoff/report.md`.
+- [~] S5.3 Write and get accepted **ADR-0068** selecting the winning structure-aware recipe (expected `structure-384-48`) as the target (superseding ADR-0033 decisions 1–2 and ADR-0048's chunker line), record the profile in the engine config snapshot, and amend **SPEC-0008** and `docs/adr/README.md`. **ADR-0068 selected the target; the WP-1.8 smoke gate then measured a 2.33-point lexical regression when it became the default, so ADR-0069 defers the deployed switch to S5.2.**
+- [~] S5.4 Switch `seeky-engine` and `seeky-store` default chunking to the ADR-0068 recipe only after S5.2 passes, and append the final post-chunking disk & latency numbers to `docs/benchmarks/results/2026-12-05-sota-storage-vector/report.md`. **The switch is deferred; the structure chunker and heading path are implemented behind `SEEKY_CHUNK_PROFILE`, and the report records the projection as conditional.**
 
-**Acceptance:** Dense bake-off report committed with paired 95% CIs; ADR-0068 accepted; default chunker switched with zero `Q2` regression; total storage projected at ~300–350 MB on 6,490 files (~1.5 GB at 1M passages, clearing `R4 ≤ 2.5 GB` with ~1 GB headroom).
+**Acceptance:** Dense bake-off report committed with paired 95% CIs; ADR-0068 target accepted and ADR-0069's deferral lifted only by the measured result; default chunker switched with zero `Q2` regression and a WP-1.8 smoke-gate drop within 1.0; total storage projected at ~300–350 MB on 6,490 files (~1.5 GB at 1M passages, clearing `R4 ≤ 2.5 GB` with ~1 GB headroom).
 **Tests:** Written first:
 - `heading_path_enters_embedding_input_without_filename_or_path` (unit, SPEC-0008-R18)
-- `default_chunking_uses_structure_384_48_and_records_profile_in_snapshot` (integration, ADR-0068)
+- `structure_chunking_is_available_but_poc_v1_remains_default` (unit, ADR-0069)
 - `anchored_edit_keeps_downstream_passage_embeddings_cached` (integration, SPEC-0008-R19)
 - Benchmark report at `docs/benchmarks/results/2026-12-05-chunking-dense-bakeoff/report.md`.
 
 ### Wave 6 — Full Green Verification, Docs, and Handoff
 
-- [ ] S6.1 Run the full `AGENTS.md` §5 hardware-free green suite (`cargo fmt`, `cargo clippy` with and without `hw-tests`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, frontend build/format/theme/i18n/unit tests), update `CHANGELOG.md` under `Unreleased`, and update `docs/architecture/overview.md` and `docs/architecture/indexing.md`.
+- [x] S6.1 Run the full `AGENTS.md` §5 hardware-free green suite (`cargo fmt`, `cargo clippy` with and without `hw-tests`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, frontend build/format/theme/i18n/unit tests), update `CHANGELOG.md` under `Unreleased`, and update `docs/architecture/overview.md` and `docs/architecture/indexing.md`.
 - [ ] S6.2 Add the physical-hardware / real-corpus verification check to `docs/plans/maintainer-queue.md`, set `Status: done`, and write the closing Log entry with commit and report references.
 
 **Acceptance:** Every `AGENTS.md` §5 check green; architecture docs and `CHANGELOG.md` reflect the new storage and vector engine; physical-hardware check queued for the maintainer; plan marked `done`.
@@ -196,7 +197,7 @@ Field profiling on a real 6,490-file / 190,771-passage (177,985 unique 384-d emb
 - **Governance & docs:**
   - `docs/adr/0066-compact-sqlite-v11-storage.md` (new)
   - `docs/adr/0067-mmap-int8-flat-vector-backend.md` (new)
-  - `docs/adr/0068-structure-aware-chunking-default.md` (new)
+  - `docs/adr/0068-structure-aware-chunking-default.md` (new), `docs/adr/0069-defer-structure-chunking-default.md` (new)
   - `docs/adr/0033-chunking-recipe-and-context-header.md`, `docs/adr/0034-dense-vector-index-and-quantization.md`, `docs/adr/0048-1-0-default-stack-confirmed-on-dev.md` (status lines only)
   - `docs/adr/README.md`, `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md`, `docs/specs/SPEC-0006-storage-index-backends-and-generations.md`, `docs/specs/SPEC-0007-indexing-pipeline.md`, `docs/specs/SPEC-0008-document-extraction.md`, `docs/specs/README.md`
   - `docs/architecture/overview.md`, `docs/architecture/indexing.md`, `CHANGELOG.md`, `docs/plans/maintainer-queue.md`
@@ -251,6 +252,52 @@ Field profiling on a real 6,490-file / 190,771-passage (177,985 unique 384-d emb
 - Chosen: (B), because Seeky has never been released publicly, and retiring legacy PoC/v1–v10 migration paths removes dead compatibility complexity (`poc-v1`, `file_contents`, `WITHOUT ROWID` table rebuilds) while keeping `SPEC-0006` crash safety and future v11+ upgradeability intact.
 - Revert: Add a v10 → v11 online migration step in `schema.rs` if any pre-release store must be migrated in place.
 
+### D2 — Retire the pre-release migration-only requirements and tests (2026-12-05)
+
+- By: llm:deepseek-v4.1-flash
+- Options: (A) Keep R9's v2→v3 job migration, R47's OCR backfill repair, and R4/R5's PoC migration tests alive against an artificial older database; (B) Retire them with the v11 reset and keep tests for the current schema and quarantine path.
+- Chosen: (B), because ADR-0066 decision 1 replaces every `< v11` open with quarantine-and-recreate; a migration test that seeds a pre-release fingerprint now exercises the quarantine path, not the retired step. SPEC-0006 R4/R5 and SPEC-0007 R47 are marked Retired, R9's migration clause is removed, and the new quarantine tests plus the current-schema tests replace them.
+- Revert: restore the deleted migration steps and tests if a released schema ever needs the old path.
+
+### D4 — Keep `f16le` rescoring mandatory (2026-12-05)
+
+- By: llm:deepseek-v4.1-flash
+- Options: (A) keep the exact `f16le` second pass always on; (B) drop it and score only per-vector int8 codes.
+- Chosen: (A). The synthetic 120-vector parity run matches exact top-k order, but the codes-only variant has no real-corpus `Q5` measurement; `f16le` costs ~768 MB at 1M × 384d and guarantees the quality gate now. A follow-up may measure codes-only on every `Q5` slice and, only if it clears `Q5 ≥ 0.99` unconditionally, make rescoring optional. Evidence: `docs/benchmarks/results/2026-12-05-sota-storage-vector/report.md`.
+- Revert: keep the component layout unchanged and make the second pass optional in a follow-up ADR after real-corpus evidence.
+
+### D3 — Rewrite the history table after a deletion (2026-12-05; revised after review)
+
+- By: llm:deepseek-v4.1-flash
+- Options: (A) Accept a byte-scan gap after 8 KiB page splits; (B) run a full `VACUUM` at shutdown only when a history row was deleted; (C) rebuild only the small `search_history` table under `secure_delete`.
+- Chosen: (C). SPEC-0002-R55 requires the deleted query's bytes to be absent from `seeky.db`, `-wal`, and `-shm` after shutdown. Rebuilding the history table creates fresh pages and frees the old table's pages under `secure_delete`, so the deleted image cannot survive a split; it costs O(history entries), never the corpus database, and does not need 2× free disk. The full `VACUUM` was rejected as a shutdown freeze on a 400 MB–2 GB store.
+- Revert: drop the table rebuild if R55 is amended to permit page-split remnants.
+
+### D5 — Defer the structure chunking default after the smoke-gate regression (2026-12-05)
+
+- By: llm:deepseek-v4.1-flash
+- Options: (A) keep `structure-384-48` deployed and accept/waive the 2.33-point smoke-gate drop; (B) restore `poc-v1` as the deployed default, keep the structure chunker and heading path selectable, and return the switch to S5.2.
+- Chosen: (B), recorded as **ADR-0069**. The WP-1.8 lexical smoke gate on `sdc-smoke` measured baseline 0.37408 vs candidate 0.35076 nDCG@10 (drop 2.33; `filename_partial` 0.27413 → 0.04088) after the default switch, while the storage/vector changes alone reproduce the baseline exactly with the PoC window. The earlier Stage A bake-off had also kept the as-built window because all quality differences were inside the CI. The switch is therefore benchmark-gated again; no default or budget is changed without S5.2 and a passing smoke gate.
+- Revert: once S5.2 passes and a valid smoke-gate comparison is within the `<= 1.0` ceiling, a superseding ADR can re-select `structure-384-48` and flip the default.
+
+### D6 — Harden the external backend for 100k–1M passages (2026-12-05 review)
+
+- By: llm:deepseek-v4.1-flash
+- Options: (A) merge the backend as tested at <100 rows; (B) fix the review's scale/crash findings and add a sequential-commit/concurrent-reader test.
+- Chosen: (B). Segment sizes and blake3 checksums are recorded in `MANIFEST.json` when written, so `GENERATION.json` refreshes no longer re-read payload files; commits compact at 16 segments; readers share one cached mmap snapshot per manifest fingerprint; compaction publishes the manifest before unlinking payloads and the writer sweeps unreferenced files on open/commit; compaction and rebuild stream instead of buffering the corpus; pending upserts use a position map; the SQLite applier batches outbox lookups, sets `busy_timeout`, and preserves `DiskFull`. `search_history` is rebuilt only on history deletion, and `incremental_vacuum` keeps its per-page SQLite stepping without the per-page freelist reads.
+- Revert: none; these are correctness and performance fixes inside ADR-0067's contract.
+
 ## Log
 
 - 2026-12-05 — llm:gemini — plan drafted on `main` (status `draft`, awaiting approval before creating `plan/2026-12-05-sota-vector-and-storage-engine`).
+- 2026-12-05 — llm:deepseek-v4.1-flash — plan approved by maintainer directive and accepted in a separate session; branch created. ADR-0066 and ADR-0067 accepted and indexed; ADR-0034 and ADR-0048's vector line marked superseded; `memmap2`/`zstd` added as seeky-store dependencies with `deny.toml` ownership; `VectorChange::Upsert` carries `file: FileId` with all construction sites updated (S1.1, S1.3, S1.4).
+- 2026-12-05 — llm:deepseek-v4.1-flash — S5.1/S5.3/S5.4 landed: `heading_path` on `PassageRecord`, engine embedding input, privacy test; ADR-0068 and SPEC-0008 v0.14 adopt `structure-384-48`; default chunker/key switched, PoC window left only as a test control. S5.2’s dense model/corpus run is queued (no model assets in the checkout) and the report at `docs/benchmarks/results/2026-12-05-chunking-dense-bakeoff/report.md` records the procedure and structural evidence.
+- 2026-12-05 — llm:deepseek-v4.1-flash — S4.1–S4.3 landed: declared `idx_passages_ordinal_zero`, added `instant_stage_queries_avoid_full_table_scans` and `hydration_batches_passage_reads`; committed the synthetic Stage B report (`flat-int8-mmap` 1M × 384d p95 31.6 ms, 100k storage 118 MB, exact top-k parity); kept `f16le` rescoring mandatory (D4). Real-corpus and T1 gates remain queued for the maintainer.
+- 2026-12-05 — llm:deepseek-v4.1-flash — S4.2 corrected back to `[~]`: the synthetic scale harness and report are real evidence, but the step's real-corpus/T1 acceptance runs are queued in the maintainer queue and must not be claimed as done. S4.3's decision still rests on the committed synthetic report and is explicitly contingent (D4).
+- 2026-12-05 — llm:deepseek-v4.1-flash — the full matrix is green on `655d7b0`: PR CI, the WP-1.8 smoke gate, and a `workflow_dispatch` run with Linux and Windows hardware-free tests plus fuzz smoke all pass. The full run also exposed the stale R28/R52 doc-id assertion and a strict-Boolean semantic-startup race; both test corrections are committed.
+- 2026-12-05 — llm:deepseek-v4.1-flash — the full Linux matrix exposed a stale R28 assertion: `rename_detected_by_file_identity_keeps_file_id` still expected the public `doc_id` to survive a rename, while SPEC-0007-R52 requires it to follow the new path hash. The test now asserts the renamed row is searchable at the new path with a new `doc_id`; the Windows and WSL runs pass.
+- 2026-12-05 — llm:deepseek-v4.1-flash — PR review hardening landed and verified: segment checksums/sizes in the manifest, 16-segment compaction, a process-wide mmap snapshot cache, manifest-first unlink with startup/commit sweep, streamed compaction and batched rebuild, O(1) pending upserts, batched applier lookups with `busy_timeout` and `DiskFull` preservation, folded/NFD-safe custom BM25, bounded `incremental_vacuum`, history-table-only cleanup, quarantine component removal, streamed lexical rebuild, and the f16 midpoint fix. Added a 64-commit compaction/pinned-snapshot regression test and a 20k-row streamed-compaction test. `cargo test --workspace`, both clippy runs, deny, spec/plan checks, and the frontend suite are green.
+- 2026-12-05 — llm:deepseek-v4.1-flash — WP-1.8 smoke gate found the structure chunking switch regressed lexical nDCG@10 by 2.33 points (filename_partial 0.2741 → 0.0409). ADR-0069 restored `poc-v1` as the deployed default and returned S5.3/S5.4 to Wave 5's benchmark gate; the structure chunker, heading-path plumbing, and profile override remain implemented. Re-running the same gate with the PoC window gives 0.36991 baseline vs 0.37683 candidate (no regression). S5.2 stays queued.
+- 2026-12-05 — llm:deepseek-v4.1-flash — S6.1 landed: full hardware-free §5 suite green (`cargo fmt --all --check`, clippy with and without `hw-tests`, `cargo test --workspace`, `cargo deny check`, spec/plan checks and their unit tests, frontend format/theme/i18n/unit/build). Post-chunking regressions fixed: engine generation-seeding helpers use the `int8` vector encoding so they no longer create a replacement generation, the short-extraction lane fixture supplies a block, the strict-phrase test accounts for short documents now being indexed, and `merge_tiny` guards a single chunk left by a forward merge (regression test `a_forward_merge_to_one_tiny_chunk_does_not_panic`). Handed off with S5.2 evidence queued.
+- 2026-12-05 — llm:deepseek-v4.1-flash — S2.6 and S3.1–S3.6 landed: `mmap.rs`, `flat-int8-mmap` (64-byte headers, 28-byte rows, per-vector int8 scale, versioned snapshots and `MANIFEST.json`), SIMD-style 32-lane scan kernel with bounded slabs, `f16le` rescoring, applier/outbox replay/rebuild, production default backend, compaction, conformance/crash/corruption tests, and the release microbenchmark. `cargo test -p seeky-store -p seeky-engine` and `spec_tests.py --check` green.
+- 2026-12-05 — llm:deepseek-v4.1-flash — S1.2 and S2.1–S2.5 landed: SPEC-0006 v0.11, SPEC-0007 v0.18, SPEC-0001 §5.3; `codec.rs`; schema v11 with 8 KiB pages, incremental auto-vacuum, rowid `f16le` cache, zstd passages, contentless-delete FTS5, no `file_contents`; Rust preview reconstruction and custom BM25 term counting; pre-release quarantine; `IncrementalVacuum`/`RebuildLexical` writer commands; 1 GiB reader mapping. `cargo test -p seeky-store` green (66 lib + all integration targets).

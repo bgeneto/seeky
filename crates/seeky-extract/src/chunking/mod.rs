@@ -582,8 +582,11 @@ fn merge_tiny(
             continue;
         }
         // Backward at the end of the document: the one exception to anchoring
-        // (R19, R22).
-        let previous = chunks.len() - 2;
+        // (R19, R22). A forward merge above can leave a single chunk, so the
+        // predecessor index is checked rather than assumed.
+        let Some(previous) = chunks.len().checked_sub(2) else {
+            break;
+        };
         let span = TextSpan::new(chunks[previous].span.start, chunks[index].span.end);
         let text = slice(characters, span.start, span.end);
         if !within_ceiling(&chunks[previous], &text) {
@@ -677,6 +680,30 @@ fn build_units(doc: &ExtractedDocument, characters: &[char]) -> Vec<Unit> {
         }
     }
     units
+}
+
+/// The stored heading path of one chunk, or `None` when it has no headings.
+///
+/// The lines are `#`-prefixed headings in document order, exactly the header
+/// [`embedding_input`] renders before the passage text. The file name, folder,
+/// and extension never appear (SPEC-0008-R18).
+#[must_use]
+pub fn heading_path_text(heading_path: &[HeadingRef]) -> Option<String> {
+    if heading_path.is_empty() {
+        return None;
+    }
+    Some(
+        heading_path
+            .iter()
+            .map(|heading| {
+                let mut line = "#".repeat(usize::from(heading.level.max(1)));
+                line.push(' ');
+                line.push_str(&heading.text);
+                line
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 /// The embedding input of one chunk: the heading path, then the chunk text

@@ -1,0 +1,2148 @@
+//! The external `flat-int8-mmap` vector backend (ADR-0067, SPEC-0006-R43).
+//!
+//! A component lives under `index/components/<build-key>/` and is a sequence of
+//! immutable, checksummed snapshots. Every snapshot has a 64-byte header, fixed
+//! 28-byte row records, and one contiguous `i8` code per dimension. A new
+//! `MANIFEST.json`, written to a temporary name and renamed, publishes a
+//! commit atomically; no mapped file is ever extended or renamed in place.
+//!
+//! Reads map the snapshots, scan the codes sequentially, and rescore the best
+//! `probe` candidates against the exact `f16le` vectors in `embedding_cache`,
+//! so the final ranking matches an exact f32 top-k over the probed set and no
+//! private heap copy of the corpus is retained.
+
+use crate::codec;
+use crate::db::UnitKind;
+use crate::index::SharedConnection;
+use crate::mmap::ReadOnlyMap;
+use crate::{OutboxEntry, Result, StoreError};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use seeky_core::{
+    BackendDescriptor, ChangeSeq, FileId, FileSet, IndexError, IndexKind, Metric, Modality,
+    PassageId, QueryVector, Scored, UnitFilter, UnitRef, VectorChange, VectorIndex,
+    VectorIndexWriter, VectorSpace, VisualUnitId,
+};
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering as Rank;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::io::{BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Backend name recorded in `index_instances.backend` and the recipe.
+pub const FLAT_INT8_MMAP: &str = "flat-int8-mmap";
+/// Component format version.
+pub const FORMAT_VERSION: u32 = 1;
+/// Header length of one snapshot.
+const HEADER_BYTES: usize = 64;
+/// Fixed row-record length.
+const ROW_BYTES: usize = 28;
+/// Magic at the front of every header.
+const MAGIC: &[u8; 4] = b"SKFV";
+/// Candidates kept per requested hit in the first pass.
+const PROBE_MULTIPLIER: usize = 4;
+/// Candidates always kept, however small the request.
+const PROBE_FLOOR: usize = 64;
+/// Live rows above which the scan splits into slabs.
+const PARALLEL_THRESHOLD: usize = 100_000;
+/// Commit-created segments above which the next commit compacts, so a long
+/// indexing run cannot accumulate thousands of file handles and mappings.
+const MAX_SEGMENTS: usize = 16;
+/// Rows buffered by a bulk rebuild before flushing one segment.
+const REBUILD_BATCH_ROWS: usize = 16_384;
+/// Manifest file name.
+const MANIFEST: &str = "MANIFEST.json";
+
+/// One checksummed file of a segment, cached in the manifest so refreshing
+/// `GENERATION.json` never re-reads the component's payload.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct SegmentArtifact {
+    name: String,
+    bytes: u64,
+    blake3: String,
+}
+
+/// One snapshot segment listed by the manifest.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Segment {
+    seq: u64,
+    header: String,
+    rows: String,
+    codes: String,
+    row_count: u64,
+    base_row: u64,
+    /// Sizes and checksums of `header`, `rows`, and `codes`, computed when the
+    /// segment is written. Older manifests may omit them; readers fall back to
+    /// streaming the files once.
+    #[serde(default)]
+    files: Vec<SegmentArtifact>,
+}
+
+/// The component manifest (never memory-mapped; replaced by rename).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Manifest {
+    format: u32,
+    backend: String,
+    dimension: u32,
+    metric: String,
+    modality: String,
+    space_key_hash: String,
+    applied_through: u64,
+    probe_multiplier: u32,
+    probe_floor: u32,
+    segments: Vec<Segment>,
+    /// Global row indexes that are tombstoned.
+    tombstones: Vec<u64>,
+}
+
+impl Manifest {
+    fn empty(space: &VectorSpace) -> Self {
+        Self {
+            format: FORMAT_VERSION,
+            backend: FLAT_INT8_MMAP.to_string(),
+            dimension: space.dimension,
+            metric: metric_str(space.metric).to_string(),
+            modality: modality_str(space.modality).to_string(),
+            space_key_hash: space_hash(&space.space_key),
+            applied_through: 0,
+            probe_multiplier: u32::try_from(PROBE_MULTIPLIER).unwrap_or(4),
+            probe_floor: u32::try_from(PROBE_FLOOR).unwrap_or(64),
+            segments: Vec::new(),
+            tombstones: Vec::new(),
+        }
+    }
+
+    fn validate(&self, space: &VectorSpace) -> Result<()> {
+        if self.format != FORMAT_VERSION
+            || self.backend != FLAT_INT8_MMAP
+            || self.dimension != space.dimension
+            || self.metric != metric_str(space.metric)
+            || self.modality != modality_str(space.modality)
+            || self.space_key_hash != space_hash(&space.space_key)
+        {
+            return Err(StoreError::Corrupt {
+                component: seeky_core::StoreComponent::Index,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// One snapshot header, fixed little-endian.
+#[derive(Clone, Copy, Debug)]
+struct Header {
+    dimension: u32,
+    metric: Metric,
+    modality: Modality,
+    applied_through: u64,
+    row_count: u64,
+    live_count: u64,
+    space_key_hash: [u8; 24],
+}
+
+impl Header {
+    fn encode(self) -> [u8; HEADER_BYTES] {
+        let mut bytes = [0_u8; HEADER_BYTES];
+        bytes[0..4].copy_from_slice(MAGIC);
+        bytes[4] = FORMAT_VERSION as u8;
+        bytes[5] = match self.metric {
+            Metric::Dot => 0,
+            Metric::Cosine => 1,
+        };
+        bytes[6] = match self.modality {
+            Modality::Text => 0,
+            Modality::Image => 1,
+        };
+        bytes[8..12].copy_from_slice(&self.dimension.to_le_bytes());
+        bytes[16..24].copy_from_slice(&self.applied_through.to_le_bytes());
+        bytes[24..32].copy_from_slice(&self.row_count.to_le_bytes());
+        bytes[32..40].copy_from_slice(&self.live_count.to_le_bytes());
+        bytes[40..64].copy_from_slice(&self.space_key_hash);
+        bytes
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() != HEADER_BYTES || &bytes[0..4] != MAGIC || bytes[4] != FORMAT_VERSION as u8
+        {
+            return Err(corrupt_index());
+        }
+        let metric = match bytes[5] {
+            0 => Metric::Dot,
+            1 => Metric::Cosine,
+            _ => return Err(corrupt_index()),
+        };
+        let modality = match bytes[6] {
+            0 => Modality::Text,
+            1 => Modality::Image,
+            _ => return Err(corrupt_index()),
+        };
+        let dimension = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        let applied_through =
+            u64::from_le_bytes(bytes[16..24].try_into().map_err(|_| corrupt_index())?);
+        let row_count = u64::from_le_bytes(bytes[24..32].try_into().map_err(|_| corrupt_index())?);
+        let live_count = u64::from_le_bytes(bytes[32..40].try_into().map_err(|_| corrupt_index())?);
+        let mut space_key_hash = [0_u8; 24];
+        space_key_hash.copy_from_slice(&bytes[40..64]);
+        Ok(Self {
+            dimension,
+            metric,
+            modality,
+            applied_through,
+            row_count,
+            live_count,
+            space_key_hash,
+        })
+    }
+}
+
+/// One decoded row record.
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    unit_id: i64,
+    file_id: i64,
+    scale: f32,
+    norm: f32,
+    flags: u32,
+}
+
+impl Row {
+    fn encode(self) -> [u8; ROW_BYTES] {
+        let mut bytes = [0_u8; ROW_BYTES];
+        bytes[0..8].copy_from_slice(&self.unit_id.to_le_bytes());
+        bytes[8..16].copy_from_slice(&self.file_id.to_le_bytes());
+        bytes[16..20].copy_from_slice(&self.scale.to_le_bytes());
+        bytes[20..24].copy_from_slice(&self.norm.to_le_bytes());
+        bytes[24..28].copy_from_slice(&self.flags.to_le_bytes());
+        bytes
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() < ROW_BYTES {
+            return Err(corrupt_index());
+        }
+        let scale = f32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let norm = f32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        if !scale.is_finite() || !norm.is_finite() || scale < 0.0 || norm < 0.0 {
+            return Err(corrupt_index());
+        }
+        Ok(Self {
+            unit_id: i64::from_le_bytes(bytes[0..8].try_into().map_err(|_| corrupt_index())?),
+            file_id: i64::from_le_bytes(bytes[8..16].try_into().map_err(|_| corrupt_index())?),
+            scale,
+            norm,
+            flags: u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
+        })
+    }
+
+    const fn tombstoned(self) -> bool {
+        self.flags & 1 != 0
+    }
+}
+
+fn corrupt_index() -> StoreError {
+    StoreError::Corrupt {
+        component: seeky_core::StoreComponent::Index,
+    }
+}
+
+fn metric_str(metric: Metric) -> &'static str {
+    match metric {
+        Metric::Dot => "dot",
+        Metric::Cosine => "cosine",
+    }
+}
+
+fn modality_str(modality: Modality) -> &'static str {
+    match modality {
+        Modality::Text => "text",
+        Modality::Image => "image",
+    }
+}
+
+fn space_hash(space_key: &str) -> String {
+    blake3::hash(space_key.as_bytes()).to_hex().to_string()
+}
+
+fn header_hash(space_key: &str) -> [u8; 24] {
+    let hash = blake3::hash(space_key.as_bytes());
+    let mut truncated = [0_u8; 24];
+    truncated.copy_from_slice(&hash.as_bytes()[..24]);
+    truncated
+}
+
+fn quantization_scale(values: &[f32]) -> f32 {
+    let max_abs = values
+        .iter()
+        .fold(0.0_f32, |max, value| max.max(value.abs()));
+    if max_abs == 0.0 { 1.0 } else { max_abs / 127.0 }
+}
+
+fn quantize(values: &[f32], scale: f32) -> Vec<i8> {
+    values
+        .iter()
+        .map(|value| (value / scale).round().clamp(-127.0, 127.0) as i8)
+        .collect()
+}
+
+fn norm(values: &[f32]) -> f32 {
+    values.iter().map(|value| value * value).sum::<f32>().sqrt()
+}
+
+/// Signed dot product of two `i8` slices, 32 lanes at a time.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn dot_i8(left: &[i8], right: &[i8]) -> i32 {
+    let mut sum = 0_i32;
+    let left_chunks = left.as_chunks::<32>();
+    let right_chunks = right.as_chunks::<32>();
+    for (left, right) in left_chunks.0.iter().zip(right_chunks.0) {
+        let mut lanes = [0_i32; 32];
+        for index in 0..32 {
+            lanes[index] += i32::from(left[index]) * i32::from(right[index]);
+        }
+        sum = sum.saturating_add(lanes.into_iter().sum());
+    }
+    for (left, right) in left_chunks.1.iter().zip(right_chunks.1) {
+        sum = sum.saturating_add(i32::from(*left) * i32::from(*right));
+    }
+    sum
+}
+
+/// Dot product of stored code bytes with query `i8` values, without a
+/// per-row allocation (the stored file is read as bytes).
+fn dot_codes(codes: &[u8], query: &[i8]) -> i32 {
+    let mut lanes = [0_i32; 32];
+    let stored = codes.as_chunks::<32>();
+    let query_chunks = query.as_chunks::<32>();
+    for (stored, query) in stored.0.iter().zip(query_chunks.0) {
+        for index in 0..32 {
+            lanes[index] = lanes[index]
+                .saturating_add(i32::from(stored[index] as i8) * i32::from(query[index]));
+        }
+    }
+    let mut sum = lanes.into_iter().sum::<i32>();
+    for (stored, query) in stored.1.iter().zip(query_chunks.1) {
+        sum = sum.saturating_add(i32::from(*stored as i8) * i32::from(*query));
+    }
+    sum
+}
+
+fn dot_f32(left: &[f32], right: &[f32]) -> f32 {
+    let mut sum = 0.0_f32;
+    for (left, right) in left.iter().zip(right) {
+        sum += left * right;
+    }
+    sum
+}
+
+fn validate_space(
+    space: &VectorSpace,
+    query: &QueryVector<'_>,
+) -> std::result::Result<(), IndexError> {
+    if query.space_key != space.space_key {
+        return Err(IndexError::SpaceMismatch);
+    }
+    let got = u32::try_from(query.values.len()).unwrap_or(u32::MAX);
+    if got != space.dimension {
+        return Err(IndexError::DimensionMismatch {
+            expected: space.dimension,
+            got,
+        });
+    }
+    if query.values.iter().any(|value| !value.is_finite()) {
+        return Err(IndexError::NonFiniteVector);
+    }
+    Ok(())
+}
+
+/// One first-pass candidate; greater means better (score desc, unit asc).
+#[derive(Clone, Copy, Debug)]
+struct Candidate {
+    score: f32,
+    unit_id: i64,
+}
+
+impl Ord for Candidate {
+    fn cmp(&self, other: &Self) -> Rank {
+        self.score
+            .total_cmp(&other.score)
+            .then_with(|| other.unit_id.cmp(&self.unit_id))
+    }
+}
+
+impl PartialOrd for Candidate {
+    fn partial_cmp(&self, other: &Self) -> Option<Rank> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Candidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Candidate {}
+
+fn keep_candidate(
+    heap: &mut BinaryHeap<std::cmp::Reverse<Candidate>>,
+    candidate: Candidate,
+    probe: usize,
+) {
+    if heap.len() < probe {
+        heap.push(std::cmp::Reverse(candidate));
+    } else if let Some(mut worst) = heap.peek_mut()
+        && candidate > worst.0
+    {
+        *worst = std::cmp::Reverse(candidate);
+    }
+}
+
+/// One mapped segment.
+struct MappedSegment {
+    rows: ReadOnlyMap,
+    codes: ReadOnlyMap,
+    row_count: usize,
+    base: usize,
+}
+
+/// The immutable mapped state of one component manifest.
+struct FlatSnapshot {
+    segments: Vec<MappedSegment>,
+    tombstones: Vec<u64>,
+}
+
+/// One cached snapshot and the manifest fingerprint it was built from.
+struct CachedSnapshot {
+    fingerprint: [u8; 32],
+    snapshot: Arc<FlatSnapshot>,
+}
+
+/// Process-wide cache so every read snapshot reuses the same mmaps and sorted
+/// tombstones instead of reopening thousands of segment files per query.
+fn snapshot_cache() -> &'static Mutex<HashMap<PathBuf, CachedSnapshot>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedSnapshot>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Drop a directory's cached snapshot after it is rebuilt or removed.
+pub(crate) fn invalidate_snapshot_cache(directory: &Path) {
+    if let Ok(mut cache) = snapshot_cache().lock() {
+        cache.remove(directory);
+    }
+}
+
+/// Drop every cached mapping when a store shuts down.
+///
+/// Live read snapshots hold their own `Arc`; this only releases mappings the
+/// process would otherwise keep for the lifetime of the static cache (which
+/// matters on Windows, where an open mapping blocks deletion).
+pub(crate) fn clear_snapshot_cache() {
+    if let Ok(mut cache) = snapshot_cache().lock() {
+        cache.clear();
+    }
+}
+
+/// The `flat-int8-mmap` vector index.
+pub struct FlatInt8MmapIndex {
+    space: VectorSpace,
+    descriptor: BackendDescriptor,
+    connection: SharedConnection,
+    instance_id: i64,
+    snapshot: Arc<FlatSnapshot>,
+}
+
+impl FlatInt8MmapIndex {
+    /// Open and validate one component directory.
+    ///
+    /// # Errors
+    ///
+    /// `IndexError::Corrupt`/`Unavailable` for a missing, truncated, or
+    /// mismatched component.
+    pub(crate) fn open(
+        directory: &Path,
+        space: VectorSpace,
+        instance_id: i64,
+        descriptor: BackendDescriptor,
+        connection: SharedConnection,
+    ) -> std::result::Result<Self, IndexError> {
+        let (manifest, fingerprint) =
+            read_manifest_with_fingerprint(directory).map_err(|_| IndexError::Corrupt {
+                kind: IndexKind::Vector,
+            })?;
+        manifest.validate(&space).map_err(|_| IndexError::Corrupt {
+            kind: IndexKind::Vector,
+        })?;
+        if let Ok(cache) = snapshot_cache().lock()
+            && let Some(cached) = cache.get(directory)
+            && cached.fingerprint == fingerprint
+        {
+            return Ok(Self {
+                space,
+                descriptor,
+                connection,
+                instance_id,
+                snapshot: Arc::clone(&cached.snapshot),
+            });
+        }
+        let mut tombstones = manifest.tombstones.clone();
+        tombstones.sort_unstable();
+        let mut segments = Vec::with_capacity(manifest.segments.len());
+        let mut expected_base = 0_u64;
+        let dimension = usize::try_from(space.dimension).unwrap_or(0);
+        for segment in &manifest.segments {
+            if segment.base_row != expected_base {
+                return Err(IndexError::Corrupt {
+                    kind: IndexKind::Vector,
+                });
+            }
+            expected_base = expected_base.saturating_add(segment.row_count);
+            let count = usize::try_from(segment.row_count).unwrap_or(0);
+            let rows = ReadOnlyMap::open(
+                &directory.join(&segment.rows),
+                count.checked_mul(ROW_BYTES).ok_or(IndexError::Corrupt {
+                    kind: IndexKind::Vector,
+                })?,
+            )
+            .map_err(|_| IndexError::Corrupt {
+                kind: IndexKind::Vector,
+            })?;
+            let codes = ReadOnlyMap::open(
+                &directory.join(&segment.codes),
+                count.checked_mul(dimension).ok_or(IndexError::Corrupt {
+                    kind: IndexKind::Vector,
+                })?,
+            )
+            .map_err(|_| IndexError::Corrupt {
+                kind: IndexKind::Vector,
+            })?;
+            let header =
+                read_header(&directory.join(&segment.header)).map_err(|_| IndexError::Corrupt {
+                    kind: IndexKind::Vector,
+                })?;
+            if header.dimension != space.dimension
+                || header.metric != space.metric
+                || header.modality != space.modality
+                || header.row_count != segment.row_count
+                || header.space_key_hash != header_hash(&space.space_key)
+            {
+                return Err(IndexError::Corrupt {
+                    kind: IndexKind::Vector,
+                });
+            }
+            segments.push(MappedSegment {
+                rows,
+                codes,
+                row_count: count,
+                base: usize::try_from(segment.base_row).unwrap_or(0),
+            });
+        }
+        let snapshot = Arc::new(FlatSnapshot {
+            segments,
+            tombstones,
+        });
+        if let Ok(mut cache) = snapshot_cache().lock() {
+            if cache.len() >= 64 {
+                // Keep the cache bounded across many stores/tests; active
+                // readers already hold their own `Arc`.
+                cache.clear();
+            }
+            cache.insert(
+                directory.to_path_buf(),
+                CachedSnapshot {
+                    fingerprint,
+                    snapshot: Arc::clone(&snapshot),
+                },
+            );
+        }
+        Ok(Self {
+            space,
+            descriptor,
+            connection,
+            instance_id,
+            snapshot,
+        })
+    }
+
+    fn probe(&self, limit: usize) -> usize {
+        limit
+            .saturating_mul(PROBE_MULTIPLIER)
+            .max(limit.saturating_add(PROBE_FLOOR))
+    }
+
+    fn unit(&self, unit_id: i64) -> UnitRef {
+        match self.space.modality {
+            Modality::Text => UnitRef::Passage(PassageId(unit_id)),
+            Modality::Image => UnitRef::Visual(VisualUnitId(unit_id)),
+        }
+    }
+
+    fn collect_candidates(
+        &self,
+        range: std::ops::Range<usize>,
+        query_codes: &[i8],
+        query_scale: f32,
+        query_norm: f32,
+        files: Option<&FileSet>,
+        probe: usize,
+    ) -> Vec<Candidate> {
+        let dimension = usize::try_from(self.space.dimension).unwrap_or(0);
+        let mut heap = BinaryHeap::new();
+        let start = u64::try_from(range.start).unwrap_or(u64::MAX);
+        let mut tombstone_cursor = self.snapshot.tombstones.partition_point(|row| *row < start);
+        for segment in &self.snapshot.segments {
+            let segment_start = segment.base;
+            let segment_end = segment.base.saturating_add(segment.row_count);
+            if segment_end <= range.start || segment_start >= range.end {
+                continue;
+            }
+            let local_start = range.start.saturating_sub(segment_start);
+            let local_end = range.end.min(segment_end).saturating_sub(segment_start);
+            for local in local_start..local_end {
+                let global = u64::try_from(segment.base.saturating_add(local)).unwrap_or(u64::MAX);
+                while tombstone_cursor < self.snapshot.tombstones.len()
+                    && self.snapshot.tombstones[tombstone_cursor] < global
+                {
+                    tombstone_cursor += 1;
+                }
+                if self
+                    .snapshot
+                    .tombstones
+                    .get(tombstone_cursor)
+                    .is_some_and(|row| *row == global)
+                {
+                    continue;
+                }
+                let row_bytes = local.saturating_mul(ROW_BYTES);
+                let Some(bytes) = segment.rows.bytes().get(row_bytes..row_bytes + ROW_BYTES) else {
+                    continue;
+                };
+                let Ok(row) = Row::decode(bytes) else {
+                    continue;
+                };
+                if row.tombstoned() {
+                    continue;
+                }
+                if let Some(files) = files
+                    && !files.contains(FileId(row.file_id))
+                {
+                    continue;
+                }
+                let code_start = local.saturating_mul(dimension);
+                let Some(codes) = segment
+                    .codes
+                    .bytes()
+                    .get(code_start..code_start + dimension)
+                else {
+                    continue;
+                };
+                let dot = dot_codes(codes, query_codes) as f32;
+                let mut score = dot * row.scale * query_scale;
+                if self.space.metric == Metric::Cosine {
+                    let denominator = row.norm * query_norm;
+                    score = if denominator == 0.0 {
+                        0.0
+                    } else {
+                        score / denominator
+                    };
+                }
+                if score.is_finite() {
+                    keep_candidate(
+                        &mut heap,
+                        Candidate {
+                            score,
+                            unit_id: row.unit_id,
+                        },
+                        probe,
+                    );
+                }
+            }
+        }
+        heap.into_sorted_vec()
+            .into_iter()
+            .map(|std::cmp::Reverse(candidate)| candidate)
+            .collect()
+    }
+
+    fn rescore(
+        &self,
+        candidates: &[Candidate],
+        query: &QueryVector<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<Scored<UnitRef>>, IndexError> {
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let unit_kind = match self.space.modality {
+            Modality::Text => "passage",
+            Modality::Image => "visual",
+        };
+        let mut exact: HashMap<i64, f32> = HashMap::with_capacity(candidates.len());
+        let query_norm = match self.space.metric {
+            Metric::Dot => 1.0,
+            Metric::Cosine => dot_f32(query.values, query.values).sqrt(),
+        };
+        for chunk in candidates.chunks(500) {
+            let units = chunk
+                .iter()
+                .map(|candidate| candidate.unit_id)
+                .collect::<Vec<_>>();
+            let placeholders = units.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            let sql = format!(
+                "SELECT ve.unit_id, c.encoding, c.vector
+                 FROM vector_entries ve
+                 JOIN embedding_cache c
+                   ON c.space_key = ?1 AND c.embed_key = ve.embed_key
+                 WHERE ve.instance_id = ?2 AND ve.unit_kind = ?3
+                   AND ve.unit_id IN ({placeholders})"
+            );
+            let rows = self
+                .connection
+                .with(|connection| {
+                    let mut values: Vec<rusqlite::types::Value> = vec![
+                        rusqlite::types::Value::Text(self.space.space_key.clone()),
+                        rusqlite::types::Value::Integer(self.instance_id),
+                        rusqlite::types::Value::Text(unit_kind.to_string()),
+                    ];
+                    values.extend(
+                        units
+                            .iter()
+                            .map(|unit| rusqlite::types::Value::Integer(*unit)),
+                    );
+                    let mut statement =
+                        connection.prepare(&sql).map_err(|_| StoreError::Corrupt {
+                            component: seeky_core::StoreComponent::Index,
+                        })?;
+                    let rows = statement
+                        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                            Ok((
+                                row.get::<_, i64>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, Vec<u8>>(2)?,
+                            ))
+                        })
+                        .map_err(|_| StoreError::Corrupt {
+                            component: seeky_core::StoreComponent::Index,
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                        .map_err(|_| StoreError::Corrupt {
+                            component: seeky_core::StoreComponent::Index,
+                        })?;
+                    Ok(rows)
+                })
+                .map_err(|_| IndexError::Corrupt {
+                    kind: IndexKind::Vector,
+                })?;
+            for (unit_id, encoding, bytes) in rows {
+                let decoded = codec::decode_cached_vector(&encoding, &bytes, self.space.dimension)
+                    .map_err(|_| IndexError::Corrupt {
+                        kind: IndexKind::Vector,
+                    })?;
+                let mut score = dot_f32(&decoded, query.values);
+                if self.space.metric == Metric::Cosine {
+                    let norm = dot_f32(&decoded, &decoded).sqrt();
+                    score = if norm == 0.0 || query_norm == 0.0 {
+                        0.0
+                    } else {
+                        score / (norm * query_norm)
+                    };
+                }
+                if !score.is_finite() {
+                    return Err(IndexError::NonFiniteVector);
+                }
+                exact.insert(unit_id, score);
+            }
+        }
+        let mut hits: Vec<Scored<UnitRef>> = candidates
+            .iter()
+            .filter_map(|candidate| {
+                exact.get(&candidate.unit_id).map(|score| Scored {
+                    unit: self.unit(candidate.unit_id),
+                    score: *score,
+                })
+            })
+            .collect();
+        hits.sort_by(|left, right| {
+            right
+                .score
+                .total_cmp(&left.score)
+                .then_with(|| left.unit.cmp(&right.unit))
+        });
+        hits.truncate(limit);
+        Ok(hits)
+    }
+}
+
+impl VectorIndex for FlatInt8MmapIndex {
+    fn descriptor(&self) -> &BackendDescriptor {
+        &self.descriptor
+    }
+
+    fn space(&self) -> &VectorSpace {
+        &self.space
+    }
+
+    fn search(
+        &self,
+        query: &QueryVector<'_>,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<Scored<UnitRef>>, IndexError> {
+        validate_space(&self.space, query)?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let files = match filter {
+            UnitFilter::All => None,
+            UnitFilter::Files(files) => Some(files),
+        };
+        if files.is_some_and(FileSet::is_empty) {
+            return Ok(Vec::new());
+        }
+        let query_scale = quantization_scale(query.values);
+        let query_codes = quantize(query.values, query_scale);
+        let query_norm = norm(query.values);
+        let probe = self.probe(limit);
+        let total = self
+            .snapshot
+            .segments
+            .iter()
+            .map(|segment| segment.row_count)
+            .sum::<usize>();
+        let mut candidates = if total >= PARALLEL_THRESHOLD {
+            let threads = std::thread::available_parallelism()
+                .map(std::num::NonZero::get)
+                .unwrap_or(1)
+                .clamp(1, 4);
+            let slab = total.div_ceil(threads);
+            let mut merged = Vec::new();
+            let query_codes = &query_codes;
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(threads);
+                for thread in 0..threads {
+                    let start = thread.saturating_mul(slab);
+                    let end = (start.saturating_add(slab)).min(total);
+                    if start >= end {
+                        continue;
+                    }
+                    handles.push(scope.spawn(move || {
+                        self.collect_candidates(
+                            start..end,
+                            query_codes,
+                            query_scale,
+                            query_norm,
+                            files,
+                            probe,
+                        )
+                    }));
+                }
+                for handle in handles {
+                    if let Ok(mut local) = handle.join() {
+                        merged.append(&mut local);
+                    }
+                }
+            });
+            merged.sort_unstable_by(|left, right| right.cmp(left));
+            merged.truncate(probe);
+            merged
+        } else {
+            self.collect_candidates(
+                0..total,
+                &query_codes,
+                query_scale,
+                query_norm,
+                files,
+                probe,
+            )
+        };
+        candidates.truncate(probe);
+        self.rescore(&candidates, query, limit)
+    }
+}
+
+fn read_manifest(directory: &Path) -> Result<Manifest> {
+    read_manifest_with_fingerprint(directory).map(|(manifest, _)| manifest)
+}
+
+fn read_manifest_with_fingerprint(directory: &Path) -> Result<(Manifest, [u8; 32])> {
+    let bytes =
+        std::fs::read(directory.join(MANIFEST)).map_err(|error| StoreError::Io(error.kind()))?;
+    let fingerprint = *blake3::hash(&bytes).as_bytes();
+    let manifest = serde_json::from_slice(&bytes).map_err(|_| corrupt_index())?;
+    Ok((manifest, fingerprint))
+}
+
+fn read_header(path: &Path) -> Result<Header> {
+    let bytes = std::fs::read(path).map_err(|error| StoreError::Io(error.kind()))?;
+    Header::decode(&bytes)
+}
+
+fn write_manifest(directory: &Path, manifest: &Manifest) -> Result<()> {
+    std::fs::create_dir_all(directory).map_err(|error| StoreError::Io(error.kind()))?;
+    let temporary = directory.join("MANIFEST.json.tmp");
+    let final_path = directory.join(MANIFEST);
+    let json = serde_json::to_vec_pretty(manifest).map_err(|_| corrupt_index())?;
+    std::fs::write(&temporary, json).map_err(|error| StoreError::Io(error.kind()))?;
+    if let Ok(handle) = std::fs::File::open(&temporary) {
+        let _ = handle.sync_all();
+    }
+    std::fs::rename(&temporary, &final_path).map_err(|error| StoreError::Io(error.kind()))?;
+    // A directory fsync is not available on every platform; the file fsync and
+    // atomic rename are the durability boundary SQLite and the component share.
+    #[cfg(unix)]
+    if let Ok(directory) = std::fs::File::open(directory) {
+        let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
+/// Manifest files with their sizes and blake3 checksums, for
+/// `GENERATION.json` (SPEC-0006-R19).
+///
+/// New manifests carry the checksums computed when each segment was written;
+/// only a manifest from before that field existed falls back to streaming the
+/// payload once.
+pub(crate) fn manifest_artifacts(directory: &Path) -> Result<Vec<(String, u64, String)>> {
+    let manifest = read_manifest(directory)?;
+    let mut files = Vec::with_capacity(manifest.segments.len() * 3);
+    for segment in &manifest.segments {
+        if segment.files.is_empty() {
+            for name in [&segment.header, &segment.rows, &segment.codes] {
+                let path = directory.join(name);
+                let bytes = std::fs::metadata(&path)
+                    .map_err(|error| StoreError::Io(error.kind()))?
+                    .len();
+                let hash = hash_file(&path)?;
+                files.push((name.clone(), bytes, hash));
+            }
+        } else {
+            files.extend(
+                segment
+                    .files
+                    .iter()
+                    .map(|file| (file.name.clone(), file.bytes, file.blake3.clone())),
+            );
+        }
+    }
+    Ok(files)
+}
+
+/// Remove payload files a manifest does not reference.
+///
+/// Called at startup and after compaction. Missing files are ignored; a
+/// Windows reader still mapping an old segment leaves its unlink for the next
+/// attempt.
+pub(crate) fn sweep_component_orphans(directory: &Path) {
+    let Ok(manifest) = read_manifest(directory) else {
+        return;
+    };
+    let referenced: HashSet<&str> = manifest
+        .segments
+        .iter()
+        .flat_map(|segment| {
+            [
+                segment.header.as_str(),
+                segment.rows.as_str(),
+                segment.codes.as_str(),
+            ]
+        })
+        .collect();
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name == MANIFEST {
+            continue;
+        }
+        if name == "MANIFEST.json.tmp" || (name.starts_with("v") && name.ends_with(".tmp")) {
+            let _ = std::fs::remove_file(entry.path());
+            continue;
+        }
+        if name.starts_with('v') && !referenced.contains(name.as_str()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether one artifact still has its recorded length and checksum.
+///
+/// Streaming avoids loading a multi-hundred-megabyte `codes` file into heap
+/// during startup and promotion checks.
+pub(crate) fn artifact_matches(path: &Path, bytes: u64, expected: &str) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if metadata.len() != bytes {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut reader = BufReader::new(file);
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                hasher.update(&buffer[..read]);
+            }
+            Err(_) => return false,
+        }
+    }
+    hasher.finalize().to_hex().as_str() == expected
+}
+
+fn hash_file(path: &Path) -> Result<String> {
+    let file = std::fs::File::open(path).map_err(|error| StoreError::Io(error.kind()))?;
+    let mut reader = BufReader::new(file);
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|error| StoreError::Io(error.kind()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+/// One write-side row waiting for the next commit.
+#[derive(Clone, Debug)]
+struct PendingRow {
+    unit_id: i64,
+    file_id: i64,
+    scale: f32,
+    norm: f32,
+    codes: Vec<i8>,
+}
+
+/// Writer for one `flat-int8-mmap` component.
+pub(crate) struct FlatInt8MmapWriter {
+    directory: PathBuf,
+    manifest: Manifest,
+    space_key: String,
+    next_seq: u64,
+    total_rows: u64,
+    live_count: u64,
+    unit_rows: HashMap<i64, u64>,
+    pending: Vec<PendingRow>,
+    pending_positions: HashMap<i64, usize>,
+}
+
+impl FlatInt8MmapWriter {
+    /// Open an existing component or create an empty one.
+    pub(crate) fn open(directory: &Path, space: &VectorSpace) -> Result<Self> {
+        let manifest = match read_manifest(directory) {
+            Ok(manifest) => {
+                manifest.validate(space)?;
+                manifest
+            }
+            Err(StoreError::Io(std::io::ErrorKind::NotFound)) => Manifest::empty(space),
+            Err(error) => return Err(error),
+        };
+        let mut writer = Self {
+            directory: directory.to_path_buf(),
+            space_key: space.space_key.clone(),
+            next_seq: manifest
+                .segments
+                .iter()
+                .map(|segment| segment.seq.saturating_add(1))
+                .max()
+                .unwrap_or(0),
+            total_rows: manifest
+                .segments
+                .iter()
+                .map(|segment| segment.row_count)
+                .sum(),
+            live_count: 0,
+            unit_rows: HashMap::new(),
+            pending: Vec::new(),
+            pending_positions: HashMap::new(),
+            manifest,
+        };
+        writer.load_rows()?;
+        writer.sweep_unreferenced();
+        Ok(writer)
+    }
+
+    fn load_rows(&mut self) -> Result<()> {
+        let tombstones: HashSet<u64> = self.manifest.tombstones.iter().copied().collect();
+        let dimension = usize::try_from(self.manifest.dimension).unwrap_or(0);
+        for segment in &self.manifest.segments {
+            let rows_path = self.directory.join(&segment.rows);
+            let codes_path = self.directory.join(&segment.codes);
+            let expected_rows = usize::try_from(segment.row_count)
+                .unwrap_or(0)
+                .saturating_mul(ROW_BYTES);
+            let expected_codes = usize::try_from(segment.row_count)
+                .unwrap_or(0)
+                .saturating_mul(dimension);
+            let rows_len = std::fs::metadata(&rows_path)
+                .map_err(|error| StoreError::Io(error.kind()))?
+                .len();
+            let codes_len = std::fs::metadata(&codes_path)
+                .map_err(|error| StoreError::Io(error.kind()))?
+                .len();
+            if rows_len < u64::try_from(expected_rows).unwrap_or(u64::MAX)
+                || codes_len < u64::try_from(expected_codes).unwrap_or(u64::MAX)
+            {
+                return Err(corrupt_index());
+            }
+            let mut reader = BufReader::new(
+                std::fs::File::open(&rows_path).map_err(|error| StoreError::Io(error.kind()))?,
+            );
+            let mut record = [0_u8; ROW_BYTES];
+            for local in 0..usize::try_from(segment.row_count).unwrap_or(0) {
+                reader
+                    .read_exact(&mut record)
+                    .map_err(|error| StoreError::Io(error.kind()))?;
+                let global = segment
+                    .base_row
+                    .saturating_add(u64::try_from(local).unwrap_or(u64::MAX));
+                if tombstones.contains(&global) {
+                    continue;
+                }
+                let row = Row::decode(&record)?;
+                if row.tombstoned() {
+                    continue;
+                }
+                self.unit_rows.insert(row.unit_id, global);
+            }
+        }
+        self.live_count = u64::try_from(self.unit_rows.len()).unwrap_or(u64::MAX);
+        Ok(())
+    }
+
+    /// Remove files a crashed or superseded manifest no longer references.
+    ///
+    /// A failed unlink (for example a Windows reader still mapping the old
+    /// snapshot) is left for the next writer open instead of failing the commit.
+    fn sweep_unreferenced(&self) {
+        sweep_component_orphans(&self.directory);
+    }
+
+    /// Insert or replace one vector.
+    pub(crate) fn upsert(
+        &mut self,
+        unit: UnitRef,
+        file: FileId,
+        values: &[f32],
+        space_key: &str,
+    ) -> Result<()> {
+        if space_key != self.space_key {
+            return Err(StoreError::Index(IndexError::SpaceMismatch));
+        }
+        let dimension = usize::try_from(self.manifest.dimension).unwrap_or(0);
+        if values.len() != dimension {
+            return Err(StoreError::Index(IndexError::DimensionMismatch {
+                expected: self.manifest.dimension,
+                got: u32::try_from(values.len()).unwrap_or(u32::MAX),
+            }));
+        }
+        if values.iter().any(|value| !value.is_finite()) {
+            return Err(StoreError::Index(IndexError::NonFiniteVector));
+        }
+        let scale = quantization_scale(values);
+        let pending = PendingRow {
+            unit_id: unit.id(),
+            file_id: file.0,
+            scale,
+            norm: norm(values),
+            codes: quantize(values, scale),
+        };
+        // Replacing a row already buffered by this batch keeps its slot; the
+        // position map makes a rebuild's million upserts O(1) each.
+        if let Some(position) = self.pending_positions.get(&unit.id()).copied() {
+            self.pending[position] = pending;
+            return Ok(());
+        }
+        if let Some(previous) = self.unit_rows.remove(&unit.id()) {
+            self.manifest.tombstones.push(previous);
+            self.live_count = self.live_count.saturating_sub(1);
+        }
+        self.pending_positions.insert(unit.id(), self.pending.len());
+        self.pending.push(pending);
+        self.live_count = self.live_count.saturating_add(1);
+        Ok(())
+    }
+
+    /// Tombstone one unit.
+    pub(crate) fn delete(&mut self, unit: UnitRef) {
+        if let Some(previous) = self.unit_rows.remove(&unit.id()) {
+            self.manifest.tombstones.push(previous);
+            self.live_count = self.live_count.saturating_sub(1);
+        }
+        if let Some(position) = self.pending_positions.remove(&unit.id()) {
+            let _ = self.pending.swap_remove(position);
+            if let Some(moved) = self.pending.get(position) {
+                self.pending_positions.insert(moved.unit_id, position);
+            }
+            self.live_count = self.live_count.saturating_sub(1);
+        }
+    }
+
+    /// Publish pending rows and tombstones through a new manifest.
+    pub(crate) fn commit(&mut self, through: ChangeSeq) -> Result<()> {
+        self.commit_inner(through, true)
+    }
+
+    /// Flush one bounded rebuild batch without paying for compaction yet.
+    pub(crate) fn commit_batch(&mut self, through: ChangeSeq) -> Result<()> {
+        self.commit_inner(through, false)
+    }
+
+    fn commit_inner(&mut self, through: ChangeSeq, allow_compaction: bool) -> Result<()> {
+        if !self.pending.is_empty() {
+            let seq = self.next_seq;
+            self.next_seq = self.next_seq.saturating_add(1);
+            let base = self.total_rows;
+            let dimension = usize::try_from(self.manifest.dimension).unwrap_or(0);
+            let mut rows = Vec::with_capacity(self.pending.len().saturating_mul(ROW_BYTES));
+            let mut codes = Vec::with_capacity(self.pending.len().saturating_mul(dimension));
+            let pending = std::mem::take(&mut self.pending);
+            self.pending_positions.clear();
+            for (index, pending) in pending.iter().enumerate() {
+                let global = base.saturating_add(u64::try_from(index).unwrap_or(u64::MAX));
+                let row = Row {
+                    unit_id: pending.unit_id,
+                    file_id: pending.file_id,
+                    scale: pending.scale,
+                    norm: pending.norm,
+                    flags: 0,
+                };
+                rows.extend_from_slice(&row.encode());
+                codes.extend(pending.codes.iter().map(|value| *value as u8));
+                self.unit_rows.insert(pending.unit_id, global);
+            }
+            let header = Header {
+                dimension: self.manifest.dimension,
+                metric: metric_from_str(&self.manifest.metric),
+                modality: modality_from_str(&self.manifest.modality),
+                applied_through: through.0,
+                row_count: u64::try_from(pending.len()).unwrap_or(u64::MAX),
+                live_count: self.live_count,
+                space_key_hash: header_hash(&self.space_key),
+            };
+            let header_name = format!("v{seq}.header");
+            let rows_name = format!("v{seq}.rows");
+            let codes_name = format!("v{seq}.codes");
+            let header_file = write_file(&self.directory, &header_name, &header.encode())?;
+            let rows_file = write_file(&self.directory, &rows_name, &rows)?;
+            let codes_file = write_file(&self.directory, &codes_name, &codes)?;
+            let row_count = u64::try_from(pending.len()).unwrap_or(u64::MAX);
+            self.manifest.segments.push(Segment {
+                seq,
+                header: header_name,
+                rows: rows_name,
+                codes: codes_name,
+                row_count,
+                base_row: base,
+                files: vec![header_file, rows_file, codes_file],
+            });
+            self.total_rows = self.total_rows.saturating_add(row_count);
+        }
+        self.manifest.tombstones.sort_unstable();
+        self.manifest.tombstones.dedup();
+        self.manifest.applied_through = through.0;
+        if allow_compaction && self.should_compact() {
+            self.compact()?;
+        }
+        write_manifest(&self.directory, &self.manifest)?;
+        // The manifest is durable before any payload is unlinked; a crash leaves
+        // only unreferenced files, which the next writer open sweeps.
+        self.sweep_unreferenced();
+        Ok(())
+    }
+
+    fn should_compact(&self) -> bool {
+        let tombstones = u64::try_from(self.manifest.tombstones.len()).unwrap_or(u64::MAX);
+        let tombstone_pressure =
+            tombstones.saturating_mul(5) > self.total_rows && tombstones >= 1_024;
+        tombstone_pressure || self.manifest.segments.len() > MAX_SEGMENTS
+    }
+
+    /// Rewrite live rows into one segment without holding the corpus in heap.
+    ///
+    /// Old payload files stay until the new manifest is written; the caller's
+    /// post-manifest sweep removes them, and startup removes any that a Windows
+    /// reader still had mapped.
+    fn compact(&mut self) -> Result<()> {
+        let dimension = usize::try_from(self.manifest.dimension).unwrap_or(0);
+        let tombstones: HashSet<u64> = self.manifest.tombstones.iter().copied().collect();
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        let rows_name = format!("v{seq}.rows");
+        let codes_name = format!("v{seq}.codes");
+        let mut rows_writer: Option<StreamingFile> = None;
+        let mut codes_writer: Option<StreamingFile> = None;
+        let mut live = 0_u64;
+        let mut new_unit_rows = HashMap::new();
+        for segment in &self.manifest.segments {
+            let rows_path = self.directory.join(&segment.rows);
+            let codes_path = self.directory.join(&segment.codes);
+            let mut rows = BufReader::new(
+                std::fs::File::open(&rows_path).map_err(|error| StoreError::Io(error.kind()))?,
+            );
+            let mut codes = BufReader::new(
+                std::fs::File::open(&codes_path).map_err(|error| StoreError::Io(error.kind()))?,
+            );
+            let mut record = [0_u8; ROW_BYTES];
+            let mut code = vec![0_u8; dimension];
+            for local in 0..usize::try_from(segment.row_count).unwrap_or(0) {
+                rows.read_exact(&mut record)
+                    .map_err(|error| StoreError::Io(error.kind()))?;
+                codes
+                    .read_exact(&mut code)
+                    .map_err(|error| StoreError::Io(error.kind()))?;
+                let global = segment
+                    .base_row
+                    .saturating_add(u64::try_from(local).unwrap_or(u64::MAX));
+                if tombstones.contains(&global) {
+                    continue;
+                }
+                let row = Row::decode(&record)?;
+                if row.tombstoned() {
+                    continue;
+                }
+                if rows_writer.is_none() {
+                    rows_writer = Some(StreamingFile::new(&self.directory, &rows_name)?);
+                    codes_writer = Some(StreamingFile::new(&self.directory, &codes_name)?);
+                }
+                if let Some(writer) = rows_writer.as_mut() {
+                    writer.write(&record)?;
+                }
+                if let Some(writer) = codes_writer.as_mut() {
+                    writer.write(&code)?;
+                }
+                new_unit_rows.insert(row.unit_id, live);
+                live = live.saturating_add(1);
+            }
+        }
+        let mut new_segments = Vec::new();
+        if live > 0 {
+            let rows_file = rows_writer.ok_or_else(corrupt_index)?.finish()?;
+            let codes_file = codes_writer.ok_or_else(corrupt_index)?.finish()?;
+            let header_name = format!("v{seq}.header");
+            let header = Header {
+                dimension: self.manifest.dimension,
+                metric: metric_from_str(&self.manifest.metric),
+                modality: modality_from_str(&self.manifest.modality),
+                applied_through: self.manifest.applied_through,
+                row_count: live,
+                live_count: live,
+                space_key_hash: header_hash(&self.space_key),
+            };
+            let header_file = write_file(&self.directory, &header_name, &header.encode())?;
+            new_segments.push(Segment {
+                seq,
+                header: header_name,
+                rows: rows_name,
+                codes: codes_name,
+                row_count: live,
+                base_row: 0,
+                files: vec![header_file, rows_file, codes_file],
+            });
+        }
+        self.manifest.segments = new_segments;
+        self.unit_rows = new_unit_rows;
+        self.manifest.tombstones.clear();
+        self.total_rows = live;
+        self.live_count = live;
+        // Old payloads are intentionally not unlinked here; the caller sweeps
+        // them only after the new manifest is durable.
+        Ok(())
+    }
+}
+
+fn metric_from_str(value: &str) -> Metric {
+    if value == "cosine" {
+        Metric::Cosine
+    } else {
+        Metric::Dot
+    }
+}
+
+fn modality_from_str(value: &str) -> Modality {
+    if value == "image" {
+        Modality::Image
+    } else {
+        Modality::Text
+    }
+}
+
+fn write_file(directory: &Path, name: &str, bytes: &[u8]) -> Result<SegmentArtifact> {
+    std::fs::create_dir_all(directory).map_err(|error| StoreError::Io(error.kind()))?;
+    let path = directory.join(name);
+    let temporary = directory.join(format!("{name}.tmp"));
+    std::fs::write(&temporary, bytes).map_err(|error| StoreError::Io(error.kind()))?;
+    if let Ok(handle) = std::fs::File::open(&temporary) {
+        let _ = handle.sync_all();
+    }
+    std::fs::rename(&temporary, &path).map_err(|error| StoreError::Io(error.kind()))?;
+    Ok(SegmentArtifact {
+        name: name.to_string(),
+        bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        blake3: crate::hash_key(bytes),
+    })
+}
+
+/// One streamed segment payload, hashed and synced before its final rename.
+struct StreamingFile {
+    directory: PathBuf,
+    name: String,
+    temporary: PathBuf,
+    file: std::io::BufWriter<std::fs::File>,
+    hasher: blake3::Hasher,
+    bytes: u64,
+}
+
+impl StreamingFile {
+    fn new(directory: &Path, name: &str) -> Result<Self> {
+        std::fs::create_dir_all(directory).map_err(|error| StoreError::Io(error.kind()))?;
+        let temporary = directory.join(format!("{name}.tmp"));
+        let file = std::fs::File::create(&temporary)
+            .map(std::io::BufWriter::new)
+            .map_err(|error| StoreError::Io(error.kind()))?;
+        Ok(Self {
+            directory: directory.to_path_buf(),
+            name: name.to_string(),
+            temporary,
+            file,
+            hasher: blake3::Hasher::new(),
+            bytes: 0,
+        })
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        self.file
+            .write_all(bytes)
+            .map_err(|error| StoreError::Io(error.kind()))?;
+        self.hasher.update(bytes);
+        self.bytes = self
+            .bytes
+            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<SegmentArtifact> {
+        self.file
+            .flush()
+            .map_err(|error| StoreError::Io(error.kind()))?;
+        self.file
+            .get_ref()
+            .sync_all()
+            .map_err(|error| StoreError::Io(error.kind()))?;
+        let path = self.directory.join(&self.name);
+        std::fs::rename(&self.temporary, &path).map_err(|error| StoreError::Io(error.kind()))?;
+        Ok(SegmentArtifact {
+            name: self.name,
+            bytes: self.bytes,
+            blake3: self.hasher.finalize().to_hex().to_string(),
+        })
+    }
+}
+
+/// The store's external-applier implementation for `flat-int8-mmap`.
+///
+/// It owns one writer per instance, fetches exact vectors from
+/// `embedding_cache`, and rebuilds a missing or corrupt component from SQLite.
+type FetchedVectors = HashMap<(bool, i64), (FileId, Vec<f32>)>;
+
+pub(crate) struct FlatInt8MmapApplier {
+    index_dir: PathBuf,
+    database: PathBuf,
+    writers: Mutex<HashMap<i64, FlatInt8MmapWriter>>,
+}
+
+impl FlatInt8MmapApplier {
+    pub(crate) fn new(index_dir: PathBuf, database: PathBuf) -> Self {
+        Self {
+            index_dir,
+            database,
+            writers: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn read(&self) -> Result<Connection> {
+        let connection =
+            Connection::open_with_flags(&self.database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(crate::error::sqlite_to_store_error)?;
+        connection
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(crate::error::sqlite_to_store_error)?;
+        Ok(connection)
+    }
+
+    fn instance(&self, conn: &Connection, instance_id: i64) -> Result<InstanceMeta> {
+        conn.query_row(
+            "SELECT backend, dimension, encoding, metric, modality, space_key, parity_group,
+                    location
+             FROM index_instances WHERE id = ?1",
+            params![instance_id],
+            |row| {
+                Ok(InstanceMeta {
+                    backend: row.get(0)?,
+                    dimension: row.get(1)?,
+                    encoding: row.get(2)?,
+                    metric: row.get(3)?,
+                    modality: row.get(4)?,
+                    space_key: row.get(5)?,
+                    parity_group: row.get(6)?,
+                    location: row.get(7)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(crate::error::sqlite_to_store_error)?
+        .ok_or(StoreError::NotFound(seeky_core::EntityKind::Instance))
+    }
+
+    fn writer_for(&self, instance: &InstanceMeta) -> Result<FlatInt8MmapWriter> {
+        let space = instance.space();
+        let directory = self.index_dir.join(&instance.location);
+        FlatInt8MmapWriter::open(&directory, &space)
+    }
+
+    fn fetch_vectors(
+        &self,
+        conn: &Connection,
+        instance_id: i64,
+        entries: &[OutboxEntry],
+        dimension: u32,
+    ) -> Result<FetchedVectors> {
+        let mut fetched = HashMap::new();
+        for (kind, unit_kind, table) in [
+            (UnitKind::Passage, "passage", "passages"),
+            (UnitKind::Visual, "visual", "visual_units"),
+        ] {
+            let ids: Vec<i64> = entries
+                .iter()
+                .filter(|entry| entry.upsert && entry.unit_kind == kind)
+                .map(|entry| entry.unit_id)
+                .collect();
+            for chunk in ids.chunks(500) {
+                let placeholders = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+                let sql = format!(
+                    "SELECT ve.unit_id, c.encoding, c.vector, u.file_id
+                     FROM vector_entries ve
+                     JOIN embedding_cache c ON c.embed_key = ve.embed_key
+                     JOIN {table} u ON u.id = ve.unit_id
+                     WHERE ve.instance_id = ?1 AND ve.unit_kind = ?2
+                       AND ve.unit_id IN ({placeholders})
+                       AND c.space_key = (
+                         SELECT space_key FROM index_instances WHERE id = ?1)"
+                );
+                let mut values: Vec<rusqlite::types::Value> = vec![
+                    rusqlite::types::Value::Integer(instance_id),
+                    rusqlite::types::Value::Text(unit_kind.to_string()),
+                ];
+                values.extend(
+                    chunk
+                        .iter()
+                        .map(|unit| rusqlite::types::Value::Integer(*unit)),
+                );
+                let mut statement = conn
+                    .prepare(&sql)
+                    .map_err(crate::error::sqlite_to_store_error)?;
+                let rows = statement
+                    .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Vec<u8>>(2)?,
+                            row.get::<_, i64>(3)?,
+                        ))
+                    })
+                    .map_err(crate::error::sqlite_to_store_error)?;
+                for row in rows {
+                    let (unit, encoding, bytes, file) =
+                        row.map_err(crate::error::sqlite_to_store_error)?;
+                    let values = codec::decode_cached_vector(&encoding, &bytes, dimension)?;
+                    fetched.insert((kind == UnitKind::Visual, unit), (FileId(file), values));
+                }
+            }
+        }
+        Ok(fetched)
+    }
+
+    fn rebuild(&self, conn: &Connection, instance_id: i64, meta: &InstanceMeta) -> Result<()> {
+        let space = meta.space();
+        let directory = self.index_dir.join(&meta.location);
+        invalidate_snapshot_cache(&directory);
+        match std::fs::remove_dir_all(&directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(StoreError::Io(error.kind())),
+        }
+        let mut writer = FlatInt8MmapWriter::open(&directory, &space)?;
+        let commit_seq: u64 = conn
+            .query_row(
+                "SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = 'commit_seq'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(crate::error::sqlite_to_store_error)?
+            .and_then(|value| u64::try_from(value).ok())
+            .unwrap_or(0);
+        let mut statement = conn
+            .prepare(
+                "SELECT ve.unit_kind, ve.unit_id, c.encoding, c.vector,
+                        CASE ve.unit_kind
+                          WHEN 'visual' THEN (SELECT file_id FROM visual_units v
+                                              WHERE v.id = ve.unit_id)
+                          ELSE (SELECT file_id FROM passages p
+                                WHERE p.id = ve.unit_id)
+                        END
+                 FROM vector_entries ve
+                 JOIN embedding_cache c ON c.embed_key = ve.embed_key
+                 WHERE ve.instance_id = ?1
+                   AND c.space_key = (SELECT space_key FROM index_instances WHERE id = ?1)",
+            )
+            .map_err(crate::error::sqlite_to_store_error)?;
+        let rows = statement
+            .query_map(params![instance_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            })
+            .map_err(crate::error::sqlite_to_store_error)?;
+        let mut buffered = 0_usize;
+        for row in rows {
+            let (kind, unit, encoding, vector, file) =
+                row.map_err(crate::error::sqlite_to_store_error)?;
+            let values = codec::decode_cached_vector(&encoding, &vector, space.dimension)?;
+            let unit_ref = if kind == "visual" {
+                UnitRef::Visual(VisualUnitId(unit))
+            } else {
+                UnitRef::Passage(PassageId(unit))
+            };
+            writer.upsert(unit_ref, FileId(file), &values, &space.space_key)?;
+            buffered += 1;
+            if buffered == REBUILD_BATCH_ROWS {
+                writer.commit_batch(ChangeSeq(commit_seq))?;
+                buffered = 0;
+            }
+        }
+        writer.commit(ChangeSeq(commit_seq))?;
+        invalidate_snapshot_cache(&directory);
+        Ok(())
+    }
+}
+
+struct InstanceMeta {
+    backend: String,
+    dimension: Option<i64>,
+    encoding: Option<String>,
+    metric: Option<String>,
+    modality: Option<String>,
+    space_key: Option<String>,
+    parity_group: Option<String>,
+    location: String,
+}
+
+impl InstanceMeta {
+    fn space(&self) -> VectorSpace {
+        VectorSpace {
+            space_key: self.space_key.clone().unwrap_or_default(),
+            parity_group: self.parity_group.clone().unwrap_or_default(),
+            modality: {
+                if self.modality.as_deref() == Some("image") {
+                    Modality::Image
+                } else {
+                    Modality::Text
+                }
+            },
+            dimension: self
+                .dimension
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or(0),
+            encoding: self.encoding.clone().unwrap_or_else(|| "int8".to_string()),
+            metric: if self.metric.as_deref() == Some("cosine") {
+                Metric::Cosine
+            } else {
+                Metric::Dot
+            },
+        }
+    }
+}
+
+fn store_error_to_index(error: StoreError) -> IndexError {
+    crate::index::index_error(FLAT_INT8_MMAP, IndexKind::Vector, error)
+}
+
+impl crate::ExternalIndexApplier for FlatInt8MmapApplier {
+    fn rebuild(&self, instance_id: i64) -> std::result::Result<(), IndexError> {
+        let connection = self.read().map_err(|error| match error {
+            StoreError::Io(kind) => IndexError::Io(kind),
+            _ => IndexError::Unavailable {
+                kind: IndexKind::Vector,
+            },
+        })?;
+        let meta =
+            self.instance(&connection, instance_id)
+                .map_err(|_| IndexError::Unavailable {
+                    kind: IndexKind::Vector,
+                })?;
+        if meta.backend != FLAT_INT8_MMAP {
+            return Err(IndexError::Unavailable {
+                kind: IndexKind::Vector,
+            });
+        }
+        self.rebuild(&connection, instance_id, &meta)
+            .map_err(store_error_to_index)?;
+        if let Ok(mut writers) = self.writers.lock() {
+            let _ = writers.remove(&instance_id);
+        }
+        Ok(())
+    }
+
+    fn apply(
+        &self,
+        instance_id: i64,
+        entries: &[OutboxEntry],
+    ) -> std::result::Result<(), IndexError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let connection = self.read().map_err(|error| match error {
+            StoreError::Io(kind) => IndexError::Io(kind),
+            _ => IndexError::Unavailable {
+                kind: IndexKind::Vector,
+            },
+        })?;
+        let meta =
+            self.instance(&connection, instance_id)
+                .map_err(|_| IndexError::Unavailable {
+                    kind: IndexKind::Vector,
+                })?;
+        if meta.backend != FLAT_INT8_MMAP {
+            return Err(IndexError::Unavailable {
+                kind: IndexKind::Vector,
+            });
+        }
+        let space = meta.space();
+        let dimension = space.dimension;
+        let fetched = self
+            .fetch_vectors(&connection, instance_id, entries, dimension)
+            .map_err(store_error_to_index)?;
+        let mut writers = self.writers.lock().map_err(|_| IndexError::Unavailable {
+            kind: IndexKind::Vector,
+        })?;
+        if let std::collections::hash_map::Entry::Vacant(entry) = writers.entry(instance_id) {
+            let writer = match self.writer_for(&meta) {
+                Ok(writer) => writer,
+                Err(StoreError::Corrupt { .. } | StoreError::Io(std::io::ErrorKind::NotFound)) => {
+                    self.rebuild(&connection, instance_id, &meta)
+                        .map_err(store_error_to_index)?;
+                    self.writer_for(&meta).map_err(store_error_to_index)?
+                }
+                Err(error) => return Err(store_error_to_index(error)),
+            };
+            let _ = entry.insert(writer);
+        }
+        let writer = writers
+            .get_mut(&instance_id)
+            .ok_or(IndexError::Unavailable {
+                kind: IndexKind::Vector,
+            })?;
+        for entry in entries {
+            let unit = match entry.unit_kind {
+                UnitKind::Passage => UnitRef::Passage(PassageId(entry.unit_id)),
+                UnitKind::Visual => UnitRef::Visual(VisualUnitId(entry.unit_id)),
+            };
+            if entry.upsert {
+                let Some((file, values)) =
+                    fetched.get(&(entry.unit_kind == UnitKind::Visual, entry.unit_id))
+                else {
+                    continue;
+                };
+                writer
+                    .upsert(unit, *file, values, &space.space_key)
+                    .map_err(store_error_to_index)?;
+            } else {
+                writer.delete(unit);
+            }
+        }
+        let through = entries.iter().map(|entry| entry.seq.0).max().unwrap_or(0);
+        writer
+            .commit(ChangeSeq(through))
+            .map_err(store_error_to_index)?;
+        Ok(())
+    }
+}
+
+/// A vector writer adapter for tests and diagnostics; the store's applier uses
+/// [`FlatInt8MmapWriter`] directly because it also resolves file ids.
+pub struct FlatInt8MmapVectorWriter {
+    writer: FlatInt8MmapWriter,
+    space_key: String,
+    applied_through: ChangeSeq,
+}
+
+impl FlatInt8MmapVectorWriter {
+    /// Open or create one component.
+    ///
+    /// # Errors
+    ///
+    /// Typed component failures.
+    pub fn open(directory: &Path, space: &VectorSpace) -> Result<Self> {
+        Ok(Self {
+            writer: FlatInt8MmapWriter::open(directory, space)?,
+            space_key: space.space_key.clone(),
+            applied_through: ChangeSeq(0),
+        })
+    }
+}
+
+impl VectorIndexWriter for FlatInt8MmapVectorWriter {
+    fn apply(&mut self, changes: &[VectorChange<'_>]) -> std::result::Result<(), IndexError> {
+        for change in changes {
+            match change {
+                VectorChange::Upsert {
+                    unit,
+                    file,
+                    space_key,
+                    values,
+                    ..
+                } => {
+                    if *space_key != self.space_key {
+                        return Err(IndexError::SpaceMismatch);
+                    }
+                    self.writer
+                        .upsert(*unit, *file, values, space_key)
+                        .map_err(store_error_to_index)?;
+                }
+                VectorChange::Delete { unit } => self.writer.delete(*unit),
+            }
+        }
+        Ok(())
+    }
+
+    fn commit(&mut self, through: ChangeSeq) -> std::result::Result<(), IndexError> {
+        self.writer.commit(through).map_err(store_error_to_index)?;
+        self.applied_through = through;
+        Ok(())
+    }
+
+    fn applied_through(&self) -> ChangeSeq {
+        self.applied_through
+    }
+}
+
+/// Build one component from prepared rows; test helper.
+#[doc(hidden)]
+pub fn build_component(
+    directory: &Path,
+    space: &VectorSpace,
+    rows: &[(UnitRef, FileId, Vec<f32>)],
+) -> Result<()> {
+    let mut writer = FlatInt8MmapWriter::open(directory, space)?;
+    for (unit, file, values) in rows {
+        writer.upsert(*unit, *file, values, &space.space_key)?;
+    }
+    writer.commit(ChangeSeq(1))
+}
+
+/// Read the component's recorded applied sequence, if a manifest exists.
+pub(crate) fn applied_through(directory: &Path) -> Option<u64> {
+    read_manifest(directory)
+        .ok()
+        .map(|manifest| manifest.applied_through)
+}
+
+/// The store's applier as the `ExternalIndexApplier` trait object.
+pub(crate) fn applier(index_dir: PathBuf, database: PathBuf) -> Arc<FlatInt8MmapApplier> {
+    Arc::new(FlatInt8MmapApplier::new(index_dir, database))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+
+    use super::*;
+    use proptest::prelude::any;
+
+    fn space(dimension: u32) -> VectorSpace {
+        VectorSpace {
+            space_key: "space".into(),
+            parity_group: "pg".into(),
+            modality: Modality::Text,
+            dimension,
+            encoding: "int8".into(),
+            metric: Metric::Dot,
+        }
+    }
+
+    #[test]
+    fn repeated_opens_reuse_the_same_mapped_snapshot() -> Result<()> {
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(8);
+        build_component(
+            directory.path(),
+            &space,
+            &[(UnitRef::Passage(PassageId(1)), FileId(1), vec![0.5; 8])],
+        )?;
+        invalidate_snapshot_cache(directory.path());
+        let connection = SharedConnection::new(Connection::open_in_memory().unwrap());
+        let descriptor = BackendDescriptor {
+            kind: IndexKind::Vector,
+            backend: FLAT_INT8_MMAP,
+            backend_version: 1,
+            build_key: "cache-test".into(),
+            supports_pushdown: true,
+        };
+        let first = FlatInt8MmapIndex::open(
+            directory.path(),
+            space.clone(),
+            1,
+            descriptor.clone(),
+            connection.clone(),
+        )
+        .unwrap();
+        let second =
+            FlatInt8MmapIndex::open(directory.path(), space, 1, descriptor, connection).unwrap();
+        assert!(
+            Arc::ptr_eq(&first.snapshot, &second.snapshot),
+            "the second read snapshot reuses the cached mmaps"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn disk_full_stays_typed_for_the_writer_pause() {
+        assert!(matches!(
+            store_error_to_index(StoreError::DiskFull),
+            IndexError::DiskFull
+        ));
+    }
+
+    #[test]
+    fn dot_codes_accumulates_lanes_across_chunks_and_matches_scalar() {
+        let stored: Vec<u8> = (0..65).map(|value| (value % 127) as u8).collect();
+        let query: Vec<i8> = (0..65).map(|value| (value % 31) as i8).collect();
+        let reference: i32 = stored
+            .iter()
+            .zip(&query)
+            .map(|(left, right)| i32::from(*left as i8) * i32::from(*right))
+            .sum();
+        assert_eq!(dot_codes(&stored, &query), reference);
+    }
+
+    #[test]
+    fn compaction_streams_a_large_component_without_losing_rows() -> Result<()> {
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(8);
+        let mut writer = FlatInt8MmapWriter::open(directory.path(), &space)?;
+        for unit in 0..20_000_i64 {
+            writer.upsert(
+                UnitRef::Passage(PassageId(unit)),
+                FileId(unit % 7),
+                &[0.25_f32; 8],
+                &space.space_key,
+            )?;
+        }
+        writer.commit(ChangeSeq(1))?;
+        assert_eq!(writer.manifest.segments.len(), 1);
+        for unit in (0..20_000_i64).step_by(2) {
+            writer.delete(UnitRef::Passage(PassageId(unit)));
+        }
+        writer.commit(ChangeSeq(2))?;
+        assert_eq!(
+            writer.manifest.segments.len(),
+            1,
+            "compacted to one segment"
+        );
+        assert_eq!(writer.live_count, 10_000);
+        assert_eq!(writer.manifest.segments[0].row_count, 10_000);
+        assert_eq!(writer.manifest.segments[0].files.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn manifest_artifacts_use_embedded_checksums() -> Result<()> {
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(8);
+        build_component(
+            directory.path(),
+            &space,
+            &[(UnitRef::Passage(PassageId(1)), FileId(1), vec![0.5; 8])],
+        )?;
+        let manifest = read_manifest(directory.path())?;
+        let recorded = manifest.segments[0].files.clone();
+        assert_eq!(recorded.len(), 3);
+        // Overwrite a payload; `manifest_artifacts` must still answer from the
+        // manifest instead of hashing the file again (the startup verifier uses
+        // `artifact_matches`, which does detect this corruption).
+        std::fs::write(directory.path().join(&manifest.segments[0].codes), b"x").unwrap();
+        let artifacts = manifest_artifacts(directory.path())?;
+        assert_eq!(artifacts.len(), 3);
+        for artifact in &recorded {
+            assert!(artifacts.iter().any(|(name, bytes, hash)| {
+                name == &artifact.name && *bytes == artifact.bytes && hash == &artifact.blake3
+            }));
+        }
+        assert!(!artifact_matches(
+            &directory.path().join(&manifest.segments[0].codes),
+            recorded[2].bytes,
+            &recorded[2].blake3,
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn dot_i8_matches_scalar_reference() {
+        let left: Vec<i8> = (0..65).map(|value| (value % 127) as i8).collect();
+        let right: Vec<i8> = (0..65).map(|value| (value % 31) as i8).collect();
+        let reference: i32 = left
+            .iter()
+            .zip(&right)
+            .map(|(left, right)| i32::from(*left) * i32::from(*right))
+            .sum();
+        assert_eq!(dot_i8(&left, &right), reference);
+    }
+
+    #[test]
+    #[ignore = "release microbenchmark; run with --release --ignored"]
+    fn flat_int8_mmap_scan_microbenchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const DIMENSION: usize = 384;
+        const QUERIES: usize = 20;
+        let mut state = 0x1234_5678_9abc_def0_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as i8
+        };
+        for rows in [100_000_usize, 200_000, 1_000_000] {
+            let codes: Vec<u8> = (0..rows * DIMENSION).map(|_| next() as u8).collect();
+            let query: Vec<i8> = (0..DIMENSION).map(|_| next()).collect();
+            let mut elapsed = Vec::with_capacity(QUERIES);
+            for _ in 0..QUERIES {
+                let start = Instant::now();
+                let mut sum = 0_i64;
+                for row in codes.as_chunks::<DIMENSION>().0 {
+                    sum = sum.saturating_add(i64::from(dot_codes(row, &query)));
+                }
+                black_box(sum);
+                elapsed.push(start.elapsed().as_secs_f64());
+            }
+            elapsed.sort_by(f64::total_cmp);
+            println!(
+                "flat_int8_mmap_scan rows={rows} dimensions={DIMENSION} p50_ms={:.3} p95_ms={:.3}",
+                elapsed[QUERIES / 2] * 1_000.0,
+                elapsed[QUERIES - 1] * 1_000.0
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "release storage microbenchmark; run with --release --ignored"]
+    fn flat_int8_mmap_storage_microbenchmark() -> Result<()> {
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(384);
+        let mut writer = FlatInt8MmapWriter::open(directory.path(), &space)?;
+        let values = vec![0.25_f32; 384];
+        for unit in 0..100_000_i64 {
+            writer.upsert(
+                UnitRef::Passage(PassageId(unit)),
+                FileId(1),
+                &values,
+                &space.space_key,
+            )?;
+        }
+        writer.commit(ChangeSeq(1))?;
+        let mut component = 0_u64;
+        for entry in std::fs::read_dir(directory.path()).unwrap() {
+            let entry = entry.unwrap();
+            component = component.saturating_add(entry.metadata().unwrap().len());
+        }
+        let cache_f16 = 100_000_u64 * 384 * 2;
+        println!(
+            "flat_int8_mmap_storage rows=100000 dimensions=384 component_bytes={component} cache_f16_bytes={cache_f16} total_vector_bytes={}",
+            component.saturating_add(cache_f16)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn flat_int8_mmap_compaction_reclaims_tombstones_while_readers_pinned() -> Result<()> {
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(4);
+        let mut writer = FlatInt8MmapWriter::open(directory.path(), &space)?;
+        for unit in 0..1_100_i64 {
+            writer.upsert(
+                UnitRef::Passage(PassageId(unit)),
+                FileId(1),
+                &[1.0, 0.0, 0.0, 0.0],
+                &space.space_key,
+            )?;
+        }
+        writer.commit(ChangeSeq(1))?;
+        let reader = ReadOnlyMap::open(&directory.path().join("v0.rows"), 1_100 * ROW_BYTES)?;
+        for unit in 0..1_024_i64 {
+            writer.delete(UnitRef::Passage(PassageId(unit)));
+        }
+        writer.commit(ChangeSeq(2))?;
+        let manifest = read_manifest(directory.path())?;
+        assert_eq!(
+            manifest.segments.len(),
+            1,
+            "compaction rewrites the live set"
+        );
+        assert!(manifest.tombstones.is_empty());
+        assert_eq!(manifest.segments[0].row_count, 76);
+        assert_eq!(reader.bytes().len(), 1_100 * ROW_BYTES);
+        Ok(())
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn flat_int8_mmap_corrupt_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
+            let _ = Header::decode(&bytes);
+            let _ = Row::decode(&bytes);
+        }
+    }
+
+    #[test]
+    fn flat_int8_mmap_per_vector_scale_survives_outlier_appends() -> Result<()> {
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(8);
+        let rows = vec![
+            (
+                UnitRef::Passage(PassageId(1)),
+                FileId(1),
+                vec![1.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ),
+            (UnitRef::Passage(PassageId(2)), FileId(1), vec![0.5_f32; 8]),
+        ];
+        build_component(directory.path(), &space, &rows)?;
+        let mut writer = FlatInt8MmapWriter::open(directory.path(), &space)?;
+        writer.upsert(
+            UnitRef::Passage(PassageId(3)),
+            FileId(2),
+            &[100.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            &space.space_key,
+        )?;
+        writer.commit(ChangeSeq(2))?;
+        let manifest = read_manifest(directory.path())?;
+        assert_eq!(manifest.segments.len(), 2);
+        assert_eq!(manifest.segments[0].row_count, 2);
+        assert_eq!(manifest.segments[1].row_count, 1);
+        Ok(())
+    }
+}

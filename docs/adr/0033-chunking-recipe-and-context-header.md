@@ -1,6 +1,6 @@
 # ADR-0033 - Chunking recipe and the context header
 
-- **Status:** Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)
+- **Status:** Superseded by [0068](0068-structure-aware-chunking-default.md) for the decisions 1–2 target (the deployed default remains the PoC window under [0069](0069-defer-structure-chunking-default.md)); the budget-conformance fix and the measurement record remain binding.
 - **Date:** 2026-11-29 (WP-2.10)
 - **Related:** [SPEC-0008](../specs/SPEC-0008-document-extraction.md),
   [WP-2.10 report](../benchmarks/results/2026-11-29-chunking-bakeoff/report.md),

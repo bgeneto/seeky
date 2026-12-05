@@ -282,7 +282,7 @@ fn recipe_for(descriptor: &ActiveModelDescriptor) -> GenerationRecipe {
         vectors: vec![VectorChoice {
             modality: Modality::Text,
             backend: defaults.vector,
-            encoding: "f32le".to_string(),
+            encoding: "int8".to_string(),
             metric: seeky_core::Metric::Dot,
         }],
     }
@@ -457,6 +457,7 @@ fn build_resumes_after_restart_without_reembedding() -> common::TestResult {
                     start: start as i64,
                     end: end as i64,
                     locator: None,
+                    heading_path: None,
                 })
                 .collect();
             store
@@ -571,6 +572,7 @@ fn commit_keyword_only(
             start: start as i64,
             end: end as i64,
             locator: None,
+            heading_path: None,
         })
         .collect();
     let count = passages.len();

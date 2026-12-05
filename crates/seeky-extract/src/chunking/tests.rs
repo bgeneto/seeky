@@ -209,6 +209,32 @@ fn local_edit_changes_only_the_chunk_and_its_neighbour() {
     );
 }
 
+// SPEC-0008-R19: an anchored edit leaves the embedding inputs of later
+// passages unchanged, so their cache keys still hit.
+#[test]
+fn anchored_edit_keeps_downstream_passage_embeddings_cached() {
+    let original = long_paragraphs(24);
+    let recipe = small_recipe();
+    let before = chunk(&original, &recipe, &CancelToken::new()).0;
+    let edited_text = original.text.replacen("renewal", "payment", 1);
+    let mut edited = long_paragraphs(24);
+    edited.text = edited_text;
+    let after = chunk(&edited, &recipe, &CancelToken::new()).0;
+    assert_eq!(before.len(), after.len());
+    let changed = before
+        .iter()
+        .zip(&after)
+        .position(|(left, right)| left.text_hash != right.text_hash)
+        .expect("the edit is reflected");
+    for index in changed + 2..before.len() {
+        assert_eq!(
+            embedding_input(&original, &before[index], 1),
+            embedding_input(&edited, &after[index], 1),
+            "passage {index} embedding input changed"
+        );
+    }
+}
+
 // SPEC-0008-R19: appending changes only the final chunk.
 #[test]
 fn appending_changes_only_the_final_chunk() {
@@ -479,6 +505,27 @@ fn tiny_blocks_merge_into_neighbouring_chunks() {
             "a chunk stayed below the minimum"
         );
     }
+}
+
+// SPEC-0008-R22: a forward merge that leaves one still-tiny chunk must not
+// underflow the backward-merge index.
+#[test]
+fn a_forward_merge_to_one_tiny_chunk_does_not_panic() {
+    let blocks = vec![
+        block(BlockKind::Paragraph, "Alpha beta.", None),
+        block(BlockKind::Paragraph, "Gamma delta.", None),
+    ];
+    let document = document(&blocks);
+    let recipe = ChunkRecipe {
+        target_tokens: 5,
+        overlap_tokens: 0,
+        min_tokens: 100,
+        ..ChunkRecipe::DEFAULT
+    };
+    let (chunks, stats) = chunk(&document, &recipe, &CancelToken::new());
+    assert_eq!(chunks.len(), 1, "the two tiny chunks merged forward");
+    assert_eq!(stats.merged_tiny, 1);
+    assert!(chunks[0].token_estimate < recipe.min_tokens);
 }
 
 // SPEC-0008-R22: an oversized document is capped, with a counted reason.

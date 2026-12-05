@@ -1266,12 +1266,14 @@ mod tests {
             &[
                 VectorChange::Upsert {
                     unit: UnitRef::Passage(PassageId(1)),
+                    file: seeky_core::FileId(1),
                     space_key: "space-test",
                     parity_group: "pg-test",
                     values: &values,
                 },
                 VectorChange::Upsert {
                     unit: UnitRef::Passage(PassageId(2)),
+                    file: seeky_core::FileId(1),
                     space_key: "space-test",
                     parity_group: "pg-test",
                     values: &values,
@@ -1309,6 +1311,7 @@ mod tests {
                 &mut writer,
                 &[VectorChange::Upsert {
                     unit: UnitRef::Passage(PassageId(1)),
+                    file: seeky_core::FileId(1),
                     space_key: "another-space",
                     parity_group: "pg-test",
                     values: &values,
@@ -1322,6 +1325,7 @@ mod tests {
                 &mut writer,
                 &[VectorChange::Upsert {
                     unit: UnitRef::Passage(PassageId(1)),
+                    file: seeky_core::FileId(1),
                     space_key: "space-test",
                     parity_group: "pg-test",
                     values: &[1.0_f32, 0.0],
@@ -1335,6 +1339,7 @@ mod tests {
                 &mut writer,
                 &[VectorChange::Upsert {
                     unit: UnitRef::Passage(PassageId(1)),
+                    file: seeky_core::FileId(1),
                     space_key: "space-test",
                     parity_group: "pg-test",
                     values: &[1.0_f32, f32::INFINITY, 0.0, 0.0],

@@ -1564,7 +1564,7 @@ fn ensure_semantic_generation(
         vectors: vec![VectorChoice {
             modality: seeky_core::Modality::Text,
             backend: defaults.vector,
-            encoding: "f32le".to_string(),
+            encoding: "int8".to_string(),
             metric: seeky_core::Metric::Dot,
         }],
     };
