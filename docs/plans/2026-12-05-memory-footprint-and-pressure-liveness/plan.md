@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.2: amend SPEC-0001, SPEC-0005, SPEC-0007, SPEC-0010, and SPEC-0017 to match ADR-0071.
+- **Next:** S2.1: share `ort::PrepackedWeights` across `query` and `indexing` sessions (and lazy rebuilds) of `OrtTextEmbedder`.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** Branch `plan/2026-12-05-lexical-query-pruning-and-nfc` is currently active in parallel and modifies `crates/seeky-store/src/{reader.rs, writer.rs, lib.rs}` and `docs/specs/SPEC-0010-ranking-pipeline.md`. Sequence S2.3 and the shared spec/ADR index updates cleanly around that PR (rebase onto `main` after it merges) to avoid merge conflicts. Keep `READER_MMAP_BYTES = 1 GiB` intact (`2026-12-05-sota-vector-and-storage-engine` S2.5 / ADR-0066). Do **not** switch Windows process sampling to `PrivateUsage`: live measurements on release build `b8d3986` proved `PrivateUsage` is ~3.38 GiB under WebGPU/D3D12 (more than 2× WorkingSet) due to Dawn/D3D12 virtual staging pools. Keep `R3 ≤ 1.75 GB` strictly as the CPU-only `sdc-m` benchmark gate and the **floor** of the dynamic runtime ceiling — never throttle or pause a 16–64 GB workstation at 1.75 GB.
@@ -148,7 +148,7 @@ Even on a heavily loaded 8 GB laptop where all 3 relief stages still leave press
 ### Wave 1 — ADR-0071 and Spec Amendments
 
 - [x] S1.1 Write and get accepted **ADR-0071** (*Dynamic host-RAM memory budget, footprint reduction, escalating relief, and guaranteed indexing liveness*, superseding ADR-0064 decisions 2, 3, and 5 and decoupling runtime ceilings from the `R3 = 1.75 GB` benchmark floor); update `docs/adr/0064-memory-pressure-relief.md` status line and `docs/adr/README.md`.
-- [ ] S1.2 Amend `SPEC-0001` (§5.3 `unsafe` audit for `GlobalMemoryStatusEx` in `seeky-engine` and `trim_process_memory`), `SPEC-0005` (R31 shared `PrepackedWeights` and per-run arena shrinkage), `SPEC-0007` (R31 dynamic host-RAM ceiling with 1.75 GB floor + available-RAM guard, R50 escalating 3-stage relief, new R55 bounded-cooldown crawl-mode liveness invariant, §6.1 named tests), `SPEC-0010` (R48 lazy/pressure-releasable reranker note), and `SPEC-0017` (`memory_pressure.*` redacted diagnostic events); update `docs/specs/README.md`.
+- [x] S1.2 Amend `SPEC-0001` (§5.3 `unsafe` audit for `GlobalMemoryStatusEx` in `seeky-engine` and `trim_process_memory`), `SPEC-0005` (R31 shared `PrepackedWeights` and per-run arena shrinkage), `SPEC-0007` (R31 dynamic host-RAM ceiling with 1.75 GB floor + available-RAM guard, R50 escalating 3-stage relief, new R55 bounded-cooldown crawl-mode liveness invariant, §6.1 named tests), `SPEC-0010` (R48 lazy/pressure-releasable reranker note), and `SPEC-0017` (`memory_pressure.*` redacted diagnostic events); update `docs/specs/README.md`.
 
 **Acceptance:** ADR-0071 accepted (maintainer or delegated ADR-0029 reviewer); all amended specs consistent with each other and ADR-0071; `python tools/spec-tests/spec_tests.py --check` and `python tools/plan-status/plan_status.py --check` pass.
 **Tests:** Spec/plan validator checks (`spec_tests.py --check`, `plan_status.py --check`); new requirement R55 recorded as Open until Wave 4 implements its named tests.
@@ -256,3 +256,4 @@ Even on a heavily loaded 8 GB laptop where all 3 relief stages still leave press
 
 - 2026-12-05 — llm:gemini-4-neon — plan written from live release `b8d3986` forensic log and process memory telemetry; updated to keep `1 GiB` SQLite reader mmap intact and scale the runtime memory ceiling dynamically from host RAM with `1.75 GB` as the floor.
 - 2026-12-05 — llm:gemini-4-neon — approved by maintainer; S1.1 completed (ADR-0071 written and indexed, ADR-0064 status updated, R53 renumbered to R55 because SPEC-0007 already uses R53/R54 for ADR-0066). Next: S1.2.
+- 2026-12-05 — llm:gemini-4-neon — S1.2 completed (SPEC-0001/0005/0007/0010/0017 amended; Wave 1 complete). Next: S2.1.
