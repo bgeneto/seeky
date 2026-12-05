@@ -176,11 +176,10 @@ fn enumerate_dxgi_gpus() -> Option<Vec<GpuInfo>> {
         loop {
             // SAFETY: `EnumAdapterByGpuPreference` returns an `IDXGIAdapter1`
             // or `DXGI_ERROR_NOT_FOUND` when enumeration ends.
-            let adapter: IDXGIAdapter1 = match unsafe {
+            let Ok(adapter): windows::core::Result<IDXGIAdapter1> = (unsafe {
                 factory6.EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE)
-            } {
-                Ok(adapter) => adapter,
-                Err(_) => break,
+            }) else {
+                break;
             };
             if let Some(entry) = read_dxgi_desc(&adapter) {
                 raw.push(entry);
@@ -195,9 +194,8 @@ fn enumerate_dxgi_gpus() -> Option<Vec<GpuInfo>> {
         loop {
             // SAFETY: `EnumAdapters1` returns an `IDXGIAdapter1` or
             // `DXGI_ERROR_NOT_FOUND` when enumeration ends.
-            let adapter = match unsafe { factory1.EnumAdapters1(index) } {
-                Ok(adapter) => adapter,
-                Err(_) => break,
+            let Ok(adapter) = (unsafe { factory1.EnumAdapters1(index) }) else {
+                break;
             };
             if let Some(entry) = read_dxgi_desc(&adapter) {
                 raw.push(entry);

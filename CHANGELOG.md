@@ -20,6 +20,10 @@ lines, the oldest released versions move to
 
 ### Added
 
+- Settings speed-test results and **Advanced diagnostics** now report all four
+  neural roles (query embedding, indexing embedding, reranking, OCR) with their
+  model IDs, status (active/ready/disabled/not installed), assigned CPU or GPU,
+  and all detected GPUs with adapter names ([plan](docs/plans/2026-12-05-provider-routing-and-gpu-diagnostics/plan.md)).
 - `tools/plan-status` lists plans, shows one plan's steps with the commits
   that completed them (`plan_status.py <slug>`), flags stale plans, and
   validates every plan in CI (`--check`).

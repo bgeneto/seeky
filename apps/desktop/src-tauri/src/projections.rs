@@ -1304,7 +1304,16 @@ mod tests {
         );
         capabilities["packs"] = serde_json::json!([]);
         assert_eq!(capabilities, golden("capabilities-projection.json"));
-        let diagnostics = serde_json::to_value(provider_diagnostics_view(&engine)).expect("json");
+        let mut diagnostics =
+            serde_json::to_value(provider_diagnostics_view(&engine)).expect("json");
+        // Detected GPUs depend on the host hardware; routing is asserted here
+        // while the base fields stay pinned to the shared golden.
+        assert!(diagnostics["gpus"].is_array());
+        assert_eq!(diagnostics["routing"].as_array().map(Vec::len), Some(4));
+        if let Some(obj) = diagnostics.as_object_mut() {
+            obj.remove("gpus");
+            obj.remove("routing");
+        }
         assert_eq!(diagnostics, golden("provider-diagnostics-view.json"));
         let notices = engine.notices(&[]).expect("notices");
         assert_eq!(
