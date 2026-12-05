@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.1: share `ort::PrepackedWeights` across `query` and `indexing` sessions (and lazy rebuilds) of `OrtTextEmbedder`.
+- **Next:** S2.2: add fail-open per-run ORT arena shrinkage (`memory.enable_memory_arena_shrinkage`) on indexing runs under soft pressure or latch.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** Branch `plan/2026-12-05-lexical-query-pruning-and-nfc` is currently active in parallel and modifies `crates/seeky-store/src/{reader.rs, writer.rs, lib.rs}` and `docs/specs/SPEC-0010-ranking-pipeline.md`. Sequence S2.3 and the shared spec/ADR index updates cleanly around that PR (rebase onto `main` after it merges) to avoid merge conflicts. Keep `READER_MMAP_BYTES = 1 GiB` intact (`2026-12-05-sota-vector-and-storage-engine` S2.5 / ADR-0066). Do **not** switch Windows process sampling to `PrivateUsage`: live measurements on release build `b8d3986` proved `PrivateUsage` is ~3.38 GiB under WebGPU/D3D12 (more than 2× WorkingSet) due to Dawn/D3D12 virtual staging pools. Keep `R3 ≤ 1.75 GB` strictly as the CPU-only `sdc-m` benchmark gate and the **floor** of the dynamic runtime ceiling — never throttle or pause a 16–64 GB workstation at 1.75 GB.
@@ -155,7 +155,7 @@ Even on a heavily loaded 8 GB laptop where all 3 relief stages still leave press
 
 ### Wave 2 — Real Memory Footprint Reduction (`seeky-infer`, `seeky-store`, `seeky-engine`)
 
-- [ ] S2.1 Share `ort::PrepackedWeights` across `query` and `indexing` sessions (and lazy rebuilds) of `OrtTextEmbedder` in `crates/seeky-infer/src/{session.rs, runtime.rs, embedder.rs}`.
+- [x] S2.1 Share `ort::PrepackedWeights` across `query` and `indexing` sessions (and lazy rebuilds) of `OrtTextEmbedder` in `crates/seeky-infer/src/{session.rs, runtime.rs, embedder.rs}`.
 - [ ] S2.2 Add fail-open per-run ORT arena shrinkage (`memory.enable_memory_arena_shrinkage`) to `SessionRunner` / `OrtSessionRunner` and invoke it from `OrtTextEmbedder::embed_passages` when soft pressure or pressure latch is active (plumbed through `GovernorHint` / `EmbedderPowerHint`).
 - [ ] S2.3 Add `WriteCommand::ShrinkMemory` (`PRAGMA shrink_memory;`) in `crates/seeky-store/src/writer.rs` and expose `Store::relieve_memory_pressure(&self)` in `crates/seeky-store/src/lib.rs` (closing idle `ReaderPool` connections + shrinking writer cache while keeping `READER_MMAP_BYTES = 1 GiB` intact; rebase cleanly after `2026-12-05-lexical-query-pruning-and-nfc` merges).
 - [ ] S2.4 Make the cross-encoder reranker lazy, idle-releasable, and pressure-releasable (`crates/seeky-engine/src/{rerank.rs, engine.rs}`): validate pack metadata at startup without loading weights until first search, reload off the Instant/Refined critical path, and add `release_idle_reranker()` + idle eviction.
@@ -257,3 +257,4 @@ Even on a heavily loaded 8 GB laptop where all 3 relief stages still leave press
 - 2026-12-05 — llm:gemini-4-neon — plan written from live release `b8d3986` forensic log and process memory telemetry; updated to keep `1 GiB` SQLite reader mmap intact and scale the runtime memory ceiling dynamically from host RAM with `1.75 GB` as the floor.
 - 2026-12-05 — llm:gemini-4-neon — approved by maintainer; S1.1 completed (ADR-0071 written and indexed, ADR-0064 status updated, R53 renumbered to R55 because SPEC-0007 already uses R53/R54 for ADR-0066). Next: S1.2.
 - 2026-12-05 — llm:gemini-4-neon — S1.2 completed (SPEC-0001/0005/0007/0010/0017 amended; Wave 1 complete). Next: S2.1.
+- 2026-12-05 — llm:gemini-4-neon — S2.1 completed (`SharedWeights` / `ort::PrepackedWeights` shared across query, indexing, and lazy rebuilds in `seeky-infer`; unit test + clippy green). Next: S2.2.
