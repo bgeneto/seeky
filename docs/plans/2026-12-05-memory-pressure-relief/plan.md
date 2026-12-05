@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.4: run the records review of ADR-0064 and the SPEC-0007/SPEC-0005 amendments by a separate session (ADR-0029); apply findings and set the ADR/spec statuses to Accepted. Then S1.5 propagates R3 to the remaining specs.
+- **Next:** S1.4: run the records review of ADR-0064, the SPEC-0007/SPEC-0005 amendments, and the R3 propagation by a separate session (ADR-0029); apply findings and set the ADR/spec statuses to Accepted.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check` and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:** This plan was written at `86e3abd` and revised on 2026-12-05 per maintainer direction to (1) raise R3 and the default memory ceiling from 1.5 GB to 1.75 GB (`1_750_000_000` bytes) alongside the relief fix, (2) latch the 80 %/70 % soft band across a pressure pause until a loaded indexing window completes below 70 %, and (3) release any loaded OCR session immediately in `on_memory_pressure`. Do not implement before the plan and Wave 1 records are approved.
@@ -103,7 +103,7 @@ The current code explains both halves:
 - [x] S1.2 Amend SPEC-0007: add R50 (memory-pressure relief: release indexing + OCR sessions, latched soft band) after R31, update §5.8's memory bullet and the R3 ≤ 1.75 GB reference, add the §6.1 test row, and update the changelog/version and the SPEC-0007 row in `docs/specs/README.md`. R50 is Open until S4.3.
 - [x] S1.3 Amend SPEC-0005: add R31 (releasable, lazily rebuilt indexing session; query session resident) after R30, add the §6.1 test row, and update the changelog/version and the SPEC-0005 row in `docs/specs/README.md`. R31 is Open until S4.3.
 - [ ] S1.4 Records review by a separate session that did not write this plan (ADR-0029): check ADR-0064 and both amendments against the vision, ADR-0040/ADR-0025/ADR-0062, SPEC-0007-R18/R31, SPEC-0009-R26, and SPEC-0005-R11; set the ADR Accepted and the spec amendments Accepted, or return them with findings.
-- [ ] S1.5 Propagate `R3 ≤ 1.75 GB` to the living gate tables that still quote the old value: SPEC-0006, SPEC-0008, SPEC-0010, and SPEC-0012 (§6.2 and any R25/gate row); no requirement text changes. SPEC-0005 is part of S1.3.
+- [x] S1.5 Propagate `R3 ≤ 1.75 GB` to the living gate tables that still quote the old value: SPEC-0006, SPEC-0008, SPEC-0010, and SPEC-0012 (§6.2 and any R25/gate row); no requirement text changes. SPEC-0005 is part of S1.3.
 
 **Acceptance:** ADR-0064 is Accepted; SPEC-0007 and SPEC-0005 carry the new requirements as Open with named tests; the plan and spec checks pass; no code changed.
 **Tests:** `python tools/spec-tests/spec_tests.py --check` (Open rows exempt), `python tools/plan-status/plan_status.py --check`.
@@ -216,3 +216,4 @@ The current code explains both halves:
 - 2026-12-05 — deepseek-v4.1-flash-fast — plan edit (D5): added S1.5 to propagate R3 ≤ 1.75 GB to SPEC-0006/0008/0010/0012, because ADR-0064 supersedes the value globally. Next: S1.2.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S1.2 done: SPEC-0007 v0.14 adds R50 (release indexing + OCR, latched 80/70 scale, full-speed no bypass), §5.8/§6.1/R3 rows updated; R50 is Open. Next: S1.3 SPEC-0005 R31.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S1.3 done: SPEC-0005 v1.3 adds R31 (releasable indexing session, lazy rebuild, query resident), the trait sketch, §6.1 row, R3 and risk R-a; R31 is Open. Next: S1.4 records review.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S1.5 done (before S1.4 so the review sees every R3 row): SPEC-0006/0008/0010/0012 now quote R3 ≤ 1.75 GB; no requirement text changed. Next: S1.4 review.

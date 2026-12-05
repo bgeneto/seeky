@@ -225,7 +225,7 @@ removes the CUDA surface entirely; §3.7 (R39–R46) defines the WebGPU provider
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0012-R25 | While an accelerator is active for indexing, the engine shall keep peak RSS on `sdc-m` within R3 (≤ 1.5 GB); it shall compare the `peak_rss_bytes` recorded by R5's `Indexing` measurement for that device against the R3 ceiling and refuse that device for `Indexing` on that device only when a recorded value exceeds it, reporting the refusal; a `None` value (no OS counter) shall neither pass nor refuse the device — it stays enabled and the gap is reported — and the benchmark report shall state peak RSS per provider and device. | gate R3 (§6.2); unit `gate_r3_peak_rss_with_accelerator`; unit `device_failing_r3_is_refused_for_indexing`; unit `device_without_peak_rss_stays_enabled_and_reports_gap` | Open |
+| SPEC-0012-R25 | While an accelerator is active for indexing, the engine shall keep peak RSS on `sdc-m` within R3 (≤ 1.75 GB); it shall compare the `peak_rss_bytes` recorded by R5's `Indexing` measurement for that device against the R3 ceiling and refuse that device for `Indexing` on that device only when a recorded value exceeds it, reporting the refusal; a `None` value (no OS counter) shall neither pass nor refuse the device — it stays enabled and the gap is reported — and the benchmark report shall state peak RSS per provider and device. | gate R3 (§6.2); unit `gate_r3_peak_rss_with_accelerator`; unit `device_failing_r3_is_refused_for_indexing`; unit `device_without_peak_rss_stays_enabled_and_reports_gap` | Open |
 | SPEC-0012-R26 | Cold start to semantic-capable with a warm compiled-model cache shall stay within R6 (≤ 3 s) for every provider and device the engine enables; a device whose warm start exceeds R6 shall be refused for `Query` on that device only, with the refusal reported. | gate R6 (§6.2); unit `gate_r6_warm_start_with_compiled_cache`; unit `device_failing_r6_is_refused_for_query` | Open |
 | SPEC-0012-R27 | Enabling an accelerator, and running `full_speed`, shall not push the S5 interference ratio above 1.5; queries shall still preempt indexing (ADR-0025 item 4). | gate S5 (§6.2); unit `gate_s5_interference_with_accelerator` | Open |
 | SPEC-0012-R28 | The engine shall record an energy sample per workload and provider where the platform exposes a counter, record `Unavailable` where it does not (never an estimate), and every provider report shall state energy per 1 000 passages for indexing and per 1 000 queries for query embedding. | unit `energy_is_unavailable_without_a_counter`; unit `energy_sample_schema_is_versioned`; committed reports (WP-5.2–WP-5.6) | Open |
@@ -1090,7 +1090,7 @@ measured winners. SPEC-0014-R94's measured-speed table remains unchanged.
 
 | Gate | Dataset/split | Tier | Threshold | Baseline report |
 |---|---|---|---|---|
-| R3 (peak RSS, indexing) | `sdc-m`, default governor | T1 CPU; NPU device | ≤ 1.5 GB | B0 / WP-0.6 |
+| R3 (peak RSS, indexing) | `sdc-m`, default governor | T1 CPU; NPU device | ≤ 1.75 GB | B0 / WP-0.6 |
 | R6 (cold start to semantic-capable) | `sdc-s` warm, compiled cache present | T1 CPU; NPU device | ≤ 3 s | WP-5.2 report |
 | S5 (interference) | `sdc-s` query during indexing, and `full_speed` | T1 CPU; NPU device | ≤ 1.5 | B0 |
 | NPU vector parity | committed `parity.jsonl` per graph and bucket | Intel NPU (WP-5.2), QNN/VitisAI/CoreML (their WPs) | manifest `load_check_tolerance`, `min_mean_cosine` ≥ 0.99, `min_neighbor_recall_at_100` ≥ 0.98 | WP-0.6 K3 (currently failing) |

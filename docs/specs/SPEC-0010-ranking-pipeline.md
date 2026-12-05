@@ -793,7 +793,7 @@ and the WP-4.7/4.8/4.9 reports for the mechanism they own.
 | S4 (stale-query cancellation) | `sdc-m` | T1 CPU-only | ≤ 5 ms | B0 |
 | S5 (interference ratio, S2 under indexing ÷ idle) | `sdc-m` | T1 CPU-only | ≤ 1.5 | B1/B2 |
 | S6 (reranked refinement at the default depth, from query submission) | `sdc-m` | T1 CPU-only | ≤ 1.5 s p95 (ADR-0027) | WP-4.8 |
-| R3 (peak RSS during indexing with the document layer and rerank cache resident) | `sdc-m` | T1 CPU-only | ≤ 1.5 GB | B2 |
+| R3 (peak RSS during indexing with the document layer and rerank cache resident) | `sdc-m` | T1 CPU-only | ≤ 1.75 GB | B2 |
 | B3 (full pipeline plus leave-one-out ablation of every mechanism) | `sdc-m` | T1 CPU-only | every mechanism has a row; failing mechanisms ship disabled | — |
 
 A mechanism whose ablation shows no gain, or a Q2 regression, ships **disabled by
