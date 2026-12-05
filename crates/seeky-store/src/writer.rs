@@ -567,9 +567,14 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                 | WriteCommand::Promote(_)
                 | WriteCommand::Abandon(_)
                 | WriteCommand::CollectGarbage
-                | WriteCommand::RebuildLexical
         )
     });
+    let lexical_rebuilt = batch
+        .iter()
+        .any(|flight| matches!(&flight.command, WriteCommand::RebuildLexical));
+    let garbage_collected = batch
+        .iter()
+        .any(|flight| matches!(&flight.command, WriteCommand::CollectGarbage));
 
     for flight in batch {
         let savepoint = state.conn.execute_batch("SAVEPOINT cmd");
@@ -648,11 +653,28 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                     "high-DF cache refresh after commit failed"
                 );
             }
-            if lifecycle_changed && let Err(error) = inner.high_df.refresh_active(&state.conn) {
+            if lexical_rebuilt {
+                if let Err(error) = inner.high_df.refresh_active_forced(&state.conn) {
+                    tracing::debug!(
+                        target: "seeky::store",
+                        error = %error,
+                        "high-DF cache forced refresh after lexical rebuild failed"
+                    );
+                }
+            } else if lifecycle_changed
+                && let Err(error) = inner.high_df.refresh_active(&state.conn)
+            {
                 tracing::debug!(
                     target: "seeky::store",
                     error = %error,
                     "high-DF cache refresh after promotion failed"
+                );
+            }
+            if garbage_collected && let Err(error) = inner.high_df.retain_live(&state.conn) {
+                tracing::debug!(
+                    target: "seeky::store",
+                    error = %error,
+                    "high-DF cache eviction after collection failed"
                 );
             }
             // Publish before resolving: after a submission resolves, every new

@@ -1,6 +1,7 @@
 // The main search field's rotating hint (SPEC-0014 §4.7): it types examples
 // from the welcome tour, never carries a query, and honors reduced motion.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, test } from "node:test";
 
 import { createElement } from "react";
@@ -144,33 +145,80 @@ describe("rotating search hint", () => {
 describe("search field integration", () => {
   afterEach(resetApp);
 
-  test("typing_hides_the_hint_and_clearing_restores_it", async () => {
+  test("focus_hides_the_hint_and_blur_on_empty_restores_it", async () => {
     const user = userEvent.setup();
     const { fake } = renderApp("en");
     await settle();
     const input = screen.getByPlaceholderText(
       catalog["search.input.placeholder"],
     );
+    const field = document.querySelector(".search-field");
+    assert.ok(field);
+
+    // The search field auto-focuses on mount, so the ghost writer stays hidden
+    // and the native caret + static placeholder remain visible.
+    assert.equal(document.activeElement, input);
+    assert.equal(document.querySelector(".search-ghost"), null);
+    assert.equal(field.classList.contains("has-ghost"), false);
+
+    // Blurring while empty starts the animated hint.
+    await user.tab();
+    assert.notEqual(document.activeElement, input);
     const ghost = document.querySelector(".search-ghost");
-    assert.ok(ghost, "the hinted example shows while the field is empty");
+    assert.ok(ghost, "the hinted example shows while empty and unfocused");
     assert.equal(ghost.getAttribute("aria-hidden"), "true");
+    assert.equal(field.classList.contains("has-ghost"), true);
     assert.equal(
       fake.invocations.filter((call) => call.command === "start_search").length,
       0,
       "the hint never starts a search",
     );
 
+    // Clicking the field stops the ghost writer immediately.
+    await user.click(input);
+    assert.equal(document.activeElement, input);
+    assert.equal(document.querySelector(".search-ghost"), null);
+    assert.equal(field.classList.contains("has-ghost"), false);
+
+    // Blurring again brings the hint back, and Ctrl+K stops it again.
+    await user.tab();
+    assert.ok(document.querySelector(".search-ghost"));
+    await user.keyboard("{Control>}k{/Control}");
+    assert.equal(document.activeElement, input);
+    assert.equal(document.querySelector(".search-ghost"), null);
+    assert.equal(field.classList.contains("has-ghost"), false);
+
+    // Typing and blurring keeps the hint hidden; clearing then blurring restores it.
     await user.type(input, "r");
+    await user.tab();
     assert.equal(document.querySelector(".search-ghost"), null);
 
+    await user.click(input);
     await user.keyboard("{Backspace}");
+    assert.equal(
+      document.querySelector(".search-ghost"),
+      null,
+      "clearing while still focused keeps the native caret unobstructed",
+    );
+    await user.tab();
     assert.ok(
       document.querySelector(".search-ghost"),
-      "clearing the draft brings the hint back",
+      "blurring the cleared draft brings the hint back",
     );
     assert.equal(
       fake.invocations.filter((call) => call.command === "start_search").length,
       0,
+    );
+  });
+
+  test("search_input_never_hides_the_native_caret", () => {
+    const css = readFileSync(
+      new URL("../../src/App.css", import.meta.url),
+      "utf8",
+    );
+    assert.doesNotMatch(
+      css,
+      /\.searchbox\s+input[^{]*\{[^}]*caret-color\s*:\s*transparent/,
     );
   });
 });

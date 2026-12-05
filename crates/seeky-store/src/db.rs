@@ -1199,18 +1199,26 @@ pub(crate) fn filename_files(
          JOIN files f ON f.id = p.file_id
          WHERE p.ordinal = 0 AND (",
     );
-    let mut values = Vec::with_capacity(terms.len() * 2);
-    for (index, _) in terms.iter().enumerate() {
+    let mut values = Vec::with_capacity(terms.len() * 3);
+    for (index, term) in terms.iter().enumerate() {
         if index > 0 {
             sql.push_str(" OR ");
         }
-        sql.push_str("(instr(lower(f.title), ?) > 0 OR instr(lower(f.path), ?) > 0)");
+        sql.push_str("(instr(lower(f.title), ?) > 0 OR instr(lower(f.path), ?) > 0");
+        values.push(rusqlite::types::Value::Text(term.clone()));
+        values.push(rusqlite::types::Value::Text(term.clone()));
+        // `files.path` keeps the exact OS bytes, so an NFD parent folder can
+        // still be decomposed after the title was normalized to NFC. Match the
+        // path against the canonical decomposition as a second spelling
+        // (SPEC-0006-R45).
+        let decomposed: String = term.nfd().collect();
+        if decomposed.as_str() != term.as_str() {
+            sql.push_str(" OR instr(lower(f.path), ?) > 0");
+            values.push(rusqlite::types::Value::Text(decomposed));
+        }
+        sql.push(')');
     }
     sql.push(')');
-    for term in &terms {
-        values.push(rusqlite::types::Value::Text(term.clone()));
-        values.push(rusqlite::types::Value::Text(term.clone()));
-    }
     if !push_file_predicate(inline_files, "f.id", &mut sql, &mut values) {
         return Ok(Vec::new());
     }

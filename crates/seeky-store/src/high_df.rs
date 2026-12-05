@@ -79,14 +79,38 @@ impl HighDfCache {
         instance_id: i64,
         units: u64,
     ) -> Result<bool> {
+        self.maybe_refresh_inner(connection, instance_id, units, false)
+    }
+
+    /// Rebuild one instance's set even when its unit count did not move.
+    ///
+    /// Used by `RebuildLexical`: the FTS table was rewritten without changing
+    /// `index_instances.units`, so the growth threshold would otherwise keep a
+    /// stale set.
+    #[cfg(test)]
+    pub(crate) fn maybe_refresh_forced(
+        &self,
+        connection: &Connection,
+        instance_id: i64,
+        units: u64,
+    ) -> Result<bool> {
+        self.maybe_refresh_inner(connection, instance_id, units, true)
+    }
+
+    fn maybe_refresh_inner(
+        &self,
+        connection: &Connection,
+        instance_id: i64,
+        units: u64,
+        force: bool,
+    ) -> Result<bool> {
         if !self.is_enabled() || units < self.min_passages {
             if let Ok(mut entries) = self.entries.write() {
                 entries.remove(&instance_id);
             }
             return Ok(false);
         }
-        let current = self.terms_for(instance_id);
-        if let Some(current) = &current {
+        if !force && let Some(current) = self.terms_for(instance_id) {
             let built = current.units_at_build.max(1);
             let difference = units.abs_diff(current.units_at_build);
             if difference.saturating_mul(5) < built {
@@ -118,6 +142,16 @@ impl HighDfCache {
     /// Refresh every active text generation's lexical instance (open and
     /// promotion).
     pub(crate) fn refresh_active(&self, connection: &Connection) -> Result<()> {
+        self.refresh_active_inner(connection, false)
+    }
+
+    /// Refresh every active lexical instance regardless of the growth band
+    /// (a forced lexical rebuild).
+    pub(crate) fn refresh_active_forced(&self, connection: &Connection) -> Result<()> {
+        self.refresh_active_inner(connection, true)
+    }
+
+    fn refresh_active_inner(&self, connection: &Connection, force: bool) -> Result<()> {
         if !self.is_enabled() {
             return Ok(());
         }
@@ -128,7 +162,8 @@ impl HighDfCache {
                  JOIN generation_components gc ON gc.instance_id = i.id
                  JOIN generations g ON g.id = gc.generation_id
                  WHERE g.state = 'active' AND g.channel_id = 'text'
-                   AND i.kind = 'lexical' AND i.location = 'sqlite'",
+                   AND i.kind = 'lexical' AND i.location = 'sqlite'
+                   AND i.backend != 'fts5-trigram'",
             )
             .map_err(crate::error::sqlite_to_store_error)?;
         let rows = statement
@@ -138,7 +173,7 @@ impl HighDfCache {
             .map_err(crate::error::sqlite_to_store_error)?;
         for (instance_id, units) in rows {
             let units = u64::try_from(units).unwrap_or(0);
-            self.maybe_refresh(connection, instance_id, units)?;
+            self.maybe_refresh_inner(connection, instance_id, units, force)?;
         }
         Ok(())
     }
@@ -155,10 +190,11 @@ impl HighDfCache {
         let placeholders = touched.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let sql = format!(
             "SELECT id, units FROM index_instances
-             WHERE kind = 'lexical' AND location = 'sqlite' AND id IN ({placeholders})"
+             WHERE kind = 'lexical' AND location = 'sqlite'
+               AND backend != 'fts5-trigram' AND id IN ({placeholders})"
         );
         let mut statement = connection
-            .prepare(&sql)
+            .prepare_cached(&sql)
             .map_err(crate::error::sqlite_to_store_error)?;
         let values: Vec<&dyn rusqlite::ToSql> = touched
             .iter()
@@ -174,6 +210,32 @@ impl HighDfCache {
         for (instance_id, units) in rows {
             let units = u64::try_from(units).unwrap_or(0);
             self.maybe_refresh(connection, instance_id, units)?;
+        }
+        Ok(())
+    }
+
+    /// Drop cached sets whose instance is no longer a live non-trigram lexical
+    /// instance (collection, retirement, or a trigram set written by an older
+    /// build).
+    pub(crate) fn retain_live(&self, connection: &Connection) -> Result<()> {
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT DISTINCT gc.instance_id
+                 FROM generation_components gc
+                 JOIN generations g ON g.id = gc.generation_id
+                 JOIN index_instances i ON i.id = gc.instance_id
+                 WHERE g.state IN ('active', 'building')
+                   AND i.kind = 'lexical' AND i.location = 'sqlite'
+                   AND i.backend != 'fts5-trigram'",
+            )
+            .map_err(crate::error::sqlite_to_store_error)?;
+        let live: HashSet<i64> = statement
+            .query_map([], |row| row.get::<_, i64>(0))
+            .map_err(crate::error::sqlite_to_store_error)?
+            .collect::<rusqlite::Result<HashSet<_>>>()
+            .map_err(crate::error::sqlite_to_store_error)?;
+        if let Ok(mut entries) = self.entries.write() {
+            entries.retain(|instance_id, _| live.contains(instance_id));
         }
         Ok(())
     }
@@ -378,6 +440,91 @@ mod tests {
             error.to_string().contains("readonly"),
             "unexpected error: {error}"
         );
+    }
+
+    fn cache_database() -> Connection {
+        let connection = vocabulary_database();
+        connection
+            .execute_batch(
+                "CREATE TABLE generations(
+                   id INTEGER PRIMARY KEY, channel_id TEXT, state TEXT
+                 );
+                 CREATE TABLE index_instances(
+                   id INTEGER PRIMARY KEY, kind TEXT, backend TEXT,
+                   location TEXT, units INTEGER
+                 );
+                 CREATE TABLE generation_components(
+                   generation_id INTEGER, instance_id INTEGER
+                 );
+                 CREATE VIRTUAL TABLE lexical_fts_3 USING fts5(
+                   text, content='', contentless_delete=1,
+                   tokenize='unicode61 remove_diacritics 2'
+                 );
+                 INSERT INTO lexical_fts_3(rowid, text) VALUES (1, 'gato de rua');
+                 INSERT INTO generations VALUES (1, 'text', 'active');
+                 INSERT INTO generations VALUES (2, 'text', 'retired');
+                 INSERT INTO index_instances VALUES
+                   (1, 'lexical', 'fts5-unicode61', 'sqlite', 10);
+                 INSERT INTO index_instances VALUES
+                   (2, 'lexical', 'fts5-trigram', 'sqlite', 10);
+                 INSERT INTO index_instances VALUES
+                   (3, 'lexical', 'fts5-unicode61', 'sqlite', 10);
+                 INSERT INTO generation_components VALUES (1, 1);
+                 INSERT INTO generation_components VALUES (1, 2);
+                 INSERT INTO generation_components VALUES (2, 3);",
+            )
+            .expect("metadata schema");
+        connection
+    }
+
+    // SPEC-0006-R44: only live non-trigram lexical instances get a set, and
+    // collection/retirement evicts the entries instead of keeping them forever.
+    #[test]
+    fn trigram_and_retired_instances_are_not_cached() {
+        let connection = cache_database();
+        let cache = HighDfCache::new(HIGH_DF_RATIO, 1);
+        cache.refresh_active(&connection).expect("refresh active");
+        assert!(cache.terms_for(1).is_some(), "active unicode61 is cached");
+        assert!(
+            cache.terms_for(2).is_none(),
+            "the trigram instance is never cached"
+        );
+
+        // A retired instance can be cached only if some caller asks directly;
+        // collection then evicts it.
+        cache.maybe_refresh(&connection, 3, 10).expect("retired");
+        assert!(cache.terms_for(3).is_some());
+        cache.retain_live(&connection).expect("retain live");
+        assert!(cache.terms_for(1).is_some());
+        assert!(cache.terms_for(3).is_none());
+    }
+
+    // SPEC-0006-R44: a lexical rebuild rewrites the FTS table without changing
+    // `units`, so the forced refresh must not take the growth early-exit.
+    #[test]
+    fn forced_refresh_rebuilds_at_the_same_unit_count() {
+        let connection = vocabulary_database();
+        let cache = HighDfCache::new(HIGH_DF_RATIO, 1);
+        assert!(cache.maybe_refresh(&connection, 1, 4).expect("initial"));
+        assert!(!cache.terms_for(1).expect("cached").terms.is_empty());
+        connection
+            .execute("DELETE FROM lexical_fts_1", [])
+            .expect("empty the table");
+        assert!(
+            !cache.maybe_refresh(&connection, 1, 4).expect("growth band"),
+            "the same unit count stays inside the growth band"
+        );
+        assert!(
+            !cache.terms_for(1).expect("still cached").terms.is_empty(),
+            "the unforced call keeps the stale set"
+        );
+        assert!(
+            cache
+                .maybe_refresh_forced(&connection, 1, 4)
+                .expect("forced"),
+            "the forced call rebuilds"
+        );
+        assert!(cache.terms_for(1).expect("cached").terms.is_empty());
     }
 
     #[test]

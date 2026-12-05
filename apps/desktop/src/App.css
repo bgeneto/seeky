@@ -200,17 +200,16 @@ button {
   font-size: 14px;
 }
 
-/* The visible hint is the animated overlay below; the attribute stays on the
-   input for assistive technology and tests. `opacity` also hides it in
-   forced-colors mode, where `color: transparent` could be overridden. */
 .searchbox input::placeholder {
-  opacity: 0;
+  color: var(--color-placeholder);
 }
 
-/* Empty-field caret: the insertion point still sits at the start, but the
-   hint's own caret marks the typing position until the first character. */
-.searchbox input:placeholder-shown {
-  caret-color: transparent;
+/* While the animated hint overlay is mounted, hide the native placeholder so
+   the two do not overlap; the attribute stays on the input for assistive
+   technology and tests. `opacity` also hides it in forced-colors mode, where
+   `color: transparent` could be overridden. */
+.search-field.has-ghost input::placeholder {
+  opacity: 0;
 }
 
 .search-ghost {
