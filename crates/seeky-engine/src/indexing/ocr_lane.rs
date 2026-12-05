@@ -215,6 +215,17 @@ impl OcrLane {
         ))
     }
 
+    /// The installed OCR engine's active model descriptor, when loaded (SPEC-0012-R62).
+    #[must_use]
+    pub fn active_descriptor(&self) -> Option<seeky_core::ActiveModelDescriptor> {
+        let engine = self
+            .installed
+            .lock()
+            .ok()
+            .and_then(|engine| engine.clone())?;
+        engine.descriptor().cloned()
+    }
+
     /// The settings in force.
     #[must_use]
     pub fn config(&self) -> &OcrRunConfig {

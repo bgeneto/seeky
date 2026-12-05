@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.1: implement `Engine::component_routing(&self) -> Vec<ComponentRoutingEntry>` in `crates/seeky-engine/src/engine.rs`.
+- **Next:** S2.2: populate `model_id`, `gpu_device`, and post-benchmark `routing` on `ProviderBenchmarkReport` in `crates/seeky-infer/src/benchmark.rs` and `crates/seeky-engine/src/engine.rs`.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check && python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** Pre-existing uncommitted modifications exist in the workspace on `main` (6 files); stage only this plan's files on each commit.
@@ -88,7 +88,7 @@ Clicking **Test speed (CPU vs GPU)** in Settings and opening **Settings > Advanc
 
 ### Wave 2 — Engine component routing & enriched benchmark report
 
-- [ ] S2.1 Implement `Engine::component_routing(&self) -> Vec<ComponentRoutingEntry>` in `crates/seeky-engine/src/engine.rs` reporting Query embedding, Indexing embedding, Reranking (active/ready/disabled/not installed), and OCR (active/ready/disabled/not installed) with model ID, variant, effective provider, and resolved `GpuInfo`.
+- [x] S2.1 Implement `Engine::component_routing(&self) -> Vec<ComponentRoutingEntry>` in `crates/seeky-engine/src/engine.rs` reporting Query embedding, Indexing embedding, Reranking (active/ready/disabled/not installed), and OCR (active/ready/disabled/not installed) with model ID, variant, effective provider, and resolved `GpuInfo`.
 - [ ] S2.2 Populate `model_id` on each `ComponentBenchmarkResult`, `gpu_device` and post-benchmark `routing` on `ProviderBenchmarkReport` in `crates/seeky-infer/src/benchmark.rs` and `crates/seeky-engine/src/engine.rs`.
 - [ ] S2.3 Expose `gpus` and `routing` on `ProviderDiagnosticsView` in `apps/desktop/src-tauri/src/projections.rs`, and include GPU names and component routing in `apps/desktop/src-tauri/src/diagnostics.rs` (startup record & Copy diagnostics).
 
@@ -147,6 +147,7 @@ Clicking **Test speed (CPU vs GPU)** in Settings and opening **Settings > Advanc
 
 ## Log
 
+- 2026-12-05: S2.1 completed — `Engine::component_routing()` reports all 4 roles (Active/Ready/Disabled/NotInstalled, model ID, variant, effective provider, resolved GPU) with 2 unit tests passing.
 - 2026-12-05: S1.3 completed — bounded platform GPU enumeration (Windows DXGI `HIGH_PERFORMANCE` skipping WARP, Linux `/sys/class/drm` parser, macOS Apple Silicon fallback); SPEC-0012-R61 Implemented; `cargo deny check` and 53 `seeky-infer` provider tests passing.
 - 2026-12-05: S1.2 completed — `GpuInfo` extended with optional `device_name`/`driver_version`, `ComponentRole`/`ComponentStatus`/`ComponentRoutingEntry` added, `ProviderBenchmarkReport` extended with optional `model_id`/`gpu_device`/`routing`, and legacy serde tests passing.
 - 2026-12-05: Plan approved by maintainer (D1 recorded); S1.1 completed (SPEC-0012 v0.12 R61–R62 and SPEC-0014 v0.19 R103–R104).

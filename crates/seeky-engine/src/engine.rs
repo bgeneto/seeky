@@ -2380,6 +2380,262 @@ impl Engine {
         provider_profile(&self.inner).unwrap_or_else(seeky_infer::probe_platform_hardware)
     }
 
+    /// Complete, path-free per-role component routing snapshot (SPEC-0012-R62).
+    ///
+    /// Always returns all four roles in fixed order (`QueryEmbedding`,
+    /// `IndexingEmbedding`, `Reranking`, `Ocr`) with their status (`Active`,
+    /// `Ready`, `Disabled`, or `NotInstalled`), model ID and variant when
+    /// installed, effective execution provider, and resolved GPU adapter
+    /// metadata when targeting a GPU.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn component_routing(&self) -> Vec<seeky_core::ComponentRoutingEntry> {
+        let hardware = self.hardware_for_diagnostics();
+        let gpus = &hardware.gpus;
+        let registry = provider_registry(&self.inner).ok();
+        let backend = backend_from_state(&self.inner).unwrap_or(Backend::Auto);
+        let settings = self.provider_settings();
+
+        let (query_entry, indexing_entry) =
+            self.embedder_routing_entries(registry.as_ref(), &settings, backend, gpus);
+        let rerank_entry = self.reranker_routing_entry(registry.as_ref(), &settings, backend, gpus);
+        let ocr_entry = self.ocr_routing_entry(registry.as_ref(), &settings, backend, gpus);
+
+        vec![query_entry, indexing_entry, rerank_entry, ocr_entry]
+    }
+
+    fn embedder_routing_entries(
+        &self,
+        registry: Option<&Arc<ModelRegistry>>,
+        settings: &ProviderSettings,
+        backend: Backend,
+        gpus: &[seeky_core::GpuInfo],
+    ) -> (
+        seeky_core::ComponentRoutingEntry,
+        seeky_core::ComponentRoutingEntry,
+    ) {
+        if let Ok(slot) = self.inner.engine.lock()
+            && let Some(embedder) = slot.as_ref()
+        {
+            let desc = embedder.descriptor();
+            let q_provider = provider_id_for_kind(embedder.query_provider());
+            let i_provider = provider_id_for_kind(embedder.indexing_provider());
+            return (
+                seeky_core::ComponentRoutingEntry {
+                    role: seeky_core::ComponentRole::QueryEmbedding,
+                    status: seeky_core::ComponentStatus::Active,
+                    model_id: Some(desc.id.clone()),
+                    variant_id: Some(desc.variant_id.clone()),
+                    provider: Some(q_provider),
+                    gpu_device: resolve_gpu_for_provider(q_provider, gpus),
+                },
+                seeky_core::ComponentRoutingEntry {
+                    role: seeky_core::ComponentRole::IndexingEmbedding,
+                    status: seeky_core::ComponentStatus::Active,
+                    model_id: Some(desc.id.clone()),
+                    variant_id: Some(desc.variant_id.clone()),
+                    provider: Some(i_provider),
+                    gpu_device: resolve_gpu_for_provider(i_provider, gpus),
+                },
+            );
+        }
+
+        let Ok(model_dir) = text_model_dir(&self.inner) else {
+            return (
+                not_installed_routing(seeky_core::ComponentRole::QueryEmbedding),
+                not_installed_routing(seeky_core::ComponentRole::IndexingEmbedding),
+            );
+        };
+        let manifest_key = registry.and_then(|reg| {
+            reg.inspect_manifest(&model_dir, false)
+                .ok()
+                .map(|m| selection_key(m.manifest(), SelectionComponent::TextEmbedder))
+        });
+        let (model_id, variant_id, q_provider, i_provider) = match (registry, manifest_key) {
+            (Some(reg), Some(key)) => {
+                let decision = session_decision_for_workload(
+                    &self.inner,
+                    reg,
+                    settings,
+                    backend,
+                    &key.revision,
+                    &key.variant_id,
+                    ComponentWorkloads::QueryAndIndexing,
+                );
+                let q = decision_provider_for(&decision, Workload::Query);
+                let i = decision_provider_for(&decision, Workload::Indexing);
+                (Some(key.model_id), Some(key.variant_id), Some(q), Some(i))
+            }
+            _ => (None, None, Some(ProviderId::cpu()), Some(ProviderId::cpu())),
+        };
+
+        (
+            seeky_core::ComponentRoutingEntry {
+                role: seeky_core::ComponentRole::QueryEmbedding,
+                status: seeky_core::ComponentStatus::Ready,
+                model_id: model_id.clone(),
+                variant_id: variant_id.clone(),
+                provider: q_provider,
+                gpu_device: q_provider.and_then(|p| resolve_gpu_for_provider(p, gpus)),
+            },
+            seeky_core::ComponentRoutingEntry {
+                role: seeky_core::ComponentRole::IndexingEmbedding,
+                status: seeky_core::ComponentStatus::Ready,
+                model_id,
+                variant_id,
+                provider: i_provider,
+                gpu_device: i_provider.and_then(|p| resolve_gpu_for_provider(p, gpus)),
+            },
+        )
+    }
+
+    fn reranker_routing_entry(
+        &self,
+        registry: Option<&Arc<ModelRegistry>>,
+        settings: &ProviderSettings,
+        backend: Backend,
+        gpus: &[seeky_core::GpuInfo],
+    ) -> seeky_core::ComponentRoutingEntry {
+        let dir = self
+            .inner
+            .rerank_dir
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .filter(|dir| dir.join("model.json").is_file());
+        let Some(dir) = dir else {
+            return not_installed_routing(seeky_core::ComponentRole::Reranking);
+        };
+        let manifest_key = registry.and_then(|reg| {
+            reg.inspect_manifest(&dir, false)
+                .ok()
+                .map(|m| selection_key(m.manifest(), SelectionComponent::FirstComponent))
+        });
+        if !self.reranking_enabled() {
+            return seeky_core::ComponentRoutingEntry {
+                role: seeky_core::ComponentRole::Reranking,
+                status: seeky_core::ComponentStatus::Disabled,
+                model_id: manifest_key.as_ref().map(|k| k.model_id.clone()),
+                variant_id: manifest_key.as_ref().map(|k| k.variant_id.clone()),
+                provider: None,
+                gpu_device: None,
+            };
+        }
+        if let Ok(slot) = self.inner.reranker.read()
+            && let Some(reranker) = slot.as_ref()
+        {
+            let desc = reranker.descriptor();
+            let provider = provider_id_for_kind(desc.provider);
+            return seeky_core::ComponentRoutingEntry {
+                role: seeky_core::ComponentRole::Reranking,
+                status: seeky_core::ComponentStatus::Active,
+                model_id: Some(desc.id.clone()),
+                variant_id: Some(desc.variant_id.clone()),
+                provider: Some(provider),
+                gpu_device: resolve_gpu_for_provider(provider, gpus),
+            };
+        }
+        let provider = match (registry, manifest_key.as_ref()) {
+            (Some(reg), Some(key)) => {
+                let decision = session_decision_for_workload(
+                    &self.inner,
+                    reg,
+                    settings,
+                    backend,
+                    &key.revision,
+                    &key.variant_id,
+                    ComponentWorkloads::QueryOnly,
+                );
+                decision_provider_for(&decision, Workload::Query)
+            }
+            _ => ProviderId::cpu(),
+        };
+        seeky_core::ComponentRoutingEntry {
+            role: seeky_core::ComponentRole::Reranking,
+            status: seeky_core::ComponentStatus::Ready,
+            model_id: manifest_key.as_ref().map(|k| k.model_id.clone()),
+            variant_id: manifest_key.as_ref().map(|k| k.variant_id.clone()),
+            provider: Some(provider),
+            gpu_device: resolve_gpu_for_provider(provider, gpus),
+        }
+    }
+
+    fn ocr_routing_entry(
+        &self,
+        registry: Option<&Arc<ModelRegistry>>,
+        settings: &ProviderSettings,
+        backend: Backend,
+        gpus: &[seeky_core::GpuInfo],
+    ) -> seeky_core::ComponentRoutingEntry {
+        let installed_dir = self
+            .inner
+            .db_path
+            .parent()
+            .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
+        let dir = seeky_infer::dev_ocr_dir_override()
+            .or(installed_dir)
+            .filter(|dir| dir.join("model.json").is_file());
+        let manifest_key = dir.as_deref().and_then(|dir| {
+            registry.and_then(|reg| {
+                reg.inspect_manifest(dir, false)
+                    .ok()
+                    .map(|m| selection_key(m.manifest(), SelectionComponent::FirstComponent))
+            })
+        });
+        if !self.ocr_enabled() {
+            let status = if dir.is_some() || self.inner.ocr.active_identity().is_some() {
+                seeky_core::ComponentStatus::Disabled
+            } else {
+                seeky_core::ComponentStatus::NotInstalled
+            };
+            return seeky_core::ComponentRoutingEntry {
+                role: seeky_core::ComponentRole::Ocr,
+                status,
+                model_id: manifest_key.as_ref().map(|k| k.model_id.clone()),
+                variant_id: manifest_key.as_ref().map(|k| k.variant_id.clone()),
+                provider: None,
+                gpu_device: None,
+            };
+        }
+        if let Some(desc) = self.inner.ocr.active_descriptor() {
+            let provider = provider_id_for_kind(desc.provider);
+            return seeky_core::ComponentRoutingEntry {
+                role: seeky_core::ComponentRole::Ocr,
+                status: seeky_core::ComponentStatus::Active,
+                model_id: Some(desc.id),
+                variant_id: Some(desc.variant_id),
+                provider: Some(provider),
+                gpu_device: resolve_gpu_for_provider(provider, gpus),
+            };
+        }
+        if dir.is_none() {
+            return not_installed_routing(seeky_core::ComponentRole::Ocr);
+        }
+        let provider = match (registry, manifest_key.as_ref()) {
+            (Some(reg), Some(key)) => {
+                let decision = session_decision_for_workload(
+                    &self.inner,
+                    reg,
+                    settings,
+                    backend,
+                    &key.revision,
+                    &key.variant_id,
+                    ComponentWorkloads::IndexingOnly,
+                );
+                decision_provider_for(&decision, Workload::Indexing)
+            }
+            _ => ProviderId::cpu(),
+        };
+        seeky_core::ComponentRoutingEntry {
+            role: seeky_core::ComponentRole::Ocr,
+            status: seeky_core::ComponentStatus::Ready,
+            model_id: manifest_key.as_ref().map(|k| k.model_id.clone()),
+            variant_id: manifest_key.as_ref().map(|k| k.variant_id.clone()),
+            provider: Some(provider),
+            gpu_device: resolve_gpu_for_provider(provider, gpus),
+        }
+    }
+
     /// Providers this process can currently offer (SPEC-0012 §4.2).
     ///
     /// Without a configured runtime this is the CPU baseline, which is also
@@ -5075,6 +5331,59 @@ fn spawn_watch_worker(
         .map_err(Into::into)
 }
 
+fn not_installed_routing(role: seeky_core::ComponentRole) -> seeky_core::ComponentRoutingEntry {
+    seeky_core::ComponentRoutingEntry {
+        role,
+        status: seeky_core::ComponentStatus::NotInstalled,
+        model_id: None,
+        variant_id: None,
+        provider: None,
+        gpu_device: None,
+    }
+}
+
+fn provider_id_for_kind(kind: ProviderKind) -> ProviderId {
+    match kind {
+        ProviderKind::Cpu => ProviderId::cpu(),
+        other => ProviderId {
+            kind: other,
+            supplier: EpSupplier::Native,
+            device_index: 0,
+        },
+    }
+}
+
+fn decision_provider_for(decision: &SessionDecision, workload: Workload) -> ProviderId {
+    if let Some((_, selection)) = decision
+        .selections
+        .iter()
+        .find(|(entry_workload, _)| *entry_workload == workload)
+    {
+        return selection.chosen;
+    }
+    let policy = match workload {
+        Workload::Indexing => decision.indexing_policy.unwrap_or(decision.policy),
+        Workload::Query => decision.policy,
+    };
+    match policy {
+        ProviderPolicy::Auto => ProviderId::cpu(),
+        ProviderPolicy::Explicit(kind) => provider_id_for_kind(kind),
+    }
+}
+
+fn resolve_gpu_for_provider(
+    provider: ProviderId,
+    gpus: &[seeky_core::GpuInfo],
+) -> Option<seeky_core::GpuInfo> {
+    if provider.kind != ProviderKind::WebGpu {
+        return None;
+    }
+    gpus.iter()
+        .find(|gpu| gpu.device_index == provider.device_index)
+        .or_else(|| (provider.device_index == 0).then(|| gpus.first()).flatten())
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5673,5 +5982,113 @@ mod tests {
         let reopened = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
         reopened.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0012-R62
+    #[test]
+    fn component_routing_reports_disabled_and_not_installed_reranker_and_ocr() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let dir = std::env::temp_dir().join(format!("seeky-routing-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+
+        let routing = engine.component_routing();
+        assert_eq!(routing.len(), 4, "must report all four component roles");
+        assert_eq!(routing[0].role, seeky_core::ComponentRole::QueryEmbedding);
+        assert_eq!(
+            routing[1].role,
+            seeky_core::ComponentRole::IndexingEmbedding
+        );
+        assert_eq!(routing[2].role, seeky_core::ComponentRole::Reranking);
+        assert_eq!(routing[3].role, seeky_core::ComponentRole::Ocr);
+        assert_eq!(
+            routing[2].status,
+            seeky_core::ComponentStatus::NotInstalled,
+            "reranker pack is absent"
+        );
+        assert_eq!(
+            routing[3].status,
+            seeky_core::ComponentStatus::NotInstalled,
+            "OCR pack is absent"
+        );
+
+        // Simulate an installed reranker pack directory with reranking disabled.
+        let fake_rerank_dir = dir.join("rerank-pack");
+        std::fs::create_dir_all(&fake_rerank_dir).unwrap();
+        std::fs::write(fake_rerank_dir.join("model.json"), "{}").unwrap();
+        if let Ok(mut slot) = engine.inner.rerank_dir.write() {
+            *slot = Some(fake_rerank_dir);
+        }
+        let routing_after = engine.component_routing();
+        assert_eq!(
+            routing_after[2].status,
+            seeky_core::ComponentStatus::Disabled,
+            "installed reranker with reranking_enabled=false must report Disabled"
+        );
+        assert_eq!(routing_after[2].provider, None);
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0012-R62
+    #[test]
+    fn component_routing_resolves_multi_gpu_device_for_webgpu_workloads() {
+        let gpus = vec![
+            seeky_core::GpuInfo {
+                vendor: seeky_core::GpuVendor::Nvidia,
+                is_discrete: true,
+                device_index: 0,
+                device_name: Some("NVIDIA GeForce RTX 4090".to_string()),
+                driver_version: None,
+            },
+            seeky_core::GpuInfo {
+                vendor: seeky_core::GpuVendor::Intel,
+                is_discrete: false,
+                device_index: 1,
+                device_name: Some("Intel(R) UHD Graphics 770".to_string()),
+                driver_version: None,
+            },
+        ];
+        assert_eq!(
+            resolve_gpu_for_provider(ProviderId::cpu(), &gpus),
+            None,
+            "CPU provider must never attach a GPU device"
+        );
+        let gpu0 = resolve_gpu_for_provider(
+            ProviderId {
+                kind: ProviderKind::WebGpu,
+                supplier: EpSupplier::Native,
+                device_index: 0,
+            },
+            &gpus,
+        )
+        .expect("WebGPU device 0 must resolve");
+        assert_eq!(gpu0.device_name.as_deref(), Some("NVIDIA GeForce RTX 4090"));
+        assert!(gpu0.is_discrete);
+
+        let gpu1 = resolve_gpu_for_provider(
+            ProviderId {
+                kind: ProviderKind::WebGpu,
+                supplier: EpSupplier::Native,
+                device_index: 1,
+            },
+            &gpus,
+        )
+        .expect("WebGPU device 1 must resolve");
+        assert_eq!(
+            gpu1.device_name.as_deref(),
+            Some("Intel(R) UHD Graphics 770")
+        );
+        assert!(!gpu1.is_discrete);
     }
 }
