@@ -1,6 +1,6 @@
 # ADR-0064 — Memory-pressure relief and the R3 budget at 1.75 GB
 
-- **Status:** Proposed
+- **Status:** Accepted (delegated: llm:deepseek-v4.1-flash-fast@revision-unavailable, 2026-12-05, ADR-0029; same-model-family limitation recorded)
 - **Date:** 2026-12-05
 - **Related:** [ADR-0040](0040-locked-budgets-v1.md) (supersedes its R3 value
   only), [ADR-0062](0062-installer-budget-200-mb.md) (the same decimal-budget
@@ -25,9 +25,10 @@ indexing session for the life of the loaded embedder
 retains the high-water mark of the indexing batches. Once the two sessions plus
 the arena cross the ceiling, the process stays above the recovery threshold
 while idle, so the governor has no way to clear the pause. The 2026-11-30 B0
-report already measured about 750 MB of idle RSS from ORT session/arena
-retention, and SPEC-0005 risk R-a records that the two sessions duplicate model
-weights.
+report measured 750 MB idle, of which about 700 MB is the model session; the
+gap above the 130 MB published graph is ORT session/arena retention
+(`docs/benchmarks/results/2026-11-30-baseline-b0/report.md` §3 item 3), and
+SPEC-0005 risk R-a records that the two sessions duplicate model weights.
 
 The full-speed path accidentally frees the sessions once:
 `rebuild_sessions_for_governor_mode` replaces the cached embedder on a mode
@@ -53,7 +54,10 @@ stay enforced, but it needs enough headroom for the relief mechanism to work.
    exceeded, the engine releases the text embedder's indexing ORT session and
    any loaded OCR session, while the query session stays resident. The released
    session is rebuilt lazily on the next indexing window with the same model,
-   variant, provider, fallback wrapper, and input recipe; the load-time parity
+   variant, fallback wrapper, fallback state, and input recipe, and with the
+   provider selected for the indexing workload under the current hint. A
+   memory-pressure release keeps the current provider; a governor-mode change
+   may re-select it as ADR-0025 and SPEC-0012-R52 require. The load-time parity
    check is not repeated. Search never waits for the release or the rebuild.
 3. **A latched soft band controls the next window.** Above 80 % of the ceiling,
    and after any `MemoryPressure` pause, the indexing batch caps are halved.
@@ -61,16 +65,22 @@ stay enforced, but it needs enough headroom for the relief mechanism to work.
    the indexing session loaded and usage at or below 70 % of the ceiling. The
    90 % recovery threshold is unchanged. The latch is control hysteresis, not a
    user setting; it exists because dropping the session can pull RSS below the
-   relax threshold before the session is reloaded.
+   relax threshold before the session is reloaded. If the benchmark later
+   changes the 80/70 percentages, the change is recorded in a superseding ADR
+   or an accepted amendment, never by editing this decision.
 4. **Full speed never bypasses the ceiling.** It remains a throughput mode
-   (ADR-0025), not a memory-policy override. A full-speed change releases only
-   the indexing session so the new thread hint can be applied; the query session
-   is not dropped.
+   (ADR-0025), not a memory-policy override. A full-speed change may re-select
+   the indexing provider under the new hint; when it does, the engine keeps the
+   existing whole-embedder rebuild so the selection takes effect, and the query
+   session may be reloaded. A memory-pressure release never drops the query
+   session.
 5. **The ORT CPU arena stays on by default.** The plan measures
    `with_cpu_mem_arena(false)` and any exposed extend/shrink strategy on the
    indexing session. An arena option is adopted only if R3 improves and indexing
    throughput does not regress outside the confidence interval; the evidence is
-   recorded in the plan's benchmark report.
+   recorded in the plan's benchmark report. If it is adopted, the default change
+   is recorded in a superseding ADR or an accepted amendment, not by editing
+   this decision.
 6. **No user-facing escape hatch.** There is no "ignore memory pressure"
    setting, no ceiling setting, and no UI copy change. The existing
    `memory_pressure` pause reason remains accurate.
@@ -83,14 +93,16 @@ stay enforced, but it needs enough headroom for the relief mechanism to work.
 - The indexer pays one model load on the first window after a release. The
   reduced caps lower throughput near the ceiling; that is the intended trade
   for keeping search responsive and staying inside R3.
-- A full-speed toggle no longer drops the query session, so search stays warm
-  across the toggle.
+- A memory-pressure release or a thread-only hint keeps the query session warm;
+  a full-speed change that re-selects the indexing provider still rebuilds the
+  embedder, as ADR-0025 and SPEC-0012-R52 require.
 - The R3 budget is larger by 250,000,000 bytes. A release/reload cycle must not
   be mistaken for a budget pass; the benchmark report records peak RSS and the
   number of releases.
 - Forbidden: dropping the query session to relieve pressure; treating full speed
   as a memory-policy override; releasing the indexing session without rebuilding
-  it on the next window; changing R3 outside a superseding ADR.
+  it on the next window; changing R3, the 80/70 band, or the arena default
+  outside a superseding ADR or an accepted amendment.
 
 ## Alternatives considered
 

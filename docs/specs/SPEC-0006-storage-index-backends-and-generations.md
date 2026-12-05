@@ -961,7 +961,7 @@ then the gate is "no regression outside the CI versus the B0 report".
 | S1, S2 (WP-2.4/2.5: store v2 + traits) | `sdc-s` | T1 CPU-only | no regression vs B0 outside CI; then the locked budget | B0 (WP-1.7) |
 | I1 (writer batching) | `sdc-s` | T1 CPU-only | ≤ 2 s p95 | B0 |
 | S5 during a generation rebuild (WP-3.7) | `sdc-s` | T1 CPU-only | ≤ 1.5 | B1/B2 |
-| R3 peak RSS during a model swap (two embedders resident) | `sdc-m` | T1 CPU-only | ≤ 1.75 GB | B2 |
+| R3 peak RSS during a model swap (two embedders resident) | `sdc-m` | T1 CPU-only | ≤ 1.75 GB (ADR-0064) | B2 |
 | R4 disk per 1M passages, steady state; transient peak during rebuild reported | `sdc-m` | T1 | ≤ 2.5 GB steady state | WP-2.9 report |
 | R5 cold start to Instant-capable, including schema check and recovery steps | `sdc-s` | T1 | ≤ 1.5 s | B0 |
 | V4 (only when a visual channel exists) | `sdc-s` visual slice | T1 CPU-only | S2 still met | Phase 10 |
