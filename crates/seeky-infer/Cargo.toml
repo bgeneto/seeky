@@ -25,6 +25,11 @@ thiserror.workspace = true
 tokenizers.workspace = true
 tracing.workspace = true
 
+# SPEC-0012-R61: bounded in-process DXGI GPU adapter enumeration on Windows.
+# Already in the workspace lock through Tauri (`windows` 0.62, MIT OR Apache-2.0).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }
+
 [dev-dependencies]
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 

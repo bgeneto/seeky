@@ -15,6 +15,7 @@
 /// ship decision it is.
 #[allow(dead_code)]
 mod gate;
+mod gpu_probe;
 mod library;
 pub(crate) mod measurement;
 mod probe;
@@ -523,11 +524,19 @@ impl ProviderLayer {
             availability.push(ProviderAvailability {
                 id,
                 state: loader.probe(profile),
-                driver_version: profile
-                    .npus
-                    .iter()
-                    .find(|npu| npu.device_index == id.device_index)
-                    .and_then(|npu| npu.driver_version.clone()),
+                driver_version: if id.kind == ProviderKind::WebGpu {
+                    profile
+                        .gpus
+                        .iter()
+                        .find(|gpu| gpu.device_index == id.device_index)
+                        .and_then(|gpu| gpu.driver_version.clone())
+                } else {
+                    profile
+                        .npus
+                        .iter()
+                        .find(|npu| npu.device_index == id.device_index)
+                        .and_then(|npu| npu.driver_version.clone())
+                },
                 library_bytes,
             });
         }

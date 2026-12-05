@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.3: implement bounded platform GPU enumeration in `crates/seeky-infer/src/provider/probe.rs` (Windows DXGI, Linux `/sys/class/drm`, macOS Apple Silicon).
+- **Next:** S2.1: implement `Engine::component_routing(&self) -> Vec<ComponentRoutingEntry>` in `crates/seeky-engine/src/engine.rs`.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check && python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** Pre-existing uncommitted modifications exist in the workspace on `main` (6 files); stage only this plan's files on each commit.
@@ -81,7 +81,7 @@ Clicking **Test speed (CPU vs GPU)** in Settings and opening **Settings > Advanc
 
 - [x] S1.1 Amend `SPEC-0012` and `SPEC-0014` for `GpuInfo.device_name`, `ComponentRoutingEntry`, enriched `ProviderBenchmarkReport`, and the Advanced Diagnostics / speed-test UI contract (draft amendment + delegated review).
 - [x] S1.2 Extend `GpuInfo` (`device_name`, `driver_version`), add `ComponentRole`, `ComponentStatus`, `ComponentRoutingEntry`, and add optional `model_id` / `gpu_device` / `routing` fields to `ProviderBenchmarkReport` in `crates/seeky-core/src/provider.rs` with backwards-compatibility serde tests.
-- [ ] S1.3 Implement bounded platform GPU enumeration in `crates/seeky-infer/src/provider/probe.rs` (Windows DXGI high-performance ordering skipping WARP; Linux `/sys/class/drm` sysfs parser; macOS Apple Silicon fallback) and populate GPU driver/name on `ProviderAvailability` / `HardwareProfile`.
+- [x] S1.3 Implement bounded platform GPU enumeration in `crates/seeky-infer/src/provider/probe.rs` (Windows DXGI high-performance ordering skipping WARP; Linux `/sys/class/drm` sysfs parser; macOS Apple Silicon fallback) and populate GPU driver/name on `ProviderAvailability` / `HardwareProfile`.
 
 **Acceptance:** `HardwareProfile.gpus` lists all physical GPUs with vendor, discrete/integrated flag, device index, and public device name (no serials/paths); existing serialized `GpuInfo` and `ProviderBenchmarkReport` JSON still deserialize cleanly; `spec_tests.py --check` passes.
 **Tests:** `gpu_info_deserializes_without_optional_name_and_driver`, `benchmark_report_deserializes_legacy_payload_without_routing`, `dxgi_adapter_filter_skips_software_and_orders_high_performance` (unit, platform-independent logic), `linux_drm_parser_classifies_discrete_and_integrated_gpus`.
@@ -147,6 +147,7 @@ Clicking **Test speed (CPU vs GPU)** in Settings and opening **Settings > Advanc
 
 ## Log
 
+- 2026-12-05: S1.3 completed — bounded platform GPU enumeration (Windows DXGI `HIGH_PERFORMANCE` skipping WARP, Linux `/sys/class/drm` parser, macOS Apple Silicon fallback); SPEC-0012-R61 Implemented; `cargo deny check` and 53 `seeky-infer` provider tests passing.
 - 2026-12-05: S1.2 completed — `GpuInfo` extended with optional `device_name`/`driver_version`, `ComponentRole`/`ComponentStatus`/`ComponentRoutingEntry` added, `ProviderBenchmarkReport` extended with optional `model_id`/`gpu_device`/`routing`, and legacy serde tests passing.
 - 2026-12-05: Plan approved by maintainer (D1 recorded); S1.1 completed (SPEC-0012 v0.12 R61–R62 and SPEC-0014 v0.19 R103–R104).
 - 2026-12-05: Draft plan created in response to maintainer feedback on speed-test summary and Advanced Diagnostics completeness.

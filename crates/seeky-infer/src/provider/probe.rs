@@ -86,7 +86,7 @@ impl HardwareProbe for PlatformProbe {
     }
 
     fn gpus(&self) -> Option<Vec<GpuInfo>> {
-        None
+        super::gpu_probe::enumerate_platform_gpus()
     }
 
     fn power(&self) -> Option<PowerState> {
@@ -394,7 +394,13 @@ mod tests {
     fn default_platform_probe_reports_no_guessed_devices() {
         let profile = detect_hardware(Arc::new(PlatformProbe), ProbeBudget::default());
         assert!(profile.npus.is_empty(), "no vendor query in WP-5.1");
-        assert!(profile.gpus.is_empty());
+        for (idx, gpu) in profile.gpus.iter().enumerate() {
+            assert_eq!(
+                usize::from(gpu.device_index),
+                idx,
+                "reported GPUs must carry sequential indices"
+            );
+        }
         assert_eq!(profile.power, PowerState::Unknown);
         assert!(profile.cpu.logical_cores >= 1);
         assert!(

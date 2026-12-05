@@ -4817,6 +4817,7 @@ dependencies = [
  "tokenizers",
  "tracing",
  "tracing-subscriber",
+ "windows",
 ]
 
 [[package]]
