@@ -17,8 +17,8 @@ deploys it; GitHub Pages is configured for workflow builds.
 
 ## Release updates
 
-The **Update site for release** workflow runs when a release is published and
-is called directly by the tag-triggered **Release** workflow. It validates the
+The **Update site for release** workflow runs when the tag-triggered
+**Release** workflow completes (and from a manual dispatch). It validates the
 release payload with
 [`tools/site-release/site_release.py`](../tools/site-release/README.md), then
 rewrites the version, JSON-LD, download buttons (Windows, plus Linux AppImage,

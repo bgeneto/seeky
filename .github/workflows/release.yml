@@ -1,11 +1,12 @@
 name: Release
 
 # A v<major>.<minor>.<patch> tag builds and publishes the Windows + Linux
-# release and then updates and deploys the site. Publication is a deliberate
-# maintainer action: push the tag (ADR-0072). The workflow fails closed on a
-# bad tag, a version mismatch, red CI, a missing artifact, a D1 miss, or a
-# digest mismatch. workflow_dispatch is a dry run unless publish=true and an
-# existing tag is supplied.
+# release. Its completion triggers the site workflow on the default branch
+# (workflow_run), which updates and deploys the page. Publication is a
+# deliberate maintainer action: push the tag (ADR-0072). The workflow fails
+# closed on a bad tag, a version mismatch, red CI, a missing artifact, a D1
+# miss, or a digest mismatch. workflow_dispatch is a dry run unless publish=true
+# and an existing tag is supplied.
 
 on:
   push:
@@ -598,14 +599,4 @@ jobs:
           gh release edit "$TAG" --draft=false --latest
           echo "published=true" >> "$GITHUB_OUTPUT"
 
-  site:
-    name: Update the site and deploy Pages
-    needs: [preflight, publish]
-    if: needs.preflight.outputs.publish == 'true'
-    permissions:
-      contents: write
-      pages: write
-      id-token: write
-    uses: ./.github/workflows/site-release.yml
-    with:
-      tag: ${{ needs.preflight.outputs.tag }}
+

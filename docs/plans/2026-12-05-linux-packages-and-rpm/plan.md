@@ -21,8 +21,8 @@
   be rewritten (R31). v0.7.2 is the first tag-triggered release. The Tauri
   bundler names the RPM `Seeky-<version>-1.x86_64.rpm`. A release created with
   `GITHUB_TOKEN` does not re-trigger `release: published`, so the tag workflow
-  calls the site workflow directly, and the site workflow calls the Pages
-  workflow directly.
+  skips event chaining: the completed Release run starts the site workflow with
+  `workflow_run` on `main`, and the site workflow calls the Pages workflow.
 
 ## Context and goal
 
@@ -68,10 +68,11 @@ The same run updates the site and deploys Pages; the page shows Linux buttons.
    build's `measure.json`, create a draft release, upload the five installers
    and a sorted `SHA256SUMS.txt`, re-download and re-hash every asset, then
    publish.
-4. Call the reusable site workflow, which renders the release into the site,
-   commits it, and calls the reusable Pages workflow to deploy. The tag
-   workflow's `GITHUB_TOKEN` cannot trigger `release: published` or Pages, so
-   both are explicit calls, not event chains.
+4. The completed Release run triggers the site workflow on the default branch
+   (`workflow_run`). It renders the release, commits the page, and deploys
+   Pages. The tag run's `GITHUB_TOKEN` cannot trigger `release: published` or
+   Pages, and the `github-pages` environment only allows `main`; the
+   `workflow_run` context satisfies both.
 
 The RPM is built by Tauri (`--bundles appimage,deb,rpm`) with
 `Requires: webkit2gtk4.1, gtk3`. It is unsigned and shares D1 and the Ubuntu
@@ -99,8 +100,8 @@ Rejected alternatives:
 - [x] S1.2 Update the release workflow (tag trigger, Windows + Linux matrix,
   RPM, publish job, D1/digest verification, no macOS), `tauri.linux.conf.json`,
   `tools/seeky-release`, and `tools/site-release` (RPM button and tests).
-- [x] S1.3 Make `site-release.yml` reusable (`workflow_call`) and deploy Pages
-  itself; make `pages.yml` reusable.
+- [x] S1.3 Trigger `site-release.yml` on Release completion and deploy Pages
+  itself; make `pages.yml` callable.
 
 **Acceptance:** the workflow and tooling agree on five installers and the RPM
 name; the release and site test suites are green.
@@ -194,13 +195,27 @@ the release policy.
   tag, and R31 keeps published artifacts immutable.
 - Revert: none needed.
 
-### D2 — direct reusable calls, not release-event chaining (2026-12-05)
+### D3 — workflow_run for the Pages environment (2026-12-05)
 
 - By: deepseek-v4.1-flash-fast
-- Options: release event chain; PAT; direct `workflow_call`.
-- Chosen: direct `workflow_call`, because `GITHUB_TOKEN` suppresses the events
-  that would trigger the chain and no PAT/secret is wanted.
-- Revert: remove the reusable calls and keep the manual release path.
+- Options: allow tag refs in the `github-pages` environment; deploy from a
+  `workflow_run` on `main`; use a PAT.
+- Chosen: `workflow_run` on `main`, because the environment's only allowed
+  deployment ref is `main` and a tag-triggered Pages job would be rejected.
+  The site workflow runs in the default-branch context and still fetches the
+  release by tag.
+- Revert: remove the `workflow_run` trigger and add a tag policy to the
+  environment.
+
+### D2 — workflow_run, not release-event chaining (2026-12-05)
+
+- By: deepseek-v4.1-flash-fast
+- Options: release event chain; PAT; direct `workflow_call`; `workflow_run`.
+- Chosen: `workflow_run` of the Release workflow, because `GITHUB_TOKEN`
+  suppresses the events that would trigger the chain, no PAT/secret is wanted,
+  and the `github-pages` environment only allows deployments from `main`.
+  `workflow_run` runs in the default-branch context.
+- Revert: remove the workflow_run trigger and keep the manual dispatch path.
 
 ## Log
 
@@ -216,7 +231,11 @@ the release policy.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S2.1 landed: version 0.7.2, Linux
   user docs/site copy, and the 0.7.2 changelog are staged for the release
   commit; next S2.2.
-- 2026-12-05 — deepseek-v4.1-flash-fast — S2.2 landed: `cargo test
+- 2026-12-05 - deepseek-v4.1-flash-fast - S2.2 landed: `cargo test
   --workspace` (131 test binaries, all green), the release-tool 91 tests, the
   site-tool 17 tests, the spec check, the plan check, the frontend build, and
   the unit tests pass. The real v0.7.1 payload remains a no-op; next S3.1.
+- 2026-12-05 - deepseek-v4.1-flash-fast - before tagging, moved the site
+  trigger to `workflow_run` because the `github-pages` environment only allows
+  `main` deployments; the Release workflow ends after publish and the site
+  workflow runs on the default branch. No release has been tagged yet.

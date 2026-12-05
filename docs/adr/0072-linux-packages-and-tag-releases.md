@@ -40,16 +40,21 @@ key, or repository is needed.
    maintainer's direction. The release workflow must fail closed: a failed
    build, digest mismatch, dirty version, missing green CI, or existing public
    release stops before publication. Build jobs keep read-only tokens; only
-   the publish job gets `contents: write`, and only the site/deploy job gets
-   `pages: write` and `id-token: write`.
-6. No Linux repository, GPG key, package hosting, or macOS notarization is
+   the publish job gets `contents: write`.
+6. The completed Release run triggers the site workflow on the default branch
+   (`workflow_run`), which renders the release, commits the page, and deploys
+   Pages. The default-branch context is required because the `github-pages`
+   environment only allows `main`; a `GITHUB_TOKEN` push cannot trigger the
+   Pages workflow itself.
+7. No Linux repository, GPG key, package hosting, or macOS notarization is
    added. The GitHub release page remains the download location.
 
 ## Consequences
 
 - Positive: Fedora/RHEL-family and Debian/Ubuntu users get native packages; a
-  tag push produces a public release and updates the site without manual
-  steps; the site automation's Linux path is exercised by a real release.
+  tag push produces a public release and, when the run completes, updates and
+  deploys the site without manual steps; the site automation's Linux path is
+  exercised by a real release.
 - Negative: RPM dependency names vary across distributions; the package is
   not clean-machine verified and may need a dependency fix in a later patch.
   Automated publication removes the human publication gate; the workflow must
@@ -68,7 +73,8 @@ key, or repository is needed.
 | Publish only AppImage + `.deb` | The maintainer requested RPM; Fedora/RHEL users have no native package |
 | Build RPM with `fpm`/`nfpm` outside Tauri | A second packaging tool, new dependency/licence review, and a separate reproducibility story; Tauri supports RPM natively |
 | Keep macOS in the matrix | The maintainer explicitly excluded it; DMGs stay unbuilt and unpublished, and local macOS builds remain possible |
-| Auto-publish with a long-lived PAT | Requires a secret and broader token scope; the workflow's own job-scoped `GITHUB_TOKEN` is enough for build, publish, and Pages in one run |
+| Auto-publish with a long-lived PAT | Requires a secret and broader token scope; the workflow's own job-scoped `GITHUB_TOKEN` is enough for build and publish, and `workflow_run` chains the site deploy |
+| Call the site workflow directly from the tag run | The tag ref is not allowed by the `github-pages` environment branch policy, and a `GITHUB_TOKEN` release does not emit the release event; `workflow_run` runs on the default branch |
 
 ## Evidence
 
