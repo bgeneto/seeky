@@ -1580,7 +1580,13 @@ fn claim_fast(
 
     let seq_before = inner.store.job_queue_seq();
     let snapshot = inner.store.read().ok()?;
-    let window = inner.config.ready_window.max(1);
+    let in_flight_len = inner.in_flight.lock().map_or(0, |ids| ids.len());
+    let window = inner
+        .config
+        .ready_window
+        .max(1)
+        .saturating_add(inner.control.cancelled_len())
+        .saturating_add(in_flight_len);
     // The window is the top `window` by aged priority (SPEC-0007-R48).
     let mut candidates = snapshot
         .ready_jobs_aged(Lane::Fast, None, now, inner.config.aging_ms, window)
@@ -1613,7 +1619,13 @@ fn claim_fast(
 /// hides a row that aging promoted.
 fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
     let snapshot = inner.store.read().ok()?;
-    let window = inner.config.ready_window.max(1);
+    let in_flight_len = inner.in_flight.lock().map_or(0, |ids| ids.len());
+    let window = inner
+        .config
+        .ready_window
+        .max(1)
+        .saturating_add(inner.control.cancelled_len())
+        .saturating_add(in_flight_len);
     let now = inner.clock.now_ms();
     let aging_ms = inner.config.aging_ms;
     let active = snapshot.text().map(|text| text.generation.0);
@@ -3401,6 +3413,107 @@ mod tests {
             executor.calls(),
             1,
             "non-transient failure must run exactly once"
+        );
+
+        store.shutdown()?;
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_head_of_line_jobs_do_not_starve_remaining_queue() -> seeky_store::Result<()> {
+        let dir = TestDir::new("cancelled-hol").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("corpus");
+        std::fs::create_dir_all(&root_path).unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+
+        // Enqueue 70 high-priority cancelled jobs (> default ready_window=64)
+        // followed by 1 lower-priority live job on both Fast and Semantic lanes.
+        let mut jobs = Vec::with_capacity(142);
+        let control = Control::new();
+        for i in 0..70 {
+            let rel = RelPath(format!("cancelled-{i:03}.txt"));
+            for lane in [Lane::Fast, Lane::Semantic] {
+                let job = NewJob {
+                    root_id: root_id.clone(),
+                    rel_path: rel.clone(),
+                    lane,
+                    trigger: JobTrigger::BulkScan,
+                    priority: 1,
+                    generation: GenerationId(0),
+                    enqueued_at_ms: 1_000 + i,
+                };
+                control.cancel_keys([JobKey::of_new(&job)]);
+                jobs.push(job);
+            }
+        }
+        let live_fast = NewJob {
+            root_id: root_id.clone(),
+            rel_path: RelPath("live.txt".into()),
+            lane: Lane::Fast,
+            trigger: JobTrigger::BulkScan,
+            priority: 100,
+            generation: GenerationId(0),
+            enqueued_at_ms: 2_000,
+        };
+        jobs.push(live_fast);
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(jobs))?
+            .wait()?;
+
+        let events = Arc::new(EventBus::default());
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(2_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None)),
+            events,
+            control,
+            clock,
+            SchedulerConfig {
+                ready_window: 64,
+                ..SchedulerConfig::default()
+            },
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        );
+
+        let mut prefetch = (u64::MAX, VecDeque::new());
+        let claimed = claim_fast(&scheduler.inner, &mut prefetch);
+        assert_eq!(
+            claimed.as_ref().map(|j| j.rel_path.as_str()),
+            Some("live.txt"),
+            "70 cancelled head-of-line jobs must not starve the 71st live job"
         );
 
         store.shutdown()?;

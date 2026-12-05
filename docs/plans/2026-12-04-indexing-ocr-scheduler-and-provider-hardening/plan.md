@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.1: propagate `control.cancel_token(job)` into `prepare_file` and `embed_passages`, and eliminate 64-job cancelled head-of-line starvation in `scheduler.rs` (`lanes.rs`, `scheduler.rs`).
+- **Next:** S3.2: check cancellation in `walk_root` and before `reconcile::apply_root`, and settle/cancel `ScopeTracker` keys on `remove_root` and `remove_path` so `JobHandle::wait()` never hangs (`scheduler.rs`, `reconcile.rs`, `engine.rs`).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** written against `main` at `79f437b7` after PR #175 (`fix/pre-release-2026-12-04`) and PR #178 (`plan/2026-12-04-indexing-ocr-and-provider-speed`) both landed. Zero regressions from PR #175 were found. Every file:line reference below was verified at `79f437b7`. Keep steps small (one green commit per step) and write failing-first tests before each fix.
@@ -107,7 +107,7 @@ Re-auditing `main` (`79f437b7`) after integrating `plan/2026-12-04-indexing-ocr-
 
 ### Wave 3 — Cancellation, memory governor, reconcile/watcher, and shutdown order (P1/P2)
 
-- [ ] S3.1 Propagate `control.cancel_token(job)` into `prepare_file` and `embed_passages`, and eliminate 64-job cancelled head-of-line starvation in `scheduler.rs` (`lanes.rs`, `scheduler.rs`).
+- [x] S3.1 Propagate `control.cancel_token(job)` into `prepare_file` and `embed_passages`, and eliminate 64-job cancelled head-of-line starvation in `scheduler.rs` (`lanes.rs`, `scheduler.rs`).
 - [ ] S3.2 Check cancellation in `walk_root` and before `reconcile::apply_root`, and settle/cancel `ScopeTracker` keys on `remove_root` and `remove_path` so `JobHandle::wait()` never hangs (`scheduler.rs`, `reconcile.rs`, `engine.rs`).
 - [ ] S3.3 Wire `ProcessMemory` into `Scheduler::new_unstarted` (`SPEC-0007-R31`) and replace single-slot `lane_pauses` overwrite in `disk_loop` with a pause-reason set so disk checks never clobber `OnBattery`/`MemoryPressure` (`engine.rs`, `scheduler.rs`).
 - [ ] S3.4 Trigger `start_reconcile` on `WatchMessage::Error`, avoid recursive `scan_root` on directory `Modify` events, handle vanished single-path `RenameMode::Any` as removal, and fix `Engine::shutdown` order (stop watcher & join `watch_worker` -> `store.shutdown()` -> drop `InstanceLock`) (`engine.rs`).
@@ -169,3 +169,4 @@ Public contracts (`AGENTS.md` §4.2) and compatibility:
 - 2026-12-04 — antigravity — S2.4 done: propagated `commit_ocr` store errors as `OcrStep::StoreFailed` -> transient `JobOutcome::Failed(Io)`, preserved `ocr_files`/`ocr_pages` in place on metadata-only `ImageOnly` updates (`SPEC-0009-R20`), revalidated `BulkScan` on existing non-partial OCR files, and fixed `reocr_candidates` (`partial_ocred` + `generation_id IN (?4, 0)`) and `next_page`; verified with `commit_ocr_store_error_is_deferred_not_skipped_empty` and `modified_scanned_pdf_reuses_unchanged_ocr_pages`.
 - 2026-12-04 — antigravity — S2.5 done: added `ReadSnapshot::indexed_passage_ids_for_file` and skipped already-indexed passages in `semantic_windows_batch` before `lookup_embeddings` and `commit_vectors`; verified with `semantic_windows_batch_skips_already_indexed_vectors`.
 - 2026-12-04 — antigravity — S2.6 done: wired live `Arc<AtomicBool>` `ocr_enabled` into `OcrLane`/`Engine::set_ocr_enabled`, cleared `SlotState::Loaded` in `OcrEngineSlot::reset()`, and added `LaneExecutor::on_idle` -> `OcrLane::release_if_idle()` from `lane_loop` (`SPEC-0009-R26`); verified with `set_ocr_enabled_and_engine_slot_reset_apply_live`. Wave 2 complete.
+- 2026-12-04 — antigravity — S3.1 done: propagated `control.cancel_token(job)` into `prepare_file` and `embed_passages` (returning `interrupted` on `InferError::Cancelled`), and sized `claim_fast`/`claim` windows past `cancelled_len() + in_flight_len`; verified with failing-first test `cancelled_head_of_line_jobs_do_not_starve_remaining_queue`.

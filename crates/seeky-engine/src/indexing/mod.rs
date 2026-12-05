@@ -661,6 +661,15 @@ impl Control {
             .unwrap_or(false)
     }
 
+    /// Number of currently cancelled job keys, used by the scheduler to size
+    /// its claim window past cancelled head-of-line rows.
+    pub(crate) fn cancelled_len(&self) -> usize {
+        self.cancelled
+            .lock()
+            .map(|cancelled| cancelled.len())
+            .unwrap_or(0)
+    }
+
     /// A [`seeky_core::CancelToken`] that follows this control surface for one
     /// job, with the guard that stops following it.
     ///

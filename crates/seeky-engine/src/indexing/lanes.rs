@@ -13,9 +13,9 @@ use super::batching::plan_window;
 use super::{Control, IndexMetrics, JobExecution, JobKey, LaneExecutor};
 use crate::indexing::governor::Governor;
 use seeky_core::{
-    CancelToken, Coverage, ExtractError, ExtractLimits, ExtractionService, FileSignature,
-    GenerationId, IndexJob, JobErrorKind, JobOutcome, JobTrigger, Lane, LaneActivity,
-    OcrFileOutcome, PartialReason, TextEmbedder,
+    Coverage, ExtractError, ExtractLimits, ExtractionService, FileSignature, GenerationId,
+    IndexJob, JobErrorKind, JobOutcome, JobTrigger, Lane, LaneActivity, OcrFileOutcome,
+    PartialReason, TextEmbedder,
 };
 use seeky_store::{
     EmbedRequest, EmbeddedUnit, FileRecord, PassageRecord, Store, TEXT_INPUT_RECIPE_VERSION,
@@ -295,13 +295,14 @@ impl FileLaneExecutor {
             limits.start_page = coverage.next_page.unwrap_or(0);
         }
         let resumed = limits.start_char > 0 || limits.start_page > 0;
+        let (cancel, _cancel_guard) = self.control.cancel_token(job);
         let extracted = tracing::info_span!("index.fast.extract").in_scope(|| {
             crate::indexer::prepare_file(
                 &path,
                 &metadata,
                 self.extraction.as_ref(),
                 &limits,
-                &CancelToken::new(),
+                &cancel,
                 self.plan.as_ref(),
             )
         });
@@ -847,16 +848,16 @@ impl FileLaneExecutor {
                     texts.push(input.as_str());
                 }
             }
-            let cancel = CancelToken::new();
+            let (cancel, _cancel_guard) = self.control.cancel_token(job);
             let mut vectors = match embedder.embed_passages(&texts, &cancel) {
                 Ok(vectors) => vectors,
-                Err(error) => {
+                Err(seeky_core::InferError::Cancelled) => {
+                    return super::BatchExecution::single(JobExecution::interrupted());
+                }
+                Err(_) => {
                     return super::BatchExecution::single(JobExecution::uncommitted(
                         JobOutcome::Failed {
-                            reason: match error {
-                                seeky_core::InferError::Cancelled => JobErrorKind::Busy,
-                                _ => JobErrorKind::Inference,
-                            },
+                            reason: JobErrorKind::Inference,
                             attempts: job.attempts,
                         },
                     ));
@@ -1349,6 +1350,7 @@ fn commit_failure(error: &seeky_store::StoreError, attempts: u32) -> JobExecutio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seeky_core::CancelToken;
     use seeky_core::{
         ActiveModelDescriptor, GovernorCeilings, GovernorHint, GovernorMode, InferError, Modality,
         ModelRole, Precision, ProviderKind, TaggedVector,
