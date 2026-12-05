@@ -223,6 +223,10 @@ pub enum WriteCommand {
         /// Maximum pages to release in this bounded step.
         pages: u32,
     },
+    /// Release unused SQLite page-cache memory on the writer connection via
+    /// `PRAGMA shrink_memory` (ADR-0071, SPEC-0007-R50). Changes no data and
+    /// does not advance `commit_seq`.
+    ShrinkMemory,
     /// Rebuild every in-SQLite contentless FTS5 instance from the compressed
     /// passages (SPEC-0006-R23/R42). Used by recovery and tests.
     RebuildLexical,
@@ -494,17 +498,23 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
     if batch.is_empty() {
         return;
     }
-    // `PRAGMA incremental_vacuum` only releases pages outside a write
-    // transaction, so it is a standalone command rather than part of a batch
-    // (SPEC-0007-R54). It changes no data and does not advance `commit_seq`.
-    let (vacuum, batch): (Vec<_>, Vec<_>) = batch
-        .into_iter()
-        .partition(|flight| matches!(flight.command, WriteCommand::IncrementalVacuum { .. }));
-    for flight in vacuum {
-        let outcome = if let WriteCommand::IncrementalVacuum { pages } = &flight.command {
-            incremental_vacuum(&state.conn, *pages)
-        } else {
-            Ok(())
+    // `PRAGMA incremental_vacuum` and `PRAGMA shrink_memory` run outside a
+    // write transaction (SPEC-0007-R54, ADR-0071). Neither changes data or
+    // advances `commit_seq`.
+    let (maintenance, batch): (Vec<_>, Vec<_>) = batch.into_iter().partition(|flight| {
+        matches!(
+            flight.command,
+            WriteCommand::IncrementalVacuum { .. } | WriteCommand::ShrinkMemory
+        )
+    });
+    for flight in maintenance {
+        let outcome = match &flight.command {
+            WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(&state.conn, *pages),
+            WriteCommand::ShrinkMemory => state
+                .conn
+                .execute_batch("PRAGMA shrink_memory;")
+                .map_err(sqlite_to_store_error),
+            _ => Ok(()),
         };
         let _ = flight
             .reply
@@ -1140,6 +1150,9 @@ fn apply_one(
             prune_missing(conn, root_id, keep, touched, touched_vectors, outbox, delta)
         }
         WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(conn, *pages),
+        WriteCommand::ShrinkMemory => conn
+            .execute_batch("PRAGMA shrink_memory;")
+            .map_err(sqlite_to_store_error),
         WriteCommand::RebuildLexical => crate::schema::rebuild_all_lexical(conn),
         WriteCommand::RebuildInvalidExternal => {
             let Some(applier) = inner.external.as_ref() else {

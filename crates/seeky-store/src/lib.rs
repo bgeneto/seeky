@@ -1232,6 +1232,19 @@ impl Store {
         write_clean_shutdown_stamp(&self.inner.data_dir, &db_path);
         Ok(())
     }
+
+    /// Release idle reader connections (unmapping their SQLite mmap views and
+    /// freeing their 16 MB page caches) and run `PRAGMA shrink_memory` on the
+    /// single writer connection under memory pressure (ADR-0071, SPEC-0007-R50).
+    ///
+    /// Leaves `READER_MMAP_BYTES` (1 GiB, ADR-0066) untouched for subsequent
+    /// search queries and never blocks concurrent readers.
+    pub fn relieve_memory_pressure(&self) {
+        self.inner.readers.close_idle();
+        if let Ok(pending) = self.writer().submit(WriteCommand::ShrinkMemory) {
+            let _ = pending.wait();
+        }
+    }
 }
 
 fn hooks_with_environment(mut hooks: TestHooks) -> TestHooks {
@@ -1472,5 +1485,49 @@ pub(crate) fn publish(inner: &StoreInner, connection: &Connection, commit_seq: u
     snapshots.commit_seq = ChangeSeq(commit_seq);
     if let Ok(mut slot) = inner.published.write() {
         *slot = Arc::new(snapshots);
+    }
+}
+
+#[cfg(test)]
+mod memory_relief_tests {
+    use super::*;
+
+    // ADR-0071, SPEC-0007-R50
+    #[test]
+    fn store_relieve_memory_pressure_closes_idle_readers_and_shrinks_writer() {
+        let dir = std::env::temp_dir().join(format!(
+            "seeky-store-relief-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let store = Store::open(
+            StoreConfig::new(dir.join("seeky.db")),
+            Arc::new(VolumeDiskSpace::new(&dir)),
+        )
+        .expect("open store");
+        // Acquire and drop a reader so one connection sits idle in ReaderPool.
+        let before_seq = {
+            let snap = store.read().expect("read snapshot");
+            snap.commit_seq()
+        };
+        assert!(
+            store.inner.readers.idle_count() >= 1,
+            "reader pool should hold an idle connection before relief"
+        );
+
+        store.relieve_memory_pressure();
+
+        assert_eq!(
+            store.inner.readers.idle_count(),
+            0,
+            "relief must close idle readers to unmap SQLite reader views"
+        );
+        // Subsequent reads keep working and commit_seq did not advance.
+        let after_seq = store.read().expect("read after relief").commit_seq();
+        assert_eq!(before_seq, after_seq);
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
