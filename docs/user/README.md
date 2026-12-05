@@ -23,13 +23,14 @@ The Windows build and install guide is English only.
 
 ## Current status
 
-Seeky is at **0.7.1**, a Windows proof of concept. Some flows described here are
-part of the accepted product design but are not in the current build. Every page
-marks them as **planned** rather than describing them as working features.
+Seeky is at **0.7.2**, available for Windows 10/11 x64 and Linux x86_64. Some
+flows described here are part of the accepted product design but are not in the
+current build. Every page marks them as **planned** rather than describing them
+as working features.
 
-| Area | Current build (0.7.1) | Target 1.0 |
+| Area | Current build (0.7.2) | Target 1.0 |
 |---|---|---|
-| Install | Built and run from the repository, Windows x64 | Unsigned installers for Windows x64, macOS arm64/x64, and Linux x64 |
+| Install | Unsigned Windows x64 (MSI, NSIS) and Linux x86_64 (AppImage, `.deb`, `.rpm`) installers | Signed Windows and Linux installers; macOS is not in the current release |
 | Search | Filename, words (BM25), and meaning when a local model is configured | Progressive Instant → Hybrid → Refined results |
 | Models | Read from explicit local paths, never discovered from another installation | Verified background download on first run, repair, offline bundle |
 | OCR for scanned PDFs and images | Not available | Optional CPU asset pack |

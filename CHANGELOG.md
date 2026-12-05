@@ -18,12 +18,24 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+## 0.7.2 — 2026-12-05
+
+### Added
+
+- Linux x86_64 packages are published alongside the Windows installers:
+  AppImage, Debian `.deb`, and a new RPM package. The RPM declares
+  `webkit2gtk4.1` and `gtk3`; the Linux minimum is Ubuntu 24.04 (glibc 2.39),
+  declared unverified ([ADR-0072](docs/adr/0072-linux-packages-and-tag-releases.md)).
+- The landing page now updates itself from a release: a workflow validates the
+  assets and commits the version, download links, sizes, JSON-LD, and sitemap
+  date, then deploys Pages
+  ([plan](docs/plans/2026-12-05-release-triggered-site-update/plan.md)).
+
 ### Changed
 
-- The landing page now updates itself when a release is published: a workflow
-  validates the release assets and commits the new version, download links,
-  sizes, JSON-LD, and sitemap date, so the page no longer needs a manual edit
-  ([plan](docs/plans/2026-12-05-release-triggered-site-update/plan.md)).
+- Pushing a `v<major>.<minor>.<patch>` tag now builds and publishes the Windows
+  and Linux release, re-verifies every digest, and updates the site. macOS
+  leaves the public release matrix ([ADR-0072](docs/adr/0072-linux-packages-and-tag-releases.md)).
 
 ## 0.7.1 — 2026-12-05
 

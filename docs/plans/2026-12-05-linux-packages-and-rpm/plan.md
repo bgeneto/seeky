@@ -11,11 +11,12 @@
 
 ## Current state
 
-- **Next:** S2.1: commit the v0.7.2 version bump, user docs, site copy, and
-  CHANGELOG, then run the hardware-free suite.
+- **Next:** S3.1: push the v0.7.2 release commit, wait for CI green, tag
+  `v0.7.2`, and let the tag workflow build, publish, and update the site.
 - **Work in progress:** none.
-- **Verify before continuing:** `python -m unittest discover -s tools/site-release/tests`
-  and `python -m unittest discover -s tools/seeky-release/tests`.
+- **Verify before continuing:** `cargo test --workspace`, the two tools suites,
+  and `python tools/spec-tests/spec_tests.py --check` — all green on the
+  release commit.
 - **Notes for the next agent:** v0.7.1 is published Windows-only and must not
   be rewritten (R31). v0.7.2 is the first tag-triggered release. The Tauri
   bundler names the RPM `Seeky-<version>-1.x86_64.rpm`. A release created with
@@ -111,10 +112,10 @@ name; the release and site test suites are green.
 
 ### Wave 2 — version, docs, site copy
 
-- [ ] S2.1 Bump the workspace/frontend/golden version to 0.7.2; update the
+- [x] S2.1 Bump the workspace/frontend/golden version to 0.7.2; update the
   user docs, README, site FAQ/compute/platform copy, and CHANGELOG for Linux
   and RPM.
-- [ ] S2.2 Run the hardware-free suite, the tools suites, and the site
+- [x] S2.2 Run the hardware-free suite, the tools suites, and the site
   renderer against the v0.7.1 payload (must remain valid for the two-format
   release).
 
@@ -212,3 +213,10 @@ the release policy.
   gained RPM support and tests; next S1.3.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S1.3 landed: the site workflow is
   callable, deploys Pages itself, and Pages is callable; next S2.1.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S2.1 landed: version 0.7.2, Linux
+  user docs/site copy, and the 0.7.2 changelog are staged for the release
+  commit; next S2.2.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S2.2 landed: `cargo test
+  --workspace` (131 test binaries, all green), the release-tool 91 tests, the
+  site-tool 17 tests, the spec check, the plan check, the frontend build, and
+  the unit tests pass. The real v0.7.1 payload remains a no-op; next S3.1.

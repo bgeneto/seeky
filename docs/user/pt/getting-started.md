@@ -23,18 +23,17 @@ suportados, como ler os resultados e o que ainda está previsto.
 O Seeky não é um chatbot, não responde a perguntas e não resume nem gera texto.
 É um motor de pesquisa.
 
-## Estado atual (0.7.1)
+## Estado atual (0.7.2)
 
 O Seeky é compilado e executado a partir do repositório, e a 1.0 distribui
 instaladores não assinados.
 
-- **Os instaladores não são assinados.** A 1.0 não tem certificado Windows,
-  Apple Developer ID nem notarização, por isso o sistema mostra o aviso de
-  publicador desconhecido; as notas de lançamento dizem que o artefacto não está
-  assinado.
-- **Sistemas suportados:** Windows 10 1809 ou mais recente (x64), macOS 12 ou
-  mais recente (Apple silicon e Intel) e Ubuntu 24.04 ou mais recente (x64).
-  Windows ARM64 e Ubuntu 22.04 não são suportados na 1.0.
+- **Os instaladores não são assinados.** A 1.0 não tem certificado Windows nem
+  chave de assinatura Linux, por isso o sistema mostra o aviso de publicador
+  desconhecido; as notas de lançamento dizem que o artefacto não está assinado.
+- **Sistemas suportados:** Windows 10 1809 ou mais recente (x64) e Ubuntu 24.04
+  ou mais recente (x64). O macOS não faz parte do lançamento atual. Windows
+  ARM64 e Ubuntu 22.04 não são suportados na 1.0.
 - **Ainda não existe ecrã de aprovisionamento.** A compilação atual espera que o
   modelo de inferência, o ONNX Runtime e o PDFium sejam fornecidos localmente:
   o PDFium obtido e colocado no lugar com
@@ -217,7 +216,6 @@ de PDF não estão disponíveis.
 
 | Fluxo | Estado |
 |---|---|
-| Instaladores não assinados (Windows MSI/NSIS, macOS DMG, Linux AppImage/deb) | Compilados pelo fluxo de lançamento; a publicação é um passo do responsável |
 | Aprovisionamento em segundo plano, reparação, importação de pacote offline | WP-6.3 (a transferência e a verificação existem, WP-6.2) |
 | Resultados progressivos e navegação por teclado | WP-7.3 |
 | Cobertura por pasta, exclusões e estado da indexação semântica | WP-7.4 |

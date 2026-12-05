@@ -20,15 +20,15 @@ to read results, and which parts of the flow are still planned.
 Seeky is not a chatbot, does not answer questions, and does not summarize or
 generate text. It is a search engine.
 
-## Current status (0.7.1)
+## Current status (0.7.2)
 
 Seeky is built and run from the repository, and 1.0 ships unsigned installers.
 
-- **Installers are unsigned.** 1.0 has no Windows certificate, Apple Developer
-  ID, or notarization, so the OS shows its unidentified-publisher prompt; the
-  release notes state that the artifact is unsigned.
-- **Supported systems:** Windows 10 1809 or newer (x64), macOS 12 or newer
-  (Apple silicon and Intel), and Ubuntu 24.04 or newer (x64). Windows ARM64 and
+- **Installers are unsigned.** 1.0 has no Windows certificate or Linux signing
+  key, so the OS shows its unidentified-publisher prompt; the release notes
+  state that the artifact is unsigned.
+- **Supported systems:** Windows 10 1809 or newer (x64) and Ubuntu 24.04 or
+  newer (x64). macOS is not part of the current release. Windows ARM64 and
   Ubuntu 22.04 are not supported in 1.0.
 - **No provisioning screen yet.** The current build expects its inference model,
   ONNX Runtime, and PDFium to be provided locally: PDFium fetched and staged with
@@ -201,7 +201,6 @@ first place to look when semantic search or PDF extraction is unavailable.
 
 | Flow | Status |
 |---|---|
-| Unsigned installers (Windows MSI/NSIS, macOS DMG, Linux AppImage/deb) | Built by the release workflow; publication is a maintainer step |
 | Background provisioning, repair, offline bundle import | WP-6.3 (the downloader and verifier exist, WP-6.2) |
 | Progressive results and keyboard-first result navigation | WP-7.3 |
 | Folder coverage, exclusions, and semantic-indexing status | WP-7.4 |
