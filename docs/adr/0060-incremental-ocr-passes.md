@@ -140,5 +140,11 @@ or paths with the pass timing (SPEC-0017; counts and durations only).
   (falling back to the retired `ocr.max_pages_per_file`), default 500; the
   page loop returns `Deferred { interrupt: Paused }` on a pause, discarding
   the pass.
-- The confirming benchmark report is plan step S4.5 and is linked here when
-  it lands.
+- The confirming benchmark report is plan step S4.5:
+  [`2026-12-04-ocr-pass-budget`](../../docs/benchmarks/results/2026-12-04-ocr-pass-budget/report.md).
+  On a 24-page synthetic image-only page set with the real PP-OCRv6 CPU pack,
+  the first committed page landed at 10,351 ms with the 10,000 ms budget
+  versus 41,483 ms without it (4.0x earlier), total OCR wall time was
+  41,443 ms versus 41,483 ms (-0.1 %), and both arms rendered each page once.
+  The 10,000 ms default is confirmed; the field image-only PDF set remains a
+  maintainer check because it is private.

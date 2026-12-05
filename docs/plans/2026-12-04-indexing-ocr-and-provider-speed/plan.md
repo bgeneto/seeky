@@ -1,6 +1,6 @@
 # Indexing responsiveness, OCR scheduling, status UX, and provider speed test
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** deepseek-v4.1-flash-fast
 - **Approved:** llm:claude-opus-5-5@2ec1c841, 2026-12-04
 - **Updated:** 2026-12-04
@@ -9,35 +9,31 @@
 
 ## Current state
 
-- **Next:** S4.5 (the ADR-0060 before/after `seeky-bench` report on the
-  image-only PDF set; the default values stay provisional until it lands).
-  S3.7 is done: the hardware checks, the spec rows, the changelog line, and
-  the maintainer-queue item are on this branch. Waves 4 and 5 are merged;
-  S4.5 is the last open step.
+- **Next:** none - the plan is complete. The hardware and manual
+  confirmations (live two-root restart, five RTX 3090 speed-test runs, the
+  `hw-tests` OCR probe, the end-to-end OCR reload, and the status bar in both
+  themes × locales) are queued in
+  [`maintainer-queue.md`](../maintainer-queue.md) and do not block the code.
 - **Wave 3 PR (after S3.7):** the shared-file edits are carried on this
   branch: the SPEC-0007/0009/0012/0014 index rows and requirement status
   cells, the `CHANGELOG.md` line, and the combined OCR/provider hardware
   item in `maintainer-queue.md` (the live two-root restart, the RTX 3090
   five-run repeatability check, the `hw-tests` OCR probe run, the end-to-end
   OCR reload, and the status bar in both themes × locales).
-- **Work in progress:** S3.1-S3.6 are complete; S3.5 added the in-memory
-  benchmark quiesce (lanes stop claiming, an embedding job stops between
-  windows, an OCR pass keeps its finished pages as a counted partial, and a
-  bounded wait logs `benchmark_contended`), never persisted and never shown as
-  the user's pause. Wave 4's S4.1-S4.4 are merged: the resume cursor, the
-  `ocr.max_pass_ms` wall-clock budget (clamped 1,000-120,000 ms, at least one
-  page, counted partial, query yield), `LaneActivity` on `LaneStatus` (OCR
-  page and embedding window, cleared by a guard), and the Folders secondary
-  line with en/pt strings. Wave 5 is merged: `statusBarView`, the `App.tsx`
-  wiring, the en/pt states, and the two unit suites. S4.5 (the ADR-0060 bench
-  report) and S3.7 (hardware queue and shared-file rows) are next. Wave 1 is
-  merged (PR #174, `b862c7d7`; rows `51ac8996`) and Wave 2 is merged
-  (PR #176, `9a1503fe`); S2.1-S2.5 and S3.1-S3.3 landed as the Log records.
-  `IndexProgress.file` is still `String::new()` in both emitters, so the
-  reindex state names only the root; a follow-up if it should persist.
+- **Work in progress:** none. S1.1-S5.2 are complete and merged into this
+  branch. The S4.5 report is
+  [`2026-12-04-ocr-pass-budget`](../../benchmarks/results/2026-12-04-ocr-pass-budget/report.md):
+  on a 24-page synthetic image-only page set with the real PP-OCRv6 CPU pack,
+  the first commit landed at 10,351 ms with the 10,000 ms budget versus
+  41,483 ms without it, total wall time was 41,443 ms versus 41,483 ms
+  (-0.1 %), and each page was rendered once per arm; the 10,000 ms default is
+  confirmed, and the field image-only PDF set is queued with the hardware
+  checks. `IndexProgress.file` is still `String::new()` in both emitters, so
+  the reindex state names only the root; a follow-up if it should persist.
 - **Verify before continuing:** `cargo test -p seeky-core --lib`,
   `cargo test -p seeky-infer --lib`,
-  `cargo test -p seeky-engine --lib diagnostics`,
+  `cargo test -p seeky-engine --lib`,
+  `cargo test -p seeky-engine --test ocr_scheduling --test ocr_store`,
   `cargo clippy -p seeky-core -p seeky-infer -p seeky-engine --all-targets -- -D warnings`;
   in `apps/desktop`: `npm run build`, `npm run test:unit`.
 - **Notes for the next agent:** the field evidence was measured at baseline
@@ -418,7 +414,7 @@ The names are SPEC-0012 v0.11 §6.1 (R55–R60).
 - [x] S4.2 `ocr.max_pass_ms` pass budget (hidden setting, clamped, at least one page, page cap as ceiling); yield to queries between pages; a mid-pass pause stops as a counted partial instead of discarding the pass (D8); the setting loads from old settings files.
 - [x] S4.3 `LaneActivity` on `LaneStatus` in the engine, set per OCR page and embedding window, cleared on finish or yield.
 - [x] S4.4 TypeScript types, `laneView`, Folders secondary line, en/pt strings.
-- [ ] S4.5 `seeky-bench` before/after report on the image-only PDF set for the ADR-0060 gate; confirm or change the provisional values through ADR-0060's follow-up.
+- [x] S4.5 `seeky-bench` before/after report on the image-only PDF set for the ADR-0060 gate; confirm or change the provisional values through ADR-0060's follow-up.
 
 **Acceptance:** a large scanned PDF commits passages about every 10 s with
 visible page progress; each page is rasterized once across passes; total OCR
@@ -1050,3 +1046,12 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
   shared-file rows on this branch: SPEC-0007 R46–R49, SPEC-0009 R32–R34,
   SPEC-0012 R55–R60, and SPEC-0014 R101–R102 read Implemented; the specs
   index and the changelog line are updated. Next: S4.5.
+- 2026-12-04 - deepseek-v4.1-flash-fast - S4.5: the pass-budget benchmark
+  ([`2026-12-04-ocr-pass-budget`](../../benchmarks/results/2026-12-04-ocr-pass-budget/report.md))
+  ran the product `OcrPass` with the installed PP-OCRv6 CPU pack over 24
+  synthetic 1,200 x 1,600 page slots. Without the budget the first commit
+  landed at 41,483 ms; with the 10,000 ms budget it landed at 10,351 ms
+  (4.0x earlier), total wall time was 41,443 ms versus 41,483 ms (-0.1 %),
+  and both arms rendered each page once. The 10,000 ms default is confirmed;
+  the field image-only PDF set is queued with the hardware checks. The plan is
+  complete; the hardware/manual confirmations are in `maintainer-queue.md`.
