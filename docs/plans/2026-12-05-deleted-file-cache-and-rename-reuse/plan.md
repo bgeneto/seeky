@@ -1,8 +1,8 @@
 # Prune deleted files' embedding cache and keep watched renames and moves in place
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** llm:claude-opus-5-5
+- **Approved:** maintainer, 2026-12-05 ("implement it as-is", after commit c8abdec)
 - **Updated:** 2026-12-05
 - **Branch:** plan/2026-12-05-deleted-file-cache-and-rename-reuse
 - **Records:** new ADR-0065 (embedding-cache retention after deletion; number
@@ -14,8 +14,10 @@
 
 ## Current state
 
-- **Next:** get this plan reviewed and approved (AGENTS.md §4.3 step 2). After
-  approval: S1.1, write ADR-0065 and the SPEC-0006/SPEC-0007 amendments.
+- **Next:** S1.2: schema step 10 (`embedding_cache_orphans`, its age index,
+  `idx_vector_entries_embed_key`) with the upgrade test; add the SPEC-0006
+  §6.1 row for `schema_upgrade_adds_cache_orphans_and_embed_key_index` in the
+  same commit (the spec-tests check enforces it once the row exists).
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --test embedding_cache && cargo test -p seeky-engine --test embedding_cache`
 - **Notes for the next agent:** Read the "Context" evidence first; the live
@@ -240,7 +242,7 @@ Rejected:
 Gate: I5 (0 passages re-embedded on rename/move), I4, R3 (sweep memory),
 S5 (search latency while sweeping); `cargo test --workspace`.
 
-- [ ] S1.1 Write ADR-0065 and the SPEC-0006 / SPEC-0007 (R51, R52, R23
+- [x] S1.1 Write ADR-0065 and the SPEC-0006 / SPEC-0007 (R51, R52, R23
   tests) amendments with their §6.1 test names; get them accepted (ADR-0029)
 - [ ] S1.2 Schema step: `embedding_cache_orphans` and
   `idx_vector_entries_embed_key`; upgrade and idempotence tests
@@ -402,6 +404,15 @@ pre-churn size.
   must be true
 - Revert: restore the status line
 
+### D2 — Records numbering and shared indexes (2026-12-05)
+
+- By: llm:claude-opus-5-5
+- Options: wait for the memory-pressure plan to merge; number after it now
+- Chosen: number after it now (ADR-0065, SPEC-0007 v0.15, R51, R52) so the
+  two plans never collide; the ADR index line and the specs index are shared
+  files (AGENTS.md §4.6) and are proposed in the PR description instead
+- Revert: renumber at merge if the other plan is abandoned
+
 ## Log
 
 - 2026-12-05 — llm:claude-opus-5-5 — plan written after tracing deletion and
@@ -414,3 +425,4 @@ pre-churn size.
   coverage, `ext`-change fallback, `RenamePrefix` segment-boundary and
   pending-job rules, backfill grace preservation, `user_version` rollback
   correction, and cross-root folder moves explicitly out of scope.
+- 2026-12-05 — llm:claude-opus-5-5 — approved by the maintainer; took ownership on `plan/2026-12-05-deleted-file-cache-and-rename-reuse`; S1.1: ADR-0065, SPEC-0006 v0.10 (schema step 10), SPEC-0007 v0.15 (R51, R52, R23 Partially implemented per D1).

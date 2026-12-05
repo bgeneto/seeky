@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Implemented (Accepted 2026-11-27, gate H7; schema step 9 added in v0.9; schema steps 7 and 8 recorded in v0.8; `file_coverage` schema step added in v0.7; §4.5 amended in v0.3; schema step 4 added in v0.4; §4.6 amended in v0.5; all 40 requirements Implemented) |
-| Version | 0.9 |
+| Status | Implemented (Accepted 2026-11-27, gate H7; schema step 10 added in v0.10 (Accepted with plan `2026-12-05-deleted-file-cache-and-rename-reuse`, maintainer, 2026-12-05); schema step 9 added in v0.9; schema steps 7 and 8 recorded in v0.8; `file_coverage` schema step added in v0.7; §4.5 amended in v0.3; schema step 4 added in v0.4; §4.6 amended in v0.5; all 40 requirements Implemented) |
+| Version | 0.10 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2 — WP-2.4, WP-2.5, WP-2.13 (storage side; SPEC-0005 owns the manifest and `Embedder` side); Phase 3 — WP-3.7 |
 | Crates touched | `seeky-core` (IDs, index traits, generation and channel types, `IndexError`), `seeky-store` (schema, migrations, writer actor, reader pool, as-built backends, generations, embedding-cache table), `seeky-search` (retrieval through the traits; fusion over N rankings), `seeky-engine` (generation manager, wiring) |
@@ -64,7 +64,8 @@ from SQLite plus the embedding cache (ADR-0020).
   - Index generations: recipe, space key, build keys, lifecycle (building,
     active, retired, abandoned), background rebuild, catch-up, atomic
     promotion, garbage collection, and query-time space checks (WP-3.7).
-  - The `embedding_cache` table, its key, and its garbage collection by space.
+  - The `embedding_cache` table, its key, its garbage collection by space, and
+    its reference-checked orphan sweep (schema step 10, ADR-0065).
   - Schema skeletons for `jobs` and `models` (WP-2.4 deliverable).
 - **Out:**
   - Model manifest, `space` ID declaration, ONNX variants, parity vectors and
@@ -502,6 +503,36 @@ CREATE INDEX IF NOT EXISTS idx_jobs_ready_trigger
 
 Migration rules (R3): forward-only and additive, one `IMMEDIATE` transaction
 from 8 to 9, `CREATE INDEX IF NOT EXISTS` only, no data rewrite, no reindex.
+
+#### Schema step 10 — embedding-cache orphans (v9 → v10)
+
+Added for [SPEC-0007-R51](SPEC-0007-indexing-pipeline.md) and
+[ADR-0065](../adr/0065-embedding-cache-orphan-grace.md) (plan
+`2026-12-05-deleted-file-cache-and-rename-reuse`, step S1.2). Every deletion of
+a vector entry outside `RemoveRoot` records the `(space_key, embed_key)` it
+released; a bounded sweep deletes the cache row after the grace period only
+when no vector entry of that space still carries the key. The index makes that
+reference check a seek instead of a scan of `vector_entries`.
+
+```sql
+CREATE TABLE IF NOT EXISTS embedding_cache_orphans (
+  space_key TEXT NOT NULL,
+  embed_key BLOB NOT NULL,
+  orphaned_at INTEGER NOT NULL,          -- Unix seconds, like embedding_cache.created_at
+  PRIMARY KEY (space_key, embed_key)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_embedding_cache_orphans_age
+  ON embedding_cache_orphans(orphaned_at);
+CREATE INDEX IF NOT EXISTS idx_vector_entries_embed_key
+  ON vector_entries(instance_id, embed_key);
+```
+
+Migration rules (R3): forward-only and additive, one `IMMEDIATE` transaction
+from 9 to 10, `CREATE … IF NOT EXISTS` only, no data rewrite. The step does
+not scan: the first sweep after the upgrade runs the one-time backfill of
+ADR-0065 decision 5 in bounded batches and records completion in `store_meta`
+(`cache_orphan_backfill = done`). A binary that supports at most v9 refuses a
+v10 store with R6's `SchemaTooNew`.
 
 PoC → v2 mapping (R4, R5): `roots` → `roots`; `documents` → `files`
 (`doc_id` = old `id`, `rel_path` computed from the root path, `file_class`
@@ -1018,6 +1049,7 @@ progressive activation (Q2).
 
 | Version | Date | Change |
 |---|---|---|
+| 0.10 | 2026-12-05 | Adds schema step 10 (`embedding_cache_orphans`, `idx_embedding_cache_orphans_age`, `idx_vector_entries_embed_key`, v9 → v10) and widens the cache's garbage collection from "by space" to also "by reference after a grace period" (ADR-0065, SPEC-0007-R51; plan `2026-12-05-deleted-file-cache-and-rename-reuse`, S1.1). Additive; no requirement text or status changed. |
 | 0.9 | 2026-12-04 | Adds schema step 9 (`idx_jobs_ready_trigger`, v8 → v9), the index SPEC-0007-R48's aged ready window seeks (plan `2026-12-04-indexing-ocr-and-provider-speed`, S2.4, D23). Additive; no requirement text or status changed. |
 | 0.8 | 2026-12-04 | Doc correction, approved by the maintainer (plan `2026-12-04-indexing-ocr-and-provider-speed`, D21): §4.2 records schema step 7 (the hot-path query indexes, v6 → v7), which the code already had, and step 8 (the OCR backfill repair, v7 → v8, SPEC-0007-R47). §6.1 names their tests. No requirement text or status changed. |
 | 0.7 | 2026-12-03 | **ADR-0058 accepted (D-0213).** Adds schema step 6 (`file_coverage`, v5 → v6), the counts-only coverage row used by the fast lane; `user_version` 4 is recorded as `search_history` and 5 as OCR so the numbering matches the code. No requirement text changed; R2/R3 own the migration and refusal behavior. |
