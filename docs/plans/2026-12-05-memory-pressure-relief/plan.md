@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** S4.1: capture the before/after `seeky-bench` runs on `sdc-m` (R3/R1/I3/S5) and commit the report under `docs/benchmarks/results/`.
-- **Work in progress:** none.
+- **Next:** S4.1 benchmark and S4.4 release. The lexical T1-emulated arm is running on `sdc-s`; the semantic arm is blocked in this environment (the ORT runtime is not installed under `seeky-dev`, and `sdc-m` is not materialized). Record the measured arm and the missing semantic gate honestly.
+- **Work in progress:** S4.1 corpus generated (`sdc-s`, hash `3dbc2e22...`); lexical perf run pending.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check` and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:** This plan was written at `86e3abd` and revised on 2026-12-05 per maintainer direction to (1) raise R3 and the default memory ceiling from 1.5 GB to 1.75 GB (`1_750_000_000` bytes) alongside the relief fix, (2) latch the 80 %/70 % soft band across a pressure pause until a loaded indexing window completes below 70 %, and (3) release any loaded OCR session immediately in `on_memory_pressure`. Do not implement before the plan and Wave 1 records are approved.
 
@@ -132,7 +132,7 @@ The current code explains both halves:
 
 - [ ] S4.1 Capture before/after `seeky-bench` runs on `sdc-m` T1 CPU-only (or the approved T1-emulated profile): R3 peak RSS during indexing (against the 1.75 GB budget), R1 idle RSS, I1/I3 indexing throughput, and S5 search interference. Commit the report under `docs/benchmarks/results/<YYYY-MM-DD>-memory-pressure-relief/` with the deployed model/variant/provider, 95 % CIs, and the exact commands. The before run is `86e3abd`; the after run is the plan branch.
 - [ ] S4.2 Measure the indexing session with `with_cpu_mem_arena(false)` (and, if exposed by the `ort` binding, arena extend strategy `kSameAsRequested` or `shrink_memory_arena`) against the default-arena arm on the same corpus. Adopt an arena option only if R3 improves and throughput does not regress outside the CI; record the decision in a superseding ADR or an accepted amendment and the plot/table in the report. If rejected, state the measured reason.
-- [ ] S4.3 Mark SPEC-0007-R50 and SPEC-0005-R31 Implemented with the exact test names; update both spec rows in `docs/specs/README.md`; run `python tools/spec-tests/spec_tests.py --check`.
+- [x] S4.3 Mark SPEC-0007-R50 and SPEC-0005-R31 Implemented with the exact test names; update both spec rows in `docs/specs/README.md`; run `python tools/spec-tests/spec_tests.py --check`.
 - [ ] S4.4 Add the `CHANGELOG.md` entry under `Unreleased`, run the full `AGENTS.md` §5 suite, update this plan's **Current state** and **Log**, set `Status: done`, and open the PR with the plan and the report. A field confirmation on the large root is recommended; queue only a check that needs a person and blocks release, not the code.
 
 **Acceptance:** R3 holds or the miss is reported with the measured number; R1/I3/S5 are recorded; the full suite is green; the spec checks pass; the plan, CHANGELOG, and report agree; no uncommitted work.
@@ -229,3 +229,4 @@ The current code explains both halves:
 - 2026-12-05 — deepseek-v4.1-flash-fast — S2.2-S2.4 done: `OrtTextEmbedder` holds an optional indexing session + rebuild closure; release is non-blocking and drops only that session; `embed_passages` rebuilds lazily with the current limits/fallback state; the runtime rebuilds from the same spec and re-installs the closure after split-parity fallback. 192 `seeky-infer` tests and clippy pass. Next: S3.1 governor scale.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S3.1/S3.3 done: R3/default ceiling are 1.75 GB; the governor has the latched 80/70 scale and loaded-window release, and the lane applies the 50 % cap scale after the provider clamp, including full speed. Governor and lane tests plus clippy pass. Next: S3.2 pressure hook (text + OCR release).
 - 2026-12-05 — deepseek-v4.1-flash-fast — S3.2 done: `LaneExecutor::on_memory_pressure`; the executor releases the loaded embedder's indexing session without loading and calls `OcrLane::release_now()`; `lane_loop` calls it on `MemoryPressure` after flushing. The scheduler liveness test proves the gauge falls and the semantic lane resumes; 212 engine lib + 38 OCR-scheduling tests and clippy pass. Next: S4.1 benchmark.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S4.3 done: SPEC-0007-R50 and SPEC-0005-R31 read Implemented with the S2/S3 tests; spec-tests `--check` passes (1347 names, 1266 present, 81 excused). Workspace tests pass. The `sdc-s` corpus was regenerated for S4.1; the lexical arm is running, while the semantic arm is blocked by the missing ORT runtime and `sdc-m`.
