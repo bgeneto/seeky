@@ -1,7 +1,7 @@
 # Dynamic host-RAM memory budget, footprint reduction, escalating relief, and guaranteed indexing liveness
 
 - **Status:** in progress
-- **Owner:** llm:gemini-4-neon
+- **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-05
 - **Updated:** 2026-12-05
 - **Branch:** `plan/2026-12-05-memory-footprint-and-pressure-liveness`
@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S5.1 / S5.2: run full `AGENTS.md §5` hardware-free green suite, update `CHANGELOG.md`, queue live-corpus benchmark verification if needed, and close out the plan.
+- **Next:** S5.1 (hardware-only `seeky-bench perf` + live desktop verification, queued in `docs/plans/maintainer-queue.md`); all code, ADR-0071, specs, and `AGENTS.md §5` hardware-free checks are green and ready for PR review/merge.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** Branch `plan/2026-12-05-lexical-query-pruning-and-nfc` is currently active in parallel and modifies `crates/seeky-store/src/{reader.rs, writer.rs, lib.rs}` and `docs/specs/SPEC-0010-ranking-pipeline.md`. Sequence S2.3 and the shared spec/ADR index updates cleanly around that PR (rebase onto `main` after it merges) to avoid merge conflicts. Keep `READER_MMAP_BYTES = 1 GiB` intact (`2026-12-05-sota-vector-and-storage-engine` S2.5 / ADR-0066). Do **not** switch Windows process sampling to `PrivateUsage`: live measurements on release build `b8d3986` proved `PrivateUsage` is ~3.38 GiB under WebGPU/D3D12 (more than 2× WorkingSet) due to Dawn/D3D12 virtual staging pools. Keep `R3 ≤ 1.75 GB` strictly as the CPU-only `sdc-m` benchmark gate and the **floor** of the dynamic runtime ceiling — never throttle or pause a 16–64 GB workstation at 1.75 GB.
@@ -203,7 +203,7 @@ Even on a heavily loaded 8 GB laptop where all 3 relief stages still leave press
 ### Wave 5 — Benchmark Verification, Green Suite, and Closeout
 
 - [ ] S5.1 Run `seeky-bench perf` (`sdc-s` / `sdc-m`, CPU-only and WebGPU arm where provisioned) measuring R1 idle RSS, R3 peak RSS (verifying `≤ 1.75 GB` on CPU `sdc-m`), I3 indexing throughput, S1/S2/S5/S6 search latencies, pressure relief counts, and `CPUExecutionProvider.use_arena = 0` ablation; commit report at `docs/benchmarks/results/2026-12-05-memory-footprint-and-pressure-liveness/report.md`.
-- [ ] S5.2 Run the full `AGENTS.md §5` hardware-free green suite (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy --workspace --all-targets --features hw-tests -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, frontend build/unit/theme/i18n checks), mark SPEC-0007-R55 Implemented, update `CHANGELOG.md` under `Unreleased`, queue live-corpus desktop verification in `docs/plans/maintainer-queue.md`, and set plan status to `done`.
+- [x] S5.2 Run the full `AGENTS.md §5` hardware-free green suite (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy --workspace --all-targets --features hw-tests -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, frontend build/unit/theme/i18n checks), mark SPEC-0007-R55 Implemented, update `CHANGELOG.md` under `Unreleased`, queue live-corpus desktop verification in `docs/plans/maintainer-queue.md`, and set plan status to `done`.
 
 **Acceptance:** Every `AGENTS.md §5` check green; benchmark report committed with paired CIs proving R1/R3/I3/S1/S2/S5/S6 compliance (or documenting any tradeoff explicitly per §4.5); zero personal data or paths in diff.
 **Tests:** Full workspace suite + `seeky-bench perf` report (`docs/benchmarks/results/2026-12-05-memory-footprint-and-pressure-liveness/report.md`).
@@ -264,3 +264,4 @@ Even on a heavily loaded 8 GB laptop where all 3 relief stages still leave press
 - 2026-12-05 — llm:gemini-4-neon — S3.1 completed (`MemorySnapshot` with host total/available RAM + audited `trim_process_memory()` in `extraction.rs`; tests + clippy green). Next: S3.2.
 - 2026-12-05 — llm:gemini-4-neon — S3.2 completed (3-stage `PressureReliefStage` escalating relief hook in `LaneExecutor`, `FileLaneExecutor`, and `engine.rs`, gating Stage 3 on `!query_active()`; Wave 3 complete). Next: S4.1.
 - 2026-12-05 — llm:gemini-4-neon — S4.1–S4.3 completed (dynamic host-RAM ceiling with 1.75 GB floor / 16 GB cap, host available-RAM guard, bounded-cooldown crawl-mode liveness state machine, redacted `memory_pressure.*` events, deterministic & proptest suite green; Wave 4 complete). Next: Wave 5 verification and closeout.
+- 2026-12-05 — llm:gemini-4-neon — S5.2 completed (full `AGENTS.md §5` hardware-free workspace suite green: `spec_tests.py`, `plan_status.py`, `cargo fmt`, `cargo clippy` with/without `hw-tests`, `cargo deny check`, `cargo test --workspace`; `CHANGELOG.md` updated; S5.1 physical-hardware benchmark queued in `maintainer-queue.md`; handed off as `Owner: unassigned` ready for PR merge).
