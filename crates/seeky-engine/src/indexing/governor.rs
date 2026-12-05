@@ -71,6 +71,10 @@ impl PauseReasonSet {
         self.reasons.clear();
     }
 
+    fn contains(&self, reason: PauseReason) -> bool {
+        self.reasons.contains(&reason)
+    }
+
     fn primary(&self) -> Option<PauseReason> {
         // Deterministic priority: user > disk > memory > battery > anything else.
         for candidate in [
@@ -482,6 +486,17 @@ impl Governor {
                 ]
             })
             .unwrap_or([None; 3])
+    }
+
+    /// Whether one specific reason is active on a lane, even when another
+    /// higher-priority reason is the primary one. The memory relief must run
+    /// whenever `MemoryPressure` is present (ADR-0064).
+    #[must_use]
+    pub(crate) fn lane_has_pause(&self, lane: Lane, reason: PauseReason) -> bool {
+        self.state
+            .read()
+            .map(|state| state.lane_pauses[lane_index(lane)].contains(reason))
+            .unwrap_or(false)
     }
 
     /// Mode plus the ceilings, for the status snapshot.
@@ -1010,6 +1025,23 @@ mod tests {
         assert_eq!(governor.lane_pauses()[0], None);
         assert_ne!(governor.status().mode, GovernorMode::Paused);
         assert_eq!(governor.lane_pauses()[1], Some(PauseReason::MemoryPressure));
+    }
+
+    // SPEC-0007-R50: the relief condition is the active MemoryPressure reason,
+    // not only the highest-priority one.
+    #[test]
+    fn memory_pressure_is_active_when_user_pause_is_primary() {
+        let (governor, _) = build_governor(ac(), false);
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        governor.add_lane_pause_and_emit(Lane::Semantic, PauseReason::UserPaused);
+        governor.observe_memory(ceiling + 1);
+        assert_eq!(
+            governor.lane_pauses()[1],
+            Some(PauseReason::UserPaused),
+            "the user pause remains the primary reason"
+        );
+        assert!(governor.lane_has_pause(Lane::Semantic, PauseReason::MemoryPressure));
+        assert!(!governor.lane_has_pause(Lane::Fast, PauseReason::MemoryPressure));
     }
 
     // SPEC-0007-R33: disk pressure pauses both lanes with a typed reason.

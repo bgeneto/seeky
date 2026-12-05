@@ -1258,10 +1258,14 @@ fn apply_pressure_scale(
         return hint;
     }
     let scale = u64::from(scale_percent);
+    let base_size = hint.indexing_max_batch_size.max(1);
+    let base_tokens = hint.indexing_max_batch_tokens.max(1);
     hint.indexing_max_batch_size =
-        ((hint.indexing_max_batch_size as u64).saturating_mul(scale) / 100).max(1) as usize;
-    hint.indexing_max_batch_tokens =
-        ((hint.indexing_max_batch_tokens as u64).saturating_mul(scale) / 100).max(512) as usize;
+        (((base_size as u64).saturating_mul(scale) / 100).max(1) as usize).min(base_size);
+    let token_floor = 512_usize.min(base_tokens);
+    hint.indexing_max_batch_tokens = (((base_tokens as u64).saturating_mul(scale) / 100)
+        .max(token_floor as u64) as usize)
+        .min(base_tokens);
     hint
 }
 
@@ -2114,6 +2118,21 @@ mod tests {
 
         let _ = store.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0007-R50: the pressure floor never raises a cap that is already
+    // smaller than the floor.
+    #[test]
+    fn pressure_scale_never_increases_a_small_cap() {
+        let hint = GovernorHint {
+            indexing_threads: 1,
+            indexing_max_batch_size: 1,
+            indexing_max_batch_tokens: 256,
+            allow_discrete_gpu: false,
+        };
+        let scaled = apply_pressure_scale(hint, 50);
+        assert_eq!(scaled.indexing_max_batch_size, 1);
+        assert_eq!(scaled.indexing_max_batch_tokens, 256);
     }
 
     fn pressure_executor(

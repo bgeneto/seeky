@@ -1496,7 +1496,10 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         if status.mode == seeky_core::GovernorMode::Paused || pauses[index].is_some() {
             flush_commit(inner, lane, &mut in_flight_commit);
             fast_prefetch.1.clear();
-            if pauses[index] == Some(seeky_core::PauseReason::MemoryPressure) {
+            if inner
+                .governor
+                .lane_has_pause(lane, seeky_core::PauseReason::MemoryPressure)
+            {
                 inner.executor.on_memory_pressure(lane);
             }
             inner.executor.on_idle(lane);
