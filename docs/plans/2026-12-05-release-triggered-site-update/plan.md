@@ -9,11 +9,12 @@
 
 ## Current state
 
-- **Next:** S1.3: add the tool tests to the CI spec-tests job, run the
-  generator against the real v0.7.1 payload (expect no change), and prove a
-  v0.7.2 fixture updates a temporary copy of `site/`.
+- **Next:** S2.1: add `.github/workflows/site-release.yml` with
+  `release: published` and `workflow_dispatch` (optional tag), `contents:
+  write`, a concurrency group, and a no-change fast path.
 - **Work in progress:** none.
-- **Verify before continuing:** `python -m unittest discover -s tools/site-release/tests`.
+- **Verify before continuing:** `python -m unittest discover -s tools/site-release/tests`
+  and `python tools/site-release/site_release.py update --release <v0.7.1 payload> --root . --check`.
 - **Notes for the next agent:** the manual v0.7.1 site update landed as
   `953c050` and `8d86f0d`; the live page shows v0.7.1. The generator must
   reproduce the checked-in v0.7.1 blocks from the real release payload with no
@@ -93,7 +94,7 @@ Rejected alternatives:
 - [x] S1.2 Add `tools/site-release/site_release.py` and its tests (fixtures
   for Windows-only, Windows+Linux, missing assets, draft/prerelease, malformed
   tag/JSON, and idempotence).
-- [ ] S1.3 Run the generator against the real v0.7.1 release payload and prove
+- [x] S1.3 Run the generator against the real v0.7.1 release payload and prove
   it reproduces the checked-in v0.7.1 page with no diff, then twice more with
   no change. Commit the tool tests into the CI spec-tests job.
 
@@ -193,3 +194,6 @@ decision, not the site's.
   platform-neutral copy in `site/index.html`; next S1.2.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S1.2 landed: offline stdlib
   renderer with 15 tests and a tool README; next S1.3.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S1.3 landed: the real v0.7.1
+  payload is a no-op (`--check` exit 0), a v0.7.2 fixture rewrites every
+  reference in a temp copy, and the tool tests run in CI; next S2.1.

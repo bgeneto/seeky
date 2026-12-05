@@ -209,6 +209,9 @@ jobs:
       - name: The plan checker's own tests
         run: python -m unittest discover -s tools/plan-status/tests
 
+      - name: The site-release renderer's own tests
+        run: python -m unittest discover -s tools/site-release/tests
+
   compile:
     name: Compile (${{ matrix.os }})
     strategy:
