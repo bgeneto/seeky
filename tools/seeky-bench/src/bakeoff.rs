@@ -33,7 +33,7 @@ const S1_P95_MS: f64 = 30.0;
 const S2_P95_MS: f64 = 120.0;
 const S6_P95_MS: f64 = 1500.0;
 const I3_PASSAGES_PER_SECOND: f64 = 56.0;
-const R3_PEAK_RSS_BYTES: u64 = 1_500 * 1024 * 1024;
+const R3_PEAK_RSS_BYTES: u64 = 1_750_000_000;
 const NEW_ENGINE_POINTS: f64 = 3.0;
 const NEW_ENGINE_THROUGHPUT: f64 = 2.0;
 

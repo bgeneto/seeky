@@ -701,8 +701,9 @@ impl Default for GovernorCeilings {
 }
 
 impl GovernorCeilings {
-    /// The R3 budget used when `memory_ceiling_bytes` is `0` (1.5 GB peak).
-    pub const R3_BUDGET_BYTES: u64 = 1_500_000_000;
+    /// The R3 budget used when `memory_ceiling_bytes` is `0` (1.75 GB peak,
+    /// ADR-0064).
+    pub const R3_BUDGET_BYTES: u64 = 1_750_000_000;
 
     /// The ceiling in force.
     #[must_use]
@@ -1376,6 +1377,7 @@ mod tests {
     // SPEC-0007-R31: the memory ceiling defaults to the R3 budget.
     #[test]
     fn memory_ceiling_defaults_to_the_r3_budget() {
+        assert_eq!(GovernorCeilings::R3_BUDGET_BYTES, 1_750_000_000);
         assert_eq!(
             GovernorCeilings::default().effective_memory_ceiling(),
             GovernorCeilings::R3_BUDGET_BYTES

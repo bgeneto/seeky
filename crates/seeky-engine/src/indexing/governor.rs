@@ -38,6 +38,13 @@ impl MemoryGauge for UnknownMemory {
     }
 }
 
+/// Above this share of the ceiling the indexing caps are halved (ADR-0064).
+const MEMORY_SOFT_PERCENT: u8 = 80;
+/// The latch clears only after a loaded window completes at or below this share.
+const MEMORY_RELAX_PERCENT: u8 = 70;
+/// The cap scale while the soft band or the latch is active.
+const MEMORY_PRESSURE_SCALE_PERCENT: u8 = 50;
+
 /// Active pause reasons for one lane; multiple independent ceilings (disk,
 /// memory, battery, user) can pause the same lane without clobbering each other.
 #[derive(Clone, Debug, Default)]
@@ -64,6 +71,10 @@ impl PauseReasonSet {
         self.reasons.clear();
     }
 
+    fn contains(&self, reason: PauseReason) -> bool {
+        self.reasons.contains(&reason)
+    }
+
     fn primary(&self) -> Option<PauseReason> {
         // Deterministic priority: user > disk > memory > battery > anything else.
         for candidate in [
@@ -87,6 +98,11 @@ struct GovernorState {
     paused_by_user: bool,
     /// Per-lane pause reasons installed by the ceilings (memory, battery, disk).
     lane_pauses: [PauseReasonSet; 3],
+    /// The last non-zero gauge reading, for the soft band (ADR-0064).
+    last_used_bytes: u64,
+    /// Set by a `MemoryPressure` pause; cleared only by a loaded window at or
+    /// below the relax threshold.
+    pressure_scale_latched: bool,
 }
 
 /// The governor.
@@ -134,6 +150,8 @@ impl Governor {
                 status,
                 paused_by_user: start_paused,
                 lane_pauses: std::array::from_fn(|_| PauseReasonSet::default()),
+                last_used_bytes: 0,
+                pressure_scale_latched: false,
             }),
             power,
             providers,
@@ -319,11 +337,13 @@ impl Governor {
         previous
     }
 
-    /// Apply the memory ceiling with hysteresis (SPEC-0007-R31).
+    /// Apply the memory ceiling with hysteresis (SPEC-0007-R31/R50).
     ///
     /// Above the ceiling the semantic and visual lanes pause and the fast lane
     /// keeps running; below `memory_recovery_percent` of the ceiling they
-    /// resume. Search is never paused: it holds no governor token.
+    /// resume. The soft band and its latch are recorded here; the lane asks
+    /// `indexing_batch_scale` for the cap multiplier. Search is never paused:
+    /// it holds no governor token.
     pub fn observe_memory(&self, used_bytes: u64) -> Option<(PauseReason, bool)> {
         let (ceiling, recovery) = {
             let Ok(state) = self.state.read() else {
@@ -340,9 +360,13 @@ impl Governor {
         let Ok(mut state) = self.state.write() else {
             return None;
         };
+        state.last_used_bytes = used_bytes;
         let semantic = lane_index(Lane::Semantic);
         let visual = lane_index(Lane::Visual);
         if used_bytes > ceiling {
+            // Latch the reduced caps across the pause: dropping the indexing
+            // session can pull RSS below the relax threshold before reload.
+            state.pressure_scale_latched = true;
             let mut changed = false;
             for lane in [semantic, visual] {
                 if state.lane_pauses[lane].insert(PauseReason::MemoryPressure) {
@@ -356,7 +380,7 @@ impl Governor {
             }
             return None;
         }
-        let recovery_threshold = ceiling * u64::from(recovery) / 100;
+        let recovery_threshold = ceiling.saturating_mul(u64::from(recovery)) / 100;
         if used_bytes < recovery_threshold {
             let mut changed = false;
             for lane in [semantic, visual] {
@@ -371,6 +395,46 @@ impl Governor {
             }
         }
         None
+    }
+
+    /// The indexing batch-cap multiplier from the soft band and its latch
+    /// (ADR-0064): 50 % above 80 %, after a pressure pause, or while latched;
+    /// 100 % otherwise. Unknown memory (`0`) never scales.
+    #[must_use]
+    pub(crate) fn indexing_batch_scale(&self) -> u8 {
+        let Ok(state) = self.state.read() else {
+            return 100;
+        };
+        let ceiling = state.status.ceilings.effective_memory_ceiling();
+        if ceiling == 0 {
+            return 100;
+        }
+        if state.pressure_scale_latched {
+            return MEMORY_PRESSURE_SCALE_PERCENT;
+        }
+        let soft = ceiling.saturating_mul(u64::from(MEMORY_SOFT_PERCENT)) / 100;
+        if state.last_used_bytes > soft {
+            MEMORY_PRESSURE_SCALE_PERCENT
+        } else {
+            100
+        }
+    }
+
+    /// Clear the latched scale only after an indexing window ran with the
+    /// indexing session loaded and finished at or below the relax threshold.
+    pub(crate) fn note_indexing_window_completed(&self, used_bytes: u64) {
+        let Ok(mut state) = self.state.write() else {
+            return;
+        };
+        let ceiling = state.status.ceilings.effective_memory_ceiling();
+        if ceiling == 0 || used_bytes == 0 {
+            return;
+        }
+        state.last_used_bytes = used_bytes;
+        let relax = ceiling.saturating_mul(u64::from(MEMORY_RELAX_PERCENT)) / 100;
+        if used_bytes <= relax {
+            state.pressure_scale_latched = false;
+        }
     }
 
     /// Install or clear a lane pause and emit the matching typed event.
@@ -422,6 +486,17 @@ impl Governor {
                 ]
             })
             .unwrap_or([None; 3])
+    }
+
+    /// Whether one specific reason is active on a lane, even when another
+    /// higher-priority reason is the primary one. The memory relief must run
+    /// whenever `MemoryPressure` is present (ADR-0064).
+    #[must_use]
+    pub(crate) fn lane_has_pause(&self, lane: Lane, reason: PauseReason) -> bool {
+        self.state
+            .read()
+            .map(|state| state.lane_pauses[lane_index(lane)].contains(reason))
+            .unwrap_or(false)
     }
 
     /// Mode plus the ceilings, for the status snapshot.
@@ -882,6 +957,91 @@ mod tests {
         // Below the 90 % threshold: resumed.
         assert!(governor.observe_memory(ceiling / 2).is_some());
         assert_eq!(governor.lane_pauses()[1], None);
+    }
+
+    // SPEC-0007-R50: the soft band halves the caps between 80 % and 100 %.
+    #[test]
+    fn memory_soft_band_scales_indexing_batches() {
+        let (governor, _) = build_governor(ac(), false);
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        assert_eq!(governor.indexing_batch_scale(), 100);
+        governor.observe_memory(ceiling * 85 / 100);
+        assert_eq!(governor.indexing_batch_scale(), 50);
+        governor.observe_memory(ceiling * 50 / 100);
+        assert_eq!(governor.indexing_batch_scale(), 100);
+    }
+
+    // SPEC-0007-R50: the latched scale restores only below the relax threshold.
+    #[test]
+    fn memory_scale_restores_below_the_relax_threshold() {
+        let (governor, _) = build_governor(ac(), false);
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        governor.observe_memory(ceiling + 1);
+        governor.observe_memory(ceiling * 50 / 100);
+        assert_eq!(governor.indexing_batch_scale(), 50);
+        governor.note_indexing_window_completed(ceiling * 75 / 100);
+        assert_eq!(
+            governor.indexing_batch_scale(),
+            50,
+            "75 % is above the 70 % relax threshold"
+        );
+        governor.note_indexing_window_completed(ceiling * 65 / 100);
+        assert_eq!(governor.indexing_batch_scale(), 100);
+    }
+
+    // SPEC-0007-R50: a pressure pause latches 50 % until a loaded window
+    // completes below 70 %, so dropping the session cannot reset the caps.
+    #[test]
+    fn memory_pressure_latches_scale_until_loaded_window_completes_below_relax() {
+        let (governor, _) = build_governor(ac(), false);
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        assert!(governor.observe_memory(ceiling + 1).is_some());
+        assert_eq!(governor.indexing_batch_scale(), 50);
+        // The release drops RSS well below the relax threshold; the pause
+        // clears but the cap latch must remain until a loaded window runs.
+        assert!(governor.observe_memory(ceiling * 40 / 100).is_some());
+        assert_eq!(governor.lane_pauses()[1], None);
+        assert_eq!(governor.indexing_batch_scale(), 50);
+        governor.note_indexing_window_completed(ceiling * 65 / 100);
+        assert_eq!(governor.indexing_batch_scale(), 100);
+    }
+
+    // SPEC-0007-R50: an unknown gauge never scales or latches.
+    #[test]
+    fn unknown_memory_never_scales() {
+        let (governor, _) = build_governor(ac(), false);
+        assert!(governor.observe_memory(0).is_none());
+        assert_eq!(governor.indexing_batch_scale(), 100);
+        governor.note_indexing_window_completed(0);
+        assert_eq!(governor.indexing_batch_scale(), 100);
+    }
+
+    // SPEC-0007-R50: the fast lane and search are never paused for memory.
+    #[test]
+    fn memory_pressure_keeps_the_fast_lane_running() {
+        let (governor, _) = build_governor(ac(), false);
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        governor.observe_memory(ceiling + 1);
+        assert_eq!(governor.lane_pauses()[0], None);
+        assert_ne!(governor.status().mode, GovernorMode::Paused);
+        assert_eq!(governor.lane_pauses()[1], Some(PauseReason::MemoryPressure));
+    }
+
+    // SPEC-0007-R50: the relief condition is the active MemoryPressure reason,
+    // not only the highest-priority one.
+    #[test]
+    fn memory_pressure_is_active_when_user_pause_is_primary() {
+        let (governor, _) = build_governor(ac(), false);
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        governor.add_lane_pause_and_emit(Lane::Semantic, PauseReason::UserPaused);
+        governor.observe_memory(ceiling + 1);
+        assert_eq!(
+            governor.lane_pauses()[1],
+            Some(PauseReason::UserPaused),
+            "the user pause remains the primary reason"
+        );
+        assert!(governor.lane_has_pause(Lane::Semantic, PauseReason::MemoryPressure));
+        assert!(!governor.lane_has_pause(Lane::Fast, PauseReason::MemoryPressure));
     }
 
     // SPEC-0007-R33: disk pressure pauses both lanes with a typed reason.

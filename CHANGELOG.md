@@ -38,6 +38,15 @@ lines, the oldest released versions move to
   resume it ([ADR-0059](docs/adr/0059-plan-driven-change-process.md)).
 - The changelog was archived and restarted with a size rule; older entries
   are in `docs/archive/changelog/`.
+
+### Fixed
+
+- Indexing recovers from memory pressure without a restart: the text indexing
+  session and any loaded OCR session are released at the pause boundary and
+  rebuilt lazily, while the indexing batch caps halve in a latched 80/70 band.
+  The default memory ceiling and R3 budget are now 1.75 GB
+  ([ADR-0064](docs/adr/0064-memory-pressure-relief.md),
+  [plan](docs/plans/2026-12-05-memory-pressure-relief/plan.md)).
 - ADR-0060 (wall-clock OCR pass budget) and ADR-0061 (stable speed-test
   median; a tie keeps CPU) accepted, with SPEC-0007 v0.13, SPEC-0009 v0.7,
   SPEC-0012 v0.11, and SPEC-0014 v0.18; implementation follows in Waves 2-5.

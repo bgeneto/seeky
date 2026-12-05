@@ -253,7 +253,7 @@ Search budgets use the `S` prefix; `P1`–`P8` are the product principles in
 |---|---|---|
 | R1 | Idle RSS (engine + webview), `sdc-s` | ≤ 300 MB |
 | R2 | Idle RSS, `sdc-m` (excluding page cache) | ≤ 600 MB |
-| R3 | Peak RSS during indexing, `sdc-m` | ≤ 1.5 GB |
+| R3 | Peak RSS during indexing, `sdc-m` | ≤ 1.75 GB ([ADR-0064](../adr/0064-memory-pressure-relief.md)) |
 | R4 | Index disk footprint per 1M passages (all components) | ≤ 2.5 GB |
 | R5 | Cold start to Instant-capable | ≤ 1.5 s |
 | R6 | Cold start to semantic-capable (CPU; NPU with compiled cache) | ≤ 3 s |

@@ -709,10 +709,10 @@ confidence interval versus the named baseline".
 | Extraction fidelity (normalized edit similarity per format) | SDC rendered slice, `dev` | T1 CPU-only | post-change ≥ the as-built value measured **in the same WP-3.4 report**, within the CI; the floor for each format is fixed by that report and may only rise | WP-3.4 report (it measures both numbers) |
 | I1 (changed file lexically searchable, ≤ 1 MB text) | `sdc-s` watcher workload, new extractors | T1 CPU-only | ≤ 2 s p95 after the watcher's debounce | B0 |
 | I3 (initial semantic index of `sdc-s`) | `sdc-s` | T1 CPU-only | ≤ 30 min (stretch ≤ 10) | B2 |
-| R3 (peak RSS with a 200-page PDF and an XLSX corpus) | **`sdc-m`** | T1 CPU-only | ≤ 1.5 GB | B2 |
+| R3 (peak RSS with a 200-page PDF and an XLSX corpus) | **`sdc-m`** | T1 CPU-only | ≤ 1.75 GB (ADR-0064) | B2 |
 | Fuzz-clean | per-format corpus | CI, time-boxed | 0 crashes, aborts, or untyped panics in 12 CPU-hours per format family per month (R12; provisional, fixed by the WP-3.5 report) | WP-3.5 report |
 | Truncation fraction (report) | `sdc-s` | T1 CPU-only | ≤ the number the WP-3.4 report fixes; exceeding it is a chunking-key change plus a report | WP-3.4 report |
-| Large-document probe (ADR-0058) | synthetic 259 MiB / 1,305-page text PDF and 200 MiB image-only scan | T1 CPU-only | full text extracted when under 5M chars; R3 peak RSS ≤ 1.5 GB; no silent skip; report-owned | ADR-0058 report (pending) |
+| Large-document probe (ADR-0058) | synthetic 259 MiB / 1,305-page text PDF and 200 MiB image-only scan | T1 CPU-only | full text extracted when under 5M chars; R3 peak RSS ≤ 1.75 GB (ADR-0064); no silent skip; report-owned | ADR-0058 report (pending) |
 | O1–O4 | scanned slice | — | defined and owned by SPEC-0009, never here | SPEC-0009 |
 
 The fidelity and truncation thresholds are **report-owned**: this spec fixes the

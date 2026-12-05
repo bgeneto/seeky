@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.13 adds R46–R49 (OCR backfill trigger, its repair, the aged-priority ready window, lane activity), Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029); R47 is Implemented (schema step v7 → v8, plan S2.2), R48 is Implemented (aged ready window, plan S2.4), R46 is Implemented (restart ordering test, plan S2.5); R49 is Implemented (lane activity, plan S4.3). v0.12 adds the per-reason `skipped_reasons` breakdown to `ChannelCoverage` (SPEC-0008-R26/R29, D-0217); no requirement text changes. v0.11 adds the per-reason `truncated_reasons` breakdown to `ChannelCoverage` (ADR-0058 decision 9); no requirement text changes. v0.10 adds R45 at the maintainer's direction (ADR-0058, D-0213); R45 is Implemented. v0.9 R19 Accepted (delegated: llm:gpt-6@revision-unavailable, 2026-12-03, ADR-0029); v0.6 amends R19 at the maintainer's direction (cross-file batch windows, decision log D-0182). v0.8 adds R43-R44 at the maintainer's direction (lane rate and time-remaining estimate, D-0186, D-0187). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
-| Version | 0.13 (plan [`2026-12-04-indexing-ocr-and-provider-speed`](../plans/2026-12-04-indexing-ocr-and-provider-speed/plan.md)) |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.14 adds R50 (memory-pressure relief: release the text indexing and OCR sessions, latch the 80 %/70 % batch scale, and raise R3 to 1.75 GB per ADR-0064), Accepted (delegated: llm:deepseek-v4.1-flash-fast@revision-unavailable, 2026-12-05, ADR-0029; same-model-family limitation), Implemented (plan S3.1-S3.3). v0.13 adds R46–R49 (OCR backfill trigger, its repair, the aged-priority ready window, lane activity), Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029); R47 is Implemented (schema step v7 → v8, plan S2.2), R48 is Implemented (aged ready window, plan S2.4), R46 is Implemented (restart ordering test, plan S2.5); R49 is Implemented (lane activity, plan S4.3). v0.12 adds the per-reason `skipped_reasons` breakdown to `ChannelCoverage` (SPEC-0008-R26/R29, D-0217); no requirement text changes. v0.11 adds the per-reason `truncated_reasons` breakdown to `ChannelCoverage` (ADR-0058 decision 9); no requirement text changes. v0.10 adds R45 at the maintainer's direction (ADR-0058, D-0213); R45 is Implemented. v0.9 R19 Accepted (delegated: llm:gpt-6@revision-unavailable, 2026-12-03, ADR-0029); v0.6 amends R19 at the maintainer's direction (cross-file batch windows, decision log D-0182). v0.8 adds R43-R44 at the maintainer's direction (lane rate and time-remaining estimate, D-0186, D-0187). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
+| Version | 0.14 (plan [`2026-12-05-memory-pressure-relief`](../plans/2026-12-05-memory-pressure-relief/plan.md)) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.1, WP-3.2, WP-3.3, WP-3.6, WP-3.10 |
 | Crates touched | `seeky-engine` (scheduler, lanes, reconcile, governor, instance lock), `seeky-store` (job rows, cache protocol; storage stays SPEC-0006's), `seeky-core` (types, errors, events), `seeky-infer` (sessions, governor hints; intra-batch work is SPEC-0005's) |
@@ -67,7 +67,7 @@ still owns actual batch formation. A lower configured memory ceiling may
 reduce those bounds. The R31 memory-pressure pause and the 128-passage and
 32,768-token pipeline window stay governed by ADR-0056 and D-0184.
 A superseded write leaves affected jobs pending under R22. Existing
-I1–I3, R3 ≤ 1.5 GB, and S5 ≤ 1.5 gates remain in force on their declared
+I1–I3, R3 ≤ 1.75 GB, and S5 ≤ 1.5 gates remain in force on their declared
 tiers and corpora. PERF-7 adds `sdc-s` dev CPU/WebGPU throughput and
 interference measurements with 95% confidence intervals and separate
 overlap profiling on `sdc-s` and `sdc-m`. No dependency or data change.
@@ -116,6 +116,7 @@ SPEC-0007-R7. New requirements continue from R9.
 | SPEC-0007-R30 | Reconcile shall be cancellable and resumable: a cancelled reconcile shall leave no duplicate job, and the next reconcile shall complete the walk without re-enqueuing work it already enqueued. | integration `cancelled_reconcile_resumes_without_duplicate_jobs` | Implemented (WP-3.6) |
 | | **Ceilings: memory, CPU, disk, power (WP-3.1)** | | |
 | SPEC-0007-R31 | While the process exceeds the configured memory ceiling, the governor shall pause the semantic and visual lanes, keep the fast lane and search running, emit a typed pause event with reason `memory_pressure`, and resume the paused lanes when usage falls below the recovery threshold. | unit with fake memory gauge `memory_ceiling_pauses_semantic_lane_not_search`; unit `semantic_lane_resumes_below_recovery_threshold`; benchmark gate R3 | Implemented (WP-3.1) |
+| SPEC-0007-R50 | While the process exceeds the configured memory ceiling, the engine shall (a) pause the semantic and visual lanes as R31 and (b) release the text embedder's indexing ORT session and any loaded OCR session before parking, without loading a model and without dropping the query session. While usage is above 80 % of the ceiling or the indexing scale is latched after a `memory_pressure` pause, the engine shall (c) scale the indexing batch caps to 50 % and restore 100 % only after an indexing window completes with the indexing session loaded at or below 70 % of the ceiling. The release shall be idempotent, the next indexing window shall rebuild the indexing session lazily with the same model, variant, fallback wrapper, fallback state, and input recipe (and the provider selected for the indexing workload under the current hint), without repeating the load-time parity check, and (d) the same rules shall apply in `full_speed`. | unit `memory_pressure_releases_the_indexing_session_and_resumes`; unit `memory_pressure_releases_ocr_session_immediately`; unit `memory_pressure_release_is_idempotent`; unit `memory_pressure_never_loads_a_missing_embedder`; unit `memory_pressure_is_active_when_user_pause_is_primary`; unit `memory_soft_band_scales_indexing_batches`; unit `memory_scale_restores_below_the_relax_threshold`; unit `memory_pressure_latches_scale_until_loaded_window_completes_below_relax`; unit `unknown_memory_never_scales`; unit `full_speed_does_not_bypass_memory_pressure`; unit `pressure_scale_never_increases_a_small_cap`; benchmark gate R3 | Implemented (plan 2026-12-05-memory-pressure-relief, S3.1-S3.3) |
 | SPEC-0007-R32 | While in `default`, the governor shall throttle indexing work so that its own CPU time over a measurement window stays at or below the configured share, and in `full_speed` it shall not throttle; interactive query work shall never be counted against or blocked by the indexing share. | unit with fake CPU meter `default_mode_respects_indexing_cpu_share`; unit `full_speed_does_not_throttle`; inspection: the query pool holds no governor token | Implemented (WP-3.1) |
 | SPEC-0007-R33 | If the store reports a full or low disk, then the pipeline shall pause without losing jobs, keep search serving, and resume automatically when writes are accepted again; a paused pipeline shall not retry in a tight loop. | integration with fake `DiskSpace` `disk_full_pauses_indexing_and_search_continues`; unit with fake clock `paused_pipeline_retries_on_a_backoff` | Implemented (WP-3.1) |
 | SPEC-0007-R34 | While the governor is `paused`, the engine shall start no new extraction and no new embedding, shall keep every already committed file searchable in every stage its index supports, and shall resume pending jobs, not restart them, when the user resumes. | integration `pause_stops_new_work_and_keeps_search`; integration `resume_continues_pending_jobs` | Open |
@@ -898,11 +899,17 @@ lock is released. `full_speed` is never persisted.
   governor granted. Query threads are never charged to the bucket. In
   `full_speed` the bucket is removed and priority is normal.
 - **Memory.** The ceiling is `memory_ceiling_bytes`, or when 0, the R3 budget
-  (1.5 GB peak) minus a reserve for the query path and the webview. Enforcement
-  is two-sided: in-flight accounting bounds what the pipeline can allocate, and a
-  periodic gauge (RSS read through a trait, faked in tests) pauses the semantic and
-  visual lanes above the ceiling and resumes below `memory_recovery_percent`. The
-  fast lane and search are never paused for memory.
+  (1.75 GB peak, ADR-0064) minus a reserve for the query path and the webview.
+  Enforcement is three-sided: in-flight accounting bounds what the pipeline can
+  allocate; a periodic gauge (RSS read through a trait, faked in tests) pauses
+  the semantic and visual lanes above the ceiling and resumes below
+  `memory_recovery_percent`; and on a `memory_pressure` pause the engine releases
+  the text embedder's indexing ORT session and any loaded OCR session while
+  keeping the query session resident, rebuilding the indexing session lazily on
+  the next window. Above 80 % of the ceiling, and after a pressure pause, the
+  indexing batch caps are halved; they return to 100 % only after a loaded
+  indexing window completes at or below 70 % (ADR-0064). The fast lane and search
+  are never paused for memory, and `full_speed` does not bypass the rule.
 - **Disk.** The pipeline reacts to `StorageEvent::{DiskFull, LowDisk}` and
   `StoreError::{DiskFull, WritesPaused}` by pausing, and resumes on
   `resume_writes()`; job rows survive (R33). Build-time disk refusal is
@@ -991,6 +998,7 @@ CPU meters, and the `TextEmbedder` are injected fakes; no test sleeps.
 | `journal_accelerator_is_off_by_default`, `journal_failure_falls_back_to_stat_walk` + inspection | unit / fault | R29 |
 | `cancelled_reconcile_resumes_without_duplicate_jobs` | integration | R30 |
 | `memory_ceiling_pauses_semantic_lane_not_search`, `semantic_lane_resumes_below_recovery_threshold`; gate R3 | unit / bench | R31 |
+| `memory_pressure_releases_the_indexing_session_and_resumes`, `memory_pressure_releases_ocr_session_immediately`, `memory_pressure_release_is_idempotent`, `memory_pressure_never_loads_a_missing_embedder`, `memory_pressure_is_active_when_user_pause_is_primary`, `memory_soft_band_scales_indexing_batches`, `memory_scale_restores_below_the_relax_threshold`, `memory_pressure_latches_scale_until_loaded_window_completes_below_relax`, `unknown_memory_never_scales`, `full_speed_does_not_bypass_memory_pressure`, `pressure_scale_never_increases_a_small_cap`; gate R3 | unit / bench | R50 |
 | `default_mode_respects_indexing_cpu_share`, `full_speed_does_not_throttle` + inspection | unit / inspection | R32 |
 | `disk_full_pauses_indexing_and_search_continues`, `paused_pipeline_retries_on_a_backoff` | integration / unit | R33 |
 | `pause_stops_new_work_and_keeps_search`, `resume_continues_pending_jobs` | integration | R34 |
@@ -1032,12 +1040,12 @@ interval versus the named baseline".
 | I3 (initial semantic index of `sdc-s`) | `sdc-s` | T1 CPU-only | ≤ 30 min (stretch 10) | B2 |
 | I4 (startup reconcile, no changes) | `sdc-s` | T1 CPU-only | ≤ 5 s | B0 |
 | I5 (re-embedding on pure rename/move) | rename workload over `sdc-s` | T1 CPU-only | 0 passages | B2 |
-| R3 (peak RSS during indexing) | `sdc-m` | T1 CPU-only | ≤ 1.5 GB | B2 |
+| R3 (peak RSS during indexing) | `sdc-m` | T1 CPU-only | ≤ 1.75 GB (ADR-0064) | B2 |
 | Cache hit rate (report, not a pass/fail gate) | rename/copy/edit workload | T1 | reported per workload | B2 |
 | Full-speed throughput (report, never relaxes I3) | `sdc-s` | T1 CPU-only + provisioned provider | passages/s, energy/s | B2 |
 
 R2 (idle RSS, `sdc-m`) is **not** gated here: no requirement of this spec changes
-idle memory, and the memory ceiling (R31) is verified against R3 above. The
+idle memory, and the memory ceiling (R31/R50) is verified against R3 above. The
 header lists only the gates this spec can move.
 
 ### 6.3 Inspection
@@ -1158,6 +1166,9 @@ confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.14 | 2026-12-05 | Edge-case tests added to R50/§6.1: the relief runs while `MemoryPressure` is active even when `UserPaused` is primary, and the pressure floor never raises a cap below 512 tokens. No requirement text changed. |
+| 0.14 | 2026-12-05 | Status only (plan step S4.3): R50 Implemented with the S3.1-S3.3 tests. The 80/70 latch, the indexing + OCR release, and the full-speed pressure rule are in the tree; the R3 benchmark report is S4.1. |
+| 0.14 | 2026-12-05 | **Accepted (delegated: llm:deepseek-v4.1-flash-fast@revision-unavailable, 2026-12-05, ADR-0029; same-model-family limitation), plan step S1.4.** Memory-pressure relief (ADR-0064; plan `2026-12-05-memory-pressure-relief`, step S1.2). Adds R50: on `memory_pressure` the engine releases the text indexing ORT session and any loaded OCR session, keeps the query session resident, rebuilds the indexing session lazily, and applies a latched 80 %/70 % indexing batch scale; R3 rises to 1.75 GB (superseding ADR-0040's R3 only). §5.8, §6.1, and the R3 rows follow. R50 is Open until S4.3. |
 | 0.13 | 2026-12-04 | Status only (plan steps S2.1-S2.5, S4.3): R46-R49 Implemented. `OcrBackfill` runs behind bulk text with the aged-priority window; the repair step is idempotent; `LaneStatus.activity` reports the OCR page and embedding window as path-free counts. No requirement text changed. |
 | 0.13 | 2026-12-04 | Status only (plan step S2.4): R48 Implemented. The store returns the top `k` ready jobs by aged priority, read by `(priority, trigger)` partition over a new index (SPEC-0006 schema step 9) and merged with `aged_priority`; claim window at 100,000 pending rows 0.11 → 0.29 ms p50 (plan Log). No requirement text changed. |
 | 0.13 | 2026-12-04 | Status only (plan step S2.2): R47 Implemented by the store's schema step v7 → v8 and its three named tests. No requirement text changed. |

@@ -383,6 +383,18 @@ impl Harness {
     }
 }
 
+// SPEC-0007-R50 / SPEC-0009-R26: the pause boundary releases the OCR session
+// immediately, without waiting for the idle timeout.
+#[test]
+fn memory_pressure_releases_ocr_session_immediately() {
+    let harness = Harness::plain();
+    harness.slot.engine().expect("load the OCR engine");
+    assert!(harness.slot.is_loaded());
+    assert!(harness.pass.release_now());
+    assert!(!harness.slot.is_loaded());
+    assert!(!harness.pass.release_now(), "idempotent");
+}
+
 fn finished(outcome: OcrOutcome) -> OcrFinished {
     match outcome {
         OcrOutcome::Finished(finished) => finished,

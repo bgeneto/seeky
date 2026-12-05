@@ -107,6 +107,10 @@ pub struct FileLaneExecutor {
     /// Last `(embedder_ptr, GovernorHint)` pushed to `TextEmbedder::apply_governor_hint`
     /// so batch-size and thread hints actually take effect on startup and mode switches.
     last_hint: std::sync::Mutex<Option<(usize, seeky_core::GovernorHint)>>,
+    /// Optional process gauge for the loaded-window latch release (ADR-0064).
+    memory: Option<Arc<dyn crate::indexing::MemoryGauge>>,
+    /// A non-loading view of the cached embedder, for pressure relief.
+    loaded_embedder: Option<EmbedderSource>,
     /// Files whose `Watcher | Reconcile | UserReindex` OCR pass already
     /// revalidated stored provenance for `(job.enqueued_at_ms, size, modified_ns)`.
     /// Resumed passes on the same unchanged file version trust stored `ocr_pages`
@@ -139,17 +143,45 @@ impl FileLaneExecutor {
             control,
             ocr,
             last_hint: std::sync::Mutex::new(None),
+            memory: None,
+            loaded_embedder: None,
             ocr_revalidated: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
+    /// Attach the non-loading embedder view used by `on_memory_pressure`.
+    #[must_use]
+    pub(crate) fn with_loaded_embedder(mut self, loaded: EmbedderSource) -> Self {
+        self.loaded_embedder = Some(loaded);
+        self
+    }
+
+    /// Attach the process memory gauge used to clear the pressure cap latch
+    /// only after a loaded window completes below the relax threshold.
+    #[must_use]
+    pub(crate) fn with_memory_gauge(
+        mut self,
+        memory: Arc<dyn crate::indexing::MemoryGauge>,
+    ) -> Self {
+        self.memory = Some(memory);
+        self
+    }
+
     /// Push `hint` to `embedder` whenever the embedder instance or the active
-    /// governor mode changed (SPEC-0007-R2/R3).
-    fn sync_embedder_hint(&self, embedder: &dyn TextEmbedder, hint: seeky_core::GovernorHint) {
-        let hint = inference_hint(
-            hint,
-            embedder.recommended_indexing_batch(),
-            self.governor.ceilings().effective_memory_ceiling(),
+    /// governor mode changed (SPEC-0007-R2/R3). Applies the soft-band scale and
+    /// returns the hint the caller must use for this window (ADR-0064).
+    fn sync_embedder_hint(
+        &self,
+        embedder: &dyn TextEmbedder,
+        hint: seeky_core::GovernorHint,
+    ) -> seeky_core::GovernorHint {
+        let hint = apply_pressure_scale(
+            inference_hint(
+                hint,
+                embedder.recommended_indexing_batch(),
+                self.governor.ceilings().effective_memory_ceiling(),
+            ),
+            self.governor.indexing_batch_scale(),
         );
         let ptr = std::ptr::from_ref(embedder).cast::<()>() as usize;
         let needs_update = self
@@ -163,6 +195,7 @@ impl FileLaneExecutor {
         {
             *slot = Some((ptr, hint));
         }
+        hint
     }
 
     /// Whether the lane must stop at this boundary: shutdown, or a cancelled
@@ -811,8 +844,7 @@ impl FileLaneExecutor {
                     .saturating_add(hits),
                 total: u32::try_from(passages.len()).unwrap_or(u32::MAX),
             }));
-            let hint = self.governor.hint();
-            self.sync_embedder_hint(embedder.as_ref(), hint);
+            let hint = self.sync_embedder_hint(embedder.as_ref(), self.governor.hint());
             let max_window = hint.indexing_max_batch_size.max(1);
             let window_texts: Vec<String> = misses[cursor..]
                 .iter()
@@ -870,6 +902,13 @@ impl FileLaneExecutor {
                         attempts: job.attempts,
                     },
                 ));
+            }
+            // The window ran with the indexing session loaded; only now may the
+            // latched cap scale clear (ADR-0064). A cancelled or failed window
+            // returns above and leaves the latch set.
+            if let Some(memory) = &self.memory {
+                self.governor
+                    .note_indexing_window_completed(memory.used_bytes());
             }
             let mut rest_vectors = vectors.split_off(head_len).into_iter();
             let mut entries: Vec<EmbeddedUnit> = Vec::with_capacity(
@@ -1208,6 +1247,28 @@ fn inference_hint(
     hint
 }
 
+/// Apply the soft-band cap scale after the provider recommendation clamp, so
+/// the reduced cap is actually below the default micro-batch (ADR-0064).
+/// Floors: one passage and 512 padded tokens.
+fn apply_pressure_scale(
+    mut hint: seeky_core::GovernorHint,
+    scale_percent: u8,
+) -> seeky_core::GovernorHint {
+    if scale_percent >= 100 {
+        return hint;
+    }
+    let scale = u64::from(scale_percent);
+    let base_size = hint.indexing_max_batch_size.max(1);
+    let base_tokens = hint.indexing_max_batch_tokens.max(1);
+    hint.indexing_max_batch_size =
+        (((base_size as u64).saturating_mul(scale) / 100).max(1) as usize).min(base_size);
+    let token_floor = 512_usize.min(base_tokens);
+    hint.indexing_max_batch_tokens = (((base_tokens as u64).saturating_mul(scale) / 100)
+        .max(token_floor as u64) as usize)
+        .min(base_tokens);
+    hint
+}
+
 struct CompanionJob {
     job: IndexJob,
     passages: usize,
@@ -1256,6 +1317,20 @@ impl LaneExecutor for FileLaneExecutor {
                     reason: JobErrorKind::Unsupported,
                 }))
             }
+        }
+    }
+
+    fn on_memory_pressure(&self, lane: Lane) {
+        if lane != Lane::Semantic {
+            return;
+        }
+        if let Some(loaded) = &self.loaded_embedder
+            && let Some(embedder) = loaded()
+        {
+            embedder.release_indexing_session();
+        }
+        if let Some(ocr) = &self.ocr {
+            ocr.release_now();
         }
     }
 
@@ -1356,6 +1431,7 @@ mod tests {
         ModelRole, Precision, ProviderKind, TaggedVector,
     };
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const EXTRACTION_RANGES: [&str; 4] = [
         "Atlas marks the beginning of this synthetic document for search.",
@@ -1806,6 +1882,7 @@ mod tests {
     struct RecordingEmbedder {
         descriptor: ActiveModelDescriptor,
         hints: Mutex<Vec<GovernorHint>>,
+        releases: AtomicUsize,
     }
 
     impl RecordingEmbedder {
@@ -1828,7 +1905,12 @@ mod tests {
                     sha256: "0".repeat(64),
                 },
                 hints: Mutex::new(Vec::new()),
+                releases: AtomicUsize::new(0),
             }
+        }
+
+        fn releases(&self) -> usize {
+            self.releases.load(Ordering::SeqCst)
         }
     }
 
@@ -1869,6 +1951,10 @@ mod tests {
         fn apply_governor_hint(&self, hint: GovernorHint) -> Result<(), InferError> {
             self.hints.lock().unwrap().push(hint);
             Ok(())
+        }
+
+        fn release_indexing_session(&self) {
+            self.releases.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -1922,6 +2008,204 @@ mod tests {
             &[default_hint, full_hint]
         );
 
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0007-R50: the 80 % band halves the next window's caps.
+    #[test]
+    fn pressure_scale_reduces_the_next_window() {
+        let dir =
+            std::env::temp_dir().join(format!("seeky-lanes-pressure-hint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.clone()),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .unwrap();
+        let control = Control::new();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        let embedder = Arc::new(RecordingEmbedder::new());
+        let embedder_clone = Arc::clone(&embedder);
+        let executor = FileLaneExecutor::new(
+            store.clone(),
+            Arc::new(move || Some(Arc::clone(&embedder_clone) as Arc<dyn TextEmbedder>)),
+            governor.clone(),
+            Arc::new(IndexMetrics::default()),
+            Arc::new(seeky_extract::InProcessExtraction::new()),
+            false,
+            None,
+            control,
+            None,
+        );
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        governor.observe_memory(ceiling * 85 / 100);
+        let base = governor.hint();
+        let hint = executor.sync_embedder_hint(embedder.as_ref(), base);
+        assert_eq!(
+            hint.indexing_max_batch_size,
+            ((base.indexing_max_batch_size as u64 * 50 / 100).max(1)) as usize
+        );
+        assert_eq!(
+            hint.indexing_max_batch_tokens,
+            ((base.indexing_max_batch_tokens as u64 * 50 / 100).max(512)) as usize
+        );
+        assert_eq!(
+            embedder.hints.lock().unwrap().last().copied(),
+            Some(hint),
+            "the reduced hint is what the embedder received"
+        );
+
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0007-R50: full speed still obeys the pressure scale.
+    #[test]
+    fn full_speed_does_not_bypass_memory_pressure() {
+        let dir =
+            std::env::temp_dir().join(format!("seeky-lanes-full-pressure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.clone()),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .unwrap();
+        let control = Control::new();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        let embedder = Arc::new(RecordingEmbedder::new());
+        let embedder_clone = Arc::clone(&embedder);
+        let executor = FileLaneExecutor::new(
+            store.clone(),
+            Arc::new(move || Some(Arc::clone(&embedder_clone) as Arc<dyn TextEmbedder>)),
+            governor.clone(),
+            Arc::new(IndexMetrics::default()),
+            Arc::new(seeky_extract::InProcessExtraction::new()),
+            false,
+            None,
+            control,
+            None,
+        );
+        governor.set_mode(GovernorMode::FullSpeed).unwrap();
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        governor.observe_memory(ceiling * 85 / 100);
+        let base = governor.hint();
+        let hint = executor.sync_embedder_hint(embedder.as_ref(), base);
+        assert_eq!(hint.indexing_threads, base.indexing_threads);
+        assert_eq!(
+            hint.indexing_max_batch_size,
+            ((base.indexing_max_batch_size as u64 * 50 / 100).max(1)) as usize
+        );
+        assert_eq!(governor.status().mode, GovernorMode::FullSpeed);
+
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0007-R50: the pressure floor never raises a cap that is already
+    // smaller than the floor.
+    #[test]
+    fn pressure_scale_never_increases_a_small_cap() {
+        let hint = GovernorHint {
+            indexing_threads: 1,
+            indexing_max_batch_size: 1,
+            indexing_max_batch_tokens: 256,
+            allow_discrete_gpu: false,
+        };
+        let scaled = apply_pressure_scale(hint, 50);
+        assert_eq!(scaled.indexing_max_batch_size, 1);
+        assert_eq!(scaled.indexing_max_batch_tokens, 256);
+    }
+
+    fn pressure_executor(
+        source: EmbedderSource,
+        loaded: EmbedderSource,
+    ) -> (Store, PathBuf, FileLaneExecutor) {
+        let dir = std::env::temp_dir().join(format!(
+            "seeky-lanes-pressure-exec-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.clone()),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .unwrap();
+        let control = Control::new();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        let executor = FileLaneExecutor::new(
+            store.clone(),
+            source,
+            governor,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(seeky_extract::InProcessExtraction::new()),
+            false,
+            None,
+            control,
+            None,
+        )
+        .with_loaded_embedder(loaded);
+        (store, dir, executor)
+    }
+
+    // SPEC-0007-R50: the hook releases the loaded embedding session.
+    #[test]
+    fn memory_pressure_release_is_idempotent() {
+        let embedder = Arc::new(RecordingEmbedder::new());
+        let source = Arc::clone(&embedder);
+        let loaded = Arc::clone(&embedder);
+        let (store, dir, executor) = pressure_executor(
+            Arc::new(move || Some(Arc::clone(&source) as Arc<dyn TextEmbedder>)),
+            Arc::new(move || Some(Arc::clone(&loaded) as Arc<dyn TextEmbedder>)),
+        );
+        executor.on_memory_pressure(Lane::Semantic);
+        executor.on_memory_pressure(Lane::Semantic);
+        assert_eq!(embedder.releases(), 2);
+        executor.on_memory_pressure(Lane::Fast);
+        assert_eq!(embedder.releases(), 2, "the fast lane is not released");
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0007-R50: relief never loads a missing embedder.
+    #[test]
+    fn memory_pressure_never_loads_a_missing_embedder() {
+        let (store, dir, executor) = pressure_executor(
+            Arc::new(|| panic!("the load source must not be called")),
+            Arc::new(|| None),
+        );
+        executor.on_memory_pressure(Lane::Semantic);
         let _ = store.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
