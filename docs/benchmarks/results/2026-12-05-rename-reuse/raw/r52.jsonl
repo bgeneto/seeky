@@ -1,0 +1,11 @@
+{"phase":"index","documents":8950,"passages_embedded":7739,"ms":98130}
+{"phase":"watched_rename","files":800,"file_ids_kept":800,"passages_embedded":0,"inference_calls":0,"cache_lookups":0,"extractions":0,"documents_delta":0,"ms":8074}
+{"phase":"watched_move","files":800,"file_ids_kept":800,"passages_embedded":0,"inference_calls":0,"cache_lookups":0,"extractions":0,"documents_delta":0,"ms":7705}
+{"phase":"folder_rename","files":800,"file_ids_kept":800,"passages_embedded":0,"inference_calls":0,"cache_lookups":0,"extractions":0,"documents_delta":0,"ms":76}
+{"phase":"delete_then_paste_within_grace","files":800,"file_ids_kept":0,"passages_embedded":0,"inference_calls":0,"cache_lookups":1023,"extractions":800,"documents_delta":800,"ms":9255}
+{"phase":"store","label":"baseline","database_bytes":40374272,"wal_bytes":8272,"cache_bytes":247648,"page_count":9857,"orphans_pending":true}
+{"phase":"store","label":"after_delete","database_bytes":40640512,"wal_bytes":0,"cache_bytes":247648,"page_count":9922,"orphans_pending":true}
+{"phase":"sweep","batches":1,"ms":15}
+{"phase":"store","label":"after_sweep","database_bytes":40640512,"wal_bytes":0,"cache_bytes":218240,"page_count":9922,"orphans_pending":false}
+{"phase":"paste_after_sweep","files":800,"file_ids_kept":0,"passages_embedded":926,"inference_calls":217,"cache_lookups":1023,"extractions":800,"documents_delta":800,"ms":9180}
+{"phase":"store","label":"after_paste","database_bytes":40665088,"wal_bytes":0,"cache_bytes":247648,"page_count":9928,"orphans_pending":false}

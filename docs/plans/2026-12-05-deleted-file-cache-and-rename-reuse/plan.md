@@ -14,11 +14,9 @@
 
 ## Current state
 
-- **Next:** S4.1: `seeky-bench` I4/I5 run plus a store-size churn
-  measurement (delete and re-create a corpus share; size before, after, and
-  after the sweep); report under `docs/benchmarks/results/`. Then S4.2:
-  R51/R52 to Implemented, CHANGELOG line and manual Explorer check proposed
-  in the PR description (§4.6).
+- **Next:** S4.2: SPEC-0007 R51 and R52 to Implemented (v0.17), plan
+  Status `done`; the CHANGELOG line, the ADR and specs index lines, and the
+  manual Windows Explorer check go in the PR description (§4.6).
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test embedding_cache` and `cargo test -p seeky-store --test root_coverage`
 - **Notes for the next agent:** Read the "Context" evidence first; the live
@@ -328,7 +326,7 @@ plus create with zero embeddings.
 
 ### Wave 4 — Evidence and close
 
-- [ ] S4.1 `seeky-bench` I4/I5 run and a store-size churn measurement
+- [x] S4.1 `seeky-bench` I4/I5 run and a store-size churn measurement
   (delete and re-create a corpus share, before and after the sweep); report
   under `docs/benchmarks/results/`
 - [ ] S4.2 Spec requirement statuses to Implemented, CHANGELOG entry (in the
@@ -479,3 +477,4 @@ pre-churn size.
 - 2026-12-05 — llm:claude-opus-5-5 — S1.5: the scheduler sweeps orphans when the semantic lane idles (first after each finished reconcile, then at most hourly; up to 8 batches of 1,000 per tick, yielding to queries; skipped while reconcile walks); test `delete_then_create_within_grace_embeds_nothing` and unit `cache_sweep_runs_first_after_reconcile_and_hourly`.
 - 2026-12-05 — llm:claude-opus-5-5 — S2.1–S2.4: rename shapes recorded (D3); `collect_watch_changes` pairs renames (`WatchCoalescer`), `process_watch_batch` applies ignore rules per endpoint, the scheduler's `Renamed` arm keeps the row (`RenameFile` with destination-collision delete and `doc_id` update) or falls back, and `RenamePrefix` moves folders on segment boundaries; re-arm per D4. Tests: the three watcher unit tests, eight `embedding_cache` integration tests, store `renamed_ocr_file_keeps_ocr_rows`; SPEC-0007 v0.16 (R23 Implemented, R52 Partially implemented).
 - 2026-12-05 — llm:claude-opus-5-5 — S3.1–S3.2: `WriteCommand::MoveFile` (the writer's `rename_file` with the new root), `pair_cross_root_moves` in `process_watch_batch` (one removal and one arrival with the same name in different roots, matching stored signature), scheduler `move_path` with fallback (D5). Tests: store `move_file_updates_root_and_coverage`; `cross_root_move_keeps_file_id`, `ambiguous_cross_root_move_falls_back`, `cross_root_move_into_excluded_path_removes_the_file`.
+- 2026-12-05 — llm:claude-opus-5-5 — S4.1: report `docs/benchmarks/results/2026-12-05-rename-reuse/` (harness `rename_reuse_r52.rs`). I5 = 0 passages, 0 extractions, 0 cache lookups, 800/800 `FileId`s kept for watched rename, move, and folder rename; delete-then-paste within grace embeds 0; churn after sweep + re-create is +0.72 % (tolerance 1 %); I4 startup reconcile 39 ms.
