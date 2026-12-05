@@ -1,9 +1,9 @@
 # Release scope and D1 budget for 1.0
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** deepseek-ultrafast
 - **Approved:** maintainer (bgeneto), 2026-12-04
-- **Updated:** 2026-12-04
+- **Updated:** 2026-12-05
 - **Branch:** `plan/2026-12-04-release-scope-and-budget`
 - **Records:** ADR-0062 (new, supersedes ADR-0040's D1 value only); ADR-0063
   (new, Linux minimum Ubuntu 24.04 / glibc 2.39); SPEC-0015 v0.6 (R1, R5, R6,
@@ -14,27 +14,15 @@
 
 ## Current state
 
-- **Next:** S2.6 — dispatch `release-bundles.yml` on this branch and record the
-  per-artifact D1 verdicts, the built target list, and the Linux glibc
-  requirement in the Log.
-- **Work in progress:** none. S2.5 is green: fmt, clippy, the workspace tests,
-  the 90 release-tool tests, the spec and plan checks. The guard grep found and
-  fixed `INSTALLER_LIMIT_BYTES` and the workflow's own D1 budget, both still at
-  25 MB.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
-  and `python tools/spec-tests/spec_tests.py --check`.
-- **Notes for the next agent:**
-  - Line numbers below were read on 2026-12-04 and will move; re-grep before
-    editing.
-  - Do **not** edit ADR-0040's decision. Only its status line changes, and only
-    when ADR-0062 is Accepted: `Accepted (D1 superseded by ADR-0062)`.
-  - "Remove signing" is not "delete R12/R13/R14/R16". The signature *recording*
-    machinery works and stays; what goes is the obligation to obtain
-    certificates and notarize before GA (see Decision D1).
-  - `docs/user/getting-started.md` also carries a stale D2 figure (250 MB against
-    the locked 350 MB, ADR-0037). Fix both numbers in S2.3 while the file is open.
-  - Archived benchmark reports and `docs/archive/` keep their 25 MB figures and
-    their Ubuntu 22.04 notes. They are history and are not edited.
+- **Next:** none. Wave 1 and Wave 2 are complete and the plan is `done`.
+- **Work in progress:** none.
+- **Verify before continuing:** `cargo test --workspace` and
+  `python -m unittest discover -s tools/seeky-release/tests`, with `TEMP`/`TMP`
+  on a drive with space (`T:` was full on 2026-12-04).
+- **Notes for the next agent:** the records are ADR-0062, ADR-0063, SPEC-0015
+  v0.6, and SPEC-0013 v0.9. CI run 47452214813 built the four-target matrix and
+  every artifact passed D1; the shipped `seeky` binary requires GLIBC 2.39, so
+  the Ubuntu 24.04 minimum holds. `hw-tests` was not run (no local model).
 
 ## Context and goal
 
@@ -253,7 +241,7 @@ wave.
   `25 MB`, `25_000_000`, `25000000`, `ubuntu-22.04`, and `windows-aarch64`
   survive only in `docs/archive/`, `docs/benchmarks/results/`, and this plan's
   history.
-- [~] S2.6 Re-run the `release-bundles` workflow on the current Linux leg (no
+- [x] S2.6 Re-run the `release-bundles` workflow on the current Linux leg (no
   secrets, no publishing) and record the D1 verdicts, the artifact's glibc
   requirement, and the built target list in this plan's Log. This needs a CI
   run, not a person. — deepseek-ultrafast, 2026-12-04, [run
@@ -469,3 +457,11 @@ maintainer:
   [run 47452214813](https://github.com/bgeneto/seeky/actions/runs/47452214813)
   on `f31d6d1d` builds the four-target matrix; the D1 verdicts and the built
   target list are recorded here when it finishes.
+- 2026-12-05 — deepseek-ultrafast — S2.6 complete. [Run
+  47452214813](https://github.com/bgeneto/seeky/actions/runs/47452214813) on
+  `f31d6d1d` succeeded: four builds, six artifacts, every one `pass` against
+  200,000,000 B — AppImage 92,011,000; deb 14,147,022; macOS arm64 DMG
+  14,047,646; macOS x64 DMG 14,904,429; Windows x64 MSI 13,807,616; NSIS
+  9,943,250. The Linux `.deb` payload's `seeky` binary requires GLIBC up to
+  2.39 (libpdfium 2.16), which confirms the ADR-0063 minimum. **Wave 2 complete;
+  the plan is done.** All 12 steps ticked, no open questions, no WIP.
