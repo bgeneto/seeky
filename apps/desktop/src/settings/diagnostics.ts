@@ -10,7 +10,11 @@
 import type { MessageKey } from "../i18n/messages.ts";
 import {
   SUPPORTED_PROVIDER_DIAGNOSTICS_SCHEMAS,
+  type ComponentRole,
+  type ComponentRoutingEntry,
+  type ComponentStatus,
   type ConfigSnapshotView,
+  type GpuInfo,
   type ProviderDiagnostics,
   type ProviderEvent,
   type ProviderId,
@@ -179,10 +183,35 @@ export type SpeedGroup = {
   lines: SpeedLine[];
 };
 
+/** One row of the "Model & device routing" table (SPEC-0014-R104). */
+export type RoutingRow = {
+  role: ComponentRole;
+  roleKey: MessageKey;
+  status: ComponentStatus;
+  statusKey: MessageKey;
+  model: string | null;
+  targetKind: "cpu" | "gpu" | "other" | "none";
+  targetLabel: string | null;
+  providerId: string | null;
+};
+
+/** One row of the "Detected GPUs" list (SPEC-0014-R104). */
+export type DetectedGpuRow = {
+  deviceIndex: number;
+  name: string;
+  vendor: string;
+  classKey: MessageKey;
+  isDefaultWebGpu: boolean;
+};
+
 export type DiagnosticsView = {
   rows: ProviderRow[];
   /** The latest choice per model, component, and workload (R95). */
   chosen: ChosenEntry[];
+  /** Complete per-role component routing (SPEC-0014-R104). */
+  routing: RoutingRow[];
+  /** Detected physical GPUs ordered by preference (SPEC-0014-R104). */
+  gpus: DetectedGpuRow[];
   /** The one GPU-tier offer this event stream carries, if any (R44). */
   offer: ProviderId | null;
   /** Column order of the speed tables: providers with a record (R94). */
@@ -191,6 +220,127 @@ export type DiagnosticsView = {
   /** Whether any shown record carries an energy sample (R96). */
   energyMeasured: boolean;
 };
+
+/** Human-readable GPU adapter label from engine `GpuInfo`; never invented. */
+export function formatGpuLabel(gpu: GpuInfo): string {
+  const name = gpu.device_name?.trim();
+  if (name && name.length > 0) return name;
+  return `${gpu.vendor.toUpperCase()} GPU #${gpu.device_index}`;
+}
+
+/** Localized role label for a `ComponentRole` (SPEC-0014-R104). */
+export function componentRoleKey(role: ComponentRole): MessageKey {
+  switch (role) {
+    case "query_embedding":
+      return "settings.diagnostics.role.queryEmbedding";
+    case "indexing_embedding":
+      return "settings.diagnostics.role.indexingEmbedding";
+    case "reranking":
+      return "settings.diagnostics.role.reranking";
+    case "ocr":
+      return "settings.diagnostics.role.ocr";
+  }
+}
+
+/** Localized status label for a `ComponentStatus` (SPEC-0014-R104). */
+export function componentStatusKey(status: ComponentStatus): MessageKey {
+  switch (status) {
+    case "active":
+      return "settings.diagnostics.status.active";
+    case "ready":
+      return "settings.diagnostics.status.ready";
+    case "disabled":
+      return "settings.diagnostics.status.disabled";
+    case "not_installed":
+      return "settings.diagnostics.status.notInstalled";
+  }
+}
+
+/** Localized discrete vs integrated GPU class label (SPEC-0014-R104). */
+export function gpuClassKey(isDiscrete: boolean): MessageKey {
+  return isDiscrete
+    ? "settings.diagnostics.gpu.discrete"
+    : "settings.diagnostics.gpu.integrated";
+}
+
+/** Format a single `ComponentRoutingEntry` into a pure `RoutingRow`. */
+export function formatRoutingRow(entry: ComponentRoutingEntry): RoutingRow {
+  const model =
+    entry.model_id && entry.variant_id
+      ? `${entry.model_id} · ${entry.variant_id}`
+      : (entry.model_id ?? null);
+  const provider = entry.provider ?? null;
+  if (provider === null) {
+    return {
+      role: entry.role,
+      roleKey: componentRoleKey(entry.role),
+      status: entry.status,
+      statusKey: componentStatusKey(entry.status),
+      model,
+      targetKind: "none",
+      targetLabel: null,
+      providerId: null,
+    };
+  }
+  const providerId = providerLabel(provider);
+  if (provider.kind === "cpu") {
+    return {
+      role: entry.role,
+      roleKey: componentRoleKey(entry.role),
+      status: entry.status,
+      statusKey: componentStatusKey(entry.status),
+      model,
+      targetKind: "cpu",
+      targetLabel: "CPU",
+      providerId,
+    };
+  }
+  if (provider.kind === "webgpu") {
+    const gpuLabel = entry.gpu_device
+      ? `${formatGpuLabel(entry.gpu_device)} (GPU #${entry.gpu_device.device_index})`
+      : `WebGPU (GPU #${provider.device_index})`;
+    return {
+      role: entry.role,
+      roleKey: componentRoleKey(entry.role),
+      status: entry.status,
+      statusKey: componentStatusKey(entry.status),
+      model,
+      targetKind: "gpu",
+      targetLabel: gpuLabel,
+      providerId,
+    };
+  }
+  return {
+    role: entry.role,
+    roleKey: componentRoleKey(entry.role),
+    status: entry.status,
+    statusKey: componentStatusKey(entry.status),
+    model,
+    targetKind: "other",
+    targetLabel: providerId,
+    providerId,
+  };
+}
+
+/** Project `diagnostics.routing` into ordered `RoutingRow`s (SPEC-0014-R104). */
+export function routingRows(
+  diagnostics: ProviderDiagnostics | null,
+): RoutingRow[] {
+  return (diagnostics?.routing ?? []).map(formatRoutingRow);
+}
+
+/** Project `diagnostics.gpus` into ordered `DetectedGpuRow`s (SPEC-0014-R104). */
+export function detectedGpus(
+  diagnostics: ProviderDiagnostics | null,
+): DetectedGpuRow[] {
+  return (diagnostics?.gpus ?? []).map((gpu) => ({
+    deviceIndex: gpu.device_index,
+    name: formatGpuLabel(gpu),
+    vendor: gpu.vendor,
+    classKey: gpuClassKey(gpu.is_discrete),
+    isDefaultWebGpu: gpu.device_index === 0,
+  }));
+}
 
 /** Workload order everywhere in the section: Query, then Indexing. */
 const WORKLOAD_ORDER: readonly Workload[] = ["query", "indexing"];
@@ -475,6 +625,8 @@ export function diagnosticsView(
       workload: selection.workload,
       provider: providerLabel(selection.provider),
     })),
+    routing: routingRows(diagnostics),
+    gpus: detectedGpus(diagnostics),
     offer: offeredProvider(diagnostics),
     ...speedView(diagnostics),
   };
@@ -571,20 +723,26 @@ export function mergeProviderDiagnostics(
   ) {
     return incoming;
   }
-  // A channel envelope is one event and carries no provider list. Keep the
-  // list from the command read (R43).
+  // A channel envelope is one event and carries no provider list, GPU list,
+  // or routing snapshot. Keep those from the command read (R43, R104).
   const providers = incoming.providers ?? current.providers;
+  const gpus = incoming.gpus ?? current.gpus;
+  const routing = incoming.routing ?? current.routing;
   if (incoming.schema_version === 1) {
     return {
       schema_version: 1,
       events: mergeByContent(current, incoming),
       providers,
+      gpus,
+      routing,
     };
   }
   return {
     schema_version: incoming.schema_version,
     ...mergeBySequence(current, incoming),
     providers,
+    gpus,
+    routing,
   };
 }
 

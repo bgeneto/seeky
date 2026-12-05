@@ -12,9 +12,16 @@
 // can report; it is simply never offered as a choice.
 import type {
   ComponentBenchmarkResult,
+  ComponentRole,
+  ComponentStatus,
   ProviderBenchmarkReport,
 } from "../api/types.ts";
 import type { MessageKey } from "../i18n/messages.ts";
+import {
+  componentRoleKey,
+  componentStatusKey,
+  formatGpuLabel,
+} from "./diagnostics.ts";
 
 export type PolicyId = "auto" | "cpu" | "webgpu" | "npu";
 
@@ -150,4 +157,80 @@ export function benchmarkComponentChip(
     };
   }
   return { nameKey, statusKey: "settings.benchmark.component.tie" };
+}
+
+/** One concise per-role line shown under the speed-test summary (SPEC-0014-R103). */
+export type BenchmarkRoutingLine = {
+  role: ComponentRole;
+  roleKey: MessageKey;
+  status: ComponentStatus;
+  statusKey: MessageKey;
+  modelId: string | null;
+  target: string | null;
+  speedChip: BenchmarkComponentChip | null;
+};
+
+/** GPU adapter name tested by the speed test, when detected (SPEC-0014-R103). */
+export function benchmarkGpuLabel(
+  report: ProviderBenchmarkReport | null,
+): string | null {
+  if (!report?.gpu_device) return null;
+  return `${formatGpuLabel(report.gpu_device)} (GPU #${report.gpu_device.device_index})`;
+}
+
+/**
+ * Pure per-role routing summary for the speed-test card (SPEC-0014-R103).
+ *
+ * Returns one line per engine role in `report.routing`, combining the engine's
+ * actual post-benchmark target (CPU or named GPU) with the component's speed
+ * chip where measured, and stating disabled/not-installed roles concisely.
+ */
+export function benchmarkRoutingLines(
+  report: ProviderBenchmarkReport | null,
+): BenchmarkRoutingLine[] {
+  const routing = report?.routing ?? [];
+  if (routing.length === 0) return [];
+  const componentForRole = (
+    role: ComponentRole,
+  ): ComponentBenchmarkResult | undefined => {
+    const kind =
+      role === "query_embedding" || role === "indexing_embedding"
+        ? "embedder"
+        : role === "reranking"
+          ? "reranker"
+          : "ocr";
+    return report?.components.find((c) => c.component === kind);
+  };
+  return routing.map((entry) => {
+    const comp = componentForRole(entry.role);
+    const modelId = entry.model_id ?? comp?.model_id ?? null;
+    let target: string | null = null;
+    if (entry.provider) {
+      if (entry.provider.kind === "cpu") {
+        target = "CPU";
+      } else if (entry.provider.kind === "webgpu") {
+        target = entry.gpu_device
+          ? `WebGPU · ${formatGpuLabel(entry.gpu_device)}`
+          : "WebGPU";
+      } else {
+        target = entry.provider.kind;
+      }
+    }
+    const speedChip =
+      entry.status === "disabled" ||
+      entry.status === "not_installed" ||
+      entry.role === "query_embedding" ||
+      !comp
+        ? null
+        : benchmarkComponentChip(comp);
+    return {
+      role: entry.role,
+      roleKey: componentRoleKey(entry.role),
+      status: entry.status,
+      statusKey: componentStatusKey(entry.status),
+      modelId,
+      target,
+      speedChip,
+    };
+  });
 }

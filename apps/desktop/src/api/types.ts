@@ -599,6 +599,32 @@ export type WorkloadMeasurement = {
   measured_at_unix_s: number;
 };
 
+/** One physical GPU detected on the machine (SPEC-0012-R61); public fields only. */
+export type GpuInfo = {
+  vendor: string;
+  is_discrete: boolean;
+  device_index: number;
+  device_name?: string | null;
+  driver_version?: string | null;
+};
+
+/** Logical neural component and workload role (SPEC-0012-R62). */
+export type ComponentRole =
+  "query_embedding" | "indexing_embedding" | "reranking" | "ocr";
+
+/** Effective lifecycle status of a neural component role (SPEC-0012-R62). */
+export type ComponentStatus = "active" | "ready" | "disabled" | "not_installed";
+
+/** Complete, path-free routing entry for one neural component role (SPEC-0012-R62). */
+export type ComponentRoutingEntry = {
+  role: ComponentRole;
+  status: ComponentStatus;
+  model_id?: string | null;
+  variant_id?: string | null;
+  provider?: ProviderId | null;
+  gpu_device?: GpuInfo | null;
+};
+
 /** Public hardware fields of a probe (SPEC-0012 §4.1); no path or host name. */
 export type HardwareProfile = {
   os: string;
@@ -610,7 +636,7 @@ export type HardwareProfile = {
     driver_version: string | null;
     device_index: number;
   }[];
-  gpus: { vendor: string; is_discrete: boolean; device_index: number }[];
+  gpus: GpuInfo[];
   power: "ac" | "battery" | "unknown";
   probed: "complete" | { partial: { missing: string[] } };
 };
@@ -659,6 +685,10 @@ export type ProviderDiagnostics = {
   events: ProviderEvent[];
   /** Present on the command's initial read (SPEC-0014-R43). */
   providers?: ProviderAvailability[];
+  /** Physical GPUs detected on this machine (SPEC-0012-R61). */
+  gpus?: GpuInfo[];
+  /** Complete per-role component routing snapshot (SPEC-0012-R62). */
+  routing?: ComponentRoutingEntry[];
 };
 
 /** `set_provider_policy` reply. `auto`, `cpu`, or `webgpu`. */
@@ -691,6 +721,8 @@ export type ComponentBenchmarkResult = {
   winner: BenchmarkWinner;
   /** Lines the OCR probe recognized, when OCR was measured. */
   ocr_lines?: number;
+  /** Model identifier tested for this component, when known (SPEC-0012-R62). */
+  model_id?: string | null;
 };
 
 /** Path-free summary returned by `benchmark_providers`. */
@@ -700,6 +732,10 @@ export type ProviderBenchmarkReport = {
   components: ComponentBenchmarkResult[];
   elapsed_ms: number;
   embedder_winners?: { query: BenchmarkWinner; indexing: BenchmarkWinner };
+  /** Physical GPU device tested by WebGPU, when detected (SPEC-0012-R62). */
+  gpu_device?: GpuInfo | null;
+  /** Post-benchmark effective routing for all four roles (SPEC-0012-R62). */
+  routing?: ComponentRoutingEntry[];
 };
 
 /**

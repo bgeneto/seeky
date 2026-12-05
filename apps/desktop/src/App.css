@@ -2367,6 +2367,44 @@ body.resizing {
   font-size: 11px;
 }
 
+.benchmark-routing-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+
+.routing-section,
+.gpu-list-section {
+  margin-bottom: 12px;
+}
+
+.routing-provider-id {
+  display: block;
+  color: var(--color-muted);
+  font-size: 10px;
+}
+
+.gpu-diagnostics-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gpu-diagnostics-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12px;
+}
+
 .diagnostics-note,
 .diagnostics-error {
   margin: 0 0 10px;

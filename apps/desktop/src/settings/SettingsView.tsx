@@ -40,7 +40,9 @@ import { noticesAreEmpty, noticesText } from "./notices.ts";
 import { packEntries } from "./packs.ts";
 import {
   benchmarkComponentChip,
+  benchmarkGpuLabel,
   benchmarkHeadline,
+  benchmarkRoutingLines,
   embedderWinnerLabels,
   policyOptions,
   selectedPolicy,
@@ -107,6 +109,8 @@ export function SettingsView({
   const packProgress =
     state.packProgress && downloadProgress(state.packProgress);
   const embedderWinners = embedderWinnerLabels(state.benchmarkReport);
+  const benchmarkGpu = benchmarkGpuLabel(state.benchmarkReport);
+  const benchmarkRouting = benchmarkRoutingLines(state.benchmarkReport);
   const [open, setOpen] = useState(false);
   // R42: every path is its last segment until one explicit action reveals it.
   const [pathsRevealed, setPathsRevealed] = useState(false);
@@ -390,36 +394,92 @@ export function SettingsView({
                         : t(headline.key);
                     })()}
               </div>
-              {embedderWinners !== null &&
-                state.benchmarkReport !== null &&
-                state.benchmarkReport.weighted_speedup > 0 && (
-                  <div className="muted">
-                    {t("settings.benchmark.embedderWinners", {
-                      query: t(embedderWinners.query),
-                      indexing: t(embedderWinners.indexing),
-                    })}
-                  </div>
-                )}
-              {state.benchmarkReport !== null &&
-                state.benchmarkReport.components.length > 0 && (
-                  <div className="muted">
-                    {state.benchmarkReport.components
-                      .filter(
-                        (entry) =>
-                          embedderWinners === null ||
-                          state.benchmarkReport?.weighted_speedup === 0 ||
-                          entry.component !== "embedder",
-                      )
-                      .map((entry) => {
-                        const chip = benchmarkComponentChip(entry);
-                        const name = t(chip.nameKey);
-                        return chip.pct !== undefined
-                          ? t(chip.statusKey, { name, pct: chip.pct })
-                          : t(chip.statusKey, { name });
-                      })
-                      .join(" · ")}
-                  </div>
-                )}
+              {benchmarkGpu !== null && (
+                <div className="muted">
+                  {t("settings.benchmark.gpuTested", { gpu: benchmarkGpu })}
+                </div>
+              )}
+              {benchmarkRouting.length > 0 ? (
+                <ul className="benchmark-routing-list">
+                  {benchmarkRouting.map((line) => {
+                    const role = t(line.roleKey);
+                    const speedSuffix =
+                      line.speedChip !== null
+                        ? (() => {
+                            const chip = line.speedChip;
+                            const name = t(chip.nameKey);
+                            return chip.pct !== undefined
+                              ? ` · ${t(chip.statusKey, { name, pct: chip.pct })}`
+                              : ` · ${t(chip.statusKey, { name })}`;
+                          })()
+                        : "";
+                    if (line.target !== null) {
+                      return (
+                        <li key={line.role} className="muted">
+                          {line.modelId !== null
+                            ? t("settings.benchmark.routingActive", {
+                                role,
+                                model: line.modelId,
+                                target: line.target,
+                              })
+                            : t("settings.benchmark.routingActiveNoModel", {
+                                role,
+                                target: line.target,
+                              })}
+                          {speedSuffix}
+                        </li>
+                      );
+                    }
+                    return (
+                      <li key={line.role} className="muted">
+                        {line.modelId !== null
+                          ? t("settings.benchmark.routingInactive", {
+                              role,
+                              model: line.modelId,
+                              status: t(line.statusKey),
+                            })
+                          : t("settings.benchmark.routingInactiveNoModel", {
+                              role,
+                              status: t(line.statusKey),
+                            })}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <>
+                  {embedderWinners !== null &&
+                    state.benchmarkReport !== null &&
+                    state.benchmarkReport.weighted_speedup > 0 && (
+                      <div className="muted">
+                        {t("settings.benchmark.embedderWinners", {
+                          query: t(embedderWinners.query),
+                          indexing: t(embedderWinners.indexing),
+                        })}
+                      </div>
+                    )}
+                  {state.benchmarkReport !== null &&
+                    state.benchmarkReport.components.length > 0 && (
+                      <div className="muted">
+                        {state.benchmarkReport.components
+                          .filter(
+                            (entry) =>
+                              embedderWinners === null ||
+                              state.benchmarkReport?.weighted_speedup === 0 ||
+                              entry.component !== "embedder",
+                          )
+                          .map((entry) => {
+                            const chip = benchmarkComponentChip(entry);
+                            const name = t(chip.nameKey);
+                            return chip.pct !== undefined
+                              ? t(chip.statusKey, { name, pct: chip.pct })
+                              : t(chip.statusKey, { name });
+                          })
+                          .join(" · ")}
+                      </div>
+                    )}
+                </>
+              )}
               {state.benchmarkError !== null && (
                 <div className="benchmark-error" role="alert">
                   {t(state.benchmarkError)}
@@ -1009,6 +1069,86 @@ export function SettingsView({
                   detail.rows.length === 0 && (
                     <p className="muted">{t("settings.provider.none")}</p>
                   )}
+                {detail.routing.length > 0 && (
+                  <section className="routing-section">
+                    <h4>{t("settings.diagnostics.routingTitle")}</h4>
+                    <table className="speed-table routing-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">
+                            {t("settings.diagnostics.routingRole")}
+                          </th>
+                          <th scope="col">
+                            {t("settings.diagnostics.routingStatus")}
+                          </th>
+                          <th scope="col">
+                            {t("settings.diagnostics.routingModel")}
+                          </th>
+                          <th scope="col">
+                            {t("settings.diagnostics.routingDevice")}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {detail.routing.map((row) => (
+                          <tr key={row.role}>
+                            <th scope="row">{t(row.roleKey)}</th>
+                            <td>
+                              <span className="pill">{t(row.statusKey)}</span>
+                            </td>
+                            <td>
+                              {row.model !== null ? (
+                                <code>{row.model}</code>
+                              ) : (
+                                t("common.status.notAvailable")
+                              )}
+                            </td>
+                            <td>
+                              {row.targetLabel !== null ? (
+                                <>
+                                  <span>{row.targetLabel}</span>
+                                  {row.providerId !== null && (
+                                    <code className="routing-provider-id">
+                                      {row.providerId}
+                                    </code>
+                                  )}
+                                </>
+                              ) : (
+                                t("common.status.notAvailable")
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </section>
+                )}
+                {detail.gpus.length > 0 && (
+                  <section className="gpu-list-section">
+                    <h4>{t("settings.diagnostics.gpusTitle")}</h4>
+                    <ul className="gpu-diagnostics-list">
+                      {detail.gpus.map((gpu) => (
+                        <li
+                          key={gpu.deviceIndex}
+                          className="gpu-diagnostics-row"
+                        >
+                          <code>
+                            {t("settings.diagnostics.gpu.index", {
+                              index: gpu.deviceIndex,
+                            })}
+                          </code>
+                          <span>{gpu.name}</span>
+                          <span className="pill">{t(gpu.classKey)}</span>
+                          {gpu.isDefaultWebGpu && (
+                            <span className="pill">
+                              {t("settings.diagnostics.gpu.defaultWebGpu")}
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
                 {detail.chosen.length > 0 && (
                   <ul className="chosen-list">
                     {detail.chosen.map((choice) => (

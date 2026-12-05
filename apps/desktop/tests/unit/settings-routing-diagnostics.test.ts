@@ -1,0 +1,314 @@
+// SPEC-0014 R103–R104: complete speed-test routing summary and Advanced
+// Diagnostics model/device routing + multi-GPU display.
+import assert from "node:assert/strict";
+import { afterEach, describe, test } from "node:test";
+import { createElement } from "react";
+import { act, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { createDesktopApi } from "../../src/api/desktop.ts";
+import type {
+  ComponentRoutingEntry,
+  GpuInfo,
+  ProviderBenchmarkReport,
+} from "../../src/api/types.ts";
+import en from "../../src/i18n/locales/en.json" with { type: "json" };
+import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
+import { createSettingsController } from "../../src/settings/controller.ts";
+import { SettingsView } from "../../src/settings/SettingsView.tsx";
+import {
+  defaultHealthView,
+  defaultStatus,
+  fakeDesktopTransport,
+  type FakeTransportOptions,
+} from "./desktop-fixtures.ts";
+import { CPU, diagnostics } from "./settings-fixtures.ts";
+import { renderLocalized, resetDom } from "../support/render.tsx";
+
+const WEBGPU = {
+  kind: "webgpu" as const,
+  supplier: "native" as const,
+  device_index: 0,
+};
+
+const RTX_3090: GpuInfo = {
+  vendor: "nvidia",
+  is_discrete: true,
+  device_index: 0,
+  device_name: "NVIDIA GeForce RTX 3090",
+  driver_version: null,
+};
+
+const INTEL_IGPU: GpuInfo = {
+  vendor: "intel",
+  is_discrete: false,
+  device_index: 1,
+  device_name: "Intel(R) UHD Graphics 770",
+  driver_version: null,
+};
+
+const SAMPLE_ROUTING: ComponentRoutingEntry[] = [
+  {
+    role: "query_embedding",
+    status: "active",
+    model_id: "bekko-a8m",
+    variant_id: "int8",
+    provider: CPU,
+    gpu_device: null,
+  },
+  {
+    role: "indexing_embedding",
+    status: "active",
+    model_id: "bekko-a8m",
+    variant_id: "int8",
+    provider: WEBGPU,
+    gpu_device: RTX_3090,
+  },
+  {
+    role: "reranking",
+    status: "disabled",
+    model_id: "hs-rerank-1",
+    variant_id: "int8",
+    provider: null,
+    gpu_device: null,
+  },
+  {
+    role: "ocr",
+    status: "ready",
+    model_id: "ppocrv6-tiny",
+    variant_id: "fp32",
+    provider: WEBGPU,
+    gpu_device: RTX_3090,
+  },
+];
+
+async function settle(): Promise<void> {
+  await act(async () => {
+    for (let step = 0; step < 12; step += 1) await Promise.resolve();
+  });
+}
+
+async function mountSettings(
+  locale: "en" | "pt" = "en",
+  options: FakeTransportOptions & {
+    benchmarkReport?: ProviderBenchmarkReport;
+  } = {},
+) {
+  const { benchmarkReport, ...transportOptions } = options;
+  const fake = fakeDesktopTransport(transportOptions);
+  const api = createDesktopApi(fake.transport);
+  if (benchmarkReport) {
+    api.benchmarkProviders = async () => benchmarkReport;
+  }
+  const controller = createSettingsController(api);
+  const status =
+    options.status ??
+    defaultStatus({
+      available_backends: ["cpu", "webgpu"],
+    });
+  const view = renderLocalized(
+    createElement(SettingsView, {
+      controller,
+      status,
+      health: defaultHealthView(),
+      preference: "system",
+      onPreference: () => undefined,
+      themePreference: "system",
+      onThemePreference: () => undefined,
+      probing: null,
+      onChoosePolicy: () => undefined,
+      onRefreshStatus: () => undefined,
+    }),
+    locale,
+  );
+  await settle();
+  return { view, controller };
+}
+
+describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", () => {
+  afterEach(() => {
+    resetDom();
+  });
+
+  // SPEC-0014-R103
+  test("speed_test_summary_shows_models_selected_targets_and_disabled_components", async () => {
+    const report: ProviderBenchmarkReport = {
+      winner: "web_gpu",
+      weighted_speedup: 3.4,
+      elapsed_ms: 900,
+      embedder_winners: { query: "cpu", indexing: "web_gpu" },
+      gpu_device: RTX_3090,
+      routing: SAMPLE_ROUTING,
+      components: [
+        {
+          component: "embedder",
+          weight: 0.8,
+          cpu: { median_ms: 340, samples: 5, capped: false },
+          webgpu: { median_ms: 100, samples: 5, capped: false },
+          speedup_ratio: 3.4,
+          winner: "web_gpu",
+          model_id: "bekko-a8m",
+        },
+        {
+          component: "ocr",
+          weight: 0.2,
+          cpu: { median_ms: 112, samples: 5, capped: false },
+          webgpu: { median_ms: 100, samples: 5, capped: false },
+          speedup_ratio: 1.12,
+          winner: "web_gpu",
+          model_id: "ppocrv6-tiny",
+        },
+      ],
+    };
+
+    const user = userEvent.setup();
+    await mountSettings("en", { benchmarkReport: report });
+
+    const button = screen.getByRole("button", {
+      name: en["settings.benchmark.action"],
+    });
+    await user.click(button);
+    await settle();
+
+    assert.ok(
+      screen.getByText(/GPU tested: NVIDIA GeForce RTX 3090 \(GPU #0\)/),
+      "tested GPU name and index must appear",
+    );
+    assert.ok(
+      screen.getByText(/Query embedding \(bekko-a8m\): CPU/),
+      "query embedding model and CPU target must appear",
+    );
+    assert.ok(
+      screen.getByText(
+        /Indexing embedding \(bekko-a8m\): WebGPU · NVIDIA GeForce RTX 3090/,
+      ),
+      "indexing embedding model and named GPU target must appear",
+    );
+    assert.ok(
+      screen.getByText(/Reranking \(hs-rerank-1\): Disabled/),
+      "disabled reranker must be stated concisely inline",
+    );
+    assert.ok(
+      screen.getByText(
+        /OCR \(ppocrv6-tiny\): WebGPU · NVIDIA GeForce RTX 3090/,
+      ),
+      "OCR model and GPU target must appear",
+    );
+  });
+
+  // SPEC-0014-R104
+  test("advanced_diagnostics_renders_all_four_roles_and_multi_gpu_list", async () => {
+    const user = userEvent.setup();
+    await mountSettings("en", {
+      providerDiagnostics: {
+        ...diagnostics([]),
+        gpus: [RTX_3090, INTEL_IGPU],
+        routing: SAMPLE_ROUTING,
+      },
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: /Advanced diagnostics/i }),
+    );
+    await settle();
+
+    const panel = document.getElementById("settings-diagnostics");
+    assert.ok(panel, "diagnostics panel must open");
+
+    const routingHeading = within(panel).getByText("Model & device routing");
+    assert.ok(routingHeading);
+    assert.ok(within(panel).getByText("Query embedding"));
+    assert.ok(within(panel).getByText("Indexing embedding"));
+    assert.ok(within(panel).getByText("Reranking"));
+    assert.ok(within(panel).getByText("OCR"));
+    assert.ok(within(panel).getAllByText("bekko-a8m · int8").length >= 2);
+    assert.ok(within(panel).getByText("hs-rerank-1 · int8"));
+    assert.ok(within(panel).getByText("ppocrv6-tiny · fp32"));
+
+    assert.ok(within(panel).getByText("Detected GPUs"));
+    assert.ok(within(panel).getByText("GPU #0"));
+    assert.ok(within(panel).getByText("NVIDIA GeForce RTX 3090"));
+    assert.ok(within(panel).getByText("Discrete"));
+    assert.ok(within(panel).getByText("Selected for WebGPU"));
+    assert.ok(within(panel).getByText("GPU #1"));
+    assert.ok(within(panel).getByText("Intel(R) UHD Graphics 770"));
+    assert.ok(within(panel).getByText("Integrated"));
+  });
+
+  // SPEC-0014-R104
+  test("advanced_diagnostics_reports_disabled_reranker_and_ocr_explicitly", async () => {
+    const user = userEvent.setup();
+    await mountSettings("en", {
+      providerDiagnostics: {
+        ...diagnostics([]),
+        gpus: [],
+        routing: [
+          SAMPLE_ROUTING[0],
+          SAMPLE_ROUTING[1],
+          {
+            role: "reranking",
+            status: "not_installed",
+            model_id: null,
+            variant_id: null,
+            provider: null,
+            gpu_device: null,
+          },
+          {
+            role: "ocr",
+            status: "disabled",
+            model_id: "ppocrv6-tiny",
+            variant_id: "fp32",
+            provider: null,
+            gpu_device: null,
+          },
+        ],
+      },
+    });
+
+    await user.click(
+      screen.getByRole("button", { name: /Advanced diagnostics/i }),
+    );
+    await settle();
+
+    const panel = document.getElementById("settings-diagnostics");
+    assert.ok(panel);
+    assert.ok(within(panel).getByText("Not installed"));
+    assert.ok(within(panel).getByText("Disabled"));
+  });
+
+  // SPEC-0014-R103, SPEC-0014-R104
+  test("provider_routing_labels_match_en_and_pt_catalogs", () => {
+    const requiredKeys = [
+      "settings.diagnostics.routingTitle",
+      "settings.diagnostics.routingRole",
+      "settings.diagnostics.routingStatus",
+      "settings.diagnostics.routingModel",
+      "settings.diagnostics.routingDevice",
+      "settings.diagnostics.role.queryEmbedding",
+      "settings.diagnostics.role.indexingEmbedding",
+      "settings.diagnostics.role.reranking",
+      "settings.diagnostics.role.ocr",
+      "settings.diagnostics.status.active",
+      "settings.diagnostics.status.ready",
+      "settings.diagnostics.status.disabled",
+      "settings.diagnostics.status.notInstalled",
+      "settings.diagnostics.gpusTitle",
+      "settings.diagnostics.gpu.discrete",
+      "settings.diagnostics.gpu.integrated",
+      "settings.diagnostics.gpu.defaultWebGpu",
+      "settings.diagnostics.gpu.index",
+      "settings.benchmark.gpuTested",
+      "settings.benchmark.routingActive",
+      "settings.benchmark.routingActiveNoModel",
+      "settings.benchmark.routingInactive",
+      "settings.benchmark.routingInactiveNoModel",
+    ] as const;
+
+    for (const key of requiredKeys) {
+      assert.equal(typeof en[key], "string", `missing en key ${key}`);
+      assert.equal(typeof pt[key], "string", `missing pt key ${key}`);
+      assert.ok(en[key].length > 0, `empty en key ${key}`);
+      assert.ok(pt[key].length > 0, `empty pt key ${key}`);
+    }
+  });
+});

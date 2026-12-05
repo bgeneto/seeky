@@ -904,11 +904,21 @@ export function createSettingsController(
     try {
       const report = await api.benchmarkProviders();
       if (!stopped) {
+        const updatedDiagnostics =
+          state.diagnostics !== null &&
+          report.routing !== undefined &&
+          report.routing.length > 0
+            ? {
+                ...state.diagnostics,
+                routing: report.routing,
+              }
+            : state.diagnostics;
         publish({
           ...state,
           benchmarkRunning: false,
           benchmarkReport: report,
           benchmarkError: null,
+          diagnostics: updatedDiagnostics,
         });
       }
     } catch (error) {

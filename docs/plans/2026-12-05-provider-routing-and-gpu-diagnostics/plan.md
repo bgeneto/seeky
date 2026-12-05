@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.1: update TypeScript API types (`apps/desktop/src/api/types.ts`) and pure view-model projections (`apps/desktop/src/settings/providers.ts`, `apps/desktop/src/settings/diagnostics.ts`).
+- **Next:** S3.3: run the full green verification suite (`AGENTS.md` §5), queue manual desktop check, update `CHANGELOG.md`, and mark plan done.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check && python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** Pre-existing uncommitted modifications exist in the workspace on `main` (6 files); stage only this plan's files on each commit.
@@ -97,8 +97,8 @@ Clicking **Test speed (CPU vs GPU)** in Settings and opening **Settings > Advanc
 
 ### Wave 3 — Desktop UI (Speed test summary + Advanced diagnostics) & i18n
 
-- [ ] S3.1 Update TypeScript API types (`apps/desktop/src/api/types.ts`) and pure view-model projections (`apps/desktop/src/settings/providers.ts`, `apps/desktop/src/settings/diagnostics.ts`) for per-role routing, multi-GPU display, and enriched speed-test breakdown.
-- [ ] S3.2 Update `apps/desktop/src/settings/SettingsView.tsx`, stylesheets, and `en.json` / `pt.json` catalogs to render the complete speed-test breakdown (model IDs, CPU vs named GPU selection, disabled/not-installed components) and the **Model & device routing** and **Detected GPUs** sections in **Settings > Advanced diagnostics**.
+- [x] S3.1 Update TypeScript API types (`apps/desktop/src/api/types.ts`) and pure view-model projections (`apps/desktop/src/settings/providers.ts`, `apps/desktop/src/settings/diagnostics.ts`) for per-role routing, multi-GPU display, and enriched speed-test breakdown.
+- [x] S3.2 Update `apps/desktop/src/settings/SettingsView.tsx`, stylesheets, and `en.json` / `pt.json` catalogs to render the complete speed-test breakdown (model IDs, CPU vs named GPU selection, disabled/not-installed components) and the **Model & device routing** and **Detected GPUs** sections in **Settings > Advanced diagnostics**.
 - [ ] S3.3 Queue manual desktop verification (both themes × en/pt, single- and multi-GPU display, speed-test click) in `docs/plans/maintainer-queue.md` and run the full green suite (`AGENTS.md` §5).
 
 **Acceptance:** Clicking **Test speed (CPU vs GPU)** clearly shows every component's model, its speed result or disabled/not-installed state, and whether it runs on CPU or a named GPU; **Settings > Advanced diagnostics** shows all four roles (Query embedding, Indexing embedding, Reranking, OCR), their status, model ID, target device (CPU or specific GPU), and all detected GPUs on multi-GPU machines; `npm run build`, `test:unit`, `theme:check`, `i18n:check`, and `cargo test --workspace` all pass.
@@ -147,6 +147,7 @@ Clicking **Test speed (CPU vs GPU)** in Settings and opening **Settings > Advanc
 
 ## Log
 
+- 2026-12-05: S3.1 & S3.2 completed — TypeScript types, pure view models, speed-test inline per-role routing summary, Advanced Diagnostics Model & device routing table + Detected GPUs list, en/pt catalogs, CSS, and 4 unit tests passing; SPEC-0014-R103/R104 Implemented.
 - 2026-12-05: S2.3 completed — `ProviderDiagnosticsView` exposes `gpus` and `routing`; startup/Copy diagnostics include GPU names; 5/5 `seeky-desktop` diagnostics tests passing.
 - 2026-12-05: S2.2 completed — `ProviderBenchmarkReport` carries per-component `model_id`, tested `gpu_device`, and post-benchmark `routing`; SPEC-0012-R62 Implemented.
 - 2026-12-05: S2.1 completed — `Engine::component_routing()` reports all 4 roles (Active/Ready/Disabled/NotInstalled, model ID, variant, effective provider, resolved GPU) with 2 unit tests passing.
