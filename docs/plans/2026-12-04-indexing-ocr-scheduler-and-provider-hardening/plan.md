@@ -1,6 +1,6 @@
 # Indexing, OCR, scheduler, and provider speed-test hardening
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** antigravity
 - **Approved:** maintainer, 2026-12-04
 - **Updated:** 2026-12-04
@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** none — all 17 steps across Waves 1–4 implemented; running full `AGENTS.md` §5 verification suite before marking `Status: done`.
+- **Next:** none — all 17 steps across Waves 1–4 complete and verified against the full `AGENTS.md` §5 suite.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** written against `main` at `79f437b7` after PR #175 (`fix/pre-release-2026-12-04`) and PR #178 (`plan/2026-12-04-indexing-ocr-and-provider-speed`) both landed. Zero regressions from PR #175 were found. Every file:line reference below was verified at `79f437b7`. Keep steps small (one green commit per step) and write failing-first tests before each fix.
@@ -177,3 +177,4 @@ Public contracts (`AGENTS.md` §4.2) and compatibility:
 - 2026-12-04 — antigravity — S4.2 done: switched `benchmark.rs` probe timing to microseconds (`measure_median_us`), linearly interpolated `percentile()` so 3-sample probes include `samples[2]` in `p75`, counted `measure_ocr_probe`'s validation run as warmup 1, and capped overall `ProviderBenchmarkReport.winner` so it never headlines `WebGpu` when zero components won `WebGpu`; verified with `sub_millisecond_probe_does_not_truncate_to_zero_ms`, `three_sample_percentile_includes_upper_sample_in_p75`, and `overall_winner_is_not_webgpu_when_all_components_tie`.
 - 2026-12-04 — antigravity — S4.3 done: restricted `IndexControl::set_mode` rebuild hook to actual `FullSpeed` transitions (never `Paused` or `Default <-> Paused`), gated `set_use_gpu_for_background_indexing` OCR reload on `changed`, added `benchmark_lock` single-flight guard to `benchmark_providers()`, and held `benchmark_guard` until after cached sessions are rebuilt; verified with `pause_mode_does_not_reload_ocr_or_wake_lanes`.
 - 2026-12-04 — antigravity — S4.4 done: used `Math.max(pending, in_flight)` in `statusBarView` so the footer never renders `"0 remaining"` / `"0 files left"` while the last file is in flight, and aligned `ocrPages` bounds (`1 <= page <= total_pages`) with `laneActivityView`; verified with `status_bar_counts_in_flight_file_instead_of_zero_remaining` and all 471 frontend unit tests. Wave 4 complete.
+- 2026-12-04 — antigravity — plan done: full `AGENTS.md` §5 suite green (`cargo fmt --all --check`, `clippy --workspace --all-targets` with and without `hw-tests`, `cargo test --workspace -j 4`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, Python unittests, and desktop `build`/`format:check`/`theme:check`/`i18n:check`/471 unit tests).
