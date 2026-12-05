@@ -470,6 +470,8 @@ fn discrete_gpu_profile() -> HardwareProfile {
             vendor: GpuVendor::Amd,
             is_discrete: true,
             device_index: 1,
+            device_name: None,
+            driver_version: None,
         }],
     )
 }
@@ -594,6 +596,8 @@ fn a_discrete_gpu_is_offered_webgpu_at_most_once() {
             vendor: GpuVendor::Nvidia,
             is_discrete: true,
             device_index: 0,
+            device_name: None,
+            driver_version: None,
         }],
     );
     let detected = layer.detect(Arc::new(StaticProbe { profile }));
@@ -762,6 +766,8 @@ fn webgpu_reports_not_provisioned_until_the_plugin_is_configured() {
             vendor: GpuVendor::Intel,
             is_discrete: false,
             device_index: 0,
+            device_name: None,
+            driver_version: None,
         }],
     );
     let absent = WebGpuLoader { library: None };

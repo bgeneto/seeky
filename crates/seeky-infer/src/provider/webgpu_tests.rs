@@ -36,6 +36,8 @@ fn discrete_gpu() -> GpuInfo {
         vendor: GpuVendor::Intel,
         is_discrete: true,
         device_index: 0,
+        device_name: None,
+        driver_version: None,
     }
 }
 

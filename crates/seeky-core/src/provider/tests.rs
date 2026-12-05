@@ -205,6 +205,8 @@ fn hardware_profile_reports_partial_probes() {
             vendor: GpuVendor::Nvidia,
             is_discrete: true,
             device_index: 1,
+            device_name: None,
+            driver_version: None,
         }],
         vec![NpuInfo {
             vendor: NpuVendor::Intel,
@@ -1096,6 +1098,8 @@ fn every_event() -> Vec<ProviderEvent> {
             vendor: GpuVendor::Nvidia,
             is_discrete: true,
             device_index: 0,
+            device_name: None,
+            driver_version: None,
         }],
         Vec::new(),
     );
@@ -1432,4 +1436,52 @@ fn overall_winner_is_not_webgpu_when_all_components_tie() {
         BenchmarkWinner::WebGpu,
         "overall report must not headline WebGpu when zero components won WebGpu"
     );
+}
+
+// SPEC-0012-R61
+#[test]
+fn gpu_info_deserializes_without_optional_name_and_driver() {
+    let legacy = r#"{"vendor":"nvidia","is_discrete":true,"device_index":0}"#;
+    let parsed: GpuInfo = serde_json::from_str(legacy).expect("legacy GpuInfo");
+    assert_eq!(parsed.vendor, GpuVendor::Nvidia);
+    assert!(parsed.is_discrete);
+    assert_eq!(parsed.device_index, 0);
+    assert_eq!(parsed.device_name, None);
+    assert_eq!(parsed.driver_version, None);
+
+    let named = GpuInfo {
+        vendor: GpuVendor::Nvidia,
+        is_discrete: true,
+        device_index: 0,
+        device_name: Some("NVIDIA GeForce RTX 3090".to_string()),
+        driver_version: Some("566.36".to_string()),
+    };
+    let roundtrip: GpuInfo =
+        serde_json::from_str(&serde_json::to_string(&named).expect("serialize"))
+            .expect("deserialize");
+    assert_eq!(roundtrip, named);
+}
+
+// SPEC-0012-R62
+#[test]
+fn benchmark_report_deserializes_legacy_payload_without_routing() {
+    let legacy = r#"{
+        "winner":"web_gpu",
+        "weighted_speedup":2.5,
+        "components":[{
+            "component":"embedder",
+            "weight":1.0,
+            "cpu":{"median_ms":100.0,"samples":5,"capped":false},
+            "webgpu":{"median_ms":40.0,"samples":5,"capped":false},
+            "speedup_ratio":2.5,
+            "winner":"web_gpu"
+        }],
+        "elapsed_ms":500
+    }"#;
+    let parsed: ProviderBenchmarkReport =
+        serde_json::from_str(legacy).expect("legacy ProviderBenchmarkReport");
+    assert_eq!(parsed.winner, BenchmarkWinner::WebGpu);
+    assert_eq!(parsed.gpu_device, None);
+    assert!(parsed.routing.is_empty());
+    assert_eq!(parsed.components[0].model_id, None);
 }

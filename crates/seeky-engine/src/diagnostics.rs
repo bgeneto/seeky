@@ -784,6 +784,7 @@ mod tests {
                     speedup_ratio: Some(100.0 / 75.0),
                     winner: BenchmarkWinner::WebGpu,
                     ocr_lines: None,
+                    model_id: None,
                 },
                 ComponentBenchmarkResult {
                     component: BenchmarkComponentKind::Ocr,
@@ -798,6 +799,7 @@ mod tests {
                     speedup_ratio: None,
                     winner: BenchmarkWinner::Cpu,
                     ocr_lines: Some(24),
+                    model_id: None,
                 },
             ],
             elapsed_ms: 1_234,
@@ -805,6 +807,8 @@ mod tests {
                 query: BenchmarkWinner::Cpu,
                 indexing: BenchmarkWinner::WebGpu,
             }),
+            gpu_device: None,
+            routing: Vec::new(),
         };
         let events = capture(|| benchmark_report(&report));
         let logged = named(&events, "provider.speed_test");

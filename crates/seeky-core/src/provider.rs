@@ -129,6 +129,12 @@ pub struct GpuInfo {
     pub is_discrete: bool,
     /// Index distinguishing several GPUs of one kind; `0` for the first.
     pub device_index: u8,
+    /// Public adapter name (for example `"NVIDIA GeForce RTX 3090"`), when reported by the OS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    /// Driver version string where the platform reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver_version: Option<String>,
 }
 
 /// AC-or-battery state (ADR-0025 item 3, SPEC-0012-R9).
@@ -813,6 +819,56 @@ impl ProviderEventSink for NoopProviderEventSink {
     fn on_provider_event(&self, _event: &ProviderEvent) {}
 }
 
+/// Logical neural component and workload role reported in diagnostics (SPEC-0012-R62).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentRole {
+    /// Text embedding for live search queries.
+    QueryEmbedding,
+    /// Text embedding for background document indexing.
+    IndexingEmbedding,
+    /// Cross-encoder reranker for search queries.
+    Reranking,
+    /// Optical character recognition for scanned documents and images.
+    Ocr,
+}
+
+/// Effective lifecycle status of a neural component role (SPEC-0012-R62).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentStatus {
+    /// Session is currently loaded and serving.
+    Active,
+    /// Enabled and installed; will load lazily with the reported provider.
+    Ready,
+    /// Installed or available, but disabled by user setting.
+    Disabled,
+    /// Optional asset pack or model is not installed.
+    NotInstalled,
+}
+
+/// Complete, path-free routing entry for one neural component role (SPEC-0012-R62).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentRoutingEntry {
+    /// Logical role (`query_embedding`, `indexing_embedding`, `reranking`, `ocr`).
+    pub role: ComponentRole,
+    /// Whether the role is active, ready, disabled, or not installed.
+    pub status: ComponentStatus,
+    /// Model identifier when installed (for example `"bekko-a8m"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    /// Variant identifier when installed (for example `"int8"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_id: Option<String>,
+    /// Effective execution provider (`cpu/native/0`, `webgpu/native/0`, etc.), when enabled & installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderId>,
+    /// Resolved physical GPU metadata when `provider` targets a GPU and the OS reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_device: Option<GpuInfo>,
+}
+
 /// One component benchmarked in the quick CPU-vs-WebGPU speed check.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -927,6 +983,9 @@ pub struct ComponentBenchmarkResult {
     /// every other component and when OCR did not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_lines: Option<u32>,
+    /// Model identifier tested for this component, when known (SPEC-0012-R62).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
 }
 
 /// Result of the quick CPU vs WebGPU speed check.
@@ -948,6 +1007,12 @@ pub struct ProviderBenchmarkReport {
     /// Measured winners for the text embedder's two separate workloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedder_winners: Option<EmbedderWorkloadWinners>,
+    /// Physical GPU device tested by WebGPU, when detected (SPEC-0012-R62).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_device: Option<GpuInfo>,
+    /// Post-benchmark effective routing for all four roles (SPEC-0012-R62).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routing: Vec<ComponentRoutingEntry>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1004,6 +1069,7 @@ pub fn summarize_provider_benchmark(
             speedup_ratio,
             winner,
             ocr_lines: None,
+            model_id: None,
         });
     }
 
@@ -1031,6 +1097,8 @@ pub fn summarize_provider_benchmark(
         components,
         elapsed_ms,
         embedder_winners: None,
+        gpu_device: None,
+        routing: Vec::new(),
     }
 }
 

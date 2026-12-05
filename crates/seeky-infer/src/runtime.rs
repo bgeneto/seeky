@@ -3071,6 +3071,8 @@ mod tests {
                 vendor: seeky_core::GpuVendor::Amd,
                 is_discrete: true,
                 device_index: 0,
+                device_name: None,
+                driver_version: None,
             }])
         }
 
@@ -3115,6 +3117,8 @@ mod tests {
                 vendor: seeky_core::GpuVendor::Amd,
                 is_discrete: true,
                 device_index: 0,
+                device_name: None,
+                driver_version: None,
             }],
             power: seeky_core::PowerState::Ac,
             probed: seeky_core::ProbeCompleteness::Complete,
