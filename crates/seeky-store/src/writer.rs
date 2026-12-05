@@ -173,6 +173,16 @@ pub enum WriteCommand {
     },
     /// Replay outbox rows to every external instance (SPEC-0006-R17).
     ReplayOutbox,
+    /// One bounded embedding-cache sweep batch (SPEC-0007-R51, ADR-0065):
+    /// advance the one-time backfill, or settle at most `limit` orphan
+    /// records orphaned at or before `older_than_secs` (Unix seconds),
+    /// deleting each cache row nothing references.
+    SweepCacheOrphans {
+        /// Grace cut-off in Unix seconds: `now - grace`.
+        older_than_secs: i64,
+        /// Most orphan records (or backfilled cache rows) per batch.
+        limit: u32,
+    },
     /// Delete the files of one root that are not in `keep`.
     PruneMissing {
         /// Root identifier.
@@ -1013,6 +1023,19 @@ fn apply_one(
             Ok(())
         }
         WriteCommand::SetRootWatching { id, enabled } => db::set_root_watching(conn, id, *enabled),
+        WriteCommand::SweepCacheOrphans {
+            older_than_secs,
+            limit,
+        } => {
+            let outcome = crate::cache_orphans::sweep(conn, *older_than_secs, *limit)?;
+            tracing::debug!(
+                pruned = outcome.pruned,
+                settled = outcome.settled,
+                backfilled = outcome.backfilled,
+                "embedding cache sweep"
+            );
+            Ok(())
+        }
         WriteCommand::PruneMissing { root_id, keep } => {
             delta.queue_changed = true;
             prune_missing(conn, root_id, keep, touched, touched_vectors, outbox, delta)
@@ -1616,7 +1639,8 @@ fn all_vector_instances(conn: &Connection) -> Result<Vec<i64>> {
 }
 
 /// Remove unshared `embedding_cache` rows that were referenced only by the
-/// vector entries deleted during `RemoveRoot`.
+/// vector entries deleted during `RemoveRoot`, and the matching orphan
+/// records (ADR-0065 decision 4). Each key is one indexed reference check.
 fn prune_removed_embedding_cache(
     conn: &Connection,
     removed_embed_keys: &[(i64, Vec<u8>)],
@@ -1643,28 +1667,7 @@ fn prune_removed_embedding_cache(
             instance_spaces.insert(id, space_key);
         }
     }
-    let mut surviving: std::collections::HashSet<(String, Vec<u8>)> =
-        std::collections::HashSet::new();
-    {
-        let mut statement = conn
-            .prepare_cached("SELECT instance_id, embed_key FROM vector_entries")
-            .map_err(sqlite_to_store_error)?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })
-            .map_err(sqlite_to_store_error)?;
-        for row in rows {
-            let (instance_id, embed_key) = row.map_err(sqlite_to_store_error)?;
-            if let Some(space_key) = instance_spaces.get(&instance_id) {
-                surviving.insert((space_key.clone(), embed_key));
-            }
-        }
-    }
     let mut seen: std::collections::HashSet<(&str, &[u8])> = std::collections::HashSet::new();
-    let mut delete = conn
-        .prepare_cached("DELETE FROM embedding_cache WHERE space_key = ?1 AND embed_key = ?2")
-        .map_err(sqlite_to_store_error)?;
     for (instance_id, embed_key) in removed_embed_keys {
         let Some(space_key) = instance_spaces.get(instance_id) else {
             continue;
@@ -1672,11 +1675,8 @@ fn prune_removed_embedding_cache(
         if !seen.insert((space_key.as_str(), embed_key.as_slice())) {
             continue;
         }
-        if !surviving.contains(&(space_key.clone(), embed_key.clone())) {
-            delete
-                .execute(params![space_key, embed_key])
-                .map_err(sqlite_to_store_error)?;
-        }
+        crate::cache_orphans::prune_if_unreferenced(conn, space_key, embed_key)?;
+        crate::cache_orphans::forget(conn, space_key, embed_key)?;
     }
     Ok(())
 }

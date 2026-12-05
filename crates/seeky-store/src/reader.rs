@@ -513,6 +513,17 @@ impl ReadSnapshot {
         })
     }
 
+    /// Whether a `SweepCacheOrphans` batch at `older_than_secs` would do any
+    /// work: the one-time backfill is unfinished or an orphan record is due
+    /// (SPEC-0007-R51).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn cache_sweep_pending(&self, older_than_secs: i64) -> Result<bool> {
+        self.with(|connection| crate::cache_orphans::pending(connection, older_than_secs))
+    }
+
     /// Files of one root that are the path or live under it.
     ///
     /// # Errors
