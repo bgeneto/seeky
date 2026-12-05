@@ -669,8 +669,14 @@ function ocrPages(
 ): { page: number; total: number } | null {
   if (!activity || activity.stage !== "ocr") return null;
   const { page, total_pages } = activity;
-  if (!Number.isInteger(page) || page < 0) return null;
-  if (!Number.isInteger(total_pages) || total_pages <= 0) return null;
+  if (!Number.isInteger(page) || page < 1) return null;
+  if (
+    !Number.isInteger(total_pages) ||
+    total_pages <= 0 ||
+    page > total_pages
+  ) {
+    return null;
+  }
   return { page, total: total_pages };
 }
 
@@ -819,7 +825,7 @@ export function statusBarView(input: StatusBarInput): StatusBarView {
   // (4) The fast lane: pending or in flight, its own remaining count.
   const fast = laneOf(status, "fast");
   if (fast !== null && (count(fast.pending) > 0 || count(fast.in_flight) > 0)) {
-    const remaining = count(fast.pending);
+    const remaining = Math.max(count(fast.pending), count(fast.in_flight));
     return {
       state: "fast",
       dot: "busy",
@@ -834,7 +840,10 @@ export function statusBarView(input: StatusBarInput): StatusBarView {
   const semantic = laneOf(status, "semantic");
   const pages = ocrPages(semantic?.activity);
   if (semantic !== null && pages !== null) {
-    const remaining = count(semantic.pending);
+    const remaining = Math.max(
+      count(semantic.pending),
+      count(semantic.in_flight),
+    );
     const ratio = coverageRatio(input.coverage);
     return {
       state: "ocr",
@@ -856,7 +865,10 @@ export function statusBarView(input: StatusBarInput): StatusBarView {
     semantic !== null &&
     (count(semantic.pending) > 0 || count(semantic.in_flight) > 0)
   ) {
-    const remaining = count(semantic.pending);
+    const remaining = Math.max(
+      count(semantic.pending),
+      count(semantic.in_flight),
+    );
     const ratio = coverageRatio(input.coverage);
     const percent = ratio === null ? null : displayRatio(ratio);
     return {

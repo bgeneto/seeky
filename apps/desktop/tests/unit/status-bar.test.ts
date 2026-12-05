@@ -587,4 +587,63 @@ describe("status bar (SPEC-0014-R101)", () => {
     assert.equal(inflated.percent, 1);
     assert.equal(barText(inflated), "Embedding · 100% (2 files left)");
   });
+
+  test("status_bar_counts_in_flight_file_instead_of_zero_remaining", () => {
+    const fast = statusBarView(
+      barInput({
+        status: sampleIndexStatus({
+          lanes: [lane({ lane: "fast", pending: 0, in_flight: 1 })],
+        }),
+      }),
+    );
+    assert.equal(fast.state, "fast");
+    assert.equal(fast.values.count, 1);
+    assert.doesNotMatch(barText(fast), /\b0\b/);
+
+    const ocr = statusBarView(
+      barInput({
+        status: sampleIndexStatus({
+          lanes: [
+            lane({
+              lane: "semantic",
+              pending: 0,
+              in_flight: 1,
+              activity: { stage: "ocr", page: 2, total_pages: 5 },
+            }),
+          ],
+        }),
+      }),
+    );
+    assert.equal(ocr.state, "ocr");
+    assert.equal(ocr.values.count, 1);
+
+    const embedding = statusBarView(
+      barInput({
+        status: sampleIndexStatus({
+          lanes: [lane({ lane: "semantic", pending: 0, in_flight: 1 })],
+        }),
+        coverage: [],
+      }),
+    );
+    assert.equal(embedding.state, "embedding");
+    assert.equal(embedding.values.count, 1);
+    assert.equal(barText(embedding), "Embedding · 1 file left");
+
+    // Out-of-bounds OCR page (0 or > total_pages) must fall through to embedding.
+    const badOcr = statusBarView(
+      barInput({
+        status: sampleIndexStatus({
+          lanes: [
+            lane({
+              lane: "semantic",
+              pending: 1,
+              in_flight: 1,
+              activity: { stage: "ocr", page: 0, total_pages: 5 },
+            }),
+          ],
+        }),
+      }),
+    );
+    assert.equal(badOcr.state, "embedding");
+  });
 });
