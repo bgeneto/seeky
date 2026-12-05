@@ -14,11 +14,10 @@
 
 ## Current state
 
-- **Next:** S2.3 — user docs in en and pt: D1 200 MB, D2 350 MB, unsigned
-  artifacts, and the supported systems (Windows 10/11 x64, macOS 12
-  arm64/x64, Ubuntu 24.04+).
-- **Work in progress:** none. The release tool knows four targets and six
-  artifacts; the Windows ARM64 path is gone end to end.
+- **Next:** S2.4 — remove the signing, clean-VM, and glibc rows from
+  `maintainer-queue.md` and close the AppImage row as resolved by ADR-0062.
+- **Work in progress:** none. Both user-doc locales state the new budgets, the
+  unsigned artifacts, and the supported systems.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
   and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
@@ -229,7 +228,7 @@ wave.
   and env, and the conditional matrix block. Rewrite the Linux comment so it
   states Ubuntu 24.04 as the declared minimum and keeps the 24.04 runner
   (ADR-0063).
-- [ ] S2.3 User docs, both locales: `docs/user/getting-started.md` (en, line 86)
+- [x] S2.3 User docs, both locales: `docs/user/getting-started.md` (en, line 86)
   and `docs/user/pt/getting-started.md` (pt, line 96) state installer ≤ 200 MB;
   correct the stale first-run download figure to the locked 350 MB (ADR-0037);
   state that 1.0 artifacts are unsigned and what the OS will ask the user; state
@@ -446,3 +445,7 @@ maintainer:
   `Target` catalog, the fixture maps, and the matrix/record counts; the
   `linux-x86_64` minimum is `ubuntu-24.04`. 90 release-tool tests green. Next:
   S2.3.
+- 2026-12-04 — deepseek-ultrafast — S2.3: en/pt getting-started state D1 200 MB,
+  D2 350 MB, unsigned artifacts, and the supported systems (Windows 10 1809 x64,
+  macOS 12 arm64/x64, Ubuntu 24.04+); the ARM64 rows, the signed-installer
+  claims, and the privacy uninstall sentence are corrected. Next: S2.4.
