@@ -14,12 +14,12 @@
 
 ## Current state
 
-- **Next:** S1.2: schema step 10 (`embedding_cache_orphans`, its age index,
-  `idx_vector_entries_embed_key`) with the upgrade test; add the SPEC-0006
-  §6.1 row for `schema_upgrade_adds_cache_orphans_and_embed_key_index` in the
-  same commit (the spec-tests check enforces it once the row exists).
+- **Next:** S1.3: record orphans in `delete_unit_vectors_tracked` for every
+  non-`RemoveRoot` caller (file delete, re-chunk via `commit_file`, OCR page
+  replacement via `delete_unit_vectors`); tests in
+  `crates/seeky-store/tests/cache_orphans.rs`.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-store --test embedding_cache && cargo test -p seeky-engine --test embedding_cache`
+- **Verify before continuing:** `cargo test -p seeky-store --test cache_orphans --test embedding_cache`
 - **Notes for the next agent:** Read the "Context" evidence first; the live
   watcher never emits `ChangeKind::Renamed` today, so the R23 test
   (`rename_keeps_vectors`) only covers the scheduler's synthetic path. Before
@@ -244,7 +244,7 @@ S5 (search latency while sweeping); `cargo test --workspace`.
 
 - [x] S1.1 Write ADR-0065 and the SPEC-0006 / SPEC-0007 (R51, R52, R23
   tests) amendments with their §6.1 test names; get them accepted (ADR-0029)
-- [ ] S1.2 Schema step: `embedding_cache_orphans` and
+- [x] S1.2 Schema step: `embedding_cache_orphans` and
   `idx_vector_entries_embed_key`; upgrade and idempotence tests
 - [ ] S1.3 Record orphans on every non-`RemoveRoot` vector-entry delete (file
   delete, re-chunk, OCR page replacement via `delete_unit_vectors`) in the
@@ -426,3 +426,4 @@ pre-churn size.
   pending-job rules, backfill grace preservation, `user_version` rollback
   correction, and cross-root folder moves explicitly out of scope.
 - 2026-12-05 — llm:claude-opus-5-5 — approved by the maintainer; took ownership on `plan/2026-12-05-deleted-file-cache-and-rename-reuse`; S1.1: ADR-0065, SPEC-0006 v0.10 (schema step 10), SPEC-0007 v0.15 (R51, R52, R23 Partially implemented per D1).
+- 2026-12-05 — llm:claude-opus-5-5 — S1.2: schema step 10 (v9 → v10) with `schema_upgrade_adds_cache_orphans_and_embed_key_index`.

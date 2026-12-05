@@ -977,6 +977,7 @@ tests in `crates/seeky-store/tests/` and say so in their doc comment.
 | `file_coverage_round_trips_and_segment_merges`, `v5_binary_refuses_a_v6_store` | integration / unit | R2, R3, R6 (v0.7 step 6) |
 | `hot_queries_use_covering_indexes_not_full_table_scans` | integration | R3 (v0.8 step 7) |
 | `ready_window_index_exists_on_new_and_upgraded_stores` | integration | R2, R3 (v0.9 step 9; SPEC-0007-R48) |
+| `schema_upgrade_adds_cache_orphans_and_embed_key_index` | integration | R2, R3 (v0.10 step 10; SPEC-0007-R51) |
 | `migration_demotes_escalated_ocr_rows_and_keeps_model_retries`, `ocr_backfill_repair_is_idempotent`, `previous_schema_upgrades_through_the_ocr_backfill_step` | integration | R2, R3 (v0.8 step 8; SPEC-0007-R47) |
 
 Concurrency tests synchronize with barriers and channels, never sleeps

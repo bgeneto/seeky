@@ -41,8 +41,12 @@ pub(crate) const OCR_BACKFILL_SCHEMA: u32 = 8;
 /// ready window seeks per stored priority and trigger (SPEC-0007-R48).
 pub(crate) const READY_TRIGGER_INDEX_SCHEMA: u32 = 9;
 
+/// `user_version` at which `embedding_cache_orphans` and
+/// `idx_vector_entries_embed_key` exist (SPEC-0007-R51, ADR-0065).
+pub(crate) const CACHE_ORPHANS_SCHEMA: u32 = 10;
+
 /// Newest schema version this build writes.
-pub(crate) const LATEST_SCHEMA: u32 = READY_TRIGGER_INDEX_SCHEMA;
+pub(crate) const LATEST_SCHEMA: u32 = CACHE_ORPHANS_SCHEMA;
 
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
@@ -578,6 +582,7 @@ pub(crate) fn create_latest_schema(
         migrate_v6_to_v7(conn)?;
         migrate_v7_to_v8(conn)?;
         migrate_v8_to_v9(conn)?;
+        migrate_v9_to_v10(conn)?;
         set_user_version(conn, LATEST_SCHEMA)?;
         bootstrap(conn, defaults)?;
         Ok(())
@@ -646,6 +651,11 @@ pub(crate) const MIGRATIONS: &[MigrationStep] = &[
         from: OCR_BACKFILL_SCHEMA,
         to: READY_TRIGGER_INDEX_SCHEMA,
         apply: migrate_v8_to_v9,
+    },
+    MigrationStep {
+        from: READY_TRIGGER_INDEX_SCHEMA,
+        to: CACHE_ORPHANS_SCHEMA,
+        apply: migrate_v9_to_v10,
     },
 ];
 
@@ -720,6 +730,29 @@ fn migrate_v8_to_v9(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_READY_TRIGGER_INDEX)
         .map_err(sqlite_to_store_error)
 }
+
+/// Migration v9 -> v10: the embedding-cache orphan record and the index that
+/// makes its reference check a seek (SPEC-0007-R51, ADR-0065). Forward-only
+/// and additive; it does not scan, because the one-time backfill runs in the
+/// writer's bounded sweep.
+fn migrate_v9_to_v10(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_CACHE_ORPHANS)
+        .map_err(sqlite_to_store_error)
+}
+
+/// The table and indexes added in schema v10.
+pub(crate) const SCHEMA_CACHE_ORPHANS: &str = "
+CREATE TABLE IF NOT EXISTS embedding_cache_orphans (
+  space_key TEXT NOT NULL,
+  embed_key BLOB NOT NULL,
+  orphaned_at INTEGER NOT NULL,
+  PRIMARY KEY (space_key, embed_key)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_embedding_cache_orphans_age
+  ON embedding_cache_orphans(orphaned_at);
+CREATE INDEX IF NOT EXISTS idx_vector_entries_embed_key
+  ON vector_entries(instance_id, embed_key);
+";
 
 /// The index added in schema v9.
 pub(crate) const SCHEMA_READY_TRIGGER_INDEX: &str = "
