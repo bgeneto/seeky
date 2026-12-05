@@ -75,6 +75,8 @@
   "search.stage.hybrid": "Híbrido",
   "search.stage.refined": "Refinado",
   "search.stage.reranked": "Reordenado",
+  "search.rerank.label": "Reordenar",
+  "search.rerank.hint": "Refina os 10 primeiros resultados com o cross-encoder local",
   "search.stage.unknown": "Pesquisando…",
   "search.status.refining": {
     "one": "{count} resultado · {stage} · refinando",

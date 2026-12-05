@@ -54,6 +54,8 @@ type SearchViewProps = {
   /** The roots the folder filter can scope to. */
   roots: readonly Root[];
   idle?: ReactNode;
+  /** Trailing control rendered on the right side of the filter bar. */
+  toolbarEnd?: ReactNode;
   /** OS file-type icons (R90); without it every row keeps the glyph. */
   icons?: FileIconStore;
 };
@@ -90,6 +92,7 @@ export function SearchView({
   onOpenPreview,
   roots,
   idle,
+  toolbarEnd,
   icons,
 }: SearchViewProps) {
   const { i18n } = useI18n();
@@ -193,6 +196,7 @@ export function SearchView({
         controller={controller}
         roots={roots}
         history={<HistoryDisclosure controller={controller} />}
+        trailing={toolbarEnd}
       />
       {!hasQuery && idle}
 

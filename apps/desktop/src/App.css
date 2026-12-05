@@ -1711,6 +1711,29 @@ body.resizing {
   gap: 10px;
 }
 
+.rerank-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-muted);
+}
+
+.rerank-toggle.active {
+  color: var(--color-text);
+}
+
+.rerank-toggle .switch {
+  margin-top: 0;
+}
+
+.rerank-toggle-label {
+  cursor: pointer;
+  user-select: none;
+}
+
 .filter-toggle,
 .history-toggle {
   padding: 0 10px;

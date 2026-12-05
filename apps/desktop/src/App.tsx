@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -19,6 +20,7 @@ import {
 } from "./app/viewModel.ts";
 import { Icon } from "./components/Icon.tsx";
 import { SearchPlaceholder } from "./components/SearchPlaceholder.tsx";
+import { Switch } from "./components/Switch.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { useI18n } from "./i18n/I18nProvider";
 import type { MessageKey, MessageValues } from "./i18n/messages";
@@ -145,6 +147,11 @@ function App({ api }: { api: DesktopApi }) {
     () => createSettingsController(api),
     [api],
   );
+  const settings = useSyncExternalStore(
+    settingsController.subscribe,
+    settingsController.getState,
+  );
+  const [rerankBusy, setRerankBusy] = useState(false);
   const query = search.draft;
   const searching = isSearching(search);
 
@@ -358,8 +365,12 @@ function App({ api }: { api: DesktopApi }) {
   }, [searchController]);
   // The same replay rule for the Settings controller: `stop()` is reversible,
   // so a cleanup that runs before its own setup cannot leave Settings inert
-  // (it read nothing under `tauri dev` before this).
-  useEffect(() => () => settingsController.stop(), [settingsController]);
+  // (it read nothing under `tauri dev` before this). Starting here also keeps
+  // the main Search view's rerank toggle in sync with Settings.
+  useEffect(() => {
+    settingsController.start();
+    return () => settingsController.stop();
+  }, [settingsController]);
 
   async function addFolder(): Promise<boolean> {
     try {
@@ -454,6 +465,36 @@ function App({ api }: { api: DesktopApi }) {
       await api.revealDocument(preview.hit.doc_id);
     } catch {
       setError(OPERATION_ERROR_KEYS.openFile);
+    }
+  }
+
+  const rerankPack =
+    (settings.packs ?? []).find((pack) => pack.kind === "rerank") ?? null;
+  const rerankAvailable = rerankPack === null || rerankPack.installed;
+  const rerankEnabled = settings.rerankingEnabled === true;
+  const rerankPending = settings.rerankingEnabled === null;
+
+  async function toggleReranking() {
+    if (rerankBusy || rerankPending) return;
+    setRerankBusy(true);
+    setError(null);
+    const next = !rerankEnabled;
+    try {
+      await settingsController.setRerankingEnabled(next);
+      const updated = settingsController.getState();
+      if (updated.rerankingError !== null) {
+        setError(updated.rerankingError);
+        return;
+      }
+      const currentSearch = searchController.getState();
+      if (
+        currentSearch.lastQuery !== null &&
+        currentSearch.draft.trim() !== ""
+      ) {
+        void searchController.submit();
+      }
+    } finally {
+      setRerankBusy(false);
     }
   }
 
@@ -631,6 +672,35 @@ function App({ api }: { api: DesktopApi }) {
                 onOpenPreview={openPreview}
                 roots={status?.roots ?? []}
                 icons={fileIcons}
+                toolbarEnd={
+                  rerankAvailable ? (
+                    <div
+                      className={
+                        rerankEnabled ? "rerank-toggle active" : "rerank-toggle"
+                      }
+                      title={t("search.rerank.hint")}
+                    >
+                      <span
+                        id="search-rerank-label"
+                        className="rerank-toggle-label"
+                        onClick={() => void toggleReranking()}
+                      >
+                        {t("search.rerank.label")}
+                      </span>
+                      <Switch
+                        checked={rerankEnabled}
+                        labelledBy="search-rerank-label"
+                        stateLabel={t(
+                          rerankEnabled
+                            ? "settings.search.reranking.on"
+                            : "settings.search.reranking.off",
+                        )}
+                        disabled={rerankPending || rerankBusy}
+                        onToggle={() => void toggleReranking()}
+                      />
+                    </div>
+                  ) : undefined
+                }
                 idle={
                   <div className="search-start">
                     <div className="search-start-icon">

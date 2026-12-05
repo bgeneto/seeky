@@ -41,9 +41,15 @@ type FilterBarProps = {
   /** The roots the folder predicate can scope to, from `get_status`. */
   roots: readonly Root[];
   history?: ReactNode;
+  trailing?: ReactNode;
 };
 
-export function FilterBar({ controller, roots, history }: FilterBarProps) {
+export function FilterBar({
+  controller,
+  roots,
+  history,
+  trailing,
+}: FilterBarProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
   const state = useSearchState(controller);
@@ -218,6 +224,7 @@ export function FilterBar({ controller, roots, history }: FilterBarProps) {
             {t("search.filter.action.clearAll")}
           </button>
         )}
+        {trailing}
       </div>
 
       {unavailableKind !== null && notices.unavailable !== null && (

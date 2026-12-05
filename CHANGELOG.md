@@ -20,6 +20,9 @@ lines, the oldest released versions move to
 
 ### Added
 
+- A **Rerank** switch on the right side of the main Search toolbar toggles
+  progressive reranking in sync with Settings and immediately re-runs the
+  active search so reordered results update in place.
 - The main search field now rotates through short search tips with a ghost
   typewriter effect, and the welcome tour's examples combine parentheses,
   `AND`/`OR`, `+`, and `-` in one query (plus `ext:`, `in:`, and dates).
