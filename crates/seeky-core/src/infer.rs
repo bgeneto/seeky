@@ -869,6 +869,10 @@ pub trait TextEmbedder: Send + Sync {
     /// the next `embed_passages` rebuilds it lazily (ADR-0064). The default is
     /// a no-op for embedders that hold no separate indexing session.
     fn release_indexing_session(&self) {}
+    /// Toggle fail-open per-run ORT arena shrinkage on the indexing session
+    /// when soft memory pressure or crawl mode is active (ADR-0071,
+    /// SPEC-0005-R31). The default is a no-op.
+    fn set_indexing_arena_shrink(&self, _shrink: bool) {}
 }
 
 /// Options for progressive cross-encoder reranking (ADR-0027).

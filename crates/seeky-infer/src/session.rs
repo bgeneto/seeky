@@ -152,6 +152,9 @@ pub(crate) trait SessionRunner: Send {
     fn serving_cpu_fallback(&self) -> bool {
         false
     }
+
+    /// Enable or disable per-run ORT memory arena shrinkage (ADR-0071).
+    fn set_shrink_arena(&mut self, _shrink: bool) {}
 }
 
 /// ONNX Runtime session builder, kept crate-private so no ORT type crosses the
@@ -253,6 +256,9 @@ pub(crate) fn runtime() -> Result<&'static OrtRuntime> {
 pub(crate) struct OrtSessionRunner {
     session: Session,
     limits: SessionLimits,
+    provider: ProviderKind,
+    shrink_arena: bool,
+    shrink_supported: bool,
     /// Keeps the shared prepacked-weights container alive for the session's
     /// lifetime (ADR-0071).
     _shared_weights: Option<SharedWeights>,
@@ -317,6 +323,9 @@ impl OrtSessionRunner {
                 intra_op_threads: spec.intra_op_threads,
                 inter_op_threads: spec.inter_op_threads,
             },
+            provider: spec.provider,
+            shrink_arena: false,
+            shrink_supported: true,
             _shared_weights: spec.shared_weights.clone(),
         })
     }
@@ -364,7 +373,32 @@ impl SessionRunner for OrtSessionRunner {
             };
             feeds.push((input.name, value.into()));
         }
-        let available = self.session.run(feeds).map_err(|_| runtime_error(-1))?;
+        let shrink_options = if self.shrink_arena && self.shrink_supported {
+            let target = match self.provider {
+                ProviderKind::WebGpu => "cpu:0;gpu:0",
+                _ => "cpu:0",
+            };
+            match ort::session::RunOptions::new().and_then(|mut opts| {
+                opts.set("memory.enable_memory_arena_shrinkage", target)?;
+                Ok(opts)
+            }) {
+                Ok(options) => Some(options),
+                Err(_) => {
+                    // Fail-open if an EP or runtime build rejects the option (ADR-0071).
+                    self.shrink_supported = false;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let available = match shrink_options.as_ref() {
+            Some(options) => self
+                .session
+                .run_with_options(feeds, options)
+                .map_err(|_| runtime_error(-1))?,
+            None => self.session.run(feeds).map_err(|_| runtime_error(-1))?,
+        };
         let mut result = Vec::with_capacity(outputs.len());
         for output in outputs {
             let value = available
@@ -387,6 +421,10 @@ impl SessionRunner for OrtSessionRunner {
         // bookkeeping changes here so a no-op reconfigure is not an error.
         self.limits = limits;
         Ok(())
+    }
+
+    fn set_shrink_arena(&mut self, shrink: bool) {
+        self.shrink_arena = shrink;
     }
 }
 

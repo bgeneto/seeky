@@ -97,6 +97,13 @@ impl SessionRunner for ResilientRunner {
     fn serving_cpu_fallback(&self) -> bool {
         self.failed || !self.accelerator_allowed
     }
+
+    fn set_shrink_arena(&mut self, shrink: bool) {
+        self.primary.set_shrink_arena(shrink);
+        if let Some(fallback) = self.fallback.as_mut() {
+            fallback.set_shrink_arena(shrink);
+        }
+    }
 }
 
 #[cfg(test)]
