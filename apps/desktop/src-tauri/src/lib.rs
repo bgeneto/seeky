@@ -536,9 +536,10 @@ fn spawn_startup_show_fallback(app: AppHandle, app_started: Instant, engine: Eng
                 since_run_ms = app_started.elapsed().as_millis() as u64,
             );
         }
-        // ADR-0049 / R6 cold start: activate installed reranker and OCR packs
-        // only after the main window is visible so WebGPU/D3D12 shader
-        // compilation never competes with WebView2's first paint.
+        // ADR-0049 / R6 cold start: activate installed embedder, reranker, and
+        // OCR packs only after the main window is visible so WebGPU/D3D12
+        // shader compilation never competes with WebView2's first paint.
+        engine.activate_installed_embedder();
         engine.activate_installed_reranker();
         engine.activate_installed_ocr();
     });

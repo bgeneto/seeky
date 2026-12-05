@@ -42,6 +42,10 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- First-run model download, asset repair, and desktop startup now activate the
+  installed text embedding model immediately, backfill files indexed lexically
+  while the download ran, and refresh semantic coverage in Folders instead of
+  leaving folders stuck on "semantic not ready".
 - The Folders lane's OCR/embedding activity line now uses the same small
   secondary type as the lane's rate and time-remaining lines instead of the
   default body size.

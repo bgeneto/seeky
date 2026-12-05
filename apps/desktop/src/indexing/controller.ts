@@ -334,6 +334,7 @@ export function createIndexingController(
       });
     }
     await refreshCapabilities();
+    scheduleEventRefresh(true);
   }
 
   /** Verify installed assets and repair corrupt or missing files (R61). */
@@ -368,6 +369,7 @@ export function createIndexingController(
     }
     await refreshFirstRun();
     await refreshCapabilities();
+    scheduleEventRefresh(true);
   }
 
   async function refreshCapabilities(): Promise<void> {
@@ -411,6 +413,7 @@ export function createIndexingController(
     void api
       .onCapabilitiesChanged(() => {
         void refreshCapabilities();
+        scheduleEventRefresh(true);
       })
       .then((off) => {
         if (started) unlisteners.push(off);

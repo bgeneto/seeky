@@ -1421,6 +1421,9 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     // fresh run now that one is. A failed re-arm leaves them failed; it never
     // fails the load.
     let _ = state.scheduler.reenqueue_model_failures();
+    // Wake the lanes so backfill jobs queued by `resume_build` start right away
+    // even when there were no prior model-failure rows to re-arm.
+    state.scheduler.wake();
     Ok(())
 }
 
@@ -2744,6 +2747,35 @@ impl Engine {
         Ok(enabled)
     }
 
+    /// Load the installed text embedder, create/resume the active semantic
+    /// generation, backfill any files indexed before the model arrived, and
+    /// report semantic parity (SPEC-0013-R17/R18, ADR-0018).
+    ///
+    /// A missing asset set is a quiet no-op (clean install before first run);
+    /// any load failure is logged and leaves lexical search unaffected.
+    pub fn activate_installed_embedder(&self) {
+        if self.inner.test_lexical {
+            return;
+        }
+        let step = Instant::now();
+        match ensure_engine(&self.inner) {
+            Ok(()) => {
+                tracing::info!(
+                    target: "seeky::startup",
+                    step = "bg.activate_installed_embedder",
+                    elapsed_ms = step.elapsed().as_millis() as u64,
+                );
+            }
+            Err(EngineError::AssetUnavailable(_)) => {}
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "the installed text embedding model could not be loaded"
+                );
+            }
+        }
+    }
+
     /// Load the provisioned cross-encoder reranker pack off the startup path
     /// (WP-4.8, SPEC-0010-R48, R6 cold start).
     ///
@@ -2974,6 +3006,10 @@ impl Engine {
         let outcome = link
             .apply_default_set(&plan, &sink)
             .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
+        // Activate the text embedder first so the active semantic generation
+        // exists, any files already indexed lexically are backfilled, and
+        // semantic capability flips to `Ready` without a restart (ADR-0018).
+        self.activate_installed_embedder();
         // ADR-0049: the default set carries the CPU OCR pack; activate it now
         // so deferred OCR work runs without a restart.
         self.activate_installed_ocr();
@@ -2997,6 +3033,7 @@ impl Engine {
         let outcome = link
             .repair(&sink)
             .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
+        self.activate_installed_embedder();
         self.activate_installed_ocr();
         self.notify_model_assets_changed();
         Ok(outcome)

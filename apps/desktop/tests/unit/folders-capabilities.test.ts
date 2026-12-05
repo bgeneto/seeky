@@ -94,6 +94,9 @@ describe("lexical-first availability (SPEC-0014-R33)", () => {
     const reads = fake.calls.filter(
       (call) => call.command === "get_capabilities",
     ).length;
+    const statusReads = fake.calls.filter(
+      (call) => call.command === "get_index_status",
+    ).length;
     fake.emitCapabilitiesChanged();
     await tick();
 
@@ -104,6 +107,11 @@ describe("lexical-first availability (SPEC-0014-R33)", () => {
       fake.calls.filter((call) => call.command === "get_capabilities").length >
         reads,
       "the transition re-read the capability state",
+    );
+    assert.ok(
+      fake.calls.filter((call) => call.command === "get_index_status").length >
+        statusReads,
+      "the transition also re-read index status so semantic coverage updates in place",
     );
     controller.stop();
   });

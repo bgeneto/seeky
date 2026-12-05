@@ -595,6 +595,92 @@ fn first_run_apply_installs_the_planned_set() {
     engine.shutdown().expect("shutdown");
 }
 
+/// Regression test: after `apply_first_run` installs the default set, the
+/// engine immediately attempts to activate the installed text embedder (instead
+/// of leaving the active semantic generation uncreated until a restart or query).
+#[test]
+fn first_run_apply_activates_installed_embedder_without_blocking_lexical() {
+    struct ProbingSource {
+        plan: ProvisionPlan,
+        model_dir_lookups: AtomicUsize,
+    }
+
+    impl ProvisionStatusSource for ProbingSource {
+        fn capabilities(&self) -> ProvisionCapabilities {
+            seeky_engine::lexical_first_capabilities()
+        }
+
+        fn set_semantic_parity(&self, _parity: SemanticParity) {}
+
+        fn plan_default_set(
+            &self,
+            _profile: &TargetProfile,
+        ) -> Result<ProvisionPlan, seeky_provision::ProvisionError> {
+            Ok(self.plan.clone())
+        }
+
+        fn apply_default_set(
+            &self,
+            plan: &ProvisionPlan,
+            _sink: &dyn ProvisionEventSink,
+        ) -> Result<ProvisionOutcome, seeky_provision::ProvisionError> {
+            Ok(ProvisionOutcome {
+                installed: plan
+                    .to_download
+                    .iter()
+                    .map(|asset| asset.id.clone())
+                    .collect(),
+                verified_sha256: Vec::new(),
+                bytes_downloaded: plan.required_bytes,
+                elapsed_ms: 0,
+                capabilities: seeky_engine::lexical_first_capabilities(),
+            })
+        }
+
+        fn model_dir(&self) -> Option<PathBuf> {
+            self.model_dir_lookups.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+    }
+
+    let scratch = Scratch::new("apply-activates-embedder");
+    let model = planned_asset(
+        "embed/bekko-a8m/c721113d",
+        AssetClass::EmbeddingModel,
+        "c721113d",
+        1_000,
+    );
+    let source = Arc::new(ProbingSource {
+        plan: plan_with(vec![model]),
+        model_dir_lookups: AtomicUsize::new(0),
+    });
+    let link = Arc::new(seeky_engine::ProvisioningLink::new(Arc::new(())));
+    link.attach(Arc::clone(&source) as Arc<dyn ProvisionStatusSource>);
+    let engine = Engine::open(
+        EngineConfig {
+            data_dir: scratch.path().join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+    )
+    .expect("engine");
+    engine.attach_provisioning(link);
+
+    let before = source.model_dir_lookups.load(Ordering::SeqCst);
+    let outcome = engine.apply_first_run().expect("the install runs");
+    assert_eq!(outcome.installed.len(), 1);
+    assert!(
+        source.model_dir_lookups.load(Ordering::SeqCst) > before,
+        "apply_first_run must attempt to activate the installed text embedder"
+    );
+    assert!(
+        engine
+            .capabilities()
+            .is_ready(seeky_core::CapabilityKind::Lexical)
+    );
+    engine.shutdown().expect("shutdown");
+}
+
 /// SPEC-0013 §5.1: with no provisioner attached the command says so, and the
 /// app keeps working lexically (ADR-0018).
 #[test]

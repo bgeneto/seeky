@@ -1936,8 +1936,22 @@ fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
         return;
     }
     drained[index] = true;
-    let both = drained[0] && drained[1];
+    let mut both = drained[0] && drained[1];
     drop(drained);
+    // Files whose fast jobs were queued before the first semantic generation
+    // existed (e.g. a folder added while first-run download was in progress)
+    // commit without a semantic job. Backfill the active generation once the
+    // fast lane drains so none are stranded.
+    if lane == Lane::Fast
+        && let Ok(queued) = crate::generations::backfill_active(&inner.store)
+        && queued > 0
+    {
+        if let Ok(mut drained) = inner.drained.lock() {
+            drained[lane_slot(Lane::Semantic)] = false;
+        }
+        both = false;
+        inner.control.wake();
+    }
     // Nothing pending and nothing in flight: the lane drains zero per second
     // (SPEC-0007 §4.4), not whatever it did while busy.
     if let Ok(mut meters) = inner.rates.lock() {
@@ -3674,6 +3688,148 @@ mod tests {
         assert!(
             result.is_ok(),
             "remove_root must settle ScopeTracker keys so JobHandle::wait() never hangs: {result:?}"
+        );
+
+        store.shutdown()?;
+        Ok(())
+    }
+
+    #[test]
+    fn fast_lane_drain_backfills_files_committed_without_semantic_job()
+    -> Result<(), seeky_core::StoreError> {
+        let dir = TestDir::new("fast-drain-backfill").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("corpus");
+        std::fs::create_dir_all(&root_path).unwrap();
+        let file_path = root_path.join("late.txt");
+        std::fs::write(&file_path, "semantic backfill after fast drain").unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+
+        // Simulate a file committed by the fast lane before any semantic
+        // generation existed (e.g. folder added while first-run download ran).
+        let meta = std::fs::metadata(&file_path).unwrap();
+        let mut row = crate::indexer::file_row(&file_path, &meta);
+        row.content = "semantic backfill after fast drain".into();
+        store
+            .writer()
+            .submit(WriteCommand::CommitFile {
+                file: FileRecord {
+                    root_id: root_id.clone(),
+                    path: "late.txt".into(),
+                    title: row.title,
+                    ext: row.ext,
+                    size: row.size,
+                    modified: row.modified,
+                    modified_ns: row.modified_ns,
+                    file_key: row.file_key,
+                    content: row.content,
+                    language: None,
+                },
+                passages: vec![seeky_store::PassageRecord {
+                    ordinal: 0,
+                    text: "semantic backfill after fast drain".into(),
+                    page: None,
+                    start: 0,
+                    end: 34,
+                    token_len: None,
+                    locator: None,
+                }],
+                jobs_done: Vec::new(),
+            })?
+            .wait()?;
+
+        // Now a semantic generation activates while the fast lane is draining.
+        let defaults = seeky_store::BackendDefaults::default();
+        let recipe = seeky_core::GenerationRecipe {
+            format: seeky_core::GenerationRecipe::FORMAT,
+            channel: seeky_core::ChannelId::text(),
+            space: Some(seeky_core::SpaceRecipe {
+                space_id: "test-space".into(),
+                model_id: "test-model".into(),
+                revision: "rev-1".into(),
+                dimension: 4,
+                tokenizer_revision: "tok-1".into(),
+                input_recipe_version: seeky_store::TEXT_INPUT_RECIPE_VERSION,
+                parity_group: "cpu".into(),
+                image_preprocessing: None,
+            }),
+            chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.into()),
+            lexical: Some(defaults.lexical),
+            filename: Some(defaults.filename),
+            vectors: vec![seeky_core::VectorChoice {
+                modality: seeky_core::Modality::Text,
+                backend: defaults.vector,
+                encoding: "f32le".into(),
+                metric: seeky_core::Metric::Dot,
+            }],
+        };
+        let generation = store.ensure_text_generation(recipe)?;
+        assert!(
+            store
+                .read()?
+                .job_row(&root_id, "late.txt", Lane::Semantic, generation)?
+                .is_none(),
+            "precondition: no semantic job exists before fast lane drains"
+        );
+
+        let events = Arc::new(EventBus::default());
+        let control = Control::new();
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None)),
+            events,
+            control,
+            clock,
+            SchedulerConfig::default(),
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        );
+        // Mark Fast as previously active so `maybe_emit_drained` transitions it
+        // to drained and runs the active-generation backfill.
+        scheduler.inner.drained.lock().unwrap()[lane_slot(Lane::Fast)] = false;
+        mark_drained(&scheduler.inner, Lane::Fast);
+
+        assert!(
+            store
+                .read()?
+                .job_row(&root_id, "late.txt", Lane::Semantic, generation)?
+                .is_some(),
+            "fast-lane drain must enqueue a semantic backfill job for the committed file"
+        );
+        assert!(
+            !scheduler.inner.drained.lock().unwrap()[lane_slot(Lane::Semantic)],
+            "semantic lane must be marked non-drained after backfill queues work"
         );
 
         store.shutdown()?;
