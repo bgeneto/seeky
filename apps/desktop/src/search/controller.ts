@@ -11,7 +11,7 @@ import {
   type Unsubscribe,
 } from "../api/desktop.ts";
 import type {
-  EmissionStage,
+  Emission,
   FilterKind,
   MetadataFilter,
   StartSearchRequest,
@@ -325,7 +325,7 @@ export function createSearchController(
     query: string,
     filters: MetadataFilter | null,
     mode: AdmissionMode,
-    stopAfter: EmissionStage | null = null,
+    stopAfter: Emission | null = null,
   ): Promise<void> {
     if (stopped) return;
     const text = query.trim();
@@ -404,7 +404,7 @@ export function createSearchController(
   }
 
   function dispatchLive(
-    stopAfter: EmissionStage | null,
+    stopAfter: Emission | null,
     upgradeAfterMs: number | null,
   ): void {
     if (stopped) return;

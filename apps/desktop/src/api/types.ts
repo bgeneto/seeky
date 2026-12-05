@@ -306,7 +306,7 @@ export type StartSearchRequest = {
   limit: number;
   filters: MetadataFilter | null;
   /** Optional stage ceiling (SPEC-0002-R28) for two-tier live search. */
-  stopAfter?: EmissionStage | null;
+  stopAfter?: Emission | null;
 };
 
 // ---------------------------------------------------------------- WP-7.4

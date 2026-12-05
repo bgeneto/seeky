@@ -4,7 +4,7 @@
 // no timers itself. The controller feeds input events with `nowMs`, executes
 // the returned intent, and manages the two single-flight timers (live submit
 // and tier-2 rerank settle upgrade).
-import type { EmissionStage } from "../api/types.ts";
+import type { Emission } from "../api/types.ts";
 
 /** How the draft text changed. */
 export type LiveInputKind = "typing" | "delete" | "paste" | "drop";
@@ -69,13 +69,13 @@ export type LiveSubmitIntent =
   | { kind: "cancel" }
   | {
       kind: "run";
-      stopAfter: EmissionStage | null;
+      stopAfter: Emission | null;
       upgradeAfterMs: number | null;
     }
   | {
       kind: "schedule";
       delayMs: number;
-      stopAfter: EmissionStage | null;
+      stopAfter: Emission | null;
       upgradeAfterMs: number | null;
     };
 
@@ -101,7 +101,7 @@ function clamp(value: number, min: number, max: number): number {
 export function liveDispatchKey(
   query: string,
   filtersKey: string,
-  stopAfter: EmissionStage | null,
+  stopAfter: Emission | null,
 ): string {
   return `${query.trim()}\u0000${filtersKey}\u0000${stopAfter ?? "full"}`;
 }
@@ -148,7 +148,7 @@ export function markLiveDispatched(
   state: LiveSubmitState,
   query: string,
   filtersKey: string,
-  stopAfter: EmissionStage | null,
+  stopAfter: Emission | null,
   nowMs?: number,
 ): LiveSubmitState {
   return {
@@ -238,7 +238,7 @@ export function planLiveSubmit(
 
   // Phase 2 two-tier gating: when reranking is enabled, live typing first runs
   // fast up to `refined` and upgrades to full `reranked` only after settling.
-  const stopAfter: EmissionStage | null = rerankEnabled ? "refined" : null;
+  const stopAfter: Emission | null = rerankEnabled ? "refined" : null;
   const upgradeAfterMs = rerankEnabled
     ? LIVE_SUBMIT_CONFIG.rerankSettleMs
     : null;
