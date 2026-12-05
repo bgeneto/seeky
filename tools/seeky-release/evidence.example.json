@@ -9,7 +9,7 @@
       "tier": "T1",
       "locked": true,
       "measured_bytes": 21495808,
-      "threshold_bytes": 25000000
+      "threshold_bytes": 200000000
     },
     {
       "gate": "D2",

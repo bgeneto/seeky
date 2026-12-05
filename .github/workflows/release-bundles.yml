@@ -209,7 +209,7 @@ jobs:
           BUILD_TARGET: ${{ matrix.target }}
           BUNDLE_FORMATS: ${{ matrix.bundles }}
           RUNNER_LABEL: ${{ matrix.runner }}
-          BUDGET_BYTES: "25000000"
+          BUDGET_BYTES: "200000000"
           SIGNATURE_REASON: "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
         run: |
           python - <<'PY'
@@ -362,9 +362,8 @@ jobs:
 
       - name: Print the per-platform D1 table
         env:
-          BUDGET_BYTES: "25000000"
-          # The required matrix of this workflow (SPEC-0015 §4.1 minus the
-          # opt-in Windows ARM64 entry).
+          BUDGET_BYTES: "200000000"
+          # The required matrix of this workflow (SPEC-0015 §4.1).
           REQUIRED_BUILDS: windows-x86_64,macos-aarch64,macos-x86_64,linux-x86_64
         run: |
           python - <<'PY'

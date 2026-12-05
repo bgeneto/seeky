@@ -14,11 +14,13 @@
 
 ## Current state
 
-- **Next:** S2.5 — full green suite plus the guard grep for the retired numbers
-  and names (`25 MB`, `25_000_000`, `25000000`, `ubuntu-22.04`,
-  `windows-aarch64`).
-- **Work in progress:** none. The maintainer queue holds five items; the four
-  release blockers are closed.
+- **Next:** S2.6 — dispatch `release-bundles.yml` on this branch and record the
+  per-artifact D1 verdicts, the built target list, and the Linux glibc
+  requirement in the Log.
+- **Work in progress:** none. S2.5 is green: fmt, clippy, the workspace tests,
+  the 90 release-tool tests, the spec and plan checks. The guard grep found and
+  fixed `INSTALLER_LIMIT_BYTES` and the workflow's own D1 budget, both still at
+  25 MB.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
   and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
@@ -242,7 +244,7 @@ wave.
   `docs/plans/maintainer-queue.md`, rewrite the **AppImage size** row as resolved
   by ADR-0062, and record the outcome in this plan's Log. Only after Wave 1 is
   Accepted.
-- [ ] S2.5 Full green: `cargo fmt --all --check`,
+- [x] S2.5 Full green: `cargo fmt --all --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --workspace`,
   `python -m unittest discover -s tools/seeky-release/tests`,
@@ -453,3 +455,12 @@ maintainer:
 - 2026-12-04 — deepseek-ultrafast — S2.4: the signing, clean-VM, AppImage, and
   glibc rows are gone from `maintainer-queue.md`; the outcomes are ADR-0062,
   ADR-0063, and the SPEC-0015 v0.6 amendment. Five items remain. Next: S2.5.
+- 2026-12-04 — deepseek-ultrafast — S2.5: the guard grep caught two live 25 MB
+  values the earlier steps missed — `INSTALLER_LIMIT_BYTES` in
+  `seeky-provision/src/selection.rs` and the workflow's own `BUDGET_BYTES` — plus
+  the evidence example and the tool README's ARM64 tree; all fixed. fmt, clippy,
+  `cargo test --workspace`, the 90 release-tool tests, `spec_tests.py`, and
+  `plan_status.py` are green. Guard exceptions: `tools/seeky-pdfium` keeps its
+  `windows-aarch64` platform map (asset staging, not the installer matrix) and
+  `V3` is the 250 MB visual-pack budget. Note: T: (the environment temp drive)
+  was completely full; the suites were run with `TEMP`/`TMP` on C:. Next: S2.6.
