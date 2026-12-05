@@ -211,8 +211,10 @@ fn size_and_whole_second_mtime_skip_is_stable() -> common::TestResult {
     Ok(())
 }
 
-// SPEC-0007-R28: a rename recognized by the OS identity is a path update that
-// keeps the row and costs no extraction or embedding.
+// SPEC-0007-R28/R52: a rename recognized by the OS identity is a path update
+// that keeps the row and costs no extraction or embedding. R52 updates
+// `doc_id` to follow the new path, so the old public id deliberately stops
+// resolving while the renamed document keeps its file row.
 #[cfg(unix)]
 #[test]
 fn rename_detected_by_file_identity_keeps_file_id() -> common::TestResult {
@@ -249,10 +251,21 @@ fn rename_detected_by_file_identity_keeps_file_id() -> common::TestResult {
         "the renamed path's jobs re-arm: {report:?}"
     );
 
-    let document = engine
-        .document(&doc_id)?
-        .expect("the row keeps its public document id");
-    assert!(document.path.ends_with("contract.txt"), "{}", document.path);
+    let document = engine.document(&doc_id)?;
+    assert!(
+        document.is_none(),
+        "R52 makes doc_id follow the new path instead of the old one"
+    );
+    let after = engine.search(&SearchRequest {
+        query: "renewal".into(),
+        limit: Some(5),
+    })?;
+    let renamed = after
+        .hits
+        .iter()
+        .find(|hit| hit.path.ends_with("contract.txt"))
+        .expect("the renamed document is searchable");
+    assert_ne!(renamed.doc_id, doc_id, "doc_id follows the path hash");
     engine.shutdown()?;
     Ok(())
 }
