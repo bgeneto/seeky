@@ -732,9 +732,9 @@ fn root_prefix(path: &str) -> String {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChangeKind {
-    Upsert,
+    Upsert { scan_dir: bool },
     Remove,
 }
 
@@ -4128,17 +4128,10 @@ impl Engine {
         }
         // SPEC-0017-R11: the searches of the last window, before the lanes stop.
         self.inner.sessions.flush_search_summary();
-        // SPEC-0007-R38: cancel the lanes within the budget, then drain the
-        // writer; unfinished jobs stay pending and replay next session.
-        let _ = self.inner.control.shutdown(budget);
-        // Release the instance lock now rather than when the last clone of this
-        // engine drops, so the same process can reopen the directory.
-        if let Ok(mut slot) = self.lock.lock() {
-            let _ = slot.take();
-        }
+        // Stop the filesystem watcher and join `watch_worker` before shutting
+        // down the scheduler and SQLite store so no watcher callback can touch
+        // a closed store or submit jobs after teardown begins.
         self.inner.watcher.stop_all();
-        let store = self.inner.store.clone();
-        let _ = store.shutdown();
         let _ = self.inner.watcher.tx.send(WatchMessage::Shutdown);
         let worker = self
             .inner
@@ -4150,6 +4143,16 @@ impl Engine {
             worker
                 .join()
                 .map_err(|_| internal!("watcher worker panicked"))?;
+        }
+        // SPEC-0007-R38: cancel the lanes within the budget, then drain the
+        // writer; unfinished jobs stay pending and replay next session.
+        let _ = self.inner.control.shutdown(budget);
+        let store = self.inner.store.clone();
+        let _ = store.shutdown();
+        // Release the instance lock LAST, after watcher, scheduler, and store
+        // have all shut down, so a reopening process never races teardown.
+        if let Ok(mut slot) = self.lock.lock() {
+            let _ = slot.take();
         }
         Ok(())
     }
@@ -4777,9 +4780,21 @@ fn collect_watch_changes(messages: Vec<WatchMessage>) -> (Vec<WatchChange>, Vec<
             }
             WatchMessage::Shutdown => {}
             WatchMessage::Fs { root_id, event } => {
-                let upsert = |path: &PathBuf, changes: &mut HashMap<_, _>| {
-                    changes.insert((root_id.clone(), path.clone()), ChangeKind::Upsert);
-                };
+                let upsert =
+                    |path: &PathBuf,
+                     scan_dir: bool,
+                     changes: &mut HashMap<(String, PathBuf), ChangeKind>| {
+                        let key = (root_id.clone(), path.clone());
+                        let merged = match changes.get(&key) {
+                            Some(ChangeKind::Upsert {
+                                scan_dir: prev_scan,
+                            }) => ChangeKind::Upsert {
+                                scan_dir: *prev_scan || scan_dir,
+                            },
+                            _ => ChangeKind::Upsert { scan_dir },
+                        };
+                        changes.insert(key, merged);
+                    };
                 let remove = |path: &PathBuf, changes: &mut HashMap<_, _>| {
                     changes.insert((root_id.clone(), path.clone()), ChangeKind::Remove);
                 };
@@ -4787,7 +4802,7 @@ fn collect_watch_changes(messages: Vec<WatchMessage>) -> (Vec<WatchChange>, Vec<
                     EventKind::Access(_) => {}
                     EventKind::Create(_) => {
                         for path in &event.paths {
-                            upsert(path, &mut changes);
+                            upsert(path, true, &mut changes);
                         }
                     }
                     EventKind::Remove(_) => {
@@ -4800,7 +4815,7 @@ fn collect_watch_changes(messages: Vec<WatchMessage>) -> (Vec<WatchChange>, Vec<
                             remove(old, &mut changes);
                         }
                         for path in event.paths.iter().skip(1) {
-                            upsert(path, &mut changes);
+                            upsert(path, true, &mut changes);
                         }
                     }
                     EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
@@ -4814,22 +4829,26 @@ fn collect_watch_changes(messages: Vec<WatchMessage>) -> (Vec<WatchChange>, Vec<
                                 remove(old, &mut changes);
                             }
                             for path in event.paths.iter().skip(1) {
-                                upsert(path, &mut changes);
+                                upsert(path, true, &mut changes);
                             }
                         } else {
                             for path in &event.paths {
-                                upsert(path, &mut changes);
+                                if path.exists() {
+                                    upsert(path, true, &mut changes);
+                                } else {
+                                    remove(path, &mut changes);
+                                }
                             }
                         }
                     }
                     EventKind::Modify(ModifyKind::Name(_)) => {
                         for path in &event.paths {
-                            upsert(path, &mut changes);
+                            upsert(path, true, &mut changes);
                         }
                     }
                     EventKind::Modify(_) | EventKind::Any | EventKind::Other => {
                         for path in &event.paths {
-                            upsert(path, &mut changes);
+                            upsert(path, false, &mut changes);
                         }
                     }
                 }
@@ -4874,6 +4893,10 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
             health.details.extend(watch_errors.iter().take(6).cloned());
             health.details.truncate(12);
         });
+        // Self-heal missed events after a watcher overflow or OS error.
+        state
+            .scheduler
+            .start_reconcile(crate::indexing::ReconcileScope::All);
     }
     if changes.is_empty() {
         return Ok(());
@@ -4905,7 +4928,7 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
                 observed_at_ms: now,
                 file_key: None,
             }),
-            ChangeKind::Upsert => {
+            ChangeKind::Upsert { scan_dir } => {
                 let rel_path = indexer::relative_rel_path(root_path, &change.path);
                 if !rel_path.is_safe_root_relative() {
                     continue;
@@ -4914,14 +4937,16 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
                 path.extend(rel_path.as_str().split('/'));
                 if indexer::local_metadata(root_path, &path).is_ok_and(|metadata| metadata.is_dir())
                 {
-                    for file in indexer::scan_root(&path) {
-                        events.push(FileChangeEvent {
-                            root_id: change.root_id.clone(),
-                            rel_path: indexer::relative_rel_path(root_path, &file),
-                            kind: IndexChangeKind::Modified,
-                            observed_at_ms: now,
-                            file_key: None,
-                        });
+                    if scan_dir {
+                        for file in indexer::scan_root(&path) {
+                            events.push(FileChangeEvent {
+                                root_id: change.root_id.clone(),
+                                rel_path: indexer::relative_rel_path(root_path, &file),
+                                kind: IndexChangeKind::Modified,
+                                observed_at_ms: now,
+                                file_key: None,
+                            });
+                        }
                     }
                 } else if indexer::is_supported_file(&path) {
                     events.push(FileChangeEvent {
@@ -5441,15 +5466,27 @@ mod tests {
             changes
                 .iter()
                 .find(|change| change.path == *path)
-                .map(|change| change.kind.clone())
+                .map(|change| change.kind)
         };
-        assert_eq!(find("C:/docs/new.txt"), Some(ChangeKind::Upsert));
-        assert_eq!(find("C:/docs/edited.txt"), Some(ChangeKind::Upsert));
+        assert_eq!(
+            find("C:/docs/new.txt"),
+            Some(ChangeKind::Upsert { scan_dir: true })
+        );
+        assert_eq!(
+            find("C:/docs/edited.txt"),
+            Some(ChangeKind::Upsert { scan_dir: false })
+        );
         assert_eq!(find("C:/docs/deleted.txt"), Some(ChangeKind::Remove));
         assert_eq!(find("C:/docs/old.txt"), Some(ChangeKind::Remove));
-        assert_eq!(find("C:/docs/new-name.txt"), Some(ChangeKind::Upsert));
+        assert_eq!(
+            find("C:/docs/new-name.txt"),
+            Some(ChangeKind::Upsert { scan_dir: true })
+        );
         assert_eq!(find("C:/docs/old-any.txt"), Some(ChangeKind::Remove));
-        assert_eq!(find("C:/docs/new-any.txt"), Some(ChangeKind::Upsert));
+        assert_eq!(
+            find("C:/docs/new-any.txt"),
+            Some(ChangeKind::Upsert { scan_dir: true })
+        );
     }
 
     #[test]
@@ -5512,5 +5549,81 @@ mod tests {
             &settings,
             Backend::Auto,
         ));
+    }
+
+    #[test]
+    fn watcher_error_triggers_reconcile_and_vanished_rename_removes_dir() {
+        let dir = std::env::temp_dir().join(format!("seeky-watch-s34-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let existing_dir = dir.join("kept");
+        std::fs::create_dir_all(&existing_dir).unwrap();
+        let vanished_dir = dir.join("moved_out");
+
+        let messages = vec![
+            WatchMessage::Error {
+                root_id: "r1".into(),
+                message: "buffer overflow".into(),
+            },
+            WatchMessage::Fs {
+                root_id: "r1".into(),
+                event: notify::Event {
+                    kind: EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+                    paths: vec![vanished_dir.clone()],
+                    attrs: Default::default(),
+                },
+            },
+            WatchMessage::Fs {
+                root_id: "r1".into(),
+                event: notify::Event {
+                    kind: EventKind::Modify(ModifyKind::Metadata(
+                        notify::event::MetadataKind::WriteTime,
+                    )),
+                    paths: vec![existing_dir.clone()],
+                    attrs: Default::default(),
+                },
+            },
+        ];
+        let (changes, errors) = collect_watch_changes(messages);
+        assert_eq!(errors.len(), 1);
+        assert!(
+            changes
+                .iter()
+                .any(|c| c.path == vanished_dir && c.kind == ChangeKind::Remove),
+            "vanished single-path RenameMode::Any must map to ChangeKind::Remove: {changes:?}"
+        );
+        assert!(
+            changes.iter().any(|c| {
+                c.path == existing_dir && c.kind == ChangeKind::Upsert { scan_dir: false }
+            }),
+            "directory Modify(Metadata) must not request recursive scan_dir: {changes:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shutdown_joins_watcher_before_store_and_releases_lock_last() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let dir = std::env::temp_dir().join(format!("seeky-shutdown-s34-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg.clone(), Arc::new(NoopEvents)).unwrap();
+        assert!(
+            Engine::open_lexical_for_test(cfg.clone(), Arc::new(NoopEvents)).is_err(),
+            "instance lock must be held while engine is open"
+        );
+        engine.shutdown().unwrap();
+        let reopened = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        reopened.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
