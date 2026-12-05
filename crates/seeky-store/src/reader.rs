@@ -235,6 +235,7 @@ impl ReadSnapshot {
         lease: std::sync::Arc<crate::GenerationLease>,
         index_dir: &std::path::Path,
         counts: Option<std::sync::Arc<BackendOpenCounts>>,
+        high_df: &crate::high_df::HighDfCache,
     ) -> Self {
         let connection = SharedConnection::new(connection);
         let indexes = GenerationIndexes::open(
@@ -242,6 +243,7 @@ impl ReadSnapshot {
             index_dir,
             lease.channel(&ChannelId::text()),
             counts,
+            high_df,
         );
         Self {
             connection,

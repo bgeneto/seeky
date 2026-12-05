@@ -36,6 +36,15 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
+use unicode_normalization::UnicodeNormalization;
+
+/// NFC for OCR transcription before it becomes a passage (SPEC-0006-R45).
+///
+/// The text hash records the normalized bytes, so an unchanged page reuses its
+/// stored text on the next pass even when the engine emits NFD again.
+fn nfc(text: &str) -> String {
+    text.nfc().collect()
+}
 
 /// The most pages a draft of the spec allows in flight (`ocr.concurrency`).
 pub const MAX_OCR_CONCURRENCY: u8 = 2;
@@ -1034,11 +1043,12 @@ impl OcrPass {
             };
             match engine.recognize_page_detailed(bits, request.cancel) {
                 Ok(page_text) => {
-                    let trimmed = page_text.text.trim();
+                    let text = nfc(&page_text.text);
+                    let trimmed = text.trim();
                     let chars = if trimmed.is_empty() {
                         0
                     } else {
-                        u32::try_from(page_text.text.chars().count()).unwrap_or(u32::MAX)
+                        u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
                     };
                     if trimmed.is_empty() {
                         // No recognised text is never a failure (R13).
@@ -1047,14 +1057,14 @@ impl OcrPass {
                         outcomes.push(OcrPageOutcome::Transcribed { chars });
                         passages.push(OcrPassage {
                             page: *page,
-                            text: page_text.text.clone(),
+                            text: text.clone(),
                         });
                     }
                     new_pages.push(OcrPageProvenance {
                         page: *page,
                         mean_confidence: page_text.mean_confidence,
                         raster_sha256,
-                        text_sha256: sha256_of(page_text.text.as_bytes()),
+                        text_sha256: sha256_of(text.as_bytes()),
                         characters: chars,
                     });
                 }

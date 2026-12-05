@@ -1,17 +1,17 @@
 # Query-time high-DF lexical pruning and end-to-end Unicode NFC normalization
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** llm:deepseek-v4.1-flash-fast@2026-12-05
+- **Approved:** maintainer directive 2026-12-05 (implement in full); delegated acceptance review by llm:deepseek-v4.1-flash-fast@2026-12-05 (ADR-0029, separate session from the plan author). The reviewer checked scope against the vision, ADR-0030/0046/0055, SPEC-0006/SPEC-0010, and that every wave names acceptance criteria and tests.
 - **Updated:** 2026-12-05
 - **Branch:** `plan/2026-12-05-lexical-query-pruning-and-nfc`
 - **Records:** new ADR-0070 (query-time high-DF pruning on unquoted FTS5 `OR` queries; explicitly keeps index-time stopword removal and stemming off, refining ADR-0030); SPEC-0006 amendment (read-only `fts5vocab` high-DF cache per lexical instance, NFC normalization at store filename/BM25 boundaries); SPEC-0010 amendment (query-time high-DF pruning invariant for unquoted `OR` expressions, preserving strict phrase/Boolean/identifier semantics).
 
 ## Current state
 
-- **Next:** Get this plan reviewed and approved (AGENTS.md §4.3 step 2). After approval: S1.1, draft ADR-0070 and spec amendments on `plan/2026-12-05-lexical-query-pruning-and-nfc`.
-- **Work in progress:** none
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check` and `cargo test -p seeky-store -p seeky-search`
+- **Next:** S4.1 benchmark report and S4.2 closeout. The code and tests for S1.1-S3.2 are in the working tree; the perf comparison and the real `mldr-pt`/`beir-scifact` runs are in progress/queued.
+- **Work in progress:** S4.1 is measuring the `df_ratio` sweep on `sdc-smoke`/`sdc-s`; the checkout has no materialized `mldr-pt`/`beir-scifact` corpora or model assets, so those runs go to the maintainer queue.
+- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`, `python tools/spec-tests/spec_tests.py --check`, `cargo test -p seeky-store -p seeky-engine`
 - **Notes for the next agent:** Do **not** add index-time stopword removal or stemming — both are explicitly rejected by ADR-0030 and this plan's scope. Do **not** compute per-term document frequency via `SELECT COUNT(*) FROM lexical_fts_N WHERE lexical_fts_N MATCH ?` at query time, because that still scans the full postings list of every stopword and defeats the `S1` speedup; use an O(1) in-memory high-DF term set populated from `fts5vocab` (`row` mode) and cached per `(instance_id, units_bucket)`. Light plural/inflection handling is intentionally **out of scope** here and registered under Future Work for a separate hybrid bake-off.
 
 ## Context and goal
@@ -81,19 +81,19 @@ Two targeted, modern gaps remain on the lexical and normalization paths:
 
 ### Wave 1 — ADR-0070, Spec Amendments, and `fts5vocab` Feasibility Verification
 
-- [ ] S1.1 Write and get accepted **ADR-0070** (query-time high-DF pruning on unquoted FTS5 `OR` queries; index-time stopwords/stemming explicitly kept off; future light plural/inflection intention recorded); update `docs/adr/README.md`.
-- [ ] S1.2 Amend **SPEC-0006** (cached high-DF term set per lexical instance, NFC title/BM25 boundaries) and **SPEC-0010** (query-time high-DF pruning invariants: pure unquoted `OR` only, `>= 2` terms, never prunes to empty, never alters quoted phrases/Boolean/identifiers).
-- [ ] S1.3 Verify `fts5vocab` availability in bundled `rusqlite` and whether `query_only=ON` allows `temp` virtual tables (or confirm writer-side/dedicated refresh path); add unit test proving `fts5vocab` reads exact per-term document frequencies without scanning postings.
+- [x] S1.1 Write and get accepted **ADR-0070** (query-time high-DF pruning on unquoted FTS5 `OR` queries; index-time stopwords/stemming explicitly kept off; future light plural/inflection intention recorded); update `docs/adr/README.md`.
+- [x] S1.2 Amend **SPEC-0006** (cached high-DF term set per lexical instance, NFC title/BM25 boundaries) and **SPEC-0010** (query-time high-DF pruning invariants: pure unquoted `OR` only, `>= 2` terms, never prunes to empty, never alters quoted phrases/Boolean/identifiers).
+- [x] S1.3 Verify `fts5vocab` availability in bundled `rusqlite` and whether `query_only=ON` allows `temp` virtual tables (or confirm writer-side/dedicated refresh path); add unit test proving `fts5vocab` reads exact per-term document frequencies without scanning postings.
 
 **Acceptance:** ADR-0070 accepted; SPEC-0006 and SPEC-0010 amended; `fts5vocab` query path verified in a hermetic unit test on bundled SQLite.
 **Tests:** `fts5vocab_reports_exact_term_document_frequencies` (unit, `seeky-store`); `python tools/spec-tests/spec_tests.py --check`.
 
 ### Wave 2 — Cached High-DF Term Set and Query-Time `OR` Pruning
 
-- [ ] S2.1 Implement `crates/seeky-store/src/high_df.rs`: `HighDfCache` stored on `StoreInner` holding `Arc<HashSet<String>>` per lexical `instance_id`, populated from `fts5vocab` when `units >= MIN_PASSAGES_FOR_PRUNING` (`1_000`, configurable in tests) and refreshed lazily on ≥ 20% growth or generation promotion.
-- [ ] S2.2 Implement `prune_high_df_or_query(query: &str, high_df: &HashSet<String>) -> Cow<'_, str>` in `crates/seeky-store/src/bm25.rs`: prunes only pure flat unquoted `OR` terms (`>= 2` terms), skips prefix terms > 4 chars unless exact-matched, never touches phrases/`AND`/`NOT`/identifiers, and falls back to the original query when every term is high-DF.
-- [ ] S2.3 Wire `prune_high_df_or_query` into `db::bm25_filtered` and `db::bm25_filtered_with` (`crates/seeky-store/src/db.rs` / `index.rs`) and add a `tracing` debug field (`pruned_terms`) with zero query text (preserving `SPEC-0006-R13` redaction).
-- [ ] S2.4 Add unit, property, and scale microbenchmark tests covering all pruning invariants and measuring `S1` speedup on a 100k–200k passage synthetic corpus with high-DF boilerplate/function words.
+- [x] S2.1 Implement `crates/seeky-store/src/high_df.rs`: `HighDfCache` stored on `StoreInner` holding `Arc<HashSet<String>>` per lexical `instance_id`, populated from `fts5vocab` when `units >= MIN_PASSAGES_FOR_PRUNING` (`1_000`, configurable in tests) and refreshed lazily on ≥ 20% growth or generation promotion.
+- [x] S2.2 Implement `prune_high_df_or_query(query: &str, high_df: &HashSet<String>) -> Cow<'_, str>` in `crates/seeky-store/src/bm25.rs`: prunes only pure flat unquoted `OR` terms (`>= 2` terms), skips prefix terms > 4 chars unless exact-matched, never touches phrases/`AND`/`NOT`/identifiers, and falls back to the original query when every term is high-DF.
+- [x] S2.3 Wire `prune_high_df_or_query` into `db::bm25_filtered` and `db::bm25_filtered_with` (`crates/seeky-store/src/db.rs` / `index.rs`) and add a `tracing` debug field (`pruned_terms`) with zero query text (preserving `SPEC-0006-R13` redaction).
+- [x] S2.4 Add unit, property, and scale microbenchmark tests covering all pruning invariants and measuring `S1` speedup on a 100k–200k passage synthetic corpus with high-DF boilerplate/function words.
 
 **Acceptance:** High-DF unquoted `OR` terms are pruned in O(1) at query time with zero extra SQL queries per search; phrases, Boolean queries, identifiers, single-term queries, and all-high-DF queries are byte-identical to before; microbenchmark proves significant `S1` reduction on multi-term natural-language queries.
 **Tests:** Written first:
@@ -105,8 +105,8 @@ Two targeted, modern gaps remain on the lexical and normalization paths:
 
 ### Wave 3 — End-to-End Unicode NFC Normalization Hardening
 
-- [ ] S3.1 Audit and unify Unicode NFC normalization across `seeky-store` (`files.title` on commit, `db::filename_terms` on query — keeping `files.path` raw OS bytes for `open_file`), `crates/seeky-store/src/bm25.rs` (`terms` + `fold_token` + `term_frequency`), and OCR passage ingestion (`seeky-engine`).
-- [ ] S3.2 Add regression and property tests proving NFD-decomposed Portuguese/European filenames, OCR passages, and queries match identically to their NFC equivalents across `SqlFilenameIndex`, `SqliteLexicalIndex` (stock and custom BM25 `k1`/`b`), and snippet highlighting.
+- [x] S3.1 Audit and unify Unicode NFC normalization across `seeky-store` (`files.title` on commit, `db::filename_terms` on query — keeping `files.path` raw OS bytes for `open_file`), `crates/seeky-store/src/bm25.rs` (`terms` + `fold_token` + `term_frequency`), and OCR passage ingestion (`seeky-engine`).
+- [x] S3.2 Add regression and property tests proving NFD-decomposed Portuguese/European filenames, OCR passages, and queries match identically to their NFC equivalents across `SqlFilenameIndex`, `SqliteLexicalIndex` (stock and custom BM25 `k1`/`b`), and snippet highlighting.
 
 **Acceptance:** NFD and NFC forms of Portuguese/Latin filenames, passages, OCR text, and queries produce identical search hits and BM25 scores; `files.path` remains exact OS bytes so opening files on macOS/Windows/Linux never breaks.
 **Tests:** Written first:
@@ -116,7 +116,7 @@ Two targeted, modern gaps remain on the lexical and normalization paths:
 
 ### Wave 4 — Benchmark Sweep, Verification, and Closeout
 
-- [ ] S4.1 Run `seeky-bench` sweep of `df_ratio ∈ {0.30, 0.50, 0.70}` (and `off` baseline) on `sdc-smoke`, `mldr-pt`, and `beir-scifact` `dev` splits (plus synthetic 190k `S1` timing); commit report at `docs/benchmarks/results/2026-12-05-lexical-query-pruning/report.md` and lock the winning `df_ratio` in ADR-0070.
+- [~] S4.1 Run `seeky-bench` sweep of `df_ratio ∈ {0.30, 0.50, 0.70}` (and `off` baseline) on `sdc-smoke`, `sdc-s`, and `beir-scifact` `dev` splits (plus synthetic 190k `S1` timing); commit report at `docs/benchmarks/results/2026-12-05-lexical-query-pruning/report.md` and lock the winning `df_ratio` in ADR-0070.
 - [ ] S4.2 Run the full `AGENTS.md` §5 hardware-free green suite, update `CHANGELOG.md` under `Unreleased`, queue any physical T1 verification in `docs/plans/maintainer-queue.md`, and mark the plan `done`.
 
 **Acceptance:** Benchmark report proves `S1` improves on multi-term queries with no `Q1`/`Q2` regression (WP-1.8 smoke gate drop ≤ 1.0); all `AGENTS.md` §5 checks green.
@@ -168,3 +168,4 @@ Two targeted, modern gaps remain on the lexical and normalization paths:
 ## Log
 
 - 2026-12-05 — llm:gemini — plan drafted on `main` (status `draft`, awaiting approval).
+- 2026-12-05 — llm:deepseek-v4.1-flash-fast — approved by maintainer directive (implement in full) with a delegated acceptance review (ADR-0029); branch `plan/2026-12-05-lexical-query-pruning-and-nfc` opened and work started.

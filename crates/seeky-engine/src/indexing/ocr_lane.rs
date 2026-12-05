@@ -410,6 +410,82 @@ mod tests {
     }
 
     #[test]
+    fn nfd_ocr_passage_normalizes_to_nfc_before_commit() {
+        // SPEC-0006-R45 / SPEC-0009-R10: an NFD transcription (a decomposed
+        // cedilla and tilde) is committed as NFC, so it matches an NFC query
+        // and the stored hash is the hash of the committed text.
+        struct NfdOcrEngine(OcrCapabilityIdentity);
+        impl OcrEngine for NfdOcrEngine {
+            fn identity(&self) -> &OcrCapabilityIdentity {
+                &self.0
+            }
+            fn supported_languages(&self) -> &[String] {
+                &[]
+            }
+            fn recognize_page_detailed(
+                &self,
+                _image: ImageInput<'_>,
+                _cancel: &CancelToken,
+            ) -> Result<OcrPageText, InferError> {
+                let nfd = "Manutenc\u{327}a\u{303}o do contrato".to_string();
+                Ok(OcrPageText {
+                    text: nfd.clone(),
+                    lines: vec![OcrLine {
+                        text: nfd,
+                        confidence: Some(0.95),
+                    }],
+                    mean_confidence: Some(0.95),
+                })
+            }
+        }
+        struct CapturingOcrStore {
+            passages: Mutex<Vec<String>>,
+        }
+        impl OcrProvenanceStore for CapturingOcrStore {
+            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
+                None
+            }
+            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
+                Vec::new()
+            }
+            fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
+                if let Ok(mut passages) = self.passages.lock() {
+                    *passages = write
+                        .passages
+                        .into_iter()
+                        .map(|passage| passage.text)
+                        .collect();
+                }
+                Ok(())
+            }
+        }
+
+        let lane = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(OnePageRasterizers),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        lane.install(Arc::new(NfdOcrEngine(OcrCapabilityIdentity::Asset {
+            asset_id: "nfd-ocr".into(),
+            revision: "r1".into(),
+        })));
+        let store = CapturingOcrStore {
+            passages: Mutex::new(Vec::new()),
+        };
+        let step = lane.step(1, Path::new("scan.pdf"), &store, &CancelToken::new(), false);
+        assert!(matches!(step, OcrStep::Ran(summary) if summary.pages_ocrd == 1));
+        let passages = store.passages.lock().expect("captured passages").clone();
+        assert_eq!(
+            passages,
+            vec!["Manutenção do contrato".to_string()],
+            "the committed OCR passage must be NFC"
+        );
+    }
+
+    #[test]
     fn set_ocr_enabled_and_engine_slot_reset_apply_live() {
         struct CountingOcr {
             id: OcrCapabilityIdentity,
