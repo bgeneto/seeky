@@ -9,10 +9,11 @@
 
 ## Current state
 
-- **Next:** S1.2: add `tools/site-release/site_release.py` and its tests.
+- **Next:** S1.3: add the tool tests to the CI spec-tests job, run the
+  generator against the real v0.7.1 payload (expect no change), and prove a
+  v0.7.2 fixture updates a temporary copy of `site/`.
 - **Work in progress:** none.
-- **Verify before continuing:** `python -m unittest discover -s tools/site-release/tests`
-  once S1.2 lands; before that, `git diff --check`.
+- **Verify before continuing:** `python -m unittest discover -s tools/site-release/tests`.
 - **Notes for the next agent:** the manual v0.7.1 site update landed as
   `953c050` and `8d86f0d`; the live page shows v0.7.1. The generator must
   reproduce the checked-in v0.7.1 blocks from the real release payload with no
@@ -89,7 +90,7 @@ Rejected alternatives:
 
 - [x] S1.1 Add release markers, a platform-neutral download intro, and an
   optional Linux block to `site/index.html`; add the sitemap date marker.
-- [ ] S1.2 Add `tools/site-release/site_release.py` and its tests (fixtures
+- [x] S1.2 Add `tools/site-release/site_release.py` and its tests (fixtures
   for Windows-only, Windows+Linux, missing assets, draft/prerelease, malformed
   tag/JSON, and idempotence).
 - [ ] S1.3 Run the generator against the real v0.7.1 release payload and prove
@@ -190,3 +191,5 @@ decision, not the site's.
   `953c050` and `8d86f0d`.
 - 2026-12-05 — deepseek-v4.1-flash-fast — S1.1 landed: release markers and
   platform-neutral copy in `site/index.html`; next S1.2.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S1.2 landed: offline stdlib
+  renderer with 15 tests and a tool README; next S1.3.
