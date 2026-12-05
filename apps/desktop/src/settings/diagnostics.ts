@@ -15,6 +15,7 @@ import {
   type ComponentStatus,
   type ConfigSnapshotView,
   type GpuInfo,
+  type JobErrorKind,
   type ProviderDiagnostics,
   type ProviderEvent,
   type ProviderId,
@@ -23,6 +24,8 @@ import {
   type Workload,
   type WorkloadMeasurement,
 } from "../api/types.ts";
+import type { HealthView } from "../indexing/status.ts";
+import type { PartialReason } from "../types.ts";
 
 /** The engine's retained-event bound (SPEC-0012 §4.3, 256 events). */
 export const RETAINED_PROVIDER_EVENTS = 256;
@@ -744,6 +747,103 @@ export function mergeProviderDiagnostics(
     gpus,
     routing,
   };
+}
+
+// ------------------------------------------------------------- index health
+
+/**
+ * One row of the Index health details table (SPEC-0014-R36 v0.17): a group
+ * total, then one row per typed reason from the engine's coverage record.
+ */
+export type IndexHealthRow = {
+  label: MessageKey;
+  files: number;
+  /** A reason row sits indented under its group's total row. */
+  nested: boolean;
+};
+
+/** Short labels for the partial-indexing reasons (SPEC-0008-R29). */
+const PARTIAL_REASON_KEYS: Record<PartialReason, MessageKey> = {
+  char_budget: "settings.diagnostics.reason.charBudget",
+  page_budget: "settings.diagnostics.reason.pageBudget",
+  deadline: "settings.diagnostics.reason.deadline",
+  memory_budget: "settings.diagnostics.reason.memoryBudget",
+  semantic_budget: "settings.diagnostics.reason.semanticBudget",
+  ocr_page_budget: "settings.diagnostics.reason.ocrPageBudget",
+  hard_skip: "settings.diagnostics.reason.hardSkip",
+};
+
+/** Short labels for the no-indexable-content reasons (SPEC-0008-R26/R29). */
+const SKIPPED_REASON_KEYS: Record<JobErrorKind, MessageKey> = {
+  encrypted: "settings.diagnostics.reason.encrypted",
+  unsupported: "settings.diagnostics.reason.unsupported",
+  binary: "settings.diagnostics.reason.binary",
+  too_large: "settings.diagnostics.reason.tooLarge",
+  empty: "settings.diagnostics.reason.empty",
+  image_only: "settings.diagnostics.reason.imageOnly",
+  corrupt: "settings.diagnostics.reason.corrupt",
+  timeout: "settings.diagnostics.reason.timeout",
+  memory_limit: "settings.diagnostics.reason.memoryLimit",
+  panic: "settings.diagnostics.reason.panic",
+  permission_denied: "settings.diagnostics.reason.permissionDenied",
+  vanished: "settings.diagnostics.reason.vanished",
+  io: "settings.diagnostics.reason.io",
+  busy: "settings.diagnostics.reason.busy",
+  model_unavailable: "settings.diagnostics.reason.modelUnavailable",
+  store: "settings.diagnostics.reason.store",
+  inference: "settings.diagnostics.reason.inference",
+};
+
+/** The reason's short label; an unknown engine label stays generic. */
+function partialLabelKey(reason: string): MessageKey {
+  return Object.hasOwn(PARTIAL_REASON_KEYS, reason)
+    ? PARTIAL_REASON_KEYS[reason as PartialReason]
+    : "settings.diagnostics.reason.unknown";
+}
+
+/** The reason's short label; an unknown engine label stays generic. */
+function skippedLabelKey(reason: string): MessageKey {
+  return Object.hasOwn(SKIPPED_REASON_KEYS, reason)
+    ? SKIPPED_REASON_KEYS[reason as JobErrorKind]
+    : "settings.diagnostics.reason.unknown";
+}
+
+/**
+ * The Index health details rows: no row is invented, and a group appears only
+ * when the engine reported at least one reason in it. The totals are the
+ * engine's counts, so a reason the engine did not break out stays in the total.
+ */
+export function indexHealthRows(health: HealthView): IndexHealthRow[] {
+  const rows: IndexHealthRow[] = [];
+  if (health.partialReasons.length > 0) {
+    rows.push({
+      label: "folders.health.partial",
+      files: health.partialFiles,
+      nested: false,
+    });
+    for (const reason of health.partialReasons) {
+      rows.push({
+        label: partialLabelKey(reason.reason),
+        files: reason.files,
+        nested: true,
+      });
+    }
+  }
+  if (health.skippedReasons.length > 0) {
+    rows.push({
+      label: "settings.diagnostics.indexHealthNotIndexed",
+      files: health.filesSkipped,
+      nested: false,
+    });
+    for (const reason of health.skippedReasons) {
+      rows.push({
+        label: skippedLabelKey(reason.reason),
+        files: reason.files,
+        nested: true,
+      });
+    }
+  }
+  return rows;
 }
 
 // ------------------------------------------------------- configuration snapshot

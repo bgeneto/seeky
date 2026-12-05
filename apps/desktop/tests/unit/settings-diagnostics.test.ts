@@ -16,6 +16,7 @@ import {
   diagnosticsSupported,
   diagnosticsView,
   energyKey,
+  indexHealthRows,
   mergeProviderDiagnostics,
   providerStateKey,
   refusalKey,
@@ -23,6 +24,8 @@ import {
   truncatedPath,
 } from "../../src/settings/diagnostics.ts";
 import { settingsStatusRows } from "../../src/settings/status.ts";
+import { healthView } from "../../src/indexing/status.ts";
+import { sampleHealth, sampleIndexStatus } from "./folders-fixtures.ts";
 import {
   CPU,
   diagnostics,
@@ -313,5 +316,109 @@ describe("settings status and paths (SPEC-0014 R42, R48)", () => {
     assert.ok(values.includes("b".repeat(64)), "the engine's ranking hash");
     assert.ok(values.includes("a".repeat(64)), "the engine's snapshot hash");
     controller.stop();
+  });
+});
+
+describe("index health details rows (SPEC-0014 R36)", () => {
+  test("reason_rows_are_grouped_and_localized", () => {
+    const view = healthView(
+      sampleHealth(),
+      sampleIndexStatus({
+        coverage: [
+          {
+            channel: "text",
+            generation: 7,
+            active: true,
+            files_total: 639,
+            files_complete: 506,
+            files_partial: 1,
+            files_truncated: 3,
+            truncated_reasons: [
+              { reason: "char_budget", files: 2 },
+              { reason: "memory_budget", files: 1 },
+            ],
+            files_skipped: 132,
+            skipped_reasons: [
+              { reason: "encrypted", files: 114 },
+              { reason: "empty", files: 11 },
+              { reason: "image_only", files: 7 },
+            ],
+            passages_total: 12_602,
+            passages_embedded: 12_602,
+          },
+        ],
+      }).coverage,
+    );
+    const rows = indexHealthRows(view);
+    assert.deepEqual(rows, [
+      { label: "folders.health.partial", files: 3, nested: false },
+      {
+        label: "settings.diagnostics.reason.charBudget",
+        files: 2,
+        nested: true,
+      },
+      {
+        label: "settings.diagnostics.reason.memoryBudget",
+        files: 1,
+        nested: true,
+      },
+      {
+        label: "settings.diagnostics.indexHealthNotIndexed",
+        files: 132,
+        nested: false,
+      },
+      {
+        label: "settings.diagnostics.reason.encrypted",
+        files: 114,
+        nested: true,
+      },
+      {
+        label: "settings.diagnostics.reason.empty",
+        files: 11,
+        nested: true,
+      },
+      {
+        label: "settings.diagnostics.reason.imageOnly",
+        files: 7,
+        nested: true,
+      },
+    ]);
+    for (const row of rows) {
+      assert.equal(typeof (en as Record<string, unknown>)[row.label], "string");
+      assert.equal(typeof (pt as Record<string, unknown>)[row.label], "string");
+    }
+    assert.deepEqual(indexHealthRows(healthView(null)), []);
+  });
+
+  test("unknown_reason_uses_the_generic_label", () => {
+    const view = healthView(
+      sampleHealth(),
+      sampleIndexStatus({
+        coverage: [
+          {
+            channel: "text",
+            generation: 7,
+            active: true,
+            files_total: 2,
+            files_complete: 0,
+            files_partial: 2,
+            files_truncated: 2,
+            truncated_reasons: [{ reason: "future_reason", files: 2 }],
+            files_skipped: 0,
+            skipped_reasons: [],
+            passages_total: 0,
+            passages_embedded: 0,
+          },
+        ],
+      }).coverage,
+    );
+    assert.deepEqual(indexHealthRows(view), [
+      { label: "folders.health.partial", files: 2, nested: false },
+      {
+        label: "settings.diagnostics.reason.unknown",
+        files: 2,
+        nested: true,
+      },
+    ]);
   });
 });

@@ -2266,6 +2266,11 @@ body.resizing {
   display: contents;
 }
 
+/* A reason row sits under its group's total, in the same two columns. */
+.diagnostics-reason {
+  padding-left: 14px;
+}
+
 .diagnostics-heading {
   display: flex;
   align-items: center;

@@ -67,8 +67,11 @@ async function settle(): Promise<void> {
   });
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function healthRowFiles(label: string): string {
+  const term = screen.getByText(label);
+  const row = term.closest(".diagnostics-field");
+  assert.ok(row instanceof HTMLElement, `row for ${label}`);
+  return row.querySelector("dd")?.textContent ?? "";
 }
 
 async function mountSettings(
@@ -181,6 +184,15 @@ function noticesDocument(): string {
   return node.textContent ?? "";
 }
 
+async function openNotices(): Promise<void> {
+  const toggle = document.querySelector<HTMLButtonElement>(
+    'button[aria-controls="settings-notices"]',
+  );
+  assert.ok(toggle, "the notices disclosure exists");
+  await userEvent.setup().click(toggle);
+  await settle();
+}
+
 describe("settings disclosure (SPEC-0014 R42)", () => {
   afterEach(resetDom);
 
@@ -240,7 +252,8 @@ describe("index health diagnostics (SPEC-0014 R36)", () => {
   afterEach(resetDom);
 
   // v0.17 / D-0220: the per-reason breakdown is diagnostic detail inside the
-  // disclosure, not a warning on the Index health card.
+  // disclosure, not a warning on the Index health card. Each reason is its own
+  // row in the same table as the fields above and below.
   test("health_reasons_are_localized_in_diagnostics", async () => {
     const health = healthWithReasons();
     await mountSettings("en", {}, health);
@@ -254,32 +267,34 @@ describe("index health diagnostics (SPEC-0014 R36)", () => {
     assert.ok(
       screen.getByText(/Why some files were partially indexed or not indexed/),
     );
-    for (const fragment of [
-      "Partially indexed: 3 files",
-      "the character limit was reached (2 files)",
-      "the memory budget was reached (1 file)",
-      "Not indexed: 132 files",
-      "the file is encrypted (114 files)",
-      "no text was found (11 files)",
-      "an image-only file has no text layer and OCR did not run (7 files)",
-    ]) {
-      assert.ok(screen.getByText(new RegExp(escapeRegExp(fragment))), fragment);
+    const english: [string, string][] = [
+      ["Partially indexed", "3 files"],
+      ["Character limit", "2 files"],
+      ["Memory limit", "1 file"],
+      ["Not indexed", "132 files"],
+      ["Encrypted", "114 files"],
+      ["No text", "11 files"],
+      ["Image-only, no OCR", "7 files"],
+    ];
+    for (const [label, files] of english) {
+      assert.equal(healthRowFiles(label), files, label);
     }
 
     resetDom();
     await mountSettings("pt", {}, health);
     await openDisclosure();
     assert.ok(screen.getByText("Detalhes da saúde do índice"));
-    for (const fragment of [
-      "Parcialmente indexados: 3 arquivos",
-      "o limite de caracteres foi atingido (2 arquivos)",
-      "o limite de memória foi atingido (1 arquivo)",
-      "Não indexados: 132 arquivos",
-      "o arquivo está criptografado (114 arquivos)",
-      "nenhum texto foi encontrado (11 arquivos)",
-      "arquivo somente de imagem sem camada de texto e o OCR não foi executado (7 arquivos)",
-    ]) {
-      assert.ok(screen.getByText(new RegExp(escapeRegExp(fragment))), fragment);
+    const portuguese: [string, string][] = [
+      ["Parcialmente indexados", "3 arquivos"],
+      ["Limite de caracteres", "2 arquivos"],
+      ["Limite de memória", "1 arquivo"],
+      ["Não indexados", "132 arquivos"],
+      ["Criptografado", "114 arquivos"],
+      ["Sem texto", "11 arquivos"],
+      ["Somente imagem, sem OCR", "7 arquivos"],
+    ];
+    for (const [label, files] of portuguese) {
+      assert.equal(healthRowFiles(label), files, label);
     }
   });
 
@@ -723,6 +738,16 @@ describe("third-party notices (SPEC-0014 R45)", () => {
 
   test("notices_view_renders_the_deterministic_document", async () => {
     const { fake } = await mountSettings("en", { notices: NOTICES });
+    assert.ok(screen.getByText("Third-party notices"));
+    const toggle = document.querySelector<HTMLButtonElement>(
+      'button[aria-controls="settings-notices"]',
+    );
+    assert.ok(toggle, "the notices disclosure exists");
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(document.getElementById("settings-notices"), null);
+    assert.equal(document.querySelector(".notices-document"), null);
+
+    await openNotices();
     const text = noticesDocument();
     assert.equal(text, noticesText(NOTICES));
     for (const value of [
@@ -742,6 +767,7 @@ describe("third-party notices (SPEC-0014 R45)", () => {
 
   test("notices_view_adds_no_paths_or_timestamps", async () => {
     await mountSettings("en", { notices: NOTICES });
+    await openNotices();
     const text = noticesDocument();
     assert.equal(text, noticesText(NOTICES));
     assert.equal(/\b\d{2}:\d{2}:\d{2}\b/.test(text), false);
@@ -753,10 +779,12 @@ describe("third-party notices (SPEC-0014 R45)", () => {
 
   test("notices_identifiers_are_not_translated", async () => {
     await mountSettings("en", { notices: NOTICES });
+    await openNotices();
     const english = noticesDocument();
     assert.ok(screen.getByText("Third-party notices"));
     resetDom();
     await mountSettings("pt", { notices: NOTICES });
+    await openNotices();
     const portuguese = noticesDocument();
     assert.equal(english, portuguese);
     assert.ok(screen.getByText("Avisos de terceiros"));

@@ -43,6 +43,10 @@ lines, the oldest released versions move to
   indexing state, the Folders lane shows the OCR page or embedding window, and
   the speed test reports a per-component winner with a tie reading "about the
   same" ([plan](docs/plans/2026-12-04-indexing-ocr-and-provider-speed/plan.md)).
+- **Advanced diagnostics** lists each index-health reason on its own row with
+  its file count, in the same two-column table as the surrounding fields.
+- **Third-party notices** in Settings is a disclosure, collapsed by default, so
+  the long licence document no longer dominates the page.
 
 ### Fixed
 

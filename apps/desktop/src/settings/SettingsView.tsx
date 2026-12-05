@@ -28,6 +28,7 @@ import {
   diagnosticsSupported,
   diagnosticsView,
   energyKey,
+  indexHealthRows,
   latencyKey,
   latencyMs,
   snapshotRows,
@@ -111,7 +112,9 @@ export function SettingsView({
   const embedderWinners = embedderWinnerLabels(state.benchmarkReport);
   const benchmarkGpu = benchmarkGpuLabel(state.benchmarkReport);
   const benchmarkRouting = benchmarkRoutingLines(state.benchmarkReport);
+  const healthRows = indexHealthRows(health);
   const [open, setOpen] = useState(false);
+  const [noticesOpen, setNoticesOpen] = useState(false);
   // R42: every path is its last segment until one explicit action reveals it.
   const [pathsRevealed, setPathsRevealed] = useState(false);
   const historySwitchRef = useRef<HTMLButtonElement>(null);
@@ -860,20 +863,44 @@ export function SettingsView({
         </div>
       )}
 
-      {/* R45: the engine's document, as plain text. Labels only are translated. */}
+      {/* R45: the engine's document, as plain text. Labels only are translated.
+          The document is long, so the card is a disclosure, collapsed until
+          the user asks for it; the title itself stays on the default view. */}
       <div className="setting-card">
-        <div className="panel-heading">{t("settings.notices.title")}</div>
-        <p className="muted">{t("settings.notices.description")}</p>
-        {state.noticesError !== null && (
-          <p className="diagnostics-error" role="alert">
-            {t(state.noticesError)}
-          </p>
-        )}
-        {state.notices !== null && noticesAreEmpty(state.notices) && (
-          <p>{t("settings.notices.empty")}</p>
-        )}
-        {state.notices !== null && (
-          <pre className="notices-document">{noticesText(state.notices)}</pre>
+        <button
+          className="diagnostics-toggle"
+          type="button"
+          aria-expanded={noticesOpen}
+          aria-controls="settings-notices"
+          onClick={() => setNoticesOpen((current) => !current)}
+        >
+          <Icon name="file" />
+          <span className="diagnostics-toggle-title">
+            {t("settings.notices.title")}
+          </span>
+          <span className="diagnostics-toggle-action">
+            {noticesOpen
+              ? t("settings.notices.action.hide")
+              : t("settings.notices.action.show")}
+          </span>
+        </button>
+        {noticesOpen && (
+          <div id="settings-notices" className="diagnostics-body">
+            <p className="muted">{t("settings.notices.description")}</p>
+            {state.noticesError !== null && (
+              <p className="diagnostics-error" role="alert">
+                {t(state.noticesError)}
+              </p>
+            )}
+            {state.notices !== null && noticesAreEmpty(state.notices) && (
+              <p>{t("settings.notices.empty")}</p>
+            )}
+            {state.notices !== null && (
+              <pre className="notices-document">
+                {noticesText(state.notices)}
+              </pre>
+            )}
+          </div>
         )}
       </div>
 
@@ -985,45 +1012,32 @@ export function SettingsView({
             </dl>
 
             {/* R36 (v0.17): the per-reason breakdown is diagnostic detail, not
-                a warning on the Index health card. Only what the engine
+                a warning on the Index health card. One row per reason, in the
+                same table as the fields above and below; only what the engine
                 reported is shown, through the shared `HealthView`. */}
-            {(health.partialReasons.length > 0 ||
-              health.skippedReasons.length > 0) && (
+            {healthRows.length > 0 && (
               <>
                 <h3>{t("settings.diagnostics.indexHealthTitle")}</h3>
                 <p className="diagnostics-note">
                   {t("settings.diagnostics.indexHealthNote")}
                 </p>
-                {health.partialReasons.length > 0 && (
-                  <p className="diagnostics-note">
-                    {t("settings.diagnostics.indexHealthPartial", {
-                      count: health.partialFiles,
-                      reasons: i18n.list(
-                        health.partialReasons.map((entry) =>
-                          t("folders.health.partialReason", {
-                            reason: t(entry.labelKey),
-                            count: entry.files,
-                          }),
-                        ),
-                      ),
-                    })}
-                  </p>
-                )}
-                {health.skippedReasons.length > 0 && (
-                  <p className="diagnostics-note">
-                    {t("folders.health.notIndexed", {
-                      count: health.filesSkipped,
-                      reasons: i18n.list(
-                        health.skippedReasons.map((entry) =>
-                          t("folders.health.notIndexedReason", {
-                            reason: t(entry.labelKey),
-                            count: entry.files,
-                          }),
-                        ),
-                      ),
-                    })}
-                  </p>
-                )}
+                <dl className="diagnostics-table">
+                  {healthRows.map((row, index) => (
+                    <div
+                      key={`${row.label}-${index}`}
+                      className="diagnostics-field"
+                    >
+                      <dt
+                        className={
+                          row.nested ? "diagnostics-reason" : undefined
+                        }
+                      >
+                        {t(row.label)}
+                      </dt>
+                      <dd>{t("common.count.files", { count: row.files })}</dd>
+                    </div>
+                  ))}
+                </dl>
               </>
             )}
 
