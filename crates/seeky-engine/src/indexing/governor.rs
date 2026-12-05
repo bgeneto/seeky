@@ -60,12 +60,36 @@ impl MemoryGauge for UnknownMemory {
     }
 }
 
-/// Above this share of the ceiling the indexing caps are halved (ADR-0064).
+/// Above this share of the dynamic ceiling the indexing caps are halved (ADR-0064 / ADR-0071).
 const MEMORY_SOFT_PERCENT: u8 = 80;
 /// The latch clears only after a loaded window completes at or below this share.
 const MEMORY_RELAX_PERCENT: u8 = 70;
 /// The cap scale while the soft band or the latch is active.
 const MEMORY_PRESSURE_SCALE_PERCENT: u8 = 50;
+/// Initial cooldown (ms) after all 3 relief stages fail to recover before
+/// granting a crawl micro-window (ADR-0071, SPEC-0007-R55).
+pub(crate) const INITIAL_PRESSURE_COOLDOWN_MS: i64 = 5_000;
+/// Maximum exponential-backoff cooldown (ms) between crawl windows (ADR-0071).
+pub(crate) const MAX_PRESSURE_COOLDOWN_MS: i64 = 30_000;
+/// Passage cap for a single crawl-mode micro-window (ADR-0071, SPEC-0007-R55).
+pub(crate) const CRAWL_MAX_BATCH_SIZE: usize = 4;
+/// Token cap for a single crawl-mode micro-window (ADR-0071, SPEC-0007-R55).
+pub(crate) const CRAWL_MAX_BATCH_TOKENS: usize = 1_024;
+
+/// Next action for a lane parked under `MemoryPressure` (ADR-0071, SPEC-0007-R50/R55).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MemoryPressureAction {
+    /// Lane is no longer paused for memory pressure.
+    NotPaused,
+    /// Run this escalating relief stage and re-sample memory immediately.
+    Relieve(super::PressureReliefStage),
+    /// All applicable relief stages ran; wait for the bounded cooldown or early recovery.
+    WaitCooldown,
+    /// Memory recovered below thresholds; pause cleared cleanly.
+    ResumeRecovered,
+    /// Bounded cooldown expired; pause cleared for one crawl-mode micro-window.
+    ResumeCrawl,
+}
 
 /// Active pause reasons for one lane; multiple independent ceilings (disk,
 /// memory, battery, user) can pause the same lane without clobbering each other.
@@ -120,11 +144,25 @@ struct GovernorState {
     paused_by_user: bool,
     /// Per-lane pause reasons installed by the ceilings (memory, battery, disk).
     lane_pauses: [PauseReasonSet; 3],
-    /// The last non-zero gauge reading, for the soft band (ADR-0064).
+    /// The last non-zero process gauge reading, for the soft band (ADR-0064 / ADR-0071).
     last_used_bytes: u64,
+    /// Last observed host total physical RAM (`0` = unknown, ADR-0071).
+    last_host_total_bytes: u64,
+    /// Last observed host available physical RAM (`0` = unknown, ADR-0071).
+    last_host_available_bytes: u64,
     /// Set by a `MemoryPressure` pause; cleared only by a loaded window at or
     /// below the relax threshold.
     pressure_scale_latched: bool,
+    /// Next escalating relief stage to run while `MemoryPressure` is active.
+    next_relief_stage: Option<super::PressureReliefStage>,
+    /// Clock timestamp (ms) when the current `MemoryPressure` episode entered.
+    pressure_entered_at_ms: i64,
+    /// Current exponential-backoff cooldown duration (ms) for crawl mode.
+    pressure_cooldown_ms: i64,
+    /// Clock deadline (ms) at which the next crawl window is granted.
+    pressure_cooldown_until_ms: Option<i64>,
+    /// True while one crawl-mode micro-window has been granted (ADR-0071).
+    crawl_window_active: bool,
 }
 
 /// The governor.
@@ -173,7 +211,14 @@ impl Governor {
                 paused_by_user: start_paused,
                 lane_pauses: std::array::from_fn(|_| PauseReasonSet::default()),
                 last_used_bytes: 0,
+                last_host_total_bytes: 0,
+                last_host_available_bytes: 0,
                 pressure_scale_latched: false,
+                next_relief_stage: None,
+                pressure_entered_at_ms: 0,
+                pressure_cooldown_ms: INITIAL_PRESSURE_COOLDOWN_MS,
+                pressure_cooldown_until_ms: None,
+                crawl_window_active: false,
             }),
             power,
             providers,
@@ -198,7 +243,17 @@ impl Governor {
     /// The constraint set the lanes and `seeky-infer` receive (SPEC-0007-R2/R3).
     #[must_use]
     pub fn hint(&self) -> GovernorHint {
-        self.status().hint()
+        let (mut hint, crawl) = self
+            .state
+            .read()
+            .map(|state| (state.status.hint(), state.crawl_window_active))
+            .unwrap_or_else(|_| (GovernorHint::default(), false));
+        if crawl {
+            hint.indexing_max_batch_size = hint.indexing_max_batch_size.min(CRAWL_MAX_BATCH_SIZE);
+            hint.indexing_max_batch_tokens =
+                hint.indexing_max_batch_tokens.min(CRAWL_MAX_BATCH_TOKENS);
+        }
+        hint
     }
 
     /// Whether the user paused indexing in this or a previous session.
@@ -361,31 +416,63 @@ impl Governor {
 
     /// Apply the memory ceiling with hysteresis (SPEC-0007-R31/R50).
     ///
-    /// Above the ceiling the semantic and visual lanes pause and the fast lane
-    /// keeps running; below `memory_recovery_percent` of the ceiling they
-    /// resume. The soft band and its latch are recorded here; the lane asks
-    /// `indexing_batch_scale` for the cap multiplier. Search is never paused:
-    /// it holds no governor token.
+    /// Delegates to [`Self::observe_memory_snapshot`] with unknown host RAM
+    /// (falling back to the `1.75 GB` floor or explicit ceiling override).
     pub fn observe_memory(&self, used_bytes: u64) -> Option<(PauseReason, bool)> {
-        let (ceiling, recovery) = {
-            let Ok(state) = self.state.read() else {
-                return None;
-            };
-            (
-                state.status.ceilings.effective_memory_ceiling(),
-                state.status.ceilings.memory_recovery_percent.min(100),
-            )
-        };
-        if used_bytes == 0 || ceiling == 0 {
-            return None;
-        }
+        self.observe_memory_snapshot(MemorySnapshot {
+            process_used_bytes: used_bytes,
+            host_total_bytes: 0,
+            host_available_bytes: 0,
+        })
+    }
+
+    /// Apply the dynamic host-RAM process ceiling and host available-RAM guard
+    /// with hysteresis (ADR-0071, SPEC-0007-R31/R50/R55).
+    ///
+    /// Above the dynamic ceiling or below the host available-RAM reserve, the
+    /// semantic and visual lanes pause while the fast lane and search keep
+    /// running. Below the recovery thresholds they resume cleanly and reset
+    /// crawl backoff.
+    pub fn observe_memory_snapshot(&self, snap: MemorySnapshot) -> Option<(PauseReason, bool)> {
         let Ok(mut state) = self.state.write() else {
             return None;
         };
-        state.last_used_bytes = used_bytes;
+        if snap.host_total_bytes > 0 {
+            state.last_host_total_bytes = snap.host_total_bytes;
+        }
+        if snap.host_available_bytes > 0 {
+            state.last_host_available_bytes = snap.host_available_bytes;
+        }
+        if snap.process_used_bytes > 0 {
+            state.last_used_bytes = snap.process_used_bytes;
+        }
+        if snap.process_used_bytes == 0 && snap.host_available_bytes == 0 {
+            return None;
+        }
+        // Do not re-pause mid-crawl-window: the window finishes its single
+        // micro-batch and re-evaluates in `note_indexing_window_completed_snapshot`.
+        if state.crawl_window_active {
+            return None;
+        }
+        let host_total = if snap.host_total_bytes > 0 {
+            snap.host_total_bytes
+        } else {
+            state.last_host_total_bytes
+        };
+        let ceiling = state
+            .status
+            .ceilings
+            .effective_memory_ceiling_for(host_total);
+        let recovery = state.status.ceilings.memory_recovery_percent.min(100);
+        if ceiling == 0 {
+            return None;
+        }
+        let reserve = GovernorCeilings::host_available_reserve_bytes(host_total);
+        let process_over = snap.process_used_bytes > ceiling;
+        let host_low = snap.host_available_bytes > 0 && snap.host_available_bytes < reserve;
         let semantic = lane_index(Lane::Semantic);
         let visual = lane_index(Lane::Visual);
-        if used_bytes > ceiling {
+        if process_over || host_low {
             // Latch the reduced caps across the pause: dropping the indexing
             // session can pull RSS below the relax threshold before reload.
             state.pressure_scale_latched = true;
@@ -396,6 +483,9 @@ impl Governor {
                 }
             }
             if changed {
+                state.next_relief_stage = Some(super::PressureReliefStage::IndexingAndStore);
+                state.pressure_entered_at_ms = self.clock.now_ms();
+                state.pressure_cooldown_until_ms = None;
                 drop(state);
                 self.emit_lane_pauses();
                 return Some((PauseReason::MemoryPressure, true));
@@ -403,7 +493,11 @@ impl Governor {
             return None;
         }
         let recovery_threshold = ceiling.saturating_mul(u64::from(recovery)) / 100;
-        if used_bytes < recovery_threshold {
+        let process_ok =
+            snap.process_used_bytes == 0 || snap.process_used_bytes < recovery_threshold;
+        let host_ok = snap.host_available_bytes == 0
+            || snap.host_available_bytes >= reserve.saturating_mul(3) / 2;
+        if process_ok && host_ok {
             let mut changed = false;
             for lane in [semantic, visual] {
                 if state.lane_pauses[lane].remove(PauseReason::MemoryPressure) {
@@ -411,6 +505,10 @@ impl Governor {
                 }
             }
             if changed {
+                state.next_relief_stage = None;
+                state.pressure_cooldown_until_ms = None;
+                state.pressure_cooldown_ms = INITIAL_PRESSURE_COOLDOWN_MS;
+                state.crawl_window_active = false;
                 drop(state);
                 self.emit_lane_pauses();
                 return Some((PauseReason::MemoryPressure, false));
@@ -419,19 +517,111 @@ impl Governor {
         None
     }
 
+    /// Drive escalating relief and bounded-cooldown crawl-mode liveness while a
+    /// lane is parked for `MemoryPressure` (ADR-0071, SPEC-0007-R50/R55).
+    pub(crate) fn memory_pressure_step(
+        &self,
+        snap: MemorySnapshot,
+        query_active: bool,
+    ) -> MemoryPressureAction {
+        if let Some((PauseReason::MemoryPressure, false)) = self.observe_memory_snapshot(snap) {
+            return MemoryPressureAction::ResumeRecovered;
+        }
+        let Ok(mut state) = self.state.write() else {
+            return MemoryPressureAction::NotPaused;
+        };
+        let semantic = lane_index(Lane::Semantic);
+        if !state.lane_pauses[semantic].contains(PauseReason::MemoryPressure) {
+            return MemoryPressureAction::NotPaused;
+        }
+        let now = self.clock.now_ms();
+        let cooldown = state.pressure_cooldown_ms;
+        let deadline = state.pressure_entered_at_ms.saturating_add(cooldown);
+        if let Some(stage) = state.next_relief_stage {
+            if stage == super::PressureReliefStage::IdleEmbedderAndTrim && query_active {
+                // Never drop an actively serving embedder; arm cooldown instead.
+                state.next_relief_stage = None;
+                state.pressure_cooldown_until_ms.get_or_insert(deadline);
+                return MemoryPressureAction::WaitCooldown;
+            }
+            state.next_relief_stage = stage.next();
+            if state.next_relief_stage.is_none() {
+                state.pressure_cooldown_until_ms.get_or_insert(deadline);
+            }
+            return MemoryPressureAction::Relieve(stage);
+        }
+        let until = *state.pressure_cooldown_until_ms.get_or_insert(deadline);
+        if now < until {
+            return MemoryPressureAction::WaitCooldown;
+        }
+        // Cooldown expired: grant one crawl micro-window so indexing never
+        // stalls forever (ADR-0071, SPEC-0007-R55).
+        state.crawl_window_active = true;
+        state.pressure_scale_latched = true;
+        state.pressure_cooldown_until_ms = None;
+        state.pressure_cooldown_ms = state
+            .pressure_cooldown_ms
+            .saturating_mul(2)
+            .min(MAX_PRESSURE_COOLDOWN_MS);
+        let visual = lane_index(Lane::Visual);
+        state.lane_pauses[semantic].remove(PauseReason::MemoryPressure);
+        state.lane_pauses[visual].remove(PauseReason::MemoryPressure);
+        drop(state);
+        self.emit_lane_pauses();
+        MemoryPressureAction::ResumeCrawl
+    }
+
+    /// Whether a bounded-cooldown crawl micro-window is currently active.
+    #[must_use]
+    pub(crate) fn is_crawl_mode(&self) -> bool {
+        self.state
+            .read()
+            .map(|state| state.crawl_window_active)
+            .unwrap_or(false)
+    }
+
+    /// Whether indexing runs should request ORT arena shrinkage (soft pressure,
+    /// pressure latch, or crawl mode — ADR-0071, SPEC-0005-R31).
+    #[must_use]
+    pub(crate) fn should_shrink_arena(&self) -> bool {
+        self.is_crawl_mode() || self.indexing_batch_scale() < 100
+    }
+
+    /// The effective dynamic memory ceiling for the last observed host RAM.
+    #[must_use]
+    pub(crate) fn effective_memory_ceiling_bytes(&self) -> u64 {
+        self.state
+            .read()
+            .map(|state| {
+                state
+                    .status
+                    .ceilings
+                    .effective_memory_ceiling_for(state.last_host_total_bytes)
+            })
+            .unwrap_or(GovernorCeilings::R3_BUDGET_BYTES)
+    }
+
     /// The indexing batch-cap multiplier from the soft band and its latch
-    /// (ADR-0064): 50 % above 80 %, after a pressure pause, or while latched;
-    /// 100 % otherwise. Unknown memory (`0`) never scales.
+    /// (ADR-0064 / ADR-0071): 50 % above 80 % of the dynamic ceiling, under low
+    /// host available RAM, after a pressure pause, or while latched; 100 %
+    /// otherwise. Unknown memory (`0`) never scales.
     #[must_use]
     pub(crate) fn indexing_batch_scale(&self) -> u8 {
         let Ok(state) = self.state.read() else {
             return 100;
         };
-        let ceiling = state.status.ceilings.effective_memory_ceiling();
+        let ceiling = state
+            .status
+            .ceilings
+            .effective_memory_ceiling_for(state.last_host_total_bytes);
         if ceiling == 0 {
             return 100;
         }
-        if state.pressure_scale_latched {
+        if state.pressure_scale_latched || state.crawl_window_active {
+            return MEMORY_PRESSURE_SCALE_PERCENT;
+        }
+        let reserve = GovernorCeilings::host_available_reserve_bytes(state.last_host_total_bytes);
+        if state.last_host_available_bytes > 0 && state.last_host_available_bytes < reserve {
             return MEMORY_PRESSURE_SCALE_PERCENT;
         }
         let soft = ceiling.saturating_mul(u64::from(MEMORY_SOFT_PERCENT)) / 100;
@@ -444,18 +634,63 @@ impl Governor {
 
     /// Clear the latched scale only after an indexing window ran with the
     /// indexing session loaded and finished at or below the relax threshold.
+    #[cfg(test)]
     pub(crate) fn note_indexing_window_completed(&self, used_bytes: u64) {
-        let Ok(mut state) = self.state.write() else {
-            return;
+        let (host_total, host_avail) = self
+            .state
+            .read()
+            .map(|s| (s.last_host_total_bytes, s.last_host_available_bytes))
+            .unwrap_or((0, 0));
+        self.note_indexing_window_completed_snapshot(MemorySnapshot {
+            process_used_bytes: used_bytes,
+            host_total_bytes: host_total,
+            host_available_bytes: host_avail,
+        });
+    }
+
+    /// Complete one indexing window with full process + host RAM snapshot
+    /// (ADR-0071, SPEC-0007-R50/R55).
+    pub(crate) fn note_indexing_window_completed_snapshot(&self, snap: MemorySnapshot) {
+        let was_crawl = {
+            let Ok(mut state) = self.state.write() else {
+                return;
+            };
+            if snap.host_total_bytes > 0 {
+                state.last_host_total_bytes = snap.host_total_bytes;
+            }
+            if snap.host_available_bytes > 0 {
+                state.last_host_available_bytes = snap.host_available_bytes;
+            }
+            let was_crawl = state.crawl_window_active;
+            state.crawl_window_active = false;
+            let host_total = if snap.host_total_bytes > 0 {
+                snap.host_total_bytes
+            } else {
+                state.last_host_total_bytes
+            };
+            let ceiling = state
+                .status
+                .ceilings
+                .effective_memory_ceiling_for(host_total);
+            let reserve = GovernorCeilings::host_available_reserve_bytes(host_total);
+            let host_ok = snap.host_available_bytes == 0
+                || snap.host_available_bytes >= reserve.saturating_mul(3) / 2;
+            if ceiling > 0 && snap.process_used_bytes > 0 {
+                state.last_used_bytes = snap.process_used_bytes;
+                let relax = ceiling.saturating_mul(u64::from(MEMORY_RELAX_PERCENT)) / 100;
+                if snap.process_used_bytes <= relax && host_ok {
+                    state.pressure_scale_latched = false;
+                    state.pressure_cooldown_ms = INITIAL_PRESSURE_COOLDOWN_MS;
+                }
+            }
+            was_crawl
         };
-        let ceiling = state.status.ceilings.effective_memory_ceiling();
-        if ceiling == 0 || used_bytes == 0 {
-            return;
-        }
-        state.last_used_bytes = used_bytes;
-        let relax = ceiling.saturating_mul(u64::from(MEMORY_RELAX_PERCENT)) / 100;
-        if used_bytes <= relax {
-            state.pressure_scale_latched = false;
+        if was_crawl {
+            // Re-evaluate immediately after the crawl window commits: if memory
+            // is still over ceiling or host RAM is still low, re-enter
+            // MemoryPressure at Stage 1 so the indexing session drops between
+            // crawl windows.
+            let _ = self.observe_memory_snapshot(snap);
         }
     }
 
@@ -1287,5 +1522,277 @@ mod tests {
             Some(PauseReason::BatteryPolicy),
             "clearing MemoryPressure must preserve active BatteryPolicy"
         );
+    }
+
+    // SPEC-0007-R31, ADR-0071: a 64 GB workstation with healthy free RAM never
+    // pauses or throttles at 1.75–3.5 GB RSS.
+    #[test]
+    fn high_ram_host_never_pauses_at_floor_when_available_ram_is_healthy() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)));
+        let clock = Arc::new(FakeClock::new(10_000));
+        let (governor, _events) = pause_semantic_governor(power, clock);
+        let snap = MemorySnapshot {
+            process_used_bytes: 3_500_000_000, // 3.5 GB (2× the 1.75 GB floor)
+            host_total_bytes: 64_000_000_000,  // 64 GB workstation -> 16 GB dynamic ceiling
+            host_available_bytes: 40_000_000_000, // 40 GB free
+        };
+        assert_eq!(governor.observe_memory_snapshot(snap), None);
+        assert_eq!(governor.lane_pauses()[1], None);
+        assert_eq!(governor.indexing_batch_scale(), 100);
+        assert!(!governor.should_shrink_arena());
+        assert_eq!(governor.effective_memory_ceiling_bytes(), 16_000_000_000);
+    }
+
+    // SPEC-0007-R31, ADR-0071: low host available RAM triggers protective
+    // pressure even when process RSS is below the dynamic ceiling, and recovers
+    // once available RAM rises above 1.5× the reserve.
+    #[test]
+    fn low_host_available_ram_triggers_and_recovers_memory_pressure() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)));
+        let clock = Arc::new(FakeClock::new(10_000));
+        let (governor, _events) = pause_semantic_governor(power, clock);
+        let host_total = 16 * 1024 * 1024 * 1024; // 16 GiB -> reserve = 1.6 GiB
+        let reserve = GovernorCeilings::host_available_reserve_bytes(host_total);
+        let low = MemorySnapshot {
+            process_used_bytes: 1_000_000_000, // well below 4 GB process ceiling
+            host_total_bytes: host_total,
+            host_available_bytes: reserve - 1,
+        };
+        assert_eq!(
+            governor.observe_memory_snapshot(low),
+            Some((PauseReason::MemoryPressure, true))
+        );
+        assert_eq!(governor.lane_pauses()[1], Some(PauseReason::MemoryPressure));
+
+        // Slightly above reserve (inside 1.5× hysteresis band) stays paused.
+        let mid = MemorySnapshot {
+            host_available_bytes: reserve + 1,
+            ..low
+        };
+        assert_eq!(governor.observe_memory_snapshot(mid), None);
+        assert_eq!(governor.lane_pauses()[1], Some(PauseReason::MemoryPressure));
+
+        // Above 1.5× reserve recovers cleanly.
+        let healthy = MemorySnapshot {
+            host_available_bytes: reserve * 3 / 2,
+            ..low
+        };
+        assert_eq!(
+            governor.observe_memory_snapshot(healthy),
+            Some((PauseReason::MemoryPressure, false))
+        );
+        assert_eq!(governor.lane_pauses()[1], None);
+    }
+
+    // SPEC-0007-R50, ADR-0071: relief escalates Stage 1 -> Stage 2 -> Stage 3
+    // and stops immediately as soon as any stage recovers memory.
+    #[test]
+    fn memory_pressure_escalates_stages_only_until_recovered() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)));
+        let clock = Arc::new(FakeClock::new(10_000));
+        let (governor, _events) = pause_semantic_governor(power, clock);
+        let ceiling = GovernorCeilings::R3_BUDGET_BYTES;
+        let high = MemorySnapshot {
+            process_used_bytes: ceiling + 1024,
+            host_total_bytes: 0,
+            host_available_bytes: 0,
+        };
+        let low = MemorySnapshot {
+            process_used_bytes: ceiling / 2,
+            host_total_bytes: 0,
+            host_available_bytes: 0,
+        };
+
+        assert_eq!(
+            governor.observe_memory_snapshot(high),
+            Some((PauseReason::MemoryPressure, true))
+        );
+        assert_eq!(
+            governor.memory_pressure_step(high, false),
+            MemoryPressureAction::Relieve(crate::indexing::PressureReliefStage::IndexingAndStore)
+        );
+        // Still high -> escalates to Stage 2.
+        assert_eq!(
+            governor.memory_pressure_step(high, false),
+            MemoryPressureAction::Relieve(crate::indexing::PressureReliefStage::RerankerAndTrim)
+        );
+        // Stage 2 recovered -> stops before Stage 3!
+        assert_eq!(
+            governor.memory_pressure_step(low, false),
+            MemoryPressureAction::ResumeRecovered
+        );
+        assert_eq!(governor.lane_pauses()[1], None);
+    }
+
+    // SPEC-0007-R55, ADR-0071: crawl mode clamps batch caps to (4, 1024) and
+    // re-enters Stage 1 relief after completing one micro-window if still high.
+    #[test]
+    fn crawl_mode_clamps_batch_caps_and_releases_between_windows() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)));
+        let clock = Arc::new(FakeClock::new(10_000));
+        let (governor, _events) = pause_semantic_governor(power, clock.clone());
+        let ceiling = GovernorCeilings::R3_BUDGET_BYTES;
+        let high = MemorySnapshot {
+            process_used_bytes: ceiling + 50_000_000,
+            host_total_bytes: 0,
+            host_available_bytes: 0,
+        };
+
+        governor.observe_memory_snapshot(high);
+        assert_eq!(
+            governor.memory_pressure_step(high, false),
+            MemoryPressureAction::Relieve(crate::indexing::PressureReliefStage::IndexingAndStore)
+        );
+        assert_eq!(
+            governor.memory_pressure_step(high, false),
+            MemoryPressureAction::Relieve(crate::indexing::PressureReliefStage::RerankerAndTrim)
+        );
+        assert_eq!(
+            governor.memory_pressure_step(high, false),
+            MemoryPressureAction::Relieve(
+                crate::indexing::PressureReliefStage::IdleEmbedderAndTrim
+            )
+        );
+        assert_eq!(
+            governor.memory_pressure_step(high, false),
+            MemoryPressureAction::WaitCooldown
+        );
+
+        // Advance clock past initial 5 s cooldown -> crawl window granted!
+        clock.advance(INITIAL_PRESSURE_COOLDOWN_MS);
+        assert_eq!(
+            governor.memory_pressure_step(high, false),
+            MemoryPressureAction::ResumeCrawl
+        );
+        assert!(governor.is_crawl_mode());
+        assert!(governor.should_shrink_arena());
+        let hint = governor.hint();
+        assert_eq!(hint.indexing_max_batch_size, CRAWL_MAX_BATCH_SIZE);
+        assert_eq!(hint.indexing_max_batch_tokens, CRAWL_MAX_BATCH_TOKENS);
+        assert_eq!(governor.lane_pauses()[1], None);
+
+        // Completing the micro-window while still high re-enters MemoryPressure
+        // at Stage 1 so the indexing session drops between crawl windows.
+        governor.note_indexing_window_completed_snapshot(high);
+        assert!(!governor.is_crawl_mode());
+        assert_eq!(governor.lane_pauses()[1], Some(PauseReason::MemoryPressure));
+        assert_eq!(
+            governor.memory_pressure_step(high, false),
+            MemoryPressureAction::Relieve(crate::indexing::PressureReliefStage::IndexingAndStore)
+        );
+    }
+
+    // SPEC-0007-R55, ADR-0071: exponential backoff doubles up to 30 s and resets
+    // to 5 s as soon as memory recovers.
+    #[test]
+    fn crawl_mode_resets_backoff_once_memory_recovers() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)));
+        let clock = Arc::new(FakeClock::new(0));
+        let (governor, _events) = pause_semantic_governor(power, clock.clone());
+        let ceiling = GovernorCeilings::R3_BUDGET_BYTES;
+        let high = MemorySnapshot {
+            process_used_bytes: ceiling + 10_000,
+            host_total_bytes: 0,
+            host_available_bytes: 0,
+        };
+        let low = MemorySnapshot {
+            process_used_bytes: ceiling / 2,
+            host_total_bytes: 0,
+            host_available_bytes: 0,
+        };
+
+        // First cycle: 5 s cooldown.
+        governor.observe_memory_snapshot(high);
+        for _ in 0..3 {
+            assert!(matches!(
+                governor.memory_pressure_step(high, false),
+                MemoryPressureAction::Relieve(_)
+            ));
+        }
+        clock.advance(INITIAL_PRESSURE_COOLDOWN_MS);
+        assert_eq!(
+            governor.memory_pressure_step(high, false),
+            MemoryPressureAction::ResumeCrawl
+        );
+        governor.note_indexing_window_completed_snapshot(high);
+
+        // Second cycle: 10 s cooldown (5 s is no longer enough).
+        for _ in 0..3 {
+            assert!(matches!(
+                governor.memory_pressure_step(high, false),
+                MemoryPressureAction::Relieve(_)
+            ));
+        }
+        clock.advance(INITIAL_PRESSURE_COOLDOWN_MS);
+        assert_eq!(
+            governor.memory_pressure_step(high, false),
+            MemoryPressureAction::WaitCooldown
+        );
+        clock.advance(INITIAL_PRESSURE_COOLDOWN_MS);
+        assert_eq!(
+            governor.memory_pressure_step(high, false),
+            MemoryPressureAction::ResumeCrawl
+        );
+
+        // Recovering resets backoff back to INITIAL_PRESSURE_COOLDOWN_MS (5 s).
+        governor.note_indexing_window_completed_snapshot(low);
+        governor.observe_memory_snapshot(high);
+        for _ in 0..3 {
+            assert!(matches!(
+                governor.memory_pressure_step(high, false),
+                MemoryPressureAction::Relieve(_)
+            ));
+        }
+        clock.advance(INITIAL_PRESSURE_COOLDOWN_MS);
+        assert_eq!(
+            governor.memory_pressure_step(high, false),
+            MemoryPressureAction::ResumeCrawl
+        );
+    }
+
+    // SPEC-0007-R55, ADR-0071: property test proving no absorbing deadlock state
+    // exists for any sequence of memory readings and bounded clock advances.
+    #[test]
+    fn governor_memory_state_machine_never_deadlocks() {
+        use proptest::prelude::*;
+        proptest!(|(readings in proptest::collection::vec(1u64..10_000_000_000u64, 1..25))| {
+            let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)));
+            let clock = Arc::new(FakeClock::new(0));
+            let (governor, _events) = pause_semantic_governor(power, clock.clone());
+            for used in readings {
+                let snap = MemorySnapshot {
+                    process_used_bytes: used,
+                    host_total_bytes: 0,
+                    host_available_bytes: 0,
+                };
+                governor.observe_memory_snapshot(snap);
+                if governor.lane_has_pause(Lane::Semantic, PauseReason::MemoryPressure) {
+                    // Within at most 3 relief steps + MAX_PRESSURE_COOLDOWN_MS, the
+                    // governor MUST grant forward progress (either recovered or crawl).
+                    let mut progressed = false;
+                    for _ in 0..8 {
+                        match governor.memory_pressure_step(snap, false) {
+                            MemoryPressureAction::Relieve(_) => {}
+                            MemoryPressureAction::WaitCooldown => {
+                                clock.advance(MAX_PRESSURE_COOLDOWN_MS);
+                            }
+                            MemoryPressureAction::ResumeRecovered
+                            | MemoryPressureAction::ResumeCrawl
+                            | MemoryPressureAction::NotPaused => {
+                                progressed = true;
+                                break;
+                            }
+                        }
+                    }
+                    prop_assert!(progressed, "governor must never deadlock under memory pressure");
+                    if governor.is_crawl_mode() {
+                        let hint = governor.hint();
+                        prop_assert!(hint.indexing_max_batch_size <= CRAWL_MAX_BATCH_SIZE);
+                        prop_assert!(hint.indexing_max_batch_tokens <= CRAWL_MAX_BATCH_TOKENS);
+                        governor.note_indexing_window_completed_snapshot(snap);
+                    }
+                }
+            }
+        });
     }
 }

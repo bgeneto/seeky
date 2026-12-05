@@ -212,14 +212,19 @@ impl FileLaneExecutor {
         embedder: &dyn TextEmbedder,
         hint: seeky_core::GovernorHint,
     ) -> seeky_core::GovernorHint {
-        let hint = apply_pressure_scale(
-            inference_hint(
-                hint,
-                embedder.recommended_indexing_batch(),
-                self.governor.ceilings().effective_memory_ceiling(),
-            ),
-            self.governor.indexing_batch_scale(),
-        );
+        let hint = if self.governor.is_crawl_mode() {
+            hint
+        } else {
+            apply_pressure_scale(
+                inference_hint(
+                    hint,
+                    embedder.recommended_indexing_batch(),
+                    self.governor.effective_memory_ceiling_bytes(),
+                ),
+                self.governor.indexing_batch_scale(),
+            )
+        };
+        embedder.set_indexing_arena_shrink(self.governor.should_shrink_arena());
         let ptr = std::ptr::from_ref(embedder).cast::<()>() as usize;
         let needs_update = self
             .last_hint
@@ -941,11 +946,12 @@ impl FileLaneExecutor {
                 ));
             }
             // The window ran with the indexing session loaded; only now may the
-            // latched cap scale clear (ADR-0064). A cancelled or failed window
-            // returns above and leaves the latch set.
+            // latched cap scale clear (ADR-0064 / ADR-0071). A cancelled or
+            // failed window returns above and leaves the latch set.
+            let was_crawl = self.governor.is_crawl_mode();
             if let Some(memory) = &self.memory {
                 self.governor
-                    .note_indexing_window_completed(memory.used_bytes());
+                    .note_indexing_window_completed_snapshot(memory.snapshot());
             }
             let mut rest_vectors = vectors.split_off(head_len).into_iter();
             let mut entries: Vec<EmbeddedUnit> = Vec::with_capacity(
@@ -1008,7 +1014,7 @@ impl FileLaneExecutor {
                 );
             }
             let execution = self.commit_vectors(job, generation, entries, None, true);
-            if execution.partial {
+            if execution.partial && !was_crawl {
                 continue;
             }
             return super::BatchExecution::single(execution);
