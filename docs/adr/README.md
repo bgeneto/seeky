@@ -94,3 +94,4 @@ Template: [`_template.md`](_template.md).
 | [0069](0069-defer-structure-chunking-default.md) | Keep the PoC `1200/200` window deployed until the chunking bake-off and smoke gate authorize the switch | Accepted (delegated: llm:deepseek-v4.1-flash@2026-12-05, ADR-0029) |
 | [0070](0070-query-time-high-df-lexical-pruning.md) | Query-time high-DF pruning on unquoted FTS5 `OR` queries (refines 0030) | Accepted (maintainer directive, 2026-12-05) |
 | [0071](0071-memory-footprint-and-pressure-liveness.md) | Dynamic host-RAM memory budget, footprint reduction, escalating relief, and guaranteed indexing liveness (supersedes 0064 decisions 2, 3, 5) | Accepted (maintainer directive, 2026-12-05) |
+| [0072](0072-linux-packages-and-tag-releases.md) | Publish Windows and Linux packages (including RPM) from a tag; macOS leaves the public matrix (amends SPEC-0015 §4.1/R1/R33) | Accepted (maintainer directive, 2026-12-05) |
