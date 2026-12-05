@@ -1120,6 +1120,7 @@ impl ModelRegistry {
                 shape_mode: variant.shape_mode.clone(),
                 model_id: manifest.manifest().id.clone(),
                 variant_id: variant.variant_id.clone(),
+                shared_weights: None,
             })
             .collect())
     }
@@ -1147,7 +1148,7 @@ impl ModelRegistry {
         provider: ProviderKind,
         config: &seeky_core::SessionConfig,
     ) -> Result<ComponentSessions> {
-        let specs = self.session_specs(
+        let mut specs = self.session_specs(
             manifest,
             component,
             variant,
@@ -1155,6 +1156,11 @@ impl ModelRegistry {
             config,
             &[Workload::Query, Workload::Indexing],
         )?;
+        // Share prepacked weights between Query, Indexing, and lazy rebuilds
+        // when both sessions use the same provider (ADR-0071, SPEC-0005-R31).
+        let shared = crate::session::SharedWeights::new();
+        specs[0].shared_weights = Some(shared.clone());
+        specs[1].shared_weights = Some(shared);
         let query = self.factory.create(&specs[0])?;
         let indexing = self.factory.create(&specs[1])?;
         let (query, armed) = self.wrap_runner(manifest, component, specs[0].clone(), query)?;
@@ -1551,6 +1557,7 @@ fn wrap_resilient_runner(
     let cpu_spec = SessionSpec {
         provider: ProviderKind::Cpu,
         cache_path: cpu_cache_path,
+        shared_weights: None,
         ..spec
     };
     let notifier = FallbackNotifier {
@@ -3367,6 +3374,58 @@ mod tests {
                 .measurement(&measurement_key(Workload::Query))
                 .is_some()
         );
+    }
+
+    // SPEC-0005-R31, ADR-0071
+    #[test]
+    fn text_embedder_shares_prepacked_weights_across_sessions_and_rebuilds() {
+        type CapturedSpecs = Arc<Mutex<Vec<(Workload, Option<u64>)>>>;
+        let dir = TestDir::new("shared-prepacked-weights");
+        let captured: CapturedSpecs = Arc::new(Mutex::new(Vec::new()));
+        let captured_in = Arc::clone(&captured);
+        let (registry, _, _) = registry_in(
+            &dir.path().join("cache"),
+            FakeFactory::new(move |spec: &SessionSpec| {
+                captured_in.lock().expect("lock").push((
+                    spec.workload,
+                    spec.shared_weights
+                        .as_ref()
+                        .map(crate::session::SharedWeights::id),
+                ));
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }),
+            512,
+        );
+        let manifest = parity_manifest(&dir, "model");
+        let embedder = registry
+            .load_text_embedder(&manifest, &SessionConfig::default())
+            .expect("load embedder");
+
+        // Release the indexing session and force a lazy rebuild via embed_passages.
+        embedder.release_indexing_session();
+        let vectors = embedder
+            .embed_passages(&["rebuilt passage"], &CancelToken::new())
+            .expect("rebuild and embed");
+        assert_eq!(vectors.len(), 1);
+
+        // Second independent embedder load must get a distinct container.
+        let _second = registry
+            .load_text_embedder(&manifest, &SessionConfig::default())
+            .expect("load second embedder");
+
+        let log = captured.lock().expect("lock");
+        assert_eq!(log.len(), 5, "query + indexing + rebuild + second pair");
+        let first_id = log[0].1.expect("query session has shared weights");
+        assert_eq!(log[0].0, Workload::Query);
+        assert_eq!(log[1], (Workload::Indexing, Some(first_id)));
+        assert_eq!(log[2], (Workload::Indexing, Some(first_id)));
+        let second_id = log[3].1.expect("second embedder has shared weights");
+        assert_ne!(first_id, second_id, "distinct loads do not collide");
+        assert_eq!(log[4], (Workload::Indexing, Some(second_id)));
     }
 
     /// Encode a raw RGB buffer as PNG in memory (test-only fixture).

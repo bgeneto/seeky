@@ -7,14 +7,20 @@
 use crate::Result;
 use half::f16;
 use ort::environment::Environment;
-use ort::session::{Session, builder::GraphOptimizationLevel};
+use ort::session::{
+    Session,
+    builder::{GraphOptimizationLevel, PrepackedWeights},
+};
 use ort::value::Tensor;
 use seeky_core::{
     InferError, Precision, ProviderKind, ProviderPolicy, ShapeMode, TensorDtype, TensorSpec,
     Workload,
 };
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
 
 /// Thread and batching limits of one session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,6 +79,45 @@ impl NamedTensor {
     }
 }
 
+/// Shared weight-sharing handle attached to paired Query/Indexing sessions
+/// (ADR-0071, SPEC-0005-R31).
+///
+/// Carries a deterministic identity for hardware-free tests and lazily
+/// initializes an ORT [`PrepackedWeights`] container only inside
+/// [`OrtSessionRunner::create`] once the ORT runtime is loaded.
+#[derive(Clone)]
+pub(crate) struct SharedWeights {
+    id: u64,
+    container: Arc<OnceLock<PrepackedWeights>>,
+}
+
+impl std::fmt::Debug for SharedWeights {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedWeights")
+            .field("id", &self.id)
+            .finish()
+    }
+}
+
+impl SharedWeights {
+    pub(crate) fn new() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            container: Arc::new(OnceLock::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn get_or_init(&self) -> &PrepackedWeights {
+        self.container.get_or_init(PrepackedWeights::new)
+    }
+}
+
 /// Everything needed to create one session.
 ///
 /// `workload`, `precision`, `shape_mode`, `model_id`, and `variant_id` are part
@@ -92,6 +137,7 @@ pub(crate) struct SessionSpec {
     pub shape_mode: ShapeMode,
     pub model_id: String,
     pub variant_id: String,
+    pub shared_weights: Option<SharedWeights>,
 }
 
 /// A runnable session. `ort` requires `&mut self`, so every pool holds a lock.
@@ -106,6 +152,9 @@ pub(crate) trait SessionRunner: Send {
     fn serving_cpu_fallback(&self) -> bool {
         false
     }
+
+    /// Enable or disable per-run ORT memory arena shrinkage (ADR-0071).
+    fn set_shrink_arena(&mut self, _shrink: bool) {}
 }
 
 /// ONNX Runtime session builder, kept crate-private so no ORT type crosses the
@@ -207,6 +256,12 @@ pub(crate) fn runtime() -> Result<&'static OrtRuntime> {
 pub(crate) struct OrtSessionRunner {
     session: Session,
     limits: SessionLimits,
+    provider: ProviderKind,
+    shrink_arena: bool,
+    shrink_supported: bool,
+    /// Keeps the shared prepacked-weights container alive for the session's
+    /// lifetime (ADR-0071).
+    _shared_weights: Option<SharedWeights>,
 }
 
 impl OrtSessionRunner {
@@ -254,6 +309,11 @@ impl OrtSessionRunner {
                 return Err(InferError::ProviderUnavailable { provider: other });
             }
         }
+        if let Some(shared) = &spec.shared_weights {
+            builder = builder
+                .with_prepacked_weights(shared.get_or_init())
+                .map_err(|_| runtime_error(-1))?;
+        }
         let session = builder
             .commit_from_file(&spec.file)
             .map_err(|_| runtime_error(-1))?;
@@ -263,6 +323,10 @@ impl OrtSessionRunner {
                 intra_op_threads: spec.intra_op_threads,
                 inter_op_threads: spec.inter_op_threads,
             },
+            provider: spec.provider,
+            shrink_arena: false,
+            shrink_supported: true,
+            _shared_weights: spec.shared_weights.clone(),
         })
     }
 }
@@ -309,7 +373,32 @@ impl SessionRunner for OrtSessionRunner {
             };
             feeds.push((input.name, value.into()));
         }
-        let available = self.session.run(feeds).map_err(|_| runtime_error(-1))?;
+        let shrink_options = if self.shrink_arena && self.shrink_supported {
+            let target = match self.provider {
+                ProviderKind::WebGpu => "cpu:0;gpu:0",
+                _ => "cpu:0",
+            };
+            match ort::session::RunOptions::new().and_then(|mut opts| {
+                opts.set("memory.enable_memory_arena_shrinkage", target)?;
+                Ok(opts)
+            }) {
+                Ok(options) => Some(options),
+                Err(_) => {
+                    // Fail-open if an EP or runtime build rejects the option (ADR-0071).
+                    self.shrink_supported = false;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let available = match shrink_options.as_ref() {
+            Some(options) => self
+                .session
+                .run_with_options(feeds, options)
+                .map_err(|_| runtime_error(-1))?,
+            None => self.session.run(feeds).map_err(|_| runtime_error(-1))?,
+        };
         let mut result = Vec::with_capacity(outputs.len());
         for output in outputs {
             let value = available
@@ -332,6 +421,10 @@ impl SessionRunner for OrtSessionRunner {
         // bookkeeping changes here so a no-op reconfigure is not an error.
         self.limits = limits;
         Ok(())
+    }
+
+    fn set_shrink_arena(&mut self, shrink: bool) {
+        self.shrink_arena = shrink;
     }
 }
 
@@ -569,6 +662,7 @@ mod tests {
                 shape_mode: ShapeMode::Dynamic,
                 model_id: "m".into(),
                 variant_id: "v".into(),
+                shared_weights: None,
             }),
             Err(InferError::MissingAsset { .. })
         ));

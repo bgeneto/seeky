@@ -519,6 +519,12 @@ struct Inner {
     /// The engine-owned instance cache (WP-4.8). Construction takes the lock
     /// once at open; a search only clones the installed `Arc`.
     reranker_cache: Mutex<crate::rerank::RerankerCache>,
+    /// Single-flight guard for lazy background reranker warm-up on search
+    /// (ADR-0071, SPEC-0010-R48).
+    reranker_loading: AtomicBool,
+    /// Last clock timestamp (ms) at which the reranker served a search, used
+    /// for idle eviction (ADR-0071).
+    reranker_last_used_ms: std::sync::atomic::AtomicI64,
     /// Process-local reranker score cache, shared across sessions (R47).
     rerank_cache: seeky_search::RerankCache,
     /// Session admission and accounting (R34).
@@ -1453,6 +1459,69 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     Ok(())
 }
 
+/// Register the provisioned reranker pack path without eagerly loading weights
+/// into RAM (ADR-0071, SPEC-0010-R48).
+///
+/// The model is loaded lazily on the first search off the Instant/Refined
+/// critical path, keeping startup and bulk indexing free of ~300–450 MB of
+/// unused cross-encoder weights and tokenizer state while `ComponentStatus::Ready`
+/// remains truthful.
+fn register_reranker_pack(state: &Inner) {
+    let dir = state.rerank_dir.read().ok().and_then(|slot| slot.clone());
+    let pack = crate::rerank::RerankPackConfig { dir: dir.clone() };
+    let enabled = state
+        .ranking_config
+        .read()
+        .map(|config| config.rerank.enabled)
+        .unwrap_or(false);
+    if let Ok(mut cache) = state.reranker_cache.lock() {
+        cache.configure(pack);
+    }
+    if (!enabled || dir.is_none())
+        && let Ok(mut slot) = state.reranker.write()
+    {
+        *slot = None;
+    }
+}
+
+/// Release a loaded reranker instance under Stage 2 memory pressure or idle
+/// eviction while keeping the pack configured for lazy reload on the next
+/// search (ADR-0071, SPEC-0007-R50).
+fn release_idle_reranker(state: &Inner) -> bool {
+    let released = if let Ok(mut slot) = state.reranker.write() {
+        slot.take().is_some()
+    } else {
+        false
+    };
+    if released && let Ok(mut cache) = state.reranker_cache.lock() {
+        cache.invalidate();
+    }
+    released
+}
+
+/// Trigger a non-blocking single-flight background warm-up of the provisioned
+/// reranker on search when it is not yet resident (ADR-0071, SPEC-0010-R48).
+fn spawn_lazy_reranker_warmup(inner: &Arc<Inner>) {
+    let has_dir = inner.rerank_dir.read().ok().is_some_and(|d| d.is_some());
+    if !has_dir {
+        return;
+    }
+    if inner
+        .reranker_loading
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let state = Arc::clone(inner);
+    let _ = std::thread::Builder::new()
+        .name("seeky-rerank-load".into())
+        .spawn(move || {
+            install_reranker(&state);
+            state.reranker_loading.store(false, Ordering::Release);
+        });
+}
+
 /// Construct the provisioned reranker once at open (WP-4.8, ADR-0027).
 ///
 /// Every outcome is a typed no-op: no pack, a disabled ranking config, a
@@ -2071,7 +2140,33 @@ impl Engine {
                     Some(ocr.clone()),
                 )
                 .with_memory_gauge(Arc::new(crate::extraction::ProcessMemory))
-                .with_loaded_embedder(loaded_embedder),
+                .with_loaded_embedder(loaded_embedder)
+                .with_reranker_releaser({
+                    let state = Arc::clone(&engine_state);
+                    Arc::new(move || {
+                        state
+                            .get()
+                            .and_then(std::sync::Weak::upgrade)
+                            .is_some_and(|inner| release_idle_reranker(&inner))
+                    })
+                })
+                .with_idle_embedder_releaser({
+                    let state = Arc::clone(&engine_state);
+                    Arc::new(move || {
+                        let Some(inner) = state.get().and_then(std::sync::Weak::upgrade) else {
+                            return false;
+                        };
+                        // Only drop when a model directory is available to reload lazily.
+                        if text_model_dir(&inner).is_err() {
+                            return false;
+                        }
+                        if let Ok(mut slot) = inner.engine.lock() {
+                            slot.take().is_some()
+                        } else {
+                            false
+                        }
+                    })
+                }),
             ),
             events_bus.clone(),
             control_channel,
@@ -2123,6 +2218,8 @@ impl Engine {
                     dir: config.rerank_dir,
                 },
             )),
+            reranker_loading: AtomicBool::new(false),
+            reranker_last_used_ms: std::sync::atomic::AtomicI64::new(0),
             rerank_cache: seeky_search::RerankCache::new(1024),
             sessions: Arc::new(SessionRegistry::default()),
             analyzer_policy: RwLock::new(analyzer_policy),
@@ -2813,10 +2910,7 @@ impl Engine {
             .map(|slot| slot.is_some())
             .unwrap_or(false);
         if reranker_loaded {
-            if let Ok(mut cache) = self.inner.reranker_cache.lock() {
-                cache.invalidate();
-            }
-            install_reranker(&self.inner);
+            release_idle_reranker(&self.inner);
         }
         if self.inner.ocr.active_identity().is_some() {
             let _ = self.load_installed_ocr_inner(true);
@@ -2887,10 +2981,7 @@ impl Engine {
             .map(|slot| slot.is_some())
             .unwrap_or(false);
         if reranker_loaded {
-            if let Ok(mut cache) = self.inner.reranker_cache.lock() {
-                cache.invalidate();
-            }
-            install_reranker(&self.inner);
+            release_idle_reranker(&self.inner);
         }
         if self.inner.ocr.active_identity().is_some() {
             let _ = self.load_installed_ocr_inner(true);
@@ -3084,7 +3175,7 @@ impl Engine {
                 .map_err(|_| internal!("ranking config lock poisoned"))?;
             ranking.rerank.enabled = enabled;
         }
-        install_reranker(&self.inner);
+        register_reranker_pack(&self.inner);
         Ok(enabled)
     }
 
@@ -3156,12 +3247,18 @@ impl Engine {
     /// typed no-op and searches keep their refined ordering.
     pub fn activate_installed_reranker(&self) {
         let step = Instant::now();
-        install_reranker(&self.inner);
+        register_reranker_pack(&self.inner);
         tracing::info!(
             target: "seeky::startup",
             step = "bg.activate_installed_reranker",
             elapsed_ms = step.elapsed().as_millis() as u64,
         );
+    }
+
+    /// Release any loaded reranker session so its weights and tokenizer memory
+    /// return to the OS; the next search reloads it lazily (ADR-0071).
+    pub fn release_idle_reranker(&self) -> bool {
+        release_idle_reranker(&self.inner)
     }
 
     /// [`Engine::load_installed_ocr`], logging a failure instead of returning
@@ -3304,7 +3401,7 @@ impl Engine {
         {
             *slot = Some(dir);
         }
-        install_reranker(&self.inner);
+        register_reranker_pack(&self.inner);
         Ok(())
     }
 
@@ -4962,6 +5059,15 @@ fn run_session_pass(
         telemetry: job.options.search.telemetry,
     };
     let reranker = inner.reranker.read().ok().and_then(|slot| slot.clone());
+    if reranker.is_none() && job.ranking.rerank.enabled {
+        spawn_lazy_reranker_warmup(inner);
+    } else if reranker.is_some()
+        && let Ok(clock) = inner.clock.read()
+    {
+        inner
+            .reranker_last_used_ms
+            .store(clock.now_ms(), Ordering::Relaxed);
+    }
     let wiring = RerankWiring {
         reranker: reranker.as_deref(),
         cache: Some(&inner.rerank_cache),

@@ -37,6 +37,14 @@ lines, the oldest released versions move to
   high-document-frequency function words at query time from a cached
   `fts5vocab` set, leaving the FTS5 index, exact phrases, and Boolean queries
   unchanged ([ADR-0070](docs/adr/0070-query-time-high-df-lexical-pruning.md)).
+- Memory pressure now scales its runtime process ceiling dynamically with host
+  RAM (`25%` of physical RAM, `1.75 GB` floor, `16 GB` cap) plus a host
+  available-RAM guard, reduces resident footprint via shared ORT prepacked
+  weights, per-run arena shrinkage, lazy/pressure-releasable reranking, and
+  `Store::relieve_memory_pressure()` (keeping the `1 GiB` SQLite reader mmap
+  intact), and guarantees automatic indexing resumption via 3-stage escalating
+  relief and bounded-cooldown crawl mode ([ADR-0071](docs/adr/0071-memory-footprint-and-pressure-liveness.md),
+  [plan](docs/plans/2026-12-05-memory-footprint-and-pressure-liveness/plan.md)).
 - The store now uses the compact v11 format: 8 KiB pages, incremental vacuum,
   an `f16le` embedding cache, zstd-compressed passages, contentless-delete FTS5,
   and no duplicate `file_contents`; pre-release stores below v11 are quarantined

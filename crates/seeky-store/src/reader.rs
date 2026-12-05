@@ -60,6 +60,11 @@ impl ReaderPool {
             idle.clear();
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn idle_count(&self) -> usize {
+        self.idle.lock().map_or(0, |idle| idle.len())
+    }
 }
 
 /// Bytes of the index file one reader memory-maps at a time (R3).

@@ -604,6 +604,7 @@ fn vision_session_spec(
         shape_mode: variant.shape_mode.clone(),
         model_id: manifest.manifest().id.clone(),
         variant_id: variant.variant_id.clone(),
+        shared_weights: None,
     })
 }
 
