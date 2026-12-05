@@ -51,6 +51,15 @@ pub struct SchedulerConfig {
     pub shutdown_budget_ms: u64,
     /// Startup reconcile knobs (SPEC-0007 §4.7, WP-3.6).
     pub reconcile: super::ReconcileConfig,
+    /// Embedding-cache orphan grace in seconds (ADR-0065: 24 h).
+    pub cache_orphan_grace_secs: i64,
+    /// Least time between idle cache sweeps when no reconcile finished
+    /// (ADR-0065: one hour).
+    pub cache_sweep_interval_ms: i64,
+    /// Orphan records per sweep batch (ADR-0065: 1,000).
+    pub cache_sweep_batch: u32,
+    /// Sweep batches per idle tick; the rest continues on the next tick.
+    pub cache_sweep_batches_per_tick: u32,
 }
 
 impl Default for SchedulerConfig {
@@ -64,8 +73,23 @@ impl Default for SchedulerConfig {
             ready_window: 64,
             shutdown_budget_ms: 2_000,
             reconcile: super::ReconcileConfig::default(),
+            cache_orphan_grace_secs: 24 * 60 * 60,
+            cache_sweep_interval_ms: 60 * 60 * 1_000,
+            cache_sweep_batch: 1_000,
+            cache_sweep_batches_per_tick: 8,
         }
     }
+}
+
+/// When the idle cache sweep last ran (SPEC-0007-R51).
+#[derive(Debug, Default)]
+struct CacheSweepState {
+    /// Clock time of the last sweep tick, `None` before the first.
+    last_ms: Option<i64>,
+    /// Reconcile runs seen at the last tick.
+    reconciles_seen: u64,
+    /// A tick stopped with work left; continue at the next idle tick.
+    unfinished: bool,
 }
 
 /// What a shutdown managed to do (SPEC-0007-R38).
@@ -291,6 +315,8 @@ struct Inner {
     code_indexing: Arc<AtomicBool>,
     committed_status: Mutex<Option<CommittedStatus>>,
     reconcile: Arc<super::ReconcileCoordinator>,
+    /// The idle embedding-cache sweep's cadence (SPEC-0007-R51).
+    cache_sweep: Mutex<CacheSweepState>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
@@ -379,6 +405,7 @@ impl Scheduler {
             code_indexing,
             committed_status: Mutex::new(None),
             reconcile,
+            cache_sweep: Mutex::new(CacheSweepState::default()),
             threads: Mutex::new(Vec::new()),
         });
         Scheduler { inner }
@@ -592,6 +619,12 @@ impl Scheduler {
         for change in changes {
             self.submit(change.clone());
         }
+    }
+
+    /// Run the embedding-cache sweep to completion now, with the configured
+    /// grace period (tests; production sweeps on idle ticks, SPEC-0007-R51).
+    pub(crate) fn sweep_cache_now(&self) {
+        let _ = run_cache_sweep(&self.inner, u32::MAX);
     }
 
     /// Start a startup or watcher-resume reconcile (SPEC-0007-R27).
@@ -1527,6 +1560,9 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
             flush_commit(inner, lane, &mut in_flight_commit);
             mark_drained(inner, lane);
             inner.executor.on_idle(lane);
+            if lane == Lane::Semantic {
+                cache_sweep_tick(inner);
+            }
             inner
                 .control
                 .wait_for_work(Duration::from_millis(inner.config.poll_ms));
@@ -1537,6 +1573,89 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
             meters[index].start(inner.clock.now_ms());
         }
         run_job(inner, lane, &job, &mut in_flight_commit);
+    }
+}
+
+/// Whether the idle cache sweep is due (SPEC-0007-R51, ADR-0065 decision 3):
+/// on the first idle tick, after a reconcile finished, when the last tick left
+/// work, and otherwise once per `interval_ms`.
+fn cache_sweep_due(
+    state: &CacheSweepState,
+    now_ms: i64,
+    reconciles: u64,
+    interval_ms: i64,
+) -> bool {
+    state.unfinished
+        || state.reconciles_seen != reconciles
+        || state
+            .last_ms
+            .is_none_or(|last| now_ms.saturating_sub(last) >= interval_ms)
+}
+
+/// Reclaim embedding-cache rows orphaned longer than the grace period while
+/// the semantic lane is idle and no walk runs (SPEC-0007-R51).
+fn cache_sweep_tick(inner: &Arc<Inner>) {
+    let now_ms = inner.clock.now_ms();
+    let reconciles = inner.reconcile.finished_runs();
+    {
+        let Ok(mut state) = inner.cache_sweep.lock() else {
+            return;
+        };
+        if !cache_sweep_due(
+            &state,
+            now_ms,
+            reconciles,
+            inner.config.cache_sweep_interval_ms,
+        ) || inner.reconcile.walking()
+        {
+            return;
+        }
+        state.last_ms = Some(now_ms);
+        state.reconciles_seen = reconciles;
+        state.unfinished = false;
+    }
+    if run_cache_sweep(inner, inner.config.cache_sweep_batches_per_tick)
+        && let Ok(mut state) = inner.cache_sweep.lock()
+    {
+        state.unfinished = true;
+    }
+}
+
+/// Submit at most `max_batches` bounded sweep batches, yielding to a query or
+/// a stop between them. Returns true when work is left.
+fn run_cache_sweep(inner: &Arc<Inner>, max_batches: u32) -> bool {
+    // Orphan records carry wall-clock seconds, so the cut-off does too.
+    let older_than_secs = super::now_ms().div_euclid(1_000) - inner.config.cache_orphan_grace_secs;
+    let mut batches = 0;
+    loop {
+        let pending = inner
+            .store
+            .read()
+            .and_then(|snapshot| snapshot.cache_sweep_pending(older_than_secs));
+        match pending {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(error) => {
+                tracing::debug!(error = ?error, "cache sweep check failed");
+                return false;
+            }
+        }
+        if batches >= max_batches || inner.control.is_stopping() || inner.control.query_active() {
+            return true;
+        }
+        let submitted = inner
+            .store
+            .writer()
+            .submit(seeky_store::WriteCommand::SweepCacheOrphans {
+                older_than_secs,
+                limit: inner.config.cache_sweep_batch,
+            })
+            .and_then(seeky_store::Pending::wait);
+        if let Err(error) = submitted {
+            tracing::debug!(error = ?error, "cache sweep batch failed");
+            return false;
+        }
+        batches += 1;
     }
 }
 
@@ -2375,6 +2494,31 @@ mod tests {
             poll_ms: 1,
             ..SchedulerConfig::default()
         }
+    }
+
+    // SPEC-0007-R51, ADR-0065 decision 3: the idle sweep runs on the first
+    // tick, after a reconcile, while work is left, and otherwise hourly.
+    #[test]
+    fn cache_sweep_runs_first_after_reconcile_and_hourly() {
+        let hour = 3_600_000;
+        let fresh = CacheSweepState::default();
+        assert!(cache_sweep_due(&fresh, 0, 0, hour), "first idle tick");
+        let swept = CacheSweepState {
+            last_ms: Some(10_000),
+            reconciles_seen: 2,
+            unfinished: false,
+        };
+        assert!(!cache_sweep_due(&swept, 10_000 + hour - 1, 2, hour));
+        assert!(cache_sweep_due(&swept, 10_000 + hour, 2, hour), "hourly");
+        assert!(
+            cache_sweep_due(&swept, 10_001, 3, hour),
+            "after a reconcile"
+        );
+        let unfinished = CacheSweepState {
+            unfinished: true,
+            ..swept
+        };
+        assert!(cache_sweep_due(&unfinished, 10_001, 2, hour), "work left");
     }
 
     // SPEC-0007-R10: a transient failure backs off (the delay grows with the

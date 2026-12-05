@@ -14,13 +14,12 @@
 
 ## Current state
 
-- **Next:** S1.5: the scheduler issues `SweepCacheOrphans` (idle semantic
-  lane, after reconcile, at most once per hour otherwise) with
-  `older_than_secs = now - 24 h` and `limit = 1_000`, looping while
-  `ReadSnapshot::cache_sweep_pending` is true; engine test
-  `delete_then_create_within_grace_embeds_nothing`.
+- **Next:** S2.1: record the `notify` 9 rename shapes in Decisions, then
+  S2.2–S2.4 together (pairing in `collect_watch_changes`, scheduler
+  `Renamed` arm, `RenameFile` hardening, `RenamePrefix`); they land in one
+  commit because S2.2 alone would route folder renames to the old arm.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-store --test cache_orphans --test embedding_cache`
+- **Verify before continuing:** `cargo test -p seeky-store --test cache_orphans` and `cargo test -p seeky-engine --test embedding_cache`
 - **Notes for the next agent:** Read the "Context" evidence first; the live
   watcher never emits `ChangeKind::Renamed` today, so the R23 test
   (`rename_keeps_vectors`) only covers the scheduler's synthetic path. Before
@@ -253,7 +252,7 @@ S5 (search latency while sweeping); `cargo test --workspace`.
 - [x] S1.4 `SweepCacheOrphans` writer command with the indexed reference
   check and the bounded batch; `RemoveRoot` uses the same indexed check and
   clears matching orphan rows
-- [ ] S1.5 Scheduler issues the sweep (idle semantic lane, after reconcile,
+- [x] S1.5 Scheduler issues the sweep (idle semantic lane, after reconcile,
   once per grace interval) and the one-time backfill pass
 
 **Acceptance:** after a deletion and the grace period, the deleted file's
@@ -430,3 +429,4 @@ pre-churn size.
 - 2026-12-05 — llm:claude-opus-5-5 — S1.2: schema step 10 (v9 → v10) with `schema_upgrade_adds_cache_orphans_and_embed_key_index`.
 - 2026-12-05 — llm:claude-opus-5-5 — S1.3: `delete_unit_vectors_tracked` records orphans for every non-`RemoveRoot` delete (file delete, `RemovePath`, re-chunk, OCR page replacement); test `vector_deletes_record_cache_orphans`.
 - 2026-12-05 — llm:claude-opus-5-5 — S1.4: `crates/seeky-store/src/cache_orphans.rs` (sweep, cursor-resumed backfill, indexed reference check), `WriteCommand::SweepCacheOrphans`, `ReadSnapshot::cache_sweep_pending`; `RemoveRoot` prunes through the same check (no full `vector_entries` scan) and clears orphan records; space GC drops orphan records of collected spaces. Tests: the six R51 store tests and the property test.
+- 2026-12-05 — llm:claude-opus-5-5 — S1.5: the scheduler sweeps orphans when the semantic lane idles (first after each finished reconcile, then at most hourly; up to 8 batches of 1,000 per tick, yielding to queries; skipped while reconcile walks); test `delete_then_create_within_grace_embeds_nothing` and unit `cache_sweep_runs_first_after_reconcile_and_hourly`.

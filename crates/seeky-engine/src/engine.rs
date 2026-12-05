@@ -2239,6 +2239,13 @@ impl Engine {
         self.inner.scheduler.submit(change);
     }
 
+    /// Run the embedding-cache orphan sweep to completion now, as an idle
+    /// tick would (SPEC-0007-R51), so a test need not wait for the cadence.
+    #[doc(hidden)]
+    pub fn sweep_embedding_cache_for_test(&self) {
+        self.inner.scheduler.sweep_cache_now();
+    }
+
     /// Install a model and request its generation, as a model swap does
     /// (SPEC-0006-R40). Hidden: the public model-selection API is SPEC-0002 v2.
     ///

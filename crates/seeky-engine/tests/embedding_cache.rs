@@ -380,6 +380,50 @@ fn move_keeps_vectors() -> common::TestResult {
     Ok(())
 }
 
+// SPEC-0007-R28/R51, ADR-0065: an unpaired move arrives as a removal and,
+// later, a create. A cache sweep in between must keep the released rows for
+// the grace period, so the create still embeds nothing.
+#[test]
+fn delete_then_create_within_grace_embeds_nothing() -> common::TestResult {
+    let test_dir = TestDir::new("embedding-cache-grace")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/cache-grace")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let embedded = embedder.passages();
+    let root = engine.status()?.roots[0].id.clone();
+
+    let parked = test_dir.join("parked.txt");
+    std::fs::rename(corpus.join("renewal.txt"), &parked)?;
+    submit(&engine, &root, "renewal.txt", ChangeKind::Removed);
+    assert!(
+        wait_until(|| coverage_complete(&engine, 0) && lanes_idle(&engine)),
+        "the removal committed: {:?}",
+        status(&engine)
+    );
+    engine.sweep_embedding_cache_for_test();
+
+    let before = status(&engine).cache;
+    std::fs::rename(&parked, corpus.join("moved.txt"))?;
+    submit(&engine, &root, "moved.txt", ChangeKind::Created);
+    assert!(
+        wait_until(|| {
+            coverage_complete(&engine, 1)
+                && status(&engine).cache.hits > before.hits
+                && lanes_idle(&engine)
+        }),
+        "the re-created file is covered from the cache: {:?}",
+        status(&engine)
+    );
+    assert_eq!(
+        embedder.passages(),
+        embedded,
+        "the swept cache still served every passage"
+    );
+    assert_full_coverage(&engine);
+    engine.shutdown()?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // R24: a copy reuses the cached vectors of the original
 // ---------------------------------------------------------------------------
