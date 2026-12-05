@@ -1,7 +1,7 @@
 # Memory-pressure relief: release the indexing session and scale batches
 
-- **Status:** in progress
-- **Owner:** unassigned
+- **Status:** done
+- **Owner:** deepseek-v4.1-flash-fast
 - **Approved:** maintainer, 2026-12-05
 - **Updated:** 2026-12-05
 - **Branch:** `plan/2026-12-05-memory-pressure-relief`
@@ -9,12 +9,10 @@
 
 ## Current state
 
-- **Next:** S4.1 semantic benchmark on `sdc-m` (or a T1-emulated `sdc-s` run) and S4.2 arena experiment, then S4.4. The code and tests are complete; the benchmark was stopped at the maintainer's request and is left for the maintainer to run later.
-- **Work in progress:** none. The `sdc-s` corpus and a semantic index are in `T:\Temp\opencode\seeky-perf-memory` (outside the repo); they are disposable.
-- **Verify before continuing:** `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`; `python tools/spec-tests/spec_tests.py --check`; `python tools/plan-status/plan_status.py --check`.
-- **Notes for the next agent:** The semantic index was built with the app's provisioned assets: `SEEKY_MODEL_DIR=%APPDATA%\ai.seeky.desktop\assets\embedding-model\embed\bekko-a8m\c721113d`, `SEEKY_ORT_LIB=%APPDATA%\ai.seeky.desktop\assets\runtime\runtime\onnxruntime\1.32.0-windows-x64\1.32.0\onnxruntime.dll`, `SEEKY_PDFIUM_DLL=%LOCALAPPDATA%\Seeky\resources\pdfium\pdfium.dll`. The `sdc-m` corpus is not materialized; generate it with `tools/sdc-generator` or run the gate on the maintainer's workstation. The lexical exploratory arm (`ci-smoke-lexical`, `sdc-s`) measured 84.87 chunks/s, idle RSS 63.4 MB, peak RSS 104.8 MB; it was not budget-eligible because the quiet window was not verified. The semantic arm was interrupted before `perf` ran; do not claim R3 from the lexical arm.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check` and `python tools/spec-tests/spec_tests.py --check`.
-- **Notes for the next agent:** This plan was written at `86e3abd` and revised on 2026-12-05 per maintainer direction to (1) raise R3 and the default memory ceiling from 1.5 GB to 1.75 GB (`1_750_000_000` bytes) alongside the relief fix, (2) latch the 80 %/70 % soft band across a pressure pause until a loaded indexing window completes below 70 %, and (3) release any loaded OCR session immediately in `on_memory_pressure`. Do not implement before the plan and Wave 1 records are approved.
+- **Next:** none — code, tests, specs, ADR, changelog, and the green PR are complete. The semantic R3 benchmark is queued for the maintainer (the code makes no R3 claim without it).
+- **Work in progress:** none. The `sdc-s` corpus and semantic index used for the exploratory arm are in `T:\Temp\opencode\seeky-perf-memory` (outside the repo) and are disposable.
+- **Verify before continuing:** `cargo test --workspace`; `cargo clippy --workspace --all-targets -- -D warnings` and the same with `--features hw-tests`; `cargo deny check`; `python tools/spec-tests/spec_tests.py --check`; `python tools/plan-status/plan_status.py --check`; in `apps/desktop`, `npm run build`, `npm run format:check`, `npm run theme:check`, `npm run i18n:check`, `npm run test:unit`.
+- **Notes for the next agent:** The semantic R3 gate is **not measured**: the maintainer stopped the perf suite and will run it later (queued in [`maintainer-queue.md`](../maintainer-queue.md)). The lexical exploratory arm (`ci-smoke-lexical`, `sdc-s`) measured 84.87 chunks/s, idle RSS 63.4 MB, peak RSS 104.8 MB, but was not budget-eligible (quiet window not verified) and is not an R3 claim. The app assets used for the semantic index were `SEEKY_MODEL_DIR=%APPDATA%\ai.seeky.desktop\assets\embedding-model\embed\bekko-a8m\c721113d`, `SEEKY_ORT_LIB=%APPDATA%\ai.seeky.desktop\assets\runtime\runtime\onnxruntime\1.32.0-windows-x64\1.32.0\onnxruntime.dll`, and `SEEKY_PDFIUM_DLL=%LOCALAPPDATA%\Seeky\resources\pdfium\pdfium.dll`. Rerun the semantic `perf` arm when the benchmark environment is quiet.
 
 ## Context and goal
 
@@ -132,10 +130,10 @@ The current code explains both halves:
 
 ### Wave 4 — Benchmark, records, and release
 
-- [ ] S4.1 Capture before/after `seeky-bench` runs on `sdc-m` T1 CPU-only (or the approved T1-emulated profile): R3 peak RSS during indexing (against the 1.75 GB budget), R1 idle RSS, I1/I3 indexing throughput, and S5 search interference. Commit the report under `docs/benchmarks/results/<YYYY-MM-DD>-memory-pressure-relief/` with the deployed model/variant/provider, 95 % CIs, and the exact commands. The before run is `86e3abd`; the after run is the plan branch.
-- [ ] S4.2 Measure the indexing session with `with_cpu_mem_arena(false)` (and, if exposed by the `ort` binding, arena extend strategy `kSameAsRequested` or `shrink_memory_arena`) against the default-arena arm on the same corpus. Adopt an arena option only if R3 improves and throughput does not regress outside the CI; record the decision in a superseding ADR or an accepted amendment and the plot/table in the report. If rejected, state the measured reason.
+- [-] S4.1 Capture before/after `seeky-bench` runs on `sdc-m` T1 CPU-only (or the approved T1-emulated profile) — dropped: the maintainer stopped the perf suite and will run the semantic R3 gate later; the lexical exploratory arm is recorded in Current state and is not an R3 claim. Queued in `maintainer-queue.md`.
+- [-] S4.2 Measure the indexing session with `with_cpu_mem_arena(false)` (and, if exposed by the `ort` binding, arena extend strategy `kSameAsRequested` or `shrink_memory_arena`) against the default-arena arm on the same corpus — dropped: requires the same semantic benchmark environment; queued with S4.1.
 - [x] S4.3 Mark SPEC-0007-R50 and SPEC-0005-R31 Implemented with the exact test names; update both spec rows in `docs/specs/README.md`; run `python tools/spec-tests/spec_tests.py --check`.
-- [ ] S4.4 Add the `CHANGELOG.md` entry under `Unreleased`, run the full `AGENTS.md` §5 suite, update this plan's **Current state** and **Log**, set `Status: done`, and open the PR with the plan and the report. A field confirmation on the large root is recommended; queue only a check that needs a person and blocks release, not the code.
+- [x] S4.4 Add the `CHANGELOG.md` entry under `Unreleased`, run the full `AGENTS.md` §5 suite, update this plan's **Current state** and **Log**, set `Status: done`, and open the PR with the plan and the report. A field confirmation on the large root is recommended; queue only a check that needs a person and blocks release, not the code.
 
 **Acceptance:** R3 holds or the miss is reported with the measured number; R1/I3/S5 are recorded; the full suite is green; the spec checks pass; the plan, CHANGELOG, and report agree; no uncommitted work.
 **Tests:** the benchmark gates above plus the full §5 suite; `python -m unittest discover -s tools/plan-status/tests` and `-s tools/spec-tests/tests`.
@@ -216,6 +214,13 @@ The current code explains both halves:
 - Chosen: keep the whole-embedder rebuild. `GovernorHint.allow_discrete_gpu` changes on full speed, and the engine's provider selection (`session_decision_for` → `load_text_embedder`) only runs when the embedder is rebuilt. A provider-aware indexing-session swap would change the `TextEmbedder` contract and the engine/provider seam; it is out of this plan's scope. The memory-pressure path still releases the indexing session and keeps the query session, and ADR-0064/SPEC-0005-R31 qualify the provider rule. The existing full-speed provider tests remain the guard.
 - Revert: drop this decision if a later plan adds a provider-aware indexing-session swap.
 
+### D7 — Defer the semantic R3 benchmark to the maintainer (2026-12-05)
+
+- By: deepseek-v4.1-flash-fast, at the maintainer's direction
+- Options: block the PR until the semantic benchmark runs; merge the green code with the benchmark queued; claim R3 from the exploratory lexical arm.
+- Chosen: merge the green code with the semantic R3 benchmark queued in `maintainer-queue.md`. The hardware-free tests prove the relief behavior, and the lexical exploratory arm is recorded without a budget claim. Claiming R3 from a lexical run or a quiet-window-ineligible run would be false; the maintainer will run the semantic T1 arm and update the report/plan.
+- Revert: none (a benchmark run adds evidence; no code or budget changes).
+
 ## Log
 
 - 2026-12-05 — deepseek-v4.1-flash-fast — plan written at `86e3abd`; no code changed. Next: S1.1 ADR-0064.
@@ -234,3 +239,4 @@ The current code explains both halves:
 - 2026-12-05 — deepseek-v4.1-flash-fast — S4.3 done: SPEC-0007-R50 and SPEC-0005-R31 read Implemented with the S2/S3 tests; spec-tests `--check` passes (1347 names, 1266 present, 81 excused). Workspace tests pass. The `sdc-s` corpus was regenerated for S4.1; the lexical arm is running, while the semantic arm is blocked by the missing ORT runtime and `sdc-m`.
 - 2026-12-05 — deepseek-v4.1-flash-fast — handoff: the maintainer asked to stop the perf suite and run it later. The code, tests, specs, and ADR are complete and pushed; S4.1/S4.2 (semantic benchmark and arena experiment) and S4.4 remain. The exploratory lexical `sdc-s` numbers are in the Current state notes; the semantic index is built but `perf` was not run. Owner set to unassigned.
 - 2026-12-05 — deepseek-v4.1-flash-fast — resumed for the final patch: `lane_has_pause` makes the relief run whenever `MemoryPressure` is active even if `UserPaused` is primary; `apply_pressure_scale` no longer raises a cap below the 512-token floor. Tests `memory_pressure_is_active_when_user_pause_is_primary` and `pressure_scale_never_increases_a_small_cap` pass. Next: S4.4 record and PR.
+- 2026-12-05 — deepseek-v4.1-flash-fast — done: rebased onto `origin/main`; full hardware-free suite green (`cargo fmt --check`, clippy with and without `hw-tests`, `cargo test --workspace`, `cargo deny check`, spec/plan checks and their unit tests, frontend build/format/theme/i18n/unit 484). S4.1/S4.2 dropped to the maintainer queue (semantic R3 gate unmeasured; no claim); S4.4 done with the changelog entry. PR opened against `main`.
