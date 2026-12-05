@@ -345,6 +345,41 @@ mod tests {
         assert!(!after.contains("cao"));
     }
 
+    // SPEC-0006-R44: the writer-side refresh exists because a `query_only`
+    // reader cannot create the `temp` virtual table `fts5vocab` needs.
+    #[test]
+    fn query_only_reader_cannot_create_a_temp_vocab_table() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("probe.db");
+        {
+            let writer = Connection::open(&path).expect("write connection");
+            writer
+                .execute_batch(
+                    "CREATE VIRTUAL TABLE lexical_fts_1 USING fts5(
+                       text, content='', contentless_delete=1,
+                       tokenize='unicode61 remove_diacritics 2'
+                     );
+                     INSERT INTO lexical_fts_1(rowid, text) VALUES (1, 'o gato');",
+                )
+                .expect("probe data");
+        }
+        let reader = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("read-only reader");
+        reader
+            .execute_batch("PRAGMA query_only=ON;")
+            .expect("query_only");
+        let error = reader
+            .execute_batch(
+                "CREATE VIRTUAL TABLE temp.seeky_probe
+                 USING fts5vocab(main, lexical_fts_1, 'row');",
+            )
+            .expect_err("query_only must reject the temp schema write");
+        assert!(
+            error.to_string().contains("readonly"),
+            "unexpected error: {error}"
+        );
+    }
+
     #[test]
     fn below_the_minimum_corpus_never_builds() {
         let connection = vocabulary_database();
