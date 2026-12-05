@@ -109,6 +109,8 @@ pub struct FileLaneExecutor {
     last_hint: std::sync::Mutex<Option<(usize, seeky_core::GovernorHint)>>,
     /// Optional process gauge for the loaded-window latch release (ADR-0064).
     memory: Option<Arc<dyn crate::indexing::MemoryGauge>>,
+    /// A non-loading view of the cached embedder, for pressure relief.
+    loaded_embedder: Option<EmbedderSource>,
     /// Files whose `Watcher | Reconcile | UserReindex` OCR pass already
     /// revalidated stored provenance for `(job.enqueued_at_ms, size, modified_ns)`.
     /// Resumed passes on the same unchanged file version trust stored `ocr_pages`
@@ -142,8 +144,16 @@ impl FileLaneExecutor {
             ocr,
             last_hint: std::sync::Mutex::new(None),
             memory: None,
+            loaded_embedder: None,
             ocr_revalidated: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// Attach the non-loading embedder view used by `on_memory_pressure`.
+    #[must_use]
+    pub(crate) fn with_loaded_embedder(mut self, loaded: EmbedderSource) -> Self {
+        self.loaded_embedder = Some(loaded);
+        self
     }
 
     /// Attach the process memory gauge used to clear the pressure cap latch
@@ -1306,6 +1316,20 @@ impl LaneExecutor for FileLaneExecutor {
         }
     }
 
+    fn on_memory_pressure(&self, lane: Lane) {
+        if lane != Lane::Semantic {
+            return;
+        }
+        if let Some(loaded) = &self.loaded_embedder
+            && let Some(embedder) = loaded()
+        {
+            embedder.release_indexing_session();
+        }
+        if let Some(ocr) = &self.ocr {
+            ocr.release_now();
+        }
+    }
+
     fn on_idle(&self, lane: Lane) {
         if lane == Lane::Semantic
             && let Some(ocr) = &self.ocr
@@ -1403,6 +1427,7 @@ mod tests {
         ModelRole, Precision, ProviderKind, TaggedVector,
     };
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const EXTRACTION_RANGES: [&str; 4] = [
         "Atlas marks the beginning of this synthetic document for search.",
@@ -1853,6 +1878,7 @@ mod tests {
     struct RecordingEmbedder {
         descriptor: ActiveModelDescriptor,
         hints: Mutex<Vec<GovernorHint>>,
+        releases: AtomicUsize,
     }
 
     impl RecordingEmbedder {
@@ -1875,7 +1901,12 @@ mod tests {
                     sha256: "0".repeat(64),
                 },
                 hints: Mutex::new(Vec::new()),
+                releases: AtomicUsize::new(0),
             }
+        }
+
+        fn releases(&self) -> usize {
+            self.releases.load(Ordering::SeqCst)
         }
     }
 
@@ -1916,6 +1947,10 @@ mod tests {
         fn apply_governor_hint(&self, hint: GovernorHint) -> Result<(), InferError> {
             self.hints.lock().unwrap().push(hint);
             Ok(())
+        }
+
+        fn release_indexing_session(&self) {
+            self.releases.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -2077,6 +2112,81 @@ mod tests {
         );
         assert_eq!(governor.status().mode, GovernorMode::FullSpeed);
 
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn pressure_executor(
+        source: EmbedderSource,
+        loaded: EmbedderSource,
+    ) -> (Store, PathBuf, FileLaneExecutor) {
+        let dir = std::env::temp_dir().join(format!(
+            "seeky-lanes-pressure-exec-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.clone()),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .unwrap();
+        let control = Control::new();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        let executor = FileLaneExecutor::new(
+            store.clone(),
+            source,
+            governor,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(seeky_extract::InProcessExtraction::new()),
+            false,
+            None,
+            control,
+            None,
+        )
+        .with_loaded_embedder(loaded);
+        (store, dir, executor)
+    }
+
+    // SPEC-0007-R50: the hook releases the loaded embedding session.
+    #[test]
+    fn memory_pressure_release_is_idempotent() {
+        let embedder = Arc::new(RecordingEmbedder::new());
+        let source = Arc::clone(&embedder);
+        let loaded = Arc::clone(&embedder);
+        let (store, dir, executor) = pressure_executor(
+            Arc::new(move || Some(Arc::clone(&source) as Arc<dyn TextEmbedder>)),
+            Arc::new(move || Some(Arc::clone(&loaded) as Arc<dyn TextEmbedder>)),
+        );
+        executor.on_memory_pressure(Lane::Semantic);
+        executor.on_memory_pressure(Lane::Semantic);
+        assert_eq!(embedder.releases(), 2);
+        executor.on_memory_pressure(Lane::Fast);
+        assert_eq!(embedder.releases(), 2, "the fast lane is not released");
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0007-R50: relief never loads a missing embedder.
+    #[test]
+    fn memory_pressure_never_loads_a_missing_embedder() {
+        let (store, dir, executor) = pressure_executor(
+            Arc::new(|| panic!("the load source must not be called")),
+            Arc::new(|| None),
+        );
+        executor.on_memory_pressure(Lane::Semantic);
         let _ = store.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }

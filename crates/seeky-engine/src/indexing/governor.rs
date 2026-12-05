@@ -1001,6 +1001,17 @@ mod tests {
         assert_eq!(governor.indexing_batch_scale(), 100);
     }
 
+    // SPEC-0007-R50: the fast lane and search are never paused for memory.
+    #[test]
+    fn memory_pressure_keeps_the_fast_lane_running() {
+        let (governor, _) = build_governor(ac(), false);
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        governor.observe_memory(ceiling + 1);
+        assert_eq!(governor.lane_pauses()[0], None);
+        assert_ne!(governor.status().mode, GovernorMode::Paused);
+        assert_eq!(governor.lane_pauses()[1], Some(PauseReason::MemoryPressure));
+    }
+
     // SPEC-0007-R33: disk pressure pauses both lanes with a typed reason.
     #[test]
     fn disk_full_pauses_indexing_with_a_typed_reason() {

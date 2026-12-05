@@ -188,6 +188,12 @@ impl OcrLane {
         self.pass.release_if_idle()
     }
 
+    /// Release the loaded OCR session now, at a memory-pressure pause boundary
+    /// (ADR-0064 / SPEC-0007-R50). Idempotent.
+    pub fn release_now(&self) -> bool {
+        self.pass.release_now()
+    }
+
     /// Install the engine a capability transition made available (R14).
     ///
     /// The transition is what re-arms the files whose OCR was deferred; the

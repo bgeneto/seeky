@@ -1971,6 +1971,10 @@ impl Engine {
             })
         };
         let metrics = Arc::new(crate::indexing::IndexMetrics::default());
+        let loaded_embedder: EmbedderSource = {
+            let slot = engine_slot.clone();
+            Arc::new(move || slot.lock().ok().and_then(|slot| slot.clone()))
+        };
         let scheduler_config = SchedulerConfig::default();
         let code_indexing = Arc::new(AtomicBool::new(code_indexing));
         let reconcile = crate::indexing::ReconcileCoordinator::new(
@@ -2040,7 +2044,8 @@ impl Engine {
                     control_channel.clone(),
                     Some(ocr.clone()),
                 )
-                .with_memory_gauge(Arc::new(crate::extraction::ProcessMemory)),
+                .with_memory_gauge(Arc::new(crate::extraction::ProcessMemory))
+                .with_loaded_embedder(loaded_embedder),
             ),
             events_bus.clone(),
             control_channel,
