@@ -156,7 +156,7 @@ MATRIX: tuple[Target, ...] = (
         "linux",
         "x86_64",
         "x86_64-unknown-linux-gnu",
-        ("appimage", "deb"),
+        ("appimage", "deb", "rpm"),
         "ubuntu-24.04",
         ("libwebkit2gtk-4.1-0", "libgtk-3-0"),
     ),
@@ -268,6 +268,7 @@ _EXTENSIONS = {
     "dmg": (".dmg",),
     "appimage": (".appimage",),
     "deb": (".deb",),
+    "rpm": (".rpm",),
 }
 
 
@@ -718,8 +719,11 @@ def collect_artifacts(
             digest, size = sha256_file(path)
             if size == 0:
                 raise fail(ARTIFACT_MISSING, f"{target.id}: {path.name} is empty")
-            # R8: a file name must name exactly the release version.
-            if f"_{version}_" not in path.name and f"_{version}-" not in path.name:
+            # R8: a file name must name exactly the release version. RPM uses
+            # `name-version-release.arch.rpm`; the other formats use
+            # `name_version_...`.
+            marker = f"-{version}-" if fmt == "rpm" else f"_{version}_"
+            if marker not in path.name:
                 raise fail(
                     VERSION_MISMATCH,
                     f"{target.id}: {path.name} does not carry version {version}",
@@ -1652,7 +1656,12 @@ def validate_record(
             raise fail(PROVENANCE_INCOMPLETE, f"artifact {artifact['file']} is outside the matrix")
         if not _FILE_NAME.match(str(artifact["file"])):
             raise fail(PROVENANCE_INCOMPLETE, "an artifact file name is not a bare name")
-        if f"_{version}_" not in artifact["file"] and f"_{version}-" not in artifact["file"]:
+        marker = (
+            f"-{version}-"
+            if artifact["format"] == "rpm"
+            else f"_{version}_"
+        )
+        if marker not in artifact["file"]:
             raise fail(VERSION_MISMATCH, f"artifact {artifact['file']} is not version {version}")
         size = artifact["bytes"]
         if not isinstance(size, int) or isinstance(size, bool) or size <= 0:

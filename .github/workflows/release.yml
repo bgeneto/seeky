@@ -1,0 +1,611 @@
+name: Release
+
+# A v<major>.<minor>.<patch> tag builds and publishes the Windows + Linux
+# release and then updates and deploys the site. Publication is a deliberate
+# maintainer action: push the tag (ADR-0072). The workflow fails closed on a
+# bad tag, a version mismatch, red CI, a missing artifact, a D1 miss, or a
+# digest mismatch. workflow_dispatch is a dry run unless publish=true and an
+# existing tag is supplied.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing v<major>.<minor>.<patch> tag to build"
+        required: true
+        type: string
+      publish:
+        description: "Publish the release after verification"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # SPEC-0015-R11: artifacts embed no wall-clock timestamp; SOURCE_DATE_EPOCH
+  # is set from the commit time in the first step of every build job.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  preflight:
+    name: Validate the tag and release state
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      sha: ${{ steps.meta.outputs.sha }}
+      publish: ${{ steps.meta.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Validate the tag, version sources, CI, and release state
+        id: meta
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag="$GITHUB_REF_NAME"
+            publish="true"
+          else
+            tag="$INPUT_TAG"
+            publish="$INPUT_PUBLISH"
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "release: tag '$tag' is not v<major>.<minor>.<patch>" >&2
+            exit 1
+          fi
+          version="${tag#v}"
+          python - "$version" <<'PY'
+          import json, sys, tomllib
+          from pathlib import Path
+          version = sys.argv[1]
+          cargo = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+          workspace = cargo["workspace"]["package"]["version"]
+          frontend = json.loads(
+              Path("apps/desktop/package.json").read_text(encoding="utf-8")
+          )["version"]
+          if workspace != version or frontend != version:
+              sys.exit(
+                  f"release: tag {version} disagrees with Cargo.toml {workspace} "
+                  f"and package.json {frontend}"
+              )
+          PY
+          sha="$(git rev-parse HEAD)"
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$sha" origin/main; then
+            echo "release: $tag does not point at a commit on main" >&2
+            exit 1
+          fi
+          if ! gh run list --commit "$sha" --workflow ci.yml --limit 50 \
+              --json headSha,conclusion \
+              --jq '.[] | select(.headSha == "'"$sha"'" and .conclusion == "success")' \
+              | grep -q .; then
+            echo "release: CI has no successful run for $sha" >&2
+            exit 1
+          fi
+          if [ "$publish" = "true" ]; then
+            state="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || true)"
+            if [ "$state" = "false" ]; then
+              echo "release: $tag already has a public release" >&2
+              exit 1
+            fi
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "sha=$sha"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+
+  plan:
+    name: Plan the bundle matrix
+    needs: [preflight]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Resolve the Windows and Linux matrix
+        id: matrix
+        shell: bash
+        run: |
+          matrix=$(python - <<'PY'
+          import json
+
+          include = [
+              {
+                  "id": "windows-x86_64",
+                  "os_name": "windows",
+                  "arch": "x86_64",
+                  "runner": "windows-latest",
+                  "target": "x86_64-pc-windows-msvc",
+                  "bundles": "msi,nsis",
+                  "pdfium": "windows-x86_64",
+              },
+              {
+                  "id": "linux-x86_64",
+                  "os_name": "linux",
+                  "arch": "x86_64",
+                  "runner": "ubuntu-24.04",
+                  "target": "x86_64-unknown-linux-gnu",
+                  "bundles": "appimage,deb,rpm",
+                  "pdfium": "linux-x86_64",
+              },
+          ]
+          print(json.dumps({"include": include}))
+          PY
+          )
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "$matrix"
+
+  bundle:
+    name: Bundle ${{ matrix.id }}
+    needs: [preflight, plan]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      RELEASE_SHA: ${{ needs.preflight.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.preflight.outputs.tag }}
+
+      - name: Pin SOURCE_DATE_EPOCH to the commit time (SPEC-0015-R11)
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - name: Add the build target ${{ matrix.target }}
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Install Python 3.12 for the PDFium staging tool
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Remap builder paths in Rust diagnostics (SPEC-0015-R11)
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+          flags = [
+              f"--remap-path-prefix={Path.cwd()}=/src",
+              f"--remap-path-prefix={cargo_home}=/cargo",
+          ]
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write("CARGO_ENCODED_RUSTFLAGS=" + "\x1f".join(flags) + "\n")
+          PY
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install Tauri's Linux system dependencies
+        if: matrix.os_name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libfuse2
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Stage the pinned PDFium library and assert the bundle resources
+        shell: bash
+        run: |
+          python tools/seeky-pdfium/fetch_pdfium.py --target ${{ matrix.pdfium }}
+          python tools/seeky-pdfium/fetch_pdfium.py --target ${{ matrix.pdfium }} --check
+          test ! -e apps/desktop/src-tauri/resources/models
+          ls -l apps/desktop/src-tauri/resources/pdfium
+
+      - name: Stage the third-party notices (SPEC-0015-R2, R25)
+        shell: bash
+        run: |
+          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/seeky-cargo-metadata.json"
+          cargo run --locked -p seeky-publish --bin seeky-notices -- \
+            --manifest crates/seeky-provision/manifests/stable.json \
+            --metadata "$RUNNER_TEMP/seeky-cargo-metadata.json" \
+            --output apps/desktop/src-tauri/resources/notices.md
+
+      - name: Build the unsigned bundles
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: ${{ matrix.os_name == 'linux' && '1' || '' }}
+        run: |
+          npm run tauri -- build --ci \
+            --config src-tauri/tauri.release.conf.json \
+            --target ${{ matrix.target }} \
+            --bundles ${{ matrix.bundles }}
+
+      - name: Measure the bundles and declare them unsigned (D1, R9, R14)
+        shell: bash
+        env:
+          BUILD_ID: ${{ matrix.id }}
+          BUILD_OS: ${{ matrix.os_name }}
+          BUILD_ARCH: ${{ matrix.arch }}
+          BUILD_TARGET: ${{ matrix.target }}
+          BUNDLE_FORMATS: ${{ matrix.bundles }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+          BUDGET_BYTES: "200000000"
+          SIGNATURE_REASON: "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, platform, subprocess, sys
+          from pathlib import Path
+
+          build_id = os.environ["BUILD_ID"]
+          target = os.environ["BUILD_TARGET"]
+          formats = [f for f in os.environ["BUNDLE_FORMATS"].split(",") if f]
+          budget = int(os.environ["BUDGET_BYTES"])
+          suffix = {"msi": ".msi", "nsis": ".exe", "dmg": ".dmg",
+                    "appimage": ".AppImage", "deb": ".deb", "rpm": ".rpm"}
+          bundle_root = Path("target") / target / "release" / "bundle"
+          out = Path("target") / "release-bundles" / build_id
+          out.mkdir(parents=True, exist_ok=True)
+
+          def tool(*cmd):
+              try:
+                  done = subprocess.run(cmd, capture_output=True, text=True)
+              except OSError:
+                  done = subprocess.run(
+                      " ".join(cmd), capture_output=True, text=True, shell=True
+                  )
+              if done.returncode != 0:
+                  return "unavailable"
+              lines = done.stdout.strip().splitlines()
+              return lines[0] if lines else "unavailable"
+
+          artifacts = []
+          for fmt in formats:
+              found = sorted(
+                  p for p in (bundle_root / fmt).glob("*" + suffix[fmt]) if p.is_file()
+              )
+              if len(found) != 1:
+                  sys.exit(
+                      "%s/%s: expected exactly one *%s under %s, found %d"
+                      % (build_id, fmt, suffix[fmt], bundle_root / fmt, len(found))
+                  )
+              src = found[0]
+              data = src.read_bytes()
+              digest = hashlib.sha256(data).hexdigest()
+              (out / src.name).write_bytes(data)
+              (out / (src.name + ".sha256")).write_text(
+                  "%s  %s\n" % (digest, src.name), encoding="utf-8", newline="\n"
+              )
+              artifacts.append({
+                  "build": build_id,
+                  "os": os.environ["BUILD_OS"],
+                  "arch": os.environ["BUILD_ARCH"],
+                  "format": fmt,
+                  "file": src.name,
+                  "bytes": len(data),
+                  "sha256": digest,
+                  "d1_budget_bytes": budget,
+                  "d1": "pass" if len(data) <= budget else "fail",
+                  "signature": {
+                      "state": "unsigned",
+                      "reason": os.environ["SIGNATURE_REASON"],
+                  },
+              })
+
+          measure = {
+              "schema": 1,
+              "build": build_id,
+              "target": target,
+              "bundles": formats,
+              "commit": os.environ.get("RELEASE_SHA") or os.environ.get("GITHUB_SHA", ""),
+              "run": {
+                  "id": os.environ.get("GITHUB_RUN_ID", ""),
+                  "attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+                  "workflow": os.environ.get("GITHUB_WORKFLOW", ""),
+                  "ref": os.environ.get("GITHUB_REF", ""),
+              },
+              "source_date_epoch": os.environ.get("SOURCE_DATE_EPOCH", ""),
+              "builder": {
+                  "runner_label": os.environ.get("RUNNER_LABEL", ""),
+                  "image_os": os.environ.get("ImageOS", ""),
+                  "image_version": os.environ.get("ImageVersion", ""),
+              },
+              "toolchain": {
+                  "rust": tool("rustc", "--version"),
+                  "node": tool("node", "--version"),
+                  "npm": tool("npm", "--version"),
+                  "python": platform.python_version(),
+              },
+              "artifacts": artifacts,
+          }
+          (out / "measure.json").write_text(
+              json.dumps(measure, indent=2) + "\n", encoding="utf-8", newline="\n"
+          )
+          print(json.dumps(measure, indent=2))
+          PY
+
+      - name: Assert D1 for every artifact (SPEC-0015-R5)
+        shell: bash
+        env:
+          BUILD_ID: ${{ matrix.id }}
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+
+          measure = json.loads(
+              (Path("target") / "release-bundles" / os.environ["BUILD_ID"]
+               / "measure.json").read_text(encoding="utf-8")
+          )
+          missed = [
+              a for a in measure["artifacts"] if a["bytes"] > a["d1_budget_bytes"]
+          ]
+          for a in measure["artifacts"]:
+              print(
+                  "%-34s %-8s %12d bytes / %d  %s"
+                  % (a["file"], a["format"], a["bytes"], a["d1_budget_bytes"], a["d1"])
+              )
+          if missed:
+              for a in missed:
+                  print(
+                      "D1 MISS: %s is %d bytes, %d over the budget of %d bytes"
+                      % (a["file"], a["bytes"], a["bytes"] - a["d1_budget_bytes"],
+                         a["d1_budget_bytes"])
+                  )
+              sys.exit(1)
+          PY
+
+      - name: Upload the unsigned bundle with its measurement
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-${{ matrix.id }}
+          path: target/release-bundles/${{ matrix.id }}/
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 0
+
+  publish:
+    name: Publish the verified release
+    needs: [preflight, plan, bundle]
+    if: needs.preflight.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.preflight.outputs.tag }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Download every build artifact
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-bundle-*
+          path: incoming
+
+      - name: Assemble, measure, and write release notes
+        shell: bash
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          RELEASE_SHA: ${{ needs.preflight.outputs.sha }}
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, re, shutil, sys
+          from pathlib import Path
+
+          expected = {
+              ("windows-x86_64", "msi"),
+              ("windows-x86_64", "nsis"),
+              ("linux-x86_64", "appimage"),
+              ("linux-x86_64", "deb"),
+              ("linux-x86_64", "rpm"),
+          }
+          incoming = Path("incoming")
+          dist = Path("dist")
+          dist.mkdir(exist_ok=True)
+          found = set()
+          measures = list(incoming.rglob("measure.json"))
+          if not measures:
+              sys.exit("release: no build measurements were downloaded")
+          for measure_path in measures:
+              measure = json.loads(measure_path.read_text(encoding="utf-8"))
+              if measure.get("commit") != os.environ["RELEASE_SHA"]:
+                  sys.exit("release: a build measures a different commit")
+              for artifact in measure.get("artifacts", []):
+                  key = (artifact["build"], artifact["format"])
+                  if key in found:
+                      sys.exit(f"release: duplicate artifact {key}")
+                  found.add(key)
+                  source = measure_path.parent / artifact["file"]
+                  try:
+                      data = source.read_bytes()
+                  except OSError:
+                      sys.exit(f"release: missing artifact {artifact['file']}")
+                  if len(data) != artifact["bytes"]:
+                      sys.exit(f"release: byte count mismatch for {artifact['file']}")
+                  if hashlib.sha256(data).hexdigest() != artifact["sha256"]:
+                      sys.exit(f"release: digest mismatch for {artifact['file']}")
+                  if artifact.get("d1") != "pass":
+                      sys.exit(f"release: D1 failed for {artifact['file']}")
+                  shutil.copy2(source, dist / artifact["file"])
+          if found != expected:
+              missing = expected - found
+              extra = found - expected
+              sys.exit(f"release: matrix mismatch; missing={sorted(missing)} extra={sorted(extra)}")
+
+          installers = sorted(
+              path for path in dist.iterdir()
+              if path.is_file() and path.name != "SHA256SUMS.txt"
+          )
+          if len(installers) != len(expected):
+              sys.exit("release: unexpected installer count")
+          lines = [
+              f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}"
+              for path in installers
+          ]
+          (dist / "SHA256SUMS.txt").write_text(
+              "\n".join(lines) + "\n", encoding="utf-8", newline="\n"
+          )
+
+          version = os.environ["VERSION"]
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          heading = re.search(r"^##\s+" + re.escape(version) + r"\b.*$", changelog, re.M)
+          if heading is None:
+              sys.exit(f"release: CHANGELOG.md has no section for {version}")
+          rest = changelog[heading.end():]
+          next_heading = re.search(r"^##\s+", rest, re.M)
+          changes = (rest[:next_heading.start()] if next_heading else rest).strip()
+          body = (
+              f"Seeky {version} is available for Windows 10/11 x64 and Linux x86_64.\n\n"
+              "## Install\n\n"
+              "### Windows 10/11 x64\n\n"
+              f"- **`Seeky_{version}_x64-setup.exe`**: per-user install, no administrator rights needed (recommended).\n"
+              f"- **`Seeky_{version}_x64_en-US.msi`**: standard Windows Installer package.\n\n"
+              "The Windows installers are **not code-signed**. Windows SmartScreen may show "
+              "\"Windows protected your PC\": choose **More info -> Run anyway**.\n\n"
+              "### Linux x86_64 (Ubuntu 24.04 or newer; glibc 2.39)\n\n"
+              f"- **`Seeky_{version}_amd64.AppImage`**: run directly, no installation.\n"
+              f"- **`Seeky_{version}_amd64.deb`**: `sudo apt install ./Seeky_{version}_amd64.deb`.\n"
+              f"- **`Seeky-{version}-1.x86_64.rpm`**: `sudo dnf install ./Seeky-{version}-1.x86_64.rpm` "
+              "on Fedora/RHEL-family systems; package names may differ.\n\n"
+              "The Linux packages are **not code-signed**. Verify every download against "
+              "`SHA256SUMS.txt`. The Linux minimum is declared and not clean-machine verified.\n\n"
+              "No account, license key, telemetry, analytics, or document upload is involved. "
+              "Your files, file names, and queries stay on this machine.\n\n"
+              "## Changes\n\n"
+              f"{changes}\n\n"
+              "Full changelog: https://github.com/bgeneto/seeky/blob/main/CHANGELOG.md\n"
+          )
+          (dist / "release-notes.md").write_text(
+              body, encoding="utf-8", newline="\n"
+          )
+          print("\n".join(lines))
+          PY
+
+      - name: Create or reuse the draft release and upload assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          state="$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null || true)"
+          if [ "$state" = "false" ]; then
+            echo "release: $TAG is already public" >&2
+            exit 1
+          fi
+          if [ "$state" = "true" ]; then
+            gh release edit "$TAG" --title "Seeky $VERSION" --notes-file dist/release-notes.md
+          else
+            gh release create "$TAG" --verify-tag --draft \
+              --title "Seeky $VERSION" --notes-file dist/release-notes.md
+          fi
+          gh release upload "$TAG" \
+            dist/*.msi dist/*.exe dist/*.deb dist/*.rpm dist/*.AppImage \
+            dist/SHA256SUMS.txt --clobber
+
+      - name: Re-download and verify every published asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          rm -rf verify
+          mkdir verify
+          gh release download "$TAG" -D verify
+          python - <<'PY'
+          import hashlib, sys
+          from pathlib import Path
+
+          expected = {}
+          for line in Path("verify/SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
+              digest, name = line.split("  ", 1)
+              expected[name] = digest
+          actual = {
+              path.name
+              for path in Path("verify").iterdir()
+              if path.is_file() and path.name != "SHA256SUMS.txt"
+          }
+          if actual != set(expected):
+              sys.exit(f"release: asset set mismatch; missing={sorted(set(expected)-actual)} extra={sorted(actual-set(expected))}")
+          for name, digest in expected.items():
+              data = (Path("verify") / name).read_bytes()
+              if hashlib.sha256(data).hexdigest() != digest:
+                  sys.exit(f"release: re-downloaded digest mismatch for {name}")
+          print(f"verified {len(expected)} assets")
+          PY
+
+      - name: Publish the verified release
+        id: publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          gh release edit "$TAG" --draft=false --latest
+          echo "published=true" >> "$GITHUB_OUTPUT"
+
+  site:
+    name: Update the site and deploy Pages
+    needs: [preflight, publish]
+    if: needs.preflight.outputs.publish == 'true'
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/site-release.yml
+    with:
+      tag: ${{ needs.preflight.outputs.tag }}

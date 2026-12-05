@@ -69,6 +69,10 @@ SPEC-0015-R24 release_notes_claims_match_reports  # not written yet
 SPEC-0015-R14 release_notes_state_signature_status  # not written yet
 SPEC-0015-R6 release_notes_state_system_requirements  # not written yet
 SPEC-0015-R34 release_requires_green_ci_at_tag  # not written yet
+SPEC-0015-R33 build_jobs_have_read_only_tokens  # inspection, not a code test
+SPEC-0015-R33 release_workflow_fails_closed  # inspection, not a code test
+SPEC-0015-R33 tag_push_publishes_verified_artifacts  # inspection, not a code test
+SPEC-0015-R34 tag_workflow_blocks_on_red_ci  # inspection, not a code test
 SPEC-0015-R11 release_workflow_builds_twice_for_comparison  # not written yet
 SPEC-0007-R42 removal_bypasses_the_ingress_gate  # not written yet
 SPEC-0007-R42 removal_finishes_pending_jobs_as_vanished  # not written yet

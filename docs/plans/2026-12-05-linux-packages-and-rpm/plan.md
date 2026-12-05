@@ -11,8 +11,8 @@
 
 ## Current state
 
-- **Next:** S1.2: finish the release workflow/tooling commit (RPM matrix,
-  publish job, release-tool and site-renderer tests).
+- **Next:** S1.3: make `site-release.yml` reusable and deploy Pages, and make
+  `pages.yml` reusable.
 - **Work in progress:** none.
 - **Verify before continuing:** `python -m unittest discover -s tools/site-release/tests`
   and `python -m unittest discover -s tools/seeky-release/tests`.
@@ -95,7 +95,7 @@ Rejected alternatives:
 ### Wave 1 — contract and tooling
 
 - [x] S1.1 ADR-0072 and the SPEC-0015 v0.7 amendment.
-- [ ] S1.2 Update the release workflow (tag trigger, Windows + Linux matrix,
+- [x] S1.2 Update the release workflow (tag trigger, Windows + Linux matrix,
   RPM, publish job, D1/digest verification, no macOS), `tauri.linux.conf.json`,
   `tools/seeky-release`, and `tools/site-release` (RPM button and tests).
 - [ ] S1.3 Make `site-release.yml` reusable (`workflow_call`) and deploy Pages
@@ -206,3 +206,7 @@ the release policy.
 - 2026-12-05 — deepseek-v4.1-flash-fast — plan rewritten for the tag-triggered
   Windows + Linux release and no macOS; ADR-0072 accepted and SPEC-0015 v0.7
   amended; next S1.2.
+- 2026-12-05 — deepseek-v4.1-flash-fast — S1.2 landed: the Release workflow
+  builds Windows + Linux (AppImage, `.deb`, `.rpm`) from a tag, verifies D1 and
+  digests, publishes, and calls the site workflow; the release and site tools
+  gained RPM support and tests; next S1.3.

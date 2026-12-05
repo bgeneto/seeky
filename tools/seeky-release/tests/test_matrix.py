@@ -33,7 +33,7 @@ class BundleConfigurationTest(unittest.TestCase):
         linux = _config("tauri.linux.conf.json")["bundle"]["targets"]
         self.assertEqual(windows, ["msi", "nsis"])
         self.assertEqual(macos, ["dmg"])
-        self.assertEqual(linux, ["appimage", "deb"])
+        self.assertEqual(linux, ["appimage", "deb", "rpm"])
         # Every platform file is explicit; the base fallback bundles nothing,
         # so an unlisted host cannot produce an extra shipping format.
         self.assertEqual(base["bundle"]["targets"], [])
@@ -124,6 +124,12 @@ class BundleConfigurationTest(unittest.TestCase):
         deb = _config("tauri.linux.conf.json")["bundle"]["linux"]["deb"]
         self.assertEqual(deb["depends"], ["libwebkit2gtk-4.1-0", "libgtk-3-0"])
 
+    def test_rpm_declares_webkit_and_gtk_dependencies(self) -> None:
+        """R6: the .rpm Requires list is the matrix runtime dependency list."""
+
+        rpm = _config("tauri.linux.conf.json")["bundle"]["linux"]["rpm"]
+        self.assertEqual(rpm["depends"], ["webkit2gtk4.1", "gtk3"])
+
     def test_shipped_build_has_no_test_or_challenger_features(self) -> None:
         """R2: no test-only or challenger feature ships enabled by default."""
 
@@ -157,6 +163,7 @@ class ArtifactMatrixTest(unittest.TestCase):
             ("macos", "x86_64", "dmg"),
             ("linux", "x86_64", "appimage"),
             ("linux", "x86_64", "deb"),
+            ("linux", "x86_64", "rpm"),
         }
         self.assertEqual(found, expected)
         self.assertEqual(len(artifacts), len(expected))

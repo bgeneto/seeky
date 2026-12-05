@@ -177,11 +177,14 @@ def asset_meta(item: dict[str, Any]) -> Asset:
 
 def optional_linux(
     index: dict[str, list[dict[str, Any]]], version: str
-) -> tuple[Asset, Asset] | None:
+) -> tuple[Asset, Asset, Asset | None] | None:
     appimage_name = f"Seeky_{version}_amd64.AppImage"
     deb_name = f"Seeky_{version}_amd64.deb"
+    rpm_name = f"Seeky-{version}-1.x86_64.rpm"
     linux_like = [
-        name for name in index if name.endswith(".AppImage") or name.endswith(".deb")
+        name
+        for name in index
+        if name.endswith((".AppImage", ".deb", ".rpm"))
     ]
     if not linux_like:
         return None
@@ -191,7 +194,16 @@ def optional_linux(
             "release Linux assets must be "
             f"{appimage_name!r} and {deb_name!r}",
         )
-    return require_asset(index, appimage_name), require_asset(index, deb_name)
+    unexpected_rpm = [
+        name for name in index if name.endswith(".rpm") and name != rpm_name
+    ]
+    if unexpected_rpm:
+        fail(E_ASSET, f"release RPM must be named {rpm_name!r}")
+    return (
+        require_asset(index, appimage_name),
+        require_asset(index, deb_name),
+        optional_asset(index, rpm_name),
+    )
 
 
 def display_size(size: int) -> str:
@@ -222,7 +234,7 @@ def release_url(release: dict[str, Any], tag: str) -> str:
 def render_actions(
     setup: Asset,
     msi: Asset,
-    linux: tuple[Asset, Asset] | None,
+    linux: tuple[Asset, Asset, Asset | None] | None,
     checksums: Asset | None,
     release_url_value: str,
 ) -> str:
@@ -250,7 +262,7 @@ def render_actions(
     ]
 
     if linux is not None:
-        appimage, deb = linux
+        appimage, deb, rpm = linux
         blocks.extend(
             [
                 f"""            <a
@@ -275,6 +287,19 @@ def render_actions(
             </a>""",
             ]
         )
+        if rpm is not None:
+            blocks.append(
+                f"""            <a
+              class="download-button download-button-secondary"
+              href="{html.escape(rpm.url, quote=True)}"
+            >
+              <svg class="icon" aria-hidden="true"><use href="#i-download" /></svg>
+              <span>
+                <strong>RPM package</strong>
+                <small>{html.escape(rpm.name)} · {display_size(rpm.size)}</small>
+              </span>
+            </a>"""
+            )
 
     notes = [
         "              <li>Per-user install. No administrator rights needed.</li>",
@@ -287,7 +312,7 @@ def render_actions(
     if linux is not None:
         notes.append(
             "              <li>Linux: run the AppImage directly, or install the .deb "
-            "with your package manager.</li>"
+            "or .rpm with your package manager.</li>"
         )
     blocks.append(
         '            <ul class="download-notes">\n' + "\n".join(notes) + "\n            </ul>"

@@ -44,6 +44,7 @@ ARTIFACT_NAMES = {
     "linux-x86_64": {
         "appimage": f"seeky_{VERSION}_amd64.AppImage",
         "deb": f"seeky_{VERSION}_amd64.deb",
+        "rpm": f"seeky-{VERSION}-1.x86_64.rpm",
     },
 }
 
@@ -51,7 +52,7 @@ BUILD_COMMANDS = {
     "windows-x86_64": "npm run tauri build -- --bundles msi,nsis",
     "macos-aarch64": "npm run tauri build -- --target aarch64-apple-darwin --bundles dmg",
     "macos-x86_64": "npm run tauri build -- --target x86_64-apple-darwin --bundles dmg",
-    "linux-x86_64": "npm run tauri build -- --bundles appimage,deb",
+    "linux-x86_64": "npm run tauri build -- --bundles appimage,deb,rpm",
 }
 
 RUNNER_IMAGES = {

@@ -63,7 +63,7 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(record["tag"], f"v{support.VERSION}")
         self.assertEqual(len(record["commit"]), 40)
         self.assertEqual(len(record["builds"]), 4)
-        self.assertEqual(len(record["artifacts"]), 6)
+        self.assertEqual(len(record["artifacts"]), 7)
         M.validate_record(record)
 
     def test_release_record_is_deterministic(self) -> None:

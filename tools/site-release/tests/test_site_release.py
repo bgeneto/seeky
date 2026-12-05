@@ -63,6 +63,7 @@ def release_payload(
     tag: str | None = None,
     date: str = "2026-12-21T12:00:00Z",
     include_linux: bool = False,
+    include_rpm: bool = False,
     include_checksums: bool = True,
     draft: bool = False,
     prerelease: bool = False,
@@ -77,6 +78,7 @@ def release_payload(
         "checksums": "SHA256SUMS.txt",
         "appimage": f"Seeky_{version}_amd64.AppImage",
         "deb": f"Seeky_{version}_amd64.deb",
+        "rpm": f"Seeky-{version}-1.x86_64.rpm",
     }
     sizes = {
         "setup": 10_300_000,
@@ -84,12 +86,15 @@ def release_payload(
         "checksums": 184,
         "appimage": 150_000_000,
         "deb": 90_000_000,
+        "rpm": 14_800_000,
     }
     chosen = ["setup", "msi"]
     if include_checksums:
         chosen.append("checksums")
     if include_linux:
         chosen.extend(["appimage", "deb"])
+    if include_rpm:
+        chosen.append("rpm")
     chosen = [key for key in chosen if key not in omit]
     rename = rename or {}
     assets = [
@@ -181,20 +186,33 @@ class SiteReleaseTests(unittest.TestCase):
         self.assertNotIn("<lastmod>2000-01-01</lastmod>", sitemap)
 
     def test_windows_and_linux_release_adds_linux_buttons(self) -> None:
+        code, out, err = self.run_tool(
+            release_payload(include_linux=True, include_rpm=True)
+        )
+        self.assertEqual(code, 0, err)
+        index = self.read("index.html")
+        self.assertIn("Linux AppImage", index)
+        self.assertIn("Debian package", index)
+        self.assertIn("RPM package", index)
+        self.assertIn("Seeky_0.7.2_amd64.AppImage · 150.0 MB", index)
+        self.assertIn("Seeky_0.7.2_amd64.deb · 90.0 MB", index)
+        self.assertIn("Seeky-0.7.2-1.x86_64.rpm · 14.8 MB", index)
+        self.assertIn(
+            '"operatingSystem": "Windows 10, Windows 11, Linux"', index
+        )
+        self.assertIn(
+            "Linux: run the AppImage directly, or install the .deb or .rpm",
+            index,
+        )
+
+    def test_linux_release_without_rpm_keeps_two_buttons(self) -> None:
         code, out, err = self.run_tool(release_payload(include_linux=True))
         self.assertEqual(code, 0, err)
         index = self.read("index.html")
         self.assertIn("Linux AppImage", index)
         self.assertIn("Debian package", index)
-        self.assertIn("Seeky_0.7.2_amd64.AppImage · 150.0 MB", index)
-        self.assertIn("Seeky_0.7.2_amd64.deb · 90.0 MB", index)
-        self.assertIn(
-            '"operatingSystem": "Windows 10, Windows 11, Linux"', index
-        )
-        self.assertIn(
-            "Linux: run the AppImage directly, or install the .deb",
-            index,
-        )
+        self.assertNotIn("RPM package", index)
+        self.assertNotIn("x86_64.rpm", index)
 
     def test_missing_windows_asset_fails_closed(self) -> None:
         before = self.snapshot()
@@ -244,6 +262,19 @@ class SiteReleaseTests(unittest.TestCase):
         code, out, err = self.run_tool(
             release_payload(
                 rename={"setup": "Seeky_0.7.1_x64-setup.exe"}
+            )
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("E_ASSET", err)
+        self.assertEqual(before, self.snapshot())
+
+    def test_rpm_name_must_match_the_release(self) -> None:
+        before = self.snapshot()
+        code, out, err = self.run_tool(
+            release_payload(
+                include_linux=True,
+                include_rpm=True,
+                rename={"rpm": "Seeky-0.7.2-2.x86_64.rpm"},
             )
         )
         self.assertEqual(code, 1)
