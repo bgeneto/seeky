@@ -112,3 +112,12 @@ miss a visually identical name or passage.
 - Unit, property, integration, and microbenchmark evidence is recorded in the
   plan `2026-12-05-lexical-query-pruning-and-nfc` and its S4.1 report at
   `docs/benchmarks/results/2026-12-05-lexical-query-pruning/report.md`.
+- The S4.1 sweep on `sdc-s` dev (322 queries × 10 repetitions) measured the
+  shipped `0.50`: p50 **15.473 → 13.969 ms (−9.7 %)** with non-overlapping
+  95 % CIs, p95 **22.759 → 22.658 ms** (flat, inside `S1`), and paired
+  nDCG@10 **−0.035 points** with a 95 % CI of `[−0.104, 0.000]` (not
+  significant). `0.30` cost −0.108 points and was rejected; `0.70` kept
+  quality but did not move latency. The 190k synthetic microbenchmark measured
+  a 91.9× reduction in the multi-term postings walk. `sdc-smoke` top-10 was
+  identical at `0.50`; `mldr-pt`, `beir-scifact`, and the semantic hybrid
+  arm are queued for a T1 host with model assets and corpora.

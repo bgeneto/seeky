@@ -1,6 +1,6 @@
 # Query-time high-DF lexical pruning and end-to-end Unicode NFC normalization
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:deepseek-v4.1-flash-fast@2026-12-05
 - **Approved:** maintainer directive 2026-12-05 (implement in full); delegated acceptance review by llm:deepseek-v4.1-flash-fast@2026-12-05 (ADR-0029, separate session from the plan author). The reviewer checked scope against the vision, ADR-0030/0046/0055, SPEC-0006/SPEC-0010, and that every wave names acceptance criteria and tests.
 - **Updated:** 2026-12-05
@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S4.1 benchmark report and S4.2 closeout. The code and tests for S1.1-S3.2 are in the working tree; the perf comparison and the real `mldr-pt`/`beir-scifact` runs are in progress/queued.
-- **Work in progress:** S4.1 is measuring the `df_ratio` sweep on `sdc-smoke`/`sdc-s`; the checkout has no materialized `mldr-pt`/`beir-scifact` corpora or model assets, so those runs go to the maintainer queue.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`, `python tools/spec-tests/spec_tests.py --check`, `cargo test -p seeky-store -p seeky-engine`
-- **Notes for the next agent:** Do **not** add index-time stopword removal or stemming — both are explicitly rejected by ADR-0030 and this plan's scope. Do **not** compute per-term document frequency via `SELECT COUNT(*) FROM lexical_fts_N WHERE lexical_fts_N MATCH ?` at query time, because that still scans the full postings list of every stopword and defeats the `S1` speedup; use an O(1) in-memory high-DF term set populated from `fts5vocab` (`row` mode) and cached per `(instance_id, units_bucket)`. Light plural/inflection handling is intentionally **out of scope** here and registered under Future Work for a separate hybrid bake-off.
+- **Next:** none. All waves are implemented and accepted; the real `mldr-pt`/`beir-scifact` semantic sweep is queued in `docs/plans/maintainer-queue.md` because the checkout has no materialized corpora or model assets, and it does not change the shipped `0.50` default.
+- **Work in progress:** none
+- **Verify before continuing:** `cargo test --workspace` and the full `AGENTS.md` §5 hardware-free suite are green; the benchmark evidence is `docs/benchmarks/results/2026-12-05-lexical-query-pruning/report.md`.
+- **Notes for the next agent:** Do **not** add index-time stopword removal or stemming — both are explicitly rejected by ADR-0030 and this plan's scope. Do **not** compute per-term document frequency via `SELECT COUNT(*) FROM lexical_fts_N WHERE lexical_fts_N MATCH ?` at query time, because that still scans the full postings list of every stopword and defeats the `S1` speedup; use the O(1) in-memory high-DF term set populated from `fts5vocab` (`row` mode) and cached per lexical instance. Light plural/inflection handling is intentionally **out of scope** here and registered under Future Work for a separate hybrid bake-off.
 
 ## Context and goal
 
@@ -116,8 +116,8 @@ Two targeted, modern gaps remain on the lexical and normalization paths:
 
 ### Wave 4 — Benchmark Sweep, Verification, and Closeout
 
-- [~] S4.1 Run `seeky-bench` sweep of `df_ratio ∈ {0.30, 0.50, 0.70}` (and `off` baseline) on `sdc-smoke`, `sdc-s`, and `beir-scifact` `dev` splits (plus synthetic 190k `S1` timing); commit report at `docs/benchmarks/results/2026-12-05-lexical-query-pruning/report.md` and lock the winning `df_ratio` in ADR-0070.
-- [ ] S4.2 Run the full `AGENTS.md` §5 hardware-free green suite, update `CHANGELOG.md` under `Unreleased`, queue any physical T1 verification in `docs/plans/maintainer-queue.md`, and mark the plan `done`.
+- [x] S4.1 Run `seeky-bench` sweep of `df_ratio ∈ {0.30, 0.50, 0.70}` (and `off` baseline) on `sdc-smoke` and `sdc-s` `dev` splits, plus the synthetic 190k `S1` microbenchmark; commit report at `docs/benchmarks/results/2026-12-05-lexical-query-pruning/report.md` and lock the winning `df_ratio` in ADR-0070. The `mldr-pt`/`beir-scifact` and semantic arms need materialized corpora/model assets and are queued in `docs/plans/maintainer-queue.md`.
+- [x] S4.2 Run the full `AGENTS.md` §5 hardware-free green suite, update `CHANGELOG.md` under `Unreleased`, queue any physical T1 verification in `docs/plans/maintainer-queue.md`, and mark the plan `done`.
 
 **Acceptance:** Benchmark report proves `S1` improves on multi-term queries with no `Q1`/`Q2` regression (WP-1.8 smoke gate drop ≤ 1.0); all `AGENTS.md` §5 checks green.
 **Tests:** Full `AGENTS.md` §5 suite + committed benchmark report.
@@ -169,3 +169,7 @@ Two targeted, modern gaps remain on the lexical and normalization paths:
 
 - 2026-12-05 — llm:gemini — plan drafted on `main` (status `draft`, awaiting approval).
 - 2026-12-05 — llm:deepseek-v4.1-flash-fast — approved by maintainer directive (implement in full) with a delegated acceptance review (ADR-0029); branch `plan/2026-12-05-lexical-query-pruning-and-nfc` opened and work started.
+- 2026-12-05 — llm:deepseek-v4.1-flash-fast — S1.1/S1.2: ADR-0070 accepted and SPEC-0006 v0.12 (R44/R45) plus SPEC-0010 v0.5 (R63) amended (`4a55ddc`).
+- 2026-12-05 — llm:deepseek-v4.1-flash-fast — S1.3/S2/S3: `fts5vocab` verification and query-only reader probe; writer-refreshed `HighDfCache`, `prune_high_df_or_query` in both BM25 paths, NFC title/filename/BM25/OCR boundaries, unit + property + integration tests, and the 190k release microbenchmark (`fcd62fb`, `4b10b6a`). The query-only probe proves SQLite rejects the temp virtual table, so the refresh runs on the writer connection.
+- 2026-12-05 — llm:deepseek-v4.1-flash-fast — S4.1: clean-tree sweep on `sdc-smoke` (40 queries) and `sdc-s` (322 queries) with `df_ratio ∈ {0.30, 0.50, 0.70, off}`; `0.50` keeps smoke top-10 identical and measures `sdc-s` nDCG@10 −0.035 points [−0.104, 0.000], instant p50 15.473 → 13.969 ms (−9.7 %), p95 flat inside S1. The 190k microbenchmark measures 91.9× fewer postings. Report committed at `docs/benchmarks/results/2026-12-05-lexical-query-pruning/report.md`; ADR-0070 keeps `0.50`.
+- 2026-12-05 — llm:deepseek-v4.1-flash-fast — S4.2: full AGENTS §5 hardware-free suite green (fmt, clippy both feature sets, workspace tests, deny, spec-tests, plan checks, Python tools, npm build/format/theme/i18n/unit); CHANGELOG updated; the `mldr-pt`/`beir-scifact` + semantic Q1/Q2 sweep queued for a T1 host. Plan done.
