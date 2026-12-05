@@ -30,7 +30,8 @@ pub use energy::{
     decide_energy,
 };
 pub use governor::{
-    CpuOnlyProvider, CpuShare, Governor, MemoryGauge, PowerStatus, ProviderSelector, UnknownMemory,
+    CpuOnlyProvider, CpuShare, Governor, MemoryGauge, MemorySnapshot, PowerStatus,
+    ProviderSelector, UnknownMemory,
 };
 pub use ingress::{FileClass, class_of_ext, class_of_rel_path};
 pub(crate) use lanes::LANE_POLL;

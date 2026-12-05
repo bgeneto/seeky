@@ -21,11 +21,33 @@ pub trait PowerStatus: Send + Sync {
     fn current(&self) -> PowerSource;
 }
 
+/// Snapshot of process resident bytes and host physical memory (ADR-0071,
+/// SPEC-0007-R31). Zero means "unknown" for any field.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MemorySnapshot {
+    /// Bytes the process currently has resident (`WorkingSetSize` on Windows,
+    /// `VmRSS` on Linux); `0` means unknown.
+    pub process_used_bytes: u64,
+    /// Total installed physical RAM on the host; `0` means unknown.
+    pub host_total_bytes: u64,
+    /// Currently available physical RAM on the host; `0` means unknown.
+    pub host_available_bytes: u64,
+}
+
 /// Process memory in bytes, read through a trait so tests fake it
 /// (SPEC-0007-R31, Q4).
 pub trait MemoryGauge: Send + Sync {
     /// Bytes the process currently has resident; `0` means "unknown".
     fn used_bytes(&self) -> u64;
+
+    /// Process resident bytes plus host total/available physical RAM (ADR-0071).
+    fn snapshot(&self) -> MemorySnapshot {
+        MemorySnapshot {
+            process_used_bytes: self.used_bytes(),
+            host_total_bytes: 0,
+            host_available_bytes: 0,
+        }
+    }
 }
 
 /// A platform without a memory gauge reports `0`, which never pauses.

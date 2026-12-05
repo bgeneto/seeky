@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.1: add `MemorySnapshot` (process RSS + host total/available RAM) and audited `trim_process_memory()` in `crates/seeky-engine/src/extraction.rs` and `crates/seeky-engine/src/indexing/mod.rs`.
+- **Next:** S3.2: upgrade `LaneExecutor::on_memory_pressure` to 3-stage escalating relief (`IndexingAndStore`, `RerankerAndTrim`, `IdleEmbedderAndTrim`) wired into `FileLaneExecutor` and `engine.rs`.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** Branch `plan/2026-12-05-lexical-query-pruning-and-nfc` is currently active in parallel and modifies `crates/seeky-store/src/{reader.rs, writer.rs, lib.rs}` and `docs/specs/SPEC-0010-ranking-pipeline.md`. Sequence S2.3 and the shared spec/ADR index updates cleanly around that PR (rebase onto `main` after it merges) to avoid merge conflicts. Keep `READER_MMAP_BYTES = 1 GiB` intact (`2026-12-05-sota-vector-and-storage-engine` S2.5 / ADR-0066). Do **not** switch Windows process sampling to `PrivateUsage`: live measurements on release build `b8d3986` proved `PrivateUsage` is ~3.38 GiB under WebGPU/D3D12 (more than 2× WorkingSet) due to Dawn/D3D12 virtual staging pools. Keep `R3 ≤ 1.75 GB` strictly as the CPU-only `sdc-m` benchmark gate and the **floor** of the dynamic runtime ceiling — never throttle or pause a 16–64 GB workstation at 1.75 GB.
@@ -170,7 +170,7 @@ Even on a heavily loaded 8 GB laptop where all 3 relief stages still leave press
 
 ### Wave 3 — Host-RAM Snapshot, Audited OS Trim & 3-Stage Escalating Relief Hook
 
-- [ ] S3.1 Add `MemorySnapshot` (process RSS + host total/available RAM via audited `GlobalMemoryStatusEx` on Windows and `/proc/meminfo` on Linux) and audited `trim_process_memory()` (`SetProcessWorkingSetSizeEx` on Windows, `malloc_trim(0)` on glibc Linux, no-op elsewhere; zero new dependencies) in `crates/seeky-engine/src/extraction.rs` and `crates/seeky-engine/src/indexing/mod.rs`.
+- [x] S3.1 Add `MemorySnapshot` (process RSS + host total/available RAM via audited `GlobalMemoryStatusEx` on Windows and `/proc/meminfo` on Linux) and audited `trim_process_memory()` (`SetProcessWorkingSetSizeEx` on Windows, `malloc_trim(0)` on glibc Linux, no-op elsewhere; zero new dependencies) in `crates/seeky-engine/src/extraction.rs` and `crates/seeky-engine/src/indexing/mod.rs`.
 - [ ] S3.2 Upgrade `LaneExecutor::on_memory_pressure` (`crates/seeky-engine/src/indexing/{mod.rs, lanes.rs}`, `crates/seeky-engine/src/engine.rs`) to execute `PressureReliefStage::{IndexingAndStore, RerankerAndTrim, IdleEmbedderAndTrim}`, strictly gating Stage 3 on `!control.query_active()`, returning a structured `PressureReliefOutcome`.
 
 **Acceptance:** `ProcessMemory::snapshot()` reports nonzero process and host RAM on Windows/Linux; `trim_process_memory()` compiles and passes safely on Windows, Linux, and macOS with `clippy -D warnings`; each relief stage runs only its designated actions, is idempotent, never loads a missing model, and never drops the embedder while a search query is active.
@@ -261,3 +261,4 @@ Even on a heavily loaded 8 GB laptop where all 3 relief stages still leave press
 - 2026-12-05 — llm:gemini-4-neon — S2.2 completed (fail-open per-run ORT arena shrinkage via `TextEmbedder::set_indexing_arena_shrink` and `OrtSessionRunner` `RunOptions`; unit test + clippy green). Next: S2.3.
 - 2026-12-05 — llm:gemini-4-neon — S2.3 completed (`WriteCommand::ShrinkMemory` + `Store::relieve_memory_pressure()`, preserving `READER_MMAP_BYTES = 1 GiB`; unit test + clippy green). Next: S2.4.
 - 2026-12-05 — llm:gemini-4-neon — S2.4 completed (lazy/pressure-releasable reranker in `seeky-engine`, non-blocking single-flight warmup on search; Wave 2 complete). Next: S3.1.
+- 2026-12-05 — llm:gemini-4-neon — S3.1 completed (`MemorySnapshot` with host total/available RAM + audited `trim_process_memory()` in `extraction.rs`; tests + clippy green). Next: S3.2.
