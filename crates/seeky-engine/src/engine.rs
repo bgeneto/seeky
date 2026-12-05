@@ -2140,7 +2140,33 @@ impl Engine {
                     Some(ocr.clone()),
                 )
                 .with_memory_gauge(Arc::new(crate::extraction::ProcessMemory))
-                .with_loaded_embedder(loaded_embedder),
+                .with_loaded_embedder(loaded_embedder)
+                .with_reranker_releaser({
+                    let state = Arc::clone(&engine_state);
+                    Arc::new(move || {
+                        state
+                            .get()
+                            .and_then(std::sync::Weak::upgrade)
+                            .is_some_and(|inner| release_idle_reranker(&inner))
+                    })
+                })
+                .with_idle_embedder_releaser({
+                    let state = Arc::clone(&engine_state);
+                    Arc::new(move || {
+                        let Some(inner) = state.get().and_then(std::sync::Weak::upgrade) else {
+                            return false;
+                        };
+                        // Only drop when a model directory is available to reload lazily.
+                        if text_model_dir(&inner).is_err() {
+                            return false;
+                        }
+                        if let Ok(mut slot) = inner.engine.lock() {
+                            slot.take().is_some()
+                        } else {
+                            false
+                        }
+                    })
+                }),
             ),
             events_bus.clone(),
             control_channel,

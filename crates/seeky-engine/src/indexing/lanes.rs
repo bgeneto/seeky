@@ -111,6 +111,13 @@ pub struct FileLaneExecutor {
     memory: Option<Arc<dyn crate::indexing::MemoryGauge>>,
     /// A non-loading view of the cached embedder, for pressure relief.
     loaded_embedder: Option<EmbedderSource>,
+    /// Stage 2 relief hook: release an idle cross-encoder reranker (ADR-0071).
+    release_reranker: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Stage 3 relief hook: drop an idle cached embedder slot when no query is
+    /// active (ADR-0071).
+    release_idle_embedder: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Audited OS memory trim helper invoked in Stages 2 and 3 (overridable in tests).
+    trim_memory: Arc<dyn Fn() + Send + Sync>,
     /// Files whose `Watcher | Reconcile | UserReindex` OCR pass already
     /// revalidated stored provenance for `(job.enqueued_at_ms, size, modified_ns)`.
     /// Resumed passes on the same unchanged file version trust stored `ocr_pages`
@@ -145,6 +152,9 @@ impl FileLaneExecutor {
             last_hint: std::sync::Mutex::new(None),
             memory: None,
             loaded_embedder: None,
+            release_reranker: None,
+            release_idle_embedder: None,
+            trim_memory: Arc::new(crate::extraction::trim_process_memory),
             ocr_revalidated: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
@@ -153,6 +163,33 @@ impl FileLaneExecutor {
     #[must_use]
     pub(crate) fn with_loaded_embedder(mut self, loaded: EmbedderSource) -> Self {
         self.loaded_embedder = Some(loaded);
+        self
+    }
+
+    /// Attach the Stage 2 idle-reranker release hook (ADR-0071).
+    #[must_use]
+    pub(crate) fn with_reranker_releaser(
+        mut self,
+        release: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        self.release_reranker = Some(release);
+        self
+    }
+
+    /// Attach the Stage 3 idle-embedder release hook (ADR-0071).
+    #[must_use]
+    pub(crate) fn with_idle_embedder_releaser(
+        mut self,
+        release: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        self.release_idle_embedder = Some(release);
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_memory_trimmer(mut self, trim: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.trim_memory = trim;
         self
     }
 
@@ -1321,16 +1358,39 @@ impl LaneExecutor for FileLaneExecutor {
     }
 
     fn on_memory_pressure(&self, lane: Lane) {
+        self.on_memory_pressure_stage(lane, super::PressureReliefStage::IndexingAndStore);
+    }
+
+    fn on_memory_pressure_stage(&self, lane: Lane, stage: super::PressureReliefStage) {
         if lane != Lane::Semantic {
             return;
         }
-        if let Some(loaded) = &self.loaded_embedder
-            && let Some(embedder) = loaded()
-        {
-            embedder.release_indexing_session();
-        }
-        if let Some(ocr) = &self.ocr {
-            ocr.release_now();
+        match stage {
+            super::PressureReliefStage::IndexingAndStore => {
+                if let Some(loaded) = &self.loaded_embedder
+                    && let Some(embedder) = loaded()
+                {
+                    embedder.release_indexing_session();
+                }
+                if let Some(ocr) = &self.ocr {
+                    ocr.release_now();
+                }
+                self.store.relieve_memory_pressure();
+            }
+            super::PressureReliefStage::RerankerAndTrim => {
+                if let Some(release) = &self.release_reranker {
+                    let _ = release();
+                }
+                (self.trim_memory)();
+            }
+            super::PressureReliefStage::IdleEmbedderAndTrim => {
+                if !self.control.query_active() {
+                    if let Some(release) = &self.release_idle_embedder {
+                        let _ = release();
+                    }
+                    (self.trim_memory)();
+                }
+            }
         }
     }
 
@@ -2222,6 +2282,136 @@ mod tests {
             Arc::new(|| None),
         );
         executor.on_memory_pressure(Lane::Semantic);
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0007-R50, ADR-0071
+    #[test]
+    fn stage1_relief_releases_indexing_ocr_and_store_without_touching_reranker_or_query() {
+        let embedder = Arc::new(RecordingEmbedder::new());
+        let source = Arc::clone(&embedder);
+        let loaded = Arc::clone(&embedder);
+        let reranker_drops = Arc::new(AtomicUsize::new(0));
+        let embedder_drops = Arc::new(AtomicUsize::new(0));
+        let trims = Arc::new(AtomicUsize::new(0));
+        let (store, dir, executor) = pressure_executor(
+            Arc::new(move || Some(Arc::clone(&source) as Arc<dyn TextEmbedder>)),
+            Arc::new(move || Some(Arc::clone(&loaded) as Arc<dyn TextEmbedder>)),
+        );
+        let r_drops = Arc::clone(&reranker_drops);
+        let e_drops = Arc::clone(&embedder_drops);
+        let t_count = Arc::clone(&trims);
+        let executor = executor
+            .with_reranker_releaser(Arc::new(move || {
+                r_drops.fetch_add(1, Ordering::SeqCst);
+                true
+            }))
+            .with_idle_embedder_releaser(Arc::new(move || {
+                e_drops.fetch_add(1, Ordering::SeqCst);
+                true
+            }))
+            .with_memory_trimmer(Arc::new(move || {
+                t_count.fetch_add(1, Ordering::SeqCst);
+            }));
+
+        executor.on_memory_pressure_stage(
+            Lane::Semantic,
+            super::super::PressureReliefStage::IndexingAndStore,
+        );
+        assert_eq!(embedder.releases(), 1, "indexing session must be released");
+        assert_eq!(reranker_drops.load(Ordering::SeqCst), 0);
+        assert_eq!(embedder_drops.load(Ordering::SeqCst), 0);
+        assert_eq!(trims.load(Ordering::SeqCst), 0);
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0007-R50, ADR-0071
+    #[test]
+    fn stage2_relief_releases_idle_reranker_and_trims_memory() {
+        let embedder = Arc::new(RecordingEmbedder::new());
+        let source = Arc::clone(&embedder);
+        let loaded = Arc::clone(&embedder);
+        let reranker_drops = Arc::new(AtomicUsize::new(0));
+        let embedder_drops = Arc::new(AtomicUsize::new(0));
+        let trims = Arc::new(AtomicUsize::new(0));
+        let (store, dir, executor) = pressure_executor(
+            Arc::new(move || Some(Arc::clone(&source) as Arc<dyn TextEmbedder>)),
+            Arc::new(move || Some(Arc::clone(&loaded) as Arc<dyn TextEmbedder>)),
+        );
+        let r_drops = Arc::clone(&reranker_drops);
+        let e_drops = Arc::clone(&embedder_drops);
+        let t_count = Arc::clone(&trims);
+        let executor = executor
+            .with_reranker_releaser(Arc::new(move || {
+                r_drops.fetch_add(1, Ordering::SeqCst);
+                true
+            }))
+            .with_idle_embedder_releaser(Arc::new(move || {
+                e_drops.fetch_add(1, Ordering::SeqCst);
+                true
+            }))
+            .with_memory_trimmer(Arc::new(move || {
+                t_count.fetch_add(1, Ordering::SeqCst);
+            }));
+
+        executor.on_memory_pressure_stage(
+            Lane::Semantic,
+            super::super::PressureReliefStage::RerankerAndTrim,
+        );
+        assert_eq!(reranker_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(trims.load(Ordering::SeqCst), 1);
+        assert_eq!(embedder_drops.load(Ordering::SeqCst), 0);
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0007-R50, ADR-0071
+    #[test]
+    fn stage3_relief_releases_idle_embedder_only_when_no_query_is_active() {
+        let embedder = Arc::new(RecordingEmbedder::new());
+        let source = Arc::clone(&embedder);
+        let loaded = Arc::clone(&embedder);
+        let embedder_drops = Arc::new(AtomicUsize::new(0));
+        let trims = Arc::new(AtomicUsize::new(0));
+        let (store, dir, executor) = pressure_executor(
+            Arc::new(move || Some(Arc::clone(&source) as Arc<dyn TextEmbedder>)),
+            Arc::new(move || Some(Arc::clone(&loaded) as Arc<dyn TextEmbedder>)),
+        );
+        let control = executor.control.clone();
+        let e_drops = Arc::clone(&embedder_drops);
+        let t_count = Arc::clone(&trims);
+        let executor = executor
+            .with_idle_embedder_releaser(Arc::new(move || {
+                e_drops.fetch_add(1, Ordering::SeqCst);
+                true
+            }))
+            .with_memory_trimmer(Arc::new(move || {
+                t_count.fetch_add(1, Ordering::SeqCst);
+            }));
+
+        // Active query must prevent Stage 3 from dropping the embedder.
+        let query_guard = control.query_guard();
+        executor.on_memory_pressure_stage(
+            Lane::Semantic,
+            super::super::PressureReliefStage::IdleEmbedderAndTrim,
+        );
+        assert_eq!(
+            embedder_drops.load(Ordering::SeqCst),
+            0,
+            "Stage 3 must not drop embedder while a search query is active"
+        );
+        assert_eq!(trims.load(Ordering::SeqCst), 0);
+        drop(query_guard);
+
+        // Once the query completes, Stage 3 drops the idle embedder and trims.
+        executor.on_memory_pressure_stage(
+            Lane::Semantic,
+            super::super::PressureReliefStage::IdleEmbedderAndTrim,
+        );
+        assert_eq!(embedder_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(trims.load(Ordering::SeqCst), 1);
         let _ = store.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }

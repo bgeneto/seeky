@@ -441,6 +441,49 @@ pub trait LaneExecutor: Send + Sync {
     /// in-flight commit is flushed: release indexing-only inference sessions
     /// before waiting (ADR-0064, SPEC-0007-R50).
     fn on_memory_pressure(&self, _lane: seeky_core::Lane) {}
+
+    /// Run one escalating memory-pressure relief stage (ADR-0071, SPEC-0007-R50).
+    ///
+    /// Defaults to calling [`Self::on_memory_pressure`] for Stage 1 so existing
+    /// test doubles continue to work unchanged.
+    fn on_memory_pressure_stage(&self, lane: seeky_core::Lane, stage: PressureReliefStage) {
+        if stage == PressureReliefStage::IndexingAndStore {
+            self.on_memory_pressure(lane);
+        }
+    }
+}
+
+/// Escalating stages of memory-pressure relief (ADR-0071, SPEC-0007-R50).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum PressureReliefStage {
+    /// Stage 1: release indexing ORT session, OCR session, and store caches.
+    IndexingAndStore,
+    /// Stage 2: release idle cross-encoder reranker and trim OS memory.
+    RerankerAndTrim,
+    /// Stage 3: release idle embedder slot (when no query is active) and trim OS memory.
+    IdleEmbedderAndTrim,
+}
+
+impl PressureReliefStage {
+    /// Stable redacted label for `memory_pressure.relief` diagnostic events.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::IndexingAndStore => "stage1_indexing_store",
+            Self::RerankerAndTrim => "stage2_reranker_trim",
+            Self::IdleEmbedderAndTrim => "stage3_idle_embedder_trim",
+        }
+    }
+
+    /// Next escalation stage, or `None` once all stages have been attempted.
+    #[must_use]
+    pub const fn next(self) -> Option<Self> {
+        match self {
+            Self::IndexingAndStore => Some(Self::RerankerAndTrim),
+            Self::RerankerAndTrim => Some(Self::IdleEmbedderAndTrim),
+            Self::IdleEmbedderAndTrim => None,
+        }
+    }
 }
 
 /// A scope's completion handle; it mirrors the v1 `IndexSummary` shape
