@@ -1,6 +1,6 @@
 # Prune deleted files' embedding cache and keep watched renames and moves in place
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-5
 - **Approved:** maintainer, 2026-12-05 ("implement it as-is", after commit c8abdec)
 - **Updated:** 2026-12-05
@@ -14,16 +14,15 @@
 
 ## Current state
 
-- **Next:** S4.2: SPEC-0007 R51 and R52 to Implemented (v0.17), plan
-  Status `done`; the CHANGELOG line, the ADR and specs index lines, and the
-  manual Windows Explorer check go in the PR description (§4.6).
+- **Next:** none; the plan is done. The PR (do not self-merge) carries
+  the proposed shared-file edits (CHANGELOG, ADR index, specs index,
+  maintainer-queue entry for the manual Windows Explorer check) and lands
+  after the memory-pressure plan or rebases on it.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-engine --test embedding_cache` and `cargo test -p seeky-store --test root_coverage`
-- **Notes for the next agent:** Read the "Context" evidence first; the live
-  watcher never emits `ChangeKind::Renamed` today, so the R23 test
-  (`rename_keeps_vectors`) only covers the scheduler's synthetic path. Before
-  S2.2, record what `notify` 9 actually emits for renames and moves on Windows
-  (S2.1); do not assume `RenameMode::Both`.
+- **Verify before continuing:** `cargo test -p seeky-engine --test embedding_cache` and `cargo test -p seeky-store --test cache_orphans`
+- **Notes for the next agent:** ADR-0065, R51, and R52 are numbered after the
+  memory-pressure plan (D2); renumber at merge only if that plan is
+  abandoned.
 
 ## Context and goal
 
@@ -329,7 +328,7 @@ plus create with zero embeddings.
 - [x] S4.1 `seeky-bench` I4/I5 run and a store-size churn measurement
   (delete and re-create a corpus share, before and after the sweep); report
   under `docs/benchmarks/results/`
-- [ ] S4.2 Spec requirement statuses to Implemented, CHANGELOG entry (in the
+- [x] S4.2 Spec requirement statuses to Implemented, CHANGELOG entry (in the
   PR description, §4.6), manual Windows Explorer check (rename, move between
   folders and roots, cut and paste) queued in the maintainer queue
 
@@ -478,3 +477,4 @@ pre-churn size.
 - 2026-12-05 — llm:claude-opus-5-5 — S2.1–S2.4: rename shapes recorded (D3); `collect_watch_changes` pairs renames (`WatchCoalescer`), `process_watch_batch` applies ignore rules per endpoint, the scheduler's `Renamed` arm keeps the row (`RenameFile` with destination-collision delete and `doc_id` update) or falls back, and `RenamePrefix` moves folders on segment boundaries; re-arm per D4. Tests: the three watcher unit tests, eight `embedding_cache` integration tests, store `renamed_ocr_file_keeps_ocr_rows`; SPEC-0007 v0.16 (R23 Implemented, R52 Partially implemented).
 - 2026-12-05 — llm:claude-opus-5-5 — S3.1–S3.2: `WriteCommand::MoveFile` (the writer's `rename_file` with the new root), `pair_cross_root_moves` in `process_watch_batch` (one removal and one arrival with the same name in different roots, matching stored signature), scheduler `move_path` with fallback (D5). Tests: store `move_file_updates_root_and_coverage`; `cross_root_move_keeps_file_id`, `ambiguous_cross_root_move_falls_back`, `cross_root_move_into_excluded_path_removes_the_file`.
 - 2026-12-05 — llm:claude-opus-5-5 — S4.1: report `docs/benchmarks/results/2026-12-05-rename-reuse/` (harness `rename_reuse_r52.rs`). I5 = 0 passages, 0 extractions, 0 cache lookups, 800/800 `FileId`s kept for watched rename, move, and folder rename; delete-then-paste within grace embeds 0; churn after sweep + re-create is +0.72 % (tolerance 1 %); I4 startup reconcile 39 ms.
+- 2026-12-05 — llm:claude-opus-5-5 — S4.2: SPEC-0007 v0.17 (R51, R52 Implemented); CHANGELOG line, ADR/spec index lines, and the manual Windows Explorer check proposed in the PR description (§4.6). Plan done; evidence: `docs/benchmarks/results/2026-12-05-rename-reuse/report.md`.
