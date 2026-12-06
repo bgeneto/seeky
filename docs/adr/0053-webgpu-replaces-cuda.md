@@ -1,7 +1,9 @@
 # ADR-0053 — WebGPU replaces CUDA as the 1.0 GPU acceleration path
 
 - **Status:** Accepted (maintainer direction, 2026-11-30); decision 7's measurement and tie rule
-  refined by [ADR-0061](0061-speed-test-methodology-and-auto-tie-rule.md)
+  refined by [ADR-0061](0061-speed-test-methodology-and-auto-tie-rule.md); decisions 1, 8, and 9
+  amended by [ADR-0073](0073-first-run-webgpu-and-onboarding-calibration.md)
+  (hardware-conditional first-run inclusion and onboarding calibration)
 - **Date:** 2026-11-30
 - **Supersedes:** [ADR-0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md)
 - **Amends:** [ADR-0038](0038-release-1-0-cpu-only-npu-deferred.md) decision 1

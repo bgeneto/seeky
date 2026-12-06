@@ -1,7 +1,7 @@
 # Performance, Auto-Mode Calibration, Storage Reclamation, Diagnostics, and Benchmark Hardening
 
-- **Status:** approved
-- **Owner:** unassigned
+- **Status:** in progress
+- **Owner:** llm:mistral-large-4
 - **Approved:** maintainer, 2026-12-06
 - **Updated:** 2026-12-06
 - **Branch:** `plan/2026-12-06-performance-auto-storage-and-bench-hardening`
@@ -9,12 +9,12 @@
 
 ## Current state
 
-- **Next:** Create branch `plan/2026-12-06-performance-auto-storage-and-bench-hardening` from `main` and begin Wave 1 (`S1.1`: write and accept ADR-0073).
-- **Work in progress:** none
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
+- **Next:** `S1.2` — amend `SPEC-0002`, `SPEC-0003`, `SPEC-0005`, `SPEC-0006`, `SPEC-0007`, `SPEC-0009`, `SPEC-0010`, `SPEC-0012`, `SPEC-0013`, `SPEC-0014` and `docs/specs/README.md`.
+- **Work in progress:** none. Waves 2–6 are being implemented on parallel per-wave branches from `main` (`plan/2026-12-06-perf-bench`, `-store`, `-infer`, `-search`, `-desktop`) and land on this branch one wave at a time; the plan file and `CHANGELOG.md` stay single-writer (this branch).
+- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check` and `python tools/plan-status/plan_status.py --check`.
 - **Notes for the next agent:**
-  - `docs/adr/README.md` currently ends at `ADR-0072`, so the onboarding WebGPU + calibration ADR is `ADR-0073`.
-  - Keep `P1` (CPU-first, GPU never required, CPU budgets verified CPU-only) and `D2` (ADR-0037 already places hardware-conditional EP plugins outside the 350 MB default budget) intact when writing `ADR-0073`.
+  - `docs/adr/0073-first-run-webgpu-and-onboarding-calibration.md` is Accepted and indexed; it amends ADR-0053 decisions 1, 8, and 9. P1, D1, D2, and ADR-0061 are untouched.
+  - New spec requirements are written with status `Open` (the lifecycle vocabulary in `docs/specs/README.md` §Lifecycle; "Planned"/"In Progress" is not one of its states), so `spec_tests.py --check` does not enforce their tests before the owning wave lands. The wave that implements them flips each one to `Implemented` in the same commit.
   - Do not touch unrelated working-tree modifications owned by other plans (e.g., `2026-12-05-linux-packages-and-rpm`).
   - Hardware-dependent benchmarks in Wave 6 (`S6.4`) require a physical GPU workstation and `bekko-a8m` / OCR / reranker assets; keep all Waves 1–6 code and unit/integration tests strictly hardware-free by default (`cargo test --workspace`).
 
@@ -115,7 +115,7 @@ A full codebase audit on 2026-12-06 after PRs #180–#185 and direct commits thr
 
 ### Wave 1 — ADR-0073 and spec amendments
 
-- [ ] S1.1 Write `docs/adr/0073-first-run-webgpu-and-onboarding-calibration.md` (amending ADR-0053 decisions 1, 8, 9; preserving P1, D2/ADR-0037, and ADR-0061), update `docs/adr/README.md`, and obtain delegated/maintainer acceptance.
+- [x] S1.1 Write `docs/adr/0073-first-run-webgpu-and-onboarding-calibration.md` (amending ADR-0053 decisions 1, 8, 9; preserving P1, D2/ADR-0037, and ADR-0061), update `docs/adr/README.md`, and obtain delegated/maintainer acceptance.
 - [ ] S1.2 Amend `SPEC-0002`, `SPEC-0003`, `SPEC-0005`, `SPEC-0006`, `SPEC-0007`, `SPEC-0009`, `SPEC-0010`, `SPEC-0012`, `SPEC-0013`, `SPEC-0014` and `docs/specs/README.md` for: onboarding WebGPU inclusion and `calibrate` step; live Advanced Diagnostics routing refresh and runtime fallback reporting; fingerprint-matched `MeasurementTable::record`; single-pass Tier-2 rerank handoff; tiered `flat-int8-mmap` compaction and vacuum scheduling; OCR batching; and upgraded `seeky-bench` suites.
 
 **Acceptance:** `ADR-0073` is Accepted; all amended specs pass `python tools/spec-tests/spec_tests.py --check` (new requirements marked Planned/In Progress until their wave lands); no conflict remains with `vision.md` or Accepted ADRs.
@@ -301,3 +301,4 @@ None — all open questions were resolved by the maintainer on 2026-12-06 (see D
 - 2026-12-06 — antigravity — draft plan written from full codebase audit (provider routing/`Auto`, storage/DB size, search/live-search/memory pipeline, Advanced Diagnostics refresh bug, `seeky-bench` blind spots) and maintainer direction for onboarding WebGPU download + `calibrate` step.
 - 2026-12-06 — antigravity — recorded maintainer decisions D3 (auto-start `calibrate` once `download.ready` with immediate Skip), D4 (remove pre-v11 backward-compatibility quarantine/backfill code), and D5 (group waves into minimal PRs); cleared Open questions.
 - 2026-12-06 — maintainer — plan approved; ready to start Wave 1 (`S1.1`).
+- 2026-12-06 — llm:mistral-large-4 — `S1.1` done: `ADR-0073` written and indexed (amends ADR-0053 decisions 1, 8, 9; P1, D1, D2, ADR-0061 unchanged), ADR-0053's status line and the ADR index point at it. Waves 2–6 are being worked on parallel per-wave branches from `main` and land here wave by wave; this branch is the only writer of `plan.md` and `CHANGELOG.md` (AGENTS.md §4.6).

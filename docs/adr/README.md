@@ -75,7 +75,7 @@ Template: [`_template.md`](_template.md).
 | [0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) | Release 1.0 offers an opt-in NVIDIA CUDA acceleration pack (amends 0016, 0022, 0025, 0038, 0042) | Superseded by 0053 |
 | [0051](0051-progressive-ranking-default.md) | MMR is off in the 1.0 progressive default (supersedes the MMR part of 0048/SPEC-0010; the fusion candidate remains unselected) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0052](0052-network-roots-are-refused.md) | Network (UNC and device) roots are refused | Accepted (maintainer decision, 2026-11-30) |
-| [0053](0053-webgpu-replaces-cuda.md) | WebGPU replaces CUDA as the 1.0 GPU acceleration path (supersedes 0050) | Accepted (maintainer direction, 2026-11-30; decision 10 throughput criterion superseded by 0057; decision 7 refined by 0061) |
+| [0053](0053-webgpu-replaces-cuda.md) | WebGPU replaces CUDA as the 1.0 GPU acceleration path (supersedes 0050) | Accepted (maintainer direction, 2026-11-30; decision 10 throughput criterion superseded by 0057; decision 7 refined by 0061; decisions 1, 8, 9 amended by 0073) |
 | [0054](0054-query-class-weighted-fusion-default.md) | Query-class-weighted RRF (`u0b-cand-b`) as the 1.0 progressive fusion default (supersedes progressive fusion part of 0035/0051) | Accepted (maintainer decision, 2026-12-01) |
 | [0055](0055-strict-boolean-and-phrase-search.md) | Strict Boolean and exact-phrase search (amends SPEC-0010 R14) | Accepted (maintainer decision, 2026-12-01) |
 | [0056](0056-indexing-batch-window-default.md) | Indexing batch window default: 128 passages, 32,768 tokens (by the batch sweep) | Accepted (maintainer-directed, 2026-12-01) |
@@ -95,3 +95,4 @@ Template: [`_template.md`](_template.md).
 | [0070](0070-query-time-high-df-lexical-pruning.md) | Query-time high-DF pruning on unquoted FTS5 `OR` queries (refines 0030) | Accepted (maintainer directive, 2026-12-05) |
 | [0071](0071-memory-footprint-and-pressure-liveness.md) | Dynamic host-RAM memory budget, footprint reduction, escalating relief, and guaranteed indexing liveness (supersedes 0064 decisions 2, 3, 5) | Accepted (maintainer directive, 2026-12-05) |
 | [0072](0072-linux-packages-and-tag-releases.md) | Publish Windows and Linux packages (including RPM) from a tag; macOS leaves the public matrix (amends SPEC-0015 §4.1/R1/R33) | Accepted (maintainer directive, 2026-12-05) |
+| [0073](0073-first-run-webgpu-and-onboarding-calibration.md) | Hardware-conditional WebGPU in first-run provisioning and an onboarding calibration step (amends 0053 decisions 1, 8, 9; P1, D1, D2, and ADR-0061 unchanged) | Accepted (2026-12-06, implementing approved plan decision D2; delegated review per 0029) |
