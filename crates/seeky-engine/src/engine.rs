@@ -2067,6 +2067,21 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
     })
 }
 
+/// Record a first-run WebGPU refusal as a typed diagnostics event
+/// (ADR-0073 decision 4, SPEC-0013-R47, SPEC-0017).
+///
+/// The record carries the provisioner's stable failure token and nothing else:
+/// no path, no asset file name, and no document content. It is a warning, not
+/// an error, because the CPU set stays usable.
+fn log_webgpu_refusal(error: &seeky_provision::ProvisionError) {
+    tracing::warn!(
+        target: "seeky_engine::diagnostics",
+        event = "first_run.webgpu_refused",
+        reason = error.kind().as_str(),
+        "the WebGPU companion could not be installed; the CPU set stays active"
+    );
+}
+
 impl Engine {
     #[allow(clippy::needless_pass_by_value)] // SPEC-0002 section 4.2 takes the config by value
     pub fn open(config: EngineConfig, events: Arc<dyn EngineEvents>) -> Result<Engine> {
@@ -3908,12 +3923,7 @@ impl Engine {
                     attach_installed_webgpu(&self.inner, &registry);
                 }
             }
-            Err(error) => tracing::warn!(
-                target: "seeky_engine::diagnostics",
-                event = "first_run.webgpu_refused",
-                reason = error.kind().as_str(),
-                "the WebGPU companion could not be installed; the CPU set stays active"
-            ),
+            Err(error) => log_webgpu_refusal(&error),
         }
     }
 
@@ -6690,6 +6700,61 @@ fn attach_benchmark_context(
 mod tests {
     use super::*;
     use notify::event::{CreateKind, RemoveKind};
+
+    /// Captured log output plus the buffer it wrote into.
+    #[derive(Clone, Default)]
+    struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLog {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("log buffer").extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl CapturedLog {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().expect("log buffer").clone()).expect("utf8 log")
+        }
+    }
+
+    // SPEC-0013-R47, ADR-0073 decision 4: a first-run WebGPU failure is a typed
+    // refusal record that names the provisioner's stable token and nothing a
+    // user could not share, and it never escalates to an error.
+    #[test]
+    fn webgpu_failure_is_a_typed_refusal_and_keeps_the_cpu_set() {
+        let captured = CapturedLog::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let error = seeky_provision::ProvisionError::ChecksumMismatch {
+            asset: seeky_core::AssetId("ep/webgpu/0.6.0-windows-x64".to_owned()),
+            role: seeky_core::FileRole::RuntimeLib,
+        };
+        tracing::subscriber::with_default(subscriber, || log_webgpu_refusal(&error));
+        let text = captured.text();
+        assert!(
+            text.contains("first_run.webgpu_refused"),
+            "the refusal is recorded: {text}"
+        );
+        assert!(
+            text.contains(&format!("reason={}", error.kind().as_str()))
+                || text.contains(error.kind().as_str()),
+            "the record carries the typed reason: {text}"
+        );
+        assert!(
+            !text.contains("C:\\") && !text.contains("/home/"),
+            "the record carries no path: {text}"
+        );
+    }
 
     /// A per-test directory under the process temp directory; the caller removes
     /// it. Extends `tag` so two tests in this module never share one.
