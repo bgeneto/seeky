@@ -20,6 +20,10 @@ lines, the oldest released versions move to
 
 ### Added
 
+- Global shortcut activation (`Alt+Space` by default, customizable or disableable
+  in Settings) brings Seeky to the front and focuses Search from any app, and an
+  opt-in **Start at login** switch launches Seeky minimized in the system tray
+  (`--autostart`) on Windows and Linux (ADR-0075).
 - Onboarding has a hardware-calibration step between the download and the folder
   step. On a machine with a supported GPU the first run fetches the MIT WebGPU
   pack and measures CPU against GPU before the first folder is added, so `Auto`

@@ -15,7 +15,9 @@
 // cancelled (R22). The retired v1 search command and the v1.1 blocking command
 // are deliberately absent: the desktop never calls either (R18, R39).
 import type {
+  AutostartStatus,
   ConfigSnapshotView,
+  GlobalShortcutStatus,
   GovernorMode,
   GovernorStatus,
   IndexEvent,
@@ -130,6 +132,12 @@ export const COMMANDS = {
   clearSearchHistory: "clear_search_history",
   searchHistoryEnabled: "search_history_enabled",
   setSearchHistoryEnabled: "set_search_history_enabled",
+  // SPEC-0014 R108-R111 / ADR-0075: global shortcut & autostart.
+  getGlobalShortcut: "get_global_shortcut",
+  setGlobalShortcut: "set_global_shortcut",
+  getAutostart: "get_autostart",
+  setAutostart: "set_autostart",
+  getStartedHidden: "get_started_hidden",
 } as const;
 
 /** The events the desktop subscribes to (SPEC-0014 §4.8.2). */
@@ -139,6 +147,7 @@ export const EVENTS = {
   indexHealth: "index-health",
   providerDiagnostics: "provider-diagnostics",
   trayOpenSettings: "tray-open-settings",
+  shortcutFocusSearch: "shortcut-focus-search",
 } as const;
 
 /** The capability push channel, kept as a named export for the search view. */
@@ -176,6 +185,10 @@ export interface SearchApi {
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
   /** Tray context menu "Settings" item opens the Settings view. */
   onTrayOpenSettings?(listener: () => void): Promise<Unsubscribe>;
+  /** Global shortcut pressed: switch to Search and focus the query input. */
+  onShortcutFocusSearch?(listener: () => void): Promise<Unsubscribe>;
+  /** SPEC-0014-R110: true when launched with `--autostart` (stay in tray). */
+  getStartedHidden?(): Promise<boolean>;
 }
 
 /** `auto`, `cpu`, or `webgpu` (SPEC-0012-R12). Other names are not this command. */
@@ -296,6 +309,14 @@ export interface SettingsApi {
   getDetailedLogging?(): Promise<boolean>;
   /** SPEC-0017-R6: turn "Detailed logging" on or off for this run only. */
   setDetailedLogging?(enabled: boolean): Promise<boolean>;
+  /** SPEC-0014-R108/R109: read configured global shortcut and OS status. */
+  getGlobalShortcut?(): Promise<GlobalShortcutStatus>;
+  /** SPEC-0014-R109: set or disable (`null`) the global shortcut. */
+  setGlobalShortcut?(shortcut: string | null): Promise<GlobalShortcutStatus>;
+  /** SPEC-0014-R110: read OS start-at-login registration state. */
+  getAutostart?(): Promise<AutostartStatus>;
+  /** SPEC-0014-R110: enable or disable OS start-at-login (`--autostart`). */
+  setAutostart?(enabled: boolean): Promise<AutostartStatus>;
   /** R62: persist dismissal of the GPU-tier offer. Nothing is downloaded. */
   dismissWebgpuPackOffer(): Promise<boolean>;
   /** R62: clear the dismissal so the engine may raise the offer again. */
@@ -322,6 +343,10 @@ export interface SettingsApi {
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
   /** Tray context menu "Settings" item opens the Settings view. */
   onTrayOpenSettings?(listener: () => void): Promise<Unsubscribe>;
+  /** Global shortcut pressed: switch to Search and focus the query input. */
+  onShortcutFocusSearch?(listener: () => void): Promise<Unsubscribe>;
+  /** SPEC-0014-R110: true when launched with `--autostart` (stay in tray). */
+  getStartedHidden?(): Promise<boolean>;
   /** R81: live byte-level progress on `provisioning-progress` (§4.16). */
   onPackProgress?(
     listener: (progress: ProvisioningProgress) => void,
@@ -757,6 +782,32 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     onTrayOpenSettings(listener) {
       return transport.listen<void>(EVENTS.trayOpenSettings, () => listener());
     },
+    onShortcutFocusSearch(listener) {
+      return transport.listen<void>(EVENTS.shortcutFocusSearch, () =>
+        listener(),
+      );
+    },
+    async getGlobalShortcut() {
+      return transport.invoke<GlobalShortcutStatus>(COMMANDS.getGlobalShortcut);
+    },
+    async setGlobalShortcut(shortcut) {
+      return transport.invoke<GlobalShortcutStatus>(
+        COMMANDS.setGlobalShortcut,
+        { shortcut },
+      );
+    },
+    async getAutostart() {
+      return transport.invoke<AutostartStatus>(COMMANDS.getAutostart);
+    },
+    async setAutostart(enabled) {
+      return transport.invoke<AutostartStatus>(COMMANDS.setAutostart, {
+        enabled,
+      });
+    },
+    async getStartedHidden() {
+      const value = await transport.invoke<unknown>(COMMANDS.getStartedHidden);
+      return value === true;
+    },
   };
 }
 
@@ -807,6 +858,10 @@ export interface IndexingApi {
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
   /** Tray context menu "Settings" item opens the Settings view. */
   onTrayOpenSettings?(listener: () => void): Promise<Unsubscribe>;
+  /** Global shortcut pressed: switch to Search and focus the query input. */
+  onShortcutFocusSearch?(listener: () => void): Promise<Unsubscribe>;
+  /** SPEC-0014-R110: true when launched with `--autostart` (stay in tray). */
+  getStartedHidden?(): Promise<boolean>;
   onIndexProgress(
     listener: (progress: IndexProgress) => void,
   ): Promise<Unsubscribe>;

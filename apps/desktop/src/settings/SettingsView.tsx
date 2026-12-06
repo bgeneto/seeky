@@ -50,6 +50,11 @@ import {
 } from "./providers.ts";
 import { rerankingView } from "./reranking.ts";
 import {
+  DEFAULT_GLOBAL_SHORTCUT,
+  shortcutFromKeyEvent,
+  shortcutStatusNoticeKey,
+} from "./shortcut.ts";
+import {
   engineIdentifierRows,
   pathRows,
   settingsStatusRows,
@@ -124,6 +129,9 @@ export function SettingsView({
   // first (F6 of the 2026-12-03 critique).
   const [codeDisableOpen, setCodeDisableOpen] = useState(false);
   const codeSwitchHost = useRef<HTMLDivElement>(null);
+  const [recordingShortcut, setRecordingShortcut] = useState(false);
+  const [shortcutCaptureError, setShortcutCaptureError] =
+    useState<MessageKey | null>(null);
 
   // R43: read the provider snapshot and follow both push channels while the
   // view is mounted; `start` is idempotent for the app session.
@@ -195,6 +203,15 @@ export function SettingsView({
   const selected = selectedPolicy(status?.backend);
   const codeIndexing = codeIndexingView(state.codeIndexing);
   const reranking = rerankingView(state.rerankingEnabled);
+  const shortcutDefault =
+    state.globalShortcut?.default_shortcut ?? DEFAULT_GLOBAL_SHORTCUT;
+  const shortcutValue = state.globalShortcut?.shortcut ?? null;
+  const shortcutStatusKey = shortcutStatusNoticeKey(
+    state.globalShortcut?.status ?? null,
+  );
+  const shortcutError = shortcutCaptureError ?? state.globalShortcutError;
+  const autostartEnabled = state.autostart?.enabled ?? false;
+  const autostartReady = state.autostart !== null && state.autostart.supported;
   const packs = packEntries(state.packs);
   // The WebGPU card installs the pack directly when the engine offers it but
   // it is not installed yet; the pack row below stays the detailed view.
@@ -215,6 +232,27 @@ export function SettingsView({
     }
     setOpen(true);
     void controller.openDiagnostics();
+  }
+
+  function handleShortcutKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    if (!recordingShortcut) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const captured = shortcutFromKeyEvent(event);
+    if (captured.kind === "cancel") {
+      setRecordingShortcut(false);
+      setShortcutCaptureError(null);
+      return;
+    }
+    if (captured.kind === "ignore") return;
+    if (captured.kind === "invalid") {
+      setShortcutCaptureError("settings.shortcut.error.invalid");
+      return;
+    }
+    setShortcutCaptureError(null);
+    void controller.setGlobalShortcut(captured.value).then((ok) => {
+      if (ok) setRecordingShortcut(false);
+    });
   }
 
   return (
@@ -297,6 +335,105 @@ export function SettingsView({
             ))}
           </select>
         </label>
+      </div>
+
+      {/* SPEC-0014 R108-R110 / ADR-0075: global shortcut & start at login. */}
+      <div className="setting-card">
+        <div className="panel-heading">{t("settings.desktop.title")}</div>
+        <div className="setting-row">
+          <div className="setting-row-text">
+            <div id="global-shortcut-label" className="setting-row-label">
+              {t("settings.shortcut.label")}
+            </div>
+            <p>{t("settings.shortcut.description")}</p>
+          </div>
+          <div className="shortcut-controls">
+            <button
+              type="button"
+              className={`shortcut-recorder ${recordingShortcut ? "recording" : ""}`}
+              aria-labelledby="global-shortcut-label"
+              title={t("settings.shortcut.action.record")}
+              aria-pressed={recordingShortcut}
+              disabled={state.globalShortcutBusy}
+              onClick={() => {
+                setShortcutCaptureError(null);
+                setRecordingShortcut((current) => !current);
+              }}
+              onKeyDown={handleShortcutKeyDown}
+              onBlur={() => {
+                setRecordingShortcut(false);
+              }}
+            >
+              {recordingShortcut
+                ? t("settings.shortcut.recording")
+                : (shortcutValue ?? t("settings.shortcut.off"))}
+            </button>
+            {shortcutValue !== shortcutDefault && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={state.globalShortcutBusy}
+                onClick={() => {
+                  setRecordingShortcut(false);
+                  setShortcutCaptureError(null);
+                  void controller.setGlobalShortcut(shortcutDefault);
+                }}
+              >
+                {t("settings.shortcut.action.reset")}
+              </button>
+            )}
+            {shortcutValue !== null && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={state.globalShortcutBusy}
+                onClick={() => {
+                  setRecordingShortcut(false);
+                  setShortcutCaptureError(null);
+                  void controller.setGlobalShortcut(null);
+                }}
+              >
+                {t("settings.shortcut.action.disable")}
+              </button>
+            )}
+          </div>
+        </div>
+        {shortcutError !== null && (
+          <p className="diagnostics-error" role="alert">
+            {t(shortcutError)}
+          </p>
+        )}
+        {shortcutError === null && shortcutStatusKey !== null && (
+          <p className="muted" role="status">
+            {t(shortcutStatusKey)}
+          </p>
+        )}
+        <div className="setting-row">
+          <div className="setting-row-text">
+            <div id="autostart-label" className="setting-row-label">
+              {t("settings.autostart.label")}
+            </div>
+            <p>{t("settings.autostart.description")}</p>
+          </div>
+          <Switch
+            checked={autostartEnabled}
+            disabled={!autostartReady || state.autostartBusy}
+            labelledBy="autostart-label"
+            stateLabel={t(
+              autostartEnabled
+                ? "settings.autostart.on"
+                : "settings.autostart.off",
+            )}
+            onToggle={() => {
+              void controller.setAutostart(!autostartEnabled);
+            }}
+          />
+        </div>
+        {state.autostartError !== null && (
+          <p className="diagnostics-error" role="alert">
+            {t(state.autostartError)}
+          </p>
+        )}
       </div>
 
       {/* R42/R43: Auto, CPU, and each validated backend the engine reports. */}

@@ -249,6 +249,38 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
         if (replies.has(command)) return replies.get(command) as T;
         return (args?.enabled === true) as T;
       }
+      if (command === "get_global_shortcut") {
+        return (replies.get(command) ?? {
+          shortcut: "Alt+Space",
+          default_shortcut: "Alt+Space",
+          status: "registered",
+        }) as T;
+      }
+      if (command === "set_global_shortcut") {
+        if (replies.has(command)) return replies.get(command) as T;
+        const next = (args?.shortcut ?? null) as string | null;
+        return {
+          shortcut: next,
+          default_shortcut: "Alt+Space",
+          status: next === null ? "disabled" : "registered",
+        } as T;
+      }
+      if (command === "get_autostart") {
+        return (replies.get(command) ?? {
+          enabled: false,
+          supported: true,
+        }) as T;
+      }
+      if (command === "set_autostart") {
+        if (replies.has(command)) return replies.get(command) as T;
+        return {
+          enabled: args?.enabled === true,
+          supported: true,
+        } as T;
+      }
+      if (command === "get_started_hidden") {
+        return (replies.get(command) ?? false) as T;
+      }
       if (command === "get_provider_diagnostics") {
         return (replies.get(command) ??
           options.providerDiagnostics ?? {

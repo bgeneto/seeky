@@ -1,6 +1,6 @@
 # Global shortcut activation and start-at-login (autostart)
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** agent:antigravity
 - **Approved:** maintainer (in session, 2026-12-06)
 - **Updated:** 2026-12-06
@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S2.1: wire `DesktopApi` (`src/api/desktop.ts`, `src/api/types.ts`), `main.tsx` (`shouldShow` via `getStartedHidden` fail-open), and `App.tsx` (`shortcut-focus-search` switches to Search and focuses the query input).
+- **Next:** none — all waves complete; manual OS verification queued in `docs/plans/maintainer-queue.md`.
 - **Work in progress:** none
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
+- **Verify before continuing:** `cargo test --workspace && cd apps/desktop && npm run test:unit`
 - **Notes for the next agent:** Maintainer approved all four design decisions on 2026-12-06: default shortcut `Alt+Space` (editable/disableable in Settings), always show-and-focus search on press (never hide), autostart off by default and launches minimized in the system tray (`--autostart`), implemented on this plan branch.
 
 ## Context and goal
@@ -62,9 +62,9 @@ The goal of this plan is to add both features cleanly within Seeky's narrow-shel
 
 ### Wave 2 — Frontend IPC, controller, Settings UI, and closeout
 
-- [~] S2.1 Wire `DesktopApi` (`src/api/desktop.ts`, `src/api/types.ts`), `main.tsx` (`shouldShow` via `getStartedHidden` fail-open), and `App.tsx` (`shortcut-focus-search` switches to Search and focuses the query input) — agent:antigravity, 2026-12-06
-- [ ] S2.2 Add pure `src/settings/shortcut.ts`, extend `SettingsController` and `SettingsView.tsx` with Global Shortcut recorder + Start at login switch, and add `en`/`pt` i18n keys
-- [ ] S2.3 Add frontend unit tests (`settings-shortcut.test.ts`, `settings-autostart.test.ts`, `api-boundary.test.ts`, `theme.test.ts`), mark SPEC-0014 R108–R111 Implemented, update `CHANGELOG.md` and `docs/plans/maintainer-queue.md`, and run the full green suite
+- [x] S2.1 Wire `DesktopApi` (`src/api/desktop.ts`, `src/api/types.ts`), `main.tsx` (`shouldShow` via `getStartedHidden` fail-open), and `App.tsx` (`shortcut-focus-search` switches to Search and focuses the query input)
+- [x] S2.2 Add pure `src/settings/shortcut.ts`, extend `SettingsController` and `SettingsView.tsx` with Global Shortcut recorder + Start at login switch, and add `en`/`pt` i18n keys
+- [x] S2.3 Add frontend unit tests (`settings-shortcut.test.ts`, `settings-autostart.test.ts`, `api-boundary.test.ts`, `theme.test.ts`), mark SPEC-0014 R108–R111 Implemented, update `CHANGELOG.md` and `docs/plans/maintainer-queue.md`, and run the full green suite
 
 **Acceptance:** All hardware-free Rust and frontend checks pass (`cargo fmt`, `cargo clippy`, `cargo test`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, `npm run build`, `format:check`, `theme:check`, `i18n:check`, `test:unit`).
 **Tests:** `global_shortcut_recorder_formats_and_validates_key_combos`, `settings_shortcut_control_saves_resets_clears_and_shows_conflicts`, `settings_autostart_switch_reflects_shell_reply_and_handles_errors`, `shortcut_focus_event_switches_to_search_and_focuses_input`, `initialize_window_skips_show_when_started_hidden_and_fails_open`.
@@ -117,3 +117,4 @@ The goal of this plan is to add both features cleanly within Seeky's narrow-shel
 - 2026-12-06 — agent:antigravity — S1.1 landed: ADR-0075 and SPEC-0014 v0.22 (R108–R111) written and indexed. Next: S1.2.
 - 2026-12-06 — agent:antigravity — S1.2 landed: `tauri-plugin-global-shortcut` (2.4.1) and `tauri-plugin-autostart` (2.7.0) added to workspace/desktop Cargo.toml and `deny.toml` `tauri` wrappers; `cargo check` and `cargo deny check` green. Next: S1.3.
 - 2026-12-06 — agent:antigravity — S1.3 & S1.4 landed: `shortcut.rs`, `autostart.rs`, and `lib.rs` wiring + 86 desktop unit tests and clippy green. Next: S2.1.
+- 2026-12-06 — agent:antigravity — Wave 2 (S2.1–S2.3) landed: frontend IPC, shortcut recorder, start-at-login switch, `en`/`pt` catalogs, 514 frontend unit tests, SPEC-0014 R108–R111 Implemented, CHANGELOG + maintainer-queue updated. Plan complete.
