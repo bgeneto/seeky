@@ -166,6 +166,7 @@ export type BenchmarkRoutingLine = {
   status: ComponentStatus;
   statusKey: MessageKey;
   modelId: string | null;
+  providerKind: string | null;
   target: string | null;
   speedChip: BenchmarkComponentChip | null;
 };
@@ -204,14 +205,13 @@ export function benchmarkRoutingLines(
   return routing.map((entry) => {
     const comp = componentForRole(entry.role);
     const modelId = entry.model_id ?? comp?.model_id ?? null;
+    const providerKind = entry.provider?.kind ?? null;
     let target: string | null = null;
     if (entry.provider) {
       if (entry.provider.kind === "cpu") {
         target = "CPU";
       } else if (entry.provider.kind === "webgpu") {
-        target = entry.gpu_device
-          ? `WebGPU · ${formatGpuLabel(entry.gpu_device)}`
-          : "WebGPU";
+        target = entry.gpu_device ? formatGpuLabel(entry.gpu_device) : "WebGPU";
       } else {
         target = entry.provider.kind;
       }
@@ -229,6 +229,7 @@ export function benchmarkRoutingLines(
       status: entry.status,
       statusKey: componentStatusKey(entry.status),
       modelId,
+      providerKind,
       target,
       speedChip,
     };

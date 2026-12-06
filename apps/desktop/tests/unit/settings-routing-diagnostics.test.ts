@@ -178,24 +178,20 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
       "tested GPU name and index must appear",
     );
     assert.ok(
-      screen.getByText(/Query embedding \(bekko-a8m\): CPU/),
-      "query embedding model and CPU target must appear",
+      screen.getByText("Query embedding: CPU"),
+      "query embedding CPU target must appear concisely without model ID",
     );
     assert.ok(
-      screen.getByText(
-        /Indexing embedding \(bekko-a8m\): WebGPU · NVIDIA GeForce RTX 3090/,
-      ),
-      "indexing embedding model and named GPU target must appear",
+      screen.getByText("Indexing embedding: NVIDIA GeForce RTX 3090 +240%"),
+      "indexing embedding named GPU target and speedup must appear concisely",
     );
     assert.ok(
-      screen.getByText(/Reranking \(hs-rerank-1\): Disabled/),
-      "disabled reranker must be stated concisely inline",
+      screen.getByText("Reranking: Disabled"),
+      "disabled reranker must be stated concisely inline without model ID",
     );
     assert.ok(
-      screen.getByText(
-        /OCR \(ppocrv6-tiny\): WebGPU · NVIDIA GeForce RTX 3090/,
-      ),
-      "OCR model and GPU target must appear",
+      screen.getByText("OCR: NVIDIA GeForce RTX 3090 +12%"),
+      "OCR GPU target and speedup must appear concisely",
     );
   });
 

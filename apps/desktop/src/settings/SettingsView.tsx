@@ -3,6 +3,7 @@
 // the privacy statement, and the advanced diagnostics behind a disclosure.
 // Only this file's view model modules compute; the controller performs every
 // call and the component dispatches intents.
+import pkg from "../../package.json" with { type: "json" };
 import { DownloadProgress } from "../provisioning/DownloadProgress.tsx";
 import { downloadProgress } from "../provisioning/status.ts";
 import {
@@ -550,41 +551,50 @@ export function SettingsView({
                       line.speedChip !== null
                         ? (() => {
                             const chip = line.speedChip;
-                            const name = t(chip.nameKey);
-                            return chip.pct !== undefined
-                              ? ` · ${t(chip.statusKey, { name, pct: chip.pct })}`
-                              : ` · ${t(chip.statusKey, { name })}`;
+                            if (
+                              chip.statusKey ===
+                                "settings.benchmark.component.gpuFaster" &&
+                              chip.pct !== undefined
+                            ) {
+                              return line.providerKind === "webgpu"
+                                ? ` +${chip.pct}%`
+                                : ` (GPU +${chip.pct}%)`;
+                            }
+                            if (
+                              chip.statusKey ===
+                                "settings.benchmark.component.cpuFaster" &&
+                              chip.pct !== undefined
+                            ) {
+                              return line.providerKind === "cpu"
+                                ? ` +${chip.pct}%`
+                                : ` (CPU +${chip.pct}%)`;
+                            }
+                            if (
+                              chip.statusKey ===
+                              "settings.benchmark.component.tie"
+                            ) {
+                              return ` · ${t("settings.benchmark.winner.tie")}`;
+                            }
+                            return "";
                           })()
                         : "";
                     if (line.target !== null) {
                       return (
                         <li key={line.role} className="muted">
-                          {line.modelId !== null
-                            ? t("settings.benchmark.routingActive", {
-                                role,
-                                model: line.modelId,
-                                target: line.target,
-                              })
-                            : t("settings.benchmark.routingActiveNoModel", {
-                                role,
-                                target: line.target,
-                              })}
+                          {t("settings.benchmark.routingActiveNoModel", {
+                            role,
+                            target: line.target,
+                          })}
                           {speedSuffix}
                         </li>
                       );
                     }
                     return (
                       <li key={line.role} className="muted">
-                        {line.modelId !== null
-                          ? t("settings.benchmark.routingInactive", {
-                              role,
-                              model: line.modelId,
-                              status: t(line.statusKey),
-                            })
-                          : t("settings.benchmark.routingInactiveNoModel", {
-                              role,
-                              status: t(line.statusKey),
-                            })}
+                        {t("settings.benchmark.routingInactiveNoModel", {
+                          role,
+                          status: t(line.statusKey),
+                        })}
                       </li>
                     );
                   })}
@@ -1048,6 +1058,13 @@ export function SettingsView({
       <div className="setting-card">
         <div className="panel-heading">{t("settings.privacy.title")}</div>
         <p>{t("settings.privacy.body")}</p>
+      </div>
+
+      <div className="setting-card">
+        <div className="panel-heading">{t("settings.about.title")}</div>
+        <p className="muted">
+          {t("settings.about.version", { version: pkg.version })}
+        </p>
       </div>
 
       {/* R42: advanced diagnostics, collapsed until the user opens it. */}

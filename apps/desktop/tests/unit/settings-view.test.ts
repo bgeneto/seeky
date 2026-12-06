@@ -705,6 +705,17 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
     assert.ok(screen.getByText(pt["settings.privacy.body"]));
   });
 
+  test("about_section_shows_app_version_in_both_locales", async () => {
+    await mountSettings("en");
+    assert.ok(screen.getByText("About"));
+    assert.ok(screen.getByText(/^Seeky \d+\.\d+\.\d+/));
+
+    resetDom();
+    await mountSettings("pt");
+    assert.ok(screen.getByText("Sobre"));
+    assert.ok(screen.getByText(/^Seeky \d+\.\d+\.\d+/));
+  });
+
   test("no_telemetry_or_analytics_control_exists", async () => {
     await mountSettings("en");
     assert.equal(screen.queryAllByRole("checkbox").length, 0);

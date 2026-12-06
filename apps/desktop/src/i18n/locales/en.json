@@ -599,6 +599,8 @@
   "settings.notices.empty": "No notices are recorded for this installation.",
   "settings.privacy.title": "Privacy",
   "settings.privacy.body": "Everything stays on this computer: no account, no telemetry, no uploads. Only public, signed model files are downloaded.",
+  "settings.about.title": "About",
+  "settings.about.version": "Seeky {version}",
   "settings.gpuTier.title": "Faster search is possible",
   "settings.gpuTier.body": "This computer has a supported GPU. Install the GPU pack to index faster: click WebGPU under Provider policy. Nothing is downloaded until you do.",
   "settings.gpuTier.dismissed": "GPU tips are hidden.",
