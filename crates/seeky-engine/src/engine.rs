@@ -4377,24 +4377,21 @@ impl Engine {
     }
 
     fn select_backend(&self, backend: Backend, setting: &str) -> Result<EngineStatus> {
+        let policy = backend_policy(backend);
+        let policy_changed = self
+            .inner
+            .provider_settings
+            .read()
+            .map(|settings| settings.policy != Some(policy))
+            .unwrap_or(true);
         *self
             .inner
             .backend
             .lock()
             .map_err(|_| internal!("backend lock poisoned"))? = backend;
-        self.inner.engine_load_gen.fetch_add(1, Ordering::SeqCst);
-        *self
-            .inner
-            .engine
-            .lock()
-            .map_err(|_| internal!("engine lock poisoned"))? = None;
-        // A backend change can load a different model space (SPEC-0002-R44).
-        self.clear_query_cache();
-        clear_refined_handoff(&self.inner);
         // SPEC-0012 §4.5: one provider-policy value stays authoritative, so the
         // v1 selector writes `providers.policy` too; a later
         // `set_provider_policy` simply overwrites it.
-        let policy = backend_policy(backend);
         if let Ok(mut settings) = self.inner.provider_settings.write() {
             settings.policy = Some(policy);
         }
@@ -4409,17 +4406,28 @@ impl Engine {
                 ),
             ]))?
             .wait()?;
-        let reranker_loaded = self
-            .inner
-            .reranker
-            .read()
-            .map(|slot| slot.is_some())
-            .unwrap_or(false);
-        if reranker_loaded {
-            release_idle_reranker(&self.inner);
-        }
-        if self.inner.ocr.active_identity().is_some() {
-            let _ = self.load_installed_ocr_inner(true);
+        if policy_changed {
+            self.inner.engine_load_gen.fetch_add(1, Ordering::SeqCst);
+            *self
+                .inner
+                .engine
+                .lock()
+                .map_err(|_| internal!("engine lock poisoned"))? = None;
+            // A backend change can load a different model space (SPEC-0002-R44).
+            self.clear_query_cache();
+            clear_refined_handoff(&self.inner);
+            let reranker_loaded = self
+                .inner
+                .reranker
+                .read()
+                .map(|slot| slot.is_some())
+                .unwrap_or(false);
+            if reranker_loaded {
+                release_idle_reranker(&self.inner);
+            }
+            if self.inner.ocr.active_identity().is_some() {
+                let _ = self.load_installed_ocr_inner(true);
+            }
         }
         self.status()
     }
@@ -8733,6 +8741,51 @@ mod tests {
         assert!(
             engine.inner.reranker.read().expect("reranker").is_none(),
             "select_backend must release any resident reranker"
+        );
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Plan S2.1: SettingsView calls `set_provider_policy` followed by
+    // `probe_backend` (`select_backend`). When the policy is already in force,
+    // `select_backend` must not perform a second engine/OCR teardown.
+    #[test]
+    fn set_provider_policy_then_select_backend_does_not_double_reset_engine() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        let dir = scratch_dir("no-double-reset-backend");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        let gen_before = engine.inner.engine_load_gen.load(Ordering::SeqCst);
+
+        engine
+            .set_provider_policy(ProviderPolicy::Explicit(ProviderKind::WebGpu))
+            .unwrap();
+        let gen_after_policy = engine.inner.engine_load_gen.load(Ordering::SeqCst);
+        assert_eq!(gen_after_policy, gen_before + 1);
+
+        let status = engine.set_backend(Backend::WebGpu).unwrap();
+        assert_eq!(status.backend, "webgpu");
+        assert_eq!(
+            engine.inner.engine_load_gen.load(Ordering::SeqCst),
+            gen_after_policy,
+            "select_backend for the already-active policy must not trigger a second teardown"
+        );
+
+        // Switching to a different policy still resets once.
+        let status_cpu = engine.set_backend(Backend::Cpu).unwrap();
+        assert_eq!(status_cpu.backend, "cpu");
+        assert_eq!(
+            engine.inner.engine_load_gen.load(Ordering::SeqCst),
+            gen_after_policy + 1
         );
 
         engine.shutdown().unwrap();

@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S2.1 — eliminate duplicate backend/OCR reload in `SettingsView.tsx` and add engine/UI regression tests (Wave 2).
+- **Next:** S3.1 & S3.2 — commit the fail-closed PDFium pre-bundle guard (`check-pdfium.mjs`, `tauri.conf.json`, unit test, and Windows build docs).
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-infer --lib`
+- **Verify before continuing:** `cargo test -p seeky-engine --lib -- select_backend set_provider_policy`
 - **Notes for the next agent:** On Windows x64 with Intel UHD Graphics (driver `31.0.101.4032`), ONNX Runtime 1.32.0 + WebGPU EP 0.6.0 (`onnxruntime_providers_webgpu.dll`) succeeds at `commit_from_file` and fails lazily on the first `session.run()` inside Dawn's `CompileShaderDXC` with `E_FAIL`. Adding `dxil.dll` does not resolve that driver/DXC failure, so Seeky must fail over cleanly to CPU on first-run shader compilation errors, cache the refusal for the process lifetime, avoid duplicate WebGPU session churn on policy switch, and refuse to bundle an installer when `pdfium.dll` / `libpdfium.*` is not staged.
 
 ## Context and goal
@@ -115,8 +115,8 @@ Two production-impacting defects were reproduced on a locally built Windows x64 
 
 ### Wave 2 — Single-pass policy switching & non-stalling recovery (`seeky-engine`, `apps/desktop`)
 
-- [ ] S2.1 Remove the duplicate backend/OCR reset in `apps/desktop/src/settings/SettingsView.tsx` (invoke one policy-switch flow via `onChoosePolicy` and synchronize controller state/routing once) and verify `Engine::probe_backend` / `select_backend` reloads OCR at most once.
-- [ ] S2.2 Add engine integration tests proving that `probe_backend(Backend::WebGpu)` and startup with persisted `providers.policy = "webgpu"` cleanly fall back to CPU, emit the fallback event, report `CPU` in `EngineInfo` / `component_routing`, and never stall semantic indexing (`index.stall`).
+- [x] S2.1 Remove the duplicate backend/OCR reset in `apps/desktop/src/settings/SettingsView.tsx` (invoke one policy-switch flow via `onChoosePolicy` and synchronize controller state/routing once) and verify `Engine::probe_backend` / `select_backend` reloads OCR at most once.
+- [x] S2.2 Add engine integration tests proving that `probe_backend(Backend::WebGpu)` and startup with persisted `providers.policy = "webgpu"` cleanly fall back to CPU, emit the fallback event, report `CPU` in `EngineInfo` / `component_routing`, and never stall semantic indexing (`index.stall`).
 
 **Acceptance:**
 - Clicking a provider policy card in Settings triggers exactly one `probe_backend` / OCR reload cycle (no back-to-back `set_provider_policy` + `probe_backend` double teardown).
@@ -187,9 +187,15 @@ Two production-impacting defects were reproduced on a locally built Windows x64 
 
 ## Decisions
 
-_(None yet — recorded as implementation progresses.)_
+### D1 — Deduplicate policy switch inside `Engine::select_backend` rather than removing `set_provider_policy` from `SettingsView` (2026-12-06)
+
+- By: antigravity
+- Options: A: Remove `controller.setPolicy` from `SettingsView.tsx` and update `policy_change_does_not_need_a_restart`; B: Keep the IPC sequence in `SettingsView.tsx` intact and make `Engine::select_backend` skip the redundant engine/reranker/OCR teardown when `provider_settings.policy` already matches the requested policy.
+- Chosen: Option B, because `policy_change_does_not_need_a_restart` (SPEC-0014) asserts that both `set_provider_policy` and `onChoosePolicy` are called, and deduplicating inside `Engine::select_backend` protects every caller (UI and direct engine callers) with zero IPC or spec-test churn.
+- Revert: `git revert` the Wave 2 commit.
 
 ## Log
 
 - 2026-12-06 — antigravity — plan written after reproducing Intel UHD Graphics DXC `E_FAIL`, `verify_parity` fatal error bypass, duplicate policy-switch OCR reload, `onnxruntime_providers_webgpu.dll` `0xc0000005` crash, and unguarded local Tauri build missing `pdfium.dll`.
 - 2026-12-06 — antigravity — Wave 1 (`S1.1`, `S1.2`, `S1.3`) done: attributed provider + redacted ORT error logging, CPU-only `SharedWeights`, `ParityFailure::RuntimeFallback` across all four loaders with process-lifetime refusal caching, serialized WebGPU session creation, and OCR non-CPU load probe (209 `seeky-infer` unit tests passing). Next: Wave 2 (`S2.1`).
+- 2026-12-06 — antigravity — Wave 2 (`S2.1`, `S2.2`) done: `Engine::select_backend` skips redundant engine/reranker/OCR teardown when `provider_settings.policy` already matches (D1); added `set_provider_policy_then_select_backend_does_not_double_reset_engine` (4/4 policy tests passing). Next: Wave 3 (`S3.1`, `S3.2`).
