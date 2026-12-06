@@ -101,8 +101,10 @@ What this does:
 - `npm install` installs the frontend dependencies and enables the repository's
   Git hooks.
 - `npm run tauri build` runs `npm run build` (TypeScript and Vite) into
-  `apps\desktop\dist`, compiles the Rust workspace in the release profile, and
-  bundles the Windows installers.
+  `apps\desktop\dist`, verifies that the pinned `pdfium.dll` is staged and
+  matches `tools\seeky-pdfium\pins.json` (`scripts\check-pdfium.mjs` fails
+  closed if it is missing or corrupted), compiles the Rust workspace in the
+  release profile, and bundles the Windows installers.
 - The Windows configuration selects MSI and NSIS, and configures the NSIS
   package for a per-user install.
 - Tauri downloads WiX and NSIS on the first bundle build. Their failure is

@@ -355,7 +355,15 @@ impl ModelRegistry {
                         required,
                     });
                 }
-                Err(ParityFailure::Fatal(error)) => return Err(error),
+                Err(ParityFailure::RuntimeFallback(error)) if provider != ProviderKind::Cpu => {
+                    self.refuse_parity(manifest, variant, provider);
+                    self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
+                    last_error = Some(error);
+                    continue;
+                }
+                Err(ParityFailure::RuntimeFallback(error) | ParityFailure::Fatal(error)) => {
+                    return Err(error);
+                }
             }
         }
         Err(last_error.unwrap_or(InferError::NoCompatibleVariant {
@@ -470,6 +478,17 @@ impl ModelRegistry {
                 Err(ParityFailure::Fallback { .. }) if provider != ProviderKind::Cpu => {
                     self.refuse_parity(manifest, variant, provider);
                     self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
+                    let (_, cpu, _) = load(
+                        seeky_core::ProviderPolicy::Explicit(ProviderKind::Cpu),
+                        workload,
+                    )?;
+                    embedder.replace_session(workload, ProviderKind::Cpu, cpu);
+                    check(&embedder, ProviderKind::Cpu)
+                        .map_err(|error| error.into_infer(ProviderKind::Cpu))?;
+                }
+                Err(ParityFailure::RuntimeFallback(_)) if provider != ProviderKind::Cpu => {
+                    self.refuse_parity(manifest, variant, provider);
+                    self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
                     let (_, cpu, _) = load(
                         seeky_core::ProviderPolicy::Explicit(ProviderKind::Cpu),
                         workload,
@@ -625,7 +644,15 @@ impl ModelRegistry {
                         required,
                     });
                 }
-                Err(ParityFailure::Fatal(error)) => return Err(error),
+                Err(ParityFailure::RuntimeFallback(error)) if provider != ProviderKind::Cpu => {
+                    self.refuse_parity(manifest, variant, provider);
+                    self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
+                    last_error = Some(error);
+                    continue;
+                }
+                Err(ParityFailure::RuntimeFallback(error) | ParityFailure::Fatal(error)) => {
+                    return Err(error);
+                }
             }
         }
         Err(last_error.unwrap_or(InferError::NoCompatibleVariant {
@@ -744,7 +771,15 @@ impl ModelRegistry {
                         required,
                     });
                 }
-                Err(ParityFailure::Fatal(error)) => return Err(error),
+                Err(ParityFailure::RuntimeFallback(error)) if provider != ProviderKind::Cpu => {
+                    self.refuse_parity(manifest, variant, provider);
+                    self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
+                    last_error = Some(error);
+                    continue;
+                }
+                Err(ParityFailure::RuntimeFallback(error) | ParityFailure::Fatal(error)) => {
+                    return Err(error);
+                }
             }
         }
         Err(last_error.unwrap_or(InferError::NoCompatibleVariant {
@@ -1041,6 +1076,34 @@ impl ModelRegistry {
                 rec_spec.clone(),
                 table,
             );
+            // Probe non-CPU OCR sessions on load: execution providers such as
+            // WebGPU/Dawn compile shaders lazily on the first run, so a broken
+            // GPU driver fails here rather than during `create_one` (SPEC-0012-R7).
+            if provider != ProviderKind::Cpu {
+                let probe_key = self.parity_key(manifest, rec_variant, provider);
+                let already_verified = self
+                    .verified
+                    .lock()
+                    .map(|verified| verified.contains(&probe_key))
+                    .unwrap_or(false);
+                if !already_verified {
+                    let probe_bytes = vec![255u8; 32 * 32 * 3];
+                    let probe_image = seeky_core::ImageInput::Rgb8 {
+                        width: 32,
+                        height: 32,
+                        bytes: &probe_bytes,
+                    };
+                    if let Err(error) =
+                        engine.recognize_page(probe_image, &seeky_core::CancelToken::new())
+                    {
+                        self.refuse_parity(manifest, det_variant, provider);
+                        self.refuse_parity(manifest, rec_variant, provider);
+                        self.fallback(manifest, rec, provider, FallbackReason::LoadFailed);
+                        last_error = Some(error);
+                        continue;
+                    }
+                }
+            }
             // OCR parity-on-load (exact text on the manifest's parity pages)
             // arrives with the provisioning slice; v1 verifies hashes and
             // records the load, as the transcriber does.
@@ -1157,10 +1220,13 @@ impl ModelRegistry {
             &[Workload::Query, Workload::Indexing],
         )?;
         // Share prepacked weights between Query, Indexing, and lazy rebuilds
-        // when both sessions use the same provider (ADR-0071, SPEC-0005-R31).
-        let shared = crate::session::SharedWeights::new();
-        specs[0].shared_weights = Some(shared.clone());
-        specs[1].shared_weights = Some(shared);
+        // on CPU (ADR-0071, SPEC-0005-R31). Non-CPU execution providers manage
+        // their own device buffers and must not share CPU prepacked weights.
+        if provider == ProviderKind::Cpu {
+            let shared = crate::session::SharedWeights::new();
+            specs[0].shared_weights = Some(shared.clone());
+            specs[1].shared_weights = Some(shared);
+        }
         let query = self.factory.create(&specs[0])?;
         let indexing = self.factory.create(&specs[1])?;
         let (query, armed) = self.wrap_runner(manifest, component, specs[0].clone(), query)?;
@@ -1364,6 +1430,11 @@ impl ModelRegistry {
                 });
                 Err(ParityFailure::Fallback { measured, required })
             }
+            Err(error @ (InferError::Runtime { .. } | InferError::ProviderUnavailable { .. }))
+                if provider != ProviderKind::Cpu =>
+            {
+                Err(ParityFailure::RuntimeFallback(error))
+            }
             Err(error) => Err(ParityFailure::Fatal(error)),
         }
     }
@@ -1474,6 +1545,7 @@ pub fn describe_model(
 
 enum ParityFailure {
     Fallback { measured: f64, required: f64 },
+    RuntimeFallback(InferError),
     Fatal(InferError),
 }
 
@@ -1485,7 +1557,7 @@ impl ParityFailure {
                 measured,
                 required,
             },
-            Self::Fatal(error) => error,
+            Self::RuntimeFallback(error) | Self::Fatal(error) => error,
         }
     }
 }
@@ -3426,6 +3498,239 @@ mod tests {
         let second_id = log[3].1.expect("second embedder has shared weights");
         assert_ne!(first_id, second_id, "distinct loads do not collide");
         assert_eq!(log[4], (Workload::Indexing, Some(second_id)));
+    }
+
+    // SPEC-0012-R7: a non-CPU session that succeeds at creation but fails on
+    // its first run (e.g. Dawn lazy DXC shader compilation during verify_parity)
+    // must fall back cleanly to CPU and cache the refusal for the process.
+    #[test]
+    fn non_cpu_runtime_error_during_parity_falls_back_to_cpu_and_caches_refusal() {
+        struct AlwaysFailRun;
+        impl SessionRunner for AlwaysFailRun {
+            fn run(
+                &mut self,
+                _inputs: &[crate::session::NamedTensor],
+                _outputs: &[seeky_core::TensorSpec],
+            ) -> Result<Vec<crate::session::NamedTensor>> {
+                Err(InferError::Runtime {
+                    provider: ProviderKind::WebGpu,
+                    code: -1,
+                })
+            }
+
+            fn reconfigure(&mut self, _limits: crate::session::SessionLimits) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = TestDir::new("webgpu-parity-runtime-fallback");
+        let webgpu_creates = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let webgpu_creates_in = Arc::clone(&webgpu_creates);
+        let (registry, _, sink) = registry_in(
+            &dir.path().join("cache"),
+            FakeFactory::new(move |spec: &SessionSpec| {
+                if spec.provider == ProviderKind::WebGpu {
+                    webgpu_creates_in.fetch_add(1, Ordering::SeqCst);
+                    return Ok(Box::new(AlwaysFailRun));
+                }
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }),
+            512,
+        );
+        let manifest = parity_manifest(&dir, "model");
+        let config = SessionConfig {
+            provider_policy: seeky_core::ProviderPolicy::Explicit(ProviderKind::WebGpu),
+            ..SessionConfig::default()
+        };
+        let embedder = registry
+            .load_text_embedder(&manifest, &config)
+            .expect("falls back to CPU when WebGPU fails during parity");
+        assert_eq!(embedder.descriptor().provider, ProviderKind::Cpu);
+        assert_eq!(
+            webgpu_creates.load(Ordering::SeqCst),
+            2,
+            "Query + Indexing WebGPU sessions were created once before failing parity"
+        );
+        assert!(
+            sink.events().iter().any(|event| matches!(
+                event,
+                InferEvent::ProviderFallback {
+                    from: ProviderKind::WebGpu,
+                    to: ProviderKind::Cpu,
+                    reason: FallbackReason::LoadFailed,
+                    ..
+                }
+            )),
+            "must emit ProviderFallback(LoadFailed)"
+        );
+
+        // A second load in the same process must skip WebGPU completely because
+        // the refusal was cached.
+        let second = registry
+            .load_text_embedder(&manifest, &config)
+            .expect("second load serves CPU directly");
+        assert_eq!(second.descriptor().provider, ProviderKind::Cpu);
+        assert_eq!(
+            webgpu_creates.load(Ordering::SeqCst),
+            2,
+            "refused WebGPU provider must not be re-entered on subsequent loads"
+        );
+    }
+
+    // SPEC-0012-R7: split text embedder falls back to CPU when the WebGPU
+    // workload fails on its first run during verify_parity.
+    #[test]
+    fn split_embedder_runtime_error_during_parity_falls_back_to_cpu() {
+        struct FailRun;
+        impl SessionRunner for FailRun {
+            fn run(
+                &mut self,
+                _inputs: &[crate::session::NamedTensor],
+                _outputs: &[seeky_core::TensorSpec],
+            ) -> Result<Vec<crate::session::NamedTensor>> {
+                Err(InferError::Runtime {
+                    provider: ProviderKind::WebGpu,
+                    code: -1,
+                })
+            }
+
+            fn reconfigure(&mut self, _limits: crate::session::SessionLimits) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = TestDir::new("split-webgpu-parity-runtime-fallback");
+        let (registry, _, _) = registry_in(
+            &dir.path().join("cache"),
+            FakeFactory::new(|spec: &SessionSpec| {
+                if spec.provider == ProviderKind::WebGpu {
+                    return Ok(Box::new(FailRun));
+                }
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }),
+            512,
+        );
+        let manifest = parity_manifest(&dir, "model");
+        let config = SessionConfig {
+            provider_policy: seeky_core::ProviderPolicy::Explicit(ProviderKind::Cpu),
+            indexing_provider_policy: Some(seeky_core::ProviderPolicy::Explicit(
+                ProviderKind::WebGpu,
+            )),
+            ..SessionConfig::default()
+        };
+        let embedder = registry
+            .load_text_embedder(&manifest, &config)
+            .expect("split embedder falls back to CPU on WebGPU runtime error");
+        assert_eq!(embedder.query_provider(), ProviderKind::Cpu);
+        assert_eq!(embedder.indexing_provider(), ProviderKind::Cpu);
+    }
+
+    #[test]
+    fn create_pair_only_attaches_shared_weights_for_cpu() {
+        type Captured = Arc<Mutex<Vec<(ProviderKind, bool)>>>;
+        let dir = TestDir::new("shared-weights-cpu-only");
+        let captured: Captured = Arc::new(Mutex::new(Vec::new()));
+        let captured_in = Arc::clone(&captured);
+        let (registry, _, _) = registry_in(
+            &dir.path().join("cache"),
+            FakeFactory::new(move |spec: &SessionSpec| {
+                captured_in
+                    .lock()
+                    .expect("lock")
+                    .push((spec.provider, spec.shared_weights.is_some()));
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }),
+            512,
+        );
+        let manifest = parity_manifest(&dir, "model");
+        let _webgpu = registry
+            .load_text_embedder(
+                &manifest,
+                &SessionConfig {
+                    provider_policy: seeky_core::ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                    ..SessionConfig::default()
+                },
+            )
+            .expect("load webgpu embedder");
+        let log = captured.lock().expect("lock");
+        assert_eq!(log.len(), 2);
+        assert!(
+            log.iter()
+                .all(|(provider, has_shared)| *provider == ProviderKind::WebGpu && !*has_shared),
+            "WebGPU sessions must not attach CPU prepacked weights: {log:?}"
+        );
+    }
+
+    // SPEC-0012-R7: vision embedder also falls back to CPU when a non-CPU
+    // session fails on its first run inside verify_parity.
+    #[test]
+    fn vision_and_reranker_runtime_error_during_parity_fall_back_to_cpu() {
+        struct FailRun;
+        impl SessionRunner for FailRun {
+            fn run(
+                &mut self,
+                _inputs: &[crate::session::NamedTensor],
+                _outputs: &[seeky_core::TensorSpec],
+            ) -> Result<Vec<crate::session::NamedTensor>> {
+                Err(InferError::Runtime {
+                    provider: ProviderKind::WebGpu,
+                    code: -1,
+                })
+            }
+
+            fn reconfigure(&mut self, _limits: crate::session::SessionLimits) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = TestDir::new("vision-webgpu-fallback");
+        let (registry, _, _) = registry_in(
+            &dir.path().join("cache"),
+            FakeFactory::new(|spec: &SessionSpec| {
+                if spec.provider == ProviderKind::WebGpu {
+                    return Ok(Box::new(FailRun));
+                }
+                if is_vision_file(&spec.file) {
+                    Ok(Box::new(FakeRunner::vision(
+                        spec.provider,
+                        spec.workload,
+                        8,
+                    )))
+                } else {
+                    Ok(Box::new(FakeRunner::embedding(
+                        spec.provider,
+                        spec.workload,
+                        8,
+                    )))
+                }
+            }),
+            512,
+        );
+        let config = SessionConfig {
+            provider_policy: seeky_core::ProviderPolicy::Explicit(ProviderKind::WebGpu),
+            ..SessionConfig::default()
+        };
+
+        let model_dir = crate::test_support::write_multimodal_model_dir(&dir, "vision", true);
+        let vision_manifest = registry
+            .inspect_manifest(&model_dir, false)
+            .expect("vision manifest");
+        let vision = registry
+            .load_vision_embedder(&vision_manifest, &config)
+            .expect("vision falls back to CPU");
+        assert_eq!(vision.descriptor().provider, ProviderKind::Cpu);
     }
 
     /// Encode a raw RGB buffer as PNG in memory (test-only fixture).

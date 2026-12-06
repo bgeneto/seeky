@@ -1067,3 +1067,73 @@ fn ocr_rec_batches_lines_by_width_bucket_with_parity() {
         )
     );
 }
+
+// SPEC-0012-R7: an OCR WebGPU session that creates cleanly but fails on its
+// initial load-time probe falls back to CPU and caches the refusal.
+#[test]
+fn ocr_non_cpu_probe_failure_falls_back_to_cpu() {
+    struct FailRun;
+    impl SessionRunner for FailRun {
+        fn run(
+            &mut self,
+            _inputs: &[crate::session::NamedTensor],
+            _outputs: &[seeky_core::TensorSpec],
+        ) -> Result<Vec<crate::session::NamedTensor>> {
+            Err(InferError::Runtime {
+                provider: ProviderKind::WebGpu,
+                code: -1,
+            })
+        }
+
+        fn reconfigure(&mut self, _limits: crate::session::SessionLimits) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let root = TestDir::new("ocr-webgpu-probe-fail");
+    let dir = write_ocr_dir(&root, &ocr_manifest_value());
+    let factory = Arc::new(FakeFactory::new(|spec: &SessionSpec| {
+        if spec.provider == ProviderKind::WebGpu {
+            return Ok(Box::new(FailRun) as Box<dyn SessionRunner>);
+        }
+        Ok(Box::new(fake_detector(DetScript::Blank)) as Box<dyn SessionRunner>)
+    }));
+    let reg = registry(&root, Arc::clone(&factory));
+    let manifest = reg.inspect_manifest(&dir, false).expect("manifest");
+    let config = SessionConfig {
+        provider_policy: seeky_core::ProviderPolicy::Explicit(ProviderKind::WebGpu),
+        ..SessionConfig::default()
+    };
+    let engine = reg
+        .load_ocr_engine(&manifest, &config)
+        .expect("falls back to CPU when WebGPU OCR probe fails");
+    assert_eq!(
+        engine.descriptor().expect("descriptor").provider,
+        ProviderKind::Cpu
+    );
+
+    let webgpu_after_first = factory
+        .specs()
+        .iter()
+        .filter(|s| s.provider == ProviderKind::WebGpu)
+        .count();
+    assert_eq!(webgpu_after_first, 2, "det + rec created once on WebGPU");
+
+    // Second load must skip WebGPU because the refusal is cached.
+    let second = reg
+        .load_ocr_engine(&manifest, &config)
+        .expect("second load serves CPU directly");
+    assert_eq!(
+        second.descriptor().expect("descriptor").provider,
+        ProviderKind::Cpu
+    );
+    let webgpu_after_second = factory
+        .specs()
+        .iter()
+        .filter(|s| s.provider == ProviderKind::WebGpu)
+        .count();
+    assert_eq!(
+        webgpu_after_second, webgpu_after_first,
+        "refused WebGPU OCR provider is not re-entered"
+    );
+}
