@@ -227,6 +227,7 @@ fn print_usage() {
            seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <single|instant|hybrid|refined|reranked>] [--query-cache <cold|warm>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]\n\
            seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--judgment-set <id>] [--tier <T0|T1|T1-emulated|T2>] [--config <path>] [--data-dir <dir>] [--confirmation <manifest.json>] [--cpus <list>] [--memory-limit <bytes>]\n\
+           seeky-bench ocr     --pages <dir> --output <dir> [--repetitions <n>] [--no-text <n>] [--backend <cpu|webgpu|auto>] [--corpus <id> --config <path> --data-dir <dir>]\n\
            seeky-bench report  --results <results.json> --output <summary.md> [--overwrite]\n\n\
          All commands emit exit code 0 only on success."
     );
@@ -694,6 +695,7 @@ fn command_ocr(paths: &BenchPaths, args: &[String]) -> Result<()> {
         "--data-dir",
         "--queries",
         "--search-repetitions",
+        "--backend",
     ];
     common_metadata_allowed(&mut allowed);
     let parsed = parse_flags(args, &allowed)?;
@@ -709,6 +711,7 @@ fn command_ocr(paths: &BenchPaths, args: &[String]) -> Result<()> {
             None => 200,
         },
         seed: seed_of(&parsed),
+        backend: ocr::OcrBackend::parse(parsed.value("--backend").unwrap_or("auto"))?,
     };
     let search = match parsed.value("--data-dir") {
         None => None,
