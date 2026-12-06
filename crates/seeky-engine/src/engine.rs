@@ -1337,7 +1337,10 @@ fn indexing_accelerator_allowed(
     let profile_power = profile.map_or(seeky_core::PowerState::Unknown, |profile| profile.power);
     let power = effective_power(status.power, profile_power);
     settings.policy_for(backend) != ProviderPolicy::Auto
-        || (power == seeky_core::PowerState::Ac && settings.use_gpu_for_background_indexing)
+        // An unknown power source behaves as AC, exactly as `energy.rs` decides
+        // (SPEC-0012-R9, ADR-0071): a host whose platform reports no power
+        // query is not refused a discrete GPU for the whole session.
+        || (power.is_ac_like() && settings.use_gpu_for_background_indexing)
 }
 
 fn session_decision_for_workload(
@@ -6531,6 +6534,63 @@ mod tests {
         assert_eq!(config.indexing_intra_op_threads, 1);
         assert_eq!(config.indexing_max_batch_size, 1);
         assert_eq!(config.indexing_max_batch_tokens, 1);
+    }
+
+    // SPEC-0012-R9, plan S4.1's leftover at this call site: a host whose power
+    // source is unknown behaves as AC, so a Linux discrete-GPU machine is not
+    // refused GPU indexing for the whole session.
+    #[test]
+    fn unknown_power_state_permits_discrete_gpu_indexing_at_the_engine_call_site() {
+        let profile = seeky_core::HardwareProfile {
+            os: seeky_core::Os::Linux,
+            arch: seeky_core::Arch::X86_64,
+            cpu: seeky_core::CpuInfo {
+                isa: seeky_core::CpuIsaLevel::Avx2,
+                physical_cores: 8,
+                logical_cores: 16,
+            },
+            npus: Vec::new(),
+            gpus: vec![seeky_core::GpuInfo {
+                vendor: seeky_core::GpuVendor::Nvidia,
+                is_discrete: true,
+                device_index: 0,
+                device_name: None,
+                driver_version: None,
+            }],
+            power: seeky_core::PowerState::Unknown,
+            probed: seeky_core::ProbeCompleteness::Complete,
+        };
+        let settings = ProviderSettings {
+            use_gpu_for_background_indexing: true,
+            ..ProviderSettings::default()
+        };
+        // The governor observed no power query either, so the profile decides.
+        let status = seeky_core::GovernorStatus::default();
+        assert!(indexing_accelerator_allowed(
+            &status,
+            Some(&profile),
+            &settings,
+            Backend::Auto
+        ));
+
+        // On battery the `Auto` policy still keeps background indexing on CPU.
+        let battery = seeky_core::HardwareProfile {
+            power: seeky_core::PowerState::Battery,
+            ..profile.clone()
+        };
+        assert!(!indexing_accelerator_allowed(
+            &status,
+            Some(&battery),
+            &settings,
+            Backend::Auto
+        ));
+        // An explicit policy never depends on the power source.
+        assert!(indexing_accelerator_allowed(
+            &status,
+            Some(&battery),
+            &settings,
+            Backend::WebGpu
+        ));
     }
 
     /// A text embedder that only reports which provider loaded it (R51).
