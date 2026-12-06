@@ -121,10 +121,11 @@ impl OcrBackend {
 
 /// Separated per-page timings of one OCR run.
 ///
-/// `raster_ms` (decode or rasterize) and `page_ms` (detection plus recognition,
-/// the only OCR duration the engine reports per page, SPEC-0009-R8) are
-/// measured. `det_ms` and `rec_ms` stay empty unless a future engine reports
-/// them: they are null in the report, never a fabricated zero.
+/// `raster_ms` (decode or rasterize) is measured here, outside the engine;
+/// `det_ms`, `rec_ms`, and `page_ms` come from the per-page timings the OCR
+/// engine reports (SPEC-0009-R8, R37). A page whose engine reports no timings
+/// leaves `det_ms` and `rec_ms` empty rather than fabricating a zero, and the
+/// report says why.
 #[derive(Clone, Debug, Default)]
 pub struct StageTimings {
     /// Decode or rasterize time per page, in milliseconds.
@@ -164,7 +165,7 @@ impl StageTimings {
         let mut warnings = Vec::new();
         if self.det_ms.is_empty() || self.rec_ms.is_empty() {
             warnings.push(
-                "stages.det_ms and stages.rec_ms unavailable: the OCR engine reports one page-level duration (SPEC-0009-R8), so detection and recognition are not separable here"
+                "stages.det_ms and stages.rec_ms unavailable: this engine reported no per-page stage timings for the measured pages, so detection and recognition are not separable here"
                     .to_string(),
             );
         }
@@ -375,15 +376,32 @@ impl PeakRss {
     }
 }
 
-fn recognize(engine: &dyn OcrEngine, page: &Page) -> Result<(f64, bool)> {
+/// One recognized page: its wall-clock total, the engine's own detection and
+/// recognition durations, and whether it produced text.
+struct Recognized {
+    /// Whole page, measured here so it is comparable across engines.
+    page_ms: f64,
+    /// Detector time the engine reported, in milliseconds.
+    det_ms: Option<f64>,
+    /// Recognizer time the engine reported, in milliseconds.
+    rec_ms: Option<f64>,
+    /// Whether the page produced any text.
+    has_text: bool,
+}
+
+fn recognize(engine: &dyn OcrEngine, page: &Page) -> Result<Recognized> {
     let start = Instant::now();
     let text = engine
         .recognize_page_detailed(page.input(), &CancelToken::new())
         .map_err(|error| Failure::engine(format!("{}: {error}", page.label)))?;
-    Ok((
-        start.elapsed().as_secs_f64() * 1_000.0,
-        !text.text.trim().is_empty(),
-    ))
+    let page_ms = start.elapsed().as_secs_f64() * 1_000.0;
+    let stages = text.stage_timings;
+    Ok(Recognized {
+        page_ms,
+        det_ms: stages.map(|timings| timings.detection.as_secs_f64() * 1_000.0),
+        rec_ms: stages.map(|timings| timings.recognition.as_secs_f64() * 1_000.0),
+        has_text: !text.text.trim().is_empty(),
+    })
 }
 
 /// Optional search side for S2/S5 while OCR runs.
@@ -464,12 +482,18 @@ pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_jso
     // Warm-up pass on the first page (discarded), then the timed passes.
     recognize(engine.as_ref(), &pages[0])?;
     let mut page_ms = Vec::new();
+    let mut det_ms = Vec::new();
+    let mut rec_ms = Vec::new();
     let mut transcribed = 0_usize;
     for repetition in 0..options.repetitions {
         for page in &pages {
-            let (ms, has_text) = recognize(engine.as_ref(), page)?;
-            page_ms.push(ms);
-            if repetition == 0 && has_text {
+            let measured = recognize(engine.as_ref(), page)?;
+            page_ms.push(measured.page_ms);
+            if let (Some(det), Some(rec)) = (measured.det_ms, measured.rec_ms) {
+                det_ms.push(det);
+                rec_ms.push(rec);
+            }
+            if repetition == 0 && measured.has_text {
                 transcribed += 1;
             }
         }
@@ -487,9 +511,9 @@ pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_jso
     let mut no_text_with_text = 0_usize;
     let mut no_text_ms = Vec::new();
     for page in synthetic_no_text_pages(options.no_text, seed_value) {
-        let (ms, has_text) = recognize(engine.as_ref(), &page)?;
-        no_text_ms.push(ms);
-        if has_text {
+        let measured = recognize(engine.as_ref(), &page)?;
+        no_text_ms.push(measured.page_ms);
+        if measured.has_text {
             no_text_with_text += 1;
         }
     }
@@ -576,8 +600,8 @@ pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_jso
     let _ = std::fs::remove_dir_all(&cache);
     let timings = StageTimings {
         raster_ms: raster_ms.clone(),
-        det_ms: Vec::new(),
-        rec_ms: Vec::new(),
+        det_ms: det_ms.clone(),
+        rec_ms: rec_ms.clone(),
         page_ms: page_ms.clone(),
     };
     warnings.extend(timings.warnings());
