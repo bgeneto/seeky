@@ -604,8 +604,10 @@ impl Store {
         let index_dir = config.data_dir.join("index");
         std::fs::create_dir_all(index_dir.join("components"))
             .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
-        std::fs::create_dir_all(config.data_dir.join("quarantine"))
-            .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+        let quarantine = config.data_dir.join("quarantine");
+        if quarantine.exists() {
+            let _ = std::fs::remove_dir_all(&quarantine);
+        }
         std::fs::create_dir_all(config.data_dir.join("cache"))
             .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
 
@@ -672,8 +674,6 @@ impl Store {
                 // The reset removed every derived directory; restore the empty
                 // layout the store owns (SPEC-0006-R1, §4.1).
                 std::fs::create_dir_all(index_dir.join("components"))
-                    .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
-                std::fs::create_dir_all(config.data_dir.join("quarantine"))
                     .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
                 std::fs::create_dir_all(config.data_dir.join("cache"))
                     .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
@@ -1241,6 +1241,22 @@ impl Store {
                     .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
             }
         }
+        let index_dir = config.data_dir.join("index");
+        if let Ok(entries) = std::fs::read_dir(index_dir.join("components")) {
+            for entry in entries.flatten() {
+                crate::flat_vector::invalidate_snapshot_cache(&entry.path());
+            }
+        }
+        for dir in crate::flat_vector::cached_snapshot_directories() {
+            if dir.starts_with(&index_dir) {
+                crate::flat_vector::invalidate_snapshot_cache(&dir);
+            }
+        }
+        if index_dir.exists() {
+            std::fs::remove_dir_all(&index_dir)
+                .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+        }
+        remove_clean_shutdown_stamp(&config.data_dir);
         let mut connection = open_write_connection(&database)?;
         schema::create_latest_schema(&mut connection, &config.backends)?;
         apply_pragmas(&connection)?;

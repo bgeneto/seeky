@@ -257,12 +257,16 @@ pub fn build_hits(
             .min(snippets.config.max_results)
             .min(snippets.config.max_results_cap);
         let mut reused: Vec<Option<&ReusedSnippet>> = Vec::with_capacity(top.len());
-        let mut items: Vec<PassageInput<'_>> = Vec::with_capacity(top.len());
-        let mut fresh: Vec<usize> = Vec::with_capacity(top.len());
+        let mut items: Vec<PassageInput<'_>> = Vec::with_capacity(budget);
+        let mut fresh: Vec<usize> = Vec::with_capacity(budget);
         for (rank, (context, _)) in top.iter().enumerate() {
-            let earlier = (rank < budget)
-                .then(|| snippets.reuse.and_then(|map| map.get(&context.chunk_id)))
-                .flatten()
+            if rank >= budget {
+                reused.push(None);
+                continue;
+            }
+            let earlier = snippets
+                .reuse
+                .and_then(|map| map.get(&context.chunk_id))
                 .filter(|earlier| earlier.text == context.text);
             if earlier.is_none() {
                 fresh.push(rank);
@@ -285,12 +289,13 @@ pub fn build_hits(
             headroom_ms: snippets.headroom_ms,
             cancel: snippets.cancel,
         };
-        let batch =
-            snippet::extract_many(query, snippets.lexical_keys, &items, top.len(), &options)
+        let mut batch =
+            snippet::extract_many(query, snippets.lexical_keys, &items, items.len(), &options)
                 .map_err(|error| match error {
                     SnippetError::Cancelled => RankingError::Cancelled,
                     other => RankingError::Snippet(other),
                 })?;
+        batch.report.beyond_cap = top.len().saturating_sub(budget);
         let mut texts: Vec<String> = vec![String::new(); top.len()];
         let mut details: Vec<Option<seeky_core::Snippet>> = vec![None; top.len()];
         for (index, earlier) in reused.iter().enumerate() {
@@ -737,5 +742,78 @@ mod tests {
         assert_eq!(passage_locator(&page_only), Locator::Page { page: 3 });
         let plain = context(3, "c", 80);
         assert_eq!(passage_locator(&plain), Locator::Line { line: 1 });
+    }
+
+    #[test]
+    fn build_hits_snippet_reuse_never_exceeds_max_results_budget() {
+        // A5 / SPEC-0002-R37: reusing earlier snippets within `0..max_results`
+        // must never allow `extract_many` to dress hits at `rank >= max_results`.
+        let mut pass = Pass::new(true, &["chunk"]);
+        pass.config.max_results = 3;
+        pass.config.max_results_cap = 10;
+
+        let top: Vec<(ChunkContext, f64)> = (1..=5)
+            .map(|id| (context(id, &format!("doc-{id}"), 0), (6 - id) as f64))
+            .collect();
+
+        let reused_detail = |text: &str| seeky_core::Snippet {
+            start_utf8: 0,
+            end_utf8: text.len() as u32,
+            text: text.to_string(),
+            highlights: Vec::new(),
+            leading_truncated: false,
+            trailing_truncated: false,
+            locator: Locator::Line { line: 1 },
+            strategy: seeky_core::SnippetStrategy::Heuristic,
+        };
+        let mut reuse = HashMap::new();
+        reuse.insert(
+            1,
+            ReusedSnippet {
+                text: top[0].0.text.clone(),
+                snippet_text: "reused-1".to_string(),
+                detail: Some(reused_detail("reused-1")),
+            },
+        );
+        reuse.insert(
+            3,
+            ReusedSnippet {
+                text: top[2].0.text.clone(),
+                snippet_text: "reused-3".to_string(),
+                detail: Some(reused_detail("reused-3")),
+            },
+        );
+
+        let mut snippet_pass = pass.pass();
+        snippet_pass.reuse = Some(&reuse);
+        let built = build_hits(top, "chunk", &sources(), &snippet_pass).expect("hits");
+
+        let non_empty = built
+            .hits
+            .iter()
+            .filter(|hit| !hit.snippet.is_empty())
+            .count();
+        assert_eq!(non_empty, 3, "total non-empty snippets must match budget");
+        let with_detail = built.snippets.iter().filter(|s| s.is_some()).count();
+        assert_eq!(
+            with_detail, 3,
+            "total structured snippets must match budget"
+        );
+        assert_eq!(built.hits[0].snippet, "reused-1");
+        assert!(!built.hits[1].snippet.is_empty());
+        assert_eq!(built.hits[2].snippet, "reused-3");
+        for rank in 3..5 {
+            assert!(
+                built.hits[rank].snippet.is_empty(),
+                "hit at rank {rank} beyond max_results must have empty snippet"
+            );
+            assert!(
+                built.snippets[rank].is_none(),
+                "hit at rank {rank} beyond max_results must have detail == None"
+            );
+        }
+        let report = built.report.expect("report");
+        assert_eq!(report.computed, 1, "only the one non-reused in-budget hit");
+        assert_eq!(report.beyond_cap, 2);
     }
 }

@@ -22,8 +22,9 @@ use std::time::{Duration, Instant};
 
 use seeky_engine::ProviderPolicy;
 use seeky_engine::indexing::ocr_benchmark::{
-    CancelToken, ImageDecodeCaps, ImageInput, OcrEngine, OcrRasterConfig, PageRasterizer,
-    PdfiumRasterizer, decode_image_file, load_ocr,
+    CancelToken, ImageDecodeCaps, ImageInput, MeasurementTable, OcrEngine, OcrRasterConfig,
+    PageRasterizer, PdfiumRasterizer, ProviderAvailability, decode_image_file, load_ocr,
+    resolve_ocr_policy,
 };
 use serde_json::{Value, json};
 
@@ -116,6 +117,26 @@ impl OcrBackend {
             Self::WebGpu => ProviderPolicy::Explicit(seeky_engine::ProviderKind::WebGpu),
             Self::Auto => ProviderPolicy::Auto,
         }
+    }
+
+    /// Resolve this backend request against a persisted measurement table and
+    /// available providers so `Auto` yields an explicit provider choice
+    /// (SPEC-0009-R14, SPEC-0012-R4/R55).
+    #[must_use]
+    pub fn resolve_policy(
+        self,
+        model_revision: &str,
+        variant_id: &str,
+        providers: &[ProviderAvailability],
+        measurements: &MeasurementTable,
+    ) -> ProviderPolicy {
+        resolve_ocr_policy(
+            self.policy(),
+            model_revision,
+            variant_id,
+            providers,
+            measurements,
+        )
     }
 }
 
@@ -307,6 +328,7 @@ fn env_path(name: &str) -> Option<PathBuf> {
 fn load_engine(
     cache: &Path,
     backend: OcrBackend,
+    measurements: Option<&MeasurementTable>,
 ) -> Result<(Arc<dyn OcrEngine>, f64, Vec<String>)> {
     let ort = env_path("SEEKY_ORT_LIB")
         .ok_or_else(|| Failure::usage("set SEEKY_ORT_LIB to the ONNX Runtime library"))?;
@@ -320,8 +342,15 @@ fn load_engine(
         );
     }
     let start = Instant::now();
-    let engine = load_ocr(&ort, webgpu.as_deref(), &dir, cache, backend.policy())
-        .map_err(|error| Failure::engine(error.to_string()))?;
+    let engine = load_ocr(
+        &ort,
+        webgpu.as_deref(),
+        &dir,
+        cache,
+        backend.policy(),
+        measurements,
+    )
+    .map_err(|error| Failure::engine(error.to_string()))?;
     let elapsed_ms = start.elapsed().as_secs_f64() * 1_000.0;
     // Record what the engine selected, not what was asked for: a provider
     // refusal falls back to CPU and the report must show it (SPEC-0012-R55).
@@ -474,9 +503,13 @@ pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_jso
     let cache = options.output.join(".ocr-cache");
 
     // O2 baseline: pages are already decoded, so only OCR adds from here.
+    let measurements = search
+        .as_ref()
+        .map(|side| side.adapter.engine().provider_measurements());
     let baseline_rss = current_rss_bytes().unwrap_or(0);
     let sampler = PeakRss::start();
-    let (engine, load_ms, load_warnings) = load_engine(&cache, options.backend)?;
+    let (engine, load_ms, load_warnings) =
+        load_engine(&cache, options.backend, measurements.as_ref())?;
     warnings.extend(load_warnings);
 
     // Warm-up pass on the first page (discarded), then the timed passes.
@@ -751,5 +784,91 @@ mod tests {
         std::fs::write(dir.path().join("a.pdf"), b"%PDF-1.4").expect("write");
         std::fs::write(dir.path().join("b.png"), b"not a png").expect("write");
         assert!(load_pages(dir.path(), None).is_err());
+    }
+
+    #[test]
+    fn ocr_backend_auto_resolves_provider_from_measurements() {
+        use seeky_engine::indexing::ocr_benchmark::{
+            EnergySample, EpSupplier, MEASUREMENT_SCHEMA_VERSION, ProviderId, ProviderKind,
+            ProviderState, Workload, WorkloadMeasurement, WorkloadMetric,
+        };
+
+        let cpu_id = ProviderId::cpu();
+        let webgpu_id = ProviderId {
+            kind: ProviderKind::WebGpu,
+            supplier: EpSupplier::Native,
+            device_index: 0,
+        };
+        let providers = vec![
+            ProviderAvailability {
+                id: cpu_id,
+                state: ProviderState::Eligible,
+                driver_version: None,
+                library_bytes: 0,
+            },
+            ProviderAvailability {
+                id: webgpu_id,
+                state: ProviderState::Eligible,
+                driver_version: None,
+                library_bytes: 1_024,
+            },
+        ];
+
+        let record = |provider: ProviderId, items_per_second: f64| WorkloadMeasurement {
+            schema_version: MEASUREMENT_SCHEMA_VERSION,
+            provider,
+            workload: Workload::Indexing,
+            model_revision: "r1".to_string(),
+            variant_id: "fp32".to_string(),
+            ort_version: "1.20".to_string(),
+            device_fingerprint: "dev".to_string(),
+            driver_version: None,
+            metric: WorkloadMetric::IndexingThroughput { items_per_second },
+            peak_rss_bytes: None,
+            energy: EnergySample::unavailable(),
+            measured_at_unix_s: 1_700_000_000,
+            spread: None,
+            samples: 5,
+            capped: false,
+        };
+
+        // Unmeasured Auto resolves explicitly to CPU (never raw Auto, never optimistic WebGPU).
+        let empty = MeasurementTable::empty();
+        assert_eq!(
+            OcrBackend::Auto.resolve_policy("r1", "fp32", &providers, &empty),
+            ProviderPolicy::Explicit(ProviderKind::Cpu)
+        );
+
+        // Measured WebGPU faster than CPU resolves Auto to Explicit(WebGpu).
+        let webgpu_wins = MeasurementTable {
+            schema_version: MEASUREMENT_SCHEMA_VERSION,
+            records: vec![record(cpu_id, 1.0), record(webgpu_id, 3.0)],
+            environment: None,
+        };
+        assert_eq!(
+            OcrBackend::Auto.resolve_policy("r1", "fp32", &providers, &webgpu_wins),
+            ProviderPolicy::Explicit(ProviderKind::WebGpu)
+        );
+
+        // Measured CPU faster than WebGPU keeps Auto on Explicit(Cpu).
+        let cpu_wins = MeasurementTable {
+            schema_version: MEASUREMENT_SCHEMA_VERSION,
+            records: vec![record(cpu_id, 3.0), record(webgpu_id, 1.0)],
+            environment: None,
+        };
+        assert_eq!(
+            OcrBackend::Auto.resolve_policy("r1", "fp32", &providers, &cpu_wins),
+            ProviderPolicy::Explicit(ProviderKind::Cpu)
+        );
+
+        // Explicit policies pass through regardless of measurements.
+        assert_eq!(
+            OcrBackend::Cpu.resolve_policy("r1", "fp32", &providers, &webgpu_wins),
+            ProviderPolicy::Explicit(ProviderKind::Cpu)
+        );
+        assert_eq!(
+            OcrBackend::WebGpu.resolve_policy("r1", "fp32", &providers, &empty),
+            ProviderPolicy::Explicit(ProviderKind::WebGpu)
+        );
     }
 }

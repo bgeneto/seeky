@@ -96,8 +96,8 @@ trait MeasurementInputs {
     fn apply_ranking(&self, document: &str) -> Result<()>;
     /// Name the provisioned reranker pack, if any.
     fn register_reranker_pack(&self, dir: Option<PathBuf>);
-    /// Load the installed OCR pack, if any.
-    fn register_ocr_pack(&self) -> Result<()>;
+    /// Load the installed or harness-named OCR pack, if any.
+    fn register_ocr_pack(&self, dir: Option<PathBuf>) -> Result<()>;
     /// Seed the measurement table when the run asked for a measured `Auto`.
     fn benchmark(&self) -> Result<()>;
 }
@@ -121,11 +121,11 @@ fn register_then_measure(inputs: &dyn MeasurementInputs, config: &RunConfig) -> 
     // harness names the provisioned reranker pack here. No pack named is a typed
     // no-op, and `ranking.rerank.enabled` decides whether it is used.
     inputs.register_reranker_pack(dev_path("SEEKY_RERANK_DIR"));
-    // A release engine reads no path override either, so an installed OCR pack
-    // is loaded through the engine's own installed-asset set; a debug build may
-    // also name one with `SEEKY_OCR_DIR` (SPEC-0009-R14, SPEC-0013-R22). No pack
-    // installed is a typed no-op.
-    inputs.register_ocr_pack()?;
+    // A release engine reads no path override either (SPEC-0009-R14,
+    // SPEC-0013-R22), so the harness forwards `SEEKY_OCR_DIR` explicitly and
+    // falls back to the engine's installed-asset set when unset. No pack is a
+    // typed no-op.
+    inputs.register_ocr_pack(dev_path("SEEKY_OCR_DIR"))?;
     if config.measured_auto {
         inputs.benchmark()?;
         // Measuring releases a resident reranker so the next load picks the
@@ -163,15 +163,16 @@ impl MeasurementInputs for BenchInputs<'_> {
         self.engine.set_reranker_pack_for_test(dir);
     }
 
-    fn register_ocr_pack(&self) -> Result<()> {
-        self.engine
-            .load_installed_ocr()
-            .map(|_installed| ())
-            .map_err(|error| {
-                Failure::engine(format!(
-                    "the installed OCR pack could not be loaded: {error}"
-                ))
-            })
+    fn register_ocr_pack(&self, dir: Option<PathBuf>) -> Result<()> {
+        let outcome = match dir {
+            Some(dir) => self.engine.set_ocr_pack_for_test(Some(dir)),
+            None => self.engine.load_installed_ocr(),
+        };
+        outcome.map(|_installed| ()).map_err(|error| {
+            Failure::engine(format!(
+                "the installed OCR pack could not be loaded: {error}"
+            ))
+        })
     }
 
     fn benchmark(&self) -> Result<()> {
@@ -627,7 +628,7 @@ mod tests {
             self.push("reranker");
         }
 
-        fn register_ocr_pack(&self) -> Result<()> {
+        fn register_ocr_pack(&self, _dir: Option<PathBuf>) -> Result<()> {
             self.push("ocr");
             Ok(())
         }

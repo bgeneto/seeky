@@ -519,8 +519,12 @@ pub(crate) fn begin_generation(
                 metric: choice.metric,
             };
             let directory = index_dir.join(format!("components/{key}"));
-            let mut writer =
-                crate::flat_vector::FlatInt8MmapWriter::open(&directory, &vector_space)?;
+            let probe = crate::flat_vector::ProbeConfig::parse(&choice.backend.config);
+            let mut writer = crate::flat_vector::FlatInt8MmapWriter::open_with_probe(
+                &directory,
+                &vector_space,
+                probe,
+            )?;
             writer.commit(seeky_core::ChangeSeq(crate::schema::read_commit_seq(conn)?))?;
         }
         components.push(id);

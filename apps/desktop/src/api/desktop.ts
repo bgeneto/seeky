@@ -116,6 +116,7 @@ export const COMMANDS = {
   installWebgpuPack: "install_webgpu_pack",
   removeWebgpuPack: "remove_webgpu_pack",
   benchmarkProviders: "benchmark_providers",
+  discardCalibration: "discard_calibration",
   installRerankerPack: "install_reranker_pack",
   removeRerankerPack: "remove_reranker_pack",
   planFirstRun: "plan_first_run",
@@ -305,6 +306,8 @@ export interface SettingsApi {
   removeWebgpuPack(): Promise<boolean>;
   /** SPEC-0012-R4, R5: run quick CPU vs WebGPU speed check and persist measurements. */
   benchmarkProviders?(): Promise<ProviderBenchmarkReport>;
+  /** ADR-0073 Decision 6: discard measurements written by onboarding calibration. */
+  discardCalibration?(): Promise<void>;
   /** WP-4.8 / D-0177: install the opt-in CPU reranker pack. */
   installRerankerPack(): Promise<boolean>;
   /** WP-4.8 / D-0177: remove the installed opt-in CPU reranker pack. */
@@ -641,6 +644,9 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       return transport.invoke<ProviderBenchmarkReport>(
         COMMANDS.benchmarkProviders,
       );
+    },
+    async discardCalibration() {
+      await transport.invoke<void>(COMMANDS.discardCalibration);
     },
     async installRerankerPack() {
       const value = await transport.invoke<unknown>(

@@ -44,7 +44,7 @@ use seeky_store::{
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -461,9 +461,23 @@ struct Inner {
     /// Single-flight guard for multi-second ONNX model loading so `engine` is
     /// only locked for nanoseconds when reading or swapping the installed slot.
     engine_load: Mutex<()>,
+    /// Monotonic generation bumped whenever `engine` is invalidated (governor
+    /// mode change, backend/policy change, calibration discard) so an in-flight
+    /// `ensure_engine` load never publishes a stale embedder into `engine`.
+    engine_load_gen: AtomicU64,
     /// Single-flight guard for `benchmark_providers` so concurrent speed tests
     /// cannot race each other or overlap session rebuilds.
     benchmark_lock: Mutex<()>,
+    /// Monotonic epoch incremented by [`Engine::discard_calibration`] so an
+    /// in-flight `benchmark_providers` run cannot persist measurements after
+    /// the user skipped calibration (ADR-0073 decision 6).
+    calibration_epoch: AtomicU64,
+    /// Pre-calibration measurement table snapshot taken at the start of
+    /// `benchmark_providers`, restored if `discard_calibration` is called.
+    calibration_snapshot: Mutex<Option<MeasurementTable>>,
+    /// Typed provisioner refusal token from the most recent first-run WebGPU
+    /// companion attempt, cleared on success (ADR-0073 decision 4).
+    webgpu_first_run_error: RwLock<Option<String>>,
     backend: Arc<Mutex<Backend>>,
     watcher: Arc<WatchManager>,
     health: Arc<Mutex<IndexHealth>>,
@@ -573,6 +587,9 @@ struct Inner {
     ocr: Arc<crate::indexing::OcrLane>,
     /// Whether OCR is enabled (`ocr.enabled`, default on per ADR-0049).
     ocr_enabled: AtomicBool,
+    /// Harness-supplied OCR pack override (`Engine::set_ocr_pack_for_test`),
+    /// checked before `SEEKY_OCR_DIR` (debug only) and `InstalledAssets`.
+    ocr_dir: RwLock<Option<PathBuf>>,
 }
 
 /// Bounded process-local LRU of query embeddings (SPEC-0002 §10.5.6).
@@ -980,11 +997,15 @@ fn ocr_engine_factory(state: &Arc<Inner>) -> crate::indexing::OcrEngineFactory {
 fn build_installed_ocr_engine(
     state: &Arc<Inner>,
 ) -> Result<Option<Arc<dyn seeky_core::OcrEngine>>> {
+    let override_dir = state.ocr_dir.read().ok().and_then(|slot| slot.clone());
     let installed_dir = state
         .db_path
         .parent()
         .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
-    let Some(dir) = seeky_infer::dev_ocr_dir_override().or(installed_dir) else {
+    let Some(dir) = override_dir
+        .or_else(seeky_infer::dev_ocr_dir_override)
+        .or(installed_dir)
+    else {
         return Ok(None);
     };
     let registry = provider_registry(state)?;
@@ -1022,19 +1043,21 @@ fn build_installed_ocr_engine(
 /// A pause or a resume changes whether the text embedder holds an indexing
 /// session at all, and full speed changes the hint both components read, so the
 /// cached text session is dropped (the next claim rebuilds it) and an installed
-/// OCR session is reloaded. Nothing here persists a mode.
+/// OCR session is released to reload lazily on the next OCR job with the
+/// updated governor hint. Nothing here persists a mode.
 fn rebuild_sessions_for_governor_mode(state: &Arc<Inner>) {
     // Only when an installed model can replace the session: a missing model must
     // not cost the app the embedder it already serves queries with, and a test
     // harness injects one that has nothing to reload from.
     if text_model_dir(state).is_ok() {
+        state.engine_load_gen.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut slot) = state.engine.lock() {
             *slot = None;
         }
         state.control.wake();
     }
     if state.ocr.active_identity().is_some() {
-        let _ = load_installed_ocr(state, true);
+        let _ = state.ocr.release_now();
     }
 }
 
@@ -1502,81 +1525,90 @@ fn ensure_engine(state: &Inner) -> Result<()> {
         .engine_load
         .lock()
         .map_err(|_| internal!("engine load lock poisoned"))?;
-    {
-        let slot = state
-            .engine
-            .lock()
-            .map_err(|_| internal!("engine lock poisoned"))?;
-        if slot.is_some() {
-            return Ok(());
+    loop {
+        {
+            let slot = state
+                .engine
+                .lock()
+                .map_err(|_| internal!("engine lock poisoned"))?;
+            if slot.is_some() {
+                return Ok(());
+            }
         }
-    }
-    let model_dir = text_model_dir(state)?;
-    let registry = provider_registry(state)?;
-    let manifest = registry.inspect_manifest(&model_dir, false)?;
-    let backend = backend_from_state(state)?;
-    let settings = state
-        .provider_settings
-        .read()
-        .map(|settings| settings.clone())
-        .unwrap_or_default();
-    let key = selection_key(manifest.manifest(), SelectionComponent::TextEmbedder);
-    let decision = session_decision_for(
-        state,
-        &registry,
-        &settings,
-        backend,
-        &key.revision,
-        &key.variant_id,
-        ComponentWorkloads::QueryAndIndexing,
-    );
-    // The text embedder serves each workload from its own session (R52), so
-    // a split selection is not a refusal here.
-    report_provider_refusals(state, &decision.refusals, &key);
-    let hint = state.control.status().governor.hint();
-    // Both workloads are selected even while paused, so the diagnostics show the
-    // measured winner; the indexing session exists only while the indexer runs
-    // (SPEC-0012-R58).
-    let paused = state.control.mode().mode == seeky_core::GovernorMode::Paused;
-    let (policy, indexing_policy) = decision.session_policies(paused);
-    let mut config = session_config_with_hint(policy, hint);
-    config.indexing_provider_policy = indexing_policy;
-    let embedder = match registry.load_text_embedder(&manifest, &config) {
-        Ok(embedder) => embedder,
-        Err(error) => {
-            // Parity-on-load rejected the installed assets (SPEC-0005-R17):
-            // the semantic capability becomes `Failed` and keeps lexical search
-            // (SPEC-0013-R17, R21).
-            report_semantic_parity(state, backend, false);
-            let error = EngineError::from(error);
-            crate::diagnostics::model_load_failed(&key.revision, &error);
-            return Err(error);
+        let load_gen = state.engine_load_gen.load(Ordering::SeqCst);
+        let model_dir = text_model_dir(state)?;
+        let registry = provider_registry(state)?;
+        let manifest = registry.inspect_manifest(&model_dir, false)?;
+        let backend = backend_from_state(state)?;
+        let settings = state
+            .provider_settings
+            .read()
+            .map(|settings| settings.clone())
+            .unwrap_or_default();
+        let key = selection_key(manifest.manifest(), SelectionComponent::TextEmbedder);
+        let decision = session_decision_for(
+            state,
+            &registry,
+            &settings,
+            backend,
+            &key.revision,
+            &key.variant_id,
+            ComponentWorkloads::QueryAndIndexing,
+        );
+        // The text embedder serves each workload from its own session (R52), so
+        // a split selection is not a refusal here.
+        report_provider_refusals(state, &decision.refusals, &key);
+        let hint = state.control.status().governor.hint();
+        // Both workloads are selected even while paused, so the diagnostics show the
+        // measured winner; the indexing session exists only while the indexer runs
+        // (SPEC-0012-R58).
+        let paused = state.control.mode().mode == seeky_core::GovernorMode::Paused;
+        let (policy, indexing_policy) = decision.session_policies(paused);
+        let mut config = session_config_with_hint(policy, hint);
+        config.indexing_provider_policy = indexing_policy;
+        let embedder = match registry.load_text_embedder(&manifest, &config) {
+            Ok(embedder) => embedder,
+            Err(error) => {
+                // Parity-on-load rejected the installed assets (SPEC-0005-R17):
+                // the semantic capability becomes `Failed` and keeps lexical search
+                // (SPEC-0013-R17, R21).
+                report_semantic_parity(state, backend, false);
+                let error = EngineError::from(error);
+                crate::diagnostics::model_load_failed(&key.revision, &error);
+                return Err(error);
+            }
+        };
+        let descriptor = embedder.descriptor().clone();
+        {
+            let mut slot = state
+                .engine
+                .lock()
+                .map_err(|_| internal!("engine lock poisoned"))?;
+            if state.engine_load_gen.load(Ordering::SeqCst) != load_gen {
+                // Governor mode or provider policy changed mid-load; do not
+                // publish the stale embedder into `state.engine`, retry with
+                // the new mode instead.
+                continue;
+            }
+            *slot = Some(embedder);
         }
-    };
-    let descriptor = embedder.descriptor().clone();
-    {
-        let mut slot = state
-            .engine
-            .lock()
-            .map_err(|_| internal!("engine lock poisoned"))?;
-        *slot = Some(embedder);
+        crate::diagnostics::model_loaded(&descriptor);
+        ensure_semantic_generation(&state.store, &descriptor, analyzer_policy(state))?;
+        // A restart with a `building` generation resumes it rather than starting
+        // over, and fills only what is still missing (SPEC-0006-R38).
+        crate::generations::resume_build(&state.store)?;
+        // Only now can a dense query be answered, so only now does the capability
+        // flip to `Ready` (one event; SPEC-0013-R18).
+        report_semantic_parity(state, backend, true);
+        // Files whose semantic job failed only because no model was loaded get a
+        // fresh run now that one is. A failed re-arm leaves them failed; it never
+        // fails the load.
+        let _ = state.scheduler.reenqueue_model_failures();
+        // Wake the lanes so backfill jobs queued by `resume_build` start right away
+        // even when there were no prior model-failure rows to re-arm.
+        state.scheduler.wake();
+        return Ok(());
     }
-    crate::diagnostics::model_loaded(&descriptor);
-    ensure_semantic_generation(&state.store, &descriptor, analyzer_policy(state))?;
-    // A restart with a `building` generation resumes it rather than starting
-    // over, and fills only what is still missing (SPEC-0006-R38).
-    crate::generations::resume_build(&state.store)?;
-    // Only now can a dense query be answered, so only now does the capability
-    // flip to `Ready` (one event; SPEC-0013-R18).
-    report_semantic_parity(state, backend, true);
-    // Files whose semantic job failed only because no model was loaded get a
-    // fresh run now that one is. A failed re-arm leaves them failed; it never
-    // fails the load.
-    let _ = state.scheduler.reenqueue_model_failures();
-    // Wake the lanes so backfill jobs queued by `resume_build` start right away
-    // even when there were no prior model-failure rows to re-arm.
-    state.scheduler.wake();
-    Ok(())
 }
 
 /// Register the provisioned reranker pack path without eagerly loading weights
@@ -1963,11 +1995,13 @@ fn installed_rerank_dir(state: &Inner) -> Option<PathBuf> {
 ///
 /// A debug build may name the pack with `SEEKY_OCR_DIR` instead of the asset set.
 fn installed_ocr_dir(state: &Inner) -> Option<PathBuf> {
+    let override_dir = state.ocr_dir.read().ok().and_then(|slot| slot.clone());
     let installed = state
         .db_path
         .parent()
         .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
-    seeky_infer::dev_ocr_dir_override()
+    override_dir
+        .or_else(seeky_infer::dev_ocr_dir_override)
         .or(installed)
         .filter(|dir| dir.join("model.json").is_file())
 }
@@ -1993,6 +2027,59 @@ fn measured_for_current_fingerprint_of(table: &MeasurementTable, workloads: &[Wo
                 .as_ref()
                 .is_none_or(|environment| environment.matches(record))
     })
+}
+
+/// Persisted provider measurement table path, matching `seeky_infer`'s
+/// `AssetCache::from_ort_cache(&cache_dir).measurements_path()`.
+fn measurements_path(cache_dir: &Path) -> PathBuf {
+    cache_dir
+        .parent()
+        .map_or_else(|| cache_dir.to_path_buf(), Path::to_path_buf)
+        .join("providers")
+        .join("measurements.json")
+}
+
+/// Read the persisted measurement table from disk; a missing or corrupt file
+/// yields an empty table at the current schema version.
+fn load_measurements_file(path: &Path) -> MeasurementTable {
+    let Ok(bytes) = std::fs::read(path) else {
+        return MeasurementTable::empty();
+    };
+    match serde_json::from_slice::<MeasurementTable>(&bytes) {
+        Ok(mut table) if table.schema_version == seeky_core::MEASUREMENT_SCHEMA_VERSION => {
+            table
+                .records
+                .retain(|record| record.schema_version == seeky_core::MEASUREMENT_SCHEMA_VERSION);
+            table
+        }
+        _ => MeasurementTable::empty(),
+    }
+}
+
+/// Write `table` atomically (temp file + rename) to `path`.
+fn save_measurements_file(path: &Path, table: &MeasurementTable) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(table)
+        .map_err(|error| internal!("serialize measurement table: {error}"))?;
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, &bytes)?;
+    std::fs::rename(&temporary, path)?;
+    Ok(())
+}
+
+/// Remove records belonging to `environment` (or every record of the current
+/// schema when no runtime environment is loaded) from `table` (ADR-0073
+/// decision 6).
+fn discard_environment_measurements(
+    table: &mut MeasurementTable,
+    environment: Option<&seeky_core::MeasurementEnvironment>,
+) {
+    table.records.retain(|record| match environment {
+        Some(env) => !env.matches(record),
+        None => record.schema_version != seeky_core::MEASUREMENT_SCHEMA_VERSION,
+    });
 }
 
 /// Split a first-run plan into the CPU set and the WebGPU companion
@@ -2545,7 +2632,11 @@ impl Engine {
             store,
             engine: engine_slot,
             engine_load: Mutex::new(()),
+            engine_load_gen: AtomicU64::new(0),
             benchmark_lock: Mutex::new(()),
+            calibration_epoch: AtomicU64::new(0),
+            calibration_snapshot: Mutex::new(None),
+            webgpu_first_run_error: RwLock::new(None),
             backend: Arc::new(Mutex::new(backend)),
             watcher,
             health,
@@ -2596,6 +2687,7 @@ impl Engine {
             model_load_last_failure,
             ocr,
             ocr_enabled: AtomicBool::new(ocr_enabled),
+            ocr_dir: RwLock::new(None),
         });
         let _ = engine_state.set(Arc::downgrade(&inner));
         // Start scheduler lanes only after `engine_state` is bound so the
@@ -2892,6 +2984,18 @@ impl Engine {
     #[must_use]
     pub fn capabilities(&self) -> ProvisionCapabilities {
         capabilities_of(&self.inner)
+    }
+
+    /// Typed provisioner refusal token from the most recent first-run WebGPU
+    /// companion attempt, or `None` when no refusal occurred or WebGPU
+    /// installed cleanly (ADR-0073 decision 4).
+    #[must_use]
+    pub fn webgpu_first_run_error(&self) -> Option<String> {
+        self.inner
+            .webgpu_first_run_error
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 
     /// The provisioner's capability value plus path-free installed coverage
@@ -3312,11 +3416,13 @@ impl Engine {
         if let Ok(mut settings) = self.inner.provider_settings.write() {
             settings.policy = Some(policy);
         }
+        self.inner.engine_load_gen.fetch_add(1, Ordering::SeqCst);
         *self
             .inner
             .engine
             .lock()
             .map_err(|_| internal!("engine lock poisoned"))? = None;
+        clear_refined_handoff(&self.inner);
         let reranker_loaded = self
             .inner
             .reranker
@@ -3329,15 +3435,18 @@ impl Engine {
         if self.inner.ocr.active_identity().is_some() {
             let _ = self.load_installed_ocr_inner(true);
         }
-        let mut status = self.status()?;
-        // SPEC-0012-R65: the status this call returns states the backend the new
-        // policy puts in force, so a read right after the change never shows the
-        // previous policy's backend. Nothing is persisted here beyond the policy
-        // itself (SPEC-0012-R12).
+        // SPEC-0012-R65: synchronize the in-memory backend slot so both the
+        // returned status and subsequent `status()` / `component_routing()`
+        // calls immediately state the backend the new policy puts in force.
+        // Nothing is persisted here beyond `providers.policy` itself
+        // (SPEC-0012-R12).
         let backend = policy_backend(&self.inner, policy);
-        status.backend = backend.label().to_ascii_lowercase();
-        status.backend_label = backend.label().to_string();
-        Ok(status)
+        *self
+            .inner
+            .backend
+            .lock()
+            .map_err(|_| internal!("backend lock poisoned"))? = backend;
+        self.status()
     }
 
     /// Run a quick CPU-vs-WebGPU speed check across installed components
@@ -3355,6 +3464,12 @@ impl Engine {
             .benchmark_lock
             .lock()
             .map_err(|_| internal!("benchmark lock poisoned"))?;
+        let epoch = self.inner.calibration_epoch.load(Ordering::SeqCst);
+        let table_path = measurements_path(&self.inner.cache_dir);
+        let pre_table = load_measurements_file(&table_path);
+        if let Ok(mut snapshot) = self.inner.calibration_snapshot.lock() {
+            *snapshot = Some(pre_table.clone());
+        }
         let embedder_dir = text_model_dir(&self.inner)?;
         let has_webgpu = self.inner.webgpu_lib.is_some()
             || provisioning(&self.inner)
@@ -3370,12 +3485,15 @@ impl Engine {
             .ok()
             .and_then(|slot| slot.clone());
         let ocr_dir = if self.ocr_enabled() {
+            let override_dir = self.inner.ocr_dir.read().ok().and_then(|slot| slot.clone());
             let installed_dir = self
                 .inner
                 .db_path
                 .parent()
                 .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
-            seeky_infer::dev_ocr_dir_override().or(installed_dir)
+            override_dir
+                .or_else(seeky_infer::dev_ocr_dir_override)
+                .or(installed_dir)
         } else {
             None
         };
@@ -3392,6 +3510,18 @@ impl Engine {
             min_improvement,
         );
         crate::diagnostics::benchmark_contended(contended);
+        if self.inner.calibration_epoch.load(Ordering::SeqCst) != epoch {
+            // The user discarded calibration while the probes were running
+            // (ADR-0073 decision 6). Restore the pre-calibration table so no
+            // record written mid-run survives on disk, and leave resident
+            // sessions on CPU.
+            let _ = save_measurements_file(&table_path, &pre_table);
+            if let Ok(mut snapshot) = self.inner.calibration_snapshot.lock() {
+                *snapshot = None;
+            }
+            drop(benchmark_guard);
+            return Ok(measured?);
+        }
         let report = measured?;
         crate::diagnostics::benchmark_report(&report);
         // Rebuild cached sessions while `benchmark_guard` still quiesces the
@@ -3416,6 +3546,58 @@ impl Engine {
         attach_benchmark_context(&mut final_report, &hardware.gpus, self.component_routing());
         drop(benchmark_guard);
         Ok(final_report)
+    }
+
+    /// Discard provider calibration measurements for this machine's current
+    /// runtime tuple and cancel any in-flight calibration so `Auto` reverts to
+    /// CPU with no lingering GPU sessions (ADR-0073 decision 6).
+    ///
+    /// # Errors
+    ///
+    /// A typed I/O or lock error if persisting the restored measurement table
+    /// fails.
+    pub fn discard_calibration(&self) -> Result<()> {
+        self.inner.calibration_epoch.fetch_add(1, Ordering::SeqCst);
+        let table_path = measurements_path(&self.inner.cache_dir);
+        let restored = self
+            .inner
+            .calibration_snapshot
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        match restored {
+            Some(snapshot) => {
+                save_measurements_file(&table_path, &snapshot)?;
+            }
+            None => {
+                let mut table = load_measurements_file(&table_path);
+                let environment = provider_registry(&self.inner)
+                    .ok()
+                    .and_then(|registry| registry.provider_measurements().environment);
+                discard_environment_measurements(&mut table, environment.as_ref());
+                save_measurements_file(&table_path, &table)?;
+            }
+        }
+        self.inner.engine_load_gen.fetch_add(1, Ordering::SeqCst);
+        *self
+            .inner
+            .engine
+            .lock()
+            .map_err(|_| internal!("engine lock poisoned"))? = None;
+        clear_refined_handoff(&self.inner);
+        let reranker_loaded = self
+            .inner
+            .reranker
+            .read()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false);
+        if reranker_loaded {
+            release_idle_reranker(&self.inner);
+        }
+        if self.inner.ocr.active_identity().is_some() {
+            let _ = self.load_installed_ocr_inner(true);
+        }
+        Ok(())
     }
 
     /// Change the provider policy from its setting string
@@ -3597,6 +3779,7 @@ impl Engine {
                 .map_err(|_| internal!("ranking config lock poisoned"))?;
             ranking.rerank.enabled = enabled;
         }
+        clear_refined_handoff(&self.inner);
         if enabled {
             // Explicit user opt-in loads the installed reranker immediately so
             // an immediate re-search after toggling the switch runs the
@@ -3933,13 +4116,34 @@ impl Engine {
         let sink = link.operation_sink(ProvisionOperation::Webgpu);
         match link.install_pack(plan, &sink) {
             Ok(_) => {
+                if let Ok(mut slot) = self.inner.webgpu_first_run_error.write() {
+                    *slot = None;
+                }
                 // Usable without a restart, exactly as a Settings install is
                 // (SPEC-0012-R39).
                 if let Ok(registry) = provider_registry(&self.inner) {
                     attach_installed_webgpu(&self.inner, &registry);
                 }
             }
-            Err(error) => log_webgpu_refusal(&error),
+            Err(error) => {
+                log_webgpu_refusal(&error);
+                let token = error.kind().as_str();
+                if let Ok(mut slot) = self.inner.webgpu_first_run_error.write() {
+                    *slot = Some(token.to_owned());
+                }
+                let reason = if token == "license_refused" {
+                    ProviderRefusal::LicenceRefused
+                } else {
+                    ProviderRefusal::NotProvisioned
+                };
+                self.inner
+                    .provider_events
+                    .emit(ProviderEvent::ProviderRefused {
+                        provider: provider_id(Backend::WebGpu),
+                        reason,
+                        scope: None,
+                    });
+            }
         }
     }
 
@@ -4178,6 +4382,7 @@ impl Engine {
             .backend
             .lock()
             .map_err(|_| internal!("backend lock poisoned"))? = backend;
+        self.inner.engine_load_gen.fetch_add(1, Ordering::SeqCst);
         *self
             .inner
             .engine
@@ -4185,6 +4390,7 @@ impl Engine {
             .map_err(|_| internal!("engine lock poisoned"))? = None;
         // A backend change can load a different model space (SPEC-0002-R44).
         self.clear_query_cache();
+        clear_refined_handoff(&self.inner);
         // SPEC-0012 §4.5: one provider-policy value stays authoritative, so the
         // v1 selector writes `providers.policy` too; a later
         // `set_provider_policy` simply overwrites it.
@@ -4203,6 +4409,18 @@ impl Engine {
                 ),
             ]))?
             .wait()?;
+        let reranker_loaded = self
+            .inner
+            .reranker
+            .read()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false);
+        if reranker_loaded {
+            release_idle_reranker(&self.inner);
+        }
+        if self.inner.ocr.active_identity().is_some() {
+            let _ = self.load_installed_ocr_inner(true);
+        }
         self.status()
     }
 
@@ -4884,6 +5102,7 @@ impl Engine {
             .ranking_config
             .write()
             .map_err(|_| internal!("ranking config lock poisoned"))? = config;
+        clear_refined_handoff(&self.inner);
         Ok(())
     }
 
@@ -4920,6 +5139,13 @@ impl Engine {
         if let Ok(mut cache) = self.inner.query_cache.lock() {
             cache.clear();
         }
+        clear_refined_handoff(&self.inner);
+    }
+
+    /// Drop every cached reranker score; hidden, for benchmark cold-cache runs.
+    #[doc(hidden)]
+    pub fn clear_rerank_cache_for_test(&self) {
+        self.inner.rerank_cache.clear();
     }
 
     /// Number of cached query embeddings; hidden, for tests and diagnostics.
@@ -5019,6 +5245,9 @@ impl Engine {
     /// ordering; `None` removes the installed instance.
     #[doc(hidden)]
     pub fn set_reranker_pack_for_test(&self, dir: Option<PathBuf>) {
+        if let Ok(mut slot) = self.inner.rerank_dir.write() {
+            *slot = dir.clone();
+        }
         match dir {
             Some(dir) => {
                 install_reranker_pack(&self.inner, crate::rerank::RerankPackConfig::new(dir));
@@ -5028,6 +5257,31 @@ impl Engine {
                     *slot = None;
                 }
             }
+        }
+    }
+
+    /// Register a provisioned OCR pack directory and reload the OCR engine
+    /// (SPEC-0009-R14).
+    ///
+    /// Hidden: internal tooling (`seeky-bench`) builds the engine in release,
+    /// where `SEEKY_OCR_DIR` is ignored, so it names the pack here instead.
+    /// `None` clears the registered override and releases any loaded OCR
+    /// engine.
+    ///
+    /// # Errors
+    ///
+    /// A typed runtime or manifest failure when the named pack cannot load.
+    #[doc(hidden)]
+    pub fn set_ocr_pack_for_test(&self, dir: Option<PathBuf>) -> Result<bool> {
+        let has_dir = dir.is_some();
+        if let Ok(mut slot) = self.inner.ocr_dir.write() {
+            *slot = dir;
+        }
+        if has_dir {
+            self.load_installed_ocr_inner(true)
+        } else {
+            self.inner.ocr.release_now();
+            Ok(false)
         }
     }
 
@@ -5145,6 +5399,7 @@ impl Engine {
         }
         // SPEC-0017-R11: the searches of the last window, before the lanes stop.
         self.inner.sessions.flush_search_summary();
+        clear_refined_handoff(&self.inner);
         // Stop the filesystem watcher and join `watch_worker` before shutting
         // down the scheduler and SQLite store so no watcher callback can touch
         // a closed store or submit jobs after teardown begins.
@@ -5188,25 +5443,41 @@ struct SessionJob {
 
 /// Upper bound on the retained `Refined` handoff (SPEC-0002-R28).
 const REFINED_HANDOFF_MAX_BYTES: usize = 6 * 1024 * 1024;
+/// Maximum age of a retained `Refined` handoff before it expires.
+const REFINED_HANDOFF_TTL_MS: i64 = 10_000;
+
+/// Whether dense retrieval can currently run for a session pass.
+fn semantic_available(inner: &Inner) -> bool {
+    if !semantic_ready(inner) {
+        return false;
+    }
+    let has_loaded_embedder = inner.engine.lock().ok().is_some_and(|slot| slot.is_some());
+    has_loaded_embedder || text_model_dir(inner).is_ok()
+}
 
 /// The identity of one retained `Refined` handoff.
 ///
 /// A slot is valid only for the generations it was computed on, the store
-/// commit sequence it saw (any committed write moves it), and the digest of the
-/// normalized request. The digest is a SHA-256: the plaintext query is never
-/// stored (SPEC-0002-R44).
+/// commit sequence it saw (any committed write moves it), the semantic
+/// availability and telemetry flags, and the digest of the normalized request.
+/// The digest is a SHA-256: the plaintext query is never stored
+/// (SPEC-0002-R44).
 #[derive(Clone, PartialEq, Eq)]
 struct RefinedHandoffKey {
     generations: Vec<seeky_core::GenerationId>,
     commit_seq: u64,
+    semantic_available: bool,
+    telemetry: bool,
     digest: String,
 }
 
 impl RefinedHandoffKey {
-    fn for_job(lease: &seeky_store::GenerationLease, job: &SessionJob) -> Self {
+    fn for_job(inner: &Inner, lease: &seeky_store::GenerationLease, job: &SessionJob) -> Self {
         Self {
             generations: lease.generations(),
             commit_seq: lease.commit_seq().0,
+            semantic_available: semantic_available(inner),
+            telemetry: job.options.search.telemetry,
             digest: refined_request_digest(
                 &job.query,
                 job.filter.as_ref(),
@@ -5221,6 +5492,7 @@ impl RefinedHandoffKey {
 struct RefinedHandoffSlot {
     key: RefinedHandoffKey,
     state: seeky_search::RefinedState,
+    stored_at_ms: i64,
 }
 
 /// Publishes a pass's `Refined` state into the engine's single slot.
@@ -5231,7 +5503,9 @@ struct SessionHandoffSink {
 
 impl seeky_search::RefinedHandoffSink for SessionHandoffSink {
     fn publish(&mut self, state: seeky_search::RefinedState) {
-        store_refined_handoff(&self.inner, self.key.clone(), state);
+        let mut key = self.key.clone();
+        key.semantic_available = semantic_available(&self.inner);
+        store_refined_handoff(&self.inner, key, state);
     }
 }
 
@@ -5308,16 +5582,21 @@ fn push_digest_field(canonical: &mut String, name: &str, value: &str) {
     canonical.push(';');
 }
 
-/// Takes the retained state when the slot still matches `key`.
+/// Takes the retained state when the slot still matches `key` and has not
+/// expired.
 ///
-/// A slot for another generation, another commit, or another request is dropped
-/// instead of compared again (SPEC-0002-R28).
+/// A slot for another generation, another commit, another request, or an
+/// expired timestamp is dropped instead of compared again (SPEC-0002-R28).
 fn take_refined_handoff(
     inner: &Inner,
     key: &RefinedHandoffKey,
 ) -> Option<seeky_search::RefinedState> {
+    let now_ms = inner.clock.read().map(|clock| clock.now_ms()).unwrap_or(0);
     let mut slot = inner.refined_handoff.lock().ok()?;
-    let matches = slot.as_ref().is_some_and(|entry| entry.key == *key);
+    let matches = slot.as_ref().is_some_and(|entry| {
+        let age_ms = now_ms.saturating_sub(entry.stored_at_ms);
+        entry.key == *key && (0..=REFINED_HANDOFF_TTL_MS).contains(&age_ms)
+    });
     if !matches {
         *slot = None;
         return None;
@@ -5331,8 +5610,13 @@ fn store_refined_handoff(inner: &Inner, key: RefinedHandoffKey, state: seeky_sea
         clear_refined_handoff(inner);
         return;
     }
+    let stored_at_ms = inner.clock.read().map(|clock| clock.now_ms()).unwrap_or(0);
     if let Ok(mut slot) = inner.refined_handoff.lock() {
-        *slot = Some(RefinedHandoffSlot { key, state });
+        *slot = Some(RefinedHandoffSlot {
+            key,
+            state,
+            stored_at_ms,
+        });
     }
 }
 
@@ -5700,7 +5984,7 @@ fn run_session_pass(
         .store
         .lease()
         .map_err(|error| SessionError::from_store(&error))?;
-    let handoff_key = RefinedHandoffKey::for_job(&lease, job);
+    let handoff_key = RefinedHandoffKey::for_job(inner, &lease, job);
     // Two-tier live search (SPEC-0002-R28): a full pass for the same normalized
     // request on the same generation and commit runs only the reranked stage
     // over the state Tier 1 already computed — no FTS5, filename, dense,
@@ -5710,6 +5994,10 @@ fn run_session_pass(
         && let Some(reranker) = installed_reranker(inner)
         && let Some(refined) = take_refined_handoff(inner, &handoff_key)
     {
+        // Release the outer guard before `run_rerank_only_pass` acquires its
+        // own inside `SessionObserver`, so `SessionObserver::emit` actually
+        // drops `control.queries` to 0 across `state.push(update)`.
+        drop(query_guard);
         return run_rerank_only_pass(inner, job, state, refined, &reranker);
     }
     // Open one short-lived snapshot to capture the filter file set and backend
@@ -5832,7 +6120,9 @@ fn run_session_pass(
         inner: Arc::clone(inner),
         key: handoff_key,
     };
-    let handoff_enabled = job.ranking.rerank.enabled && reranker.is_some();
+    let handoff_enabled = job.options.stop_after == Some(seeky_core::Emission::Refined)
+        && job.ranking.rerank.enabled
+        && reranker.is_some();
     let mut options = ProgressiveOptions {
         observer: &mut observer,
         dense: &mut dense,
@@ -7825,19 +8115,27 @@ mod tests {
             .unwrap();
         assert_eq!(status.backend, "cpu", "the explicit provider is reported");
         assert_eq!(status.backend_label, "CPU");
+        let after_cpu = engine.status().unwrap();
+        assert_eq!(after_cpu.backend, "cpu");
+        assert_eq!(after_cpu.backend_label, "CPU");
 
         let status = engine
             .set_provider_policy(ProviderPolicy::Explicit(ProviderKind::WebGpu))
             .unwrap();
         assert_eq!(status.backend, "webgpu");
+        let after_webgpu = engine.status().unwrap();
+        assert_eq!(after_webgpu.backend, "webgpu");
+        assert_eq!(after_webgpu.backend_label, "WebGPU");
 
-        // `Auto` with nothing measured resolves to CPU, and the status says so
-        // instead of repeating `webgpu` from the previous policy.
+        // `Auto` with nothing measured resolves to CPU, and both the returned
+        // status and subsequent `status()` calls say so instead of repeating
+        // `webgpu` from the previous policy.
         let status = engine.set_provider_policy(ProviderPolicy::Auto).unwrap();
         assert_eq!(status.backend, "cpu");
         assert_eq!(status.backend_label, "CPU");
-        // The v1 selector itself is untouched: this call writes only the policy.
-        assert_eq!(engine.status().unwrap().backend_label, "Auto");
+        let after_auto = engine.status().unwrap();
+        assert_eq!(after_auto.backend, "cpu");
+        assert_eq!(after_auto.backend_label, "CPU");
 
         engine.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -8263,5 +8561,432 @@ mod tests {
         assert_eq!(engine.inner.rerank_cost.get(), None);
         engine.shutdown().expect("shutdown");
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn set_reranker_pack_for_test_populates_rerank_dir_for_routing_and_benchmark() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        let dir = scratch_dir("reranker-pack-for-test");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        engine.set_reranking_enabled(true).unwrap();
+
+        let pack = dir.join("rerank-pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("model.json"), "{}").unwrap();
+
+        engine.set_reranker_pack_for_test(Some(pack.clone()));
+        assert_eq!(installed_rerank_dir(&engine.inner), Some(pack));
+        let routing = engine.component_routing();
+        assert_eq!(routing[2].role, seeky_core::ComponentRole::Reranking);
+        assert_eq!(routing[2].status, seeky_core::ComponentStatus::Ready);
+
+        engine.set_reranker_pack_for_test(None);
+        assert_eq!(installed_rerank_dir(&engine.inner), None);
+        let routing_after = engine.component_routing();
+        assert_eq!(
+            routing_after[2].status,
+            seeky_core::ComponentStatus::NotInstalled
+        );
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_ocr_pack_for_test_registers_ocr_dir_without_debug_env_override() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        let dir = scratch_dir("ocr-pack-for-test");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        engine.set_ocr_enabled(true).unwrap();
+
+        let pack = dir.join("ocr-pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("model.json"), "{}").unwrap();
+
+        // Loading the placeholder manifest fails, but the override directory is
+        // persisted before loading so routing and benchmark_providers see it
+        // even in release builds where `SEEKY_OCR_DIR` is ignored.
+        let _ = engine.set_ocr_pack_for_test(Some(pack.clone()));
+        assert_eq!(installed_ocr_dir(&engine.inner), Some(pack));
+        let routing = engine.component_routing();
+        assert_eq!(routing[3].role, seeky_core::ComponentRole::Ocr);
+        assert_eq!(routing[3].status, seeky_core::ComponentStatus::Ready);
+
+        assert!(!engine.set_ocr_pack_for_test(None).expect("clear ocr pack"));
+        assert!(engine.inner.ocr_dir.read().expect("ocr_dir").is_none());
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0012-R65: `set_provider_policy` updates `self.inner.backend` so a
+    // subsequent `status()` call observes the new backend without waiting for a
+    // session load.
+    #[test]
+    fn set_provider_policy_updates_stored_backend_for_subsequent_status() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        let dir = scratch_dir("policy-updates-stored-backend");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+
+        let returned = engine
+            .set_provider_policy(ProviderPolicy::Explicit(ProviderKind::WebGpu))
+            .unwrap();
+        assert_eq!(returned.backend, "webgpu");
+        let subsequent = engine.status().unwrap();
+        assert_eq!(subsequent.backend, "webgpu");
+        assert_eq!(subsequent.backend_label, "WebGPU");
+
+        let returned = engine
+            .set_provider_policy(ProviderPolicy::Explicit(ProviderKind::Cpu))
+            .unwrap();
+        assert_eq!(returned.backend, "cpu");
+        let subsequent = engine.status().unwrap();
+        assert_eq!(subsequent.backend, "cpu");
+        assert_eq!(subsequent.backend_label, "CPU");
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // `select_backend` releases any resident reranker just as
+    // `set_provider_policy` does so no session lingers on the old provider.
+    #[test]
+    fn select_backend_releases_resident_reranker() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        struct DummyReranker {
+            descriptor: seeky_core::ActiveModelDescriptor,
+        }
+        impl seeky_core::CrossEncoderReranker for DummyReranker {
+            fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+                &self.descriptor
+            }
+            fn score_pairs(
+                &self,
+                _query: &str,
+                passages: &[&str],
+                _options: seeky_core::RerankOptions,
+                _cancel: &seeky_core::CancelToken,
+            ) -> std::result::Result<Vec<f32>, seeky_core::InferError> {
+                Ok(vec![0.5; passages.len()])
+            }
+        }
+
+        let dir = scratch_dir("select-backend-releases-reranker");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        engine.set_reranker_for_test(Some(Arc::new(DummyReranker {
+            descriptor: seeky_core::ActiveModelDescriptor {
+                role: seeky_core::ModelRole::Rerank,
+                id: "rerank/fixture".to_string(),
+                revision: "r1".to_string(),
+                component: "text".to_string(),
+                modality: seeky_core::Modality::Text,
+                variant_id: "fp32-cpu".to_string(),
+                precision: seeky_core::Precision::Fp32,
+                provider: ProviderKind::Cpu,
+                dimension: None,
+                space_id: None,
+                parity_group: None,
+                tokenizer_revision: Some("tok-v1".to_string()),
+                preprocessing: "tok-v1".to_string(),
+                sha256: "b".repeat(64),
+            },
+        })));
+        assert!(engine.inner.reranker.read().expect("reranker").is_some());
+
+        let status = engine.set_backend(Backend::WebGpu).unwrap();
+        assert_eq!(status.backend, "webgpu");
+        assert!(
+            engine.inner.reranker.read().expect("reranker").is_none(),
+            "select_backend must release any resident reranker"
+        );
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ADR-0073 decision 6: `discard_calibration` advances the epoch, removes
+    // current-fingerprint measurements (or restores a pre-calibration snapshot),
+    // and clears resident sessions so `Auto` stays on CPU.
+    #[test]
+    fn discard_calibration_removes_current_fingerprint_measurements() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        // Pure environment-filtering check: current-fingerprint records are
+        // removed while records from another runtime/device stay intact.
+        let current = seeky_core::MeasurementEnvironment::new("1.22.0", "windows-x86_64");
+        let mut table = MeasurementTable {
+            records: vec![
+                measurement(Workload::Query, "1.22.0", "windows-x86_64"),
+                measurement(Workload::Indexing, "1.22.0", "windows-x86_64"),
+                measurement(Workload::Query, "1.21.0", "windows-x86_64"),
+                measurement(Workload::Query, "1.22.0", "linux-x86_64"),
+            ],
+            ..MeasurementTable::empty()
+        };
+        discard_environment_measurements(&mut table, Some(&current));
+        assert_eq!(table.records.len(), 2);
+        assert!(
+            table.records.iter().all(|record| !current.matches(record)),
+            "all current-fingerprint records must be removed"
+        );
+
+        // Engine-level discard: writes cleared measurements.json, increments
+        // calibration_epoch, and restores a snapshot when one was recorded.
+        let dir = scratch_dir("discard-calibration");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        let path = measurements_path(&engine.inner.cache_dir);
+        let seeded = MeasurementTable {
+            records: vec![measurement(Workload::Query, "1.22.0", "windows-x86_64")],
+            ..MeasurementTable::empty()
+        };
+        save_measurements_file(&path, &seeded).unwrap();
+        assert_eq!(load_measurements_file(&path).records.len(), 1);
+
+        let epoch_before = engine.inner.calibration_epoch.load(Ordering::SeqCst);
+        engine.discard_calibration().unwrap();
+        assert_eq!(
+            engine.inner.calibration_epoch.load(Ordering::SeqCst),
+            epoch_before + 1
+        );
+        assert!(
+            load_measurements_file(&path).records.is_empty(),
+            "discard_calibration removes current-schema measurements from disk"
+        );
+
+        // Snapshot restoration path: a pre-calibration table is restored over
+        // records written during an in-flight calibration run.
+        let pre_snapshot = MeasurementTable {
+            records: vec![measurement(Workload::Query, "1.21.0", "other-host")],
+            ..MeasurementTable::empty()
+        };
+        *engine.inner.calibration_snapshot.lock().unwrap() = Some(pre_snapshot.clone());
+        save_measurements_file(&path, &seeded).unwrap();
+        engine.discard_calibration().unwrap();
+        assert_eq!(load_measurements_file(&path).records, pre_snapshot.records);
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refined_handoff_respects_semantic_availability_telemetry_and_clear() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        struct StubReranker {
+            descriptor: seeky_core::ActiveModelDescriptor,
+        }
+        impl seeky_core::CrossEncoderReranker for StubReranker {
+            fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+                &self.descriptor
+            }
+            fn score_pairs(
+                &self,
+                _query: &str,
+                passages: &[&str],
+                _options: seeky_core::RerankOptions,
+                _cancel: &seeky_core::CancelToken,
+            ) -> std::result::Result<Vec<f32>, seeky_core::InferError> {
+                Ok(vec![0.5; passages.len()])
+            }
+        }
+        fn drain_session(session: &SearchSession) {
+            loop {
+                match session.next() {
+                    crate::session::SearchPoll::Finished(_) => break,
+                    crate::session::SearchPoll::Update(_) | crate::session::SearchPoll::Timeout => {
+                    }
+                }
+            }
+        }
+
+        let dir = scratch_dir("refined-handoff-hardening");
+        let root = dir.join("docs");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("alpha.txt"), "needle in the haystack").unwrap();
+
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        let clock = Arc::new(crate::indexing::FakeClock::new(100_000));
+        engine.set_clock_for_test(clock.clone());
+        engine.index_path(&root).unwrap();
+
+        let mut ranking = engine.ranking_config();
+        ranking.rerank.enabled = true;
+        ranking.rerank.documents = 10;
+        ranking.rerank.passages_per_document = 1;
+        ranking.rerank.max_pairs = 10;
+        ranking.rerank.micro_batch = 1;
+        ranking.rerank.latency_budget_ms = Some(10_000);
+        ranking.rerank.skip_margin = None;
+        engine.set_ranking_config(ranking.clone()).unwrap();
+
+        let reranker: Arc<dyn seeky_core::CrossEncoderReranker> = Arc::new(StubReranker {
+            descriptor: seeky_core::ActiveModelDescriptor {
+                role: seeky_core::ModelRole::Rerank,
+                id: "rerank/fixture".to_string(),
+                revision: "r1".to_string(),
+                component: "text".to_string(),
+                modality: seeky_core::Modality::Text,
+                variant_id: "fp32-cpu".to_string(),
+                precision: seeky_core::Precision::Fp32,
+                provider: ProviderKind::Cpu,
+                dimension: None,
+                space_id: None,
+                parity_group: None,
+                tokenizer_revision: Some("tok-v1".to_string()),
+                preprocessing: "tok-v1".to_string(),
+                sha256: "c".repeat(64),
+            },
+        });
+        engine.set_reranker_for_test(Some(Arc::clone(&reranker)));
+
+        let request = SearchRequest {
+            query: "needle".into(),
+            limit: Some(5),
+        };
+        let populate_tier1 = |telemetry: bool| {
+            let options = SearchSessionOptions {
+                search: SearchOptions {
+                    telemetry,
+                    ..SearchOptions::default()
+                },
+                stop_after: Some(seeky_core::Emission::Refined),
+                ..SearchSessionOptions::default()
+            };
+            let session = engine.start_search(&request, &options).unwrap();
+            drain_session(&session);
+        };
+
+        // 1. A full pass (`stop_after: None`) must NOT populate the handoff slot.
+        let full_session = engine
+            .start_search(&request, &SearchSessionOptions::default())
+            .unwrap();
+        drain_session(&full_session);
+        assert!(
+            engine.inner.refined_handoff.lock().unwrap().is_none(),
+            "full pass must not populate refined_handoff"
+        );
+
+        // 2. Tier 1 populates the slot; a telemetry mismatch must miss and drop it.
+        populate_tier1(false);
+        let stored_key = engine
+            .inner
+            .refined_handoff
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("tier 1 must populate refined_handoff")
+            .key
+            .clone();
+        assert!(!stored_key.semantic_available);
+        assert!(!stored_key.telemetry);
+
+        let mut telemetry_mismatch = stored_key.clone();
+        telemetry_mismatch.telemetry = true;
+        assert!(
+            take_refined_handoff(&engine.inner, &telemetry_mismatch).is_none(),
+            "handoff must not match when telemetry flag differs"
+        );
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        // 3. Semantic availability mismatch must miss and drop the slot.
+        populate_tier1(false);
+        let mut semantic_mismatch = stored_key.clone();
+        semantic_mismatch.semantic_available = true;
+        assert!(
+            take_refined_handoff(&engine.inner, &semantic_mismatch).is_none(),
+            "handoff must not match when semantic_available differs"
+        );
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        // 4. Advancing the clock past REFINED_HANDOFF_TTL_MS expires the slot.
+        populate_tier1(false);
+        clock.advance(REFINED_HANDOFF_TTL_MS + 1);
+        assert!(
+            take_refined_handoff(&engine.inner, &stored_key).is_none(),
+            "expired handoff must be dropped"
+        );
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        // 5. Explicit invalidation entry points clear the handoff slot.
+        populate_tier1(false);
+        engine.clear_query_cache();
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        populate_tier1(false);
+        engine.set_ranking_config(ranking).unwrap();
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        populate_tier1(false);
+        engine.set_reranking_enabled(false).unwrap();
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+        engine.set_reranking_enabled(true).unwrap();
+        engine.set_reranker_for_test(Some(Arc::clone(&reranker)));
+
+        populate_tier1(false);
+        engine.set_provider_policy(ProviderPolicy::Auto).unwrap();
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+        engine.set_reranker_for_test(Some(Arc::clone(&reranker)));
+
+        populate_tier1(false);
+        engine.discard_calibration().unwrap();
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+        engine.set_reranker_for_test(Some(Arc::clone(&reranker)));
+
+        populate_tier1(false);
+        engine.set_backend(Backend::Cpu).unwrap();
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

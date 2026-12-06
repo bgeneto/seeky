@@ -95,7 +95,8 @@ impl Default for SchedulerConfig {
 struct VacuumState {
     /// Clock time of the last vacuum batch, `None` before the first.
     last_ms: Option<i64>,
-    /// The last batch left free pages, so the next idle tick re-arms.
+    /// The last batch made progress and left free pages, so re-arm at
+    /// `vacuum_interval_ms` instead of the regular idle interval.
     retry: bool,
 }
 
@@ -2031,19 +2032,38 @@ fn cache_sweep_tick(inner: &Arc<Inner>) {
 
 /// Whether a bounded idle vacuum batch is due (SPEC-0007-R54).
 ///
-/// Due immediately when the last batch left free pages, and otherwise once per
-/// `interval_ms`, so removing a root reclaims its pages over a few idle ticks
-/// instead of waiting for the next hourly cache sweep.
-fn vacuum_due(state: &VacuumState, now_ms: i64, interval_ms: i64) -> bool {
-    state.retry
-        || state
-            .last_ms
-            .is_none_or(|last| now_ms.saturating_sub(last) >= interval_ms)
+/// While the previous batch made progress and left free pages (`retry`), the
+/// next batch waits `retry_interval_ms` (`vacuum_interval_ms`, 30 s) so
+/// removing a root reclaims its pages over a few idle ticks without spinning
+/// at the lane poll rate. Otherwise it checks on the regular
+/// `idle_interval_ms` (`cache_sweep_interval_ms`, 1 h) cadence.
+fn vacuum_due(
+    state: &VacuumState,
+    now_ms: i64,
+    retry_interval_ms: i64,
+    idle_interval_ms: i64,
+) -> bool {
+    let interval_ms = if state.retry {
+        retry_interval_ms
+    } else {
+        idle_interval_ms.max(retry_interval_ms)
+    };
+    state
+        .last_ms
+        .is_none_or(|last| now_ms.saturating_sub(last) >= interval_ms)
+}
+
+/// Re-arm the fast idle-vacuum cadence only when freelist pages remain and the
+/// batch actually reclaimed at least one page. If pages are pinned or
+/// unreclaimable (`remaining >= before`), stop retrying until the next regular
+/// idle interval.
+fn vacuum_should_retry(before: u64, remaining: u64) -> bool {
+    remaining > 0 && remaining < before
 }
 
 /// Release one bounded batch of freelist pages while the semantic lane is idle
-/// and no walk or query runs, and keep the tick armed while pages remain
-/// (SPEC-0007-R54).
+/// and no walk or query runs, and keep the tick armed at `vacuum_interval_ms`
+/// while pages remain and vacuum makes progress (SPEC-0007-R54).
 fn vacuum_tick(inner: &Arc<Inner>) {
     if !idle_vacuum_allowed(
         inner.control.is_stopping(),
@@ -2057,9 +2077,26 @@ fn vacuum_tick(inner: &Arc<Inner>) {
         let Ok(state) = inner.vacuum.lock() else {
             return;
         };
-        if !vacuum_due(&state, now_ms, inner.config.vacuum_interval_ms) {
+        if !vacuum_due(
+            &state,
+            now_ms,
+            inner.config.vacuum_interval_ms,
+            inner.config.cache_sweep_interval_ms,
+        ) {
             return;
         }
+    }
+    let before = inner
+        .store
+        .read()
+        .and_then(|snapshot| snapshot.freelist_pages())
+        .unwrap_or(0);
+    if before == 0 {
+        if let Ok(mut state) = inner.vacuum.lock() {
+            state.last_ms = Some(now_ms);
+            state.retry = false;
+        }
+        return;
     }
     let submitted = inner
         .store
@@ -2070,10 +2107,15 @@ fn vacuum_tick(inner: &Arc<Inner>) {
         .and_then(seeky_store::Pending::wait);
     if let Err(error) = submitted {
         tracing::debug!(error = ?error, "idle vacuum batch failed");
+        if let Ok(mut state) = inner.vacuum.lock() {
+            state.last_ms = Some(now_ms);
+            state.retry = false;
+        }
         return;
     }
-    // Re-arm while the freelist stays non-empty; each batch shrinks the file,
-    // and the interval keeps the writer available for real work in between.
+    // Re-arm at `vacuum_interval_ms` while the freelist stays non-empty and
+    // each batch shrinks it; zero progress (pinned pages) falls back to the
+    // regular idle interval instead of spinning.
     let remaining = inner
         .store
         .read()
@@ -2081,7 +2123,7 @@ fn vacuum_tick(inner: &Arc<Inner>) {
         .unwrap_or(0);
     if let Ok(mut state) = inner.vacuum.lock() {
         state.last_ms = Some(now_ms);
-        state.retry = remaining > 0;
+        state.retry = vacuum_should_retry(before, remaining);
     }
 }
 
@@ -2681,6 +2723,67 @@ mod tests {
         assert!(!idle_vacuum_allowed(true, false, false));
         assert!(!idle_vacuum_allowed(false, true, false));
         assert!(!idle_vacuum_allowed(false, false, true));
+    }
+
+    #[test]
+    fn vacuum_due_respects_interval_while_retrying_and_stops_on_zero_progress() {
+        // SPEC-0007-R54: retrying still obeys vacuum_interval_ms instead of
+        // spinning at the 50 ms lane poll rate, and zero progress clears retry.
+        let retry_interval_ms = 30_000;
+        let idle_interval_ms = 3_600_000;
+
+        let initial = VacuumState::default();
+        assert!(vacuum_due(
+            &initial,
+            1_000,
+            retry_interval_ms,
+            idle_interval_ms
+        ));
+
+        let retrying = VacuumState {
+            last_ms: Some(1_000),
+            retry: true,
+        };
+        assert!(!vacuum_due(
+            &retrying,
+            1_050,
+            retry_interval_ms,
+            idle_interval_ms
+        ));
+        assert!(!vacuum_due(
+            &retrying,
+            30_999,
+            retry_interval_ms,
+            idle_interval_ms
+        ));
+        assert!(vacuum_due(
+            &retrying,
+            31_000,
+            retry_interval_ms,
+            idle_interval_ms
+        ));
+
+        let idle = VacuumState {
+            last_ms: Some(1_000),
+            retry: false,
+        };
+        assert!(!vacuum_due(
+            &idle,
+            31_000,
+            retry_interval_ms,
+            idle_interval_ms
+        ));
+        assert!(vacuum_due(
+            &idle,
+            3_601_000,
+            retry_interval_ms,
+            idle_interval_ms
+        ));
+
+        assert!(vacuum_should_retry(500, 200));
+        assert!(!vacuum_should_retry(500, 0));
+        assert!(!vacuum_should_retry(500, 500));
+        assert!(!vacuum_should_retry(500, 600));
     }
     use std::time::{Duration, Instant};
 

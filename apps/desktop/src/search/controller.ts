@@ -356,7 +356,11 @@ export function createSearchController(
       stopAfter,
       nowMs(),
     );
-    publish(submitSearch(state, text, filters));
+    publish(
+      submitSearch(state, text, filters, {
+        stageFloor: adoption.stageFloor ?? null,
+      }),
+    );
     commit({ type: "admitted", mode, sessionId: null, query: text, filters });
     const args: StartSearchRequest = {
       query: text,
@@ -627,7 +631,6 @@ export function createSearchController(
     },
     inputDraft(draft, kind = "typing") {
       if (stopped) return;
-      clearLiveTimers();
       publish(setDraft(state, draft));
       const filter = currentDraftFilterOrNull();
       commit({
@@ -643,9 +646,9 @@ export function createSearchController(
         nowMs: nowMs(),
       });
       liveState = planned.state;
+      if (planned.intent.kind === "none") return;
+      clearLiveTimers();
       switch (planned.intent.kind) {
-        case "none":
-          return;
         case "cancel":
           void cancel();
           return;

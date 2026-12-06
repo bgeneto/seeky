@@ -10,10 +10,7 @@ import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider";
 import type { MessageKey } from "../i18n/messages.ts";
 import { DownloadProgress } from "../provisioning/DownloadProgress.tsx";
-import type {
-  BenchmarkComponentChip,
-  BenchmarkRoutingLine,
-} from "../settings/providers.ts";
+import type { BenchmarkRoutingLine } from "../settings/providers.ts";
 import {
   SEARCH_TIPS,
   calibrateView,
@@ -39,6 +36,8 @@ export type OnboardingProps = {
   };
   /** Start the speed check; Skip, Back, Next, and Close stay available. */
   onCalibrate(): void;
+  /** Discard calibration measurements when the user skips (ADR-0073 Decision 6). */
+  onSkipCalibration?: () => void;
   onDownload(): void;
   onAddFolder(): void;
   /** Close the tour; it does not open by itself again. */
@@ -53,6 +52,7 @@ export function Onboarding({
   calibrate,
   benchmark,
   onCalibrate,
+  onSkipCalibration,
   onDownload,
   onAddFolder,
   onClose,
@@ -63,8 +63,10 @@ export function Onboarding({
   const dialogRef = useRef<HTMLDivElement>(null);
   const nextRef = useRef<HTMLButtonElement>(null);
   // The steps of this host's tour: `calibrate` only when it can calibrate
-  // (ADR-0073), so a CPU-only machine walks four steps, not five.
-  const steps = onboardingSteps(calibrate);
+  // (ADR-0073), so a CPU-only machine walks four steps, not five. Keep
+  // `calibrate` in the list while currently on it so completing calibration
+  // (which flips `calibrate` to false) never shrinks `steps` mid-step.
+  const steps = onboardingSteps(calibrate || step === "calibrate");
   const index = Math.max(0, steps.indexOf(step));
   const last = index === steps.length - 1;
   // D3: the check starts by itself on entering, once. Skip, Back, Next, and
@@ -123,51 +125,29 @@ export function Onboarding({
   }
 
   /**
-   * Skip (use CPU): advance without measuring. Nothing is written, so `Auto`
-   * keeps its choice and Settings can still run the check later (P1).
+   * Skip (use CPU): discard calibration measurements and advance to the next
+   * step so Auto stays on CPU until the user runs a check in Settings
+   * (ADR-0073 Decision 6, P1).
    */
   function skipCalibration() {
+    onSkipCalibration?.();
     setStep(steps[index + 1]);
   }
 
-  /** The per-role line, formatted exactly as the Settings speed test does. */
+  /**
+   * Capability-level per-role line for onboarding (ADR-0073 Decision 8,
+   * Vision §5.2): role label and chosen target (CPU/GPU) or status, without
+   * model identifiers, percentage speedups, or GPU device indices.
+   */
   function routingLineText(line: BenchmarkRoutingLine): string {
     const role = t(line.roleKey);
-    const speed =
-      line.speedChip === null ? "" : ` · ${chipText(line.speedChip)}`;
-    if (line.target !== null) {
-      return (
-        (line.modelId !== null
-          ? t("settings.benchmark.routingActive", {
-              role,
-              model: line.modelId,
-              target: line.target,
-            })
-          : t("settings.benchmark.routingActiveNoModel", {
-              role,
-              target: line.target,
-            })) + speed
-      );
-    }
-    return (
-      (line.modelId !== null
-        ? t("settings.benchmark.routingInactive", {
-            role,
-            model: line.modelId,
-            status: t(line.statusKey),
-          })
-        : t("settings.benchmark.routingInactiveNoModel", {
-            role,
-            status: t(line.statusKey),
-          })) + speed
-    );
-  }
-
-  function chipText(chip: BenchmarkComponentChip): string {
-    const name = t(chip.nameKey);
-    return chip.pct !== undefined
-      ? t(chip.statusKey, { name, pct: chip.pct })
-      : t(chip.statusKey, { name });
+    const value =
+      line.target === null
+        ? t(line.statusKey)
+        : line.target === "CPU"
+          ? t("search.tour.calibrate.targetCpu")
+          : t("search.tour.calibrate.targetGpu");
+    return t("search.tour.calibrate.roleLine", { role, value });
   }
 
   return (
@@ -263,6 +243,24 @@ export function Onboarding({
                     <span className="muted">{i18n.bytes(download.total)}</span>
                   )}
                 </div>
+                {!download.busy &&
+                  download.webgpuBytes !== null &&
+                  download.webgpuBytes > 0 && (
+                    <ul className="download-breakdown">
+                      <li>
+                        <span>{t("search.tour.download.itemCore")}</span>
+                        <span className="muted">
+                          {i18n.bytes(download.coreBytes)}
+                        </span>
+                      </li>
+                      <li>
+                        <span>{t("search.tour.download.itemWebgpu")}</span>
+                        <span className="muted">
+                          {i18n.bytes(download.webgpuBytes)}
+                        </span>
+                      </li>
+                    </ul>
+                  )}
                 {download.busy && (
                   <DownloadProgress
                     label={t("search.tour.download.what")}
@@ -322,13 +320,6 @@ export function Onboarding({
             {calibrateState.phase === "done" && (
               <div className="calibrate-summary">
                 <strong>{t("search.tour.calibrate.summaryTitle")}</strong>
-                {calibrateState.gpu !== null && (
-                  <p className="muted">
-                    {t("settings.benchmark.gpuTested", {
-                      gpu: calibrateState.gpu,
-                    })}
-                  </p>
-                )}
                 <ul className="benchmark-routing-list">
                   {calibrateState.lines.map((line) => (
                     <li key={line.role} className="muted">
@@ -338,13 +329,15 @@ export function Onboarding({
                 </ul>
               </div>
             )}
-            <button
-              type="button"
-              className="secondary"
-              onClick={skipCalibration}
-            >
-              {t("search.tour.calibrate.skip")}
-            </button>
+            {calibrateState.phase !== "done" && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={skipCalibration}
+              >
+                {t("search.tour.calibrate.skip")}
+              </button>
+            )}
             <p className="muted">{t("search.tour.calibrate.note")}</p>
           </div>
         )}

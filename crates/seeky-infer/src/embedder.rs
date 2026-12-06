@@ -586,9 +586,10 @@ impl TextEmbedder for OrtTextEmbedder {
             return Some((MICRO_BATCH_SIZE, MICRO_BATCH_TOKENS));
         }
         // An accelerator may fill ADR-0056 decision 1's window instead of the
-        // CPU micro-batch. The governor still caps it: its hint is broken down
-        // into micro-batches by `plan_batches`, and the soft-band scale narrows
-        // it under memory pressure.
+        // CPU micro-batch. Return the static hardware/shape capability ceiling
+        // directly; clamping by mutable `self.caps` (which `apply_governor_hint`
+        // overwrites with the scaled batch) would create an irreversible
+        // downward ratchet under memory pressure or `crawl_mode`.
         let max_passages = match &self.shape_mode {
             ShapeMode::StaticBuckets { batch_sizes, .. } => batch_sizes
                 .iter()
@@ -598,11 +599,7 @@ impl TextEmbedder for OrtTextEmbedder {
                 .min(ACCELERATOR_WINDOW_PASSAGES),
             _ => ACCELERATOR_WINDOW_PASSAGES,
         };
-        let caps = self.caps.lock().map(|caps| *caps).unwrap_or_default();
-        Some((
-            max_passages.min(caps.max_batch_size.max(1)),
-            ACCELERATOR_WINDOW_TOKENS.min(caps.max_batch_tokens.max(1)),
-        ))
+        Some((max_passages, ACCELERATOR_WINDOW_TOKENS))
     }
 
     fn dimension(&self) -> u32 {
@@ -1818,5 +1815,77 @@ mod tests {
         // Back on AC: the next permission reaches the live session.
         embedder.refresh_indexing_power_permission(&|| true);
         assert_eq!(*rebuilt_log.lock().expect("lock"), vec![false, true]);
+    }
+
+    // ADR-0056, plan S2.1 (A7): `recommended_indexing_batch` reports the static
+    // hardware/shape capability ceiling and must not ratchet downward when
+    // `apply_governor_hint` writes pressure-scaled limits into `self.caps`.
+    #[test]
+    fn recommended_indexing_batch_does_not_ratchet_down_under_repeated_pressure_hints() {
+        let (mut embedder, _) = embedder_with_rebuild_provider(
+            &base_manifest_json(),
+            ProviderKind::WebGpu,
+            Box::new(FakeRunner::embedding(
+                ProviderKind::WebGpu,
+                Workload::Query,
+                8,
+            )),
+            Box::new(FakeRunner::embedding(
+                ProviderKind::WebGpu,
+                Workload::Indexing,
+                8,
+            )),
+            BatchCaps::default(),
+            Arc::new(|_| {
+                Ok(Box::new(FakeRunner::embedding(
+                    ProviderKind::WebGpu,
+                    Workload::Indexing,
+                    8,
+                )))
+            }),
+        );
+
+        // Fresh WebGPU session is not capped at the CPU default BatchCaps (32, 8192).
+        assert_eq!(
+            embedder.recommended_indexing_batch(),
+            Some((ACCELERATOR_WINDOW_PASSAGES, ACCELERATOR_WINDOW_TOKENS))
+        );
+
+        // Repeated pressure hints update `self.caps` for `plan_batches`, but never
+        // shrink the capability ceiling reported to the governor/lane.
+        for (passages, tokens) in [(8, 1024), (1, 512)] {
+            embedder
+                .apply_governor_hint(GovernorHint {
+                    indexing_threads: 1,
+                    indexing_max_batch_size: passages,
+                    indexing_max_batch_tokens: tokens,
+                    allow_discrete_gpu: true,
+                })
+                .expect("pressure hint");
+            let caps = *embedder.caps.lock().expect("caps");
+            assert_eq!(caps.max_batch_size, passages);
+            assert_eq!(caps.max_batch_tokens, tokens);
+            assert_eq!(
+                embedder.recommended_indexing_batch(),
+                Some((ACCELERATOR_WINDOW_PASSAGES, ACCELERATOR_WINDOW_TOKENS))
+            );
+        }
+
+        // Static bucket ceiling is preserved without ratcheting under pressure.
+        embedder.shape_mode = ShapeMode::StaticBuckets {
+            batch_sizes: vec![1, 16, 64],
+            seq_lengths: vec![128, 512],
+        };
+        assert_eq!(
+            embedder.recommended_indexing_batch(),
+            Some((64, ACCELERATOR_WINDOW_TOKENS))
+        );
+
+        // CPU embedder keeps ADR-0056's micro-batch recommendation unchanged.
+        let (cpu_embedder, _) = base();
+        assert_eq!(
+            cpu_embedder.recommended_indexing_batch(),
+            Some((MICRO_BATCH_SIZE, MICRO_BATCH_TOKENS))
+        );
     }
 }

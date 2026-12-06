@@ -56,7 +56,7 @@ fn store_writes_only_under_data_dir() -> TestResult {
     assert!(test_dir.data_dir().join("seeky.db").exists());
     assert!(test_dir.data_dir().join("index").is_dir());
     assert!(test_dir.data_dir().join("index/components").is_dir());
-    assert!(test_dir.data_dir().join("quarantine").is_dir());
+    assert!(!test_dir.data_dir().join("quarantine").exists());
     Ok(())
 }
 

@@ -2829,6 +2829,24 @@ body.resizing {
   font-size: 13px;
 }
 
+.download-breakdown {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--color-border);
+  list-style: none;
+  font-size: 12px;
+}
+
+.download-breakdown li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--color-muted);
+}
+
 .download-done {
   display: flex;
   align-items: center;
