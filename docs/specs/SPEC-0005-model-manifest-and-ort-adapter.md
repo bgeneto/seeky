@@ -1349,9 +1349,9 @@ offline with `pytest`.
 | `test_screen_cache_key_and_reuse`, `test_screen_emits_valid_spec0003_trec_run` | pytest | R29 |
 | `bakeoff_screen_writes_pareto_and_summary`, `bakeoff_deploy_writes_cost_table`, `bakeoff_confirm_enforces_test_guard` | integration (`seeky-bench`) | R30 |
 | `indexing_session_release_rebuilds_lazily`, `indexing_session_rebuild_keeps_provider_and_spec`, `query_session_survives_indexing_release`, `release_during_an_active_batch_defers_until_the_run_returns`, `default_indexing_session_release_is_a_noop` | unit / concurrency | R31 |
-| `arena_shrinkage_run_error_disables_shrink_and_keeps_primary_provider` | R32 (v1.5) |
-| `lazy_indexing_rebuild_honors_battery_accelerator_policy` | R34 (v1.5) |
-| `optimized.onnx` written once per variant + inspection | R33 (v1.5) |
+| `arena_shrinkage_run_error_disables_shrink_and_keeps_primary_provider` | unit | R32 (v1.5) |
+| `lazy_indexing_rebuild_honors_battery_accelerator_policy` | unit | R34 (v1.5) |
+| `optimized.onnx` written once per variant + inspection | inspection | R33 (v1.5) |
 
 The v1.1 `OcrEngine` shape adds no requirement ID to §3: its behavior is
 [SPEC-0009](SPEC-0009-ocr-asset-pack.md)'s, so the behavioral tests are that
