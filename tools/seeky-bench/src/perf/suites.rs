@@ -546,6 +546,27 @@ mod tests {
     }
 
     #[test]
+    fn perf_query_cache_mode_defaults_to_warm() {
+        // SPEC-0003-R36: `warm` stays the default, so an existing invocation
+        // measures exactly what it measured before this amendment.
+        assert_eq!(QueryCacheMode::default(), QueryCacheMode::Warm);
+        assert_eq!(
+            QueryCacheMode::parse("warm").expect("warm"),
+            QueryCacheMode::Warm
+        );
+        assert_eq!(
+            QueryCacheMode::parse("cold").expect("cold"),
+            QueryCacheMode::Cold
+        );
+        assert!(
+            QueryCacheMode::parse("").is_err(),
+            "an empty mode is refused"
+        );
+        assert_eq!(QueryCacheMode::Warm.as_str(), "warm");
+        assert_eq!(QueryCacheMode::Cold.as_str(), "cold");
+    }
+
+    #[test]
     fn perf_cold_query_cache_measures_uncached_embedding() {
         // SPEC-0003-R25: a warm engine reports cache hits for a set of at most
         // 256 queries; `--query-cache cold` must evict before every execution
