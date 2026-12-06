@@ -17,6 +17,7 @@ import type {
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import { createSettingsController } from "../../src/settings/controller.ts";
+import { mergeProviderDiagnostics } from "../../src/settings/diagnostics.ts";
 import { SettingsView } from "../../src/settings/SettingsView.tsx";
 import {
   defaultHealthView,
@@ -432,6 +433,172 @@ describe("Advanced diagnostics live routing refresh (SPEC-0014-R104)", () => {
       after.diagnosticsError,
       "errors.settings.diagnostics",
       "and states the failure instead of throwing",
+    );
+  });
+
+  test("mergeProviderDiagnostics_preserves_measured_for_current_fingerprint", () => {
+    for (const schemaVersion of [1, 2] as const) {
+      const base = (measured?: boolean): ProviderDiagnostics => ({
+        schema_version: schemaVersion,
+        ...(schemaVersion === 2 ? { first_seq: 0 } : {}),
+        events: [],
+        ...(measured !== undefined
+          ? { measured_for_current_fingerprint: measured }
+          : {}),
+      });
+
+      const currentTrue = base(true);
+      const currentFalse = base(false);
+      const channelPush = base(undefined);
+
+      assert.equal(
+        mergeProviderDiagnostics(currentTrue, channelPush)
+          .measured_for_current_fingerprint,
+        true,
+        `schema ${schemaVersion}: channel push without field preserves true`,
+      );
+      assert.equal(
+        mergeProviderDiagnostics(currentFalse, channelPush)
+          .measured_for_current_fingerprint,
+        false,
+        `schema ${schemaVersion}: channel push without field preserves false`,
+      );
+      assert.equal(
+        mergeProviderDiagnostics(currentTrue, base(false))
+          .measured_for_current_fingerprint,
+        false,
+        `schema ${schemaVersion}: incoming false overrides true`,
+      );
+      assert.equal(
+        mergeProviderDiagnostics(currentFalse, base(true))
+          .measured_for_current_fingerprint,
+        true,
+        `schema ${schemaVersion}: incoming true overrides false`,
+      );
+    }
+  });
+
+  test("settings_controller_ignores_stale_out_of_order_diagnostics_and_refreshes_after_benchmark", async () => {
+    const fake = fakeDesktopTransport({
+      providerDiagnostics: withReranking("disabled"),
+    });
+    const baseApi = createDesktopApi(fake.transport);
+
+    type Deferred<T> = {
+      promise: Promise<T>;
+      resolve: (value: T) => void;
+    };
+    const deferred = <T>(): Deferred<T> => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    };
+
+    const firstReply = deferred<ProviderDiagnostics>();
+    const secondReply = deferred<ProviderDiagnostics>();
+    let diagCalls = 0;
+    let nextDiag: ProviderDiagnostics = {
+      ...withReranking("active"),
+      gpus: [RTX_3090],
+      measured_for_current_fingerprint: true,
+    };
+    let discardCalls = 0;
+
+    const report: ProviderBenchmarkReport = {
+      winner: "web_gpu",
+      weighted_speedup: 2.5,
+      elapsed_ms: 400,
+      routing: SAMPLE_ROUTING,
+      components: [],
+    };
+
+    const api = {
+      ...baseApi,
+      getProviderDiagnostics: async (): Promise<ProviderDiagnostics> => {
+        diagCalls += 1;
+        if (diagCalls === 1) return firstReply.promise;
+        if (diagCalls === 2) return secondReply.promise;
+        return nextDiag;
+      },
+      benchmarkProviders: async (): Promise<ProviderBenchmarkReport> => report,
+      discardCalibration: async (): Promise<void> => {
+        discardCalls += 1;
+      },
+    };
+
+    const controller = createSettingsController(api);
+
+    // 1. Out-of-order replies: resolve the newer call first, then the older one.
+    const slow = controller.refreshRouting();
+    const fast = controller.refreshRouting();
+
+    secondReply.resolve({
+      ...withReranking("active"),
+      measured_for_current_fingerprint: true,
+    });
+    await fast;
+    assert.equal(
+      controller.getState().diagnostics?.routing?.[2]?.status,
+      "active",
+    );
+    assert.equal(
+      controller.getState().diagnostics?.measured_for_current_fingerprint,
+      true,
+    );
+
+    firstReply.resolve({
+      ...withReranking("disabled"),
+      measured_for_current_fingerprint: false,
+    });
+    await slow;
+    assert.equal(
+      controller.getState().diagnostics?.routing?.[2]?.status,
+      "active",
+      "stale out-of-order diagnostics reply must not overwrite newer state",
+    );
+    assert.equal(
+      controller.getState().diagnostics?.measured_for_current_fingerprint,
+      true,
+      "stale out-of-order diagnostics reply must not overwrite fingerprint flag",
+    );
+
+    // 2. runProviderBenchmark refreshes full diagnostics (including when diagnostics was null).
+    const freshController = createSettingsController({
+      ...baseApi,
+      getProviderDiagnostics: async () => nextDiag,
+      benchmarkProviders: async () => report,
+      discardCalibration: async () => {
+        discardCalls += 1;
+      },
+    });
+    assert.equal(freshController.getState().diagnostics, null);
+    await freshController.runProviderBenchmark();
+    assert.equal(freshController.getState().benchmarkReport, report);
+    assert.equal(freshController.getState().diagnostics?.gpus?.length, 1);
+    assert.equal(
+      freshController.getState().diagnostics?.measured_for_current_fingerprint,
+      true,
+    );
+
+    // 3. discardCalibration calls api.discardCalibration, clears benchmark state, and refreshes diagnostics.
+    nextDiag = {
+      ...withReranking("disabled"),
+      gpus: [RTX_3090],
+      measured_for_current_fingerprint: false,
+    };
+    await freshController.discardCalibration();
+    assert.equal(discardCalls, 1);
+    assert.equal(freshController.getState().benchmarkReport, null);
+    assert.equal(freshController.getState().benchmarkError, null);
+    assert.equal(
+      freshController.getState().diagnostics?.measured_for_current_fingerprint,
+      false,
+    );
+    assert.equal(
+      freshController.getState().diagnostics?.routing?.[2]?.status,
+      "disabled",
     );
   });
 });

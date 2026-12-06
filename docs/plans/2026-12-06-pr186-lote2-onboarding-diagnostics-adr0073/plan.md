@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S2.1`: commit frontend diagnostics sequencing and `measured_for_current_fingerprint` preservation.
+- **Next:** `S2.2`: commit onboarding `calibrate` navigation fix, literal `Skip (use CPU)`, itemized WebGPU download, capability-level summary, and close plan.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -64,7 +64,7 @@ The post-merge audit of PR #186 (`b04b8c9`) in [`docs/audits/2026-12-06-audit-pr
 
 ### Wave 2 — Frontend Diagnostics & Onboarding `calibrate` / `download` (`C3`, `C4` UI, `C5`, `A13`, `M13`, `M14` UI)
 
-- [ ] S2.1 Preserve `measured_for_current_fingerprint` in `mergeProviderDiagnostics` (`apps/desktop/src/settings/diagnostics.ts`), add monotonic sequence ordering and post-benchmark/discard refresh in `settings/controller.ts`, and sequence policy switching (`setPolicy` -> `probeBackend` -> `refreshRouting`) in `SettingsView.tsx`.
+- [x] S2.1 Preserve `measured_for_current_fingerprint` in `mergeProviderDiagnostics` (`apps/desktop/src/settings/diagnostics.ts`), add monotonic sequence ordering and post-benchmark/discard refresh in `settings/controller.ts`, and sequence policy switching (`setPolicy` -> `probeBackend` -> `refreshRouting`) in `SettingsView.tsx`.
 - [ ] S2.2 Wire `discardCalibration` in `apps/desktop/src/api/` (`types.ts`, `tauri.ts`, `desktop.ts`), pin `calibrate` in `Onboarding.tsx` so **Next** always advances to `"folder"`, wire **Skip (use CPU)** to `discardCalibration()` and hide it once `done`, itemize the WebGPU pack and its byte count in `downloadView()` / `Onboarding.tsx` (`en.json`, `pt.json`), render capability-level calibration summary without `modelId`/`%`/`GPU #0`, and refresh routing on indexing mode changes in `App.tsx`.
 
 **Acceptance:** Completing calibration in `Onboarding` advances to `"folder"` on **Next**; **Skip (use CPU)** invokes `discardCalibration()` and advances to `"folder"`; `download` itemizes the WebGPU pack and its bytes before starting when planned; calibration summary contains no model IDs, percentages, or GPU index; `mergeProviderDiagnostics` retains `measured_for_current_fingerprint`; policy switch and indexing mode changes leave **Model & device routing** up to date; `npm run format:check`, `npm run i18n:check`, `npm run theme:check`, `npm run test:unit`, and `npm run build` all pass.
@@ -110,3 +110,4 @@ None yet.
 
 - 2026-12-06 — antigravity — plan written and approved by maintainer direction ("siga para Lote 2"), started on `plan/2026-12-06-pr186-lote2-onboarding-diagnostics-adr0073` stacked on Batch 1 (`d5842ab`).
 - 2026-12-06 — antigravity — `S1.1` & `S1.2` done: `set_provider_policy` updates `Inner.backend`, `select_backend` releases/reloads reranker and OCR, `apply_webgpu_companion` records refusal state, and `discard_calibration` is wired in `Engine` and Tauri IPC.
+- 2026-12-06 — antigravity — `S2.1` done: preserved `measured_for_current_fingerprint` in `mergeProviderDiagnostics`, guarded `readDiagnostics` with `diagnosticsSeq`, refreshed diagnostics after benchmark/discard, and sequenced policy switching in `SettingsView`.

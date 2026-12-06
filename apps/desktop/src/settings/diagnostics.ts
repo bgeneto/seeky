@@ -731,6 +731,9 @@ export function mergeProviderDiagnostics(
   const providers = incoming.providers ?? current.providers;
   const gpus = incoming.gpus ?? current.gpus;
   const routing = incoming.routing ?? current.routing;
+  const measured_for_current_fingerprint =
+    incoming.measured_for_current_fingerprint ??
+    current.measured_for_current_fingerprint;
   if (incoming.schema_version === 1) {
     return {
       schema_version: 1,
@@ -738,6 +741,9 @@ export function mergeProviderDiagnostics(
       providers,
       gpus,
       routing,
+      ...(measured_for_current_fingerprint !== undefined
+        ? { measured_for_current_fingerprint }
+        : {}),
     };
   }
   return {
@@ -746,6 +752,9 @@ export function mergeProviderDiagnostics(
     providers,
     gpus,
     routing,
+    ...(measured_for_current_fingerprint !== undefined
+      ? { measured_for_current_fingerprint }
+      : {}),
   };
 }
 

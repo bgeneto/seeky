@@ -84,7 +84,7 @@ export type SettingsViewProps = {
   /** The policy the app is probing, or `null` (R43). */
   probing: string | null;
   /** The app calls `probe_backend`, so a new session uses the policy. */
-  onChoosePolicy(policy: string): void;
+  onChoosePolicy(policy: string): void | Promise<void>;
   /**
    * Re-read the shared `Status`: installing or removing the WebGPU pack
    * changes `available_backends` while the app runs (SPEC-0012-R39).
@@ -323,8 +323,11 @@ export function SettingsView({
                     void controller.installWebgpuPack();
                     return;
                   }
-                  void controller.setPolicy(policy.id);
-                  onChoosePolicy(policy.id);
+                  void (async () => {
+                    await controller.setPolicy(policy.id);
+                    await onChoosePolicy(policy.id);
+                    await controller.refreshRouting();
+                  })();
                 }}
                 disabled={
                   installable

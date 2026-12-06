@@ -120,6 +120,8 @@ export interface SettingsController {
   acceptDiagnostics(diagnostics: ProviderDiagnostics): void;
   /** Reads `config_snapshot` the first time the disclosure opens (R42). */
   openDiagnostics(): Promise<void>;
+  /** Re-reads provider diagnostics and model/device routing (SPEC-0014-R104). */
+  refreshRouting(): Promise<void>;
   /** Re-reads the capability projection after `capabilities-changed`. */
   refreshCapabilities(): Promise<void>;
   /**
@@ -168,6 +170,8 @@ export interface SettingsController {
   setUseGpuForBackgroundIndexing(enabled: boolean): Promise<void>;
   /** SPEC-0012-R4, R5: run quick CPU-vs-WebGPU speed check and persist measurements. */
   runProviderBenchmark(): Promise<void>;
+  /** Discard persisted provider calibration and refresh routing/diagnostics. */
+  discardCalibration(): Promise<void>;
   /**
    * Teardown: drops both push subscriptions and ignores later calls.
    * Reversible through `start()`, because React StrictMode's development
@@ -223,11 +227,13 @@ function isPolicyName(policy: string): policy is ProviderPolicyName {
 
 /** Builds the controller over the typed client; tests pass the fake. */
 export function createSettingsController(
-  api: SettingsApi & Partial<HistoryApi>,
+  api: SettingsApi &
+    Partial<HistoryApi> & { discardCalibration?: () => Promise<void> },
 ): SettingsController {
   let state = initialSettingsState();
   let started = false;
   let stopped = false;
+  let diagnosticsSeq = 0;
   const listeners = new Set<() => void>();
   const unlisteners: Unsubscribe[] = [];
 
@@ -271,12 +277,13 @@ export function createSettingsController(
   }
 
   async function readDiagnostics() {
+    const seq = ++diagnosticsSeq;
     try {
       const diagnostics = await api.getProviderDiagnostics();
-      if (stopped) return;
+      if (stopped || seq !== diagnosticsSeq) return;
       accept(diagnostics);
     } catch {
-      if (stopped) return;
+      if (stopped || seq !== diagnosticsSeq) return;
       publish({ ...state, diagnosticsError: "errors.settings.diagnostics" });
     }
   }
@@ -943,6 +950,7 @@ export function createSettingsController(
           benchmarkError: null,
           diagnostics: updatedDiagnostics,
         });
+        await readDiagnostics();
       }
     } catch (error) {
       if (!stopped) {
@@ -963,6 +971,18 @@ export function createSettingsController(
     }
   }
 
+  async function discardCalibration() {
+    if (stopped) return;
+    await api.discardCalibration?.();
+    if (stopped) return;
+    publish({
+      ...state,
+      benchmarkReport: null,
+      benchmarkError: null,
+    });
+    await readDiagnostics();
+  }
+
   function stop() {
     if (stopped) return;
     stopped = true;
@@ -981,6 +1001,7 @@ export function createSettingsController(
     start,
     acceptDiagnostics: accept,
     openDiagnostics,
+    refreshRouting,
     refreshCapabilities,
     dismissGpuOffer,
     resetGpuOffer,
@@ -1002,6 +1023,7 @@ export function createSettingsController(
     removeRerankerPack,
     setUseGpuForBackgroundIndexing,
     runProviderBenchmark,
+    discardCalibration,
     stop,
   };
 }
