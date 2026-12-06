@@ -1191,6 +1191,36 @@ body.resizing {
   outline-offset: 1px;
 }
 
+.shortcut-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.shortcut-recorder {
+  min-width: 150px;
+  padding: 6px 12px;
+  border: 1px solid var(--color-borderStrong);
+  border-radius: 8px;
+  background: var(--color-panelRaised);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.shortcut-recorder.recording {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.shortcut-recorder:focus-visible {
+  outline: 2px solid var(--color-focusRing);
+  outline-offset: 1px;
+}
+
 .health-hint {
   margin: 12px 0 0;
   color: var(--color-subtle);

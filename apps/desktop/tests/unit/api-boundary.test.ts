@@ -106,6 +106,12 @@ const COMMAND_INVENTORY = new Set([
   "open_logs_folder",
   "get_detailed_logging",
   "set_detailed_logging",
+  // SPEC-0014 R108-R111 / ADR-0076: global shortcut & autostart.
+  "get_global_shortcut",
+  "set_global_shortcut",
+  "get_autostart",
+  "set_autostart",
+  "get_started_hidden",
 ]);
 
 const SEARCH_COMMANDS = ["start_search", "cancel_search", "get_capabilities"];
@@ -165,6 +171,11 @@ const METHOD_BY_COMMAND: Record<
   open_logs_folder: "openLogsFolder",
   get_detailed_logging: "getDetailedLogging",
   set_detailed_logging: "setDetailedLogging",
+  get_global_shortcut: "getGlobalShortcut",
+  set_global_shortcut: "setGlobalShortcut",
+  get_autostart: "getAutostart",
+  set_autostart: "setAutostart",
+  get_started_hidden: "getStartedHidden",
 };
 
 const PURE_MODULES = [
@@ -180,6 +191,7 @@ const PURE_MODULES = [
   "settings/packs.ts",
   "settings/codeIndexing.ts",
   "settings/reranking.ts",
+  "settings/shortcut.ts",
   "settings/notices.ts",
   "settings/providers.ts",
   "settings/status.ts",

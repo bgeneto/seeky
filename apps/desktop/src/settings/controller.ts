@@ -12,7 +12,9 @@ import type {
 } from "../api/desktop.ts";
 import type { MessageKey } from "../i18n/messages.ts";
 import type {
+  AutostartStatus,
   ConfigSnapshotView,
+  GlobalShortcutStatus,
   OptionalPack,
   ProviderBenchmarkReport,
   ProviderDiagnostics,
@@ -32,6 +34,7 @@ import {
   diagnosticsSupported,
   mergeProviderDiagnostics,
 } from "./diagnostics.ts";
+import { shortcutErrorKey } from "./shortcut.ts";
 
 /** Everything the settings view renders (R42-R44, R46). */
 export type SettingsState = {
@@ -109,6 +112,14 @@ export type SettingsState = {
   diagnosticsCopied: boolean;
   /** A failed log action (open folder, copy, switch). */
   logsError: MessageKey | null;
+  /** SPEC-0014-R108/R109: global shortcut configuration and OS status. */
+  globalShortcut: GlobalShortcutStatus | null;
+  globalShortcutBusy: boolean;
+  globalShortcutError: MessageKey | null;
+  /** SPEC-0014-R110: OS start-at-login state. */
+  autostart: AutostartStatus | null;
+  autostartBusy: boolean;
+  autostartError: MessageKey | null;
 };
 
 export interface SettingsController {
@@ -135,6 +146,10 @@ export interface SettingsController {
   setPolicy(policy: string): Promise<void>;
   /** SPEC-0017-R6: `set_detailed_logging`; the reply replaces the value. */
   setDetailedLogging(enabled: boolean): Promise<void>;
+  /** SPEC-0014-R109: update or disable (`null`) the global shortcut. */
+  setGlobalShortcut(shortcut: string | null): Promise<boolean>;
+  /** SPEC-0014-R110: enable or disable start-at-login in the OS. */
+  setAutostart(enabled: boolean): Promise<void>;
   /** SPEC-0017-R15: reveal the log folder. */
   openLogsFolder(): Promise<void>;
   /**
@@ -218,6 +233,12 @@ export function initialSettingsState(): SettingsState {
     detailedLogging: null,
     diagnosticsCopied: false,
     logsError: null,
+    globalShortcut: null,
+    globalShortcutBusy: false,
+    globalShortcutError: null,
+    autostart: null,
+    autostartBusy: false,
+    autostartError: null,
   };
 }
 
@@ -473,6 +494,96 @@ export function createSettingsController(
     }
   }
 
+  async function readGlobalShortcut() {
+    if (!api.getGlobalShortcut) return;
+    try {
+      const globalShortcut = await api.getGlobalShortcut();
+      if (!stopped) {
+        publish({ ...state, globalShortcut, globalShortcutError: null });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          globalShortcutError: "settings.shortcut.error.failed",
+        });
+      }
+    }
+  }
+
+  async function readAutostart() {
+    if (!api.getAutostart) return;
+    try {
+      const autostart = await api.getAutostart();
+      if (!stopped) {
+        publish({ ...state, autostart, autostartError: null });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          autostartError: "settings.autostart.error.failed",
+        });
+      }
+    }
+  }
+
+  async function setGlobalShortcut(shortcut: string | null): Promise<boolean> {
+    if (stopped || !api.setGlobalShortcut || state.globalShortcutBusy) {
+      return false;
+    }
+    publish({
+      ...state,
+      globalShortcutBusy: true,
+      globalShortcutError: null,
+    });
+    try {
+      const next = await api.setGlobalShortcut(shortcut);
+      if (!stopped) {
+        publish({
+          ...state,
+          globalShortcut: next,
+          globalShortcutBusy: false,
+          globalShortcutError: null,
+        });
+      }
+      return true;
+    } catch (error) {
+      if (!stopped) {
+        publish({
+          ...state,
+          globalShortcutBusy: false,
+          globalShortcutError: shortcutErrorKey(error),
+        });
+      }
+      return false;
+    }
+  }
+
+  async function setAutostart(enabled: boolean): Promise<void> {
+    if (stopped || !api.setAutostart || state.autostartBusy) return;
+    publish({ ...state, autostartBusy: true, autostartError: null });
+    try {
+      const next = await api.setAutostart(enabled);
+      if (!stopped) {
+        publish({
+          ...state,
+          autostart: next,
+          autostartBusy: false,
+          autostartError: null,
+        });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          autostartBusy: false,
+          autostartError: "settings.autostart.error.failed",
+        });
+      }
+    }
+  }
+
   function start() {
     // Idempotent per mount, and the way back from `stop()` after a replay.
     if (started && !stopped) return;
@@ -530,6 +641,8 @@ export function createSettingsController(
     void readDetailedLogging();
     void readSearchHistoryEnabled();
     void readUseGpuForBackgroundIndexing();
+    void readGlobalShortcut();
+    void readAutostart();
   }
 
   async function openDiagnostics() {
@@ -1010,6 +1123,8 @@ export function createSettingsController(
     setRerankingEnabled,
     setOcrEnabled,
     setDetailedLogging,
+    setGlobalShortcut,
+    setAutostart,
     openLogsFolder,
     copyDiagnostics,
     requestDisableSearchHistory,

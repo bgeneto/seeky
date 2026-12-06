@@ -219,6 +219,12 @@ export async function initializeWindow(options: {
   onDiagnostic?: (what: string) => void;
   /** Upper bound for native startup calls; a hung call never blocks show. */
   timeoutMs?: number;
+  /**
+   * Optional launch-visibility predicate (SPEC-0014-R110): returns `false`
+   * when launched with `--autostart` so the window stays hidden in the tray.
+   * Rejections fail open (`true`) so R13 never leaves a normal launch hidden.
+   */
+  shouldShow?: () => Promise<boolean>;
 }): Promise<void> {
   const diagnostic = options.onDiagnostic ?? (() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -239,10 +245,21 @@ export async function initializeWindow(options: {
   try {
     options.render();
   } finally {
-    try {
-      await options.adapter.show();
-    } catch {
-      diagnostic("window show");
+    let show = true;
+    if (options.shouldShow !== undefined) {
+      try {
+        show = await options.shouldShow();
+      } catch {
+        diagnostic("started-hidden check");
+        show = true;
+      }
+    }
+    if (show) {
+      try {
+        await options.adapter.show();
+      } catch {
+        diagnostic("window show");
+      }
     }
   }
 }

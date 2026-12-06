@@ -86,6 +86,7 @@ function App({ api }: { api: DesktopApi }) {
   const theme = useTheme();
   const { t } = i18n;
   const [view, setView] = useState<View>("search");
+  const [focusSearchTick, setFocusSearchTick] = useState(0);
   const [queryFocused, setQueryFocused] = useState(false);
   const queryRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
@@ -324,6 +325,40 @@ function App({ api }: { api: DesktopApi }) {
       unlisten?.();
     };
   }, [api]);
+
+  // SPEC-0014-R108 / ADR-0076: pressing the global shortcut always switches to
+  // Search and focuses the query input.
+  useEffect(() => {
+    if (api.onShortcutFocusSearch === undefined) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void api
+      .onShortcutFocusSearch(() => {
+        if (!active) return;
+        setView("search");
+        setFocusSearchTick((n) => n + 1);
+      })
+      .then((off) => {
+        if (active) {
+          unlisten = off;
+        } else {
+          off();
+        }
+      });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [api]);
+
+  useEffect(() => {
+    if (focusSearchTick === 0 || view !== "search") return;
+    const input =
+      queryRef.current ??
+      (document.getElementById("search-query") as HTMLInputElement | null);
+    input?.focus();
+    input?.select();
+  }, [focusSearchTick, view]);
 
   // R59/§5.12: a SearchBusy notice sends focus back to the query input.
   useEffect(() => {

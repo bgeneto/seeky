@@ -425,4 +425,41 @@ describe("native synchronization (SPEC-0014 R13)", () => {
     assert.deepEqual(hung.calls.at(-1), ["show"]);
     assert.deepEqual(diagnostics, ["theme initialization timeout"]);
   });
+
+  test("initialize_window_skips_show_when_started_hidden_and_fails_open", async () => {
+    // SPEC-0014-R110: `--autostart` renders and applies the theme without
+    // showing the window; a rejecting check fails open so R13 holds.
+    const hidden = fakeAdapter({ media: "dark" });
+    const first = controllerWith(hidden).controller;
+    let rendered = false;
+    await initializeWindow({
+      controller: first,
+      adapter: hidden.adapter,
+      shouldShow: async () => false,
+      render: () => {
+        rendered = true;
+      },
+    });
+    assert.equal(rendered, true);
+    assert.equal(
+      hidden.calls.some((call) => call[0] === "show"),
+      false,
+      "window stays hidden when shouldShow returns false",
+    );
+
+    const failOpen = fakeAdapter({ media: "light" });
+    const second = controllerWith(failOpen).controller;
+    const diagnostics: string[] = [];
+    await initializeWindow({
+      controller: second,
+      adapter: failOpen.adapter,
+      shouldShow: async () => {
+        throw new Error("ipc unavailable");
+      },
+      onDiagnostic: (what) => diagnostics.push(what),
+      render: () => {},
+    });
+    assert.deepEqual(failOpen.calls.at(-1), ["show"]);
+    assert.deepEqual(diagnostics, ["started-hidden check"]);
+  });
 });

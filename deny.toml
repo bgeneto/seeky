@@ -94,8 +94,10 @@ deny = [
     # --- The UI framework stays in the shell (SPEC-0001 R12) -------------
     { crate = "tauri", wrappers = [
         "seeky-desktop",
+        "tauri-plugin-autostart",
         "tauri-plugin-dialog",
         "tauri-plugin-fs",
+        "tauri-plugin-global-shortcut",
         "tauri-plugin-opener",
         "tauri-plugin-single-instance",
     ] },

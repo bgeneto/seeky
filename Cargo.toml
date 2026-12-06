@@ -67,9 +67,10 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2.8.4"
 tauri-plugin-opener = "2"
-# Official Tauri v2 single-instance plugin (Apache-2.0 OR MIT, ADR-0022
-# allowed). Desktop-only: exits secondary launches before `setup()` and hands
-# control back to the primary instance to restore and focus the main window.
+# Official Tauri v2 desktop plugins (Apache-2.0 OR MIT, ADR-0022 allowed),
+# exposed only through narrow Rust shell commands (ADR-0006, ADR-0076).
+tauri-plugin-autostart = "2"
+tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2.5.5"
 tempfile = "3"
 thiserror = "2.0.21"

@@ -40,6 +40,8 @@ void initializeWindow({
   controller,
   adapter,
   onDiagnostic: diagnostic,
+  shouldShow: async () =>
+    api.getStartedHidden === undefined ? true : !(await api.getStartedHidden()),
   render: () =>
     flushSync(() =>
       root.render(
