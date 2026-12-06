@@ -18,6 +18,40 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Added
+
+- Onboarding has a hardware-calibration step between the download and the folder
+  step. On a machine with a supported GPU the first run fetches the MIT WebGPU
+  pack and measures CPU against GPU before the first folder is added, so `Auto`
+  starts from real per-role measurements (ADR-0073).
+
+### Changed
+
+- Advanced diagnostics refreshes **Model & device routing** whenever reranking,
+  OCR, the provider policy, the background-GPU switch, or a pack changes, and
+  reports a live WebGPU→CPU fallback for each role.
+- A stored speed-test record now counts only for the ONNX Runtime, device, and
+  driver it was taken on, so a driver update triggers one recalibration instead
+  of reusing a stale verdict.
+- Removing a root or collecting a generation reclaims `seeky.db` free pages
+  within minutes of idle time; a pre-v11 store is recreated without keeping a
+  `quarantine/` copy.
+
+### Fixed
+
+- Two-tier live search no longer re-runs retrieval or flickers back to lexical
+  results when the reranked tier arrives: the second tier reuses the refined
+  handoff and runs only the rerank stage (SPEC-0002-R61, R62).
+- A progressive pass hydrates each passage once, `Instant` runs the lexical and
+  filename retrievers concurrently, and rerank pairs are length-sorted across
+  the whole uncached set before micro-batching.
+- OCR recognition batches lines by width bucket, parses a PDF once per file
+  instead of once per page, and a refused per-run arena shrink no longer demotes
+  the provider to CPU.
+- `seeky-bench` can measure `--stage reranked`, `--config ranking`,
+  `--query-cache cold`, per-stage p50/p95, `ocr --backend`, and per-role `Auto`
+  routing, instead of reporting cached query embeddings and CPU-only routing.
+
 ## 0.7.2 — 2026-12-05
 
 ### Added
