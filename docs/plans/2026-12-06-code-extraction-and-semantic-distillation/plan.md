@@ -1,18 +1,18 @@
 # Structured source-code extraction and semantic distillation
 
-- **Status:** in progress
-- **Owner:** unassigned
+- **Status:** done
+- **Owner:** agent
 - **Approved:** maintainer, 2026-12-06
 - **Updated:** 2026-12-06
 - **Branch:** plan/code-extraction-and-semantic-distillation
-- **Records:** ADR-0075 (code semantic distillation policy); SPEC-0008 v0.16 (Appendix A extension expansion, Appendix B `CodeText` block kinds, R31 code semantic distillation)
+- **Records:** ADR-0075 (code semantic distillation policy); SPEC-0008 v0.17 (Appendix A extension expansion, Appendix B `CodeText` block kinds, R31 implemented); mini-evaluation report [`2026-12-06-code-semantic-distillation`](../../benchmarks/results/2026-12-06-code-semantic-distillation/report.md)
 
 ## Current state
 
-- **Next:** S4.1: build the synthetic multilingual (en + pt) `code_enabled` evaluation set and run the controlled verbatim-vs-distilled comparison (vector count, embedding latency/throughput, nDCG@10, MRR@10).
+- **Next:** none; the plan is complete. The hybrid semantic-quality arm needs a local model and is queued in [`../maintainer-queue.md`](../maintainer-queue.md).
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-engine --test code_semantic_distillation` and `python tools/spec-tests/spec_tests.py --check`
-- **Notes for the next agent:** Wave 3 (`S3.1`–`S3.3`) is complete and green. `split_identifiers`/`distill_code_embedding_input` are exported from `seeky_extract`; the engine derives `chunk_headings` from code blocks in the default `poc-v1` path and treats a done code file as complete in coverage and backfill.
+- **Verify before continuing:** `cargo test -p seeky-engine --test code_semantic_distillation`, `python tools/spec-tests/spec_tests.py --check`, `python tools/plan-status/plan_status.py --check`
+- **Notes for the next agent:** Wave 4 (`S4.1`, `S4.2`) is committed. The hardware-free A/B is 48.9 % fewer vectors and 88.5 % fewer embedding-input characters on `code-semantic-distill`; lexical-only nDCG@10 is 0.7737 / MRR@10 0.7742. The hybrid run stays in the maintainer queue.
 
 ## Context and goal
 
@@ -108,8 +108,8 @@ Seeky already supports 45 source-code extensions as opt-in `FileClass::Code` (`D
 
 ### Wave 4 — Mini-evaluation (`code_enabled`) and closeout
 
-- [ ] S4.1 Build a small, synthetic, redistributable multilingual (en + pt) `code_enabled` evaluation set (C, C++, Fortran 77/90, PHP, Shell, Python, Rust, SQL — ~30–40 files, ~20–30 queries with qrels) and run a controlled before/after comparison measuring vector count, embedding latency/throughput, and retrieval quality (nDCG@10, MRR@10) for both lexical-only (hardware-free) and hybrid semantic (when local model is available, or queued in `maintainer-queue.md` if hardware-only).
-- [ ] S4.2 Commit the benchmark report under `docs/benchmarks/results/2026-12-06-code-semantic-distillation/report.md`, update `CHANGELOG.md`, and close out the plan.
+- [x] S4.1 Build a small, synthetic, redistributable multilingual (en + pt) `code_enabled` evaluation set (C, C++, Fortran 77/90, PHP, Shell, Python, Rust, SQL — 34 files + 1 document, 28 queries with qrels) and run a controlled before/after comparison measuring vector count, embedding-input size, indexing time, and lexical-only retrieval quality (nDCG@10, MRR@10); the hybrid semantic arm is queued in `maintainer-queue.md`.
+- [x] S4.2 Commit the benchmark report under `docs/benchmarks/results/2026-12-06-code-semantic-distillation/report.md`, update `CHANGELOG.md`, and close out the plan.
 
 **Acceptance:** Benchmark report is committed with unedited measurements comparing verbatim vs. distilled code embeddings on vector count, indexing time, and retrieval quality; any quality regression > 1.0 nDCG@10 is reported and blocks defaulting without resolution.
 **Tests:** Full §5 green suite (`cargo fmt`, `cargo clippy` with and without `hw-tests`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`).
@@ -174,3 +174,5 @@ Seeky already supports 45 source-code extensions as opt-in `FileClass::Code` (`D
 - 2026-12-06 — agent — handed off cleanly after Wave 2 (`Owner: unassigned`); ready for next agent to resume at `S3.1` on branch `plan/code-extraction-and-semantic-distillation`.
 - 2026-12-06 — agent — `S3.1` landed: `split_identifiers` and `distill_code_embedding_input` exported from `seeky_extract`, with unit and property tests (privacy, determinism, fallback eligibility); next `S3.2`.
 - 2026-12-06 — agent — `S3.2` landed: code `chunk_headings` derived from extracted declarations in the default window; the semantic lane distils code passages, skips pure bodies, falls back to passage 0, and coverage/backfill treat a done code file as complete. `S3.3` landed in the same commit: SPEC-0008 v0.17 marks R31 Implemented; the six named tests pass and `spec_tests.py --check` is clean. Wave 3 complete, next `S4.1`.
+- 2026-12-06 — agent — `S4.1` landed: committed the 35-file `code-semantic-distill` corpus and 28-query judgment set; the fake-embedder A/B measured 90→46 vectors (-48.9 %) and 82,461→9,455 embedding-input characters (-88.5 %) with 35/35 files complete; lexical-only control nDCG@10 0.7737 / MRR@10 0.7742. The hybrid semantic arm is queued because the host has no model assets.
+- 2026-12-06 — agent — `S4.2` landed: report committed, `seeky-bench` accepts the focused corpus and turns code indexing on for `--code-enabled`, CHANGELOG updated, plan done.

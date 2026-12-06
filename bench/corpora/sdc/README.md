@@ -1,7 +1,8 @@
 # Seeky Desktop Corpus (SDC)
 
-Data layout and regeneration for SPEC-0004. Only `sdc-smoke` is committed;
-`sdc-s` and `sdc-m` are generated locally and must stay untracked.
+Data layout and regeneration for SPEC-0004. Only `sdc-smoke` and the focused
+`code-semantic-distill` set are committed; `sdc-s` and `sdc-m` are generated
+locally and must stay untracked.
 
 ```text
 bench/corpora/sdc/
@@ -9,6 +10,7 @@ bench/corpora/sdc/
   sources/                pinned source manifests, synthetic templates, notices
   profiles/               sdc-smoke.json, sdc-s.json, sdc-m.json
   sdc-smoke/              committed generated corpus (200 files, < 64 MiB)
+  code-semantic-distill/  committed focused code corpus (35 files) for ADR-0075
   logs/                   generation evidence for scale profiles
   sdc-s/                  generated on demand, gitignored
   sdc-m/                  generated on demand, gitignored
@@ -59,11 +61,30 @@ role, identifier, and address is fictitious, and e-mails use reserved example
 domains. See `sources/notices/` for attribution and `renderers.lock.json` for
 the renderer/font asset licenses.
 
+## Focused code-distillation corpus
+
+`code-semantic-distill/` is a 35-file, dev-only synthetic set for the ADR-0075
+mini-evaluation: 34 source files across C, C++, Fortran 77/90, PHP, Shell,
+Python, Rust, and SQL plus one bilingual policy document, with 28
+`code_search` queries and their document/passage judgments in
+`bench/qrels/sdc/code-semantic-distill-v1/`. Every file is generated text, not
+copied from a third-party project, and every company and identifier is
+fictitious. The tree is verified with:
+
+```powershell
+$env:PYTHONPATH = "tools/sdc-generator"
+python -m sdc_generator verify --output bench/corpora/sdc/code-semantic-distill
+```
+
+The focused set is not a replacement for the SDC smoke/scale corpora and is
+never used for the default gate; its report is
+[`docs/benchmarks/results/2026-12-06-code-semantic-distillation/report.md`](../../../docs/benchmarks/results/2026-12-06-code-semantic-distillation/report.md).
+
 ## What is committed
 
-`sdc-smoke/` (rendered files and sidecars), the source manifests/templates,
-profiles, renderer lock, notices, and `logs/`. Never commit `sdc-s/`, `sdc-m/`,
-the source cache, model weights, or personal documents.
+`sdc-smoke/` (rendered files and sidecars), `code-semantic-distill/`, the source
+manifests/templates, profiles, renderer lock, notices, and `logs/`. Never commit
+`sdc-s/`, `sdc-m/`, the source cache, model weights, or personal documents.
 
 ## Verified scale run
 

@@ -143,12 +143,19 @@ struct BeirSplit {
 /// Resolve a corpus ID.
 pub fn resolve(paths: &BenchPaths, id: &str, code_enabled: bool) -> Result<Corpus> {
     match id {
-        "sdc-smoke" | "sdc-s" | "sdc-m" => resolve_sdc(paths, id, code_enabled),
+        "sdc-smoke" | "sdc-s" | "sdc-m" | "code-semantic-distill" => {
+            resolve_sdc(paths, id, code_enabled)
+        }
         _ => resolve_beir(paths, id, code_enabled),
     }
 }
 
 fn resolve_sdc(paths: &BenchPaths, id: &str, code_enabled: bool) -> Result<Corpus> {
+    if id == "code-semantic-distill" && !code_enabled {
+        return Err(Failure::usage(
+            "code-semantic-distill is a code-only corpus; pass --code-enabled",
+        ));
+    }
     let root = paths.corpora().join(id);
     let manifest_path = root.join("manifest.json");
     let text = std::fs::read_to_string(&manifest_path)
@@ -177,10 +184,10 @@ fn resolve_sdc(paths: &BenchPaths, id: &str, code_enabled: bool) -> Result<Corpu
             )));
         }
     }
-    let judgment_set = if id == "sdc-smoke" {
-        "sdc-smoke-v1"
-    } else {
-        "sdc-v1"
+    let judgment_set = match id {
+        "sdc-smoke" => "sdc-smoke-v1",
+        "code-semantic-distill" => "code-semantic-distill-v1",
+        _ => "sdc-v1",
     };
     Ok(Corpus {
         id: id.to_string(),
@@ -350,15 +357,24 @@ pub fn load_dataset(
 pub fn corpus_hash_for_index(corpus: &Corpus) -> Result<String> {
     match corpus.kind {
         CorpusKind::Beir => {
-            let dataset = load_dataset(corpus, Split::Dev, EvaluationConfiguration::Default, None)?;
+            let dataset = load_dataset(
+                corpus,
+                Split::Dev,
+                corpus.evaluation_configuration(corpus.code_enabled),
+                None,
+            )?;
             Ok(dataset.corpus_hash)
         }
         CorpusKind::Sdc => {
             if let Some(dir) = &corpus.judgment_dir
                 && dir.join("judgment-set.json").is_file()
             {
-                let dataset =
-                    load_dataset(corpus, Split::Dev, EvaluationConfiguration::Default, None)?;
+                let dataset = load_dataset(
+                    corpus,
+                    Split::Dev,
+                    corpus.evaluation_configuration(corpus.code_enabled),
+                    None,
+                )?;
                 return Ok(dataset.corpus_hash);
             }
             sdc_index_manifest_hash(corpus)
@@ -599,4 +615,34 @@ pub fn load_perf_queries_file(
         },
         queries,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BenchPaths, resolve};
+
+    // ADR-0075: the focused code corpus is code-only and uses its own frozen
+    // judgment set; a default run must not silently index only its document.
+    #[test]
+    fn code_semantic_distill_requires_code_enabled() {
+        let paths = BenchPaths::discover().expect("benchmark root");
+        let failure = resolve(&paths, "code-semantic-distill", false)
+            .expect_err("the code-only corpus needs --code-enabled");
+        assert!(failure.message.contains("--code-enabled"), "{failure:?}");
+
+        let corpus = resolve(&paths, "code-semantic-distill", true).expect("code-enabled corpus");
+        assert!(corpus.code_enabled);
+        assert_eq!(
+            corpus.root_labels,
+            ["files/documents".to_string(), "files/code".to_string()]
+        );
+        assert!(
+            corpus
+                .judgment_dir
+                .as_deref()
+                .is_some_and(|dir| dir.ends_with("code-semantic-distill-v1")),
+            "{:?}",
+            corpus.judgment_dir
+        );
+    }
 }

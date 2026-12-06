@@ -315,6 +315,12 @@ impl EngineAdapter {
 
     /// Add every corpus root with watching disabled, then index it.
     pub fn index_roots(&self, corpus: &Corpus) -> Result<Vec<String>> {
+        // ADR-0024: source code is opt-in. A `code_enabled` corpus must turn
+        // the setting on before the fast lane scans its code root; otherwise
+        // the run indexes only documents and silently measures nothing.
+        self.engine
+            .set_code_indexing(corpus.code_enabled)
+            .map_err(|error| Failure::engine(error.to_string()))?;
         let mut labels = Vec::with_capacity(corpus.roots.len());
         for (root, label) in corpus.roots.iter().zip(&corpus.root_labels) {
             let added = self

@@ -27,6 +27,10 @@ lines, the oldest released versions move to
 
 ### Changed
 
+- Opt-in code indexing now extracts comments, docstrings, and declarations as
+  structured blocks and embeds only distilled code passages; bodies stay in
+  lexical search, uncommented files fall back to passage 0, and code files
+  report complete semantic coverage (ADR-0075, SPEC-0008-R31).
 - Advanced diagnostics refreshes **Model & device routing** whenever reranking,
   OCR, the provider policy, the background-GPU switch, or a pack changes, and
   reports a live WebGPU→CPU fallback for each role.

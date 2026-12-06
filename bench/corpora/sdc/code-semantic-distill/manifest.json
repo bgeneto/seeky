@@ -1,0 +1,204 @@
+{
+  "code_enabled_roots": [
+    "files/documents",
+    "files/code"
+  ],
+  "corpus_hash": "ade8fac7c468197709d6906ade2726965f1ef448fe2e4d6e0155419e03e99df8",
+  "corpus_id": "code-semantic-distill",
+  "default_roots": [
+    "files/documents"
+  ],
+  "document_count": 35,
+  "files": [
+    {
+      "byte_count": 8161,
+      "path": "files/code/c/invoice_totals.c",
+      "sha256": "14a2fab2dad10f7b9997c5f69ef3c8bec561cd29374fa0002463bb94decd896e"
+    },
+    {
+      "byte_count": 7976,
+      "path": "files/code/c/memory_pool.c",
+      "sha256": "6b6d953e1776334b87569da55039e23029837280acf4ccd142c40c76eb883ec8"
+    },
+    {
+      "byte_count": 7979,
+      "path": "files/code/c/sensor_sampler.c",
+      "sha256": "33e3c803541586bbd1380b2851adad3694ba48549a95e66916cd0c13dfa71cc6"
+    },
+    {
+      "byte_count": 8124,
+      "path": "files/code/c/unicode_fold.c",
+      "sha256": "aa10e650fbc83b15567e9700fc4c19c8adc43e8e55ca611b4c3dbdfa119c9a4d"
+    },
+    {
+      "byte_count": 7982,
+      "path": "files/code/cpp/ledger_service.cpp",
+      "sha256": "3bf8b2229a304bf2ff083a52bdd116f66678c845a0ff8e8c7e5efb63bd59d36a"
+    },
+    {
+      "byte_count": 7811,
+      "path": "files/code/cpp/route_planner.cpp",
+      "sha256": "3afde83977dd15bd316c56ad27171a3a8f9d366f967a17eaf3d052f644f63b2f"
+    },
+    {
+      "byte_count": 7641,
+      "path": "files/code/cpp/text_index.cpp",
+      "sha256": "80408d151a8fe8ea0422dd846e4beecda7b63c42379f9bb556d0962a1221280b"
+    },
+    {
+      "byte_count": 7948,
+      "path": "files/code/cpp/thread_pool.cpp",
+      "sha256": "c3d08f06bb452f74a13392bda8b5b1016767f6f3f37979504dcffa25a1c99547"
+    },
+    {
+      "byte_count": 416,
+      "path": "files/code/fortran/integral.f77",
+      "sha256": "94655e2c2dc04d4ecdc1455b5064ed8021ddd6f8f63a90ef364f616a8f76b482"
+    },
+    {
+      "byte_count": 423,
+      "path": "files/code/fortran/matrix_solver.f77",
+      "sha256": "9b16ea616c39ea79106d085da9a504d57894bad60e7a6870d3fc0849e43f2f77"
+    },
+    {
+      "byte_count": 461,
+      "path": "files/code/fortran/weather_stats.f77",
+      "sha256": "94ad672945e4e3568b505018de8a126bdf45d50f25e7712d88fb9afafafab322"
+    },
+    {
+      "byte_count": 630,
+      "path": "files/code/fortran90/climate_model.f90",
+      "sha256": "f9867f1e19f518f22b4c04233638dde0878c711356de2ab5dfe5b460fc51b0c9"
+    },
+    {
+      "byte_count": 641,
+      "path": "files/code/fortran90/linear_solver.f90",
+      "sha256": "e2834e083c6d4d167327164890bc4bc229c5aec93fd2881019177f6aa8170414"
+    },
+    {
+      "byte_count": 624,
+      "path": "files/code/fortran90/spectral_filter.f90",
+      "sha256": "0dc4119430774c760e15bc2e0fe0be53b306aa67b2391818c544a47622a160ba"
+    },
+    {
+      "byte_count": 640,
+      "path": "files/code/php/cpf_validator.php",
+      "sha256": "854027dc0b80605bf260162fbe5d41ffaaa04557a6eeed960a897c5ed53ee4c7"
+    },
+    {
+      "byte_count": 613,
+      "path": "files/code/php/csv_importer.php",
+      "sha256": "5a90af671fe3d46a8872b6e284acc3686628363946cbc879a9bfc423935f73c9"
+    },
+    {
+      "byte_count": 629,
+      "path": "files/code/php/invoice_pdf.php",
+      "sha256": "5e02ed518f096c71ea1d5351aa768902086883209664c8ac1a3dcf584116603d"
+    },
+    {
+      "byte_count": 640,
+      "path": "files/code/php/session_store.php",
+      "sha256": "e688cede607f4a6b52eae9048b974e7a3d94a7738005fd8ba238d2aecd942184"
+    },
+    {
+      "byte_count": 500,
+      "path": "files/code/python/etl_pipeline.py",
+      "sha256": "5a798d4a2f94fcde44b1c3a902eabc9d74e955866d299f69069323780f617fb9"
+    },
+    {
+      "byte_count": 492,
+      "path": "files/code/python/ocr_cleanup.py",
+      "sha256": "71341e19b2adb09a2da2c4d5ebbae819cf2f1a5378a6ee1b8fbf9dd6fd9017b4"
+    },
+    {
+      "byte_count": 501,
+      "path": "files/code/python/report_builder.py",
+      "sha256": "827fb26f9ad4e3a4420b4fa4879a23e9f6ee1cae1f3e374b761341186df42f91"
+    },
+    {
+      "byte_count": 501,
+      "path": "files/code/python/search_ranker.py",
+      "sha256": "57525bdc421ae11e429a74651e1de7e22afcaff53430844a03b26b626d9bfd41"
+    },
+    {
+      "byte_count": 803,
+      "path": "files/code/rust/chunk_splitter.rs",
+      "sha256": "c305373ebffc9452273994a571b28bd199292ce08c7044e3f05343f93ffb5dc3"
+    },
+    {
+      "byte_count": 807,
+      "path": "files/code/rust/embedding_cache.rs",
+      "sha256": "b6264444d84de461a610cbda15292a370694974f01fc4cad9acc945230aadc38"
+    },
+    {
+      "byte_count": 802,
+      "path": "files/code/rust/query_parser.rs",
+      "sha256": "75cb0fe85baa482b8acd441bf979e52d48c83b3e7029006a4f8f241c996c623b"
+    },
+    {
+      "byte_count": 839,
+      "path": "files/code/rust/vector_index.rs",
+      "sha256": "127a2791b0866d806cc4bd2d6c53aeaf795e27987a42edf8b6f222009335251f"
+    },
+    {
+      "byte_count": 518,
+      "path": "files/code/shell/backup.sh",
+      "sha256": "8a66bfb51240395bc4d3eb2aa5e516a548afd3f0b2ee5535431d6750a80f7c09"
+    },
+    {
+      "byte_count": 534,
+      "path": "files/code/shell/deploy.sh",
+      "sha256": "c35d375d48ae024eda3d2ab0a0b768e61c02d5c8ddeb81c2cbcdb14a3b3e71ff"
+    },
+    {
+      "byte_count": 506,
+      "path": "files/code/shell/health_check.sh",
+      "sha256": "83ce088a30698a33e2c88f42c17f9394146b0bdaf34ef1fb3788e476ec889ff1"
+    },
+    {
+      "byte_count": 474,
+      "path": "files/code/shell/log_rotate.sh",
+      "sha256": "0d25763aea6588b29640a30a2a697fe364589694e890c6dcd669865ab8fd4855"
+    },
+    {
+      "byte_count": 432,
+      "path": "files/code/sql/duplicate_clusters.sql",
+      "sha256": "37e7d0e35756adba4b1d2a94a86acef0d07c329576f05129234cbc83db0ac66d"
+    },
+    {
+      "byte_count": 423,
+      "path": "files/code/sql/index_health.sql",
+      "sha256": "c483d3bfce9aa7276ec2fccc4a9b2298fea74fcbd0197d4f4ebe7fb6414a5ff4"
+    },
+    {
+      "byte_count": 428,
+      "path": "files/code/sql/monthly_billing.sql",
+      "sha256": "ed695de251c40afccda2ed35636e8e45ebc1d6411f4731b90ae99600c8a4cc9c"
+    },
+    {
+      "byte_count": 455,
+      "path": "files/code/sql/version_history.sql",
+      "sha256": "ed5278557f7d40b0d16ace11247f2a77ef4e0bb69ee9931a3ab580bcbd58e2b4"
+    },
+    {
+      "byte_count": 807,
+      "path": "files/documents/policies/politica_manutencao.md",
+      "sha256": "4b998ade2269cf6b1e4c13683f1e32748bcba3e633a1f7d67dc32f5f0d3e0939"
+    }
+  ],
+  "generator_version": "code-distill-v1",
+  "injection_counts": {},
+  "passage_count": 35,
+  "profile_sha256": "ea7cecc30376e116e5c953fbec3f6fb192bd78f7c1385ecae5f9d434e792d2e3",
+  "renderer_lock_sha256": "855e405fd277994f2f2644e9ece4861315d3485c95b493f1f1b8dd3de035303b",
+  "schema_version": 1,
+  "seed": "code-semantic-distill-v1",
+  "sidecars": {
+    "corpus.jsonl": "0ef6b1d6cefceb23cc134d8b68733983b9e7d8fa5e5e7df0387e48dc51d10802",
+    "duplicate-clusters.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "extraction-truth.jsonl": "3da129a8fa860bf068dd0362bb946dec7724c4c5e45d120cff400a08249659d5",
+    "passages.jsonl": "c191095f847c0d4924737952184ea0dcde4329767e37400e20702028beb68db2",
+    "versions.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "source_set_sha256": "70a5b127c7f980e14df085973aeea4c7a257a1ab15bea0bf50e7c64d22c33c63"
+}
