@@ -1582,16 +1582,20 @@ fn cancel_is_polled_at_every_stage_boundary() {
         )
         .expect_err("cancellation must be reported");
         assert!(matches!(error, RankingError::Cancelled), "{point:?}");
-        // Work after the first boundary that saw the token never ran.
+        // Work after the first boundary that saw the token never ran. The two
+        // Instant retrievers are one stage that runs concurrently (S3.3), so a
+        // token armed inside either of them is observed at the boundary before
+        // the dense channel: the lexical and filename counts are the same.
         let (lexical, dense, filename) = store.calls();
         match point {
             None => assert_eq!((lexical, dense, filename), (0, 0, 0)),
             Some(CancelPoint::Lexical) => {
-                assert_eq!(lexical, 1);
-                assert_eq!((dense, filename), (0, 0));
+                assert_eq!((lexical, dense, filename), (1, 0, 1));
+                assert_eq!(store.hydrate_calls.load(Ordering::SeqCst), 0);
             }
             Some(CancelPoint::Filename) => {
-                assert_eq!((lexical, dense, filename), (1, 1, 1));
+                assert_eq!((lexical, dense, filename), (1, 0, 1));
+                assert_eq!(store.hydrate_calls.load(Ordering::SeqCst), 0);
             }
             Some(CancelPoint::Hydrate) => {
                 assert_eq!((lexical, dense, filename), (1, 1, 1));

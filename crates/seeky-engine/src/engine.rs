@@ -4959,6 +4959,13 @@ struct LeasedReader<'a> {
     /// Snapshots this pass opened; the two-tier test reads it through
     /// `Engine::session_store_reads_for_test` to prove an upgrade reads none.
     reads: &'a AtomicUsize,
+    /// The snapshot of the emission phase in progress (SPEC-0002-R31).
+    ///
+    /// The contiguous non-inference reads of one phase share it instead of
+    /// opening a separate WAL transaction each, and the observer drops it at
+    /// every emission boundary, so no read transaction is open across an
+    /// inference call or while an update is undelivered.
+    phase: Mutex<Option<seeky_store::ReadSnapshot>>,
 }
 
 struct LeasedLexical<'a> {
@@ -4979,9 +4986,44 @@ struct LeasedVector<'a> {
 
 impl LeasedReader<'_> {
     /// One counted read snapshot, dropped before the caller sees a result.
+    ///
+    /// The index retrievers use this: lexical and filename run concurrently, so
+    /// each call opens its own reader instead of serializing on the phase
+    /// snapshot.
     fn snapshot(&self) -> std::result::Result<seeky_store::ReadSnapshot, seeky_core::StoreError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.store.read_leased(self.lease)
+    }
+
+    /// Runs one read of the current emission phase on the phase snapshot,
+    /// opening it on first use.
+    fn read_phase<T>(
+        &self,
+        run: impl FnOnce(&seeky_store::ReadSnapshot) -> std::result::Result<T, seeky_core::StoreError>,
+    ) -> std::result::Result<T, seeky_core::StoreError> {
+        let mut slot = self
+            .phase
+            .lock()
+            .map_err(|_| seeky_core::StoreError::Corrupt {
+                component: seeky_core::StoreComponent::Database,
+            })?;
+        if slot.is_none() {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            *slot = Some(self.store.read_leased(self.lease)?);
+        }
+        let Some(snapshot) = slot.as_ref() else {
+            return Err(seeky_core::StoreError::Corrupt {
+                component: seeky_core::StoreComponent::Database,
+            });
+        };
+        run(snapshot)
+    }
+
+    /// Drops the phase snapshot at an emission boundary (SPEC-0002-R31).
+    fn release_phase(&self) {
+        if let Ok(mut slot) = self.phase.lock() {
+            *slot = None;
+        }
     }
 
     fn open_snapshot(
@@ -5138,16 +5180,14 @@ impl seeky_core::Hydration for LeasedReader<'_> {
         &self,
         ids: &[seeky_core::PassageId],
     ) -> std::result::Result<Vec<seeky_core::ChunkContext>, seeky_core::StoreError> {
-        let snapshot = self.snapshot()?;
-        snapshot.hydrate(ids)
+        self.read_phase(|snapshot| snapshot.hydrate(ids))
     }
 
     fn ordinal_zero_passages(
         &self,
         files: &[seeky_core::FileId],
     ) -> std::result::Result<Vec<Option<seeky_core::PassageId>>, seeky_core::StoreError> {
-        let snapshot = self.snapshot()?;
-        snapshot.ordinal_zero_passages(files)
+        self.read_phase(|snapshot| snapshot.ordinal_zero_passages(files))
     }
 }
 
@@ -5156,32 +5196,28 @@ impl seeky_core::DedupeHydration for LeasedReader<'_> {
         &self,
         passages: &[seeky_core::PassageId],
     ) -> std::result::Result<Vec<seeky_core::PassageDigest>, seeky_core::StoreError> {
-        let snapshot = self.snapshot()?;
-        snapshot.passage_digests(passages)
+        self.read_phase(|snapshot| snapshot.passage_digests(passages))
     }
 
     fn document_digests(
         &self,
         documents: &[String],
     ) -> std::result::Result<Vec<seeky_core::DocumentDigest>, seeky_core::StoreError> {
-        let snapshot = self.snapshot()?;
-        snapshot.document_digests(documents)
+        self.read_phase(|snapshot| snapshot.document_digests(documents))
     }
 
     fn passage_document_frequencies(
         &self,
         hashes: &[[u8; 32]],
     ) -> std::result::Result<Vec<([u8; 32], u32)>, seeky_core::StoreError> {
-        let snapshot = self.snapshot()?;
-        snapshot.passage_document_frequencies(hashes)
+        self.read_phase(|snapshot| snapshot.passage_document_frequencies(hashes))
     }
 
     fn passage_vectors(
         &self,
         passages: &[seeky_core::PassageId],
     ) -> std::result::Result<Vec<(seeky_core::PassageId, Vec<f32>)>, seeky_core::StoreError> {
-        let snapshot = self.snapshot()?;
-        snapshot.passage_vectors(passages)
+        self.read_phase(|snapshot| snapshot.passage_vectors(passages))
     }
 }
 
@@ -5253,6 +5289,7 @@ fn run_session_pass(
                 filename,
                 vector,
                 reads: &inner.session_reads,
+                phase: Mutex::new(None),
             },
         )
     };
@@ -5319,6 +5356,7 @@ fn run_session_pass(
         query: &semantic_query,
         telemetry: job.options.search.telemetry,
     };
+    let release_phase = || reader.release_phase();
     let mut observer = SessionObserver {
         state: Arc::clone(state),
         job,
@@ -5326,6 +5364,7 @@ fn run_session_pass(
         started: Instant::now(),
         sequence: 0,
         query_guard: Some(query_guard),
+        release_phase: Some(&release_phase),
     };
     let started = observer.started;
     // Only a pass that can end at `Refined` while a model is installed offers
@@ -5394,6 +5433,7 @@ fn run_rerank_only_pass(
         started: Instant::now(),
         sequence: 0,
         query_guard: Some(query_guard),
+        release_phase: None,
     };
     let started = observer.started;
     let mut dense = seeky_search::NoDenseQuery;
@@ -5513,10 +5553,19 @@ struct SessionObserver<'a> {
     /// search, but released across `state.push()` so a stalled consumer can
     /// never block indexing writes (SPEC-0002-R31).
     query_guard: Option<crate::indexing::QueryGuard>,
+    /// Drops the pass's phase read snapshot at every emission boundary, so no
+    /// read transaction is open across the next inference call or while this
+    /// update is undelivered (SPEC-0002-R31).
+    release_phase: Option<&'a dyn Fn()>,
 }
 
 impl EmissionObserver for SessionObserver<'_> {
     fn emit(&mut self, payload: EmissionPayload) -> bool {
+        // The phase is over: release its snapshot before this update can be
+        // delivered and before the next stage may run inference (R31).
+        if let Some(release) = self.release_phase {
+            release();
+        }
         let elapsed_ns = self.started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         let snippets: Vec<HitSnippet> = payload
             .hits

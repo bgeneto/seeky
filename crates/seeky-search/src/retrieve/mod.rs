@@ -107,6 +107,13 @@ pub struct RetrievalRequest<'a> {
 
 /// Run the retrievers in their v1 order and build the ranked lists to fuse.
 ///
+/// The two Instant retrievers are independent, so on a query where both are
+/// enabled they run concurrently, each on its own pooled reader, and their
+/// results join in the fixed v1 order (filename, lexical, dense). Neither
+/// retriever can observe the other's state, so every order, score, and
+/// tie-break is exactly the sequential result's (§5.3, R41). The dense channel
+/// of the Hybrid stage runs after them, as before.
+///
 /// # Errors
 ///
 /// [`RankingError::Cancelled`] when the token is set, a typed index failure, or
@@ -116,15 +123,52 @@ pub fn retrieve(
     cancel: Option<&CancelToken>,
 ) -> Result<Retrieval, RankingError> {
     poll(cancel)?;
-    let started = Instant::now();
-    let lexical = lexical::retrieve(
-        request.first_stage.lexical,
-        request.analysis,
-        request.depths.lexical,
-        request.unit_filter,
-        request.length,
-    )?;
-    let lexical_ns = elapsed_ns(started);
+    let lexical_index = request.first_stage.lexical;
+    let filename_index = request.first_stage.filename;
+    let analysis = request.analysis;
+    let unit_filter = request.unit_filter;
+    let length = request.length;
+    let lexical_depth = request.depths.lexical;
+    let filename_depth = request.depths.filename;
+    let both_enabled = lexical_depth > 0
+        && lexical_index.is_some()
+        && filename_depth > 0
+        && filename_index.is_some();
+    let (lexical_run, filename_run) = if both_enabled {
+        // One stage, two readers: the Instant retrievers share no state, so
+        // they run concurrently and join before anything reads their output.
+        std::thread::scope(|scope| {
+            let lexical_thread = scope.spawn(|| {
+                timed(|| {
+                    lexical::retrieve(lexical_index, analysis, lexical_depth, unit_filter, length)
+                })
+            });
+            let filename_thread = scope.spawn(|| {
+                timed(|| filename::search(filename_index, analysis, filename_depth, unit_filter))
+            });
+            (join(lexical_thread), join(filename_thread))
+        })
+    } else {
+        // One retriever is disabled or absent: a thread would only add
+        // latency, so the enabled one runs here.
+        (
+            timed(|| {
+                lexical::retrieve(lexical_index, analysis, lexical_depth, unit_filter, length)
+            }),
+            timed(|| filename::search(filename_index, analysis, filename_depth, unit_filter)),
+        )
+    };
+    // The lexical failure keeps its v1 precedence over a filename one.
+    let (lexical, lexical_ns) = lexical_run;
+    let lexical = lexical?;
+    let (filename_hits, filename_ns) = filename_run;
+    let filename_hits = filename_hits?;
+    // Mapping each file hit to its ordinal-0 passage needs the hydration seam,
+    // which is not `Sync`: it runs here, after the join, so the parallel section
+    // performs index reads only.
+    let mapping = Instant::now();
+    let filename = filename::map_ordinal_zero(request.hydration, &filename_hits)?;
+    let filename_ns = filename_ns.saturating_add(elapsed_ns(mapping));
 
     poll(cancel)?;
     let started = Instant::now();
@@ -138,17 +182,6 @@ pub fn retrieve(
         request.length,
     )?;
     let dense_ns = dense_ran.then(|| elapsed_ns(started));
-
-    poll(cancel)?;
-    let started = Instant::now();
-    let filename = filename::retrieve(
-        request.first_stage.filename,
-        request.hydration,
-        request.analysis,
-        request.depths.filename,
-        request.unit_filter,
-    )?;
-    let filename_ns = elapsed_ns(started);
     poll(cancel)?;
 
     let lexical_ids = lexical.iter().map(|hit| hit.unit).collect::<Vec<_>>();
@@ -198,6 +231,22 @@ pub fn retrieve(
     })
 }
 
+/// One retriever's result with its own wall-clock duration.
+fn timed<T>(run: impl FnOnce() -> Result<T, RankingError>) -> (Result<T, RankingError>, u64) {
+    let started = Instant::now();
+    let result = run();
+    (result, elapsed_ns(started))
+}
+
+/// Joins one retriever thread, resuming a panic on the calling thread so the
+/// session's panic boundary still sees it.
+fn join<T>(handle: std::thread::ScopedJoinHandle<'_, (T, u64)>) -> (T, u64) {
+    match handle.join() {
+        Ok(result) => result,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 /// Poll cancellation at a stage boundary (R11).
 pub(crate) fn poll(cancel: Option<&CancelToken>) -> Result<(), RankingError> {
     match cancel {
@@ -228,11 +277,13 @@ fn cap_reached(
 mod tests {
     use super::*;
     use seeky_core::{
-        BackendDescriptor, ChunkContext, FileId, FilenameIndex, Hydration, IndexError, IndexKind,
-        LengthBucket, LengthConfig, LexicalIndex, Modality, Scored, StoreError, UnitFilter,
-        UnitRef, VectorIndex, VectorSpace,
+        BackendDescriptor, ChunkContext, FileId, FilenameIndex, FilenameQuery, Hydration,
+        IndexError, IndexKind, LengthBucket, LengthConfig, LexicalIndex, LexicalQuery, Modality,
+        Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
     };
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant as StdInstant;
 
     const SPACE: &str = "fake-space";
 
@@ -549,5 +600,258 @@ mod tests {
             .find(|ranking| ranking.tag.retriever == RetrieverKind::Dense)
             .expect("dense ranking");
         assert_eq!(dense.scores, vec![5.0, 4.0]);
+    }
+
+    /// Records the largest number of retriever bodies that were inside their
+    /// search call at the same time.
+    ///
+    /// Each caller stays inside until the peer joins it or the deadline ends, so
+    /// the peak is exactly 2 for a concurrent pass and 1 for a sequential one.
+    /// No wall-clock assertion is made; the peak is an observable of the calls
+    /// themselves.
+    #[derive(Default)]
+    struct Rendezvous {
+        inside: AtomicUsize,
+        peak: AtomicUsize,
+    }
+
+    impl Rendezvous {
+        fn meet(&self) {
+            let entered = self.inside.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(entered, Ordering::SeqCst);
+            let deadline = StdInstant::now() + MEET_DEADLINE;
+            while StdInstant::now() < deadline && self.peak.load(Ordering::SeqCst) < 2 {
+                std::thread::yield_now();
+            }
+            self.inside.fetch_sub(1, Ordering::SeqCst);
+        }
+
+        fn peak(&self) -> usize {
+            self.peak.load(Ordering::SeqCst)
+        }
+    }
+
+    /// Ample for two spawned threads to overlap; a sequential pass runs out.
+    const MEET_DEADLINE: std::time::Duration = std::time::Duration::from_millis(500);
+
+    /// Lexical hits with a repeated score, recording whether it met its peer.
+    struct MeetingLexical<'a> {
+        descriptor: BackendDescriptor,
+        rendezvous: &'a Rendezvous,
+    }
+
+    impl LexicalIndex for MeetingLexical<'_> {
+        fn descriptor(&self) -> &BackendDescriptor {
+            &self.descriptor
+        }
+
+        fn search(
+            &self,
+            _query: &LexicalQuery,
+            _filter: UnitFilter<'_>,
+            _limit: usize,
+        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
+            self.rendezvous.meet();
+            Ok(vec![
+                Scored {
+                    unit: PassageId(3),
+                    score: 9.0,
+                },
+                Scored {
+                    unit: PassageId(1),
+                    score: 9.0,
+                },
+            ])
+        }
+    }
+
+    /// Filename hits that also surface passage 1, so both retrievers produce
+    /// candidates for the same unit.
+    struct MeetingFilename<'a> {
+        descriptor: BackendDescriptor,
+        rendezvous: &'a Rendezvous,
+    }
+
+    impl FilenameIndex for MeetingFilename<'_> {
+        fn descriptor(&self) -> &BackendDescriptor {
+            &self.descriptor
+        }
+
+        fn search(
+            &self,
+            _query: &FilenameQuery,
+            _filter: UnitFilter<'_>,
+            _limit: usize,
+        ) -> Result<Vec<Scored<FileId>>, IndexError> {
+            self.rendezvous.meet();
+            Ok(vec![
+                Scored {
+                    unit: FileId(1),
+                    score: 2.0,
+                },
+                Scored {
+                    unit: FileId(2),
+                    score: 2.0,
+                },
+            ])
+        }
+    }
+
+    /// The lexical hits without a meeting point, for the reference.
+    struct PlainLexical {
+        descriptor: BackendDescriptor,
+    }
+
+    impl LexicalIndex for PlainLexical {
+        fn descriptor(&self) -> &BackendDescriptor {
+            &self.descriptor
+        }
+
+        fn search(
+            &self,
+            _query: &LexicalQuery,
+            _filter: UnitFilter<'_>,
+            _limit: usize,
+        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
+            Ok(vec![
+                Scored {
+                    unit: PassageId(3),
+                    score: 9.0,
+                },
+                Scored {
+                    unit: PassageId(1),
+                    score: 9.0,
+                },
+            ])
+        }
+    }
+
+    /// The filename hits without a meeting point, for the reference.
+    struct PlainFilename {
+        descriptor: BackendDescriptor,
+    }
+
+    impl FilenameIndex for PlainFilename {
+        fn descriptor(&self) -> &BackendDescriptor {
+            &self.descriptor
+        }
+
+        fn search(
+            &self,
+            _query: &FilenameQuery,
+            _filter: UnitFilter<'_>,
+            _limit: usize,
+        ) -> Result<Vec<Scored<FileId>>, IndexError> {
+            Ok(vec![
+                Scored {
+                    unit: FileId(1),
+                    score: 2.0,
+                },
+                Scored {
+                    unit: FileId(2),
+                    score: 2.0,
+                },
+            ])
+        }
+    }
+
+    /// SPEC-0010-R41, S3.3: the Instant retrievers run concurrently and their
+    /// joined result is exactly the sequential result.
+    #[test]
+    fn instant_retrieval_runs_lexical_and_filename_in_parallel_and_preserves_order() {
+        let analysis = analysis();
+        let length = LengthConfig::default();
+        let depths = RankingCandidateDepths {
+            filename: 10,
+            lexical: 10,
+            dense: 0,
+            visual: 0,
+        };
+        let hydration = TokenHydration;
+
+        // Reference: each retriever runs alone, in the v1 order.
+        let reference_lexical = PlainLexical {
+            descriptor: descriptor(IndexKind::Lexical),
+        };
+        let reference_filename = PlainFilename {
+            descriptor: descriptor(IndexKind::Filename),
+        };
+        let expected_lexical = lexical::retrieve(
+            Some(&reference_lexical),
+            &analysis,
+            depths.lexical,
+            UnitFilter::All,
+            &length,
+        )
+        .expect("reference lexical");
+        let expected_filename_hits = filename::search(
+            Some(&reference_filename),
+            &analysis,
+            depths.filename,
+            UnitFilter::All,
+        )
+        .expect("reference filename");
+        let expected_filename =
+            filename::map_ordinal_zero(&hydration, &expected_filename_hits).expect("reference map");
+
+        // One pass where each retriever waits for the other.
+        let rendezvous = Rendezvous::default();
+        let lexical = MeetingLexical {
+            descriptor: descriptor(IndexKind::Lexical),
+            rendezvous: &rendezvous,
+        };
+        let filename = MeetingFilename {
+            descriptor: descriptor(IndexKind::Filename),
+            rendezvous: &rendezvous,
+        };
+        let request = RetrievalRequest {
+            analysis: &analysis,
+            query_vector: None,
+            depths,
+            first_stage: FirstStage {
+                lexical: Some(&lexical),
+                filename: Some(&filename),
+                vector: None,
+            },
+            hydration: &hydration,
+            length: &length,
+            unit_filter: UnitFilter::All,
+        };
+        let retrieval = retrieve(&request, None).expect("retrieval");
+
+        assert_eq!(
+            rendezvous.peak(),
+            2,
+            "lexical and filename were inside their retriever at the same time"
+        );
+        assert_eq!(
+            retrieval.lexical,
+            expected_lexical
+                .iter()
+                .map(|hit| hit.unit)
+                .collect::<Vec<_>>(),
+            "the lexical order and its repeated score keep the v1 tie-break"
+        );
+        assert_eq!(
+            retrieval.filename,
+            expected_filename
+                .iter()
+                .map(|hit| hit.unit)
+                .collect::<Vec<_>>()
+        );
+        // Both retrievers surfaced passage 1, and the fused input keeps both.
+        assert!(retrieval.lexical.contains(&PassageId(1)));
+        assert!(retrieval.filename.contains(&PassageId(1)));
+        assert_eq!(retrieval.rankings.len(), 3);
+        assert_eq!(
+            retrieval.rankings[0],
+            FusionRanking::text(RetrieverKind::Filename, &expected_filename)
+        );
+        assert_eq!(
+            retrieval.rankings[1],
+            FusionRanking::text(RetrieverKind::Lexical, &expected_lexical)
+        );
+        assert!(retrieval.rankings[2].units.is_empty());
+        assert!(!retrieval.candidate_cap_reached);
     }
 }

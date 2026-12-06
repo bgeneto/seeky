@@ -2772,6 +2772,13 @@ fn tier2_rerank_upgrade_reuses_refined_handoff_without_running_retrieval() -> Te
         reads_after_tier1 > 0,
         "tier 1 retrieves and hydrates from the store"
     );
+    // One short-lived snapshot per phase (S3.3), not one per read: the initial
+    // filter and descriptor snapshot, the two index retrievers' own readers,
+    // and the phase snapshot the hydration shares.
+    assert!(
+        reads_after_tier1 <= 6,
+        "tier 1 opened {reads_after_tier1} read snapshots"
+    );
     let rerank_calls_after_tier1 = reranker.calls.load(Ordering::SeqCst);
 
     // Tier 2: the same request with the full budget. Only the reranked stage
@@ -2827,6 +2834,39 @@ fn tier2_rerank_upgrade_reuses_refined_handoff_without_running_retrieval() -> Te
         full_updates.last().expect("full final").response.hits.len()
     );
 
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// S3.3: one short-lived read snapshot per emission phase.
+///
+/// With the shipped ranking configuration (document layer, dedupe, and
+/// diversity enabled) a query reads the store for retrieval, hydration, digest
+/// lookups, vectors, and frequencies; they share the phase snapshot instead of
+/// opening a WAL transaction each.
+#[test]
+fn progressive_pass_bounds_store_snapshots_per_emission_phase() -> TestResult {
+    let test_dir = TestDir::new("phase-snapshots")?;
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("a.txt", NEEDLE),
+            ("b.txt", &format!("{NEEDLE} b")),
+            ("c.txt", &format!("{NEEDLE} c")),
+            ("d.txt", &format!("{NEEDLE} d")),
+        ],
+    )?;
+    let (updates, _outcome) =
+        drain(&engine.start_search(&request("needle", None), &interactive())?);
+    assert!(!updates.is_empty());
+    let reads = engine.session_store_reads_for_test();
+    // The initial filter and descriptor read, the two index retrievers, the
+    // dense capability probe, and one phase snapshot for every hydration,
+    // digest, vector, and frequency read of the pass.
+    assert!(
+        (1..=6).contains(&reads),
+        "the pass opened {reads} read snapshots"
+    );
     engine.shutdown()?;
     Ok(())
 }

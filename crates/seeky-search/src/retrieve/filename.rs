@@ -5,22 +5,20 @@ use seeky_core::{
     FileId, FilenameIndex, FilenameQuery, Hydration, PassageId, QueryAnalysis, Scored, UnitFilter,
 };
 
-/// Run the filename retriever and map every file hit to its ordinal-0 passage
-/// (SPEC-0006-R23), keeping the backend's order and score.
+/// Run the filename index only, keeping the backend's order and score.
 ///
 /// A depth of zero means the retriever is disabled and is not called (R3).
 ///
 /// # Errors
 ///
-/// A typed index or hydration failure, or [`RankingError::NonFiniteScore`] when
-/// the backend returns a non-finite score.
-pub fn retrieve(
+/// A typed index failure, or [`RankingError::NonFiniteScore`] when the backend
+/// returns a non-finite score.
+pub fn search(
     index: Option<&dyn FilenameIndex>,
-    hydration: &dyn Hydration,
     analysis: &QueryAnalysis,
     depth: usize,
     unit_filter: UnitFilter<'_>,
-) -> Result<Vec<Scored<PassageId>>, RankingError> {
+) -> Result<Vec<Scored<FileId>>, RankingError> {
     if depth == 0 {
         return Ok(Vec::new());
     }
@@ -44,6 +42,23 @@ pub fn retrieve(
             });
         }
     }
+    Ok(hits)
+}
+
+/// Map every file hit to its ordinal-0 passage (SPEC-0006-R23), keeping the
+/// backend's order and score.
+///
+/// The hydration seam is not `Sync`, so this half of the retriever runs on the
+/// caller's thread, after the index search joined: the parallel Instant section
+/// performs index reads only.
+///
+/// # Errors
+///
+/// A typed hydration failure.
+pub fn map_ordinal_zero(
+    hydration: &dyn Hydration,
+    hits: &[Scored<FileId>],
+) -> Result<Vec<Scored<PassageId>>, RankingError> {
     if hits.is_empty() {
         return Ok(Vec::new());
     }
