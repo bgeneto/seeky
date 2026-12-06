@@ -442,7 +442,7 @@
   "settings.theme.option.light": "Claro",
   "settings.theme.option.dark": "Escuro",
   "settings.history.label": "Histórico de busca",
-  "settings.history.switch": "Salvar buscas neste computador",
+  "settings.history.switch": "Salvar histórico de buscas neste computador",
   "settings.history.hint": "Salvo somente neste computador. Desligar exclui as buscas já salvas.",
   "settings.history.disable.title": "Desligar o histórico de busca?",
   "settings.history.disable.body": "O histórico de busca para agora e todas as buscas salvas neste computador são excluídas.",

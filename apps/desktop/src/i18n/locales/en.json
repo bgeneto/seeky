@@ -442,7 +442,7 @@
   "settings.theme.option.light": "Light",
   "settings.theme.option.dark": "Dark",
   "settings.history.label": "Search history",
-  "settings.history.switch": "Save searches on this computer",
+  "settings.history.switch": "Save search history on this computer",
   "settings.history.hint": "Saved on this computer only. Turning this off deletes the searches already saved.",
   "settings.history.disable.title": "Turn search history off?",
   "settings.history.disable.body": "Search history stops now, and every saved search on this computer is deleted.",
