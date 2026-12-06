@@ -296,7 +296,6 @@ fn run_layered(
     ranking.validate()?;
     let progressive = progress.is_some();
     let limit = params.limit.max(1);
-    let pass_clock = crate::rerank::PassClock::default();
     let mut depths = ranking.candidate;
     if params.query_vector.is_none() && !progressive {
         depths.dense = 0;
@@ -1023,11 +1022,12 @@ fn run_layered(
     // The reranked emission needs the pre-diversity groups for its
     // re-aggregation (R49) and pair selection (R44); only clone when a model may
     // actually run.
-    let rerank_possible = refine_allowed
-        && budget.rerank_allowed
-        && ranking.rerank.enabled
-        && wiring.reranker.is_some();
-    let pre_diversity = if rerank_possible {
+    // A pass stopped at `Refined` still captures the pre-diversity groups: the
+    // Tier-2 upgrade of SPEC-0002-R28 runs only the reranked stage over this
+    // state, and it must select its pairs exactly as a single full pass would.
+    let rerank_capable = refine_allowed && ranking.rerank.enabled && wiring.reranker.is_some();
+    let rerank_possible = rerank_capable && budget.rerank_allowed;
+    let pre_diversity = if rerank_capable {
         Some(grouping.documents.clone())
     } else {
         None
@@ -1050,7 +1050,7 @@ fn run_layered(
     retrieve::poll(cancel)?;
     let started = Instant::now();
     let diversity_in = grouping.documents.len();
-    let mut diverse = if refine_allowed {
+    let diverse = if refine_allowed {
         let diversity_texts: BTreeMap<i64, &str> = survivors
             .iter()
             .map(|(context, _)| (context.chunk_id, context.text.as_str()))
@@ -1100,7 +1100,6 @@ fn run_layered(
     // delivered first and `is_final` is false (ADR-0027 decision 1,
     // SPEC-0002-R28).
     let selected = survivors.len().min(limit);
-    let mut refined_built: Option<outcome::BuiltHits> = None;
     if let Some(options) = progress.as_mut() {
         let options = &mut **options;
         let refined_top = if ranking.document.enabled {
@@ -1196,26 +1195,45 @@ fn run_layered(
         } else {
             None
         };
-        if will_rerank {
-            emit_payload(
-                options,
-                &events,
-                &mut stage_log,
-                EmissionPayload {
-                    emission: Emission::Refined,
-                    is_final: false,
-                    hits: refined.hits.clone(),
-                    snippets: refined.snippets.clone(),
-                    depth,
-                    filter: refined_filter,
-                    events: Vec::new(),
-                    stages: Vec::new(),
-                    semantic_used: semantic,
-                    query_embedding: timing,
-                },
-            )?;
-            refined_built = Some(refined);
-        } else {
+        if !will_rerank {
+            // This pass stops at `Refined`: hand the state to the engine's
+            // single-slot cache so a Tier-2 upgrade of the same normalized
+            // request re-runs only the reranked stage (SPEC-0002-R28). The copy
+            // holds computed data only, never a lease or a snapshot (R31).
+            if let Some(sink) = options.handoff.as_deref_mut() {
+                sink.publish(RefinedState {
+                    analysis: analysis.clone(),
+                    retrieval: retrieval.clone(),
+                    depths,
+                    doc_sources: doc_sources.clone(),
+                    survivors: survivors.clone(),
+                    diverse: diverse.clone(),
+                    pre_diversity: pre_diversity.clone(),
+                    dropped_by_cap,
+                    diversity_vectors: diversity_vectors.clone(),
+                    diversity_aspects: diversity_aspects.clone(),
+                    protected_documents: protected_documents.clone(),
+                    protected_passages: protected_passages.clone(),
+                    document: document.clone(),
+                    filter_report: filter_report.clone(),
+                    events: events.clone(),
+                    stage_log: stage_log.clone(),
+                    phrases: phrases.clone(),
+                    fused_ns,
+                    candidates_in,
+                    ranks_by_passage: ranks_by_passage.clone(),
+                    dedupe: report,
+                    duplicates: duplicates.clone(),
+                    limit,
+                    refine_allowed,
+                    // The class budget, not this pass's `stop_after`-lowered
+                    // one: the upgrade that reuses this state runs with the
+                    // full budget (SPEC-0002-R28).
+                    rerank_allowed: analysis.stage_budget.rerank_allowed,
+                    semantic_ran: semantic,
+                    query_embedding: timing.clone(),
+                });
+            }
             emit_payload(
                 options,
                 &events,
@@ -1246,15 +1264,214 @@ fn run_layered(
                 limit,
             ));
         }
+        emit_payload(
+            options,
+            &events,
+            &mut stage_log,
+            EmissionPayload {
+                emission: Emission::Refined,
+                is_final: false,
+                hits: refined.hits.clone(),
+                snippets: refined.snippets.clone(),
+                depth,
+                filter: refined_filter,
+                events: Vec::new(),
+                stages: Vec::new(),
+                semantic_used: semantic,
+                query_embedding: timing,
+            },
+        )?;
     }
 
+    // The rest of the pass is the Reranked stage over exactly the state the
+    // `Refined` emission came from, so a `Reranked`-only pass over a captured
+    // copy of it yields the same list (SPEC-0002-R37).
+    let rerank_allowed = analysis.stage_budget.rerank_allowed;
+    let state = RefinedState {
+        analysis,
+        retrieval,
+        depths,
+        doc_sources,
+        survivors,
+        diverse,
+        pre_diversity,
+        dropped_by_cap,
+        diversity_vectors,
+        diversity_aspects,
+        protected_documents,
+        protected_passages,
+        document,
+        filter_report,
+        events,
+        stage_log,
+        phrases,
+        fused_ns,
+        candidates_in,
+        ranks_by_passage,
+        dedupe: report,
+        duplicates,
+        limit,
+        refine_allowed,
+        rerank_allowed,
+        semantic_ran: query_vector.is_some(),
+        query_embedding: if params.telemetry {
+            query_embedding
+        } else {
+            None
+        },
+    };
+    run_reranked_stage(state, ranking, cancel, wiring, snippet_wiring, progress)
+}
+
+/// One pass's `Refined` state: everything the `Reranked` stage consumes.
+///
+/// The engine retains at most one of these as the two-tier live-search handoff
+/// (SPEC-0002-R28). It owns computed data only — passages, groups, rankings,
+/// diagnostics — never a lease, a lock, or a SQLite snapshot, so an idle
+/// handoff holds no transaction (R31), and running the reranked stage over it
+/// produces the list a single full pass produces (R37).
+#[derive(Clone)]
+pub struct RefinedState {
+    analysis: QueryAnalysis,
+    retrieval: retrieve::Retrieval,
+    depths: RankingCandidateDepths,
+    doc_sources: Option<HashMap<DocId, u8>>,
+    survivors: Vec<(ChunkContext, f64)>,
+    diverse: Vec<crate::document::DocumentGroup>,
+    pre_diversity: Option<Vec<crate::document::DocumentGroup>>,
+    dropped_by_cap: usize,
+    diversity_vectors: Option<HashMap<PassageId, Vec<f32>>>,
+    diversity_aspects: Vec<String>,
+    protected_documents: HashSet<DocId>,
+    protected_passages: HashSet<i64>,
+    document: Option<DocumentLayerReport>,
+    filter_report: Option<FilterReport>,
+    events: Vec<RankingEvent>,
+    stage_log: StageLog,
+    /// The quoted-phrase constraint the final selection keeps (R14).
+    phrases: Vec<String>,
+    /// Fusion diagnostics the reranked outcome reports unchanged.
+    fused_ns: u64,
+    candidates_in: usize,
+    ranks_by_passage: HashMap<i64, Vec<RetrieverRank>>,
+    dedupe: DedupeReport,
+    duplicates: Vec<crate::document::DuplicateCluster>,
+    limit: usize,
+    refine_allowed: bool,
+    rerank_allowed: bool,
+    semantic_ran: bool,
+    query_embedding: Option<QueryEmbeddingTiming>,
+}
+
+impl RefinedState {
+    /// A conservative size estimate of the retained state, in bytes.
+    ///
+    /// The engine bounds its single handoff slot with it and drops the slot
+    /// instead of pinning a large pool (SPEC-0002-R28).
+    #[must_use]
+    pub fn estimated_bytes(&self) -> usize {
+        let passages: usize = self
+            .survivors
+            .iter()
+            .map(|(context, _)| context.text.len() + context.path.len() + 192)
+            .sum();
+        let vectors: usize = self.diversity_vectors.as_ref().map_or(0, |vectors| {
+            vectors
+                .values()
+                .map(|vector| vector.len() * std::mem::size_of::<f32>())
+                .sum()
+        });
+        let groups: usize = self
+            .pre_diversity
+            .iter()
+            .chain(std::iter::once(&self.diverse))
+            .map(|documents| {
+                documents
+                    .iter()
+                    .map(|document| document.candidates.len() * 96 + 64)
+                    .sum::<usize>()
+            })
+            .sum();
+        passages + vectors + groups + 4_096
+    }
+}
+
+/// Runs only the `Reranked` stage over a captured [`RefinedState`].
+///
+/// The engine's two-tier live search uses it for the Tier-2 upgrade of the same
+/// normalized request on the same generation: the retrieval, fusion, hydration,
+/// dedupe, and aggregation of the `Refined` pass are not repeated, and the pass
+/// emits exactly one update, `Reranked` with `is_final = true`
+/// (SPEC-0002-R28). A miss runs a full pass instead, and the two agree on the
+/// final list (R37).
+///
+/// # Errors
+///
+/// As the reranked stage of a full pass: a typed cancellation, index, store, or
+/// snippet failure.
+pub fn search_reranked_from_refined(
+    state: RefinedState,
+    ranking: &RankingConfig,
+    cancel: Option<&CancelToken>,
+    wiring: &crate::rerank::RerankWiring<'_>,
+    snippet_wiring: &crate::snippet::SnippetWiring<'_>,
+    options: &mut crate::progressive::ProgressiveOptions<'_>,
+) -> std::result::Result<RankingOutcome, RankingError> {
+    run_reranked_stage(
+        state,
+        ranking,
+        cancel,
+        wiring,
+        snippet_wiring,
+        Some(options),
+    )
+}
+
+/// The reranked stage of one pass over its `Refined` state (SPEC-0010 §5.5).
+fn run_reranked_stage(
+    state: RefinedState,
+    ranking: &RankingConfig,
+    cancel: Option<&CancelToken>,
+    wiring: &crate::rerank::RerankWiring<'_>,
+    snippet_wiring: &crate::snippet::SnippetWiring<'_>,
+    mut progress: Option<&mut crate::progressive::ProgressiveOptions<'_>>,
+) -> std::result::Result<RankingOutcome, RankingError> {
+    let RefinedState {
+        analysis,
+        retrieval,
+        depths,
+        doc_sources,
+        mut survivors,
+        mut diverse,
+        pre_diversity,
+        dropped_by_cap,
+        diversity_vectors,
+        diversity_aspects,
+        protected_documents,
+        protected_passages,
+        mut document,
+        mut filter_report,
+        mut events,
+        mut stage_log,
+        phrases,
+        fused_ns,
+        candidates_in,
+        ranks_by_passage,
+        dedupe: report,
+        duplicates,
+        limit,
+        refine_allowed,
+        rerank_allowed,
+        semantic_ran,
+        query_embedding,
+    } = state;
+    let pass_clock = crate::rerank::PassClock::default();
+    let progressive = progress.is_some();
     // Reranked emission (WP-4.8; R44-R50; ADR-0027). It starts from the final
     // Refined ordering, so a skip or a failure keeps it untouched (R48).
-    let mut document = document;
     let mut rerank = seeky_core::RerankOutcome::Disabled;
     let mut reranked_passages: Option<HashSet<i64>> = None;
-    let mut rerank_applied = false;
-    if !budget.rerank_allowed {
+    if !rerank_allowed {
         // R19: the class forbids the reranked emission and says so.
         rerank = rerank::class_forbidden().0;
         record_event(
@@ -1301,7 +1518,6 @@ fn run_layered(
         }
         rerank = report.outcome;
         if report.applied {
-            rerank_applied = true;
             let scored_pairs = match report.outcome {
                 seeky_core::RerankOutcome::Applied { pairs, .. } => pairs,
                 _ => 0,
@@ -1456,44 +1672,7 @@ fn run_layered(
     // Snippets run last, in the Refined emission, over the results this
     // emission will show (SPEC-0011-R30). The class budget may stop the pass at
     // Hybrid; the stage still reports why.
-    let (hits, built_snippets, snippet_report) = if progressive && !rerank_applied {
-        if let Some(reused) = refined_built.take() {
-            (reused.hits, reused.snippets, reused.report)
-        } else {
-            let owned_clock = crate::snippet::SnippetPassClock::default();
-            let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
-            let expanded_sources = doc_sources
-                .as_ref()
-                .map(|sources| hit_sources_for_hits(&survivors, sources));
-            let hit_sources = match &expanded_sources {
-                Some((lexical, dense, filename)) => HitSources {
-                    lexical,
-                    dense,
-                    filename,
-                },
-                None => HitSources {
-                    lexical: &retrieval.lexical,
-                    dense: &retrieval.dense,
-                    filename: &retrieval.filename,
-                },
-            };
-            let built = outcome::build_hits(
-                survivors,
-                &analysis.semantic_text,
-                &hit_sources,
-                &outcome::SnippetPass {
-                    enabled: refine_allowed && ranking.snippets.enabled,
-                    config: &ranking.snippets,
-                    lexical_keys: &analysis.lexical_keys,
-                    scorer: snippet_wiring.scorer,
-                    clock: snippet_clock,
-                    cancel,
-                    headroom_ms: snippet_wiring.headroom_ms,
-                },
-            )?;
-            (built.hits, built.snippets, built.report)
-        }
-    } else {
+    let (hits, built_snippets, snippet_report) = {
         let owned_clock = crate::snippet::SnippetPassClock::default();
         let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
         let expanded_sources = doc_sources
@@ -1610,12 +1789,8 @@ fn run_layered(
     // model (SPEC-0002-R35, R40).
     if let Some(options) = progress.as_mut() {
         let options = &mut **options;
-        let semantic = query_vector.is_some();
-        let timing = if params.telemetry {
-            query_embedding.clone()
-        } else {
-            None
-        };
+        let semantic = semantic_ran;
+        let timing = query_embedding;
         emit_payload(
             options,
             &events,

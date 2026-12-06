@@ -201,13 +201,55 @@ export function sessionStarted(state: SearchState, id: SessionId): SearchState {
 }
 
 /**
+ * The stage rank of one emission. `unknown` never outranks a known stage, so a
+ * malformed value can never suppress a rendered list.
+ */
+const STAGE_RANK: Record<StageName, number> = {
+  unknown: -1,
+  instant: 0,
+  hybrid: 1,
+  refined: 2,
+  reranked: 3,
+};
+
+/** The stage line the rendered list belongs to, when the slot lost its own. */
+function previousStageLine(state: SearchState): StageLine | null {
+  if (state.stage !== null) return state.stage;
+  const view = state.view;
+  if (view === null) return null;
+  return {
+    stage: view.stage,
+    sequence: view.sequence,
+    took_ms: view.took_ms,
+    is_final: view.is_final,
+  };
+}
+
+/**
+ * How one update may be adopted (SPEC-0002-R28 two-tier live search).
+ *
+ * `stageFloor` is the stage the rendered list may not go below: a Tier-2
+ * upgrade of the same query restarts the pipeline at `Instant`, and its
+ * lexical-only emissions must never replace the `Refined` list already on
+ * screen (no flicker back to `Instant`).
+ */
+export type UpdateAdoption = {
+  stageFloor?: StageName | null;
+};
+
+/**
  * Applies one emission of the active session. Updates from an older session,
  * a non-increasing sequence, or after a terminal outcome are discarded without
  * touching the list, the counters, the selection, or the focus (R21).
+ *
+ * An update whose stage is below `adoption.stageFloor` advances the session
+ * slot but keeps the rendered list and the stage narrative: the view never
+ * regresses from `Refined` to `Instant`/`Hybrid`.
  */
 export function applySearchUpdate(
   state: SearchState,
   update: SearchUpdate,
+  adoption: UpdateAdoption = {},
 ): SearchState {
   if (state.outcome !== null) return state;
   if (state.status !== "starting" && state.status !== "streaming") return state;
@@ -220,8 +262,11 @@ export function applySearchUpdate(
   if (!accepted.applied) return state;
   const slot = accepted.slot;
 
+  const incoming = stageName(update.stage);
+  const floor = adoption.stageFloor ?? null;
+  const belowFloor = floor !== null && STAGE_RANK[incoming] < STAGE_RANK[floor];
   const hits = Array.isArray(update.response?.hits) ? update.response.hits : [];
-  const adopt = update.is_final === true || hits.length > 0;
+  const adopt = !belowFloor && (update.is_final === true || hits.length > 0);
   const view = adopt ? applyUpdate(state.view, update) : state.view;
   const selection = adopt
     ? reconcileSelection(
@@ -230,12 +275,17 @@ export function applySearchUpdate(
         state.view?.rows ?? [],
       )
     : state.selection;
-  const stage: StageLine = {
-    stage: stageName(update.stage),
+  const emitted: StageLine = {
+    stage: incoming,
     sequence: Number(update.sequence) || 0,
     took_ms: Number(update.response?.took_ms) || 0,
     is_final: update.is_final === true,
   };
+  // Below the floor the narrative stays where the rendered list is: the
+  // session that produced it may since have reset the line (`submitSearch`).
+  const stage: StageLine | null = belowFloor
+    ? previousStageLine(state)
+    : emitted;
   return {
     ...state,
     slot,

@@ -3024,6 +3024,7 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
         dense: &mut dense,
         stop_after: None,
         started: std::time::Instant::now(),
+        handoff: None,
     };
     let lexical = FakeLexical { store: &store };
     let vector_index = FakeVector { store: &store };
@@ -3245,6 +3246,7 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
         dense: &mut dense,
         stop_after: None,
         started: Instant::now(),
+        handoff: None,
     };
     search_progressive(
         &params,
@@ -3295,6 +3297,7 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
         dense: &mut dense_cancelled,
         stop_after: None,
         started: Instant::now(),
+        handoff: None,
     };
     let err = search_progressive(
         &params,

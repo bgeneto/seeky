@@ -14,11 +14,13 @@ import type {
   Emission,
   FilterKind,
   MetadataFilter,
+  StageName,
   StartSearchRequest,
 } from "../api/types.ts";
 import { isSessionFailure } from "../api/types.ts";
 import type { SelectionKey } from "./selection.ts";
 import type { ResultRow } from "./emissions.ts";
+import { stageName } from "./emissions.ts";
 import {
   filterHasKind,
   fromMetadataFilter,
@@ -166,6 +168,20 @@ export interface SearchController {
 type DraftConversion =
   | { ok: true; filter: MetadataFilter | null }
   | { ok: false; errors: FilterError[] };
+
+/**
+ * How one `start_search` call may change what the view renders (SPEC-0002-R28
+ * two-tier live search).
+ *
+ * `upgradeAfterMs` arms the rerank upgrade timer, and it is armed only when the
+ * session's own `Refined` emission has been delivered — never at dispatch, so a
+ * slow Tier 1 is never cancelled mid-flight. `stageFloor` keeps the rendered
+ * stage from going backwards when the upgrade session restarts the pipeline.
+ */
+type StartSearchAdoption = {
+  upgradeAfterMs?: number | null;
+  stageFloor?: StageName | null;
+};
 
 /**
  * Builds the controller over a transport. Tests pass a fake `DesktopApi`;
@@ -326,6 +342,7 @@ export function createSearchController(
     filters: MetadataFilter | null,
     mode: AdmissionMode,
     stopAfter: Emission | null = null,
+    adoption: StartSearchAdoption = {},
   ): Promise<void> {
     if (stopped) return;
     const text = query.trim();
@@ -357,7 +374,24 @@ export function createSearchController(
           publish(sessionFailed(state, message));
           return;
         }
-        publish(applySearchUpdate(state, message));
+        publish(
+          applySearchUpdate(state, message, {
+            stageFloor: adoption.stageFloor ?? null,
+          }),
+        );
+        // Two-tier live search (SPEC-0002-R28): the settle delay starts when
+        // this session's `Refined` emission has been delivered, so a slow
+        // Tier 1 is never cancelled by its own upgrade.
+        const upgradeAfterMs = adoption.upgradeAfterMs ?? null;
+        if (
+          upgradeAfterMs !== null &&
+          stopAfter !== null &&
+          message.is_final === true &&
+          stageName(message.stage) === "refined" &&
+          isRerankEnabled()
+        ) {
+          armUpgrade(text, filters, upgradeAfterMs, run);
+        }
         commit({
           type: "emission",
           final: message.is_final === true,
@@ -403,6 +437,41 @@ export function createSearchController(
     }
   }
 
+  /**
+   * Arms the Tier-2 rerank upgrade of `dispatchLive` (SPEC-0002-R28).
+   *
+   * Called once Tier 1 has delivered its `Refined` emission — never at
+   * dispatch — so the upgrade can neither cancel a slow Tier 1 nor make it run
+   * its retrieval a second time. The upgrade keeps the rendered `Refined` list
+   * (`stageFloor`) until its own `Reranked` emission replaces it.
+   */
+  function armUpgrade(
+    query: string,
+    filters: MetadataFilter | null,
+    delayMs: number,
+    run: number,
+  ): void {
+    const targetQuery = query;
+    const targetFilterKey = filtersKey(filters);
+    cancelUpgradeTimer?.();
+    cancelUpgradeTimer = schedule(() => {
+      cancelUpgradeTimer = null;
+      if (stopped || run !== generation || !isRerankEnabled()) return;
+      const latestQuery = state.draft.trim();
+      const latestFilter = draftFilter();
+      if (
+        latestQuery !== targetQuery ||
+        !latestFilter.ok ||
+        filtersKey(latestFilter.filter) !== targetFilterKey
+      ) {
+        return;
+      }
+      void startSearch(latestQuery, latestFilter.filter, "auto", null, {
+        stageFloor: "refined",
+      });
+    }, delayMs);
+  }
+
   function dispatchLive(
     stopAfter: Emission | null,
     upgradeAfterMs: number | null,
@@ -413,26 +482,13 @@ export function createSearchController(
     const converted = draftFilter();
     if (!converted.ok) return;
     const filters = converted.filter;
-    void startSearch(query, filters, "auto", stopAfter);
-    if (stopAfter !== null && upgradeAfterMs !== null && isRerankEnabled()) {
-      const targetQuery = query;
-      const targetFilterKey = filtersKey(filters);
-      cancelUpgradeTimer?.();
-      cancelUpgradeTimer = schedule(() => {
-        cancelUpgradeTimer = null;
-        if (stopped || !isRerankEnabled()) return;
-        const latestQuery = state.draft.trim();
-        const latestFilter = draftFilter();
-        if (
-          latestQuery !== targetQuery ||
-          !latestFilter.ok ||
-          filtersKey(latestFilter.filter) !== targetFilterKey
-        ) {
-          return;
-        }
-        void startSearch(latestQuery, latestFilter.filter, "auto", null);
-      }, upgradeAfterMs);
-    }
+    const upgrade =
+      stopAfter !== null && upgradeAfterMs !== null && isRerankEnabled()
+        ? upgradeAfterMs
+        : null;
+    void startSearch(query, filters, "auto", stopAfter, {
+      upgradeAfterMs: upgrade,
+    });
   }
 
   async function submit(): Promise<void> {

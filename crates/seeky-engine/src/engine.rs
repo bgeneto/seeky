@@ -527,6 +527,18 @@ struct Inner {
     reranker_last_used_ms: std::sync::atomic::AtomicI64,
     /// Process-local reranker score cache, shared across sessions (R47).
     rerank_cache: seeky_search::RerankCache,
+    /// The single `Refined` handoff of two-tier live search (SPEC-0002-R28).
+    ///
+    /// Keyed by the pinned generations, the store commit sequence, and a SHA-256
+    /// digest of `(query, filters, limit, ranking config hash)`, so the plaintext
+    /// query is never retained (R44). The value is computed data only: an idle
+    /// slot owns no lease and no read transaction (R31), and it is dropped on any
+    /// store write, any generation change, memory pressure, and when it would
+    /// exceed [`REFINED_HANDOFF_MAX_BYTES`].
+    refined_handoff: Mutex<Option<RefinedHandoffSlot>>,
+    /// Store snapshots the progressive sessions opened. Hidden, for the
+    /// two-tier test that proves an upgrade does not re-read the index.
+    session_reads: AtomicUsize,
     /// Session admission and accounting (R34).
     sessions: Arc<SessionRegistry>,
     /// The corpus-language analyzer policy this process serves (WP-3.9).
@@ -1490,6 +1502,10 @@ fn register_reranker_pack(state: &Inner) {
 /// eviction while keeping the pack configured for lazy reload on the next
 /// search (ADR-0071, SPEC-0007-R50).
 fn release_idle_reranker(state: &Inner) -> bool {
+    // The retained `Refined` handoff is only useful with a resident model, and
+    // memory relief may not keep a second copy of the pool alive
+    // (SPEC-0002-R28).
+    clear_refined_handoff(state);
     let released = if let Ok(mut slot) = state.reranker.write() {
         slot.take().is_some()
     } else {
@@ -2223,6 +2239,8 @@ impl Engine {
             reranker_loading: AtomicBool::new(false),
             reranker_last_used_ms: std::sync::atomic::AtomicI64::new(0),
             rerank_cache: seeky_search::RerankCache::new(1024),
+            refined_handoff: Mutex::new(None),
+            session_reads: AtomicUsize::new(0),
             sessions: Arc::new(SessionRegistry::default()),
             analyzer_policy: RwLock::new(analyzer_policy),
             clock: RwLock::new(clock),
@@ -4493,6 +4511,17 @@ impl Engine {
         self.inner.sessions.active_interactive()
     }
 
+    /// Store snapshots the progressive sessions opened, cumulative.
+    ///
+    /// Hidden: a two-tier test records it after Tier 1 and asserts the Tier-2
+    /// upgrade opened none, which is the observable form of "the upgrade ran no
+    /// retrieval" (SPEC-0002-R28, R31).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn session_store_reads_for_test(&self) -> usize {
+        self.inner.session_reads.load(Ordering::Relaxed)
+    }
+
     /// Replace the engine's clock seam (WP-4.2).
     ///
     /// Hidden: the indexing stages and the query analyzer read the same clock,
@@ -4697,6 +4726,169 @@ struct SessionJob {
     backend: String,
 }
 
+/// Upper bound on the retained `Refined` handoff (SPEC-0002-R28).
+const REFINED_HANDOFF_MAX_BYTES: usize = 6 * 1024 * 1024;
+
+/// The identity of one retained `Refined` handoff.
+///
+/// A slot is valid only for the generations it was computed on, the store
+/// commit sequence it saw (any committed write moves it), and the digest of the
+/// normalized request. The digest is a SHA-256: the plaintext query is never
+/// stored (SPEC-0002-R44).
+#[derive(Clone, PartialEq, Eq)]
+struct RefinedHandoffKey {
+    generations: Vec<seeky_core::GenerationId>,
+    commit_seq: u64,
+    digest: String,
+}
+
+impl RefinedHandoffKey {
+    fn for_job(lease: &seeky_store::GenerationLease, job: &SessionJob) -> Self {
+        Self {
+            generations: lease.generations(),
+            commit_seq: lease.commit_seq().0,
+            digest: refined_request_digest(
+                &job.query,
+                job.filter.as_ref(),
+                job.limit,
+                &job.ranking,
+            ),
+        }
+    }
+}
+
+/// One retained `Refined` state and the key it is valid for.
+struct RefinedHandoffSlot {
+    key: RefinedHandoffKey,
+    state: seeky_search::RefinedState,
+}
+
+/// Publishes a pass's `Refined` state into the engine's single slot.
+struct SessionHandoffSink {
+    inner: Arc<Inner>,
+    key: RefinedHandoffKey,
+}
+
+impl seeky_search::RefinedHandoffSink for SessionHandoffSink {
+    fn publish(&mut self, state: seeky_search::RefinedState) {
+        store_refined_handoff(&self.inner, self.key.clone(), state);
+    }
+}
+
+/// SHA-256 over `(query, filters, limit, ranking config hash)`.
+///
+/// Every field is length-prefixed, so two different requests never serialize to
+/// the same bytes. The digest is the only form the handoff cache keeps
+/// (SPEC-0002-R44).
+fn refined_request_digest(
+    query: &str,
+    filter: Option<&ResolvedFilter>,
+    limit: usize,
+    ranking: &RankingConfig,
+) -> String {
+    let mut canonical = String::with_capacity(query.len() + 512);
+    push_digest_field(&mut canonical, "query", query);
+    push_digest_field(&mut canonical, "limit", &limit.to_string());
+    push_digest_field(&mut canonical, "ranking", &ranking.config_hash());
+    match filter {
+        None => push_digest_field(&mut canonical, "filter", "none"),
+        Some(filter) => {
+            push_digest_field(&mut canonical, "filter", "some");
+            for extension in &filter.extensions {
+                push_digest_field(&mut canonical, "ext", extension);
+            }
+            push_digest_field(
+                &mut canonical,
+                "after",
+                &filter
+                    .modified_after_ns
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            );
+            push_digest_field(
+                &mut canonical,
+                "before",
+                &filter
+                    .modified_before_ns
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            );
+            push_digest_field(
+                &mut canonical,
+                "folder",
+                filter.folder_absolute_prefix.as_deref().unwrap_or(""),
+            );
+            push_digest_field(
+                &mut canonical,
+                "min",
+                &filter
+                    .min_bytes
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            );
+            push_digest_field(
+                &mut canonical,
+                "max",
+                &filter
+                    .max_bytes
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    seeky_core::sha256_hex_bytes(canonical.as_bytes())
+}
+
+fn push_digest_field(canonical: &mut String, name: &str, value: &str) {
+    canonical.push_str(name);
+    canonical.push(':');
+    canonical.push_str(&value.len().to_string());
+    canonical.push(':');
+    canonical.push_str(value);
+    canonical.push(';');
+}
+
+/// Takes the retained state when the slot still matches `key`.
+///
+/// A slot for another generation, another commit, or another request is dropped
+/// instead of compared again (SPEC-0002-R28).
+fn take_refined_handoff(
+    inner: &Inner,
+    key: &RefinedHandoffKey,
+) -> Option<seeky_search::RefinedState> {
+    let mut slot = inner.refined_handoff.lock().ok()?;
+    let matches = slot.as_ref().is_some_and(|entry| entry.key == *key);
+    if !matches {
+        *slot = None;
+        return None;
+    }
+    slot.take().map(|entry| entry.state)
+}
+
+/// Retains one `Refined` state, unless it is larger than the slot bound.
+fn store_refined_handoff(inner: &Inner, key: RefinedHandoffKey, state: seeky_search::RefinedState) {
+    if state.estimated_bytes() > REFINED_HANDOFF_MAX_BYTES {
+        clear_refined_handoff(inner);
+        return;
+    }
+    if let Ok(mut slot) = inner.refined_handoff.lock() {
+        *slot = Some(RefinedHandoffSlot { key, state });
+    }
+}
+
+/// Drops the retained handoff; memory relief, a policy change, and a store
+/// write all reach it.
+fn clear_refined_handoff(inner: &Inner) {
+    if let Ok(mut slot) = inner.refined_handoff.lock() {
+        *slot = None;
+    }
+}
+
+/// The installed cross-encoder, when one is resident (SPEC-0002-R40).
+fn installed_reranker(inner: &Inner) -> Option<Arc<dyn seeky_core::CrossEncoderReranker>> {
+    inner.reranker.read().ok().and_then(|slot| slot.clone())
+}
+
 /// Validate a start request without touching any session (SPEC-0002-R27).
 fn validate_session_request(
     engine: &Engine,
@@ -4764,6 +4956,9 @@ struct LeasedReader<'a> {
     lexical: Option<seeky_core::BackendDescriptor>,
     filename: Option<seeky_core::BackendDescriptor>,
     vector: Option<(seeky_core::BackendDescriptor, seeky_core::VectorSpace)>,
+    /// Snapshots this pass opened; the two-tier test reads it through
+    /// `Engine::session_store_reads_for_test` to prove an upgrade reads none.
+    reads: &'a AtomicUsize,
 }
 
 struct LeasedLexical<'a> {
@@ -4783,12 +4978,17 @@ struct LeasedVector<'a> {
 }
 
 impl LeasedReader<'_> {
+    /// One counted read snapshot, dropped before the caller sees a result.
+    fn snapshot(&self) -> std::result::Result<seeky_store::ReadSnapshot, seeky_core::StoreError> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.store.read_leased(self.lease)
+    }
+
     fn open_snapshot(
         &self,
         kind: seeky_core::IndexKind,
     ) -> std::result::Result<seeky_store::ReadSnapshot, seeky_core::IndexError> {
-        self.store
-            .read_leased(self.lease)
+        self.snapshot()
             .map_err(|_| seeky_core::IndexError::Unavailable { kind })
     }
 
@@ -4938,7 +5138,7 @@ impl seeky_core::Hydration for LeasedReader<'_> {
         &self,
         ids: &[seeky_core::PassageId],
     ) -> std::result::Result<Vec<seeky_core::ChunkContext>, seeky_core::StoreError> {
-        let snapshot = self.store.read_leased(self.lease)?;
+        let snapshot = self.snapshot()?;
         snapshot.hydrate(ids)
     }
 
@@ -4946,7 +5146,7 @@ impl seeky_core::Hydration for LeasedReader<'_> {
         &self,
         files: &[seeky_core::FileId],
     ) -> std::result::Result<Vec<Option<seeky_core::PassageId>>, seeky_core::StoreError> {
-        let snapshot = self.store.read_leased(self.lease)?;
+        let snapshot = self.snapshot()?;
         snapshot.ordinal_zero_passages(files)
     }
 }
@@ -4956,7 +5156,7 @@ impl seeky_core::DedupeHydration for LeasedReader<'_> {
         &self,
         passages: &[seeky_core::PassageId],
     ) -> std::result::Result<Vec<seeky_core::PassageDigest>, seeky_core::StoreError> {
-        let snapshot = self.store.read_leased(self.lease)?;
+        let snapshot = self.snapshot()?;
         snapshot.passage_digests(passages)
     }
 
@@ -4964,7 +5164,7 @@ impl seeky_core::DedupeHydration for LeasedReader<'_> {
         &self,
         documents: &[String],
     ) -> std::result::Result<Vec<seeky_core::DocumentDigest>, seeky_core::StoreError> {
-        let snapshot = self.store.read_leased(self.lease)?;
+        let snapshot = self.snapshot()?;
         snapshot.document_digests(documents)
     }
 
@@ -4972,7 +5172,7 @@ impl seeky_core::DedupeHydration for LeasedReader<'_> {
         &self,
         hashes: &[[u8; 32]],
     ) -> std::result::Result<Vec<([u8; 32], u32)>, seeky_core::StoreError> {
-        let snapshot = self.store.read_leased(self.lease)?;
+        let snapshot = self.snapshot()?;
         snapshot.passage_document_frequencies(hashes)
     }
 
@@ -4980,7 +5180,7 @@ impl seeky_core::DedupeHydration for LeasedReader<'_> {
         &self,
         passages: &[seeky_core::PassageId],
     ) -> std::result::Result<Vec<(seeky_core::PassageId, Vec<f32>)>, seeky_core::StoreError> {
-        let snapshot = self.store.read_leased(self.lease)?;
+        let snapshot = self.snapshot()?;
         snapshot.passage_vectors(passages)
     }
 }
@@ -5004,9 +5204,22 @@ fn run_session_pass(
         .store
         .lease()
         .map_err(|error| SessionError::from_store(&error))?;
+    let handoff_key = RefinedHandoffKey::for_job(&lease, job);
+    // Two-tier live search (SPEC-0002-R28): a full pass for the same normalized
+    // request on the same generation and commit runs only the reranked stage
+    // over the state Tier 1 already computed — no FTS5, filename, dense,
+    // hydration, dedupe, or aggregation work is repeated — and opens no store
+    // snapshot at all, so no read transaction exists while it runs (R31).
+    if job.options.stop_after.is_none()
+        && let Some(reranker) = installed_reranker(inner)
+        && let Some(refined) = take_refined_handoff(inner, &handoff_key)
+    {
+        return run_rerank_only_pass(inner, job, state, refined, &reranker);
+    }
     // Open one short-lived snapshot to capture the filter file set and backend
     // metadata, then drop it immediately before any inference can run (R31).
     let (allowed, reader) = {
+        inner.session_reads.fetch_add(1, Ordering::Relaxed);
         let snapshot = inner
             .store
             .read_leased(&lease)
@@ -5039,6 +5252,7 @@ fn run_session_pass(
                 lexical,
                 filename,
                 vector,
+                reads: &inner.session_reads,
             },
         )
     };
@@ -5114,17 +5328,86 @@ fn run_session_pass(
         query_guard: Some(query_guard),
     };
     let started = observer.started;
+    // Only a pass that can end at `Refined` while a model is installed offers
+    // its state to the two-tier handoff (SPEC-0002-R28).
+    let mut handoff = SessionHandoffSink {
+        inner: Arc::clone(inner),
+        key: handoff_key,
+    };
+    let handoff_enabled = job.ranking.rerank.enabled && reranker.is_some();
     let mut options = ProgressiveOptions {
         observer: &mut observer,
         dense: &mut dense,
         stop_after: job.options.stop_after,
         started,
+        handoff: handoff_enabled
+            .then_some(&mut handoff as &mut dyn seeky_search::RefinedHandoffSink),
     };
     seeky_search::search_progressive(
         &params,
         &job.ranking,
         Some(state.cancel_token()),
         &environment,
+        &wiring,
+        &SnippetWiring::none(),
+        &mut options,
+    )
+    .map_err(SessionError::from)?;
+    Ok(())
+}
+
+/// Runs only the reranked stage over Tier 1's `Refined` state
+/// (SPEC-0002-R28).
+///
+/// The state carries every passage, group, and ranking the stage reads, so this
+/// pass opens no store snapshot, loads no model, and re-runs no retrieval: it
+/// emits exactly one update, `Reranked` with `is_final = true`.
+fn run_rerank_only_pass(
+    inner: &Arc<Inner>,
+    job: &SessionJob,
+    state: &Arc<SessionState>,
+    refined: seeky_search::RefinedState,
+    reranker: &Arc<dyn seeky_core::CrossEncoderReranker>,
+) -> std::result::Result<(), SessionError> {
+    let _span = tracing::info_span!(
+        "search.session.rerank",
+        session = state.id().0,
+        limit = job.limit
+    )
+    .entered();
+    let query_guard = inner.scheduler.query_guard();
+    if let Ok(clock) = inner.clock.read() {
+        inner
+            .reranker_last_used_ms
+            .store(clock.now_ms(), Ordering::Relaxed);
+    }
+    let wiring = RerankWiring {
+        reranker: Some(reranker.as_ref()),
+        cache: Some(&inner.rerank_cache),
+        per_pair_ms: None,
+        clock: None,
+    };
+    let mut observer = SessionObserver {
+        state: Arc::clone(state),
+        job,
+        inner,
+        started: Instant::now(),
+        sequence: 0,
+        query_guard: Some(query_guard),
+    };
+    let started = observer.started;
+    let mut dense = seeky_search::NoDenseQuery;
+    let mut options = ProgressiveOptions {
+        observer: &mut observer,
+        dense: &mut dense,
+        stop_after: None,
+        started,
+        handoff: None,
+    };
+    seeky_search::search_reranked_from_refined(
+        refined,
+        &job.ranking,
+        Some(state.cancel_token()),
         &wiring,
         &SnippetWiring::none(),
         &mut options,
@@ -5164,6 +5447,7 @@ impl DenseQuerySource for SessionDense<'_> {
         if !semantic_ready(self.inner) || self.cancel.is_cancelled() {
             return None;
         }
+        self.inner.session_reads.fetch_add(1, Ordering::Relaxed);
         let snapshot = self.inner.store.read_leased(self.lease).ok()?;
         if !(snapshot.dense_available() && dense_space_matches(self.inner, &snapshot)) {
             return None;

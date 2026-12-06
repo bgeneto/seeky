@@ -310,6 +310,20 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
     assert.equal(afterSecondTier1[1].args?.query, "quantum wells");
     assert.equal(afterSecondTier1[1].args?.stopAfter, "refined");
 
+    // Tier 1 for "quantum wells" completes at Refined: only now may the
+    // settle delay start counting (S3.1).
+    fake.emitSearch(
+      1,
+      makeUpdate({
+        session_id: 2,
+        sequence: 2,
+        stage: "refined",
+        hits: [makeHit("refined", 1)],
+        is_final: true,
+      }),
+    );
+    await Promise.resolve();
+
     // Now the user stops typing and waits past rerankSettleMs -> tier 2 upgrades!
     clock.advance(LIVE_SUBMIT_CONFIG.rerankSettleMs + 10);
     await Promise.resolve();
@@ -336,6 +350,129 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
     assert.equal(afterRerankOff.length, 4);
     assert.equal(afterRerankOff[3].args?.query, "optics");
     assert.equal(afterRerankOff[3].args?.stopAfter, undefined);
+
+    controller.stop();
+  });
+
+  test("live_search_upgrade_waits_for_refined_and_never_regresses_to_instant", async () => {
+    // S3.1: the tier-2 rerank upgrade is armed by tier 1's completed `Refined`
+    // emission (never by dispatch), and the upgrade session's `Instant`/`Hybrid`
+    // emissions never replace the `Refined` list with the lexical-only one.
+    const fake = fakeDesktopTransport({ searchHistoryEnabled: true });
+    const api = createDesktopApi(fake.transport);
+    const clock = createFakeClock(1000);
+    const controller = createSearchController(api, {
+      nowMs: clock.nowMs,
+      schedule: clock.schedule,
+      isRerankEnabled: () => true,
+    });
+    controller.start();
+
+    controller.inputDraft("quantum", "typing");
+    clock.advance(400);
+    await Promise.resolve();
+    const tier1 = fake.invocations.filter((c) => c.command === "start_search");
+    assert.equal(tier1.length, 1);
+    assert.equal(tier1[0].args?.query, "quantum");
+    assert.equal(tier1[0].args?.stopAfter, "refined");
+
+    // A slow tier 1 must never be cancelled by an upgrade timer started at
+    // dispatch: with no `Refined` emission yet, no second search may run.
+    clock.advance(LIVE_SUBMIT_CONFIG.rerankSettleMs * 3);
+    await Promise.resolve();
+    assert.equal(
+      fake.invocations.filter((c) => c.command === "start_search").length,
+      1,
+      "no upgrade fires before tier 1 emits Refined",
+    );
+
+    // Tier 1's last update is `Refined`: the list is rendered, and the settle
+    // delay starts from this completion.
+    fake.emitSearch(
+      0,
+      makeUpdate({
+        session_id: 1,
+        sequence: 2,
+        stage: "refined",
+        hits: [makeHit("refined", 1)],
+        is_final: true,
+      }),
+    );
+    await Promise.resolve();
+    assert.equal(controller.getState().view?.stage, "refined");
+    assert.equal(controller.getState().status, "settled");
+
+    // The user has stopped typing: the same query now upgrades to full ranking.
+    clock.advance(LIVE_SUBMIT_CONFIG.rerankSettleMs + 1);
+    await Promise.resolve();
+    const upgraded = fake.invocations.filter(
+      (c) => c.command === "start_search",
+    );
+    assert.equal(upgraded.length, 2);
+    assert.equal(upgraded[1].args?.query, "quantum");
+    assert.equal(
+      upgraded[1].args?.stopAfter,
+      undefined,
+      "the upgrade omits stopAfter",
+    );
+
+    // The upgrade session restarts the pipeline: its lexical-only emissions
+    // must not overwrite the refined list.
+    fake.emitSearch(
+      1,
+      makeUpdate({
+        session_id: 2,
+        sequence: 0,
+        stage: "instant",
+        hits: [makeHit("lexical", 1)],
+      }),
+    );
+    await Promise.resolve();
+    assert.equal(
+      controller.getState().view?.stage,
+      "refined",
+      "an Instant emission of the upgrade never regresses the view",
+    );
+    assert.equal(controller.getState().stage?.stage, "refined");
+    assert.deepEqual(
+      controller.rows().map((row) => row.hit.doc_id),
+      ["refined"],
+    );
+
+    fake.emitSearch(
+      1,
+      makeUpdate({
+        session_id: 2,
+        sequence: 1,
+        stage: "hybrid",
+        hits: [makeHit("dense", 1)],
+      }),
+    );
+    await Promise.resolve();
+    assert.equal(
+      controller.getState().view?.stage,
+      "refined",
+      "a Hybrid emission of the upgrade never regresses the view",
+    );
+
+    // The upgrade's `Reranked` emission is the one that replaces the list.
+    fake.emitSearch(
+      1,
+      makeUpdate({
+        session_id: 2,
+        sequence: 2,
+        stage: "reranked",
+        hits: [makeHit("reranked", 1)],
+        is_final: true,
+      }),
+    );
+    await Promise.resolve();
+    assert.equal(controller.getState().view?.stage, "reranked");
+    assert.deepEqual(
+      controller.rows().map((row) => row.hit.doc_id),
+      ["reranked"],
+    );
+    assert.equal(controller.getState().status, "settled");
 
     controller.stop();
   });
