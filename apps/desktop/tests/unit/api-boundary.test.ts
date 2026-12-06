@@ -106,7 +106,7 @@ const COMMAND_INVENTORY = new Set([
   "open_logs_folder",
   "get_detailed_logging",
   "set_detailed_logging",
-  // SPEC-0014 R108-R111 / ADR-0075: global shortcut & autostart.
+  // SPEC-0014 R108-R111 / ADR-0076: global shortcut & autostart.
   "get_global_shortcut",
   "set_global_shortcut",
   "get_autostart",

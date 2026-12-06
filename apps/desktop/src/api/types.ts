@@ -758,7 +758,7 @@ export type ConfigSnapshotView = {
   sha256: string;
 };
 
-/** Runtime registration state of the desktop global shortcut (ADR-0075). */
+/** Runtime registration state of the desktop global shortcut (ADR-0076). */
 export type ShortcutRegistrationStatus =
   "registered" | "disabled" | "conflict" | "unsupported_wayland" | "error";
 
@@ -769,7 +769,7 @@ export type GlobalShortcutStatus = {
   status: ShortcutRegistrationStatus;
 };
 
-/** Payload returned by `get_autostart` and `set_autostart` (ADR-0075). */
+/** Payload returned by `get_autostart` and `set_autostart` (ADR-0076). */
 export type AutostartStatus = {
   enabled: boolean;
   supported: boolean;

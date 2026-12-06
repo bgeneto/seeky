@@ -1,5 +1,5 @@
 //! Global keyboard shortcut registration, atomic shell-settings persistence,
-//! and narrow Tauri commands (ADR-0075, SPEC-0014 R108–R109).
+//! and narrow Tauri commands (ADR-0076, SPEC-0014 R108–R109).
 //!
 //! All hotkey handling lives in the desktop shell so `seeky-engine` stays
 //! headless (ADR-0015) and `capabilities/default.json` stays unchanged
@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-/// Default global shortcut (ADR-0075).
+/// Default global shortcut (ADR-0076).
 pub(crate) const DEFAULT_GLOBAL_SHORTCUT: &str = "Alt+Space";
 
 /// Tauri event emitted when the global shortcut fires so the UI switches to
@@ -296,7 +296,7 @@ fn classify_register_error(err: &str, wayland: bool) -> (ShortcutRegistrationSta
 }
 
 /// Build the Tauri global-shortcut plugin with Seeky's always-show-and-focus
-/// handler (ADR-0075 decision 2).
+/// handler (ADR-0076 decision 2).
 pub(crate) fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri_plugin_global_shortcut::Builder::new()
         .with_handler(|app, _shortcut, event| {

@@ -200,7 +200,19 @@ pub fn prepare_file(
                     )
                 })
                 .collect();
-            let headings = vec![None; chunks.len()];
+            // ADR-0075: a code file's declarations are `Heading` blocks. The
+            // deployed character window has no structured chunk, so derive the
+            // heading path of each chunk from the extracted blocks; document
+            // files keep the historical `None` (SPEC-0008-R18).
+            let headings = if class == seeky_core::FileClass::Code {
+                let starts: Vec<u32> = chunks
+                    .iter()
+                    .map(|(_, start, _)| u32::try_from(leading_chars + *start).unwrap_or(u32::MAX))
+                    .collect();
+                seeky_extract::heading_path_texts(&document, &starts)
+            } else {
+                vec![None; chunks.len()]
+            };
             (text, chunks, locators, headings)
         }
         Some(plan) => {
@@ -852,6 +864,49 @@ mod tests {
         )
         .expect("40 characters still clears the chunk floor");
         assert_eq!(prepared.chunks.len(), 1);
+    }
+
+    #[test]
+    fn code_chunk_headings_carry_extracted_declarations() {
+        let root = std::env::temp_dir().join(format!(
+            "seeky-code-headings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let _guard = RemoveOnDrop(root.clone());
+        let path = root.join("report.rs");
+        let body = "    let line_total = invoice_count * 7;\n".repeat(80);
+        let source = format!(
+            "// Invoice report builder\npub fn buildInvoiceReport() {{\n{body}}}\n\n// Tax ledger\npub fn reconcileTaxLedger() {{\n{body}}}\n"
+        );
+        std::fs::write(&path, source).expect("write");
+        let metadata = std::fs::metadata(&path).expect("metadata");
+        let extraction = seeky_extract::InProcessExtraction::new();
+        let prepared = prepare_file(
+            &path,
+            &metadata,
+            &extraction,
+            &ExtractLimits::for_format(DocumentFormat::CodeText),
+            &CancelToken::new(),
+            None,
+        )
+        .expect("prepared");
+        assert!(prepared.chunks.len() > 1, "the fixture spans windows");
+        let headings: Vec<&str> = prepared
+            .chunk_headings
+            .iter()
+            .filter_map(Option::as_deref)
+            .collect();
+        assert!(
+            headings
+                .iter()
+                .any(|heading| heading.contains("buildInvoiceReport")),
+            "a later code chunk carries its declaration: {headings:?}"
+        );
     }
 
     struct RemoveOnDrop(PathBuf);

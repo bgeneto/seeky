@@ -337,7 +337,7 @@ export function SettingsView({
         </label>
       </div>
 
-      {/* SPEC-0014 R108-R110 / ADR-0075: global shortcut & start at login. */}
+      {/* SPEC-0014 R108-R110 / ADR-0076: global shortcut & start at login. */}
       <div className="setting-card">
         <div className="panel-heading">{t("settings.desktop.title")}</div>
         <div className="setting-row">

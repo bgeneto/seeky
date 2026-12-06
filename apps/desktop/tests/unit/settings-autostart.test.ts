@@ -1,4 +1,4 @@
-// SPEC-0014-R110 / ADR-0075: Start-at-login switch in Settings reflects the
+// SPEC-0014-R110 / ADR-0076: Start-at-login switch in Settings reflects the
 // shell's OS registration reply and never toggles optimistically on failure.
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";

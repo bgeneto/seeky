@@ -1,4 +1,4 @@
-// SPEC-0014-R108, R109 / ADR-0075: global shortcut recorder, Settings controls,
+// SPEC-0014-R108, R109 / ADR-0076: global shortcut recorder, Settings controls,
 // conflict/Wayland messaging, and focus-search activation.
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";

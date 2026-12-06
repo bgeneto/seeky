@@ -326,7 +326,7 @@ function App({ api }: { api: DesktopApi }) {
     };
   }, [api]);
 
-  // SPEC-0014-R108 / ADR-0075: pressing the global shortcut always switches to
+  // SPEC-0014-R108 / ADR-0076: pressing the global shortcut always switches to
   // Search and focuses the query input.
   useEffect(() => {
     if (api.onShortcutFocusSearch === undefined) return;

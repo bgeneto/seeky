@@ -1,0 +1,25 @@
+{
+  "compatible_corpus_hashes": [
+    "ade8fac7c468197709d6906ade2726965f1ef448fe2e4d6e0155419e03e99df8"
+  ],
+  "file_sha256": {
+    "pools.dev.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "qrels.dev.documents.jsonl": "7b29725fb45e5a67b0b67c230eb7b92c99ad17d29a3520ac2f805c733acdb478",
+    "qrels.dev.passages.jsonl": "e75fb55ede4754b0a4295a3c6c639ad7af30db126a92fb33c1d0d93fc532cc07",
+    "queries.dev.jsonl": "1076688bf4405162b079920f10cff1845566aaeb4fb00a9474d28922f9ee2119"
+  },
+  "judgment_set_id": "code-semantic-distill-v1",
+  "query_counts": {
+    "dev": 28,
+    "test": 0
+  },
+  "query_file_sha256": {
+    "dev": "1076688bf4405162b079920f10cff1845566aaeb4fb00a9474d28922f9ee2119"
+  },
+  "schema_version": 1,
+  "split_seed": "code-semantic-distill-v1",
+  "state": "frozen",
+  "supersedes": null,
+  "test_exposure": "not-applicable",
+  "test_pool_system_ids": []
+}

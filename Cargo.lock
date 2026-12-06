@@ -4910,6 +4910,7 @@ dependencies = [
  "calamine",
  "image",
  "pdfium-render",
+ "proptest",
  "regex",
  "seeky-core",
  "serde_json",

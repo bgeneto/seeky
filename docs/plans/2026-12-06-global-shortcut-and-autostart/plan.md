@@ -5,7 +5,7 @@
 - **Approved:** maintainer (in session, 2026-12-06)
 - **Updated:** 2026-12-06
 - **Branch:** `plan/2026-12-06-global-shortcut-and-autostart`
-- **Records:** [ADR-0075](../../adr/0075-global-shortcut-and-autostart.md), [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) v0.22 (R108–R111)
+- **Records:** [ADR-0076](../../adr/0076-global-shortcut-and-autostart.md), [SPEC-0014](../../specs/SPEC-0014-desktop-experience.md) v0.22 (R108–R111)
 
 ## Current state
 
@@ -34,7 +34,7 @@ The goal of this plan is to add both features cleanly within Seeky's narrow-shel
   - `--autostart` launch detection in the shell: suppresses initial window show (`spawn_startup_show_fallback` and frontend `initializeWindow` via `get_started_hidden`) so Seeky starts silently in the system tray while still initializing the theme and activating installed models in the background.
   - Five narrow Tauri commands (`get_global_shortcut`, `set_global_shortcut`, `get_autostart`, `set_autostart`, `get_started_hidden`) and one event (`shortcut-focus-search`).
   - Settings UI controls (shortcut recorder with Reset/Clear + Start-at-login `<Switch>`) in `SettingsView.tsx`, pure formatting/validation module `src/settings/shortcut.ts`, `SettingsController` integration, `en`/`pt` catalogs, and hardware-free Rust + frontend unit tests.
-  - ADR-0075 and SPEC-0014 v0.22 (R108–R111), `CHANGELOG.md`, and manual verification queued in `docs/plans/maintainer-queue.md`.
+  - ADR-0076 and SPEC-0014 v0.22 (R108–R111), `CHANGELOG.md`, and manual verification queued in `docs/plans/maintainer-queue.md`.
 - **Not in scope:**
   - Any change to `seeky-engine`, `seeky-core`, SQLite schema, ranking, indexing, or benchmarks.
   - New webview permissions in `capabilities/default.json` or CSP changes in `tauri.conf.json`.
@@ -52,7 +52,7 @@ The goal of this plan is to add both features cleanly within Seeky's narrow-shel
 
 ### Wave 1 — Governance, dependencies, and shell modules
 
-- [x] S1.1 Write ADR-0075, amend SPEC-0014 (v0.22, R108–R111), and add this plan
+- [x] S1.1 Write ADR-0076, amend SPEC-0014 (v0.22, R108–R111), and add this plan
 - [x] S1.2 Add `tauri-plugin-global-shortcut` and `tauri-plugin-autostart` to workspace/desktop `Cargo.toml` and `deny.toml` (`tauri` wrapper list), verifying `cargo deny check`
 - [x] S1.3 Implement `apps/desktop/src-tauri/src/shortcut.rs` (atomic `shell-settings.json`, validation/normalization, registration with rollback, Wayland detection, commands) and unit tests
 - [x] S1.4 Implement `apps/desktop/src-tauri/src/autostart.rs` (`--autostart` detection, `get_autostart`/`set_autostart`/`get_started_hidden`, tray-start suppression in `lib.rs`) and wire both plugins/commands into `lib.rs`
@@ -72,7 +72,7 @@ The goal of this plan is to add both features cleanly within Seeky's narrow-shel
 ## Affected files and modules
 
 - `docs/plans/2026-12-06-global-shortcut-and-autostart/plan.md`
-- `docs/adr/0075-global-shortcut-and-autostart.md`, `docs/adr/README.md`
+- `docs/adr/0076-global-shortcut-and-autostart.md`, `docs/adr/README.md`
 - `docs/specs/SPEC-0014-desktop-experience.md`, `docs/specs/README.md`
 - `Cargo.toml`, `Cargo.lock`, `deny.toml`
 - `apps/desktop/src-tauri/Cargo.toml`
@@ -109,12 +109,13 @@ The goal of this plan is to add both features cleanly within Seeky's narrow-shel
 - By: maintainer (in session)
 - Options: `Alt+Space` / `Ctrl+Alt+Space` / `Ctrl+Shift+Space` / off; toggle vs always-show; autostart off-in-tray vs on-in-tray vs off-visible
 - Chosen: Default `Alt+Space` (editable/disableable in Settings); always show and focus search on press; autostart off by default and launches minimized in the system tray (`--autostart`)
-- Revert: Supersede ADR-0075 and update defaults in `shortcut.rs` / `autostart.rs`
+- Revert: Supersede ADR-0076 and update defaults in `shortcut.rs` / `autostart.rs`
 
 ## Log
 
 - 2026-12-06 — agent:antigravity — plan written and approved by maintainer in session; starting Wave 1.
-- 2026-12-06 — agent:antigravity — S1.1 landed: ADR-0075 and SPEC-0014 v0.22 (R108–R111) written and indexed. Next: S1.2.
+- 2026-12-06 — agent:antigravity — S1.1 landed: ADR-0076 and SPEC-0014 v0.22 (R108–R111) written and indexed. Next: S1.2.
 - 2026-12-06 — agent:antigravity — S1.2 landed: `tauri-plugin-global-shortcut` (2.4.1) and `tauri-plugin-autostart` (2.7.0) added to workspace/desktop Cargo.toml and `deny.toml` `tauri` wrappers; `cargo check` and `cargo deny check` green. Next: S1.3.
 - 2026-12-06 — agent:antigravity — S1.3 & S1.4 landed: `shortcut.rs`, `autostart.rs`, and `lib.rs` wiring + 86 desktop unit tests and clippy green. Next: S2.1.
 - 2026-12-06 — agent:antigravity — Wave 2 (S2.1–S2.3) landed: frontend IPC, shortcut recorder, start-at-login switch, `en`/`pt` catalogs, 514 frontend unit tests, SPEC-0014 R108–R111 Implemented, CHANGELOG + maintainer-queue updated. Plan complete.
+- 2026-12-06 — agent — ADR renumbered 0075 -> 0076 after main merged ADR-0075 (code semantic distillation); ADR index, SPEC-0014, plan, code comments, and CHANGELOG references updated while merging `main`.

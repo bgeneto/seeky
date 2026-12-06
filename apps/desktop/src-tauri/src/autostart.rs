@@ -1,5 +1,5 @@
 //! Start-at-login (autostart) management and `--autostart` tray-launch
-//! detection (ADR-0075, SPEC-0014-R110).
+//! detection (ADR-0076, SPEC-0014-R110).
 //!
 //! Uses the OS registration (`HKCU\...\Run` on Windows,
 //! `~/.config/autostart/*.desktop` on Linux) as the single source of truth via

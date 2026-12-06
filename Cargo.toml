@@ -68,7 +68,7 @@ tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2.8.4"
 tauri-plugin-opener = "2"
 # Official Tauri v2 desktop plugins (Apache-2.0 OR MIT, ADR-0022 allowed),
-# exposed only through narrow Rust shell commands (ADR-0006, ADR-0075).
+# exposed only through narrow Rust shell commands (ADR-0006, ADR-0076).
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2.5.5"

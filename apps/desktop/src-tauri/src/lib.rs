@@ -815,7 +815,7 @@ pub fn run() {
             log_commands::open_logs_folder,
             log_commands::get_detailed_logging,
             log_commands::set_detailed_logging,
-            // SPEC-0014 R108-R110 / ADR-0075: global shortcut & autostart.
+            // SPEC-0014 R108-R110 / ADR-0076: global shortcut & autostart.
             shortcut::get_global_shortcut,
             shortcut::set_global_shortcut,
             autostart::get_autostart,
@@ -1030,7 +1030,7 @@ mod tests {
             "clear_search_history",
             "search_history_enabled",
             "set_search_history_enabled",
-            // SPEC-0014 R108-R111 / ADR-0075: global shortcut & autostart.
+            // SPEC-0014 R108-R111 / ADR-0076: global shortcut & autostart.
             "get_global_shortcut",
             "set_global_shortcut",
             "get_autostart",

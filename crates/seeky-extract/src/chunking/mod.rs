@@ -706,6 +706,23 @@ pub fn heading_path_text(heading_path: &[HeadingRef]) -> Option<String> {
     )
 }
 
+/// The stored heading path at each character position, in document order.
+///
+/// `starts` must be non-decreasing. Each entry is the heading path in scope at
+/// that position, rendered exactly as [`heading_path_text`] renders it. The
+/// deployed `poc-v1` character window has no structured chunk, so this is how
+/// a code file's extracted declarations still reach `chunk_headings`
+/// (SPEC-0008-R18, ADR-0075).
+#[must_use]
+pub fn heading_path_texts(doc: &ExtractedDocument, starts: &[u32]) -> Vec<Option<String>> {
+    let characters: Vec<char> = doc.text.chars().collect();
+    let mut board = HeadingBoard::new(doc, &characters);
+    starts
+        .iter()
+        .map(|&start| heading_path_text(&board.path_at(start)))
+        .collect()
+}
+
 /// The embedding input of one chunk: the heading path, then the chunk text
 /// (SPEC-0008-R18, `heading_path_format = 1`).
 ///

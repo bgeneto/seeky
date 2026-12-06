@@ -1,5 +1,5 @@
 // Pure helpers for the global shortcut recorder and status/error mapping
-// (SPEC-0014-R108, R109, ADR-0075). No React or Tauri imports.
+// (SPEC-0014-R108, R109, ADR-0076). No React or Tauri imports.
 import type { ShortcutRegistrationStatus } from "../api/types.ts";
 import type { MessageKey } from "../i18n/messages.ts";
 

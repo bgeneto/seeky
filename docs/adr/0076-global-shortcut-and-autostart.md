@@ -1,7 +1,8 @@
-# ADR-0075 — Global shortcut activation and start-at-login (autostart)
+# ADR-0076 — Global shortcut activation and start-at-login (autostart)
 
 - **Status:** Accepted (maintainer directive, 2026-12-06)
 - **Date:** 2026-12-06
+- **Renumbered:** from ADR-0075 on 2026-12-06, after ADR-0075 (code semantic distillation) merged first.
 - **Related:** [ADR-0006](0006-narrow-webview-capabilities.md),
   [ADR-0012](0012-two-themes-minimal-ui-en-pt.md),
   [ADR-0015](0015-engine-first-architecture.md),

@@ -59,7 +59,7 @@ fs4 = { workspace = true }
 # `image` crate (already in the lock through the engine).
 image = { workspace = true }
 
-# Desktop-only Tauri 2 standard plugins (ADR-0075: Rust-only, behind narrow
+# Desktop-only Tauri 2 standard plugins (ADR-0076: Rust-only, behind narrow
 # shell commands so webview capabilities stay unchanged).
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = { workspace = true }

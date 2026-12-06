@@ -132,7 +132,7 @@ export const COMMANDS = {
   clearSearchHistory: "clear_search_history",
   searchHistoryEnabled: "search_history_enabled",
   setSearchHistoryEnabled: "set_search_history_enabled",
-  // SPEC-0014 R108-R111 / ADR-0075: global shortcut & autostart.
+  // SPEC-0014 R108-R111 / ADR-0076: global shortcut & autostart.
   getGlobalShortcut: "get_global_shortcut",
   setGlobalShortcut: "set_global_shortcut",
   getAutostart: "get_autostart",
