@@ -703,15 +703,29 @@ impl OcrPass {
         }
     }
 
-    /// Release the engine after `ocr.session_idle_seconds` of idleness
-    /// (SPEC-0009-R26).
-    pub fn release_if_idle(&self) -> bool {
+    /// Whether at least `ocr.session_idle_seconds` has elapsed since the last
+    /// recorded engine activity (SPEC-0009-R26).
+    #[must_use]
+    pub fn idle_elapsed(&self) -> bool {
         let idle_ms = i64::from(self.config.session_idle_seconds).saturating_mul(1_000);
         let idle = self
             .clock
             .now_ms()
             .saturating_sub(self.last_used_ms.load(Ordering::SeqCst));
-        if idle >= idle_ms {
+        idle >= idle_ms
+    }
+
+    /// Record the current clock reading as the latest engine activity so the
+    /// idle timeout counts from now (SPEC-0009-R26).
+    pub fn touch_last_used(&self) {
+        self.last_used_ms
+            .store(self.clock.now_ms(), Ordering::SeqCst);
+    }
+
+    /// Release the engine after `ocr.session_idle_seconds` of idleness
+    /// (SPEC-0009-R26).
+    pub fn release_if_idle(&self) -> bool {
+        if self.idle_elapsed() {
             return self.engine.unload();
         }
         false
@@ -726,9 +740,15 @@ impl OcrPass {
         self.engine.reset();
     }
 
+    /// Whether the memory-pressure signal is active right now (SPEC-0009-R26).
+    #[must_use]
+    pub fn is_under_pressure(&self) -> bool {
+        self.pressure.under_pressure()
+    }
+
     /// Release the engine on a memory-pressure signal (SPEC-0009-R26).
     pub fn release_on_pressure(&self) -> bool {
-        if self.pressure.under_pressure() {
+        if self.is_under_pressure() {
             return self.engine.unload();
         }
         false
@@ -877,6 +897,9 @@ impl OcrPass {
             }
         };
         let cold_load = !was_loaded;
+        if cold_load {
+            self.touch_last_used();
+        }
         let active = OcrActiveIdentity::of(engine.as_ref(), self.config.preprocessing_version);
         let recorded = decode_provenance(
             request.store.read_file_row(request.file_id),

@@ -250,21 +250,21 @@ impl OcrLane {
     /// Release the loaded OCR engine when it has been idle for
     /// `ocr.session_idle_seconds` (SPEC-0009-R26).
     pub fn release_if_idle(&self) -> bool {
-        let released = self.pass.release_if_idle();
-        if released {
-            self.drop_installed();
+        if !self.pass.idle_elapsed() {
+            return false;
         }
-        released
+        let cached = self.pass.release_now();
+        self.drop_installed() || cached
     }
 
     /// Release the loaded OCR engine on a memory-pressure signal
     /// (SPEC-0009-R26).
     pub fn release_on_pressure(&self) -> bool {
-        let released = self.pass.release_on_pressure();
-        if released {
-            self.drop_installed();
+        if !self.pass.is_under_pressure() {
+            return false;
         }
-        released
+        let cached = self.pass.release_now();
+        self.drop_installed() || cached
     }
 
     /// Release the loaded OCR engine now, at a memory-pressure pause boundary
@@ -301,6 +301,9 @@ impl OcrLane {
         }
         // A cached load failure belongs to the previous engine (R27).
         self.pass.reset_engine_failure();
+        // Start the idle timer from install time so an unused engine is
+        // released only after `ocr.session_idle_seconds` elapses (R26).
+        self.pass.touch_last_used();
         self.ready.store(true, Ordering::SeqCst);
     }
 
@@ -1136,5 +1139,123 @@ mod tests {
         assert!(bare.active_identity().is_some());
         assert_eq!(drops.load(Ordering::SeqCst), 3, "nothing was dropped");
         assert_eq!(installed.engine_id, "ocr/installed");
+    }
+
+    // SPEC-0009-R26: `release_if_idle` and `release_on_pressure` must drop
+    // `self.installed` even when `OcrEngineSlot` is already `Unloaded` (both
+    // after `install` with no jobs run and after a mid-pass slot unload), while
+    // still respecting `ocr.session_idle_seconds`.
+    #[test]
+    fn ocr_lane_release_if_idle_and_on_pressure_drop_installed_when_slot_unloaded() {
+        struct TogglePressure(Arc<AtomicBool>);
+        impl OcrMemorySignal for TogglePressure {
+            fn under_pressure(&self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+
+        let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pressed = Arc::new(AtomicBool::new(false));
+        let clock = Arc::new(FakeClock::new(10_000));
+        let lane = OcrLane::production(
+            OcrRunConfig {
+                session_idle_seconds: 60,
+                ..OcrRunConfig::default()
+            },
+            Arc::new(OnePageRasterizers),
+            clock.clone(),
+            Arc::new(TogglePressure(Arc::clone(&pressed))),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        lane.set_engine_factory(Arc::new({
+            let drops = Arc::clone(&drops);
+            let calls = Arc::clone(&calls);
+            move || Some(droppable_engine("ocr/factory", &drops, &calls))
+        }));
+
+        // Case 1a: installed at startup with no jobs run (`OcrEngineSlot` is
+        // `Unloaded`); `release_if_idle` respects `session_idle_seconds` and
+        // drops the last `Arc` once the timeout elapses.
+        lane.install(droppable_engine("ocr/idle-unused", &drops, &calls));
+        assert!(
+            !lane.release_if_idle(),
+            "must not drop immediately after install"
+        );
+        clock.advance(59_999);
+        assert!(
+            !lane.release_if_idle(),
+            "must not drop before session_idle_seconds elapses"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        assert!(lane.active_identity().is_some());
+
+        clock.advance(1);
+        assert!(
+            lane.release_if_idle(),
+            "idle timeout elapsed; must drop installed engine even when slot is Unloaded"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(lane.active_identity().is_none());
+        assert!(
+            !lane.release_if_idle(),
+            "second release_if_idle is a no-op once installed is already dropped"
+        );
+
+        // Case 1b: installed with no jobs run (`OcrEngineSlot` is `Unloaded`);
+        // `release_on_pressure` drops only when pressure is active.
+        lane.install(droppable_engine("ocr/pressure-unused", &drops, &calls));
+        assert!(
+            !lane.release_on_pressure(),
+            "must not drop when not under pressure"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        pressed.store(true, Ordering::SeqCst);
+        assert!(
+            lane.release_on_pressure(),
+            "active pressure must drop installed engine even when slot is Unloaded"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        assert!(lane.active_identity().is_none());
+        assert!(
+            !lane.release_on_pressure(),
+            "second release_on_pressure is a no-op once installed is already dropped"
+        );
+
+        // Case 2: mid-pass pressure unloads `OcrEngineSlot` while `installed`
+        // still holds the engine; a subsequent `OcrLane::release_on_pressure`
+        // must still drop `installed` and free the last `Arc`.
+        pressed.store(false, Ordering::SeqCst);
+        assert!(matches!(
+            lane.step(
+                1,
+                Path::new("scan.pdf"),
+                &OkayStore,
+                &CancelToken::new(),
+                false
+            ),
+            OcrStep::Ran(_)
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(lane.active_identity().is_some());
+
+        pressed.store(true, Ordering::SeqCst);
+        assert!(
+            lane.pass.release_on_pressure(),
+            "mid-pass pressure transitions OcrEngineSlot from Loaded to Unloaded"
+        );
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            2,
+            "lane.installed still holds the last Arc until OcrLane releases it"
+        );
+        assert!(
+            lane.release_on_pressure(),
+            "OcrLane::release_on_pressure must still drop installed when slot is already Unloaded"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 3);
+        assert!(lane.active_identity().is_none());
     }
 }
