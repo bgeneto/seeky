@@ -427,6 +427,23 @@ impl OcrEngine for DetRecOcrEngine {
         Some(&self.descriptor)
     }
 
+    /// CPU once either session fell back at run time, so diagnostics never
+    /// report a WebGPU OCR engine that is serving on CPU (SPEC-0012-R62).
+    fn active_provider(&self) -> ProviderKind {
+        if self.descriptor.provider == ProviderKind::Cpu {
+            return ProviderKind::Cpu;
+        }
+        let fell_back = |session: &Mutex<Box<dyn SessionRunner>>| {
+            session
+                .lock()
+                .is_ok_and(|session| session.serving_cpu_fallback())
+        };
+        if fell_back(&self.det) || fell_back(&self.rec) {
+            return ProviderKind::Cpu;
+        }
+        self.descriptor.provider
+    }
+
     fn supported_languages(&self) -> &[String] {
         &self.languages
     }

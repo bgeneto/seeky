@@ -896,6 +896,16 @@ impl Default for RerankOptions {
 /// Cross-encoder reranker capability (query-latency pool, cancellable, fail-open).
 pub trait CrossEncoderReranker: Send + Sync {
     fn descriptor(&self) -> &ActiveModelDescriptor;
+
+    /// The provider serving this reranker right now (SPEC-0012-R62).
+    ///
+    /// The descriptor names the provider the component was loaded for; a
+    /// runtime fallback moves the live session to CPU without replacing it, so
+    /// diagnostics read this instead of the descriptor.
+    fn active_provider(&self) -> ProviderKind {
+        self.descriptor().provider
+    }
+
     fn score_pairs(
         &self,
         query: &str,
@@ -1015,6 +1025,17 @@ pub trait OcrEngine: Send + Sync {
     /// component returns `None` rather than fabricating them (R7).
     fn descriptor(&self) -> Option<&ActiveModelDescriptor> {
         None
+    }
+
+    /// The provider serving this OCR engine right now (SPEC-0012-R62).
+    ///
+    /// The descriptor names the provider the engine was loaded for; a runtime
+    /// fallback moves the live sessions to CPU without replacing the engine, so
+    /// diagnostics read this instead of the descriptor. An engine with no
+    /// descriptor (the OS component) reports CPU.
+    fn active_provider(&self) -> ProviderKind {
+        self.descriptor()
+            .map_or(ProviderKind::Cpu, |descriptor| descriptor.provider)
     }
 
     /// Tier of this engine (default: the CPU default tier).

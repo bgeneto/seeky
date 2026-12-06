@@ -132,6 +132,20 @@ impl CrossEncoderReranker for OrtCrossEncoderReranker {
         &self.descriptor
     }
 
+    /// CPU once the session fell back at run time, so diagnostics never report
+    /// a WebGPU reranker that is serving on CPU (SPEC-0012-R62).
+    fn active_provider(&self) -> ProviderKind {
+        if self.descriptor.provider != ProviderKind::Cpu
+            && self
+                .session
+                .lock()
+                .is_ok_and(|session| session.serving_cpu_fallback())
+        {
+            return ProviderKind::Cpu;
+        }
+        self.descriptor.provider
+    }
+
     fn score_pairs(
         &self,
         query: &str,
