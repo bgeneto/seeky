@@ -876,6 +876,258 @@ pub const SUPPORTED_EXTENSIONS: &[ExtensionEntry] = &[
         format: DocumentFormat::CodeText,
         class: FileClass::Code,
     },
+    // Appendix A v0.16 (ADR-0075): expanded opt-in code extensions across the
+    // five lightweight lexical families.
+    ExtensionEntry {
+        extension: "hh",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "hxx",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "m",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "mm",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "cu",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "cuh",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "zig",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "groovy",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "proto",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "v",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "sv",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "glsl",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "hlsl",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "wgsl",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "fish",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "ksh",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "awk",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "psd1",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "ex",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "exs",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "nim",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "cr",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "cmake",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "mk",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "tf",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "hcl",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "nix",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "graphql",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "gql",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "tcl",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "f08",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "f18",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "hs",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "ada",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "adb",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "ads",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "vhd",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "vhdl",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "elm",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "pas",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "dpr",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "s",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "erl",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "hrl",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "clj",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "cljs",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "cljc",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "lisp",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "scm",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
+    ExtensionEntry {
+        extension: "el",
+        format: DocumentFormat::CodeText,
+        class: FileClass::Code,
+    },
 ];
 
 /// Classify a file extension (without a dot, any case) with Appendix A.
@@ -1640,6 +1892,30 @@ mod tests {
                 classify_extension(extension),
                 Some((*format, FileClass::Document)),
                 "extension {extension}"
+            );
+        }
+    }
+
+    // SPEC-0008-R6, Appendix A v0.16 (ADR-0075): expanded code extensions
+    // classify as opt-in CodeText.
+    #[test]
+    fn expanded_code_extensions_classify_as_code_and_stay_opt_in() {
+        for extension in [
+            "hh", "hxx", "m", "mm", "cu", "cuh", "zig", "groovy", "proto", "v", "sv", "glsl",
+            "hlsl", "wgsl", "fish", "ksh", "awk", "psd1", "ex", "exs", "nim", "cr", "cmake", "mk",
+            "tf", "hcl", "nix", "graphql", "gql", "tcl", "f08", "f18", "hs", "ada", "adb", "ads",
+            "vhd", "vhdl", "elm", "pas", "dpr", "s", "erl", "hrl", "clj", "cljs", "cljc", "lisp",
+            "scm", "el",
+        ] {
+            assert_eq!(
+                classify_extension(extension),
+                Some((DocumentFormat::CodeText, FileClass::Code)),
+                "extension {extension}"
+            );
+            assert_eq!(
+                classify_extension(&extension.to_ascii_uppercase()),
+                Some((DocumentFormat::CodeText, FileClass::Code)),
+                "uppercase extension {extension}"
             );
         }
     }

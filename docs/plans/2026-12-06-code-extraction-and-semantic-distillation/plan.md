@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S1.2: add the expanded `FileClass::Code` extensions (including `.m` and `.mm`) to `SUPPORTED_EXTENSIONS` in `crates/seeky-core/src/extraction.rs` and add classification tests.
+- **Next:** S2.1: implement the 5-family lexical scanner and `CodeExtractor` in `crates/seeky-extract/src/formats/code.rs`, wired for `DocumentFormat::CodeText`.
 - **Work in progress:** none
-- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check; python tools/plan-status/plan_status.py --check`
-- **Notes for the next agent:** Worktree is at `C:/Users/bernh/Documents/GitHub/seeky-code-extraction` on branch `plan/code-extraction-and-semantic-distillation`. All changes must leave `FileClass::Document` extraction, chunking, lexical indexing, and embeddings byte-for-byte unchanged.
+- **Verify before continuing:** `cargo test -p seeky-core expanded_code_extensions_classify_as_code_and_stay_opt_in`
+- **Notes for the next agent:** Wave 1 (ADR-0075, SPEC-0008 v0.16, and 50 new opt-in code extensions in `seeky-core`) is complete. Remember `.m` uses a first-line Objective-C vs MATLAB/Octave heuristic (D1).
 
 ## Context and goal
 
@@ -84,7 +84,7 @@ Seeky already supports 45 source-code extensions as opt-in `FileClass::Code` (`D
 ### Wave 1 — ADR, spec amendment, and extension expansion
 
 - [x] S1.1 Write ADR-0075 (code semantic distillation policy and fallback rule) and amend SPEC-0008 (v0.16: Appendix A expanded `Code` extensions, Appendix B `CodeText` block kinds, R31 code semantic distillation); update ADR and spec indexes.
-- [ ] S1.2 Add the new `FileClass::Code` extensions to `SUPPORTED_EXTENSIONS` in `crates/seeky-core/src/extraction.rs` and update conformance/classification tests.
+- [x] S1.2 Add the new `FileClass::Code` extensions to `SUPPORTED_EXTENSIONS` in `crates/seeky-core/src/extraction.rs` and update conformance/classification tests.
 
 **Acceptance:** ADR-0075 is accepted (maintainer or delegated reviewer); SPEC-0008 v0.16 passes `python tools/spec-tests/spec_tests.py --check` (with R31 marked `Open` until Wave 3); all new extensions classify as `(DocumentFormat::CodeText, FileClass::Code)` and are never indexed when `index.code_indexing` is off.
 **Tests:** `expanded_code_extensions_classify_as_code_and_stay_opt_in`, `every_supported_format_has_an_extractor`, `binaries_archives_and_media_are_never_classified`.
@@ -168,3 +168,4 @@ Seeky already supports 45 source-code extensions as opt-in `FileClass::Code` (`D
 - 2026-12-06 — agent — draft plan written (`docs/plans/2026-12-06-code-extraction-and-semantic-distillation/plan.md`).
 - 2026-12-06 — maintainer — plan approved (D1: `.m` with first-line heuristic + `.mm`; D2: passage-0 fallback).
 - 2026-12-06 — agent — `S1.1` landed: ADR-0075 accepted and SPEC-0008 v0.16 amended (Appendix A, Appendix B, R31); next `S1.2`.
+- 2026-12-06 — agent — `S1.2` landed: 50 new opt-in `FileClass::Code` extensions added to `seeky-core` with classification tests; Wave 1 complete, next `S2.1`.
