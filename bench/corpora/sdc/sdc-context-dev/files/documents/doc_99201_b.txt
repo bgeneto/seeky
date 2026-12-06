@@ -1,0 +1,13 @@
+LUZNORTE DISTRIBUIDORA S.A. - CNPJ 00.202.303/0001-22
+FATURA ELETRONICA - GRUPO B RESIDENCIAL
+Instalacao: 77102944   Referencia: 03/2026   Vencimento: 14/04/2026
+Titular: Gabriel Nogueira Teles   Endereco: Rua das Acacias, 140
+
+Descricao | Quantidade | Tarifa | Valor (R$)
+Consumo Ativo kWh | 342 | 0,7450 | 254,79
+Adicional Bandeira Verde | 342 | 0,0000 | 0,00
+Contribuicao Ilum. Publica | 1 | 24,50 | 24,50
+TOTAL FATURA: R$ 279,29
+
+Codigo de Barras: 83610000002 79290048202 77102944032 02604140001
+Chave de Acesso NF3e: 53260300202303000122660010004910221004910228

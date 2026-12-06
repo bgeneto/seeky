@@ -1,0 +1,10 @@
+BANCO HORIZONTE S.A.
+COMPROVANTE DE TRANSFERENCIA ELETRONICA DISPONIVEL (TED)
+Data da Operacao: 05/05/2026   Protocolo: TED-20260505-119044
+
+Remetente: Gabriel Nogueira Teles
+Beneficiario: Helena Duarte Imoveis Administradora Ltda
+Banco Destino: 341   Agencia: 0412   Conta: 88210-3
+Valor: R$ 2.850,00
+Finalidade: 00010 - Credito em conta (Aluguel mensal apto 402)
+Autenticacao Bancaria: 9F4E-2B1C-88A1-4402

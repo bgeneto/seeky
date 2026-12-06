@@ -1,0 +1,15 @@
+ELETROSUL DISTRIBUICAO S.A. - CNPJ 00.101.202/0001-11
+NOTA FISCAL / FATURA DE FORNECIMENTO - VIA CLIENTE
+Unidade Consumidora: 40019283-4  Classe: Residencial B1  Bifasico
+Referencia: 07/2019   Emissao: 09/07/2019   Vencimento: 22/07/2019
+
+Medidor: M-882104   Leitura Anterior: 14210   Leitura Atual: 14498
+Consumo Faturado: 288 kWh   Bandeira Tarifaria: Amarela
+TE 288 kWh x 0,3120 = R$ 89,86
+TUSD 288 kWh x 0,3940 = R$ 113,47
+CIP Iluminacao Publica Municipal = R$ 19,40
+Total a Pagar: R$ 222,73
+
+AUTENTICACAO MECANICA / LINHA DIGITAVEL
+83690000002-1 22730048101-7 40019283407-0 20190722882-9
+Aviso: o nao pagamento apos 15 dias da notificacao sujeita a unidade a suspensao do fornecimento.

@@ -1,0 +1,18 @@
+{"_id":"q-neg-001","expected_relevant_count":0,"language":"pt-BR","text":"conta de energia abril 2026","trap_kind":"wrong_month_bill","watch_distractors":["doc-util-002","doc-util-003"]}
+{"_id":"q-neg-002","expected_relevant_count":0,"language":"en-US","text":"electricity bill april 2026","trap_kind":"wrong_month_bill","watch_distractors":["doc-util-007","doc-util-002"]}
+{"_id":"q-neg-003","expected_relevant_count":0,"language":"pt-BR","text":"conta de luz janeiro 2023","trap_kind":"wrong_year_bill","watch_distractors":["doc-util-001","doc-util-010"]}
+{"_id":"q-neg-004","expected_relevant_count":0,"language":"en-US","text":"credit card statement january 2026","trap_kind":"wrong_month_statement","watch_distractors":["doc-tbl-007","doc-tbl-001"]}
+{"_id":"q-neg-005","expected_relevant_count":0,"language":"pt-BR","text":"contrato de compra e venda de imóvel","trap_kind":"wrong_contract_type","watch_distractors":["doc-ctr-002","doc-ctr-006"]}
+{"_id":"q-neg-006","expected_relevant_count":0,"language":"en-US","text":"boat rental agreement","trap_kind":"wrong_contract_type","watch_distractors":["doc-ctr-001","doc-ctr-003"]}
+{"_id":"q-neg-007","expected_relevant_count":0,"language":"pt-BR","text":"passagem aérea Paris 2025","trap_kind":"missing_receipt","watch_distractors":["doc-tbl-001","doc-pay-010"]}
+{"_id":"q-neg-008","expected_relevant_count":0,"language":"en-US","text":"flight ticket to Tokyo 2026","trap_kind":"missing_receipt","watch_distractors":["doc-tbl-007","doc-pay-006"]}
+{"_id":"q-neg-009","expected_relevant_count":0,"language":"pt-BR","text":"comprovante pix farmácia março 2026","trap_kind":"missing_payment","watch_distractors":["doc-pay-001","doc-tbl-001"]}
+{"_id":"q-neg-010","expected_relevant_count":0,"language":"en-US","text":"passport renewal receipt 2025","trap_kind":"missing_certificate","watch_distractors":["doc-cert-004","doc-cert-005"]}
+{"_id":"q-neg-011","expected_relevant_count":0,"language":"pt-BR","text":"declaração imposto de renda 2021","trap_kind":"wrong_tax_year","watch_distractors":["doc-tax-001","doc-tax-008"]}
+{"_id":"q-neg-012","expected_relevant_count":0,"language":"en-US","text":"Form 1099-DIV dividend statement 2025","trap_kind":"wrong_tax_form","watch_distractors":["doc-tax-005","doc-tbl-010"]}
+{"_id":"q-neg-013","expected_relevant_count":0,"language":"pt-BR","text":"conta de luz dezembro 2025","trap_kind":"date_swap_trap","watch_distractors":["doc-util-012","doc-util-003"]}
+{"_id":"q-neg-014","expected_relevant_count":0,"language":"en-US","text":"water bill august 2026","trap_kind":"wrong_month_water_bill","watch_distractors":["doc-util-004","doc-util-008"]}
+{"_id":"q-neg-015","expected_relevant_count":0,"language":"pt-BR","text":"ressonância magnética joelho 2026","trap_kind":"missing_medical","watch_distractors":["doc-tbl-002","doc-long-008"]}
+{"_id":"q-neg-016","expected_relevant_count":0,"language":"en-US","text":"chemistry PhD thesis polymer synthesis","trap_kind":"missing_academic","watch_distractors":["doc-long-001","doc-long-002"]}
+{"_id":"q-neg-017","expected_relevant_count":0,"language":"pt-BR","text":"nota fiscal televisão OLED 2025","trap_kind":"missing_invoice","watch_distractors":["doc-inv-003","doc-inv-006"]}
+{"_id":"q-neg-018","expected_relevant_count":0,"language":"en-US","text":"health insurance dental claim 2026","trap_kind":"missing_insurance","watch_distractors":["doc-ctr-006","doc-pay-002"]}

@@ -1,0 +1,14 @@
+LABORATORIO DIAGNOSTICO VIDAPLENA - COLETA: 18/03/2026
+Paciente: Gabriel Nogueira Teles   Protocolo: LAB-2026-88412
+
+EXAME | RESULTADO | UNIDADE | REFERENCIA
+Hemoglobina | 14.8 | g/dL | 13.5 a 17.5
+Hematocrito | 44.1 | % | 40.0 a 50.0
+Leucocitos | 6200 | /mm3 | 4000 a 11000
+Glicemia de Jejum | 91 | mg/dL | 70 a 99
+Hemoglobina Glicada HbA1c | 5.3 | % | < 5.7
+Colesterol Total | 198 | mg/dL | < 190
+Colesterol LDL | 124 | mg/dL | < 130
+Colesterol HDL | 52 | mg/dL | > 40
+Triglicerideos | 110 | mg/dL | < 150
+TSH Ultrassensivel | 2.14 | uUI/mL | 0.45 a 4.50

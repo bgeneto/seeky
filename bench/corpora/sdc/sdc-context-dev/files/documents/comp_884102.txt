@@ -1,0 +1,11 @@
+BANCO HORIZONTE S.A. - ISPB 00000101
+COMPROVANTE DE TRANSFERENCIA VIA PIX
+Data/Hora: 12/03/2026 14:32:18
+ID Transacao: E00000101202603121432A91B884102
+
+Pagador: Gabriel Nogueira Teles   CPF: ***.111.222-**
+Favorecido: OFICINA MECANICA BELA VISTA LTDA
+CNPJ: 00.555.666/0001-77   Chave Pix: financeiro@belavista.example
+Valor: R$ 1.480,00
+Descricao: Troca de pastilhas de freio e revisao 40000 km
+Situacao: EFETIVADO

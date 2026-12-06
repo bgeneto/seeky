@@ -1,0 +1,9 @@
+MERIDIAN TRUST BANK N.A.
+ELECTRONIC ACH PAYMENT CONFIRMATION
+Confirmation ID: ACH-9910428   Processed: 10/04/2025
+
+Payee: Oakridge Childcare Center
+Amount Debited: $1,140.00
+Funding Account: Checking ****4921
+Memo: October tuition installment
+Status: POSTED

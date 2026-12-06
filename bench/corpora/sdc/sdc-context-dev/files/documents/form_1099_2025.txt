@@ -1,0 +1,7 @@
+FORM 1099-NEC NONEMPLOYEE COMPENSATION - 2025
+Payer: Cascade Advisory Partners LLC   TIN: 00-7741290
+Recipient: Daniel Brooks
+
+Box 1 Nonemployee compensation: $14,600.00
+Box 4 Federal income tax withheld: $0.00
+Copy B - For Recipient (Report on Schedule C).

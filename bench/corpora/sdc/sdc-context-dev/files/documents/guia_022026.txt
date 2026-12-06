@@ -1,0 +1,9 @@
+DOCUMENTO DE ARRECADACAO DE RECEITAS FEDERAIS - DARF
+Periodo de Apuracao: 28/02/2026   CPF/CNPJ: 000.111.222-33
+Codigo da Receita: 0190 (Carne-Leao Pessoa Fisica)
+Data de Vencimento: 31/03/2026
+
+Valor do Principal: R$ 684,20
+Valor da Multa: R$ 0,00   Valor dos Juros: R$ 0,00
+Valor Total: R$ 684,20
+Codigo de Barras: 85840000006-1 84200385260-4 33101900001-2 00000000684-9

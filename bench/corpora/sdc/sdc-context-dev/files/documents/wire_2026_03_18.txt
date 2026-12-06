@@ -1,0 +1,10 @@
+MERIDIAN TRUST BANK N.A.
+DOMESTIC WIRE TRANSFER CONFIRMATION
+Reference Number: WIR-20260318-88412   Value Date: 03/18/2026
+
+Originator: Daniel Brooks   Account Ending: 4921
+Beneficiary: Summit Architectural Consulting LLC
+Routing Number: 021000021   Account Ending: 7740
+Wire Amount: USD 3,250.00   Fee: USD 15.00
+Memo: Phase 1 kitchen renovation engineering drawings
+Status: SETTLED / COMPLETED

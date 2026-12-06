@@ -1,0 +1,5 @@
+CONTRATO DE PRESTACAO DE SERVICOS DE ENGENHARIA DE SOFTWARE
+Contratante: Solucoes Digitais Cerrado Ltda
+Contratado: Nogueira Consultoria Tecnologica ME
+Vigencia: 01/02/2026 a 31/01/2027   Valor Hora Tecnica: R$ 220,00
+Propriedade Intelectual: Todo codigo-fonte desenvolvido sob ordens de servico e cedido integralmente a Contratante apos quitacao.
