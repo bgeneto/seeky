@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S1.2`: commit live-search trailing-space Tier-2 fix and `stageFloor` status/final handling.
+- **Next:** `S1.3`: commit engine handoff/QueryGuard/TOCTOU, driver-filtered `MeasurementTable`, and `OcrLane` terminal identity retention.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -54,7 +54,7 @@ Batch 3 closes all remaining High and Medium defects from the PR #186 post-merge
 ### Wave 1 — Search pipeline, reranker, live-search & engine concurrency (`A3`–`A6`, `M3`–`M9`)
 
 - [x] S1.1 Fix snippet reuse `max_results` bound (`crates/seeky-search/src/outcome.rs`), reranker rank-priority budget cutoff + unbiased EWMA (`crates/seeky-search/src/rerank.rs`), and `RefinedState` snippet reuse / no spurious `Reranked` emission (`crates/seeky-search/src/pipeline.rs`).
-- [ ] S1.2 Fix live-search trailing-space Tier-2 cancellation (`apps/desktop/src/search/controller.ts`), Tier-2 status-line flicker and `is_final` below `stageFloor` (`apps/desktop/src/search/store.ts`).
+- [x] S1.2 Fix live-search trailing-space Tier-2 cancellation (`apps/desktop/src/search/controller.ts`), Tier-2 status-line flicker and `is_final` below `stageFloor` (`apps/desktop/src/search/store.ts`).
 - [ ] S1.3 Harden `RefinedHandoffSlot` (key fields, TTL, explicit clearing, `stop_after` gate), remove double `QueryGuard` in `run_rerank_only_pass`, guard `ensure_engine` vs `rebuild_sessions_for_governor_mode` with `engine_load_gen` (`crates/seeky-engine/src/engine.rs`), filter `driver_version` before `max_by_key` (`crates/seeky-core/src/provider.rs`), and retain `OcrActiveIdentity` across OCR engine release (`crates/seeky-engine/src/indexing/ocr_lane.rs`).
 
 **Acceptance:** Progressive final == blocking holds with snippet reuse when `top.len() > max_results`; reranker never drops rank-#1 long docs ahead of low-rank short docs under budget cutoff; typing a trailing space keeps Tier-2 armed; handoff expires after TTL and keys on `semantic_available` + `telemetry`; `MeasurementTable` finds matching-driver records even when a newer record from another driver exists; `OcrLane::record_terminal_outcome` succeeds after engine release.
@@ -105,3 +105,4 @@ None yet.
 
 - 2026-12-06 — antigravity — plan written and approved by maintainer direction ("seguir agora para o Lote 3"), started on `plan/2026-12-06-pr186-lote3-search-storage-toctou-fixes` stacked on Batch 2 (`c6167ed`).
 - 2026-12-06 — antigravity — `S1.1` done: bounded snippet reuse to `max_results`, applied rank-priority budget cutoff and unbiased mean cost reporting in `rerank.rs`, carried `snippet_reuse` in `RefinedState`, and prevented spurious `Reranked` emissions when reranking did not run.
+- 2026-12-06 — antigravity — `S1.2` done: live-search trailing space preserves Tier-2 upgrade timer, `stageFloor` avoids `"starting"` flicker, and `is_final: true` below `stageFloor` is adopted cleanly.

@@ -155,6 +155,7 @@ export function submitSearch(
   state: SearchState,
   query: string,
   filters: MetadataFilter | null = state.filters,
+  adoption: UpdateAdoption = {},
 ): SearchState {
   const text = query.trim();
   if (text === "") return state;
@@ -168,12 +169,17 @@ export function submitSearch(
     : state.view
       ? "settled"
       : "idle";
+  // A silent Tier-2 upgrade (`stageFloor` set) keeps the rendered stage line
+  // and avoids resetting `status` to `"starting"` so the status bar never
+  // flickers to "Searching..." over an already-rendered Refined list.
+  const preservedStage =
+    (adoption.stageFloor ?? null) !== null ? previousStageLine(state) : null;
   return {
     ...state,
     lastQuery: text,
     filters,
-    status: "starting",
-    stage: null,
+    status: preservedStage !== null ? "streaming" : "starting",
+    stage: preservedStage,
     outcome: null,
     failure: null,
     busy: false,
@@ -268,7 +274,10 @@ export function applySearchUpdate(
 
   const incoming = stageName(update.stage);
   const floor = adoption.stageFloor ?? null;
-  const belowFloor = floor !== null && STAGE_RANK[incoming] < STAGE_RANK[floor];
+  const belowFloor =
+    floor !== null &&
+    update.is_final !== true &&
+    STAGE_RANK[incoming] < STAGE_RANK[floor];
   const hits = Array.isArray(update.response?.hits) ? update.response.hits : [];
   const adopt = !belowFloor && (update.is_final === true || hits.length > 0);
   const view = adopt ? applyUpdate(state.view, update) : state.view;
@@ -359,7 +368,7 @@ export function sessionFailed(
   const id = Number(failure.session_id);
   if (!Number.isFinite(id) || id < 0) return state;
   if (state.slot !== null) {
-    if (state.status === "starting") {
+    if (state.status === "starting" || state.slot.terminal) {
       if (id < state.slot.id || (id === state.slot.id && state.slot.terminal)) {
         return state;
       }

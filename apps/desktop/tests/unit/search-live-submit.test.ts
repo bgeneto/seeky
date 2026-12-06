@@ -15,6 +15,7 @@ import {
   markLiveDispatched,
   planLiveSubmit,
 } from "../../src/search/liveSubmit.ts";
+import { statusLine } from "../../src/search/store.ts";
 import { fakeDesktopTransport } from "./desktop-fixtures.ts";
 import { makeHit, makeUpdate } from "./search-fixtures.ts";
 
@@ -403,8 +404,18 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
     assert.equal(controller.getState().status, "settled");
 
     // The user has stopped typing: the same query now upgrades to full ranking.
+    // The silent upgrade keeps the rendered Refined stage line without
+    // flickering back to `"starting"` / "Searching...".
+    const observedStatuses: string[] = [];
+    const observedStatusKeys: (string | null)[] = [];
+    const unsub = controller.subscribe(() => {
+      const s = controller.getState();
+      observedStatuses.push(s.status);
+      observedStatusKeys.push(statusLine(s)?.key ?? null);
+    });
     clock.advance(LIVE_SUBMIT_CONFIG.rerankSettleMs + 1);
     await Promise.resolve();
+    unsub();
     const upgraded = fake.invocations.filter(
       (c) => c.command === "start_search",
     );
@@ -414,6 +425,19 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
       upgraded[1].args?.stopAfter,
       undefined,
       "the upgrade omits stopAfter",
+    );
+    assert.ok(
+      !observedStatuses.includes("starting"),
+      "silent tier-2 upgrade never flickers status to starting",
+    );
+    assert.ok(
+      !observedStatusKeys.includes("search.status.searching"),
+      "silent tier-2 upgrade never flickers status line to Searching...",
+    );
+    assert.equal(controller.getState().stage?.stage, "refined");
+    assert.equal(
+      statusLine(controller.getState())?.key,
+      "search.results.count",
     );
 
     // The upgrade session restarts the pipeline: its lexical-only emissions
@@ -606,5 +630,116 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
         controller.stop();
       }
     }
+  });
+
+  test("live_search_trailing_space_keeps_tier2_upgrade_armed", async () => {
+    // A6: typing a trailing space during the 220 ms Tier-2 settle window
+    // produces `intent: { kind: "none" }` and must not cancel the armed
+    // Tier-2 rerank upgrade timer.
+    // M6: if the Tier-2 upgrade terminates below `stageFloor` with
+    // `is_final: true` (e.g. degraded cache-miss session), its terminal
+    // hits and stage are adopted instead of silently discarded.
+    const fake = fakeDesktopTransport({ searchHistoryEnabled: false });
+    const api = createDesktopApi(fake.transport);
+    const clock = createFakeClock(1000);
+    const controller = createSearchController(api, {
+      nowMs: clock.nowMs,
+      schedule: clock.schedule,
+      isRerankEnabled: () => true,
+    });
+    controller.start();
+
+    controller.inputDraft("hello", "typing");
+    clock.advance(400);
+    await Promise.resolve();
+    const tier1 = fake.invocations.filter((c) => c.command === "start_search");
+    assert.equal(tier1.length, 1);
+    assert.equal(tier1[0].args?.query, "hello");
+    assert.equal(tier1[0].args?.stopAfter, "refined");
+
+    // Tier 1 completes at Refined, arming the 220 ms Tier-2 settle timer.
+    fake.emitSearch(
+      0,
+      makeUpdate({
+        session_id: 1,
+        sequence: 2,
+        stage: "refined",
+        hits: [makeHit("refined", 1)],
+        is_final: true,
+      }),
+    );
+    await Promise.resolve();
+    assert.equal(controller.getState().view?.stage, "refined");
+    assert.equal(controller.getState().status, "settled");
+
+    // User types a trailing space mid-settle window: normalized query is
+    // unchanged, so the Tier-2 upgrade timer must stay armed.
+    clock.advance(Math.floor(LIVE_SUBMIT_CONFIG.rerankSettleMs / 2));
+    controller.inputDraft("hello ", "typing");
+    assert.equal(controller.getState().draft, "hello ");
+
+    // Remaining settle window elapses -> Tier-2 upgrade still dispatches!
+    clock.advance(LIVE_SUBMIT_CONFIG.rerankSettleMs);
+    await Promise.resolve();
+    const upgraded = fake.invocations.filter(
+      (c) => c.command === "start_search",
+    );
+    assert.equal(
+      upgraded.length,
+      2,
+      "trailing space during settle window must not drop Tier-2 upgrade",
+    );
+    assert.equal(upgraded[1].args?.query, "hello");
+    assert.equal(upgraded[1].args?.stopAfter, undefined);
+    assert.notEqual(
+      controller.getState().status,
+      "starting",
+      "Tier-2 upgrade preserves visible status without starting flicker",
+    );
+    assert.equal(
+      statusLine(controller.getState())?.key,
+      "search.results.count",
+    );
+
+    // Non-final below-floor update is still suppressed by stageFloor.
+    fake.emitSearch(
+      1,
+      makeUpdate({
+        session_id: 2,
+        sequence: 0,
+        stage: "instant",
+        hits: [makeHit("transient-instant", 1)],
+        is_final: false,
+      }),
+    );
+    await Promise.resolve();
+    assert.deepEqual(
+      controller.rows().map((row) => row.hit.doc_id),
+      ["refined"],
+    );
+
+    // Final degraded update below stageFloor is adopted so the terminal
+    // result is never silently discarded.
+    fake.emitSearch(
+      1,
+      makeUpdate({
+        session_id: 2,
+        sequence: 1,
+        stage: "instant",
+        hits: [makeHit("degraded-final", 1)],
+        is_final: true,
+      }),
+    );
+    await Promise.resolve();
+    assert.equal(controller.getState().status, "settled");
+    assert.equal(controller.getState().outcome, "completed");
+    assert.equal(controller.getState().view?.stage, "instant");
+    assert.equal(controller.getState().stage?.stage, "instant");
+    assert.deepEqual(
+      controller.rows().map((row) => row.hit.doc_id),
+      ["degraded-final"],
+    );
+
+    controller.stop();
   });
 });
