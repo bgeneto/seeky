@@ -1692,3 +1692,64 @@ fn benchmark_report_deserializes_legacy_payload_without_routing() {
     assert!(parsed.routing.is_empty());
     assert_eq!(parsed.components[0].model_id, None);
 }
+
+#[test]
+fn measurement_record_prefers_matching_driver_over_newer_other_driver() {
+    let mut matching = measurement(
+        ProviderKind::WebGpu,
+        0,
+        Workload::Query,
+        query_latency(2_000),
+        EnergySample::unavailable(),
+    );
+    matching.driver_version = Some("566.36".to_string());
+    matching.measured_at_unix_s = 1_800_000_100;
+
+    let mut newer_other_driver = measurement(
+        ProviderKind::WebGpu,
+        0,
+        Workload::Query,
+        query_latency(1_500),
+        EnergySample::unavailable(),
+    );
+    newer_other_driver.driver_version = Some("570.00".to_string());
+    newer_other_driver.measured_at_unix_s = 1_800_000_200;
+
+    let gpu_id = matching.provider;
+    let fixture = Fixture::new()
+        .with(ProviderAvailability {
+            id: gpu_id,
+            state: ProviderState::Measured,
+            driver_version: Some("566.36".to_string()),
+            library_bytes: 4096,
+        })
+        .measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Query,
+            query_latency(10_000),
+            EnergySample::unavailable(),
+        ))
+        .measured(matching)
+        .measured(newer_other_driver);
+
+    let chosen = fixture
+        .table
+        .record_for_driver(gpu_id, REVISION, VARIANT, Workload::Query, Some("566.36"))
+        .expect("matching driver record must not be shadowed");
+    assert_eq!(chosen.driver_version.as_deref(), Some("566.36"));
+    assert_eq!(chosen.measured_at_unix_s, 1_800_000_100);
+
+    let selection = fixture.select(
+        Workload::Query,
+        ProviderPolicy::Auto,
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    assert_eq!(selection.chosen, gpu_id);
+    assert!(
+        selection.refused.is_empty(),
+        "valid matching-driver measurement must not be refused as NotMeasured: {:?}",
+        selection.refused
+    );
+}

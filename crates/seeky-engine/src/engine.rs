@@ -461,6 +461,10 @@ struct Inner {
     /// Single-flight guard for multi-second ONNX model loading so `engine` is
     /// only locked for nanoseconds when reading or swapping the installed slot.
     engine_load: Mutex<()>,
+    /// Monotonic generation bumped whenever `engine` is invalidated (governor
+    /// mode change, backend/policy change, calibration discard) so an in-flight
+    /// `ensure_engine` load never publishes a stale embedder into `engine`.
+    engine_load_gen: AtomicU64,
     /// Single-flight guard for `benchmark_providers` so concurrent speed tests
     /// cannot race each other or overlap session rebuilds.
     benchmark_lock: Mutex<()>,
@@ -1039,19 +1043,21 @@ fn build_installed_ocr_engine(
 /// A pause or a resume changes whether the text embedder holds an indexing
 /// session at all, and full speed changes the hint both components read, so the
 /// cached text session is dropped (the next claim rebuilds it) and an installed
-/// OCR session is reloaded. Nothing here persists a mode.
+/// OCR session is released to reload lazily on the next OCR job with the
+/// updated governor hint. Nothing here persists a mode.
 fn rebuild_sessions_for_governor_mode(state: &Arc<Inner>) {
     // Only when an installed model can replace the session: a missing model must
     // not cost the app the embedder it already serves queries with, and a test
     // harness injects one that has nothing to reload from.
     if text_model_dir(state).is_ok() {
+        state.engine_load_gen.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut slot) = state.engine.lock() {
             *slot = None;
         }
         state.control.wake();
     }
     if state.ocr.active_identity().is_some() {
-        let _ = load_installed_ocr(state, true);
+        let _ = state.ocr.release_now();
     }
 }
 
@@ -1519,81 +1525,90 @@ fn ensure_engine(state: &Inner) -> Result<()> {
         .engine_load
         .lock()
         .map_err(|_| internal!("engine load lock poisoned"))?;
-    {
-        let slot = state
-            .engine
-            .lock()
-            .map_err(|_| internal!("engine lock poisoned"))?;
-        if slot.is_some() {
-            return Ok(());
+    loop {
+        {
+            let slot = state
+                .engine
+                .lock()
+                .map_err(|_| internal!("engine lock poisoned"))?;
+            if slot.is_some() {
+                return Ok(());
+            }
         }
-    }
-    let model_dir = text_model_dir(state)?;
-    let registry = provider_registry(state)?;
-    let manifest = registry.inspect_manifest(&model_dir, false)?;
-    let backend = backend_from_state(state)?;
-    let settings = state
-        .provider_settings
-        .read()
-        .map(|settings| settings.clone())
-        .unwrap_or_default();
-    let key = selection_key(manifest.manifest(), SelectionComponent::TextEmbedder);
-    let decision = session_decision_for(
-        state,
-        &registry,
-        &settings,
-        backend,
-        &key.revision,
-        &key.variant_id,
-        ComponentWorkloads::QueryAndIndexing,
-    );
-    // The text embedder serves each workload from its own session (R52), so
-    // a split selection is not a refusal here.
-    report_provider_refusals(state, &decision.refusals, &key);
-    let hint = state.control.status().governor.hint();
-    // Both workloads are selected even while paused, so the diagnostics show the
-    // measured winner; the indexing session exists only while the indexer runs
-    // (SPEC-0012-R58).
-    let paused = state.control.mode().mode == seeky_core::GovernorMode::Paused;
-    let (policy, indexing_policy) = decision.session_policies(paused);
-    let mut config = session_config_with_hint(policy, hint);
-    config.indexing_provider_policy = indexing_policy;
-    let embedder = match registry.load_text_embedder(&manifest, &config) {
-        Ok(embedder) => embedder,
-        Err(error) => {
-            // Parity-on-load rejected the installed assets (SPEC-0005-R17):
-            // the semantic capability becomes `Failed` and keeps lexical search
-            // (SPEC-0013-R17, R21).
-            report_semantic_parity(state, backend, false);
-            let error = EngineError::from(error);
-            crate::diagnostics::model_load_failed(&key.revision, &error);
-            return Err(error);
+        let load_gen = state.engine_load_gen.load(Ordering::SeqCst);
+        let model_dir = text_model_dir(state)?;
+        let registry = provider_registry(state)?;
+        let manifest = registry.inspect_manifest(&model_dir, false)?;
+        let backend = backend_from_state(state)?;
+        let settings = state
+            .provider_settings
+            .read()
+            .map(|settings| settings.clone())
+            .unwrap_or_default();
+        let key = selection_key(manifest.manifest(), SelectionComponent::TextEmbedder);
+        let decision = session_decision_for(
+            state,
+            &registry,
+            &settings,
+            backend,
+            &key.revision,
+            &key.variant_id,
+            ComponentWorkloads::QueryAndIndexing,
+        );
+        // The text embedder serves each workload from its own session (R52), so
+        // a split selection is not a refusal here.
+        report_provider_refusals(state, &decision.refusals, &key);
+        let hint = state.control.status().governor.hint();
+        // Both workloads are selected even while paused, so the diagnostics show the
+        // measured winner; the indexing session exists only while the indexer runs
+        // (SPEC-0012-R58).
+        let paused = state.control.mode().mode == seeky_core::GovernorMode::Paused;
+        let (policy, indexing_policy) = decision.session_policies(paused);
+        let mut config = session_config_with_hint(policy, hint);
+        config.indexing_provider_policy = indexing_policy;
+        let embedder = match registry.load_text_embedder(&manifest, &config) {
+            Ok(embedder) => embedder,
+            Err(error) => {
+                // Parity-on-load rejected the installed assets (SPEC-0005-R17):
+                // the semantic capability becomes `Failed` and keeps lexical search
+                // (SPEC-0013-R17, R21).
+                report_semantic_parity(state, backend, false);
+                let error = EngineError::from(error);
+                crate::diagnostics::model_load_failed(&key.revision, &error);
+                return Err(error);
+            }
+        };
+        let descriptor = embedder.descriptor().clone();
+        {
+            let mut slot = state
+                .engine
+                .lock()
+                .map_err(|_| internal!("engine lock poisoned"))?;
+            if state.engine_load_gen.load(Ordering::SeqCst) != load_gen {
+                // Governor mode or provider policy changed mid-load; do not
+                // publish the stale embedder into `state.engine`, retry with
+                // the new mode instead.
+                continue;
+            }
+            *slot = Some(embedder);
         }
-    };
-    let descriptor = embedder.descriptor().clone();
-    {
-        let mut slot = state
-            .engine
-            .lock()
-            .map_err(|_| internal!("engine lock poisoned"))?;
-        *slot = Some(embedder);
+        crate::diagnostics::model_loaded(&descriptor);
+        ensure_semantic_generation(&state.store, &descriptor, analyzer_policy(state))?;
+        // A restart with a `building` generation resumes it rather than starting
+        // over, and fills only what is still missing (SPEC-0006-R38).
+        crate::generations::resume_build(&state.store)?;
+        // Only now can a dense query be answered, so only now does the capability
+        // flip to `Ready` (one event; SPEC-0013-R18).
+        report_semantic_parity(state, backend, true);
+        // Files whose semantic job failed only because no model was loaded get a
+        // fresh run now that one is. A failed re-arm leaves them failed; it never
+        // fails the load.
+        let _ = state.scheduler.reenqueue_model_failures();
+        // Wake the lanes so backfill jobs queued by `resume_build` start right away
+        // even when there were no prior model-failure rows to re-arm.
+        state.scheduler.wake();
+        return Ok(());
     }
-    crate::diagnostics::model_loaded(&descriptor);
-    ensure_semantic_generation(&state.store, &descriptor, analyzer_policy(state))?;
-    // A restart with a `building` generation resumes it rather than starting
-    // over, and fills only what is still missing (SPEC-0006-R38).
-    crate::generations::resume_build(&state.store)?;
-    // Only now can a dense query be answered, so only now does the capability
-    // flip to `Ready` (one event; SPEC-0013-R18).
-    report_semantic_parity(state, backend, true);
-    // Files whose semantic job failed only because no model was loaded get a
-    // fresh run now that one is. A failed re-arm leaves them failed; it never
-    // fails the load.
-    let _ = state.scheduler.reenqueue_model_failures();
-    // Wake the lanes so backfill jobs queued by `resume_build` start right away
-    // even when there were no prior model-failure rows to re-arm.
-    state.scheduler.wake();
-    Ok(())
 }
 
 /// Register the provisioned reranker pack path without eagerly loading weights
@@ -2617,6 +2632,7 @@ impl Engine {
             store,
             engine: engine_slot,
             engine_load: Mutex::new(()),
+            engine_load_gen: AtomicU64::new(0),
             benchmark_lock: Mutex::new(()),
             calibration_epoch: AtomicU64::new(0),
             calibration_snapshot: Mutex::new(None),
@@ -3400,11 +3416,13 @@ impl Engine {
         if let Ok(mut settings) = self.inner.provider_settings.write() {
             settings.policy = Some(policy);
         }
+        self.inner.engine_load_gen.fetch_add(1, Ordering::SeqCst);
         *self
             .inner
             .engine
             .lock()
             .map_err(|_| internal!("engine lock poisoned"))? = None;
+        clear_refined_handoff(&self.inner);
         let reranker_loaded = self
             .inner
             .reranker
@@ -3560,11 +3578,13 @@ impl Engine {
                 save_measurements_file(&table_path, &table)?;
             }
         }
+        self.inner.engine_load_gen.fetch_add(1, Ordering::SeqCst);
         *self
             .inner
             .engine
             .lock()
             .map_err(|_| internal!("engine lock poisoned"))? = None;
+        clear_refined_handoff(&self.inner);
         let reranker_loaded = self
             .inner
             .reranker
@@ -3759,6 +3779,7 @@ impl Engine {
                 .map_err(|_| internal!("ranking config lock poisoned"))?;
             ranking.rerank.enabled = enabled;
         }
+        clear_refined_handoff(&self.inner);
         if enabled {
             // Explicit user opt-in loads the installed reranker immediately so
             // an immediate re-search after toggling the switch runs the
@@ -4361,6 +4382,7 @@ impl Engine {
             .backend
             .lock()
             .map_err(|_| internal!("backend lock poisoned"))? = backend;
+        self.inner.engine_load_gen.fetch_add(1, Ordering::SeqCst);
         *self
             .inner
             .engine
@@ -4368,6 +4390,7 @@ impl Engine {
             .map_err(|_| internal!("engine lock poisoned"))? = None;
         // A backend change can load a different model space (SPEC-0002-R44).
         self.clear_query_cache();
+        clear_refined_handoff(&self.inner);
         // SPEC-0012 §4.5: one provider-policy value stays authoritative, so the
         // v1 selector writes `providers.policy` too; a later
         // `set_provider_policy` simply overwrites it.
@@ -5079,6 +5102,7 @@ impl Engine {
             .ranking_config
             .write()
             .map_err(|_| internal!("ranking config lock poisoned"))? = config;
+        clear_refined_handoff(&self.inner);
         Ok(())
     }
 
@@ -5115,6 +5139,7 @@ impl Engine {
         if let Ok(mut cache) = self.inner.query_cache.lock() {
             cache.clear();
         }
+        clear_refined_handoff(&self.inner);
     }
 
     /// Drop every cached reranker score; hidden, for benchmark cold-cache runs.
@@ -5374,6 +5399,7 @@ impl Engine {
         }
         // SPEC-0017-R11: the searches of the last window, before the lanes stop.
         self.inner.sessions.flush_search_summary();
+        clear_refined_handoff(&self.inner);
         // Stop the filesystem watcher and join `watch_worker` before shutting
         // down the scheduler and SQLite store so no watcher callback can touch
         // a closed store or submit jobs after teardown begins.
@@ -5417,25 +5443,41 @@ struct SessionJob {
 
 /// Upper bound on the retained `Refined` handoff (SPEC-0002-R28).
 const REFINED_HANDOFF_MAX_BYTES: usize = 6 * 1024 * 1024;
+/// Maximum age of a retained `Refined` handoff before it expires.
+const REFINED_HANDOFF_TTL_MS: i64 = 10_000;
+
+/// Whether dense retrieval can currently run for a session pass.
+fn semantic_available(inner: &Inner) -> bool {
+    if !semantic_ready(inner) {
+        return false;
+    }
+    let has_loaded_embedder = inner.engine.lock().ok().is_some_and(|slot| slot.is_some());
+    has_loaded_embedder || text_model_dir(inner).is_ok()
+}
 
 /// The identity of one retained `Refined` handoff.
 ///
 /// A slot is valid only for the generations it was computed on, the store
-/// commit sequence it saw (any committed write moves it), and the digest of the
-/// normalized request. The digest is a SHA-256: the plaintext query is never
-/// stored (SPEC-0002-R44).
+/// commit sequence it saw (any committed write moves it), the semantic
+/// availability and telemetry flags, and the digest of the normalized request.
+/// The digest is a SHA-256: the plaintext query is never stored
+/// (SPEC-0002-R44).
 #[derive(Clone, PartialEq, Eq)]
 struct RefinedHandoffKey {
     generations: Vec<seeky_core::GenerationId>,
     commit_seq: u64,
+    semantic_available: bool,
+    telemetry: bool,
     digest: String,
 }
 
 impl RefinedHandoffKey {
-    fn for_job(lease: &seeky_store::GenerationLease, job: &SessionJob) -> Self {
+    fn for_job(inner: &Inner, lease: &seeky_store::GenerationLease, job: &SessionJob) -> Self {
         Self {
             generations: lease.generations(),
             commit_seq: lease.commit_seq().0,
+            semantic_available: semantic_available(inner),
+            telemetry: job.options.search.telemetry,
             digest: refined_request_digest(
                 &job.query,
                 job.filter.as_ref(),
@@ -5450,6 +5492,7 @@ impl RefinedHandoffKey {
 struct RefinedHandoffSlot {
     key: RefinedHandoffKey,
     state: seeky_search::RefinedState,
+    stored_at_ms: i64,
 }
 
 /// Publishes a pass's `Refined` state into the engine's single slot.
@@ -5460,7 +5503,9 @@ struct SessionHandoffSink {
 
 impl seeky_search::RefinedHandoffSink for SessionHandoffSink {
     fn publish(&mut self, state: seeky_search::RefinedState) {
-        store_refined_handoff(&self.inner, self.key.clone(), state);
+        let mut key = self.key.clone();
+        key.semantic_available = semantic_available(&self.inner);
+        store_refined_handoff(&self.inner, key, state);
     }
 }
 
@@ -5537,16 +5582,21 @@ fn push_digest_field(canonical: &mut String, name: &str, value: &str) {
     canonical.push(';');
 }
 
-/// Takes the retained state when the slot still matches `key`.
+/// Takes the retained state when the slot still matches `key` and has not
+/// expired.
 ///
-/// A slot for another generation, another commit, or another request is dropped
-/// instead of compared again (SPEC-0002-R28).
+/// A slot for another generation, another commit, another request, or an
+/// expired timestamp is dropped instead of compared again (SPEC-0002-R28).
 fn take_refined_handoff(
     inner: &Inner,
     key: &RefinedHandoffKey,
 ) -> Option<seeky_search::RefinedState> {
+    let now_ms = inner.clock.read().map(|clock| clock.now_ms()).unwrap_or(0);
     let mut slot = inner.refined_handoff.lock().ok()?;
-    let matches = slot.as_ref().is_some_and(|entry| entry.key == *key);
+    let matches = slot.as_ref().is_some_and(|entry| {
+        let age_ms = now_ms.saturating_sub(entry.stored_at_ms);
+        entry.key == *key && (0..=REFINED_HANDOFF_TTL_MS).contains(&age_ms)
+    });
     if !matches {
         *slot = None;
         return None;
@@ -5560,8 +5610,13 @@ fn store_refined_handoff(inner: &Inner, key: RefinedHandoffKey, state: seeky_sea
         clear_refined_handoff(inner);
         return;
     }
+    let stored_at_ms = inner.clock.read().map(|clock| clock.now_ms()).unwrap_or(0);
     if let Ok(mut slot) = inner.refined_handoff.lock() {
-        *slot = Some(RefinedHandoffSlot { key, state });
+        *slot = Some(RefinedHandoffSlot {
+            key,
+            state,
+            stored_at_ms,
+        });
     }
 }
 
@@ -5929,7 +5984,7 @@ fn run_session_pass(
         .store
         .lease()
         .map_err(|error| SessionError::from_store(&error))?;
-    let handoff_key = RefinedHandoffKey::for_job(&lease, job);
+    let handoff_key = RefinedHandoffKey::for_job(inner, &lease, job);
     // Two-tier live search (SPEC-0002-R28): a full pass for the same normalized
     // request on the same generation and commit runs only the reranked stage
     // over the state Tier 1 already computed — no FTS5, filename, dense,
@@ -5939,6 +5994,10 @@ fn run_session_pass(
         && let Some(reranker) = installed_reranker(inner)
         && let Some(refined) = take_refined_handoff(inner, &handoff_key)
     {
+        // Release the outer guard before `run_rerank_only_pass` acquires its
+        // own inside `SessionObserver`, so `SessionObserver::emit` actually
+        // drops `control.queries` to 0 across `state.push(update)`.
+        drop(query_guard);
         return run_rerank_only_pass(inner, job, state, refined, &reranker);
     }
     // Open one short-lived snapshot to capture the filter file set and backend
@@ -6061,7 +6120,9 @@ fn run_session_pass(
         inner: Arc::clone(inner),
         key: handoff_key,
     };
-    let handoff_enabled = job.ranking.rerank.enabled && reranker.is_some();
+    let handoff_enabled = job.options.stop_after == Some(seeky_core::Emission::Refined)
+        && job.ranking.rerank.enabled
+        && reranker.is_some();
     let mut options = ProgressiveOptions {
         observer: &mut observer,
         dense: &mut dense,
@@ -8745,6 +8806,185 @@ mod tests {
         save_measurements_file(&path, &seeded).unwrap();
         engine.discard_calibration().unwrap();
         assert_eq!(load_measurements_file(&path).records, pre_snapshot.records);
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refined_handoff_respects_semantic_availability_telemetry_and_clear() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        struct StubReranker {
+            descriptor: seeky_core::ActiveModelDescriptor,
+        }
+        impl seeky_core::CrossEncoderReranker for StubReranker {
+            fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+                &self.descriptor
+            }
+            fn score_pairs(
+                &self,
+                _query: &str,
+                passages: &[&str],
+                _options: seeky_core::RerankOptions,
+                _cancel: &seeky_core::CancelToken,
+            ) -> std::result::Result<Vec<f32>, seeky_core::InferError> {
+                Ok(vec![0.5; passages.len()])
+            }
+        }
+        fn drain_session(session: &SearchSession) {
+            loop {
+                match session.next() {
+                    crate::session::SearchPoll::Finished(_) => break,
+                    crate::session::SearchPoll::Update(_) | crate::session::SearchPoll::Timeout => {
+                    }
+                }
+            }
+        }
+
+        let dir = scratch_dir("refined-handoff-hardening");
+        let root = dir.join("docs");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("alpha.txt"), "needle in the haystack").unwrap();
+
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        let clock = Arc::new(crate::indexing::FakeClock::new(100_000));
+        engine.set_clock_for_test(clock.clone());
+        engine.index_path(&root).unwrap();
+
+        let mut ranking = engine.ranking_config();
+        ranking.rerank.enabled = true;
+        ranking.rerank.documents = 10;
+        ranking.rerank.passages_per_document = 1;
+        ranking.rerank.max_pairs = 10;
+        ranking.rerank.micro_batch = 1;
+        ranking.rerank.latency_budget_ms = Some(10_000);
+        ranking.rerank.skip_margin = None;
+        engine.set_ranking_config(ranking.clone()).unwrap();
+
+        let reranker: Arc<dyn seeky_core::CrossEncoderReranker> = Arc::new(StubReranker {
+            descriptor: seeky_core::ActiveModelDescriptor {
+                role: seeky_core::ModelRole::Rerank,
+                id: "rerank/fixture".to_string(),
+                revision: "r1".to_string(),
+                component: "text".to_string(),
+                modality: seeky_core::Modality::Text,
+                variant_id: "fp32-cpu".to_string(),
+                precision: seeky_core::Precision::Fp32,
+                provider: ProviderKind::Cpu,
+                dimension: None,
+                space_id: None,
+                parity_group: None,
+                tokenizer_revision: Some("tok-v1".to_string()),
+                preprocessing: "tok-v1".to_string(),
+                sha256: "c".repeat(64),
+            },
+        });
+        engine.set_reranker_for_test(Some(Arc::clone(&reranker)));
+
+        let request = SearchRequest {
+            query: "needle".into(),
+            limit: Some(5),
+        };
+        let populate_tier1 = |telemetry: bool| {
+            let options = SearchSessionOptions {
+                search: SearchOptions {
+                    telemetry,
+                    ..SearchOptions::default()
+                },
+                stop_after: Some(seeky_core::Emission::Refined),
+                ..SearchSessionOptions::default()
+            };
+            let session = engine.start_search(&request, &options).unwrap();
+            drain_session(&session);
+        };
+
+        // 1. A full pass (`stop_after: None`) must NOT populate the handoff slot.
+        let full_session = engine
+            .start_search(&request, &SearchSessionOptions::default())
+            .unwrap();
+        drain_session(&full_session);
+        assert!(
+            engine.inner.refined_handoff.lock().unwrap().is_none(),
+            "full pass must not populate refined_handoff"
+        );
+
+        // 2. Tier 1 populates the slot; a telemetry mismatch must miss and drop it.
+        populate_tier1(false);
+        let stored_key = engine
+            .inner
+            .refined_handoff
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("tier 1 must populate refined_handoff")
+            .key
+            .clone();
+        assert!(!stored_key.semantic_available);
+        assert!(!stored_key.telemetry);
+
+        let mut telemetry_mismatch = stored_key.clone();
+        telemetry_mismatch.telemetry = true;
+        assert!(
+            take_refined_handoff(&engine.inner, &telemetry_mismatch).is_none(),
+            "handoff must not match when telemetry flag differs"
+        );
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        // 3. Semantic availability mismatch must miss and drop the slot.
+        populate_tier1(false);
+        let mut semantic_mismatch = stored_key.clone();
+        semantic_mismatch.semantic_available = true;
+        assert!(
+            take_refined_handoff(&engine.inner, &semantic_mismatch).is_none(),
+            "handoff must not match when semantic_available differs"
+        );
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        // 4. Advancing the clock past REFINED_HANDOFF_TTL_MS expires the slot.
+        populate_tier1(false);
+        clock.advance(REFINED_HANDOFF_TTL_MS + 1);
+        assert!(
+            take_refined_handoff(&engine.inner, &stored_key).is_none(),
+            "expired handoff must be dropped"
+        );
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        // 5. Explicit invalidation entry points clear the handoff slot.
+        populate_tier1(false);
+        engine.clear_query_cache();
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        populate_tier1(false);
+        engine.set_ranking_config(ranking).unwrap();
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+
+        populate_tier1(false);
+        engine.set_reranking_enabled(false).unwrap();
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+        engine.set_reranking_enabled(true).unwrap();
+        engine.set_reranker_for_test(Some(Arc::clone(&reranker)));
+
+        populate_tier1(false);
+        engine.set_provider_policy(ProviderPolicy::Auto).unwrap();
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+        engine.set_reranker_for_test(Some(Arc::clone(&reranker)));
+
+        populate_tier1(false);
+        engine.discard_calibration().unwrap();
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
+        engine.set_reranker_for_test(Some(Arc::clone(&reranker)));
+
+        populate_tier1(false);
+        engine.set_backend(Backend::Cpu).unwrap();
+        assert!(engine.inner.refined_handoff.lock().unwrap().is_none());
 
         engine.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

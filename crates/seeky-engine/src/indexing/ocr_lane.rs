@@ -158,6 +158,11 @@ pub struct OcrLane {
     /// The lane owns the only strong reference while an engine is loaded, so a
     /// release actually drops it (plan S4.4).
     installed: Arc<Mutex<Option<Arc<dyn OcrEngine>>>>,
+    /// Identity of the last installed engine, retained across memory-saving
+    /// releases (`drop_installed`) so terminal outcomes for corrupt or
+    /// zero-page documents still persist their `ocr_files` provenance row
+    /// while `ready` is true.
+    last_identity: Mutex<Option<OcrActiveIdentity>>,
     /// Rebuilds the engine a release dropped (plan S4.4).
     factory: Arc<Mutex<Option<OcrEngineFactory>>>,
     /// Whether a pack is installed, which is the availability the pass reads on
@@ -221,6 +226,7 @@ impl OcrLane {
             .with_hooks(hooks),
             rasterizers,
             installed,
+            last_identity: Mutex::new(None),
             factory,
             ready,
             enabled,
@@ -296,6 +302,10 @@ impl OcrLane {
     /// The transition is what re-arms the files whose OCR was deferred; the
     /// caller re-enqueues them, this method only makes the engine current.
     pub fn install(&self, engine: Arc<dyn OcrEngine>) {
+        let identity = OcrActiveIdentity::of(engine.as_ref(), self.preprocessing_version);
+        if let Ok(mut last_identity) = self.last_identity.lock() {
+            *last_identity = Some(identity);
+        }
         if let Ok(mut installed) = self.installed.lock() {
             *installed = Some(engine);
         }
@@ -438,7 +448,12 @@ impl OcrLane {
         {
             return OcrStep::NotRun;
         }
-        let Some(active) = self.active_identity() else {
+        let Some(active) = self.active_identity().or_else(|| {
+            self.last_identity
+                .lock()
+                .ok()
+                .and_then(|identity| identity.clone())
+        }) else {
             return OcrStep::NotRun;
         };
         let write = OcrWrite {
@@ -1257,5 +1272,87 @@ mod tests {
         );
         assert_eq!(drops.load(Ordering::SeqCst), 3);
         assert!(lane.active_identity().is_none());
+    }
+
+    #[test]
+    fn ocr_lane_records_terminal_outcome_after_engine_release() {
+        struct UnopenablePdfRasterizers;
+        impl OcrRasterizers for UnopenablePdfRasterizers {
+            fn supports_path(&self, _path: &Path) -> bool {
+                true
+            }
+            fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+                None
+            }
+        }
+        struct RecordingStore {
+            writes: Mutex<Vec<OcrWrite>>,
+        }
+        impl OcrProvenanceStore for RecordingStore {
+            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
+                None
+            }
+            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
+                Vec::new()
+            }
+            fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
+                self.writes.lock().expect("writes lock").push(write);
+                Ok(())
+            }
+        }
+
+        let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let lane = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(UnopenablePdfRasterizers),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        lane.set_engine_factory(Arc::new({
+            let drops = Arc::clone(&drops);
+            let calls = Arc::clone(&calls);
+            move || Some(droppable_engine("ocr/released", &drops, &calls))
+        }));
+        lane.install(droppable_engine("ocr/released", &drops, &calls));
+        assert!(lane.release_now());
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(
+            lane.active_identity().is_none(),
+            "engine is unloaded after release_now"
+        );
+
+        let store = RecordingStore {
+            writes: Mutex::new(Vec::new()),
+        };
+        let step = lane.step(
+            99,
+            Path::new("corrupt.pdf"),
+            &store,
+            &CancelToken::new(),
+            false,
+        );
+        assert!(matches!(
+            step,
+            OcrStep::Ran(OcrJobSummary {
+                outcome: OcrFileOutcome::Failed {
+                    reason: OcrFailure::Render
+                },
+                ..
+            })
+        ));
+        let writes = store.writes.lock().expect("writes lock");
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].file_id, 99);
+        assert_eq!(writes[0].file.engine_id, "ocr/released");
+        assert_eq!(writes[0].file.engine_revision, "r1");
+        assert_eq!(
+            writes[0].file.outcome,
+            Some(OcrFileOutcome::Failed {
+                reason: OcrFailure::Render
+            })
+        );
     }
 }

@@ -520,9 +520,8 @@ impl MeasurementTable {
     ///
     /// A table scoped with [`Self::in_environment`] only matches records of that
     /// runtime, so an ORT or device change drops to `NotMeasured` (and CPU)
-    /// instead of returning a stale number forever; `select_with` matches the
-    /// record's driver version against the provider's current one. Of the
-    /// records that match, the newest `measured_at` wins (R5).
+    /// instead of returning a stale number forever. Of the records that match,
+    /// the newest `measured_at` wins (R5).
     #[must_use]
     pub fn record(
         &self,
@@ -530,6 +529,25 @@ impl MeasurementTable {
         model_revision: &str,
         variant_id: &str,
         workload: Workload,
+    ) -> Option<&WorkloadMeasurement> {
+        self.record_for_driver(provider, model_revision, variant_id, workload, None)
+    }
+
+    /// The newest record matching this tuple, workload, and optional driver
+    /// version, if present and current.
+    ///
+    /// Filtering by `driver_version` before selecting the newest timestamp
+    /// ensures a newer measurement from a different driver never shadows a
+    /// valid record for the provider's current driver (SPEC-0012-R5, R48).
+    /// When `driver_version` is `None`, any driver version matches.
+    #[must_use]
+    pub fn record_for_driver(
+        &self,
+        provider: ProviderId,
+        model_revision: &str,
+        variant_id: &str,
+        workload: Workload,
+        driver_version: Option<&str>,
     ) -> Option<&WorkloadMeasurement> {
         self.records
             .iter()
@@ -544,6 +562,9 @@ impl MeasurementTable {
                 self.environment
                     .as_ref()
                     .is_none_or(|environment| environment.matches(record))
+            })
+            .filter(|record| {
+                driver_version.is_none() || record.driver_version.as_deref() == driver_version
             })
             .max_by_key(|record| record.measured_at_unix_s)
     }
@@ -705,28 +726,23 @@ pub fn select_with(
                     refused.push((provider.id, ProviderRefusal::PowerPolicy));
                     continue;
                 }
-                let Some(record) = inputs.measurements.record(
+                // Match the provider's current driver version before taking the
+                // newest timestamp so a newer record from another driver never
+                // shadows a valid measurement for this runtime (R5, R48). A
+                // probe that reports no driver keeps the record usable.
+                let Some(record) = inputs.measurements.record_for_driver(
                     provider.id,
                     inputs.model_revision,
                     inputs.variant_id,
                     inputs.workload,
+                    provider.driver_version.as_deref(),
                 ) else {
-                    // No measurement for this tuple: CPU-only until one exists
-                    // (R4, §5.3 step 3), reported as not measured (R48).
+                    // No measurement for this tuple and driver: CPU-only until
+                    // one exists (R4, R5, §5.3 step 3), reported as not
+                    // measured (R48).
                     refused.push((provider.id, ProviderRefusal::NotMeasured));
                     continue;
                 };
-                // A record measured on another driver describes a runtime this
-                // process is not running, so it is not a measurement of this
-                // tuple either (R5, R48): the driver update drops the provider
-                // to CPU until the next speed test measures the new driver. A
-                // probe that reports no driver keeps the record usable.
-                if provider.driver_version.is_some()
-                    && record.driver_version != provider.driver_version
-                {
-                    refused.push((provider.id, ProviderRefusal::NotMeasured));
-                    continue;
-                }
                 let Some(cpu_record) = cpu_record else {
                     // Without a CPU baseline nothing can be shown faster (R48).
                     refused.push((provider.id, ProviderRefusal::NotMeasured));
