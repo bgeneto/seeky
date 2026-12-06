@@ -60,6 +60,10 @@ pub struct ModelRegistry {
     /// Providers refused for this process, keyed by SPEC-0005-R17's tuple
     /// (SPEC-0012-R6, §5.1).
     refused: Arc<Mutex<HashSet<String>>>,
+    /// Non-CPU providers refused process-wide after a load-time runtime failure
+    /// (such as Dawn `CompileShaderDXC: E_FAIL`), preventing other models in
+    /// the same process from entering a broken GPU runtime (SPEC-0012-R7).
+    refused_runtime: Arc<Mutex<HashSet<ProviderKind>>>,
     /// Fallback events already reported, keyed per (component, provider,
     /// reason), so one state change is reported once (SPEC-0012-R7).
     fallbacks: Arc<Mutex<HashSet<String>>>,
@@ -96,6 +100,7 @@ impl ModelRegistry {
             tokenizers: Arc::new(RealTokenizerFactory),
             verified: Mutex::new(HashSet::new()),
             refused: Arc::new(Mutex::new(HashSet::new())),
+            refused_runtime: Arc::new(Mutex::new(HashSet::new())),
             fallbacks: Arc::new(Mutex::new(HashSet::new())),
             provider,
             provider_events,
@@ -126,6 +131,7 @@ impl ModelRegistry {
             tokenizers,
             verified: Mutex::new(HashSet::new()),
             refused: Arc::new(Mutex::new(HashSet::new())),
+            refused_runtime: Arc::new(Mutex::new(HashSet::new())),
             fallbacks: Arc::new(Mutex::new(HashSet::new())),
             provider,
             provider_events,
@@ -283,6 +289,10 @@ impl ModelRegistry {
                 }
                 continue;
             };
+            if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
+                self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
+                continue;
+            }
             if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
                 self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
                 continue;
@@ -356,6 +366,7 @@ impl ModelRegistry {
                     });
                 }
                 Err(ParityFailure::RuntimeFallback(error)) if provider != ProviderKind::Cpu => {
+                    self.refuse_runtime(provider);
                     self.refuse_parity(manifest, variant, provider);
                     self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
                     last_error = Some(error);
@@ -394,7 +405,9 @@ impl ModelRegistry {
                 || provider == ProviderKind::WebGpu
                 || variant.providers.contains(&provider)
             {
-                if self.parity_refused(manifest, variant, provider) {
+                if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
+                    FallbackReason::LoadFailed
+                } else if self.parity_refused(manifest, variant, provider) {
                     FallbackReason::ParityFailed
                 } else {
                     match self.create_one(manifest, component, variant, provider, config, workload)
@@ -487,6 +500,7 @@ impl ModelRegistry {
                         .map_err(|error| error.into_infer(ProviderKind::Cpu))?;
                 }
                 Err(ParityFailure::RuntimeFallback(_)) if provider != ProviderKind::Cpu => {
+                    self.refuse_runtime(provider);
                     self.refuse_parity(manifest, variant, provider);
                     self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
                     let (_, cpu, _) = load(
@@ -575,6 +589,10 @@ impl ModelRegistry {
                 }
                 continue;
             };
+            if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
+                self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
+                continue;
+            }
             if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
                 self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
                 continue;
@@ -645,6 +663,7 @@ impl ModelRegistry {
                     });
                 }
                 Err(ParityFailure::RuntimeFallback(error)) if provider != ProviderKind::Cpu => {
+                    self.refuse_runtime(provider);
                     self.refuse_parity(manifest, variant, provider);
                     self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
                     last_error = Some(error);
@@ -712,6 +731,10 @@ impl ModelRegistry {
                 }
                 continue;
             };
+            if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
+                self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
+                continue;
+            }
             if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
                 self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
                 continue;
@@ -772,6 +795,7 @@ impl ModelRegistry {
                     });
                 }
                 Err(ParityFailure::RuntimeFallback(error)) if provider != ProviderKind::Cpu => {
+                    self.refuse_runtime(provider);
                     self.refuse_parity(manifest, variant, provider);
                     self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
                     last_error = Some(error);
@@ -807,6 +831,10 @@ impl ModelRegistry {
                 }
                 continue;
             };
+            if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
+                self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
+                continue;
+            }
             if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
                 self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
                 continue;
@@ -1009,6 +1037,10 @@ impl ModelRegistry {
                 }
                 continue;
             };
+            if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
+                self.fallback(manifest, rec, provider, FallbackReason::LoadFailed);
+                continue;
+            }
             if provider != ProviderKind::Cpu
                 && (self.parity_refused(manifest, det_variant, provider)
                     || self.parity_refused(manifest, rec_variant, provider))
@@ -1076,9 +1108,10 @@ impl ModelRegistry {
                 rec_spec.clone(),
                 table,
             );
-            // Probe non-CPU OCR sessions on load: execution providers such as
-            // WebGPU/Dawn compile shaders lazily on the first run, so a broken
-            // GPU driver fails here rather than during `create_one` (SPEC-0012-R7).
+            // Probe BOTH `det` and `rec` non-CPU OCR sessions on load:
+            // execution providers such as WebGPU/Dawn compile shaders lazily on
+            // the first run, and a blank page alone never invokes `rec`
+            // (SPEC-0012-R7).
             if provider != ProviderKind::Cpu {
                 let probe_key = self.parity_key(manifest, rec_variant, provider);
                 let already_verified = self
@@ -1086,22 +1119,13 @@ impl ModelRegistry {
                     .lock()
                     .map(|verified| verified.contains(&probe_key))
                     .unwrap_or(false);
-                if !already_verified {
-                    let probe_bytes = vec![255u8; 32 * 32 * 3];
-                    let probe_image = seeky_core::ImageInput::Rgb8 {
-                        width: 32,
-                        height: 32,
-                        bytes: &probe_bytes,
-                    };
-                    if let Err(error) =
-                        engine.recognize_page(probe_image, &seeky_core::CancelToken::new())
-                    {
-                        self.refuse_parity(manifest, det_variant, provider);
-                        self.refuse_parity(manifest, rec_variant, provider);
-                        self.fallback(manifest, rec, provider, FallbackReason::LoadFailed);
-                        last_error = Some(error);
-                        continue;
-                    }
+                if !already_verified && let Err(error) = engine.probe_sessions() {
+                    self.refuse_runtime(provider);
+                    self.refuse_parity(manifest, det_variant, provider);
+                    self.refuse_parity(manifest, rec_variant, provider);
+                    self.fallback(manifest, rec, provider, FallbackReason::LoadFailed);
+                    last_error = Some(error);
+                    continue;
                 }
             }
             // OCR parity-on-load (exact text on the manifest's parity pages)
@@ -1504,6 +1528,26 @@ impl ModelRegistry {
     ) {
         if let Ok(mut refused) = self.refused.lock() {
             refused.insert(self.parity_key(manifest, variant, provider));
+        }
+    }
+
+    /// Whether a non-CPU provider failed at runtime earlier in this process and
+    /// is refused process-wide (SPEC-0012-R7).
+    fn runtime_refused(&self, provider: ProviderKind) -> bool {
+        provider != ProviderKind::Cpu
+            && self
+                .refused_runtime
+                .lock()
+                .map(|refused| refused.contains(&provider))
+                .unwrap_or(false)
+    }
+
+    /// Refuse a non-CPU provider process-wide after a runtime failure.
+    fn refuse_runtime(&self, provider: ProviderKind) {
+        if provider != ProviderKind::Cpu
+            && let Ok(mut refused) = self.refused_runtime.lock()
+        {
+            refused.insert(provider);
         }
     }
 }
@@ -3731,6 +3775,85 @@ mod tests {
             .load_vision_embedder(&vision_manifest, &config)
             .expect("vision falls back to CPU");
         assert_eq!(vision.descriptor().provider, ProviderKind::Cpu);
+    }
+
+    // SPEC-0012-R7: once any model hits a non-CPU runtime failure (such as Dawn
+    // DXC shader compilation failure), the broken provider is refused
+    // process-wide so other models never enter the broken GPU runtime either.
+    #[test]
+    fn runtime_refusal_on_one_model_prevents_other_models_from_entering_webgpu() {
+        struct FailRun;
+        impl SessionRunner for FailRun {
+            fn run(
+                &mut self,
+                _inputs: &[crate::session::NamedTensor],
+                _outputs: &[seeky_core::TensorSpec],
+            ) -> Result<Vec<crate::session::NamedTensor>> {
+                Err(InferError::Runtime {
+                    provider: ProviderKind::WebGpu,
+                    code: -1,
+                })
+            }
+
+            fn reconfigure(&mut self, _limits: crate::session::SessionLimits) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = TestDir::new("webgpu-process-wide-runtime-refusal");
+        let webgpu_creates = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let webgpu_creates_in = Arc::clone(&webgpu_creates);
+        let (registry, _, _) = registry_in(
+            &dir.path().join("cache"),
+            FakeFactory::new(move |spec: &SessionSpec| {
+                if spec.provider == ProviderKind::WebGpu {
+                    webgpu_creates_in.fetch_add(1, Ordering::SeqCst);
+                    return Ok(Box::new(FailRun));
+                }
+                if is_vision_file(&spec.file) {
+                    Ok(Box::new(FakeRunner::vision(
+                        spec.provider,
+                        spec.workload,
+                        8,
+                    )))
+                } else {
+                    Ok(Box::new(FakeRunner::embedding(
+                        spec.provider,
+                        spec.workload,
+                        8,
+                    )))
+                }
+            }),
+            512,
+        );
+        let config = SessionConfig {
+            provider_policy: seeky_core::ProviderPolicy::Explicit(ProviderKind::WebGpu),
+            ..SessionConfig::default()
+        };
+
+        let text_manifest = parity_manifest(&dir, "text-model");
+        let text = registry
+            .load_text_embedder(&text_manifest, &config)
+            .expect("text falls back to CPU");
+        assert_eq!(text.descriptor().provider, ProviderKind::Cpu);
+        let creates_after_text = webgpu_creates.load(Ordering::SeqCst);
+        assert_eq!(creates_after_text, 2);
+
+        // Loading a different model on the same registry must not touch WebGPU.
+        let vision_dir =
+            crate::test_support::write_multimodal_model_dir(&dir, "vision-model", true);
+        let vision_manifest = registry
+            .inspect_manifest(&vision_dir, false)
+            .expect("vision manifest");
+        let vision = registry
+            .load_vision_embedder(&vision_manifest, &config)
+            .expect("vision skips refused WebGPU and serves CPU");
+        assert_eq!(vision.descriptor().provider, ProviderKind::Cpu);
+        assert_eq!(
+            webgpu_creates.load(Ordering::SeqCst),
+            creates_after_text,
+            "second model must never create a WebGPU session after process-wide runtime refusal"
+        );
     }
 
     /// Encode a raw RGB buffer as PNG in memory (test-only fixture).

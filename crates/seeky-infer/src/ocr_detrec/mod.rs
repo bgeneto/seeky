@@ -86,6 +86,7 @@ fn rec_batch_limit(provider: ProviderKind, knob: Option<&str>) -> usize {
         return limit;
     }
     match provider {
+        ProviderKind::WebGpu if cfg!(target_os = "windows") => 1,
         ProviderKind::WebGpu => 16,
         _ => 4,
     }
@@ -416,6 +417,40 @@ impl DetRecOcrEngine {
     /// Lines per recognizer call (plan S4.3).
     fn rec_batch_limit(&self) -> usize {
         self.rec_batch_limit
+    }
+
+    /// Probe both the detector (`det`) and recognizer (`rec`) sessions with
+    /// tiny synthetic inputs on load (SPEC-0012-R7).
+    ///
+    /// Execution providers such as WebGPU/Dawn compile compute shaders lazily
+    /// on the first `session.run()`. Probing a blank page through
+    /// `recognize_page` alone only exercises `det` (which returns zero boxes),
+    /// leaving a broken `rec` session undetected until background OCR runs on a
+    /// real page (where Dawn's `BindGroup` can crash on a null `WGPUBuffer`).
+    pub(crate) fn probe_sessions(&self) -> Result<()> {
+        let blank_bytes = vec![255u8; 32 * 32 * 3];
+        let page = self.page_raster(ImageInput::Rgb8 {
+            width: 32,
+            height: 32,
+            bytes: &blank_bytes,
+        })?;
+        let _ = self.detect(&page)?;
+        let rec_height = usize::try_from(self.rec_pre.height.max(1)).unwrap_or(48);
+        let rec_width = usize::try_from(self.rec_pre.width.max(320)).unwrap_or(320);
+        let crop_bytes = vec![255u8; rec_width * rec_height * 3];
+        let crop =
+            Raster::new(rec_width, rec_height, crop_bytes).ok_or(InferError::InvalidImage {
+                reason: ImageErrorReason::UnsupportedLayout,
+            })?;
+        let (shape, values) = crop.to_tensor(&self.rec_pre, rec_width)?;
+        let name = tensor_name(&self.rec_io.inputs, TensorRole::PixelValues)?;
+        let input = NamedTensor::f32(name, shape, values);
+        let mut session = self
+            .rec
+            .lock()
+            .map_err(|_| poisoned(self.descriptor.provider))?;
+        let _ = session.run(std::slice::from_ref(&input), &self.rec_io.outputs)?;
+        Ok(())
     }
 }
 

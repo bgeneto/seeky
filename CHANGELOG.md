@@ -47,6 +47,7 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- Fixed Windows WebGPU `0xc0000005` crash in `onnxruntime_providers_webgpu.dll` (Dawn `BindGroup` null `WGPUBuffer` dereference): cap OCR recognizer batching to `1` on Windows WebGPU, probe both `det` and `rec` sessions on non-CPU OCR load, and refuse a non-CPU provider process-wide once any model hits a load-time runtime failure.
 - WebGPU sessions that fail lazily on first-run shader compilation (for example Dawn `CompileShaderDXC: E_FAIL` on integrated GPUs) now fall back cleanly to CPU with a process-lifetime refusal, redacted runtime error logging, serialized WebGPU session creation, CPU-only `PrepackedWeights`, and single-pass OCR/backend policy switching — preventing `"Couldn’t load that backend."`, `index.stall`, and `onnxruntime_providers_webgpu.dll` crashes.
 - `npm run tauri build` now fails closed via `apps/desktop/scripts/check-pdfium.mjs` if the pinned PDFium shared library is missing or fails SHA-256 verification against `tools/seeky-pdfium/pins.json`, preventing local installers from shipping without `pdfium.dll` / `libpdfium.*`.
 - The first-run download bar now counts the GPU acceleration (WebGPU) pack

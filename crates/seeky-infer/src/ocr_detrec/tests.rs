@@ -1050,8 +1050,14 @@ fn ocr_rec_batches_lines_by_width_bucket_with_parity() {
     );
     assert_eq!(wide.len(), 5);
 
-    // The ceiling: 16 lines on WebGPU, 4 on CPU, and the rollback knob.
-    assert_eq!(rec_batch_limit(ProviderKind::WebGpu, None), 16);
+    // The ceiling: 1 line on Windows WebGPU (onnxruntime_providers_webgpu 0.6.0
+    // D3D12 BindGroup crashes with 0xc0000005 on batch >= 2), 16 on non-Windows
+    // WebGPU, 4 on CPU, and the rollback knob.
+    let expected_webgpu_limit = if cfg!(target_os = "windows") { 1 } else { 16 };
+    assert_eq!(
+        rec_batch_limit(ProviderKind::WebGpu, None),
+        expected_webgpu_limit
+    );
     assert_eq!(rec_batch_limit(ProviderKind::Cpu, None), 4);
     assert_eq!(rec_batch_limit(ProviderKind::WebGpu, Some("1")), 1);
     assert_eq!(rec_batch_limit(ProviderKind::Cpu, Some(" 8 ")), 8);
@@ -1135,5 +1141,53 @@ fn ocr_non_cpu_probe_failure_falls_back_to_cpu() {
     assert_eq!(
         webgpu_after_second, webgpu_after_first,
         "refused WebGPU OCR provider is not re-entered"
+    );
+}
+
+// SPEC-0012-R7: even when `det` succeeds on a blank page (zero boxes), a broken
+// `rec` session on WebGPU must be caught by `probe_sessions` on load and fall
+// back cleanly to CPU.
+#[test]
+fn ocr_non_cpu_rec_probe_failure_falls_back_to_cpu() {
+    struct FailRecRun;
+    impl SessionRunner for FailRecRun {
+        fn run(
+            &mut self,
+            _inputs: &[crate::session::NamedTensor],
+            _outputs: &[seeky_core::TensorSpec],
+        ) -> Result<Vec<crate::session::NamedTensor>> {
+            Err(InferError::Runtime {
+                provider: ProviderKind::WebGpu,
+                code: -1,
+            })
+        }
+
+        fn reconfigure(&mut self, _limits: crate::session::SessionLimits) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    let root = TestDir::new("ocr-webgpu-rec-probe-fail");
+    let dir = write_ocr_dir(&root, &ocr_manifest_value());
+    let factory = Arc::new(FakeFactory::new(|spec: &SessionSpec| {
+        if spec.provider == ProviderKind::WebGpu && spec.file.to_string_lossy().contains("rec") {
+            return Ok(Box::new(FailRecRun) as Box<dyn SessionRunner>);
+        }
+        Ok(Box::new(fake_detector(DetScript::Blank)) as Box<dyn SessionRunner>)
+    }));
+    let reg = registry(&root, Arc::clone(&factory));
+    let manifest = reg.inspect_manifest(&dir, false).expect("manifest");
+    let engine = reg
+        .load_ocr_engine(
+            &manifest,
+            &SessionConfig {
+                provider_policy: seeky_core::ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                ..SessionConfig::default()
+            },
+        )
+        .expect("rec probe failure must fall back to CPU");
+    assert_eq!(
+        engine.descriptor().expect("descriptor").provider,
+        ProviderKind::Cpu
     );
 }
