@@ -9,6 +9,8 @@
 mod batching;
 mod control;
 mod energy;
+#[cfg(test)]
+pub(crate) mod fake_ocr;
 mod governor;
 mod ingress;
 mod lanes;
@@ -45,7 +47,9 @@ pub use ocr::{
     OcrProvenance, OcrProvenanceStore, OcrRunConfig, OcrWrite, OcrWriteError, RasterPages,
     RawOcrFileRow, RawOcrPageRow, decode_provenance, outcome_label, page_hashes, write_error_kind,
 };
-pub use ocr_lane::{CeilingPressure, OcrLane, OcrRasterizers, OcrStep, PdfiumPages};
+pub use ocr_lane::{
+    CeilingPressure, OcrEngineFactory, OcrLane, OcrRasterizers, OcrStep, PdfiumPages,
+};
 pub use ocr_store::StoreOcrProvenance;
 pub(crate) use reconcile::ReconcileCoordinator;
 pub use reconcile::{JournalMode, ReconcileConfig, ReconcileScope};

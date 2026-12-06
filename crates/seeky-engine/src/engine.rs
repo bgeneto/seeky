@@ -935,12 +935,49 @@ fn load_installed_ocr(state: &Arc<Inner>, reload: bool) -> Result<bool> {
     {
         return Ok(false);
     }
+    // The lane holds the only strong reference to the loaded engine, so its
+    // release paths (`release_now`, `release_if_idle`, `release_on_pressure`)
+    // free the engine's sessions only when the lane can rebuild it: give it
+    // that factory before an engine is installed (SPEC-0007-R57, plan S4.4).
+    state.ocr.set_engine_factory(ocr_engine_factory(state));
+    let Some(engine) = build_installed_ocr_engine(state)? else {
+        return Ok(false);
+    };
+    install_ocr_engine(state, engine)?;
+    Ok(true)
+}
+
+/// The factory the OCR lane reloads a released engine through
+/// (SPEC-0007-R57).
+///
+/// Weak on purpose: the factory is stored in the lane, the lane lives in
+/// `Inner`, so a strong handle here would keep this engine and its store alive
+/// after the last handle dropped.
+fn ocr_engine_factory(state: &Arc<Inner>) -> crate::indexing::OcrEngineFactory {
+    let state = Arc::downgrade(state);
+    Arc::new(move || {
+        let state = state.upgrade()?;
+        // A pack that is gone, or that cannot load now, is a typed load failure
+        // the pass reports once (R27); it never fabricates an engine.
+        build_installed_ocr_engine(&state).ok().flatten()
+    })
+}
+
+/// Build the installed CPU OCR engine without installing it (ADR-0049,
+/// SPEC-0009-R14, SPEC-0012-R55).
+///
+/// Returns `Ok(None)` when no pack is installed; the provider is re-decided on
+/// every call, so a reload after a release honors the settings and governor in
+/// force by then.
+fn build_installed_ocr_engine(
+    state: &Arc<Inner>,
+) -> Result<Option<Arc<dyn seeky_core::OcrEngine>>> {
     let installed_dir = state
         .db_path
         .parent()
         .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
     let Some(dir) = seeky_infer::dev_ocr_dir_override().or(installed_dir) else {
-        return Ok(false);
+        return Ok(None);
     };
     let registry = provider_registry(state)?;
     let manifest = registry.inspect_manifest(&dir, false)?;
@@ -969,8 +1006,7 @@ fn load_installed_ocr(state: &Arc<Inner>, reload: bool) -> Result<bool> {
         &manifest,
         &session_config_with_hint(decision.policy, state.control.status().governor.hint()),
     )?;
-    install_ocr_engine(state, engine)?;
-    Ok(true)
+    Ok(Some(engine))
 }
 
 /// Rebuild the sessions a governor mode change can move (SPEC-0012-R55, R58).
@@ -6358,6 +6394,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("scratch dir");
         directory
+    }
+
+    // SPEC-0007-R57, plan S4.4: the engine gives the OCR lane the factory that
+    // rebuilds a released engine, so each release path genuinely frees it
+    // instead of leaving the lane's own reference holding its sessions forever.
+    #[test]
+    fn load_installed_ocr_installs_the_reload_factory() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let dir = scratch_dir("ocr-reload-factory");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        assert!(
+            !engine.load_installed_ocr().expect("no pack is installed"),
+            "the fixture installs no OCR pack"
+        );
+
+        engine
+            .install_ocr_engine(crate::indexing::fake_ocr::StandInOcr::installed(
+                "ocr/installed",
+            ))
+            .expect("install the engine a capability transition made available");
+        assert!(engine.inner.ocr.active_identity().is_some());
+        assert!(
+            engine.inner.ocr.release_now(),
+            "with a factory installed, a release drops the only strong reference"
+        );
+        assert!(
+            engine.inner.ocr.active_identity().is_none(),
+            "the released engine is gone, not merely unhooked from the slot"
+        );
+        assert!(
+            !engine.inner.ocr.release_now(),
+            "a second release is an idempotent no-op"
+        );
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // SPEC-0012-R55: an `IndexingOnly` component's session takes its indexing
