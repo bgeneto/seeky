@@ -31,7 +31,7 @@ pub use report::{
     DecisionStatus, DiversitySummary, DuplicateSummary, GateResult, GateStatus, IndexingMetrics,
     InterferenceRatio, LatencyMetrics, ModelInfo, PerformanceReport, QualityReport,
     QueryEmbeddingMetrics, QueryMetrics, Report, ReportKind, ReportMetadata, ResourceMetrics,
-    SCHEMA_VERSION, SearchMeasurement, SearchableLatency, SliceGroups, SliceMetrics,
+    SCHEMA_VERSION, SearchMeasurement, SearchableLatency, SliceGroups, SliceMetrics, StageLatency,
     StartupMetrics, SystemInfo, TimeToSearchable, ToolInfo, render_markdown, write_report_json,
     write_report_markdown,
 };

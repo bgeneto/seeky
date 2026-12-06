@@ -224,7 +224,7 @@ fn print_usage() {
          Usage:\n\
            seeky-bench index   --corpus <id> --data-dir <dir> --config <path> --output <dir> [--code-enabled] [--fresh]\n\
            seeky-bench eval    --corpus <id> --split <dev|test> --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--system-id <id>] [--limit <1..=1000>] [--code-enabled] [--purpose <screen|deploy|confirm>] [--confirmation <path>] [--baseline <results.json>] [--require-clean] [--seed <seed>]\n\
-           seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <s>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]\n\
+           seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <single|instant|hybrid|refined|reranked>] [--query-cache <cold|warm>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]\n\
            seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--judgment-set <id>] [--tier <T0|T1|T1-emulated|T2>] [--config <path>] [--data-dir <dir>] [--confirmation <manifest.json>] [--cpus <list>] [--memory-limit <bytes>]\n\
            seeky-bench report  --results <results.json> --output <summary.md> [--overwrite]\n\n\
@@ -571,6 +571,7 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
         "--output",
         "--suite",
         "--stage",
+        "--query-cache",
         "--repetitions",
         "--queries",
         "--queries-file",
@@ -603,6 +604,8 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
         ));
     }
     let stage = perf::parse_stage(parsed.value("--stage").unwrap_or("single"))?;
+    let query_cache =
+        perf::suites::QueryCacheMode::parse(parsed.value("--query-cache").unwrap_or("warm"))?;
     let repetitions = match parsed.value("--repetitions") {
         Some(value) => perf::parse_positive("--repetitions", value, 1_000_000)?,
         None => perf::DEFAULT_REPETITIONS,
@@ -653,6 +656,7 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
     let options = perf::PerfOptions {
         suites,
         stage,
+        query_cache,
         interference_corpus,
         repetitions,
         queries,

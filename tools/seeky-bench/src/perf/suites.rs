@@ -5,7 +5,9 @@
 //! SPEC-0002 v1.1 `Engine` API.
 
 use crate::{Failure, Result};
+use seeky_engine::SearchStage;
 use seeky_eval::IndexingMetrics;
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 /// Monotonic nanosecond clock.
@@ -41,11 +43,93 @@ impl Clock for MonotonicClock {
     }
 }
 
+/// Query-embedding cache condition of one measurement (`--query-cache`).
+///
+/// The engine keeps a process-local LRU of query embeddings
+/// (`QueryCacheConfig.capacity`, 256 by default). A fixed query set repeated
+/// over the same engine therefore hits it on every execution after the first,
+/// which measures a cache lookup instead of an embedding. A run that reports
+/// query-embedding or per-stage latency must say which condition it measured.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum QueryCacheMode {
+    /// Leave the engine's LRU in place. The v1 behavior and the default.
+    #[default]
+    Warm,
+    /// Evict cached query embeddings before every execution, so each execution
+    /// really embeds the query even when the set is at most 256 queries.
+    Cold,
+}
+
+impl QueryCacheMode {
+    /// Parse a `--query-cache` value.
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "warm" => Ok(Self::Warm),
+            "cold" => Ok(Self::Cold),
+            other => Err(Failure::usage(format!(
+                "--query-cache must be cold or warm (got {other:?})"
+            ))),
+        }
+    }
+
+    /// Report label of the condition.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Warm => "warm",
+            Self::Cold => "cold",
+        }
+    }
+}
+
+/// One executed pipeline stage of one execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StageSample {
+    /// Stage that ran.
+    pub stage: SearchStage,
+    /// Its duration in nanoseconds.
+    pub duration_ns: u64,
+}
+
+/// One measured execution: the arrival reading of the requested result, plus
+/// the stage records the target reported when it opted into telemetry.
+#[derive(Clone, Debug)]
+pub struct QueryExecution {
+    /// Clock reading at the requested result.
+    pub finished_ns: u64,
+    /// Per-stage timings of this execution; empty without telemetry.
+    pub stages: Vec<StageSample>,
+    /// The query-embedding duration when this execution embedded the query.
+    pub query_embedding_ns: Option<u64>,
+}
+
 /// One end-to-end search execution.
 pub trait SearchTarget {
     /// Execute `query` and return the clock reading when its requested result
     /// arrives, or `None` if the query completes without that stage.
     fn run_query(&self, query: &str, clock: &dyn Clock) -> Result<Option<u64>>;
+
+    /// Execute `query` and also report its stage timings and query-embedding
+    /// duration (the opt-in telemetry of SPEC-0002 §10.4.4).
+    ///
+    /// The default delegates to [`SearchTarget::run_query`] and reports no
+    /// stages, which is what a target without telemetry measures.
+    fn run_query_detailed(&self, query: &str, clock: &dyn Clock) -> Result<Option<QueryExecution>> {
+        Ok(self
+            .run_query(query, clock)?
+            .map(|finished_ns| QueryExecution {
+                finished_ns,
+                stages: Vec::new(),
+                query_embedding_ns: None,
+            }))
+    }
+
+    /// Evict cached query-embedding state before the next execution.
+    ///
+    /// The default does nothing (a target without a cache). A target backed by
+    /// the engine's `QueryCache` clears it, which is what
+    /// [`QueryCacheMode::Cold`] requires.
+    fn evict_query_cache(&self) {}
 }
 
 /// One uncached batch-1 query embedding.
@@ -83,6 +167,52 @@ pub struct SearchSamples {
     pub repetitions: u64,
     /// Executions that completed without emitting the requested stage.
     pub missing: u64,
+    /// Per-stage durations in milliseconds, keyed by the SPEC-0002 §10.4.4
+    /// stage label. Empty when the target reported no telemetry.
+    pub stages_ms: BTreeMap<&'static str, Vec<f64>>,
+    /// Query-embedding durations in milliseconds, one per execution that
+    /// embedded the query. Empty when the engine served no embedding.
+    pub query_embedding_ms: Vec<f64>,
+}
+
+impl SearchSamples {
+    fn empty(repetitions: u64, capacity: usize) -> Self {
+        Self {
+            samples_ms: Vec::with_capacity(capacity),
+            queries: 0,
+            repetitions,
+            missing: 0,
+            stages_ms: BTreeMap::new(),
+            query_embedding_ms: Vec::new(),
+        }
+    }
+
+    /// Keep one execution, or count it as missing the requested stage.
+    fn record(&mut self, start_ns: u64, execution: Option<QueryExecution>) {
+        let Some(execution) = execution else {
+            self.missing += 1;
+            return;
+        };
+        self.samples_ms
+            .push(elapsed_ms(start_ns, execution.finished_ns));
+        for stage in &execution.stages {
+            self.stages_ms
+                .entry(stage_label(stage.stage))
+                .or_default()
+                .push(stage.duration_ns as f64 / 1_000_000.0);
+        }
+        if let Some(duration_ns) = execution.query_embedding_ns {
+            self.query_embedding_ms
+                .push(duration_ns as f64 / 1_000_000.0);
+        }
+    }
+
+    fn finish(self) -> Self {
+        Self {
+            queries: self.samples_ms.len() as u64,
+            ..self
+        }
+    }
 }
 
 fn elapsed_ms(start: u64, end: u64) -> f64 {
@@ -99,34 +229,73 @@ fn require_queries(plan: &QueryPlan) -> Result<()> {
     Ok(())
 }
 
+/// Execute one warm-up query and discard its measurement.
+fn warm_up(
+    target: &dyn SearchTarget,
+    query: &str,
+    clock: &dyn Clock,
+    cache: QueryCacheMode,
+) -> Result<()> {
+    if cache == QueryCacheMode::Cold {
+        target.evict_query_cache();
+    }
+    target.run_query_detailed(query, clock)?;
+    Ok(())
+}
+
+/// Execute one measured query.
+fn measure_one(
+    target: &dyn SearchTarget,
+    query: &str,
+    clock: &dyn Clock,
+    cache: QueryCacheMode,
+    samples: &mut SearchSamples,
+) -> Result<()> {
+    if cache == QueryCacheMode::Cold {
+        target.evict_query_cache();
+    }
+    let start = clock.now_ns();
+    let execution = target.run_query_detailed(query, clock)?;
+    samples.record(start, execution);
+    Ok(())
+}
+
 /// Warm-up pass over the fixed set (discarded), then `repetitions` timed
-/// passes: one sample per query execution around the engine call.
+/// passes: one sample per query execution around the engine call, with the
+/// engine's query cache left as it is ([`QueryCacheMode::Warm`]).
 pub fn measure_search(
     clock: &dyn Clock,
     target: &dyn SearchTarget,
     plan: &QueryPlan,
 ) -> Result<SearchSamples> {
+    measure_search_with(clock, target, plan, QueryCacheMode::Warm)
+}
+
+/// Warm-up pass (discarded), then `repetitions` timed passes under `cache`.
+///
+/// In [`QueryCacheMode::Cold`] every execution, warm-up included, evicts the
+/// engine's cached query embeddings first, so a fixed set of at most 256
+/// queries measures an embedding per execution instead of a cache hit.
+pub fn measure_search_with(
+    clock: &dyn Clock,
+    target: &dyn SearchTarget,
+    plan: &QueryPlan,
+    cache: QueryCacheMode,
+) -> Result<SearchSamples> {
     require_queries(plan)?;
     for query in &plan.queries {
-        target.run_query(query, clock)?;
+        warm_up(target, query, clock, cache)?;
     }
-    let mut samples_ms = Vec::with_capacity(usize::try_from(plan.executions()).unwrap_or(0));
-    let mut missing = 0;
+    let mut samples = SearchSamples::empty(
+        plan.repetitions,
+        usize::try_from(plan.executions()).unwrap_or(0),
+    );
     for _ in 0..plan.repetitions {
         for query in &plan.queries {
-            let start = clock.now_ns();
-            match target.run_query(query, clock)? {
-                Some(end) => samples_ms.push(elapsed_ms(start, end)),
-                None => missing += 1,
-            }
+            measure_one(target, query, clock, cache, &mut samples)?;
         }
     }
-    Ok(SearchSamples {
-        queries: samples_ms.len() as u64,
-        repetitions: plan.repetitions,
-        samples_ms,
-        missing,
-    })
+    Ok(samples.finish())
 }
 
 /// Time the fixed set while `active()` holds (warm-indexing condition). Only
@@ -138,32 +307,40 @@ pub fn measure_search_while(
     plan: &QueryPlan,
     active: &dyn Fn() -> bool,
 ) -> Result<SearchSamples> {
+    measure_search_while_with(clock, target, plan, active, QueryCacheMode::Warm)
+}
+
+/// [`measure_search_while`] under an explicit query-cache condition.
+pub fn measure_search_while_with(
+    clock: &dyn Clock,
+    target: &dyn SearchTarget,
+    plan: &QueryPlan,
+    active: &dyn Fn() -> bool,
+    cache: QueryCacheMode,
+) -> Result<SearchSamples> {
     require_queries(plan)?;
-    let mut samples_ms = Vec::new();
+    let mut samples = SearchSamples::empty(0, 0);
     let mut repetitions = 0;
-    let mut missing = 0;
     'outer: for _ in 0..plan.repetitions {
         for query in &plan.queries {
             if !active() {
                 break 'outer;
             }
+            if cache == QueryCacheMode::Cold {
+                target.evict_query_cache();
+            }
             let start = clock.now_ns();
-            let end = target.run_query(query, clock)?;
+            let execution = target.run_query_detailed(query, clock)?;
             if !active() {
                 break 'outer;
             }
-            match end {
-                Some(end) => samples_ms.push(elapsed_ms(start, end)),
-                None => missing += 1,
-            }
+            samples.record(start, execution);
         }
         repetitions += 1;
     }
     Ok(SearchSamples {
-        queries: samples_ms.len() as u64,
         repetitions,
-        samples_ms,
-        missing,
+        ..samples.finish()
     })
 }
 
@@ -193,6 +370,8 @@ pub fn measure_embedding(
         repetitions: plan.repetitions,
         samples_ms,
         missing: 0,
+        stages_ms: BTreeMap::new(),
+        query_embedding_ms: Vec::new(),
     }))
 }
 
@@ -210,6 +389,40 @@ pub fn time_to_searchable(
         }
     }
     Ok(None)
+}
+
+/// Every executed pipeline stage, in SPEC-0002 §10.4.4 canonical order.
+pub const ALL_STAGES: [SearchStage; 11] = [
+    SearchStage::Filename,
+    SearchStage::Lexical,
+    SearchStage::Dense,
+    SearchStage::Fuse,
+    SearchStage::Document,
+    SearchStage::Dedupe,
+    SearchStage::Length,
+    SearchStage::Rerank,
+    SearchStage::Reaggregate,
+    SearchStage::Diversify,
+    SearchStage::Snippets,
+];
+
+/// Report label of one executed stage: the SPEC-0002 §10.4.4 name, which is
+/// also the telemetry schema-2 serialization of [`SearchStage`].
+#[must_use]
+pub fn stage_label(stage: SearchStage) -> &'static str {
+    match stage {
+        SearchStage::Filename => "filename",
+        SearchStage::Lexical => "lexical",
+        SearchStage::Dense => "dense",
+        SearchStage::Fuse => "fuse",
+        SearchStage::Document => "document",
+        SearchStage::Dedupe => "dedupe",
+        SearchStage::Length => "length",
+        SearchStage::Rerank => "rerank",
+        SearchStage::Reaggregate => "reaggregate",
+        SearchStage::Diversify => "diversify",
+        SearchStage::Snippets => "snippets",
+    }
 }
 
 /// Bulk indexing throughput over one timed run.
@@ -233,4 +446,154 @@ pub fn indexing_throughput(
         provider: provider.to_string(),
         samples: 1,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    const MS: u64 = 1_000_000;
+
+    /// Clock that only moves when a target advances it.
+    #[derive(Default)]
+    struct FakeClock {
+        now: AtomicU64,
+    }
+
+    impl FakeClock {
+        fn advance(&self, ns: u64) {
+            self.now.fetch_add(ns, Ordering::SeqCst);
+        }
+    }
+
+    impl Clock for FakeClock {
+        fn now_ns(&self) -> u64 {
+            self.now.load(Ordering::SeqCst)
+        }
+    }
+
+    /// Target with the engine's query-cache semantics: the first execution of a
+    /// query embeds it, every later execution of a cached query is a hit that
+    /// takes no measurable time.
+    #[derive(Default)]
+    struct CachingTarget {
+        clock: FakeClock,
+        cached: AtomicBool,
+        evictions: AtomicU64,
+        executions: Mutex<Vec<bool>>,
+    }
+
+    impl CachingTarget {
+        fn evictions(&self) -> u64 {
+            self.evictions.load(Ordering::SeqCst)
+        }
+
+        fn executions(&self) -> Vec<bool> {
+            self.executions.lock().expect("executions").clone()
+        }
+    }
+
+    impl SearchTarget for CachingTarget {
+        fn run_query(&self, query: &str, clock: &dyn Clock) -> Result<Option<u64>> {
+            Ok(self
+                .run_query_detailed(query, clock)?
+                .map(|execution| execution.finished_ns))
+        }
+
+        fn run_query_detailed(
+            &self,
+            _query: &str,
+            clock: &dyn Clock,
+        ) -> Result<Option<QueryExecution>> {
+            let hit = self.cached.swap(true, Ordering::SeqCst);
+            self.executions.lock().expect("executions").push(hit);
+            let duration_ns = if hit { 0 } else { 4 * MS };
+            self.clock.advance(duration_ns);
+            Ok(Some(QueryExecution {
+                finished_ns: clock.now_ns(),
+                stages: vec![StageSample {
+                    stage: SearchStage::Lexical,
+                    duration_ns,
+                }],
+                query_embedding_ns: Some(duration_ns),
+            }))
+        }
+
+        fn evict_query_cache(&self) {
+            self.cached.store(false, Ordering::SeqCst);
+            self.evictions.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn plan(queries: usize, repetitions: u64) -> QueryPlan {
+        QueryPlan {
+            queries: (0..queries).map(|index| format!("q{index}")).collect(),
+            repetitions,
+        }
+    }
+
+    #[test]
+    fn stage_labels_match_the_serialized_names() {
+        for stage in ALL_STAGES {
+            let serialized = serde_json::to_value(stage).expect("stage serializes");
+            assert_eq!(
+                serde_json::Value::String(stage_label(stage).to_string()),
+                serialized
+            );
+        }
+    }
+
+    #[test]
+    fn perf_cold_query_cache_measures_uncached_embedding() {
+        // SPEC-0003-R25: a warm engine reports cache hits for a set of at most
+        // 256 queries; `--query-cache cold` must evict before every execution
+        // so the sample is the uncached embedding, never a 0 ms hit.
+        let target = CachingTarget::default();
+        let warm = measure_search_with(&target.clock, &target, &plan(3, 2), QueryCacheMode::Warm)
+            .expect("warm");
+        // Warm-up fills the cache, so every measured execution of the fixed set
+        // is a hit: exactly the blind spot.
+        assert!(warm.samples_ms.iter().all(|ms| *ms == 0.0));
+        assert_eq!(target.evictions(), 0);
+        assert!(warm.query_embedding_ms.iter().all(|ms| *ms == 0.0));
+
+        // Cold evicts before the discarded warm-up and before every measured
+        // execution, so each sample is a real embedding.
+        target.cached.store(false, Ordering::SeqCst);
+        target.executions.lock().expect("executions").clear();
+        let cold = measure_search_with(&target.clock, &target, &plan(3, 2), QueryCacheMode::Cold)
+            .expect("cold");
+        assert_eq!(cold.samples_ms.len(), 6);
+        // Three warm-up executions plus six measured ones, every one a miss.
+        assert_eq!(target.evictions(), 9);
+        assert!(target.executions().iter().all(|hit| !hit));
+        for ms in &cold.samples_ms {
+            assert!((ms - 4.0).abs() < f64::EPSILON, "{ms}");
+        }
+        assert_eq!(cold.query_embedding_ms.len(), 6);
+        for ms in &cold.query_embedding_ms {
+            assert!((ms - 4.0).abs() < f64::EPSILON, "{ms}");
+        }
+        // The per-stage breakdown is recorded under the SPEC-0002 stage label.
+        assert_eq!(cold.stages_ms["lexical"].len(), 6);
+        assert_eq!(cold.queries, 6);
+    }
+
+    #[test]
+    fn uncached_executions_report_a_missing_stage_without_a_sample() {
+        struct AbsentStage;
+        impl SearchTarget for AbsentStage {
+            fn run_query(&self, _query: &str, _clock: &dyn Clock) -> Result<Option<u64>> {
+                Ok(None)
+            }
+        }
+        let clock = FakeClock::default();
+        let samples = measure_search_with(&clock, &AbsentStage, &plan(2, 3), QueryCacheMode::Cold)
+            .expect("samples");
+        assert_eq!(samples.queries, 0);
+        assert_eq!(samples.missing, 6);
+        assert!(samples.stages_ms.is_empty());
+    }
 }

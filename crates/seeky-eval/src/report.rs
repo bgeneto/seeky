@@ -348,6 +348,22 @@ pub struct SearchMeasurement {
     pub repetitions: u64,
     /// Latency values.
     pub latency_ms: LatencyMetrics,
+    /// Per-pipeline-stage latency of this measurement, keyed by the SPEC-0002
+    /// section 10.4.4 stage label plus `query_embed`. `None` when the engine
+    /// reported no telemetry for this run; absent from older reports.
+    #[serde(default)]
+    pub stage_latency_ms: Option<BTreeMap<String, StageLatency>>,
+}
+
+/// p50/p95 of one executed pipeline stage.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StageLatency {
+    /// Measured executions that reported this stage.
+    pub samples: u64,
+    /// Median duration in milliseconds.
+    pub p50: f64,
+    /// 95th-percentile duration in milliseconds.
+    pub p95: f64,
 }
 
 /// Batch-1 query-embedding latency (SPEC-0003 section 4.10).
@@ -954,6 +970,33 @@ pub fn render_markdown(report: &Report) -> String {
             )
         );
         let _ = writeln!(out);
+        // Per-stage breakdown of the measured search: the evidence that says
+        // where a latency budget is spent (SPEC-0003-R27).
+        for measurement in &performance.search {
+            let Some(stages) = &measurement.stage_latency_ms else {
+                continue;
+            };
+            if stages.is_empty() {
+                continue;
+            }
+            let _ = writeln!(
+                out,
+                "#### Stage latency — {} / {}\n\n| Stage | samples | p50 (ms) | p95 (ms) |\n|---|---:|---:|---:|",
+                escape(&measurement.stage),
+                escape(&measurement.condition)
+            );
+            for (stage, latency) in stages {
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {:.3} | {:.3} |",
+                    escape(stage),
+                    latency.samples,
+                    latency.p50,
+                    latency.p95
+                );
+            }
+            let _ = writeln!(out);
+        }
         for warning in &performance.warnings {
             let _ = writeln!(out, "- Warning: {}", escape(warning));
         }
@@ -1298,6 +1341,73 @@ mod tests {
         report.performance = Some(performance);
         let markdown = render_markdown(&report);
         assert!(markdown.contains("- Warning: resources.idle_rss_bytes unavailable"));
+    }
+
+    #[test]
+    fn markdown_renders_per_stage_latency_breakdown() {
+        // SPEC-0003-R27: the per-stage breakdown reaches summary.md, and a
+        // report written before the field existed still parses.
+        let mut measurement = SearchMeasurement {
+            stage: "reranked".to_owned(),
+            condition: "warm_idle".to_owned(),
+            queries: 30,
+            repetitions: 1,
+            latency_ms: LatencyMetrics {
+                p50: 12.0,
+                p95: 20.0,
+                p99: 21.0,
+                ci95: BTreeMap::new(),
+            },
+            stage_latency_ms: Some(BTreeMap::from([
+                (
+                    "query_embed".to_owned(),
+                    StageLatency {
+                        samples: 30,
+                        p50: 3.5,
+                        p95: 4.25,
+                    },
+                ),
+                (
+                    "rerank".to_owned(),
+                    StageLatency {
+                        samples: 30,
+                        p50: 6.0,
+                        p95: 9.5,
+                    },
+                ),
+            ])),
+        };
+        let mut report = quality_report();
+        report.performance = Some(PerformanceReport {
+            tier: "T2".to_owned(),
+            qualifies_for_budget: false,
+            search: vec![measurement.clone()],
+            query_embedding: None,
+            indexing: None,
+            time_to_searchable: None,
+            interference_ratio: None,
+            resources: None,
+            startup: None,
+            distribution: None,
+            ocr: None,
+            visual: None,
+            energy: None,
+            warnings: Vec::new(),
+        });
+        let markdown = render_markdown(&report);
+        assert!(markdown.contains("#### Stage latency — reranked / warm_idle"));
+        assert!(markdown.contains("| query_embed | 30 | 3.500 | 4.250 |"));
+        assert!(markdown.contains("| rerank | 30 | 6.000 | 9.500 |"));
+
+        // An older report without the field keeps loading; the breakdown is then
+        // absent rather than zero.
+        let mut legacy = serde_json::to_value(&measurement).unwrap();
+        legacy.as_object_mut().unwrap().remove("stage_latency_ms");
+        let parsed: SearchMeasurement = serde_json::from_value(legacy).unwrap();
+        assert!(parsed.stage_latency_ms.is_none());
+        measurement.stage_latency_ms = None;
+        report.performance.as_mut().unwrap().search = vec![measurement];
+        assert!(!render_markdown(&report).contains("#### Stage latency"));
     }
 
     #[test]
