@@ -128,6 +128,26 @@ fn stage_label(stage: Option<Emission>) -> &'static str {
     }
 }
 
+/// Refuse a `--stage reranked` run whose ranking configuration disables
+/// reranking (SPEC-0003-R27, SPEC-0010-R4, ADR-0027).
+///
+/// Reranking is opt-in (D-0177), so the delivered default never reaches the
+/// reranked emission, and a run without `--config ranking` cannot either. That
+/// run would spend every query and then report the stage as unavailable, which
+/// hides a configuration mistake behind a metric that looks like a defect in
+/// the pipeline. The refusal is a usage error: the harness validates its inputs
+/// before the engine measures anything.
+fn require_rerank_reachable(stage: Option<Emission>, enabled: bool) -> Result<()> {
+    if stage == Some(Emission::Reranked) && !enabled {
+        return Err(Failure::usage(
+            "--stage reranked needs a ranking configuration with `rerank.enabled: true` \
+             (`--config ranking`): reranking is opt-in, so the default configuration \
+             never reaches the reranked emission",
+        ));
+    }
+    Ok(())
+}
+
 /// Parse a positive integer flag.
 pub fn parse_positive(flag: &str, value: &str, max: u64) -> Result<u64> {
     let parsed: u64 = value
@@ -397,6 +417,10 @@ pub(crate) fn run(
     });
 
     let adapter = EngineAdapter::open(data_dir, config)?;
+    require_rerank_reachable(
+        options.stage,
+        adapter.engine().ranking_config().rerank.enabled,
+    )?;
     engine::verify_index(
         adapter.engine(),
         &sidecar,
@@ -1159,6 +1183,27 @@ mod tests {
             QueryCacheMode::Warm
         );
         assert!(QueryCacheMode::parse("lukewarm").is_err());
+    }
+
+    #[test]
+    fn reranked_stage_without_reranking_is_a_usage_error() {
+        // S6.4: `sdc-smoke` with the default configuration reported the stage as
+        // "no results received" after every query, because reranking is opt-in
+        // and the run never enabled it. That reads like a pipeline defect; the
+        // harness must refuse the arm before measuring instead.
+        let refusal = require_rerank_reachable(Some(Emission::Reranked), false)
+            .expect_err("reranking disabled");
+        assert_eq!(refusal.code, 2, "a usage error, not an engine failure");
+        assert!(
+            refusal.message.contains("rerank.enabled"),
+            "the refusal names the field to set: {}",
+            refusal.message
+        );
+        require_rerank_reachable(Some(Emission::Reranked), true).expect("enabled reranking");
+        // Every other stage is measured whether or not reranking is enabled.
+        for stage in [None, Some(Emission::Instant), Some(Emission::Refined)] {
+            require_rerank_reachable(stage, false).expect("stage does not need reranking");
+        }
     }
 
     #[test]

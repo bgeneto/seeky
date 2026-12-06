@@ -128,6 +128,12 @@ fn register_then_measure(inputs: &dyn MeasurementInputs, config: &RunConfig) -> 
     inputs.register_ocr_pack()?;
     if config.measured_auto {
         inputs.benchmark()?;
+        // Measuring releases a resident reranker so the next load picks the
+        // provider the measurement just chose (SPEC-0012-R51). The timed
+        // searches are that next load, and a session that finds no model skips
+        // the reranked stage, so the harness registers the pack again here
+        // instead of paying the reload inside the measured window (S6.4).
+        inputs.register_reranker_pack(dev_path("SEEKY_RERANK_DIR"));
     }
     Ok(())
 }
@@ -647,17 +653,23 @@ mod tests {
         // SPEC-0012-R4, R5; SPEC-0003-R25: the speed check reads the ranking
         // configuration, the reranker pack, and the OCR pack from the engine, so
         // every registration precedes it. The regression was the opposite order,
-        // which measured and then routed an engine without either pack.
+        // which measured and then routed an engine without either pack. The
+        // reranker is registered again after the measurement, which releases the
+        // resident one: the timed searches must find it resident (S6.4).
         let inputs = RecordingInputs::default();
         register_then_measure(&inputs, &auto_config(true, Some("{}"))).expect("sequence");
-        assert_eq!(inputs.steps(), ["ranking", "reranker", "ocr", "benchmark"]);
+        assert_eq!(
+            inputs.steps(),
+            ["ranking", "reranker", "ocr", "benchmark", "reranker"]
+        );
 
         // Without a ranking document the other registrations still precede it.
         let inputs = RecordingInputs::default();
         register_then_measure(&inputs, &auto_config(true, None)).expect("sequence");
-        assert_eq!(inputs.steps(), ["reranker", "ocr", "benchmark"]);
+        assert_eq!(inputs.steps(), ["reranker", "ocr", "benchmark", "reranker"]);
 
-        // A run that did not ask for a measured Auto never measures.
+        // A run that did not ask for a measured Auto never measures, and never
+        // pays the second registration either.
         let inputs = RecordingInputs::default();
         register_then_measure(&inputs, &auto_config(false, None)).expect("sequence");
         assert_eq!(inputs.steps(), ["reranker", "ocr"]);
