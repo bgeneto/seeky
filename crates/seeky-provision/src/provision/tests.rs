@@ -380,6 +380,23 @@ fn first_run_plan_includes_webgpu_only_when_supported_gpu_present() {
         .sum();
     assert_eq!(gpu_plan.required_bytes, expected);
     assert!(gpu_plan.required_bytes > cpu_plan.required_bytes);
+
+    // The companion is the WebGPU provider only: another accelerator's pack
+    // stays opt-in even on a host that reports a supported GPU.
+    let mut other = pack.clone();
+    other.id = AssetId("ep/example-npu/1.0-windows-x64".to_owned());
+    other.provider = "example-npu".to_owned();
+    harness.manifest.assets.push(other.clone());
+    let gpu_plan = provisioner
+        .plan(&harness.verified(), &gpu_profile)
+        .expect("the GPU first-run plan");
+    assert!(
+        gpu_plan
+            .to_download
+            .iter()
+            .all(|asset| asset.id != other.id),
+        "a non-WebGPU execution-provider pack is never planned by default"
+    );
 }
 
 // SPEC-0013 §5.1, R6, R8-R11, R43: the plan and the install that the first-run

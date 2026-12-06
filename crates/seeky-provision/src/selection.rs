@@ -35,6 +35,13 @@ pub const OCR_PACK_LIMIT_BYTES: u64 = 150_000_000;
 /// carry the hardware-conditional companion asset.
 pub const WEBGPU_HARDWARE_VENDOR: &str = "gpu-webgpu";
 
+/// The provider token of the pinned WebGPU execution-provider pack (ADR-0073
+/// decision 1).
+///
+/// The first-run plan carries an `ExecutionProvider` asset only for this
+/// provider; any other provider's pack stays strictly opt-in.
+pub const WEBGPU_PROVIDER: &str = "webgpu";
+
 /// The target a manifest is matched against.
 ///
 /// WP-5.1's `HardwareProfile` (SPEC-0012 §4.1) supplies these values at
