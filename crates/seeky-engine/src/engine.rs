@@ -16,10 +16,10 @@ use crate::session::{SearchSession, SessionError, SessionOutcome, SessionRegistr
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
-    Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, DeliveryStage,
-    DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FilterSupport,
-    GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexStatus,
-    IndexSummary, Lane, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs,
+    AssetClass, AssetEntry, Backend, CandidateDepths, CapabilityFailure, CapabilityKind,
+    CapabilityState, DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService,
+    FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress,
+    IndexStatus, IndexSummary, Lane, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs,
     ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
     ProviderKind, ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig,
     QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope,
@@ -30,8 +30,8 @@ use seeky_core::{
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_infer::{SelectionComponent, SelectionKey, selection_key};
 use seeky_provision::{
-    BuildKind, InstalledAssets, ProvisionOperation, ProvisionOutcome, ProvisionSnapshot,
-    SemanticParity, TargetProfile,
+    BuildKind, InstalledAssets, ProvisionOperation, ProvisionOutcome, ProvisionPlan,
+    ProvisionSnapshot, SemanticParity, TargetProfile,
 };
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
@@ -1849,6 +1849,70 @@ fn update_health(state: &Inner, update: impl FnOnce(&mut IndexHealth)) {
     let payload = health.clone();
     drop(health);
     state.events.index_health(&payload);
+}
+
+/// The hardware-vendor tokens a first-run profile reports (ADR-0073
+/// decision 2, SPEC-0013-R46).
+///
+/// [`seeky_provision::WEBGPU_HARDWARE_VENDOR`] appears only on the platforms
+/// 1.0 publishes on x64 and only when the platform probe found at least one GPU
+/// the pinned WebGPU provider can run. Every other host reports no vendor, so
+/// its plan is exactly the CPU set it plans today; a detected GPU is necessary,
+/// never sufficient, to select an accelerator for a workload.
+fn webgpu_hardware_vendors(
+    os: PlatformOs,
+    arch: PlatformArch,
+    gpus: &[seeky_core::GpuInfo],
+) -> Vec<String> {
+    let published = matches!(
+        (os, arch),
+        (
+            PlatformOs::Windows | PlatformOs::Linux,
+            PlatformArch::X86_64
+        )
+    );
+    if published && !gpus.is_empty() {
+        vec![seeky_provision::WEBGPU_HARDWARE_VENDOR.to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Split a first-run plan into the CPU set and the WebGPU companion
+/// (ADR-0073 decisions 1 and 4, SPEC-0013-R47).
+///
+/// The second half is `None` when the plan carries no `ep/webgpu/*` asset, which
+/// is every CPU-only and unsupported host's plan. The companion's bytes move to
+/// its own plan, so the CPU set the download step itemizes is charged only for
+/// itself.
+fn split_webgpu_companion(plan: &ProvisionPlan) -> (ProvisionPlan, Option<ProvisionPlan>) {
+    let is_companion = |asset: &AssetEntry| {
+        asset.class == AssetClass::ExecutionProvider
+            && asset
+                .provider
+                .eq_ignore_ascii_case(seeky_provision::WEBGPU_PROVIDER)
+    };
+    let mut companion = plan.clone();
+    companion.to_download.retain(&is_companion);
+    companion.already_valid.retain(&is_companion);
+    if companion.to_download.is_empty() && companion.already_valid.is_empty() {
+        return (plan.clone(), None);
+    }
+    let companion_bytes = companion
+        .to_download
+        .iter()
+        .flat_map(|asset| asset.files.iter())
+        .map(|file| file.bytes)
+        .fold(0_u64, u64::saturating_add);
+    companion.required_bytes = companion_bytes;
+    // The selection's skips belong to the set that reports them, once.
+    companion.skipped.clear();
+
+    let mut cpu_set = plan.clone();
+    cpu_set.to_download.retain(|asset| !is_companion(asset));
+    cpu_set.already_valid.retain(|asset| !is_companion(asset));
+    cpu_set.required_bytes = cpu_set.required_bytes.saturating_sub(companion_bytes);
+    (cpu_set, Some(companion))
 }
 
 fn status_of(state: &Inner) -> Result<EngineStatus> {
@@ -3669,10 +3733,17 @@ impl Engine {
         let plan = link
             .plan_default_set(&profile)
             .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
+        // ADR-0073 decision 4, SPEC-0013-R47: the CPU set is applied first and
+        // on its own, so the companion's fetch, verification, or activation can
+        // never fail the runtime, the embedder, or OCR.
+        let (cpu_set, companion) = split_webgpu_companion(&plan);
         let sink = link.operation_sink(ProvisionOperation::FirstRun);
         let outcome = link
-            .apply_default_set(&plan, &sink)
+            .apply_default_set(&cpu_set, &sink)
             .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
+        if let Some(companion) = companion {
+            self.apply_webgpu_companion(&link, &companion);
+        }
         // Activate the text embedder first so the active semantic generation
         // exists, any files already indexed lexically are backfilled, and
         // semantic capability flips to `Ready` without a restart (ADR-0018).
@@ -3682,6 +3753,31 @@ impl Engine {
         self.activate_installed_ocr();
         self.notify_model_assets_changed();
         Ok(outcome)
+    }
+
+    /// Attempt the WebGPU companion of a first-run plan without ever failing
+    /// the CPU set (ADR-0073 decision 4, SPEC-0013-R47).
+    ///
+    /// A download, checksum, or activation failure is a typed refusal in the
+    /// diagnostics log and nothing else: no retry loop, no partial activation,
+    /// and the next start runs on CPU until the pack is present and valid.
+    fn apply_webgpu_companion(&self, link: &Arc<ProvisioningLink>, plan: &ProvisionPlan) {
+        let sink = link.operation_sink(ProvisionOperation::Webgpu);
+        match link.install_pack(plan, &sink) {
+            Ok(_) => {
+                // Usable without a restart, exactly as a Settings install is
+                // (SPEC-0012-R39).
+                if let Ok(registry) = provider_registry(&self.inner) {
+                    attach_installed_webgpu(&self.inner, &registry);
+                }
+            }
+            Err(error) => tracing::warn!(
+                target: "seeky_engine::diagnostics",
+                event = "first_run.webgpu_refused",
+                reason = error.kind().as_str(),
+                "the WebGPU companion could not be installed; the CPU set stays active"
+            ),
+        }
     }
 
     /// Verify installed assets and re-download missing or corrupt files
@@ -3707,21 +3803,29 @@ impl Engine {
     }
 
     /// The profile the first-run and optional-pack planners use
-    /// (SPEC-0013 §5.1 step 2, R39–R41).
+    /// (SPEC-0013 §5.1 step 2, R39–R41; ADR-0073 decision 2).
     ///
-    /// The compile-time host platform, plus the CPU ISA level a probe has
-    /// already reported. It never initializes ONNX Runtime: first-run installs
-    /// the runtime, and optional packs (such as WebGPU) must be installable
-    /// before the runtime is loaded.
+    /// The compile-time host platform, the CPU ISA level a probe has already
+    /// reported, and the hardware-vendor tokens the plan reads. It never
+    /// initializes ONNX Runtime: first-run installs the runtime, and optional
+    /// packs (such as WebGPU) must be installable before the runtime is loaded.
+    /// When no probe has run yet, the platform probe answers instead: it reads
+    /// device enumeration only, so it downloads nothing and loads no runtime.
     fn first_run_profile(&self) -> TargetProfile {
         let (os, arch) = Self::current_platform();
-        let isa = provider_profile(&self.inner)
+        let probed = provider_profile(&self.inner);
+        let isa = probed
+            .as_ref()
             .map_or(seeky_core::CpuIsaLevel::Baseline, |profile| profile.cpu.isa);
+        let gpus = match probed {
+            Some(profile) => profile.gpus,
+            None => seeky_infer::probe_platform_hardware().gpus,
+        };
         TargetProfile {
             os,
             arch,
             isa,
-            hardware_vendors: Vec::new(),
+            hardware_vendors: webgpu_hardware_vendors(os, arch, &gpus),
         }
     }
 
@@ -6534,6 +6638,78 @@ mod tests {
         assert_eq!(config.indexing_intra_op_threads, 1);
         assert_eq!(config.indexing_max_batch_size, 1);
         assert_eq!(config.indexing_max_batch_tokens, 1);
+    }
+
+    // SPEC-0013-R46, ADR-0073 decision 2: the WebGPU vendor token appears only
+    // for a published platform that reports at least one GPU, so no CPU-only or
+    // unsupported host ever plans the pack by default.
+    #[test]
+    fn first_run_profile_reports_webgpu_vendor_only_for_supported_platform_and_gpu() {
+        let gpu = seeky_core::GpuInfo {
+            vendor: seeky_core::GpuVendor::Nvidia,
+            is_discrete: true,
+            device_index: 0,
+            device_name: None,
+            driver_version: None,
+        };
+        let token = vec![seeky_provision::WEBGPU_HARDWARE_VENDOR.to_string()];
+        assert_eq!(
+            webgpu_hardware_vendors(
+                PlatformOs::Windows,
+                PlatformArch::X86_64,
+                std::slice::from_ref(&gpu)
+            ),
+            token,
+            "Windows x64 with a supported GPU plans the companion"
+        );
+        assert_eq!(
+            webgpu_hardware_vendors(
+                PlatformOs::Linux,
+                PlatformArch::X86_64,
+                std::slice::from_ref(&gpu)
+            ),
+            token,
+            "Linux x64 with a supported GPU plans the companion"
+        );
+        assert!(
+            webgpu_hardware_vendors(PlatformOs::Windows, PlatformArch::X86_64, &[]).is_empty(),
+            "a host with no GPU plans the CPU set only"
+        );
+        assert!(
+            webgpu_hardware_vendors(
+                PlatformOs::MacOs,
+                PlatformArch::Aarch64,
+                std::slice::from_ref(&gpu)
+            )
+            .is_empty(),
+            "an unpublished platform never plans the pack, even with a GPU"
+        );
+        assert!(
+            webgpu_hardware_vendors(
+                PlatformOs::Windows,
+                PlatformArch::Aarch64,
+                std::slice::from_ref(&gpu)
+            )
+            .is_empty(),
+            "an unpublished architecture never plans the pack"
+        );
+        assert!(
+            webgpu_hardware_vendors(
+                PlatformOs::Other,
+                PlatformArch::X86_64,
+                std::slice::from_ref(&gpu)
+            )
+            .is_empty(),
+            "an unknown platform never plans the pack"
+        );
+        // The token the plan and `TargetProfile::declares_webgpu` agree on.
+        let profile = TargetProfile {
+            os: PlatformOs::Windows,
+            arch: PlatformArch::X86_64,
+            isa: seeky_core::CpuIsaLevel::Avx2,
+            hardware_vendors: token,
+        };
+        assert!(profile.declares_webgpu());
     }
 
     // SPEC-0012-R9, plan S4.1's leftover at this call site: a host whose power
