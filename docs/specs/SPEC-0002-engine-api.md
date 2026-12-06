@@ -222,7 +222,8 @@ across inference or user-file I/O.
 
 `index.path`, `index.scan`, `index.file`, `index.extract`, `index.chunk`,
 `index.embed`, `index.store`, `watch.batch`, `search`, `search.lexical`,
-`search.filename`, `search.dense`, `search.fuse`, `search.snippets`. Fields are
+`search.filename`, `search.dense`, `search.fuse`, `search.hydrate`,
+`search.snippets`. Fields are
 counts, sizes, durations, IDs, and extension; never content or full paths. No
 subscriber is installed by the engine; the shell installs none in v1, so
 runtime behavior is unchanged.
@@ -1412,6 +1413,7 @@ slots SPEC-0010 §7 Q3 asks for, in this canonical order:
 ```rust
 pub enum SearchStage {
     Filename, Lexical, Dense, Fuse,       // v1.1 values and order
+    Hydrate,                              // new: fused-pool hydration (v0.13, S3.2)
     Document, Dedupe, Length,             // new: document layer slots
     Rerank, Reaggregate, Diversify, Snippets,
 }
@@ -1419,8 +1421,10 @@ pub enum SearchStage {
 
 A v2 update's `telemetry` covers only the stages executed in that emission, at
 most once each, in that order; `total_ns` is cumulative from session start.
-Only `Document`, `Dedupe`, `Length`, `Rerank`, `Reaggregate`, and `Diversify`
-are new; the five v1.1 values stay. Both bumps are **declared v1.1 changes**
+Only `Hydrate`, `Document`, `Dedupe`, `Length`, `Rerank`, `Reaggregate`, and
+`Diversify` are new; the five v1.1 values stay. `Hydrate` sits between `Fuse`
+and `Document` because the fused pool is what is hydrated, and it is emitted
+only by a phase that hydrates, so `search_with` never reports it. Both bumps are **declared v1.1 changes**
 (R41): `search_with` still reports `delivery_stage = single`, but its telemetry
 is `schema_version = 2` with the extended stage vocabulary, and every exhaustive
 match in an in-repo consumer is updated in WP-4.3. No hit, score, order, filter,
@@ -2382,8 +2386,8 @@ whenever no record matches.
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0002-R61 | When a session's `Refined` emission has been delivered, the engine shall keep at most one process-local handoff record of it, keyed by the SHA-256 digest of the normalised query together with the filter, limit, and ranking-config hashes and bound to the index generation id and store change sequence it was computed on, so that a later `start_search` for the same normalised request is served from it; the record shall hold no plaintext query (R44), no document or passage text, and no user path, shall hold no generation lease, read snapshot, transaction, or worker slot, shall be dropped on a generation change, on any store change, on memory pressure, and on `clear_query_cache`, and a miss shall fall back to a full pass with no error and no change to R26–R49. | integration `tier2_rerank_upgrade_reuses_refined_handoff_without_rerunning_retrieval`; inspection: the record holds a digest, ids, and the computed result only | Open |
-| SPEC-0002-R62 | When `start_search` is served from the R61 record, the session shall run only the `Reranked` stages over the retained `Refined` state, reuse each unchanged hit's `Refined` snippet, and emit exactly one update carrying the complete result list with stage `Reranked` and `is_final = true`, followed by one terminal `Finished`; it shall emit no `Instant`, `Hybrid`, or `Refined` update, so a view already showing `Refined` for that request cannot regress, and the emitted hits, scores, and order shall equal the blocking ranking pass over the same inputs (R37). This qualifies R28's `Instant`-first and one-emission-per-budget rules for this case only; R29, R33, R34, R35, and R36 apply unchanged. | integration `tier2_rerank_upgrade_reuses_refined_handoff_without_rerunning_retrieval`; integration `final_emission_equals_blocking_ranking_pass` stays green | Open |
+| SPEC-0002-R61 | When a session's `Refined` emission has been delivered, the engine shall keep at most one process-local handoff record of it, keyed by the SHA-256 digest of the normalised query together with the filter, limit, and ranking-config hashes and bound to the index generation id and store change sequence it was computed on, so that a later `start_search` for the same normalised request is served from it; the record shall hold no plaintext query (R44), no document or passage text, and no user path, shall hold no generation lease, read snapshot, transaction, or worker slot, shall be dropped on a generation change, on any store change, on memory pressure, and on `clear_query_cache`, and a miss shall fall back to a full pass with no error and no change to R26–R49. | integration `tier2_rerank_upgrade_reuses_refined_handoff_without_rerunning_retrieval`; inspection: the record holds a digest, ids, and the computed result only | Implemented |
+| SPEC-0002-R62 | When `start_search` is served from the R61 record, the session shall run only the `Reranked` stages over the retained `Refined` state, reuse each unchanged hit's `Refined` snippet, and emit exactly one update carrying the complete result list with stage `Reranked` and `is_final = true`, followed by one terminal `Finished`; it shall emit no `Instant`, `Hybrid`, or `Refined` update, so a view already showing `Refined` for that request cannot regress, and the emitted hits, scores, and order shall equal the blocking ranking pass over the same inputs (R37). This qualifies R28's `Instant`-first and one-emission-per-budget rules for this case only; R29, R33, R34, R35, and R36 apply unchanged. | integration `tier2_rerank_upgrade_reuses_refined_handoff_without_rerunning_retrieval`; integration `final_emission_equals_blocking_ranking_pass` stays green | Implemented |
 
 ### 12.3 Acceptance
 

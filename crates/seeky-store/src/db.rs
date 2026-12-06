@@ -2484,7 +2484,10 @@ pub(crate) fn rebuild_targets(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{chunk_contexts, hydration_select, stitch_document};
+    use super::{
+        HYDRATE_BUCKETS, chunk_contexts, hydrate_bucket, hydration_select, hydration_statements,
+        stitch_document,
+    };
     use proptest::prelude::*;
     use rusqlite::Connection;
     use seeky_core::PartialReason;
@@ -2598,6 +2601,51 @@ mod tests {
                 .expect("coverage");
         }
         connection
+    }
+
+    /// SPEC-0006-R55 (microbenchmark): the hydration statement count is bounded
+    /// by the fixed bucket set and never grows with the row count.
+    ///
+    /// This is a count, not a timing: a row-count-dependent statement count is
+    /// the defect R55 removes, so the invariant is asserted directly.
+    #[test]
+    fn chunk_contexts_batch_statement_count() {
+        let statements = hydration_statements();
+        assert_eq!(
+            statements.len(),
+            HYDRATE_BUCKETS.len(),
+            "one cached statement per bucket, built once per process"
+        );
+        for (statement, bucket) in statements.iter().zip(HYDRATE_BUCKETS) {
+            assert_eq!(
+                statement.matches('?').count(),
+                bucket,
+                "a bucket statement has exactly its arity in placeholders"
+            );
+        }
+        // Any id count needs exactly one of those statements, whatever it is.
+        for ids in [
+            0_usize, 1, 15, 16, 17, 63, 64, 65, 255, 256, 257, 5_000, 100_000,
+        ] {
+            let bucket = hydrate_bucket(ids);
+            assert!(
+                HYDRATE_BUCKETS.contains(&bucket),
+                "{ids} ids must map onto a fixed bucket, got {bucket}"
+            );
+            assert_eq!(
+                HYDRATE_BUCKETS
+                    .iter()
+                    .filter(|size| **size == bucket)
+                    .count(),
+                1,
+                "exactly one statement serves {ids} ids"
+            );
+        }
+        // The largest bucket is the ceiling: a bigger request pages through it.
+        assert_eq!(
+            hydrate_bucket(usize::MAX),
+            HYDRATE_BUCKETS[HYDRATE_BUCKETS.len() - 1]
+        );
     }
 
     /// SPEC-0002-R31 hydration: the `LEFT JOIN` form reports exactly the
