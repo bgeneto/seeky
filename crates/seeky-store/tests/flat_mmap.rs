@@ -200,7 +200,7 @@ fn flat_int8_mmap_many_commits_compact_and_old_snapshot_keeps_serving()
     }
     let segment_count = segment_count.expect("component manifest");
     assert!(
-        segment_count <= 16,
+        segment_count <= 32,
         "sequential commits compact instead of creating unbounded segments: {segment_count}"
     );
 

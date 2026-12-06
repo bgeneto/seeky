@@ -1129,6 +1129,22 @@ fn apply_one(
                 &|generation| inner.snapshot_referenced(generation),
                 inner.hooks.fail_point == Some(FailPoint::DuringGarbageCollection),
             )?;
+            // A collected instance's writer and mappings are released too, so a
+            // retired component is not kept open until the store closes
+            // (SPEC-0006-R37).
+            if let Some(applier) = inner.external.as_ref() {
+                let mut live = Vec::new();
+                let mut statement = conn
+                    .prepare("SELECT id FROM index_instances")
+                    .map_err(sqlite_to_store_error)?;
+                let rows = statement
+                    .query_map([], |row| row.get::<_, i64>(0))
+                    .map_err(sqlite_to_store_error)?;
+                for row in rows {
+                    live.push(row.map_err(sqlite_to_store_error)?);
+                }
+                applier.retain_live(&live);
+            }
             events.extend(lifecycle);
             Ok(())
         }

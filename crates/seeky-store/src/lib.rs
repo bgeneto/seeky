@@ -341,6 +341,14 @@ pub trait ExternalIndexApplier: Send + Sync {
     fn rebuild(&self, _instance_id: i64) -> std::result::Result<(), IndexError> {
         Ok(())
     }
+
+    /// Drop any per-instance state held for instances that no longer exist.
+    ///
+    /// Garbage collection deletes collected instances (SPEC-0006-R37); a
+    /// backend that keeps a writer or mapping per instance releases it here
+    /// instead of holding the retired component until the store closes. A
+    /// backend without per-instance state keeps the default no-op.
+    fn retain_live(&self, _live: &[i64]) {}
 }
 
 /// Injected seams for tests and child processes.

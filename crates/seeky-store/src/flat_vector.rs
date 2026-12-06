@@ -45,9 +45,17 @@ const PROBE_MULTIPLIER: usize = 4;
 const PROBE_FLOOR: usize = 64;
 /// Live rows above which the scan splits into slabs.
 const PARALLEL_THRESHOLD: usize = 100_000;
-/// Commit-created segments above which the next commit compacts, so a long
+/// Active segments above which a commit merges one size tier, so a long
 /// indexing run cannot accumulate thousands of file handles and mappings.
-const MAX_SEGMENTS: usize = 16;
+const MAX_SEGMENTS: usize = 32;
+/// A size tier is a contiguous run of segments whose row counts stay below
+/// this multiple of the run's smallest member. Merging inside a tier keeps a
+/// bulk load at O(N log N) payload bytes instead of rewriting the whole
+/// component every few batches.
+const TIER_FACTOR: u64 = 2;
+/// Tombstones below which a component is never collapsed into one segment, so
+/// a small component is not rewritten for a handful of dead rows.
+const MIN_COLLAPSE_TOMBSTONES: u64 = 1_024;
 /// Rows buffered by a bulk rebuild before flushing one segment.
 const REBUILD_BATCH_ROWS: usize = 16_384;
 /// Manifest file name.
@@ -78,6 +86,64 @@ struct Segment {
     files: Vec<SegmentArtifact>,
 }
 
+/// First-pass probe width: how many candidates one requested hit keeps.
+///
+/// The width comes from the backend choice's `config` JSON
+/// (`{"probe_multiplier":n,"probe_floor":m}`), is recorded in the component
+/// manifest, and is read back from there: a component's read path must not
+/// silently ignore the width it was built with (SPEC-0006-R43, ADR-0067).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ProbeConfig {
+    multiplier: u32,
+    floor: u32,
+}
+
+impl ProbeConfig {
+    /// The shipped width, used when the recipe declares none.
+    const DEFAULT: Self = Self {
+        multiplier: PROBE_MULTIPLIER as u32,
+        floor: PROBE_FLOOR as u32,
+    };
+
+    /// A width whose unusable members fall back to the shipped defaults.
+    const fn new(multiplier: u32, floor: u32) -> Self {
+        Self {
+            multiplier: if multiplier == 0 {
+                Self::DEFAULT.multiplier
+            } else {
+                multiplier
+            },
+            floor,
+        }
+    }
+
+    /// Parse the backend choice's `config` JSON; unknown keys and a malformed
+    /// document keep the shipped defaults.
+    fn parse(config: &str) -> Self {
+        #[derive(Deserialize)]
+        struct ChoiceConfig {
+            probe_multiplier: Option<u32>,
+            probe_floor: Option<u32>,
+        }
+        let Ok(config) = serde_json::from_str::<ChoiceConfig>(config) else {
+            return Self::DEFAULT;
+        };
+        Self::new(
+            config.probe_multiplier.unwrap_or(Self::DEFAULT.multiplier),
+            config.probe_floor.unwrap_or(Self::DEFAULT.floor),
+        )
+    }
+
+    /// Candidates kept for one request of `limit` hits.
+    fn candidates(self, limit: usize) -> usize {
+        let multiplier = usize::try_from(self.multiplier).unwrap_or(usize::MAX);
+        let floor = usize::try_from(self.floor).unwrap_or(usize::MAX);
+        limit
+            .saturating_mul(multiplier)
+            .max(limit.saturating_add(floor))
+    }
+}
+
 /// The component manifest (never memory-mapped; replaced by rename).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Manifest {
@@ -96,7 +162,7 @@ struct Manifest {
 }
 
 impl Manifest {
-    fn empty(space: &VectorSpace) -> Self {
+    fn empty(space: &VectorSpace, probe: ProbeConfig) -> Self {
         Self {
             format: FORMAT_VERSION,
             backend: FLAT_INT8_MMAP.to_string(),
@@ -105,11 +171,19 @@ impl Manifest {
             modality: modality_str(space.modality).to_string(),
             space_key_hash: space_hash(&space.space_key),
             applied_through: 0,
-            probe_multiplier: u32::try_from(PROBE_MULTIPLIER).unwrap_or(4),
-            probe_floor: u32::try_from(PROBE_FLOOR).unwrap_or(64),
+            probe_multiplier: probe.multiplier,
+            probe_floor: probe.floor,
             segments: Vec::new(),
             tombstones: Vec::new(),
         }
+    }
+
+    /// The probe width this component was built with.
+    ///
+    /// A manifest written before the field carried a real value (or a corrupt
+    /// one) falls back to the shipped defaults instead of refusing the read.
+    fn probe(&self) -> ProbeConfig {
+        ProbeConfig::new(self.probe_multiplier, self.probe_floor)
     }
 
     fn validate(&self, space: &VectorSpace) -> Result<()> {
@@ -243,6 +317,14 @@ fn corrupt_index() -> StoreError {
     StoreError::Corrupt {
         component: seeky_core::StoreComponent::Index,
     }
+}
+
+/// One global row index moved by a merge's dropped dead rows.
+fn shifted_global(global: u64, shift: i64) -> u64 {
+    let Ok(value) = i64::try_from(global) else {
+        return global;
+    };
+    u64::try_from(value.saturating_add(shift).max(0)).unwrap_or(0)
 }
 
 fn metric_str(metric: Metric) -> &'static str {
@@ -463,6 +545,8 @@ pub struct FlatInt8MmapIndex {
     descriptor: BackendDescriptor,
     connection: SharedConnection,
     instance_id: i64,
+    /// The width recorded in the manifest this snapshot was built from.
+    probe_config: ProbeConfig,
     snapshot: Arc<FlatSnapshot>,
 }
 
@@ -487,6 +571,7 @@ impl FlatInt8MmapIndex {
         manifest.validate(&space).map_err(|_| IndexError::Corrupt {
             kind: IndexKind::Vector,
         })?;
+        let probe_config = manifest.probe();
         if let Ok(cache) = snapshot_cache().lock()
             && let Some(cached) = cache.get(directory)
             && cached.fingerprint == fingerprint
@@ -496,6 +581,7 @@ impl FlatInt8MmapIndex {
                 descriptor,
                 connection,
                 instance_id,
+                probe_config,
                 snapshot: Arc::clone(&cached.snapshot),
             });
         }
@@ -574,14 +660,13 @@ impl FlatInt8MmapIndex {
             descriptor,
             connection,
             instance_id,
+            probe_config,
             snapshot,
         })
     }
 
     fn probe(&self, limit: usize) -> usize {
-        limit
-            .saturating_mul(PROBE_MULTIPLIER)
-            .max(limit.saturating_add(PROBE_FLOOR))
+        self.probe_config.candidates(limit)
     }
 
     fn unit(&self, unit_id: i64) -> UnitRef {
@@ -1053,12 +1138,25 @@ pub(crate) struct FlatInt8MmapWriter {
 impl FlatInt8MmapWriter {
     /// Open an existing component or create an empty one.
     pub(crate) fn open(directory: &Path, space: &VectorSpace) -> Result<Self> {
+        Self::open_with_probe(directory, space, ProbeConfig::DEFAULT)
+    }
+
+    /// Open a component, recording `probe` when it has to be created.
+    ///
+    /// An existing manifest keeps the width it was written with: the backend
+    /// choice is part of the build key, so a different width is a different
+    /// component directory.
+    pub(crate) fn open_with_probe(
+        directory: &Path,
+        space: &VectorSpace,
+        probe: ProbeConfig,
+    ) -> Result<Self> {
         let manifest = match read_manifest(directory) {
             Ok(manifest) => {
                 manifest.validate(space)?;
                 manifest
             }
-            Err(StoreError::Io(std::io::ErrorKind::NotFound)) => Manifest::empty(space),
+            Err(StoreError::Io(std::io::ErrorKind::NotFound)) => Manifest::empty(space, probe),
             Err(error) => return Err(error),
         };
         let mut writer = Self {
@@ -1265,8 +1363,18 @@ impl FlatInt8MmapWriter {
         self.manifest.tombstones.sort_unstable();
         self.manifest.tombstones.dedup();
         self.manifest.applied_through = through.0;
-        if allow_compaction && self.should_compact() {
-            self.compact()?;
+        if allow_compaction {
+            if self.should_collapse() {
+                // Heavy tombstone pressure is worth one full rewrite; the
+                // tiered merge below never removes enough dead rows alone.
+                self.compact()?;
+            } else {
+                while self.should_merge_tier() {
+                    if !self.merge_smallest_tier()? {
+                        break;
+                    }
+                }
+            }
         }
         write_manifest(&self.directory, &self.manifest)?;
         // The manifest is durable before any payload is unlinked; a crash leaves
@@ -1281,11 +1389,204 @@ impl FlatInt8MmapWriter {
         Ok(())
     }
 
-    fn should_compact(&self) -> bool {
+    /// Whether a commit should merge one size tier: the segment count stays
+    /// bounded while only the segments a merge rewrites cheaply are touched.
+    fn should_merge_tier(&self) -> bool {
+        self.manifest.segments.len() > MAX_SEGMENTS
+    }
+
+    /// Whether the dead rows dominate enough to rewrite the whole component.
+    ///
+    /// A collapse costs one full rewrite of the live set, so it is deferred
+    /// until the tombstones are a fifth of the rows and either dominate a large
+    /// component or already forced more segments than a tiered merge allows.
+    fn should_collapse(&self) -> bool {
         let tombstones = u64::try_from(self.manifest.tombstones.len()).unwrap_or(u64::MAX);
-        let tombstone_pressure =
-            tombstones.saturating_mul(5) > self.total_rows && tombstones >= 1_024;
-        tombstone_pressure || self.manifest.segments.len() > MAX_SEGMENTS
+        tombstones > 0
+            && self.total_rows > 0
+            && tombstones.saturating_mul(5) > self.total_rows
+            && (tombstones >= MIN_COLLAPSE_TOMBSTONES || self.should_merge_tier())
+    }
+
+    /// Merge the contiguous run of smallest segments that share a size tier.
+    ///
+    /// Size-tiered compaction keeps a bulk load at O(N log N) payload bytes: a
+    /// segment is only ever rewritten with others of about its own size, so no
+    /// row is rewritten by every following commit. Returns whether a merge
+    /// happened; the caller repeats while the count is above the bound.
+    fn merge_smallest_tier(&mut self) -> Result<bool> {
+        let segments = self.manifest.segments.len();
+        if segments < 2 {
+            return Ok(false);
+        }
+        let smallest = self
+            .manifest
+            .segments
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, segment)| segment.row_count)
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+        let smallest_rows = self.manifest.segments[smallest].row_count;
+        let mut limit = smallest_rows
+            .saturating_mul(TIER_FACTOR)
+            .max(smallest_rows.saturating_add(1));
+        loop {
+            let (start, end) = self.tier_run(smallest, limit);
+            if end > start {
+                self.merge_segments(start, end)?;
+                return Ok(true);
+            }
+            // Widen the tier until it holds a second segment, so the count
+            // always falls; the last resort is the whole component.
+            if limit >= self.total_rows {
+                self.merge_segments(0, segments - 1)?;
+                return Ok(true);
+            }
+            limit = limit.saturating_mul(TIER_FACTOR);
+        }
+    }
+
+    /// The contiguous run around `anchor` whose rows stay below `limit`.
+    fn tier_run(&self, anchor: usize, limit: u64) -> (usize, usize) {
+        let mut start = anchor;
+        while start > 0 && self.manifest.segments[start - 1].row_count < limit {
+            start -= 1;
+        }
+        let mut end = anchor;
+        while end + 1 < self.manifest.segments.len()
+            && self.manifest.segments[end + 1].row_count < limit
+        {
+            end += 1;
+        }
+        (start, end)
+    }
+
+    /// Rewrite the live rows of `start..=end` into one segment in their place.
+    ///
+    /// The run is replaced in position, so the rows before it keep their global
+    /// indexes; the merged rows take the run's first base and the segments
+    /// after it shift by the dead rows the merge dropped. Unit positions and
+    /// tombstones move with them.
+    fn merge_segments(&mut self, start: usize, end: usize) -> Result<()> {
+        let dimension = usize::try_from(self.manifest.dimension).unwrap_or(0);
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        let rows_name = format!("v{seq}.rows");
+        let codes_name = format!("v{seq}.codes");
+        let base = self
+            .manifest
+            .segments
+            .get(start)
+            .map(|segment| segment.base_row)
+            .ok_or_else(corrupt_index)?;
+        let tombstones: HashSet<u64> = self.manifest.tombstones.iter().copied().collect();
+        let mut rows_writer: Option<StreamingFile> = None;
+        let mut codes_writer: Option<StreamingFile> = None;
+        let mut live = 0_u64;
+        let mut removed = 0_u64;
+        let mut merged_units: Vec<(i64, u64)> = Vec::new();
+        for index in start..=end {
+            removed = removed.saturating_add(self.manifest.segments[index].row_count);
+            let rows_path = self.directory.join(&self.manifest.segments[index].rows);
+            let codes_path = self.directory.join(&self.manifest.segments[index].codes);
+            let segment_base = self.manifest.segments[index].base_row;
+            let row_count = usize::try_from(self.manifest.segments[index].row_count).unwrap_or(0);
+            let mut rows = BufReader::new(
+                std::fs::File::open(&rows_path).map_err(|error| StoreError::Io(error.kind()))?,
+            );
+            let mut codes = BufReader::new(
+                std::fs::File::open(&codes_path).map_err(|error| StoreError::Io(error.kind()))?,
+            );
+            let mut record = [0_u8; ROW_BYTES];
+            let mut code = vec![0_u8; dimension];
+            for local in 0..row_count {
+                rows.read_exact(&mut record)
+                    .map_err(|error| StoreError::Io(error.kind()))?;
+                codes
+                    .read_exact(&mut code)
+                    .map_err(|error| StoreError::Io(error.kind()))?;
+                let global = segment_base.saturating_add(u64::try_from(local).unwrap_or(u64::MAX));
+                if tombstones.contains(&global) {
+                    continue;
+                }
+                let row = Row::decode(&record)?;
+                if row.tombstoned() {
+                    continue;
+                }
+                if rows_writer.is_none() {
+                    rows_writer = Some(StreamingFile::new(&self.directory, &rows_name)?);
+                    codes_writer = Some(StreamingFile::new(&self.directory, &codes_name)?);
+                }
+                if let Some(writer) = rows_writer.as_mut() {
+                    writer.write(&record)?;
+                }
+                if let Some(writer) = codes_writer.as_mut() {
+                    writer.write(&code)?;
+                }
+                merged_units.push((row.unit_id, base.saturating_add(live)));
+                live = live.saturating_add(1);
+            }
+        }
+        let mut replacement = Vec::new();
+        if live > 0 {
+            let rows_file = rows_writer.ok_or_else(corrupt_index)?.finish()?;
+            let codes_file = codes_writer.ok_or_else(corrupt_index)?.finish()?;
+            let header_name = format!("v{seq}.header");
+            let header = Header {
+                dimension: self.manifest.dimension,
+                metric: metric_from_str(&self.manifest.metric),
+                modality: modality_from_str(&self.manifest.modality),
+                applied_through: self.manifest.applied_through,
+                row_count: live,
+                live_count: live,
+                space_key_hash: header_hash(&self.space_key),
+            };
+            let header_file = write_file(&self.directory, &header_name, &header.encode())?;
+            replacement.push(Segment {
+                seq,
+                header: header_name,
+                rows: rows_name,
+                codes: codes_name,
+                row_count: live,
+                base_row: base,
+                files: vec![header_file, rows_file, codes_file],
+            });
+        }
+        self.manifest.segments.splice(start..=end, replacement);
+        let mut cursor = base;
+        for segment in self.manifest.segments.iter_mut().skip(start) {
+            segment.base_row = cursor;
+            cursor = cursor.saturating_add(segment.row_count);
+        }
+        // Every row after the run moves down by the dead rows the merge
+        // dropped; the merged rows already carry their new positions.
+        let run_end = base.saturating_add(removed);
+        let shift =
+            i64::try_from(live).unwrap_or(i64::MAX) - i64::try_from(removed).unwrap_or(i64::MAX);
+        for (unit, global) in merged_units {
+            self.unit_rows.insert(unit, global);
+        }
+        if shift != 0 {
+            for global in self.unit_rows.values_mut() {
+                if *global >= run_end {
+                    *global = shifted_global(*global, shift);
+                }
+            }
+        }
+        // A tombstone the merge consumed is gone; one after the run moves with
+        // its row. Tombstones before the run are untouched.
+        let mut remaining = Vec::with_capacity(self.manifest.tombstones.len());
+        for row in &self.manifest.tombstones {
+            if *row < base {
+                remaining.push(*row);
+            } else if *row >= run_end {
+                remaining.push(shifted_global(*row, shift));
+            }
+        }
+        self.manifest.tombstones = remaining;
+        self.total_rows = self.total_rows.saturating_sub(removed).saturating_add(live);
+        Ok(())
     }
 
     /// Rewrite live rows into one segment without holding the corpus in heap.
@@ -1479,6 +1780,10 @@ pub(crate) struct FlatInt8MmapApplier {
     index_dir: PathBuf,
     database: PathBuf,
     writers: Mutex<HashMap<i64, FlatInt8MmapWriter>>,
+    /// One read connection reused by every commit batch. A fresh
+    /// `Connection::open_with_flags` per batch rebuilt the WAL index and the
+    /// schema cache on every semantic commit, which dominated the apply cost.
+    reader: Mutex<Option<Connection>>,
 }
 
 impl FlatInt8MmapApplier {
@@ -1487,17 +1792,59 @@ impl FlatInt8MmapApplier {
             index_dir,
             database,
             writers: Mutex::new(HashMap::new()),
+            reader: Mutex::new(None),
         }
     }
 
-    fn read(&self) -> Result<Connection> {
-        let connection =
-            Connection::open_with_flags(&self.database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    /// Run one read on the pooled connection, opening it on first use.
+    ///
+    /// The connection is read-only and each query is its own read transaction,
+    /// so it sees every commit the writer has made since the last call.
+    fn with_reader<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let mut slot = self.reader.lock().map_err(|_| StoreError::WriterClosed)?;
+        if slot.is_none() {
+            let connection =
+                Connection::open_with_flags(&self.database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .map_err(crate::error::sqlite_to_store_error)?;
+            connection
+                .busy_timeout(std::time::Duration::from_secs(5))
                 .map_err(crate::error::sqlite_to_store_error)?;
-        connection
-            .busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(crate::error::sqlite_to_store_error)?;
-        Ok(connection)
+            *slot = Some(connection);
+        }
+        let connection = slot.as_ref().ok_or(StoreError::WriterClosed)?;
+        run(connection)
+    }
+
+    /// The probe width the instance's generation recipe declares.
+    ///
+    /// A missing or unreadable recipe keeps the shipped defaults instead of
+    /// failing the apply: the recipe is only a tuning input here.
+    fn probe_config(&self, conn: &Connection, instance_id: i64) -> ProbeConfig {
+        let recipe: Option<String> = conn
+            .query_row(
+                "SELECT g.recipe FROM generations g
+                 JOIN generation_components gc ON gc.generation_id = g.id
+                 WHERE gc.instance_id = ?1
+                 ORDER BY g.id DESC LIMIT 1",
+                params![instance_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let Some(recipe) = recipe else {
+            return ProbeConfig::DEFAULT;
+        };
+        let Ok(recipe) = serde_json::from_str::<seeky_core::GenerationRecipe>(&recipe) else {
+            return ProbeConfig::DEFAULT;
+        };
+        recipe
+            .vectors
+            .iter()
+            .find(|choice| choice.backend.backend == FLAT_INT8_MMAP)
+            .map_or(ProbeConfig::DEFAULT, |choice| {
+                ProbeConfig::parse(&choice.backend.config)
+            })
     }
 
     fn instance(&self, conn: &Connection, instance_id: i64) -> Result<InstanceMeta> {
@@ -1524,10 +1871,14 @@ impl FlatInt8MmapApplier {
         .ok_or(StoreError::NotFound(seeky_core::EntityKind::Instance))
     }
 
-    fn writer_for(&self, instance: &InstanceMeta) -> Result<FlatInt8MmapWriter> {
+    fn writer_for(
+        &self,
+        instance: &InstanceMeta,
+        probe: ProbeConfig,
+    ) -> Result<FlatInt8MmapWriter> {
         let space = instance.space();
         let directory = self.index_dir.join(&instance.location);
-        FlatInt8MmapWriter::open(&directory, &space)
+        FlatInt8MmapWriter::open_with_probe(&directory, &space, probe)
     }
 
     fn fetch_vectors(
@@ -1702,30 +2053,44 @@ fn store_error_to_index(error: StoreError) -> IndexError {
     crate::index::index_error(FLAT_INT8_MMAP, IndexKind::Vector, error)
 }
 
-impl crate::ExternalIndexApplier for FlatInt8MmapApplier {
-    fn rebuild(&self, instance_id: i64) -> std::result::Result<(), IndexError> {
-        let connection = self.read().map_err(|error| match error {
-            StoreError::Io(kind) => IndexError::Io(kind),
-            _ => IndexError::Unavailable {
+impl FlatInt8MmapApplier {
+    /// Resolve one instance's metadata or report it as unavailable.
+    fn backend_meta(
+        &self,
+        conn: &Connection,
+        instance_id: i64,
+    ) -> std::result::Result<InstanceMeta, IndexError> {
+        let meta = self
+            .instance(conn, instance_id)
+            .map_err(|_| IndexError::Unavailable {
                 kind: IndexKind::Vector,
-            },
-        })?;
-        let meta =
-            self.instance(&connection, instance_id)
-                .map_err(|_| IndexError::Unavailable {
-                    kind: IndexKind::Vector,
-                })?;
+            })?;
         if meta.backend != FLAT_INT8_MMAP {
             return Err(IndexError::Unavailable {
                 kind: IndexKind::Vector,
             });
         }
-        self.rebuild(&connection, instance_id, &meta)
-            .map_err(store_error_to_index)?;
-        if let Ok(mut writers) = self.writers.lock() {
-            let _ = writers.remove(&instance_id);
-        }
-        Ok(())
+        Ok(meta)
+    }
+}
+
+impl crate::ExternalIndexApplier for FlatInt8MmapApplier {
+    fn rebuild(&self, instance_id: i64) -> std::result::Result<(), IndexError> {
+        self.with_reader(|connection| {
+            let meta = self.backend_meta(connection, instance_id)?;
+            self.rebuild(connection, instance_id, &meta)
+                .map_err(store_error_to_index)?;
+            if let Ok(mut writers) = self.writers.lock() {
+                let _ = writers.remove(&instance_id);
+            }
+            Ok(())
+        })
+        .map_err(|error| match error {
+            StoreError::Io(kind) => IndexError::Io(kind),
+            _ => IndexError::Unavailable {
+                kind: IndexKind::Vector,
+            },
+        })
     }
 
     fn apply(
@@ -1736,71 +2101,80 @@ impl crate::ExternalIndexApplier for FlatInt8MmapApplier {
         if entries.is_empty() {
             return Ok(());
         }
-        let connection = self.read().map_err(|error| match error {
-            StoreError::Io(kind) => IndexError::Io(kind),
-            _ => IndexError::Unavailable {
-                kind: IndexKind::Vector,
-            },
-        })?;
-        let meta =
-            self.instance(&connection, instance_id)
-                .map_err(|_| IndexError::Unavailable {
+        self.with_reader(|connection| apply_entries(self, connection, instance_id, entries))
+            .map_err(|error| match error {
+                StoreError::Index(error) => error,
+                StoreError::Io(kind) => IndexError::Io(kind),
+                _ => IndexError::Unavailable {
                     kind: IndexKind::Vector,
-                })?;
-        if meta.backend != FLAT_INT8_MMAP {
-            return Err(IndexError::Unavailable {
-                kind: IndexKind::Vector,
-            });
+                },
+            })
+    }
+
+    fn retain_live(&self, live: &[i64]) {
+        if let Ok(mut writers) = self.writers.lock() {
+            writers.retain(|instance, _| live.contains(instance));
         }
-        let space = meta.space();
-        let dimension = space.dimension;
-        let fetched = self
-            .fetch_vectors(&connection, instance_id, entries, dimension)
-            .map_err(store_error_to_index)?;
-        let mut writers = self.writers.lock().map_err(|_| IndexError::Unavailable {
+    }
+}
+
+/// Apply one outbox batch on the pooled read connection.
+fn apply_entries(
+    applier: &FlatInt8MmapApplier,
+    connection: &Connection,
+    instance_id: i64,
+    entries: &[OutboxEntry],
+) -> Result<()> {
+    let meta = applier.backend_meta(connection, instance_id)?;
+    let space = meta.space();
+    let dimension = space.dimension;
+    let probe = applier.probe_config(connection, instance_id);
+    let fetched = applier.fetch_vectors(connection, instance_id, entries, dimension)?;
+    let mut writers = applier
+        .writers
+        .lock()
+        .map_err(|_| IndexError::Unavailable {
             kind: IndexKind::Vector,
         })?;
-        if let std::collections::hash_map::Entry::Vacant(entry) = writers.entry(instance_id) {
-            let writer = match self.writer_for(&meta) {
-                Ok(writer) => writer,
-                Err(StoreError::Corrupt { .. } | StoreError::Io(std::io::ErrorKind::NotFound)) => {
-                    self.rebuild(&connection, instance_id, &meta)
-                        .map_err(store_error_to_index)?;
-                    self.writer_for(&meta).map_err(store_error_to_index)?
-                }
-                Err(error) => return Err(store_error_to_index(error)),
-            };
-            let _ = entry.insert(writer);
-        }
-        let writer = writers
-            .get_mut(&instance_id)
-            .ok_or(IndexError::Unavailable {
-                kind: IndexKind::Vector,
-            })?;
-        for entry in entries {
-            let unit = match entry.unit_kind {
-                UnitKind::Passage => UnitRef::Passage(PassageId(entry.unit_id)),
-                UnitKind::Visual => UnitRef::Visual(VisualUnitId(entry.unit_id)),
-            };
-            if entry.upsert {
-                let Some((file, values)) =
-                    fetched.get(&(entry.unit_kind == UnitKind::Visual, entry.unit_id))
-                else {
-                    continue;
-                };
-                writer
-                    .upsert(unit, *file, values, &space.space_key)
-                    .map_err(store_error_to_index)?;
-            } else {
-                writer.delete(unit);
+    if let std::collections::hash_map::Entry::Vacant(entry) = writers.entry(instance_id) {
+        let writer = match applier.writer_for(&meta, probe) {
+            Ok(writer) => writer,
+            Err(StoreError::Corrupt { .. } | StoreError::Io(std::io::ErrorKind::NotFound)) => {
+                applier.rebuild(connection, instance_id, &meta)?;
+                applier.writer_for(&meta, probe)?
             }
-        }
-        let through = entries.iter().map(|entry| entry.seq.0).max().unwrap_or(0);
-        writer
-            .commit(ChangeSeq(through))
-            .map_err(store_error_to_index)?;
-        Ok(())
+            Err(error) => return Err(error),
+        };
+        let _ = entry.insert(writer);
     }
+    let writer = writers
+        .get_mut(&instance_id)
+        .ok_or(IndexError::Unavailable {
+            kind: IndexKind::Vector,
+        })?;
+    for entry in entries {
+        let unit = match entry.unit_kind {
+            UnitKind::Passage => UnitRef::Passage(PassageId(entry.unit_id)),
+            UnitKind::Visual => UnitRef::Visual(VisualUnitId(entry.unit_id)),
+        };
+        if entry.upsert {
+            let Some((file, values)) =
+                fetched.get(&(entry.unit_kind == UnitKind::Visual, entry.unit_id))
+            else {
+                continue;
+            };
+            writer
+                .upsert(unit, *file, values, &space.space_key)
+                .map_err(store_error_to_index)?;
+        } else {
+            writer.delete(unit);
+        }
+    }
+    let through = entries.iter().map(|entry| entry.seq.0).max().unwrap_or(0);
+    writer
+        .commit(ChangeSeq(through))
+        .map_err(store_error_to_index)?;
+    Ok(())
 }
 
 /// A vector writer adapter for tests and diagnostics; the store's applier uses
@@ -1902,6 +2276,16 @@ mod tests {
             dimension,
             encoding: "int8".into(),
             metric: Metric::Dot,
+        }
+    }
+
+    fn descriptor() -> BackendDescriptor {
+        BackendDescriptor {
+            kind: IndexKind::Vector,
+            backend: FLAT_INT8_MMAP,
+            backend_version: 1,
+            build_key: "probe-test".into(),
+            supports_pushdown: true,
         }
     }
 
@@ -2163,6 +2547,143 @@ mod tests {
         assert_eq!(manifest.segments.len(), 2);
         assert_eq!(manifest.segments[0].row_count, 2);
         assert_eq!(manifest.segments[1].row_count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn flat_int8_mmap_tiered_compaction_bounds_write_amplification() -> Result<()> {
+        // SPEC-0006-R43: a bulk load must not rewrite the whole component every
+        // few batches. 100 batches of 16 vectors stay below 3x the raw payload
+        // bytes, the segment count stays inside the bound, and every live row
+        // keeps exactly one global index after the merges.
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(8);
+        let dimension = 8_u64;
+        let mut writer = FlatInt8MmapWriter::open(directory.path(), &space)?;
+        let mut seen = HashSet::new();
+        let mut written_bytes = 0_u64;
+        let mut max_segments = 0_usize;
+        let mut unit = 0_i64;
+        for batch in 0..100_u64 {
+            for _ in 0..16 {
+                writer.upsert(
+                    UnitRef::Passage(PassageId(unit)),
+                    FileId(1),
+                    &[0.25_f32; 8],
+                    &space.space_key,
+                )?;
+                unit = unit.saturating_add(1);
+            }
+            writer.commit(ChangeSeq(batch.saturating_add(1)))?;
+            let manifest = read_manifest(directory.path())?;
+            max_segments = max_segments.max(manifest.segments.len());
+            for segment in &manifest.segments {
+                if seen.insert(segment.seq) {
+                    written_bytes = written_bytes.saturating_add(
+                        u64::try_from(HEADER_BYTES).unwrap_or(0).saturating_add(
+                            segment
+                                .row_count
+                                .saturating_mul(u64::try_from(ROW_BYTES).unwrap_or(0) + dimension),
+                        ),
+                    );
+                }
+            }
+        }
+        let raw_bytes = 100_u64
+            .saturating_mul(16)
+            .saturating_mul(u64::try_from(ROW_BYTES).unwrap_or(0) + dimension);
+        assert!(
+            written_bytes < raw_bytes.saturating_mul(3),
+            "100 batches write {written_bytes} bytes for {raw_bytes} raw vector bytes"
+        );
+        assert!(
+            max_segments <= MAX_SEGMENTS,
+            "active segments stay bounded: {max_segments}"
+        );
+        let manifest = read_manifest(directory.path())?;
+        let rows: u64 = manifest
+            .segments
+            .iter()
+            .map(|segment| segment.row_count)
+            .sum();
+        assert_eq!(rows, 1_600, "every committed row is still live");
+        let mut globals: Vec<u64> = writer.unit_rows.values().copied().collect();
+        globals.sort_unstable();
+        assert_eq!(globals.first().copied(), Some(0));
+        assert_eq!(globals.last().copied(), Some(rows - 1));
+        globals.dedup();
+        assert_eq!(
+            globals.len(),
+            1_600,
+            "each live row keeps its own global index across merges"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn flat_int8_mmap_honors_manifest_probe_config() -> Result<()> {
+        // SPEC-0006-R43: the probe width recorded in the manifest is the one the
+        // read path uses, instead of a hardcoded pair.
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(8);
+        let probe = ProbeConfig::parse(r#"{"probe_floor":16,"probe_multiplier":8}"#);
+        assert_eq!(
+            probe,
+            ProbeConfig {
+                multiplier: 8,
+                floor: 16
+            }
+        );
+        let mut writer = FlatInt8MmapWriter::open_with_probe(directory.path(), &space, probe)?;
+        writer.upsert(
+            UnitRef::Passage(PassageId(1)),
+            FileId(1),
+            &[0.5_f32; 8],
+            &space.space_key,
+        )?;
+        writer.commit(ChangeSeq(1))?;
+        invalidate_snapshot_cache(directory.path());
+        let manifest = read_manifest(directory.path())?;
+        assert_eq!(
+            (manifest.probe_multiplier, manifest.probe_floor),
+            (8, 16),
+            "the manifest records the recipe's probe width"
+        );
+        let index = FlatInt8MmapIndex::open(
+            directory.path(),
+            space.clone(),
+            1,
+            descriptor(),
+            SharedConnection::new(Connection::open_in_memory().unwrap()),
+        )
+        .unwrap();
+        assert_eq!(index.probe(10), 80, "8 candidates per requested hit");
+
+        // A component the recipe built with a narrower width keeps that width.
+        let narrow = tempfile::tempdir().unwrap();
+        let narrow_probe = ProbeConfig::parse(r#"{"probe_floor":4,"probe_multiplier":1}"#);
+        let mut writer = FlatInt8MmapWriter::open_with_probe(narrow.path(), &space, narrow_probe)?;
+        writer.upsert(
+            UnitRef::Passage(PassageId(1)),
+            FileId(1),
+            &[0.5_f32; 8],
+            &space.space_key,
+        )?;
+        writer.commit(ChangeSeq(1))?;
+        invalidate_snapshot_cache(narrow.path());
+        let index = FlatInt8MmapIndex::open(
+            narrow.path(),
+            space,
+            1,
+            descriptor(),
+            SharedConnection::new(Connection::open_in_memory().unwrap()),
+        )
+        .unwrap();
+        assert_eq!(
+            index.probe(10),
+            14,
+            "the shipped 4x/64 defaults no longer override the manifest"
+        );
         Ok(())
     }
 }
