@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S3.1: implement `distill_code_embedding_input` and `split_identifiers` in `crates/seeky-extract/src/formats/code.rs` (exported from `seeky_extract`), with property and unit tests.
+- **Next:** S3.2: wire `FileClass::Code` heading-path propagation in `crates/seeky-engine/src/indexer.rs` and selective distilled embedding + short-file fallback in `crates/seeky-engine/src/indexing/lanes.rs`, with the six SPEC-0008-R31 named tests.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-extract formats::code::`
-- **Notes for the next agent:** Wave 2 (`S2.1`, `S2.2`) is complete. `CodeScanner` and `resolve_code_family` in `crates/seeky-extract/src/formats/code.rs` are ready to be reused by Wave 3's semantic distiller.
+- **Verify before continuing:** `cargo test -p seeky-extract formats::code::` and `cargo test -p seeky-engine`
+- **Notes for the next agent:** Wave 2 (`S2.1`, `S2.2`) and `S3.1` are complete. `CodeScanner` is reused by `distill_code_embedding_input`; `split_identifiers` is exported from `seeky_extract` for the passage-0 fallback.
 
 ## Context and goal
 
@@ -99,7 +99,7 @@ Seeky already supports 45 source-code extensions as opt-in `FileClass::Code` (`D
 
 ### Wave 3 — Semantic distillation and engine wiring (Idea B)
 
-- [ ] S3.1 Implement `distill_code_embedding_input` and `split_identifiers` in `crates/seeky-extract/src/formats/code.rs` (exported from `seeky_extract`), with property tests verifying determinism, privacy (no path/filename), and fallback eligibility.
+- [x] S3.1 Implement `distill_code_embedding_input` and `split_identifiers` in `crates/seeky-extract/src/formats/code.rs` (exported from `seeky_extract`), with property tests verifying determinism, privacy (no path/filename), and fallback eligibility.
 - [ ] S3.2 Wire `FileClass::Code` heading-path propagation in `crates/seeky-engine/src/indexer.rs` and selective distilled embedding + short-file fallback in `crates/seeky-engine/src/indexing/lanes.rs` (both single-file and batched semantic paths), keeping `FileClass::Document` untouched and semantic coverage complete.
 - [ ] S3.3 Mark `SPEC-0008-R31` as `Implemented` with its named tests and verify `python tools/spec-tests/spec_tests.py --check`.
 
@@ -171,3 +171,4 @@ Seeky already supports 45 source-code extensions as opt-in `FileClass::Code` (`D
 - 2026-12-06 — agent — `S1.2` landed: 50 new opt-in `FileClass::Code` extensions added to `seeky-core` with classification tests; Wave 1 complete, next `S2.1`.
 - 2026-12-06 — agent — `S2.1` landed: 5-family lexical scanner and `CodeExtractor` implemented in `crates/seeky-extract/src/formats/code.rs` and wired in `registry.rs`; next `S2.2`.
 - 2026-12-06 — agent — `S2.2` landed: 5-family classification, Fortran fixed/free-form, `.m` heuristic, line-locator, unterminated-comment, and resumption tests added; Wave 2 complete, next `S3.1`.
+- 2026-12-06 — agent — `S3.1` landed: `split_identifiers` and `distill_code_embedding_input` exported from `seeky_extract`, with unit and property tests (privacy, determinism, fallback eligibility); next `S3.2`.

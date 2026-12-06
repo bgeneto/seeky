@@ -974,9 +974,153 @@ fn classify_misc_declaration(raw_line: &str, trimmed: &str, variant: MiscVariant
     }
 }
 
+/// Split compound identifiers in `text` into space-separated words.
+///
+/// `camelCase`, `PascalCase`, `snake_case`, and `kebab-case` become separate
+/// words so a natural-language embedder can match a symbol name against a
+/// multilingual query (ADR-0075). Non-identifier text, punctuation, and
+/// whitespace are preserved; digits stay attached to the word they follow
+/// (`u32` is one token). The function is pure and deterministic.
+#[must_use]
+pub fn split_identifiers(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + text.len() / 4);
+    let mut token = String::new();
+    let mut index = 0;
+    while index < characters.len() {
+        let character = characters[index];
+        if is_identifier_character(character) {
+            token.push(character);
+            index += 1;
+            continue;
+        }
+        if character == '-'
+            && !token.is_empty()
+            && characters
+                .get(index + 1)
+                .is_some_and(|next| is_identifier_character(*next))
+        {
+            // A kebab-case separator only when it joins two identifier parts.
+            token.push('-');
+            index += 1;
+            continue;
+        }
+        flush_identifier_token(&mut token, &mut out);
+        out.push(character);
+        index += 1;
+    }
+    flush_identifier_token(&mut token, &mut out);
+    out
+}
+
+fn is_identifier_character(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+fn flush_identifier_token(token: &mut String, out: &mut String) {
+    if token.is_empty() {
+        return;
+    }
+    let mut first_word = true;
+    for part in token.split(['_', '-']) {
+        if part.is_empty() {
+            continue;
+        }
+        let characters: Vec<char> = part.chars().collect();
+        let mut start = 0;
+        for index in 1..characters.len() {
+            let previous = characters[index - 1];
+            let current = characters[index];
+            let next = characters.get(index + 1).copied();
+            // Lowercase/digit -> uppercase starts a new word; an uppercase run
+            // followed by a lowercase letter ends the acronym (`HTTPServer`).
+            let boundary = current.is_uppercase()
+                && (previous.is_lowercase()
+                    || previous.is_ascii_digit()
+                    || (previous.is_uppercase() && next.is_some_and(char::is_lowercase)));
+            if boundary {
+                push_identifier_word(&characters[start..index], &mut first_word, out);
+                start = index;
+            }
+        }
+        push_identifier_word(&characters[start..], &mut first_word, out);
+    }
+    token.clear();
+}
+
+fn push_identifier_word(word: &[char], first_word: &mut bool, out: &mut String) {
+    if word.is_empty() {
+        return;
+    }
+    if !*first_word {
+        out.push(' ');
+    }
+    out.extend(word);
+    *first_word = false;
+}
+
+/// Distil one code passage into the text a text embedder sees (ADR-0075).
+///
+/// The result contains the in-document `heading_path` (identifier-split), then
+/// the passage's comments/docstrings and declaration lines in source order.
+/// Bodies, braces, imports, and other boilerplate are omitted. `None` means the
+/// passage carries no semantic signal and the semantic lane must not embed it
+/// (the caller applies the passage-0 fallback for a whole uncommented file).
+///
+/// The function receives only the extension, the in-document heading path, and
+/// the passage text: the file name, folder path, and extension never enter the
+/// output (SPEC-0008-R18).
+#[must_use]
+pub fn distill_code_embedding_input(
+    extension: &str,
+    heading_path: Option<&str>,
+    text: &str,
+) -> Option<String> {
+    let family = resolve_code_family(extension, text);
+    let mut scanner = CodeScanner::new(family);
+    let mut signals: Vec<Cow<'_, str>> = Vec::new();
+    for raw_line in text.split_inclusive('\n') {
+        let line = strip_line_ending(raw_line);
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match scanner.classify_line(line) {
+            CodeLineKind::Comment => {
+                if trimmed.chars().any(char::is_alphanumeric) {
+                    signals.push(Cow::Borrowed(trimmed));
+                }
+            }
+            CodeLineKind::Declaration { .. } => {
+                signals.push(Cow::Owned(split_identifiers(trimmed)));
+            }
+            CodeLineKind::Body => {}
+        }
+    }
+    if signals.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    if let Some(heading) = heading_path
+        .map(str::trim)
+        .filter(|heading| !heading.is_empty())
+    {
+        out.push_str(&split_identifiers(heading));
+        out.push('\n');
+    }
+    for (index, signal) in signals.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        out.push_str(signal);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use seeky_core::FileClass;
     use std::path::PathBuf;
 
@@ -1283,5 +1427,106 @@ mod tests {
             .expect("second pass");
         assert_eq!(second.text, "int x");
         assert_eq!(second.blocks[0].kind, BlockKind::Code);
+    }
+
+    #[test]
+    fn split_identifiers_splits_compound_symbols_without_touching_other_text() {
+        assert_eq!(
+            split_identifiers("computeInvoiceTotal"),
+            "compute Invoice Total"
+        );
+        assert_eq!(split_identifiers("HTTPServer"), "HTTP Server");
+        assert_eq!(split_identifiers("snake_case_name"), "snake case name");
+        assert_eq!(split_identifiers("kebab-case-name"), "kebab case name");
+        assert_eq!(split_identifiers("u32"), "u32");
+        assert_eq!(
+            split_identifiers("(computeInvoiceTotal(1), snake_case)"),
+            "(compute Invoice Total(1), snake case)"
+        );
+        // Deterministic: the same input always yields the same output.
+        let once = split_identifiers("XMLHttpRequest_v2");
+        let twice = split_identifiers("XMLHttpRequest_v2");
+        assert_eq!(once, twice);
+        assert_eq!(once, "XML Http Request v2");
+    }
+
+    #[test]
+    fn code_distillation_extracts_comments_declarations_and_splits_identifiers() {
+        // SPEC-0008-R31.
+        let c = "// Computes the invoice total for a customer\n\
+                 double computeInvoiceTotal(int itemCount) {\n\
+                 \x20   double total = 0.0;\n\
+                 \x20   return total;\n\
+                 }\n";
+        let distilled =
+            distill_code_embedding_input("cpp", None, c).expect("comments and declarations");
+        assert!(distilled.contains("Computes the invoice total"));
+        assert!(distilled.contains("compute Invoice Total"));
+        assert!(distilled.contains("item Count"));
+        assert!(!distilled.contains("return total"));
+
+        let python =
+            "# Loads CSV records into the warehouse\ndef loadRecords(recordPath):\n    pass\n";
+        let distilled = distill_code_embedding_input("py", None, python).expect("python");
+        assert!(distilled.contains("Loads CSV records"));
+        assert!(distilled.contains("load Records"));
+        assert!(distilled.contains("record Path"));
+
+        let fortran =
+            "! Solves the linear system\n      SUBROUTINE solve_system(a, b)\n      END\n";
+        let distilled = distill_code_embedding_input("f77", None, fortran).expect("fortran");
+        assert!(distilled.contains("Solves the linear system"));
+        assert!(distilled.contains("SUBROUTINE solve system"));
+
+        let sql = "-- Monthly billing totals\nCREATE VIEW monthly_totals AS\nSELECT 1;\n";
+        let distilled = distill_code_embedding_input("sql", None, sql).expect("sql");
+        assert!(distilled.contains("Monthly billing totals"));
+        assert!(distilled.contains("monthly totals"));
+
+        let batch = "REM Rebuilds the search index\n:rebuildIndex\n@echo off\n";
+        let distilled = distill_code_embedding_input("bat", None, batch).expect("batch");
+        assert!(distilled.contains("Rebuilds the search index"));
+        assert!(distilled.contains("rebuild Index"));
+
+        // The heading path is prepended and identifier-split, never a file name.
+        let heading = "# class InvoiceCalculator {";
+        let distilled = distill_code_embedding_input(
+            "cpp",
+            Some(heading),
+            "void resetTotals() {\n  total = 0;\n}\n",
+        )
+        .expect("declaration");
+        assert!(distilled.starts_with("# class Invoice Calculator {"));
+        assert!(distilled.contains("void reset Totals"));
+
+        // A passage with no comments or declarations has no semantic signal.
+        assert_eq!(
+            distill_code_embedding_input("rs", None, "let total = item_count * 2;\ntotal += 1;\n"),
+            None
+        );
+        // A heading path alone is context, not signal.
+        assert_eq!(
+            distill_code_embedding_input("rs", Some("# fn compute()"), "let total = 2;\n"),
+            None
+        );
+    }
+
+    proptest! {
+        // SPEC-0008-R18, SPEC-0008-R31: the distilled input is derived only from
+        // its arguments, so no file name, path, or extension can leak into it.
+        #[test]
+        fn code_embedding_input_never_contains_filename_or_path(
+            extension in "[a-z0-9]{1,8}",
+            heading in ".{0,120}",
+            text in ".{0,400}",
+            secret in "[A-Za-z0-9_-]{6,20}",
+        ) {
+            prop_assume!(!heading.contains(&secret));
+            prop_assume!(!text.contains(&secret));
+            prop_assume!(!extension.contains(&secret));
+            if let Some(input) = distill_code_embedding_input(&extension, Some(&heading), &text) {
+                prop_assert!(!input.contains(&secret));
+            }
+        }
     }
 }

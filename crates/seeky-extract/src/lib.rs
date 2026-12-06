@@ -76,6 +76,7 @@ pub use chunking::{
 };
 pub use detect::detect as detect_format;
 pub use extract::{extract, supported_ext};
+pub use formats::code::{distill_code_embedding_input, split_identifiers};
 pub use language::HeuristicLanguageIdentifier;
 pub use normalize::NORMALIZATION_FORMAT;
 pub use ocr::{
