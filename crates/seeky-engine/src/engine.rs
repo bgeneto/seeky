@@ -2912,7 +2912,10 @@ impl Engine {
             && let Some(reranker) = slot.as_ref()
         {
             let desc = reranker.descriptor();
-            let provider = provider_id_for_kind(desc.provider);
+            // The live provider, not the one the model was loaded for: a
+            // WebGPU session that fell back to CPU is serving on CPU
+            // (SPEC-0012-R64).
+            let provider = provider_id_for_kind(reranker.active_provider());
             return seeky_core::ComponentRoutingEntry {
                 role: seeky_core::ComponentRole::Reranking,
                 status: seeky_core::ComponentStatus::Active,
@@ -2985,7 +2988,11 @@ impl Engine {
             };
         }
         if let Some(desc) = self.inner.ocr.active_descriptor() {
-            let provider = provider_id_for_kind(desc.provider);
+            // The live provider, not the descriptor's: an OCR session that fell
+            // back to CPU is serving on CPU (SPEC-0012-R64). A release between
+            // the two reads leaves the descriptor as the honest answer.
+            let provider =
+                provider_id_for_kind(self.inner.ocr.active_provider().unwrap_or(desc.provider));
             return seeky_core::ComponentRoutingEntry {
                 role: seeky_core::ComponentRole::Ocr,
                 status: seeky_core::ComponentStatus::Active,
@@ -7288,6 +7295,120 @@ mod tests {
             "installed reranker with reranking_enabled=false must report Disabled"
         );
         assert_eq!(routing_after[2].provider, None);
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0012-R64: a role that fell back to CPU after it loaded is reported
+    // as CPU, not as the accelerator it was requested for.
+    #[test]
+    fn component_routing_reports_live_fallback_for_reranker_and_ocr() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        /// A cross-encoder loaded for WebGPU whose session fell back to CPU.
+        struct FallenBackReranker {
+            descriptor: seeky_core::ActiveModelDescriptor,
+        }
+        impl seeky_core::CrossEncoderReranker for FallenBackReranker {
+            fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+                &self.descriptor
+            }
+            fn active_provider(&self) -> ProviderKind {
+                ProviderKind::Cpu
+            }
+            fn score_pairs(
+                &self,
+                _query: &str,
+                passages: &[&str],
+                _options: seeky_core::RerankOptions,
+                _cancel: &seeky_core::CancelToken,
+            ) -> std::result::Result<Vec<f32>, seeky_core::InferError> {
+                Ok(vec![0.5; passages.len()])
+            }
+        }
+
+        fn descriptor(role: seeky_core::ModelRole, id: &str) -> seeky_core::ActiveModelDescriptor {
+            seeky_core::ActiveModelDescriptor {
+                role,
+                id: id.to_string(),
+                revision: "r1".to_string(),
+                component: "text".to_string(),
+                modality: seeky_core::Modality::Text,
+                variant_id: "fp32-cpu".to_string(),
+                precision: seeky_core::Precision::Fp32,
+                provider: ProviderKind::WebGpu,
+                dimension: None,
+                space_id: None,
+                parity_group: None,
+                tokenizer_revision: Some("tok-v1".to_string()),
+                preprocessing: "tok-v1".to_string(),
+                sha256: "b".repeat(64),
+            }
+        }
+
+        let dir = scratch_dir("routing-live-fallback");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        engine.set_reranking_enabled(true).unwrap();
+        // An installed reranker pack: the routing entry needs the directory to
+        // report an installed model, exactly as the Settings card does.
+        let pack = dir.join("rerank-pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("model.json"), "{}").unwrap();
+        if let Ok(mut slot) = engine.inner.rerank_dir.write() {
+            *slot = Some(pack);
+        }
+        engine.set_reranker_for_test(Some(Arc::new(FallenBackReranker {
+            descriptor: descriptor(seeky_core::ModelRole::Rerank, "rerank/fixture"),
+        })));
+        engine
+            .install_ocr_engine(crate::indexing::fake_ocr::StandInOcr::falling_back(
+                descriptor(seeky_core::ModelRole::OcrRecognize, "ocr/fixture"),
+                ProviderKind::Cpu,
+            ))
+            .unwrap();
+
+        let routing = engine.component_routing();
+        assert_eq!(
+            routing[2].status,
+            seeky_core::ComponentStatus::Active,
+            "the reranker is loaded"
+        );
+        assert_eq!(
+            routing[2].provider.map(|provider| provider.kind),
+            Some(ProviderKind::Cpu),
+            "the fallen-back reranker reports the provider serving it: {:?}",
+            routing[2]
+        );
+        assert_eq!(
+            routing[3].status,
+            seeky_core::ComponentStatus::Active,
+            "the OCR engine is loaded"
+        );
+        assert_eq!(
+            routing[3].provider.map(|provider| provider.kind),
+            Some(ProviderKind::Cpu),
+            "the fallen-back OCR engine reports the provider serving it: {:?}",
+            routing[3]
+        );
+        // The descriptor still names the requested provider, which is what the
+        // routing entry must not report.
+        assert_eq!(
+            engine
+                .inner
+                .ocr
+                .active_descriptor()
+                .map(|desc| desc.provider),
+            Some(ProviderKind::WebGpu)
+        );
 
         engine.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
