@@ -915,6 +915,7 @@ fn fresh_index_suites(
             plan,
             &options.seed,
             options.stage.map(|_| Emission::Hybrid),
+            options.query_cache,
             config.semantic,
             &progress,
             &workspace.0,
@@ -1044,12 +1045,13 @@ fn interference_suite(
     plan: &QueryPlan,
     seed: &str,
     stage: Option<Emission>,
+    cache: QueryCacheMode,
     semantic: bool,
     progress: &ProgressCounter,
     workspace: &Path,
 ) -> Result<()> {
     let target = EngineTarget { engine, stage };
-    let idle = suites::measure_search(clock, &target, plan)?;
+    let idle = suites::measure_search_with(clock, &target, plan, cache)?;
     let mut copies = Vec::new();
     let roots = if let Some(background) = background {
         &background.roots
@@ -1084,7 +1086,7 @@ fn interference_suite(
             std::thread::yield_now();
         }
         let active = || !done.load(Ordering::SeqCst);
-        let samples = suites::measure_search_while(clock, &target, plan, &active);
+        let samples = suites::measure_search_while_with(clock, &target, plan, &active, cache);
         engine.cancel_indexing();
         let joined = worker
             .join()
