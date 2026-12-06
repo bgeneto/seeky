@@ -394,6 +394,11 @@ fn run_layered(
 
     // The Instant emission: analysis, the two Instant retrievers, and grouping.
     // It never waits for the model, so S1 measures lexical work only.
+    //
+    // The contexts it hydrates and decompresses are carried into the Hybrid
+    // stage, which then hydrates only the passage ids this map does not hold —
+    // the dense candidates — instead of the whole fused pool again (S3.2).
+    let mut hydrated: HashMap<i64, ChunkContext> = HashMap::new();
     let mut semantic_used = false;
     let mut query_embedding: Option<QueryEmbeddingTiming> = None;
     if let Some(options) = progress.as_mut() {
@@ -411,6 +416,7 @@ fn run_layered(
             cancel,
             &ranking.document,
             ranking,
+            &mut hydrated,
         )?;
         stage_log.record(
             Emission::Instant,
@@ -607,18 +613,25 @@ fn run_layered(
             pool_len.min(limit)
         };
         retrieve::poll(cancel)?;
-        let ids: Vec<PassageId> = fused_passages[..fetch].iter().map(|(id, _)| *id).collect();
-        let contexts = params
-            .hydration
-            .hydrate(&ids)
-            .map_err(RankingError::Store)?;
-        let by_id: HashMap<i64, ChunkContext> = contexts
-            .into_iter()
-            .map(|context| (context.chunk_id, context))
+        let missing: Vec<PassageId> = fused_passages[..fetch]
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| !hydrated.contains_key(&id.0))
             .collect();
+        if !missing.is_empty() {
+            let contexts = params
+                .hydration
+                .hydrate(&missing)
+                .map_err(RankingError::Store)?;
+            hydrated.extend(
+                contexts
+                    .into_iter()
+                    .map(|context| (context.chunk_id, context)),
+            );
+        }
         let mut candidates: Vec<(ChunkContext, f64)> = Vec::new();
         for (id, score) in &fused_passages[..fetch] {
-            if let Some(context) = by_id.get(&id.0) {
+            if let Some(context) = hydrated.get(&id.0) {
                 candidates.push((context.clone(), *score));
             }
         }
@@ -2158,6 +2171,7 @@ fn instant_emission(
     cancel: Option<&CancelToken>,
     document_config: &seeky_core::DocumentConfig,
     ranking: &RankingConfig,
+    hydrated: &mut HashMap<i64, ChunkContext>,
 ) -> std::result::Result<EmissionOutcome, RankingError> {
     let mut ids: Vec<PassageId> =
         Vec::with_capacity(retrieval.filename.len() + retrieval.lexical.len());
@@ -2167,17 +2181,25 @@ fn instant_emission(
             ids.push(*id);
         }
     }
-    let hydrated = params
-        .hydration
-        .hydrate(&ids)
-        .map_err(RankingError::Store)?;
-    let by_id: HashMap<i64, ChunkContext> = hydrated
-        .into_iter()
-        .map(|context| (context.chunk_id, context))
+    let missing: Vec<PassageId> = ids
+        .iter()
+        .copied()
+        .filter(|id| !hydrated.contains_key(&id.0))
         .collect();
+    if !missing.is_empty() {
+        let contexts = params
+            .hydration
+            .hydrate(&missing)
+            .map_err(RankingError::Store)?;
+        hydrated.extend(
+            contexts
+                .into_iter()
+                .map(|context| (context.chunk_id, context)),
+        );
+    }
     let mut candidates: Vec<(ChunkContext, f64)> = Vec::with_capacity(ids.len());
     for (position, id) in ids.iter().enumerate() {
-        if let Some(context) = by_id.get(&id.0) {
+        if let Some(context) = hydrated.get(&id.0) {
             candidates.push((context.clone(), 1.0 / (position as f64 + 1.0)));
         }
     }
@@ -2692,5 +2714,287 @@ fn inline_filter(
         None
     } else {
         Some(resolved)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::SearchParameters;
+    use crate::progressive::{EmissionObserver, EmissionPayload, ProgressiveOptions};
+    use crate::query::QueryEnvironment;
+    use crate::rerank::RerankWiring;
+    use crate::retrieve::FirstStage;
+    use crate::snippet::SnippetWiring;
+    use seeky_core::{
+        BackendDescriptor, CandidateDepths, ChunkContext, DedupeHydration, DocumentDigest,
+        Emission, FileId, FilenameIndex, FilenameQuery, FilterSupport, Hydration, IndexError,
+        IndexKind, LexicalIndex, LexicalQuery, Modality, PassageDigest, PassageId, QueryAnalysis,
+        RankingConfig, Scored, StoreError, UnitFilter,
+    };
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    fn descriptor(kind: IndexKind) -> BackendDescriptor {
+        BackendDescriptor {
+            kind,
+            backend: "fake",
+            backend_version: 1,
+            build_key: "bk".into(),
+            supports_pushdown: false,
+        }
+    }
+
+    fn context(id: i64) -> ChunkContext {
+        ChunkContext {
+            chunk_id: id,
+            doc_id: "doc-1".into(),
+            title: "doc".into(),
+            path: "C:/corpus/doc.txt".into(),
+            ext: "txt".into(),
+            text: format!("alpha passage {id}"),
+            page: None,
+            start: 0,
+            end: 8,
+            size: 64,
+            modified_ns: 1_000,
+            modality: Modality::Text,
+            partial: false,
+            partial_reason: None,
+            locator: None,
+        }
+    }
+
+    /// Records how many times each passage id reached `hydrate`.
+    #[derive(Default)]
+    struct CountingHydration {
+        calls: Mutex<HashMap<i64, usize>>,
+    }
+
+    impl CountingHydration {
+        /// Every id that was hydrated more than once.
+        fn repeated(&self) -> Vec<i64> {
+            let calls = self.calls.lock().unwrap();
+            let mut repeated: Vec<i64> = calls
+                .iter()
+                .filter(|(_, count)| **count > 1)
+                .map(|(id, _)| *id)
+                .collect();
+            repeated.sort_unstable();
+            repeated
+        }
+
+        fn hydrated_ids(&self) -> usize {
+            self.calls.lock().unwrap().len()
+        }
+    }
+
+    impl Hydration for CountingHydration {
+        fn hydrate(&self, ids: &[PassageId]) -> Result<Vec<ChunkContext>, StoreError> {
+            let mut calls = self.calls.lock().unwrap();
+            for id in ids {
+                *calls.entry(id.0).or_insert(0) += 1;
+            }
+            Ok(ids.iter().map(|id| context(id.0)).collect())
+        }
+
+        fn ordinal_zero_passages(
+            &self,
+            files: &[FileId],
+        ) -> Result<Vec<Option<PassageId>>, StoreError> {
+            // File 1 owns passage 9, file 2 owns passage 10.
+            Ok(files
+                .iter()
+                .map(|file| Some(PassageId(file.0 + 8)))
+                .collect())
+        }
+    }
+
+    impl DedupeHydration for CountingHydration {
+        fn passage_digests(
+            &self,
+            _passages: &[PassageId],
+        ) -> Result<Vec<PassageDigest>, StoreError> {
+            Ok(Vec::new())
+        }
+
+        fn document_digests(
+            &self,
+            _documents: &[String],
+        ) -> Result<Vec<DocumentDigest>, StoreError> {
+            Ok(Vec::new())
+        }
+
+        fn passage_document_frequencies(
+            &self,
+            _hashes: &[[u8; 32]],
+        ) -> Result<Vec<([u8; 32], u32)>, StoreError> {
+            Ok(Vec::new())
+        }
+
+        fn passage_vectors(
+            &self,
+            _passages: &[PassageId],
+        ) -> Result<Vec<(PassageId, Vec<f32>)>, StoreError> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Passages 1..=8 in descending score order.
+    struct FakeLexical {
+        descriptor: BackendDescriptor,
+    }
+
+    impl LexicalIndex for FakeLexical {
+        fn descriptor(&self) -> &BackendDescriptor {
+            &self.descriptor
+        }
+
+        fn search(
+            &self,
+            _query: &LexicalQuery,
+            _filter: UnitFilter<'_>,
+            _limit: usize,
+        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
+            Ok((1..=8)
+                .map(|id| Scored {
+                    unit: PassageId(id),
+                    score: 10.0 - id as f32,
+                })
+                .collect())
+        }
+    }
+
+    /// Files 1 and 2, mapping to passages 9 and 10.
+    struct FakeFilename {
+        descriptor: BackendDescriptor,
+    }
+
+    impl FilenameIndex for FakeFilename {
+        fn descriptor(&self) -> &BackendDescriptor {
+            &self.descriptor
+        }
+
+        fn search(
+            &self,
+            _query: &FilenameQuery,
+            _filter: UnitFilter<'_>,
+            _limit: usize,
+        ) -> Result<Vec<Scored<FileId>>, IndexError> {
+            Ok(vec![
+                Scored {
+                    unit: FileId(2),
+                    score: 2.0,
+                },
+                Scored {
+                    unit: FileId(1),
+                    score: 1.5,
+                },
+            ])
+        }
+    }
+
+    #[derive(Default)]
+    struct Collector {
+        emissions: Vec<Emission>,
+    }
+
+    impl EmissionObserver for Collector {
+        fn emit(&mut self, payload: EmissionPayload) -> bool {
+            self.emissions.push(payload.emission);
+            true
+        }
+    }
+
+    fn analysis() -> QueryAnalysis {
+        let environment = QueryEnvironment {
+            now_ns: None,
+            extensions: &[],
+            roots: &[],
+        };
+        crate::query::analyze("alpha", &seeky_core::QueryConfig::default(), &environment)
+    }
+
+    /// SPEC-0002-R31, S3.2: one progressive pass hydrates and decompresses each
+    /// passage once. The Instant emission's contexts are carried into the
+    /// Hybrid stage, which therefore hydrates only what Instant did not.
+    #[test]
+    fn progressive_pass_hydrates_each_passage_id_at_most_once() {
+        let hydration = CountingHydration::default();
+        let lexical = FakeLexical {
+            descriptor: descriptor(IndexKind::Lexical),
+        };
+        let filename = FakeFilename {
+            descriptor: descriptor(IndexKind::Filename),
+        };
+        let analysis = analysis();
+        let ranking = RankingConfig::default();
+        let params = SearchParameters {
+            query: "alpha",
+            query_vector: None,
+            limit: 10,
+            candidate_depths: CandidateDepths {
+                filename: ranking.candidate.filename,
+                lexical: ranking.candidate.lexical,
+                dense: ranking.candidate.dense,
+            },
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: Some(&lexical),
+                filename: Some(&filename),
+                vector: None,
+            },
+            hydration: &hydration,
+            dedupe_hydration: Some(&hydration),
+            telemetry: false,
+        };
+        let environment = QueryEnvironment {
+            now_ns: None,
+            extensions: &[],
+            roots: &[],
+        };
+        let mut observer = Collector::default();
+        let mut dense = crate::progressive::NoDenseQuery;
+        let mut options = ProgressiveOptions {
+            observer: &mut observer,
+            dense: &mut dense,
+            stop_after: None,
+            started: std::time::Instant::now(),
+            handoff: None,
+        };
+        let outcome = crate::progressive::search_progressive(
+            &params,
+            &ranking,
+            None,
+            &environment,
+            &RerankWiring::none(),
+            &SnippetWiring::none(),
+            &mut options,
+        )
+        .expect("progressive pass");
+        assert!(
+            observer
+                .emissions
+                .starts_with(&[Emission::Instant, Emission::Hybrid]),
+            "the pass emits Instant then Hybrid: {:?}",
+            observer.emissions
+        );
+        assert!(
+            !outcome.hits.is_empty(),
+            "the fixture produces hits to hydrate"
+        );
+        assert_eq!(
+            hydration.repeated(),
+            Vec::<i64>::new(),
+            "no passage id is hydrated twice in one pass"
+        );
+        // Ten candidates exist (eight lexical, two filename), all of them
+        // hydrated exactly once, with no second pass over the fused pool.
+        assert_eq!(hydration.hydrated_ids(), 10);
+        // The analysis-only depth still reports the pool it read.
+        assert!(!analysis.normalized.is_empty());
     }
 }
