@@ -4,10 +4,12 @@
 use super::*;
 use crate::ModelRegistry;
 use crate::fake::{FakeFactory, FakeRunner};
+use crate::session::SessionLimits;
 use crate::session::SessionSpec;
 use crate::test_support::{TestDir, write_artifact};
 use seeky_core::{
-    InferEventSink, ModelRole, NoopEventSink, OcrTier, SessionConfig, TensorSpec, Workload,
+    InferEventSink, ModelRole, NoopEventSink, OcrTier, SessionConfig, TensorDtype, TensorSpec,
+    Workload,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -212,36 +214,87 @@ fn fake_detector(script: DetScript) -> FakeRunner {
     )
 }
 
-/// Fake recognizer: the `n`-th call emits `lines[n]` with probability `prob`,
-/// each character followed by a blank frame.
+/// Frames the fake recognizer emits per line: a character then a blank,
+/// padded with blanks so every row of one batch shares the frame count.
+const FAKE_FRAMES: usize = 32;
+
+/// Encode one scripted line as `[frames, classes]` probabilities.
+fn encode_frames(line: &str, prob: f32, class_count: usize) -> Vec<f32> {
+    let mut values = vec![0.0f32; FAKE_FRAMES * class_count];
+    let mut frame = 0;
+    for character in line.chars() {
+        if frame + 1 >= FAKE_FRAMES {
+            break;
+        }
+        values[frame * class_count + class_of(character).min(class_count - 1)] = prob;
+        // The blank frame (class 0) separates repeats, as CTC requires.
+        values[(frame + 1) * class_count] = prob;
+        frame += 2;
+    }
+    values
+}
+
+/// Fake recognizer: emits one row per requested line, taking them from
+/// `lines` in order, with probability `prob` on the char and blank frames.
+///
+/// A row is content-independent, so a batched call and a batch-of-one call
+/// decode the same text when the scripted lines are the same.
 fn fake_recognizer(lines: Vec<&'static str>, prob: f32, class_count: usize) -> FakeRunner {
-    let calls = AtomicUsize::new(0);
+    let cursor = AtomicUsize::new(0);
     FakeRunner::new(
         ProviderKind::Cpu,
         Workload::Indexing,
-        Box::new(move |_inputs: &[NamedTensor], outputs: &[TensorSpec]| {
-            let call = calls.fetch_add(1, Ordering::SeqCst);
-            let line = lines.get(call).copied().unwrap_or("");
-            let mut values = Vec::new();
-            let mut frames = 0usize;
-            for character in line.chars() {
-                for class in [class_of(character), 0] {
-                    let mut frame = vec![0.0f32; class_count];
-                    frame[class.min(class_count - 1)] = prob;
-                    values.extend(frame);
-                    frames += 1;
-                }
-            }
-            if frames == 0 {
-                let mut frame = vec![0.0f32; class_count];
-                frame[0] = 1.0;
-                values.extend(frame);
-                frames = 1;
+        Box::new(move |inputs: &[NamedTensor], outputs: &[TensorSpec]| {
+            let batch = inputs
+                .first()
+                .and_then(|input| input.shape.first())
+                .copied()
+                .unwrap_or(1)
+                .max(1);
+            let mut values = Vec::with_capacity(batch * FAKE_FRAMES * class_count);
+            for _ in 0..batch {
+                let index = cursor.fetch_add(1, Ordering::SeqCst);
+                let line = lines.get(index).copied().unwrap_or("");
+                values.extend(encode_frames(line, prob, class_count));
             }
             Ok(vec![NamedTensor::f32(
                 &outputs[0].name,
-                vec![1, frames, class_count],
+                vec![batch, FAKE_FRAMES, class_count],
                 values,
+            )])
+        }),
+    )
+}
+
+/// Fake recognizer whose row text encodes the line's own content width, so a
+/// batched call and a batch-of-one call can be compared for parity: padding
+/// never changes the count of ink columns.
+fn content_recognizer(class_count: usize) -> FakeRunner {
+    FakeRunner::new(
+        ProviderKind::Cpu,
+        Workload::Indexing,
+        Box::new(move |inputs: &[NamedTensor], outputs: &[TensorSpec]| {
+            let shape = inputs[0].shape.clone();
+            // The fixture recipe is NCHW `[batch, 3, h, w]`, so channel 0 of
+            // row 0 starts at the row's base and each column is one value on.
+            let (rows, width, row_stride) = match shape.as_slice() {
+                [rows, _, height, width] => (*rows, *width, 3 * height * width),
+                _ => (1, 1, 3),
+            };
+            let values = inputs[0].f32_values()?.to_vec();
+            let mut encoded = Vec::with_capacity(rows * FAKE_FRAMES * class_count);
+            for row in 0..rows {
+                let base = row * row_stride;
+                let ink = (0..width)
+                    .filter(|x| values.get(base + x).is_some_and(|value| *value != 0.0))
+                    .count();
+                let letter = (b'A' + (ink % 12) as u8) as char;
+                encoded.extend(encode_frames(&letter.to_string(), 0.9, class_count));
+            }
+            Ok(vec![NamedTensor::f32(
+                &outputs[0].name,
+                vec![rows, FAKE_FRAMES, class_count],
+                encoded,
             )])
         }),
     )
@@ -778,5 +831,205 @@ fn explicit_webgpu_reuses_cpu_ocr_variant_and_falls_back_on_failure() {
             .count()
             == 2,
         "both OCR sessions fall back to CPU"
+    );
+}
+
+fn parity_io() -> ComponentIo {
+    ComponentIo {
+        inputs: vec![TensorSpec {
+            name: "x".to_string(),
+            dtype: TensorDtype::F32,
+            role: TensorRole::PixelValues,
+        }],
+        outputs: vec![TensorSpec {
+            name: "logits".to_string(),
+            dtype: TensorDtype::F32,
+            role: TensorRole::RecognitionLogits,
+        }],
+        pooling: seeky_core::PoolingMode::None,
+        normalize: false,
+        metric: None,
+        dimension: None,
+        truncatable_to: Vec::new(),
+        output_activation: seeky_core::OutputActivation::None,
+    }
+}
+
+fn parity_preprocessing() -> ImagePreprocessingSpec {
+    ImagePreprocessingSpec {
+        recipe_id: "rec-v1".to_string(),
+        resize_policy: seeky_core::ResizePolicy::Exact,
+        width: 320,
+        height: 48,
+        interpolation: seeky_core::Interpolation::Bilinear,
+        color_space: ColorSpace::Bgr,
+        rescale_factor: 1.0 / 255.0,
+        mean: [0.5; 3],
+        std: [0.5; 3],
+        layout: seeky_core::ImageLayout::Nchw,
+        token_budget: None,
+    }
+}
+
+/// One synthetic line of `ink` content pixels (a white bar on black).
+fn prepared_line(ink: usize) -> PreparedLine {
+    let height = 48;
+    let data = vec![255u8; ink * height * 3];
+    let image = Raster::new(ink, height, data).expect("a raster");
+    let (_, padded) = line_widths(image.width, image.height, 48, 320);
+    PreparedLine { image, padded }
+}
+
+fn counted(runner: FakeRunner) -> (Mutex<Box<dyn SessionRunner>>, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counting = CountedRunner {
+        inner: runner,
+        calls: Arc::clone(&calls),
+    };
+    (
+        Mutex::new(Box::new(counting) as Box<dyn SessionRunner>),
+        calls,
+    )
+}
+
+struct CountedRunner {
+    inner: FakeRunner,
+    calls: Arc<AtomicUsize>,
+}
+
+impl SessionRunner for CountedRunner {
+    fn run(&mut self, inputs: &[NamedTensor], outputs: &[TensorSpec]) -> Result<Vec<NamedTensor>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.run(inputs, outputs)
+    }
+
+    fn reconfigure(&mut self, limits: SessionLimits) -> Result<()> {
+        self.inner.reconfigure(limits)
+    }
+}
+
+// Plan S4.3: width-bucketed line batching changes how many lines share one
+// `rec` call, never the decoded text. Batch-1 is the baseline on the same
+// synthetic inputs, and the bucket width is 32-aligned inside a ≤2x spread.
+#[test]
+fn ocr_rec_batches_lines_by_width_bucket_with_parity() {
+    let lines = vec![
+        prepared_line(40),
+        prepared_line(120),
+        prepared_line(60),
+        prepared_line(300),
+    ];
+    let io = parity_io();
+    let preprocessing = parity_preprocessing();
+    let table = CharacterTable::from_dictionary(
+        DICTIONARY.as_bytes(),
+        &seeky_core::CtcRecognizerSpec {
+            dictionary: crate::test_support::artifact("rec_dict.txt", DICTIONARY.as_bytes()),
+            blank_index: 0,
+            append_space: true,
+            min_line_score: 0.5,
+        },
+    )
+    .expect("table");
+
+    let recognize = |limit: usize| {
+        let (session, calls) = counted(content_recognizer(classes()));
+        let decoded = recognize_prepared(
+            &Recognizer {
+                session: &session,
+                io: &io,
+                preprocessing: &preprocessing,
+                table: &table,
+                limit,
+                provider: ProviderKind::Cpu,
+            },
+            &lines,
+            &CancelToken::new(),
+        )
+        .expect("recognized");
+        (decoded, calls.load(Ordering::SeqCst))
+    };
+    let (batched, batched_calls) = recognize(4);
+    let (single, single_calls) = recognize(1);
+
+    assert_eq!(batched.len(), lines.len());
+    assert_eq!(
+        batched
+            .iter()
+            .map(|(text, _)| text.clone())
+            .collect::<Vec<_>>(),
+        single
+            .iter()
+            .map(|(text, _)| text.clone())
+            .collect::<Vec<_>>(),
+        "batching never changes the decoded text"
+    );
+    assert_eq!(single_calls, lines.len(), "batch-1 is one call per line");
+    assert_eq!(batched_calls, 1, "one call for four lines in one bucket");
+    assert!(
+        batched
+            .iter()
+            .all(|(text, score)| !text.is_empty() && *score > 0.5)
+    );
+
+    // The planner: batches stay within the size ceiling and the width spread,
+    // and each batch pads to a 32 px bucket at or above its widest line.
+    let batches = line_batches(&lines, 4);
+    assert_eq!(batches.len(), 1, "four narrow lines fit one batch");
+    let width = batch_width(&lines, &batches[0]);
+    assert_eq!(width % REC_WIDTH_BUCKET, 0, "the bucket is 32-aligned");
+    assert!(width >= lines.iter().map(|line| line.padded).max().unwrap_or(0));
+    for batch in &batches {
+        let widest = batch
+            .iter()
+            .map(|index| lines[*index].padded)
+            .max()
+            .unwrap_or(0);
+        let narrowest = batch
+            .iter()
+            .map(|index| lines[*index].padded)
+            .min()
+            .unwrap_or(0);
+        assert!(
+            widest <= narrowest * REC_BATCH_WIDTH_RATIO,
+            "a batch never spans more than {REC_BATCH_WIDTH_RATIO}x: {widest} vs {narrowest}"
+        );
+    }
+    // One very wide line is not batched with the narrow ones.
+    let wide = vec![
+        prepared_line(40),
+        prepared_line(120),
+        prepared_line(60),
+        prepared_line(300),
+        prepared_line(1_800),
+    ];
+    let split = line_batches(&wide, 16);
+    assert!(
+        split.len() >= 2,
+        "an extreme line is batched with lines of its own size: {split:?}"
+    );
+    let sizes: Vec<usize> = split.iter().map(Vec::len).collect();
+    assert!(sizes.iter().all(|size| *size <= 16));
+    assert!(
+        split.iter().flatten().count() == wide.len(),
+        "every line lands in exactly one batch"
+    );
+    assert_eq!(wide.len(), 5);
+
+    // The ceiling: 16 lines on WebGPU, 4 on CPU, and the rollback knob.
+    assert_eq!(rec_batch_limit(ProviderKind::WebGpu, None), 16);
+    assert_eq!(rec_batch_limit(ProviderKind::Cpu, None), 4);
+    assert_eq!(rec_batch_limit(ProviderKind::WebGpu, Some("1")), 1);
+    assert_eq!(rec_batch_limit(ProviderKind::Cpu, Some(" 8 ")), 8);
+    assert_eq!(rec_batch_limit(ProviderKind::Cpu, Some("garbage")), 4);
+    assert_eq!(
+        rec_batch_limit(
+            ProviderKind::Cpu,
+            std::env::var(OCR_REC_MAX_BATCH_ENV).ok().as_deref()
+        ),
+        rec_batch_limit(
+            ProviderKind::Cpu,
+            std::env::var(OCR_REC_MAX_BATCH_ENV).ok().as_deref()
+        )
     );
 }

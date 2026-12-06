@@ -1,16 +1,61 @@
 //! One-page PDF rasterization through the PDFium binding `seeky-extract`
 //! already owns (SPEC-0009-R16).
 //!
-//! Each call opens the document, renders that page at the requested DPI, and
-//! drops the bitmap before returning. The driver applies the preprocessing
-//! recipe, so this renderer does not resize.
+//! A document is parsed once and its pages are rendered one at a time
+//! (plan S4.3): the OCR lane renders a whole file through one rasterizer, so
+//! reopening the PDF per page would re-parse it once per page. The cache is
+//! thread-local because a `PdfDocument` holds raw PDFium handles and is
+//! therefore neither `Send` nor `Sync`; the rasterizer itself stays shareable.
+//!
+//! The driver applies the preprocessing recipe, so this renderer does not
+//! resize.
 
 use crate::formats::pdf::pdfium_library;
 use crate::ocr::raster::{
     PageImage, PageRasterizer, RasterError, RasterRequest, exceeds_pixel_cap, pixels_for_points,
 };
-use pdfium_render::prelude::PdfRenderConfig;
-use std::path::PathBuf;
+use pdfium_render::prelude::{PdfDocument, PdfRenderConfig};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// Keeps one opened document for the pages of one file (plan S4.3).
+///
+/// Generic over the document so the rule is testable without PDFium: opening is
+/// the caller's job, and the slot only decides whether it may be skipped.
+pub(crate) struct DocumentSlot<D> {
+    open: Option<(PathBuf, Rc<D>)>,
+}
+
+impl<D> DocumentSlot<D> {
+    pub(crate) const fn new() -> Self {
+        Self { open: None }
+    }
+
+    /// The document for `path`, parsed by `open` only when it is not the one
+    /// already held.
+    pub(crate) fn get_or_open(
+        &mut self,
+        path: &Path,
+        open: impl FnOnce(&Path) -> Result<D, RasterError>,
+    ) -> Result<Rc<D>, RasterError> {
+        if let Some((cached, document)) = &self.open
+            && cached == path
+        {
+            return Ok(Rc::clone(document));
+        }
+        let document = Rc::new(open(path)?);
+        self.open = Some((path.to_path_buf(), Rc::clone(&document)));
+        Ok(document)
+    }
+}
+
+thread_local! {
+    /// The document this thread is rendering, so a 100-page PDF is parsed once
+    /// instead of once per page (plan S4.3).
+    static OPEN_DOCUMENT: RefCell<DocumentSlot<PdfDocument<'static>>> =
+        const { RefCell::new(DocumentSlot::new()) };
+}
 
 /// Rasterizes one PDF page at a time through PDFium.
 pub struct PdfiumRasterizer {
@@ -26,25 +71,51 @@ impl PdfiumRasterizer {
     pub fn new(library: PathBuf, pdf: PathBuf) -> Self {
         Self { library, pdf }
     }
+
+    /// Run `render` with the document for this file, opened at most once.
+    fn with_document<T>(
+        &self,
+        render: impl FnOnce(&PdfDocument<'_>) -> Result<T, RasterError>,
+    ) -> Result<T, RasterError> {
+        let pdfium = pdfium_library(&self.library).map_err(|_| RasterError::Render)?;
+        OPEN_DOCUMENT.with(|slot| {
+            let document = slot.borrow_mut().get_or_open(&self.pdf, |path| {
+                pdfium
+                    .load_pdf_from_file(path, None)
+                    .map_err(|_| RasterError::Render)
+            })?;
+            render(&document)
+        })
+    }
+
+    /// The page count of this file.
+    fn page_count_of(&self) -> Result<u32, RasterError> {
+        self.with_document(|document| {
+            u32::try_from(document.pages().len()).map_err(|_| RasterError::Render)
+        })
+    }
 }
 
 impl PageRasterizer for PdfiumRasterizer {
     fn page_count(&self) -> Result<u32, RasterError> {
-        let pdfium = pdfium_library(&self.library).map_err(|_| RasterError::Render)?;
-        let document = pdfium
-            .load_pdf_from_file(&self.pdf, None)
-            .map_err(|_| RasterError::Render)?;
-        u32::try_from(document.pages().len()).map_err(|_| RasterError::Render)
+        self.page_count_of()
     }
 
     fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
         if page == 0 || request.dpi == 0 {
             return Err(RasterError::Render);
         }
-        let pdfium = pdfium_library(&self.library).map_err(|_| RasterError::Render)?;
-        let document = pdfium
-            .load_pdf_from_file(&self.pdf, None)
-            .map_err(|_| RasterError::Render)?;
+        self.with_document(|document| render_page(document, page, request))
+    }
+}
+
+/// Render one page of an already-open document.
+fn render_page(
+    document: &PdfDocument<'_>,
+    page: u32,
+    request: &RasterRequest<'_>,
+) -> Result<PageImage, RasterError> {
+    {
         let index = i32::try_from(page.saturating_sub(1)).map_err(|_| RasterError::Render)?;
         let pdf_page = document
             .pages()
@@ -92,5 +163,51 @@ impl PageRasterizer for PdfiumRasterizer {
             request.dpi,
             request.preprocessing_version,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Plan S4.3: the OCR lane renders every page of one file through one
+    // rasterizer, and the document is parsed once for all of them instead of
+    // once per page (a 100-page PDF cost 101 parses).
+    #[test]
+    fn pdfium_rasterizer_opens_document_once_for_multiple_pages() {
+        let opens = std::cell::Cell::new(0usize);
+        let mut slot: DocumentSlot<&'static str> = DocumentSlot::new();
+        for _page in 1..=100 {
+            let document = slot
+                .get_or_open(Path::new("report.pdf"), |_| {
+                    opens.set(opens.get() + 1);
+                    Ok("parsed")
+                })
+                .expect("the document");
+            assert_eq!(*document, "parsed");
+        }
+        assert_eq!(opens.get(), 1, "a hundred pages parse the file once");
+
+        // Another file replaces the cached document exactly once.
+        let _ = slot
+            .get_or_open(Path::new("other.pdf"), |_| {
+                opens.set(opens.get() + 1);
+                Ok("other")
+            })
+            .expect("the document");
+        assert_eq!(opens.get(), 2);
+        let again = slot
+            .get_or_open(Path::new("other.pdf"), |_| {
+                opens.set(opens.get() + 1);
+                Ok("unexpected")
+            })
+            .expect("the document");
+        assert_eq!(*again, "other");
+        assert_eq!(opens.get(), 2, "the new document is reused too");
+
+        // A failure is reported, never cached, and never a panic.
+        let error = slot.get_or_open(Path::new("broken.pdf"), |_| Err(RasterError::Render));
+        assert!(error.is_err());
+        assert_eq!(opens.get(), 2, "a refused open is not a cached document");
     }
 }
