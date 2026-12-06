@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S2.2`: implement `Drop` on `PdfiumRasterizer` to release thread-local `OPEN_DOCUMENT`.
+- **Next:** `S2.3`: fix `OcrLane::release_if_idle()` and `release_on_pressure()` when `OcrEngineSlot` is already `Unloaded`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -97,7 +97,7 @@ The post-merge audit of PR #186 (`b04b8c9`) in [`docs/audits/2026-12-06-audit-pr
 ### Wave 2 — Fix critical runtime, memory-relief, OS-handle & storage regressions (`A7`, `A8`, `A9`, `A10`, `A11`)
 
 - [x] S2.1 Remove mutable `self.caps` clamping from `OrtTextEmbedder::recommended_indexing_batch()` (`crates/seeky-infer/src/embedder.rs`) so WebGPU indexing batches stay at the static capability ceiling and recover after memory pressure / `crawl_mode`.
-- [ ] S2.2 Implement `Drop` on `PdfiumRasterizer` (`crates/seeky-extract/src/ocr/pdfium.rs`) to evict `self.pdf` from thread-local `OPEN_DOCUMENT`, releasing the OS file handle as soon as the file's rasterizer drops.
+- [x] S2.2 Implement `Drop` on `PdfiumRasterizer` (`crates/seeky-extract/src/ocr/pdfium.rs`) to evict `self.pdf` from thread-local `OPEN_DOCUMENT`, releasing the OS file handle as soon as the file's rasterizer drops.
 - [ ] S2.3 Fix `OcrLane::release_if_idle()` and `OcrLane::release_on_pressure()` (`crates/seeky-engine/src/indexing/ocr_lane.rs`, `ocr.rs`) to drop `self.installed` whenever the idle/pressure condition holds even when `OcrEngineSlot` is already `Unloaded`.
 - [ ] S2.4 Fix `scheduler::vacuum_due()` and `vacuum_tick()` (`crates/seeky-engine/src/indexing/scheduler.rs`) so `state.retry` respects `vacuum_interval_ms` and clears `retry` when a tick makes zero progress.
 - [ ] S2.5 Wire `ProbeConfig` from `choice.backend.config` through `generations::begin_generation()` (`crates/seeky-store/src/generations.rs`) and `FlatInt8MmapApplier::rebuild()` (`crates/seeky-store/src/flat_vector.rs`), ensuring `flat-int8-mmap` honors configured `probe_multiplier` and `probe_floor` end-to-end.
@@ -153,3 +153,4 @@ None yet.
 - 2026-12-06 — maintainer — plan approved; started by antigravity on `plan/2026-12-06-pr186-lote1-bench-and-runtime-fixes`.
 - 2026-12-06 — antigravity — `S1.1` & `S1.2` done: release `seeky-bench` registers `SEEKY_RERANK_DIR` + `SEEKY_OCR_DIR` into `Inner.rerank_dir`/`Inner.ocr_dir`, `--query-cache cold` evicts `rerank_cache`, and `ocr --backend auto` resolves via `MeasurementTable`.
 - 2026-12-06 — antigravity — `S2.1` done: removed mutable `self.caps` clamp from `OrtTextEmbedder::recommended_indexing_batch()`, eliminating the WebGPU downward batch ratchet.
+- 2026-12-06 — antigravity — `S2.2` done: implemented `Drop` on `PdfiumRasterizer` to evict the thread-local `OPEN_DOCUMENT` handle when the rasterizer finishes.

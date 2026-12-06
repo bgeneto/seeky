@@ -48,6 +48,14 @@ impl<D> DocumentSlot<D> {
         self.open = Some((path.to_path_buf(), Rc::clone(&document)));
         Ok(document)
     }
+
+    /// Drop the cached document if it is the one for `path`, releasing its OS
+    /// file handle and preventing stale reads after the file changes.
+    pub(crate) fn evict(&mut self, path: &Path) {
+        if self.open.as_ref().is_some_and(|(cached, _)| cached == path) {
+            self.open = None;
+        }
+    }
 }
 
 thread_local! {
@@ -93,6 +101,16 @@ impl PdfiumRasterizer {
         self.with_document(|document| {
             u32::try_from(document.pages().len()).map_err(|_| RasterError::Render)
         })
+    }
+}
+
+impl Drop for PdfiumRasterizer {
+    fn drop(&mut self) {
+        let _ = OPEN_DOCUMENT.try_with(|slot| {
+            if let Ok(mut slot) = slot.try_borrow_mut() {
+                slot.evict(&self.pdf);
+            }
+        });
     }
 }
 
@@ -209,5 +227,78 @@ mod tests {
         let error = slot.get_or_open(Path::new("broken.pdf"), |_| Err(RasterError::Render));
         assert!(error.is_err());
         assert_eq!(opens.get(), 2, "a refused open is not a cached document");
+    }
+
+    #[test]
+    fn pdfium_rasterizer_drop_releases_thread_local_document_slot() {
+        struct Handle {
+            version: u32,
+            released: Rc<std::cell::Cell<bool>>,
+        }
+
+        impl Drop for Handle {
+            fn drop(&mut self) {
+                self.released.set(true);
+            }
+        }
+
+        let opens = std::cell::Cell::new(0u32);
+        let mut slot: DocumentSlot<Handle> = DocumentSlot::new();
+        let first_released = Rc::new(std::cell::Cell::new(false));
+        let path = Path::new("report.pdf");
+
+        let first = slot
+            .get_or_open(path, |_| {
+                opens.set(opens.get() + 1);
+                Ok(Handle {
+                    version: opens.get(),
+                    released: Rc::clone(&first_released),
+                })
+            })
+            .expect("initial open");
+        assert_eq!(first.version, 1);
+        let weak = Rc::downgrade(&first);
+        drop(first);
+        assert_eq!(weak.strong_count(), 1, "slot retains the opened handle");
+        assert!(!first_released.get());
+
+        // Evicting a different path leaves the cached document intact.
+        slot.evict(Path::new("other.pdf"));
+        assert_eq!(weak.strong_count(), 1);
+        assert!(!first_released.get());
+
+        // Evicting the matching path drops the cached Rc to 0 and releases the handle.
+        slot.evict(path);
+        assert_eq!(weak.strong_count(), 0);
+        assert!(weak.upgrade().is_none());
+        assert!(first_released.get(), "eviction must drop the cached handle");
+
+        // Reopening the same path after eviction parses fresh content instead of a stale handle.
+        let second_released = Rc::new(std::cell::Cell::new(false));
+        let second = slot
+            .get_or_open(path, |_| {
+                opens.set(opens.get() + 1);
+                Ok(Handle {
+                    version: opens.get(),
+                    released: Rc::clone(&second_released),
+                })
+            })
+            .expect("reopen after evict");
+        assert_eq!(opens.get(), 2);
+        assert_eq!(second.version, 2);
+        drop(second);
+
+        // Dropping a PdfiumRasterizer never panics on an empty or currently borrowed slot.
+        drop(PdfiumRasterizer::new(
+            PathBuf::from("pdfium.dll"),
+            path.to_path_buf(),
+        ));
+        OPEN_DOCUMENT.with(|tls_slot| {
+            let _borrowed = tls_slot.borrow_mut();
+            drop(PdfiumRasterizer::new(
+                PathBuf::from("pdfium.dll"),
+                path.to_path_buf(),
+            ));
+        });
     }
 }
