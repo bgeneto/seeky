@@ -973,3 +973,315 @@ fn classify_misc_declaration(raw_line: &str, trimmed: &str, variant: MiscVariant
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seeky_core::FileClass;
+    use std::path::PathBuf;
+
+    struct Scratch {
+        dir: PathBuf,
+    }
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("seeky-code-test-{}-{label}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("temp dir");
+            Self { dir }
+        }
+
+        fn write(&self, name: &str, content: &str) -> PathBuf {
+            let path = self.dir.join(name);
+            std::fs::write(&path, content).expect("write");
+            path
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn extract_code(path: &std::path::Path) -> ExtractedDocument {
+        let extractor = CodeExtractor;
+        let limits = ExtractLimits::for_format(DocumentFormat::CodeText);
+        let input = ExtractInput {
+            path,
+            format: DocumentFormat::CodeText,
+            class: FileClass::Code,
+        };
+        extractor
+            .extract(&input, &limits, &CancelToken::new())
+            .expect("extracted")
+    }
+
+    fn block_kinds_and_text(doc: &ExtractedDocument) -> Vec<(BlockKind, String)> {
+        let chars: Vec<char> = doc.text.chars().collect();
+        doc.blocks
+            .iter()
+            .map(|b| {
+                let s: String = chars[b.span.start as usize..b.span.end as usize]
+                    .iter()
+                    .collect();
+                (b.kind, s)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn code_extractor_classifies_comments_and_declarations_across_five_families() {
+        let scratch = Scratch::new("five-families");
+
+        // 1. C-like (C++ + header + PHP + Objective-C .m)
+        let cpp = scratch.write(
+            "invoice.cpp",
+            "// Computes invoice totals\n/* Multi-line\n   doc comment */\nclass InvoiceCalculator {\n    double computeTotal(int count) {\n        return count * 10.0;\n    }\n};\n",
+        );
+        let doc = extract_code(&cpp);
+        let items = block_kinds_and_text(&doc);
+        assert_eq!(items[0].0, BlockKind::Paragraph);
+        assert_eq!(items[1].0, BlockKind::Paragraph);
+        assert_eq!(items[2].0, BlockKind::Paragraph);
+        assert_eq!(items[3].0, BlockKind::Heading { level: 1 });
+        assert_eq!(items[4].0, BlockKind::Heading { level: 2 });
+        assert_eq!(items[5].0, BlockKind::Code);
+
+        let header = scratch.write(
+            "math.h",
+            "// Header prototype\ndouble fast_fft(const double* x, int n);\n",
+        );
+        let hdoc = extract_code(&header);
+        assert_eq!(hdoc.blocks[0].kind, BlockKind::Paragraph);
+        assert_eq!(hdoc.blocks[1].kind, BlockKind::Heading { level: 2 });
+
+        let php = scratch.write(
+            "cpf.php",
+            "# Valida CPF\nclass CpfValidator {\nfunction validarCpf($cpf) {\nreturn true;\n}\n}\n",
+        );
+        let pdoc = extract_code(&php);
+        assert_eq!(pdoc.blocks[0].kind, BlockKind::Paragraph);
+        assert_eq!(pdoc.blocks[1].kind, BlockKind::Heading { level: 1 });
+        assert_eq!(pdoc.blocks[2].kind, BlockKind::Heading { level: 2 });
+        assert_eq!(pdoc.blocks[3].kind, BlockKind::Code);
+
+        // 2. Hash/Script (Python + Shell)
+        let py = scratch.write(
+            "etl.py",
+            "# ETL pipeline\nclass DataLoader:\n    \"\"\"\n    Loads CSV records.\n    \"\"\"\n    def load_records(self, path):\n        return []\n",
+        );
+        let pydoc = extract_code(&py);
+        let py_kinds: Vec<BlockKind> = pydoc.blocks.iter().map(|b| b.kind).collect();
+        assert_eq!(
+            py_kinds,
+            vec![
+                BlockKind::Paragraph,
+                BlockKind::Heading { level: 1 },
+                BlockKind::Paragraph,
+                BlockKind::Paragraph,
+                BlockKind::Paragraph,
+                BlockKind::Heading { level: 2 },
+                BlockKind::Code,
+            ]
+        );
+
+        let sh = scratch.write(
+            "deploy.sh",
+            "#!/usr/bin/env bash\n# Deploy helper\nrun_backup() {\n  echo ok\n}\n",
+        );
+        let shdoc = extract_code(&sh);
+        assert_eq!(shdoc.blocks[0].kind, BlockKind::Paragraph);
+        assert_eq!(shdoc.blocks[1].kind, BlockKind::Paragraph);
+        assert_eq!(shdoc.blocks[2].kind, BlockKind::Heading { level: 2 });
+        assert_eq!(shdoc.blocks[3].kind, BlockKind::Code);
+
+        // 4. Dash/SQL/Pascal
+        let sql = scratch.write(
+            "billing.sql",
+            "-- Monthly billing view\nCREATE VIEW monthly_totals AS\nSELECT sum(amount) FROM invoices;\n",
+        );
+        let sqldoc = extract_code(&sql);
+        assert_eq!(sqldoc.blocks[0].kind, BlockKind::Paragraph);
+        assert_eq!(sqldoc.blocks[1].kind, BlockKind::Heading { level: 1 });
+        assert_eq!(sqldoc.blocks[2].kind, BlockKind::Code);
+
+        // 5. Semicolon/Percent/Batch + `.m` heuristic (Objective-C vs MATLAB)
+        let matlab = scratch.write(
+            "signal.m",
+            "% Fourier filter\nfunction y = apply_filter(x)\n  y = fft(x);\nend\n",
+        );
+        let mdoc = extract_code(&matlab);
+        assert_eq!(mdoc.blocks[0].kind, BlockKind::Paragraph);
+        assert_eq!(mdoc.blocks[1].kind, BlockKind::Heading { level: 2 });
+        assert_eq!(mdoc.blocks[2].kind, BlockKind::Code);
+
+        let objc = scratch.write(
+            "widget.m",
+            "#import <Foundation/Foundation.h>\n// Widget controller\n@implementation WidgetController\n- (void)refreshView {\n  return;\n}\n@end\n",
+        );
+        let odoc = extract_code(&objc);
+        assert_eq!(odoc.blocks[0].kind, BlockKind::Code);
+        assert_eq!(odoc.blocks[1].kind, BlockKind::Paragraph);
+        assert_eq!(odoc.blocks[2].kind, BlockKind::Heading { level: 1 });
+        assert_eq!(odoc.blocks[3].kind, BlockKind::Heading { level: 2 });
+
+        let clj = scratch.write(
+            "core.clj",
+            "; Tax rules\n(ns app.tax)\n(defn calc-icms [v]\n  (* v 0.18))\n",
+        );
+        let cljdoc = extract_code(&clj);
+        assert_eq!(cljdoc.blocks[0].kind, BlockKind::Paragraph);
+        assert_eq!(cljdoc.blocks[1].kind, BlockKind::Heading { level: 1 });
+        assert_eq!(cljdoc.blocks[2].kind, BlockKind::Heading { level: 2 });
+        assert_eq!(cljdoc.blocks[3].kind, BlockKind::Code);
+    }
+
+    #[test]
+    fn fortran_fixed_and_free_form_comments_and_subroutines_are_classified() {
+        let scratch = Scratch::new("fortran");
+
+        // Fixed-form .f77: column 1 C / c / * are full-line comments.
+        let f77 = scratch.write(
+            "integral.f77",
+            "C     NUMERICAL INTEGRATION ROUTINE\n*     TRAPEZOIDAL RULE\n      PROGRAM INTEGRAL\n      CALL TRAPZ(A, B)\n      END\n      SUBROUTINE TRAPZ(A, B)\n      REAL A, B\n      END\n",
+        );
+        let doc77 = extract_code(&f77);
+        let kinds77: Vec<BlockKind> = doc77.blocks.iter().map(|b| b.kind).collect();
+        assert_eq!(
+            kinds77,
+            vec![
+                BlockKind::Paragraph,
+                BlockKind::Paragraph,
+                BlockKind::Heading { level: 1 },
+                BlockKind::Code,
+                BlockKind::Code,
+                BlockKind::Heading { level: 2 },
+                BlockKind::Code,
+                BlockKind::Code,
+            ]
+        );
+
+        // Free-form .f90: `!` comments, MODULE, TYPE, PURE FUNCTION.
+        let f90 = scratch.write(
+            "solver.f90",
+            "! Linear algebra module\nmodule linear_solver\n  type :: matrix_t\n    integer :: n\n  end type\n  pure function dot_product_fast(a, b) result(res)\n    res = sum(a * b)\n  end function\nend module\n",
+        );
+        let doc90 = extract_code(&f90);
+        let kinds90: Vec<BlockKind> = doc90.blocks.iter().map(|b| b.kind).collect();
+        assert_eq!(
+            kinds90,
+            vec![
+                BlockKind::Paragraph,
+                BlockKind::Heading { level: 1 },
+                BlockKind::Heading { level: 1 },
+                BlockKind::Code,
+                BlockKind::Code,
+                BlockKind::Heading { level: 2 },
+                BlockKind::Code,
+                BlockKind::Code,
+                BlockKind::Code,
+            ]
+        );
+    }
+
+    #[test]
+    fn code_extractor_preserves_all_text_and_line_locators() {
+        let scratch = Scratch::new("locators");
+        let path = scratch.write(
+            "sample.rs",
+            "// Line 1 comment\n\n\npub fn compute() {\n    let x = 42;\n}\n",
+        );
+        let doc = extract_code(&path);
+        // Exact 1-based physical line numbers despite blank lines 2 and 3.
+        let lines: Vec<Option<Locator>> = doc.blocks.iter().map(|b| b.locator).collect();
+        assert_eq!(
+            lines,
+            vec![
+                Some(Locator::Line { line: 1 }),
+                Some(Locator::Line { line: 4 }),
+                Some(Locator::Line { line: 5 }),
+                Some(Locator::Line { line: 6 }),
+            ]
+        );
+        // Ordered, disjoint, non-empty spans covering all non-whitespace text.
+        let total = doc.char_len();
+        let mut prev = 0u32;
+        for block in &doc.blocks {
+            assert!(block.span.is_within(total));
+            assert!(block.span.start >= prev);
+            assert!(!block.span.is_empty());
+            prev = block.span.end;
+        }
+        assert!(doc.text.contains("let x = 42;"));
+    }
+
+    #[test]
+    fn code_extractor_handles_unterminated_comments_without_panic() {
+        let scratch = Scratch::new("malformed");
+        let cases = [
+            ("unterm.c", "/* never closed\nint x = 1;\n"),
+            ("unterm.py", "\"\"\" never closed\ndef f(): pass\n"),
+            ("unterm.ps1", "<# never closed\nfunction Test {}\n"),
+            ("unterm.hs", "{- never closed\nmodule M where\n"),
+            ("unterm.lua", "--[[ never closed\nfunction f() end\n"),
+            ("unterm.pas", "(* never closed\nprocedure P;\n"),
+            ("unterm.m", "%{\nfunction y = f(x)\n"),
+        ];
+        for (name, content) in cases {
+            let path = scratch.write(name, content);
+            let doc = extract_code(&path);
+            assert!(!doc.blocks.is_empty(), "{name}");
+            assert!(
+                doc.blocks.iter().all(|b| b.kind == BlockKind::Paragraph),
+                "unterminated block comment in {name} stays Paragraph"
+            );
+        }
+    }
+
+    #[test]
+    fn resumed_code_extraction_advances_cleanly() {
+        let scratch = Scratch::new("resume");
+        let path = scratch.write("app.c", "   \r\n\r\n// hi\r\n\r\nint x;\r\n");
+
+        let extractor = CodeExtractor;
+        let mut limits = ExtractLimits {
+            max_chars: 5,
+            ..ExtractLimits::for_format(DocumentFormat::CodeText)
+        };
+        let cancel = CancelToken::new();
+
+        let first = extractor
+            .extract(
+                &ExtractInput {
+                    path: &path,
+                    format: DocumentFormat::CodeText,
+                    class: FileClass::Code,
+                },
+                &limits,
+                &cancel,
+            )
+            .expect("first pass");
+        assert_eq!(first.text, "// hi");
+        assert_eq!(first.blocks[0].kind, BlockKind::Paragraph);
+        assert_eq!(first.blocks[0].locator, Some(Locator::Line { line: 3 }));
+        let next_char = first.partial.coverage.next_char.expect("next_char");
+
+        limits.start_char = next_char;
+        let second = extractor
+            .extract(
+                &ExtractInput {
+                    path: &path,
+                    format: DocumentFormat::CodeText,
+                    class: FileClass::Code,
+                },
+                &limits,
+                &cancel,
+            )
+            .expect("second pass");
+        assert_eq!(second.text, "int x");
+        assert_eq!(second.blocks[0].kind, BlockKind::Code);
+    }
+}

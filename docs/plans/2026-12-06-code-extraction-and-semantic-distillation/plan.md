@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S2.2: add unit, golden, malformed-input, `.m` heuristic, Fortran fixed/free-form, and resumable extraction tests across all 5 code families.
+- **Next:** S3.1: implement `distill_code_embedding_input` and `split_identifiers` in `crates/seeky-extract/src/formats/code.rs` (exported from `seeky_extract`), with property and unit tests.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-extract`
-- **Notes for the next agent:** `CodeExtractor` is wired in `crates/seeky-extract/src/formats/code.rs` and `registry.rs`. All 147+ existing `seeky-extract` tests pass.
+- **Verify before continuing:** `cargo test -p seeky-extract formats::code::`
+- **Notes for the next agent:** Wave 2 (`S2.1`, `S2.2`) is complete. `CodeScanner` and `resolve_code_family` in `crates/seeky-extract/src/formats/code.rs` are ready to be reused by Wave 3's semantic distiller.
 
 ## Context and goal
 
@@ -92,7 +92,7 @@ Seeky already supports 45 source-code extensions as opt-in `FileClass::Code` (`D
 ### Wave 2 — Structured 5-family code extractor (Idea A)
 
 - [x] S2.1 Implement the 5-family lexical scanner (`C-like`, `Hash/Script`, `Fortran`, `Dash/SQL/Pascal`, `Semicolon/Percent/Batch`) and `CodeExtractor` in `crates/seeky-extract/src/formats/code.rs`, wired for `DocumentFormat::CodeText`.
-- [ ] S2.2 Add unit, golden, property, and malformed-input tests across all 5 families (including fixed-form `.f`/`.for`/`.f77` vs free-form `.f90`, multi-line block comments, docstrings, resumable `start_char`, and `Locator::Line` accuracy) and verify the `text` fuzz target covers `CodeExtractor`.
+- [x] S2.2 Add unit, golden, property, and malformed-input tests across all 5 families (including fixed-form `.f`/`.for`/`.f77` vs free-form `.f90`, multi-line block comments, docstrings, resumable `start_char`, and `Locator::Line` accuracy) and verify the `text` fuzz target covers `CodeExtractor`.
 
 **Acceptance:** Every `CodeText` fixture yields ordered, disjoint spans covering 100% of non-whitespace text (SPEC-0008-R1, R5), accurate `Locator::Line`, `BlockKind::Paragraph` for comments/docstrings, `BlockKind::Heading` for declarations, and `BlockKind::Code` for bodies; zero panics on malformed/unterminated comments or strings.
 **Tests:** `code_extractor_classifies_comments_and_declarations_across_five_families`, `fortran_fixed_and_free_form_comments_and_subroutines_are_classified`, `code_extractor_preserves_all_text_and_line_locators`, `code_extractor_handles_unterminated_comments_without_panic`, `resumed_code_extraction_advances_cleanly`.
@@ -170,3 +170,4 @@ Seeky already supports 45 source-code extensions as opt-in `FileClass::Code` (`D
 - 2026-12-06 — agent — `S1.1` landed: ADR-0075 accepted and SPEC-0008 v0.16 amended (Appendix A, Appendix B, R31); next `S1.2`.
 - 2026-12-06 — agent — `S1.2` landed: 50 new opt-in `FileClass::Code` extensions added to `seeky-core` with classification tests; Wave 1 complete, next `S2.1`.
 - 2026-12-06 — agent — `S2.1` landed: 5-family lexical scanner and `CodeExtractor` implemented in `crates/seeky-extract/src/formats/code.rs` and wired in `registry.rs`; next `S2.2`.
+- 2026-12-06 — agent — `S2.2` landed: 5-family classification, Fortran fixed/free-form, `.m` heuristic, line-locator, unterminated-comment, and resumption tests added; Wave 2 complete, next `S3.1`.
