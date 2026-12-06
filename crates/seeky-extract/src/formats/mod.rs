@@ -1,5 +1,6 @@
 //! Format extractor families (SPEC-0008 §4.2, Appendix B).
 
+pub(crate) mod code;
 pub(crate) mod epub;
 pub(crate) mod html;
 pub(crate) mod mail;
@@ -10,6 +11,7 @@ pub(crate) mod rtf;
 pub(crate) mod sheets;
 pub(crate) mod text;
 
+pub(crate) use code::CodeExtractor;
 pub(crate) use epub::EpubExtractor;
 pub(crate) use html::HtmlExtractor;
 pub(crate) use mail::MailExtractor;

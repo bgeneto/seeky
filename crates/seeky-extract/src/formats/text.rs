@@ -29,7 +29,6 @@ impl Extractor for TextExtractor {
             format,
             DocumentFormat::PlainText
                 | DocumentFormat::Log
-                | DocumentFormat::CodeText
                 | DocumentFormat::Csv
                 | DocumentFormat::Json
                 | DocumentFormat::Jsonl
@@ -92,17 +91,17 @@ impl Extractor for TextExtractor {
     }
 }
 
-fn strip_line_ending(raw_line: &str) -> &str {
+pub(crate) fn strip_line_ending(raw_line: &str) -> &str {
     let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
     line.strip_suffix('\r').unwrap_or(line)
 }
 
-fn accepted_chars(before: u32, after: u32) -> u64 {
+pub(crate) fn accepted_chars(before: u32, after: u32) -> u64 {
     let sep = u32::from(before > 0);
     u64::from(after.saturating_sub(before.saturating_add(sep)))
 }
 
-fn partial_line_advance(raw_line: &str, written: &str, accepted: u64) -> u64 {
+pub(crate) fn partial_line_advance(raw_line: &str, written: &str, accepted: u64) -> u64 {
     if accepted == 0 {
         return 0;
     }
