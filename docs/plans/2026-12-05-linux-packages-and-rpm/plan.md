@@ -292,3 +292,6 @@ policy.
 - 2026-12-06 — deepseek-v4.1-flash-fast — ADR-0074 and SPEC-0015 v0.8
   reconcile the site trigger and manual release path (commit `6d5ec09`);
   plan closed as `done`.
+- 2026-12-06 — deepseek-v4.1-flash-fast — corrected SPEC-0015 §5.1 step 7
+  wording so the asset release stays a precondition (commit `b60e57a`); no
+  plan state change.
