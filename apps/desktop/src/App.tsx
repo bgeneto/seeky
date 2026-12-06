@@ -207,12 +207,18 @@ function App({ api }: { api: DesktopApi }) {
 
   // ADR-0073: the tour calibrates the hardware only on a host the engine
   // offers WebGPU for, with the pack installed, and with nothing measured yet.
+  // The measurement is the engine's own answer for this runtime tuple and this
+  // device; a shell that predates the field falls back to the observed events,
+  // which is what the tour used before the engine could say it (SPEC-0014-R105).
+  const measured =
+    settings.diagnostics?.measured_for_current_fingerprint ??
+    webgpuMeasured(settings.diagnostics, settings.benchmarkReport);
   const calibrate = calibrateOffered({
     availableBackends: status?.available_backends,
     webgpuInstalled: (settings.packs ?? []).some(
       (pack) => pack.kind === "webgpu" && pack.installed,
     ),
-    measured: webgpuMeasured(settings.diagnostics, settings.benchmarkReport),
+    measured,
   });
 
   // First run: once the plan shows the search model is missing, the tour

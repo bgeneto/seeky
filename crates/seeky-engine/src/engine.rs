@@ -1929,6 +1929,52 @@ fn webgpu_hardware_vendors(
     }
 }
 
+/// The installed reranker pack, when its manifest is on disk (D-0177).
+fn installed_rerank_dir(state: &Inner) -> Option<PathBuf> {
+    state
+        .rerank_dir
+        .read()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .filter(|dir| dir.join("model.json").is_file())
+}
+
+/// The installed OCR pack, when its manifest is on disk (SPEC-0009-R14).
+///
+/// A debug build may name the pack with `SEEKY_OCR_DIR` instead of the asset set.
+fn installed_ocr_dir(state: &Inner) -> Option<PathBuf> {
+    let installed = state
+        .db_path
+        .parent()
+        .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
+    seeky_infer::dev_ocr_dir_override()
+        .or(installed)
+        .filter(|dir| dir.join("model.json").is_file())
+}
+
+/// Whether a table holds a current-tuple record for a component role this
+/// install serves (ADR-0073 decisions 7 and 9, SPEC-0014-R105).
+///
+/// Two filters, both required: the record must have been measured in the
+/// table's environment — this process's ONNX Runtime build and this device
+/// (SPEC-0012-R5) — and it must belong to a role that is installed, because a
+/// record for a component this host no longer runs is not a measurement of this
+/// host. A table with no environment reads every record, exactly as
+/// `MeasurementTable::record` does; the engine always hands it a scoped one.
+fn measured_for_current_fingerprint_of(table: &MeasurementTable, workloads: &[Workload]) -> bool {
+    if table.records.is_empty() || workloads.is_empty() {
+        return false;
+    }
+    table.records.iter().any(|record| {
+        record.schema_version == seeky_core::MEASUREMENT_SCHEMA_VERSION
+            && workloads.contains(&record.workload)
+            && table
+                .environment
+                .as_ref()
+                .is_none_or(|environment| environment.matches(record))
+    })
+}
+
 /// Split a first-run plan into the CPU set and the WebGPU companion
 /// (ADR-0073 decisions 1 and 4, SPEC-0013-R47).
 ///
@@ -3001,14 +3047,7 @@ impl Engine {
         backend: Backend,
         gpus: &[seeky_core::GpuInfo],
     ) -> seeky_core::ComponentRoutingEntry {
-        let dir = self
-            .inner
-            .rerank_dir
-            .read()
-            .ok()
-            .and_then(|slot| slot.clone())
-            .filter(|dir| dir.join("model.json").is_file());
-        let Some(dir) = dir else {
+        let Some(dir) = installed_rerank_dir(&self.inner) else {
             return not_installed_routing(seeky_core::ComponentRole::Reranking);
         };
         let manifest_key = registry.and_then(|reg| {
@@ -3075,14 +3114,7 @@ impl Engine {
         backend: Backend,
         gpus: &[seeky_core::GpuInfo],
     ) -> seeky_core::ComponentRoutingEntry {
-        let installed_dir = self
-            .inner
-            .db_path
-            .parent()
-            .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
-        let dir = seeky_infer::dev_ocr_dir_override()
-            .or(installed_dir)
-            .filter(|dir| dir.join("model.json").is_file());
+        let dir = installed_ocr_dir(&self.inner);
         let manifest_key = dir.as_deref().and_then(|dir| {
             registry.and_then(|reg| {
                 reg.inspect_manifest(dir, false)
@@ -3169,6 +3201,52 @@ impl Engine {
             Ok(registry) => registry.provider_measurements(),
             Err(_) => MeasurementTable::empty(),
         }
+    }
+
+    /// Whether a measurement for this machine's current runtime tuple already
+    /// exists for an installed component role (ADR-0073 decisions 7 and 9,
+    /// SPEC-0014-R105).
+    ///
+    /// The first-run tour reads this to leave out the `calibrate` step when a
+    /// calibration has already been taken on this device with this ONNX Runtime.
+    /// A record measured under another runtime or on another device is not one
+    /// (SPEC-0012-R5), and no path, model identifier, or device string is
+    /// exposed: the caller sees one boolean.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn measured_for_current_fingerprint(&self) -> bool {
+        measured_for_current_fingerprint_of(
+            &self.provider_measurements(),
+            &self.installed_component_workloads(),
+        )
+    }
+
+    /// The workloads the components installed or loaded right now serve
+    /// (ADR-0073 decision 7).
+    ///
+    /// A role counts as installed when it is loaded, or when its pack is on disk
+    /// and valid: the tour asks before anything has loaded, so a loaded-only
+    /// answer would report "nothing installed" on the very host that just
+    /// downloaded the default set.
+    fn installed_component_workloads(&self) -> Vec<Workload> {
+        let mut workloads = Vec::new();
+        let embedder = self.inner.engine.lock().is_ok_and(|slot| slot.is_some())
+            || text_model_dir(&self.inner).is_ok();
+        if embedder {
+            workloads.push(Workload::Query);
+            workloads.push(Workload::Indexing);
+        }
+        let reranker = self.inner.reranker.read().is_ok_and(|slot| slot.is_some())
+            || installed_rerank_dir(&self.inner).is_some();
+        if reranker && !workloads.contains(&Workload::Query) {
+            workloads.push(Workload::Query);
+        }
+        let ocr =
+            self.inner.ocr.active_identity().is_some() || installed_ocr_dir(&self.inner).is_some();
+        if ocr && !workloads.contains(&Workload::Indexing) {
+            workloads.push(Workload::Indexing);
+        }
+        workloads
     }
 
     /// The effective `providers.*` configuration (SPEC-0012 §4.5).
@@ -7537,6 +7615,108 @@ mod tests {
         let reopened = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
         reopened.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One measurement record for the tuple a test names (SPEC-0012-R5).
+    fn measurement(
+        workload: Workload,
+        ort_version: &str,
+        device_fingerprint: &str,
+    ) -> seeky_core::WorkloadMeasurement {
+        seeky_core::WorkloadMeasurement {
+            schema_version: seeky_core::MEASUREMENT_SCHEMA_VERSION,
+            provider: ProviderId::cpu(),
+            workload,
+            model_revision: "r1".to_string(),
+            variant_id: "int8".to_string(),
+            ort_version: ort_version.to_string(),
+            device_fingerprint: device_fingerprint.to_string(),
+            driver_version: None,
+            metric: seeky_core::WorkloadMetric::QueryLatency {
+                p50_us: 900,
+                p95_us: 1_100,
+            },
+            peak_rss_bytes: None,
+            energy: seeky_core::EnergySample::unavailable(),
+            measured_at_unix_s: 1_700_000_000,
+            spread: None,
+            samples: 0,
+            capped: false,
+        }
+    }
+
+    // SPEC-0014-R105, ADR-0073 decisions 7 and 9: the signal the tour reads is
+    // false until this exact runtime and device has a record for a role the host
+    // runs, and true once one exists.
+    #[test]
+    fn measured_for_current_fingerprint_is_false_until_the_current_tuple_has_a_record() {
+        let current = seeky_core::MeasurementEnvironment::new("1.22.0", "windows-x86_64");
+        let roles = [Workload::Query, Workload::Indexing];
+        assert!(
+            !measured_for_current_fingerprint_of(&MeasurementTable::empty(), &roles),
+            "nothing measured is not measured"
+        );
+
+        // A record taken under another runtime, or on another device, is not a
+        // measurement of this one and is dropped by the table's environment.
+        let stale = MeasurementTable {
+            schema_version: seeky_core::MEASUREMENT_SCHEMA_VERSION,
+            records: vec![measurement(Workload::Query, "1.20.0", "windows-x86_64")],
+            environment: None,
+        };
+        assert!(!measured_for_current_fingerprint_of(
+            &stale.clone().in_environment(current.clone()),
+            &roles
+        ));
+        let other_device = MeasurementTable {
+            records: vec![measurement(Workload::Query, "1.22.0", "linux-x86_64")],
+            ..MeasurementTable::empty()
+        };
+        assert!(!measured_for_current_fingerprint_of(
+            &other_device.in_environment(current.clone()),
+            &roles
+        ));
+
+        // A measurement for a current role, taken in this environment, counts.
+        let fresh = MeasurementTable {
+            records: vec![measurement(Workload::Query, "1.22.0", "windows-x86_64")],
+            ..MeasurementTable::empty()
+        };
+        assert!(measured_for_current_fingerprint_of(
+            &fresh.clone().in_environment(current.clone()),
+            &roles
+        ));
+        assert!(
+            measured_for_current_fingerprint_of(&fresh, &roles),
+            "an unscoped table reads every record, as its own lookup does"
+        );
+
+        // A host that runs no role has nothing to calibrate, and a record for a
+        // workload no installed role serves is not a measurement of this host.
+        assert!(!measured_for_current_fingerprint_of(
+            &fresh.clone().in_environment(current.clone()),
+            &[]
+        ));
+        assert!(
+            !measured_for_current_fingerprint_of(
+                &fresh.clone().in_environment(current.clone()),
+                &[Workload::Indexing]
+            ),
+            "a query record does not measure an indexing-only host"
+        );
+
+        // A superseded schema version is not a measurement either.
+        let superseded = MeasurementTable {
+            records: vec![seeky_core::WorkloadMeasurement {
+                schema_version: 0,
+                ..measurement(Workload::Query, "1.22.0", "windows-x86_64")
+            }],
+            ..MeasurementTable::empty()
+        };
+        assert!(!measured_for_current_fingerprint_of(
+            &superseded.in_environment(current),
+            &roles
+        ));
     }
 
     // SPEC-0012-R65, ADR-0073 decision 10: the status a policy change returns

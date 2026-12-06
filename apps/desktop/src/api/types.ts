@@ -691,6 +691,14 @@ export type ProviderDiagnostics = {
   gpus?: GpuInfo[];
   /** Complete per-role component routing snapshot (SPEC-0012-R62). */
   routing?: ComponentRoutingEntry[];
+  /**
+   * Whether a measurement for this machine's current runtime tuple already
+   * exists for an installed component role (ADR-0073 decisions 7 and 9).
+   *
+   * Additive: absent on an older shell, so the first-run tour treats a missing
+   * value as "not measured". Carries no path, model identifier, or device.
+   */
+  measured_for_current_fingerprint?: boolean;
 };
 
 /** `set_provider_policy` reply. `auto`, `cpu`, or `webgpu`. */

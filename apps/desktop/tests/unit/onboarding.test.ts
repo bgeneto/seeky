@@ -406,14 +406,23 @@ describe("hardware calibration step (ADR-0073)", () => {
       false,
       "no installed WebGPU pack means no calibration",
     );
+    // ADR-0073 decisions 7 and 9, SPEC-0014-R105: the engine answers whether a
+    // measurement for this machine's current runtime tuple exists, and the tour
+    // reads that. The event-based approximation is only the fallback for a
+    // payload that predates the field.
+    const measuredOnThisHost: ProviderDiagnostics = {
+      schema_version: 2,
+      events: [],
+      measured_for_current_fingerprint: true,
+    };
     assert.equal(
       calibrateOffered({
         availableBackends: ["cpu", "webgpu"],
         webgpuInstalled: true,
-        measured: true,
+        measured: measuredOnThisHost.measured_for_current_fingerprint === true,
       }),
       false,
-      "an existing measurement is not repeated",
+      "an existing measurement for the current tuple is not repeated",
     );
     assert.deepEqual(
       onboardingSteps(false),
@@ -421,7 +430,9 @@ describe("hardware calibration step (ADR-0073)", () => {
       "the step is omitted, not disabled",
     );
 
-    const measured: ProviderDiagnostics = {
+    // A measurement event observed from another fingerprint is not a
+    // measurement of this host: the engine says unmeasured, so the step shows.
+    const measuredElsewhere: ProviderDiagnostics = {
       schema_version: 2,
       events: [
         {
@@ -432,8 +443,8 @@ describe("hardware calibration step (ADR-0073)", () => {
               workload: "query",
               model_revision: "r1",
               variant_id: "int8",
-              ort_version: "1.22.0",
-              device_fingerprint: "gpu-1",
+              ort_version: "1.20.0",
+              device_fingerprint: "gpu-from-an-older-driver",
               driver_version: null,
               metric: { query_latency: { p50_us: 900, p95_us: 1100 } },
               peak_rss_bytes: null,
@@ -443,16 +454,38 @@ describe("hardware calibration step (ADR-0073)", () => {
           },
         },
       ],
+      measured_for_current_fingerprint: false,
     };
     assert.equal(
-      webgpuMeasured(measured, null),
+      calibrateOffered({
+        availableBackends: ["cpu", "webgpu"],
+        webgpuInstalled: true,
+        measured: measuredElsewhere.measured_for_current_fingerprint === true,
+      }),
       true,
-      "a recorded WebGPU measurement counts",
+      "the engine's answer wins over an event from another tuple",
+    );
+    assert.equal(
+      webgpuMeasured(measuredElsewhere, null),
+      true,
+      "which is exactly what the event approximation got wrong",
     );
     assert.equal(
       webgpuMeasured({ schema_version: 1, events: [] }, null),
       false,
       "no measurement means the host is unmeasured",
+    );
+    // A payload from a shell that predates the field falls back to the
+    // approximation, so an older bundle keeps the tour it had.
+    const olderPayload: ProviderDiagnostics = {
+      schema_version: 2,
+      events: measuredElsewhere.events,
+    };
+    assert.equal(
+      olderPayload.measured_for_current_fingerprint ??
+        webgpuMeasured(olderPayload, null),
+      true,
+      "a missing field keeps the event approximation",
     );
 
     const calls = mountCalibrate({
