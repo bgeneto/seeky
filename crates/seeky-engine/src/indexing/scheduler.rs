@@ -677,6 +677,13 @@ impl Scheduler {
         let _ = run_cache_sweep(&self.inner, u32::MAX);
     }
 
+    /// Run one idle tick for the semantic lane now (tests, and the seam the
+    /// idle releases are proved through): OCR's idle session release
+    /// (SPEC-0009-R26) and the reranker's idle eviction (SPEC-0007-R59).
+    pub(crate) fn idle_tick_now(&self) -> bool {
+        self.inner.executor.on_idle(Lane::Semantic)
+    }
+
     /// Start a startup or watcher-resume reconcile (SPEC-0007-R27).
     pub(crate) fn start_reconcile(&self, scope: super::ReconcileScope) {
         self.inner.reconcile.spawn(scope);

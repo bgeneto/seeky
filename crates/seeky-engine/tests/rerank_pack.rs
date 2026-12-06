@@ -273,6 +273,62 @@ fn reranker_stays_unloaded_at_startup_and_reloads_after_pressure_release() -> Te
     Ok(())
 }
 
+// SPEC-0007-R59, ADR-0071: the idle tick evicts a reranker nothing has needed
+// for 120 s and leaves one that served a pass inside the window alone. The
+// clock is the engine's own seam, so the test moves time instead of sleeping.
+#[test]
+fn idle_reranker_unloads_after_120s_inactivity() -> TestResult {
+    let test_dir = TestDir::new("rerank-idle-eviction")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus, "doc-0.txt", &format!("{NEEDLE} body"))?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let clock = Arc::new(seeky_engine::indexing::FakeClock::new(1_000));
+    engine.set_clock_for_test(Arc::clone(&clock) as Arc<dyn seeky_engine::indexing::Clock>);
+    // Enabling reranking stamps the last-used instant, as an explicit opt-in
+    // does: the resident model then has a use to measure idleness from.
+    engine.set_reranking_enabled(true)?;
+    engine.index_path(&corpus)?;
+    let mut cache = RerankerCache::new(RerankPackConfig::new(test_dir.join("pack")));
+    let status = cache.ensure(true, &FailingPackLoader);
+    engine.set_reranker_for_test(status.instance());
+
+    // One second before the window nothing is evicted.
+    clock.set(1_000 + 119_000);
+    assert!(
+        !engine.idle_tick_for_test(),
+        "119 s of idleness keeps the model resident"
+    );
+
+    // At the window the tick drops it, and the drop is one-way for that
+    // instance: a second tick finds nothing to release.
+    clock.set(1_000 + 120_000);
+    assert!(
+        engine.idle_tick_for_test(),
+        "120 s of idleness evicts the resident reranker"
+    );
+    assert!(!engine.idle_tick_for_test(), "the eviction is idempotent");
+
+    // A fresh use restarts the window: the model stays for another 119 s and
+    // goes at the window that follows it. The stamp is written before the
+    // instance is installed, because enabling reranking rebuilds the model from
+    // the pack directory and this fixture has none.
+    engine.set_reranking_enabled(true)?;
+    engine.set_reranker_for_test(status.instance());
+    clock.advance(119_000);
+    assert!(
+        !engine.idle_tick_for_test(),
+        "a use inside the window keeps the reloaded model"
+    );
+    clock.advance(1_000);
+    assert!(
+        engine.idle_tick_for_test(),
+        "the reloaded model is evicted once its own window closes"
+    );
+
+    engine.shutdown()?;
+    Ok(())
+}
+
 // SPEC-0010-R45, SPEC-0010-R48, ADR-0071
 #[test]
 fn reranker_lazy_load_never_blocks_instant_or_refined_search() -> TestResult {

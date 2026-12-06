@@ -646,6 +646,14 @@ const NS_PER_MS: i64 = 1_000_000;
 /// How long the semantic lane waits before it retries a failed model load.
 const MODEL_LOAD_RETRY: Duration = Duration::from_secs(30);
 
+/// How long the reranker may sit unused before the idle tick evicts it
+/// (ADR-0071, SPEC-0007-R59).
+///
+/// The window is the spec's 120 s, not a setting: a shorter one would reload the
+/// model between two queries of the same session, a longer one would keep a
+/// cross-encoder's weights resident after the user moved on.
+const RERANKER_IDLE_MS: i64 = 120_000;
+
 /// The analyzer's external inputs, resolved once per search (SPEC-0010-R13 to
 /// R22; WP-4.2).
 ///
@@ -1593,6 +1601,27 @@ impl RerankCostEstimate {
     }
 }
 
+/// Evict the resident reranker once nothing has needed it for
+/// [`RERANKER_IDLE_MS`] (SPEC-0007-R59, ADR-0071).
+///
+/// The stamp is written by every path that hands the model a pass (enabling
+/// reranking, the progressive session, the reranked-only upgrade), so the idle
+/// window measures use, not residency. A stamp of `0` means the model was
+/// installed and never used, which is idle from the first tick: the next rerank
+/// reloads it lazily, and a search already holding its `Arc` is never
+/// interrupted. No release happens while a query is being served.
+fn release_reranker_if_idle(state: &Inner) -> bool {
+    if state.reranker.read().is_ok_and(|slot| slot.is_none()) {
+        return false;
+    }
+    let now_ms = state.clock.read().map_or(0, |clock| clock.now_ms());
+    let last_used_ms = state.reranker_last_used_ms.load(Ordering::Relaxed);
+    if last_used_ms != 0 && now_ms.saturating_sub(last_used_ms) < RERANKER_IDLE_MS {
+        return false;
+    }
+    release_idle_reranker(state)
+}
+
 /// Release a loaded reranker instance under Stage 2 memory pressure or idle
 /// eviction while keeping the pack configured for lazy reload on the next
 /// search (ADR-0071, SPEC-0007-R50).
@@ -2267,6 +2296,15 @@ impl Engine {
                 )
                 .with_memory_gauge(Arc::new(crate::extraction::ProcessMemory))
                 .with_loaded_embedder(loaded_embedder)
+                .with_idle_reranker_evictor({
+                    let state = Arc::clone(&engine_state);
+                    Arc::new(move || {
+                        state
+                            .get()
+                            .and_then(std::sync::Weak::upgrade)
+                            .is_some_and(|inner| release_reranker_if_idle(&inner))
+                    })
+                })
                 .with_reranker_releaser({
                     let state = Arc::clone(&engine_state);
                     Arc::new(move || {
@@ -2578,6 +2616,14 @@ impl Engine {
     #[doc(hidden)]
     pub fn sweep_embedding_cache_for_test(&self) {
         self.inner.scheduler.sweep_cache_now();
+    }
+
+    /// Run one idle tick now, as a drained semantic lane would (SPEC-0009-R26,
+    /// SPEC-0007-R59), so a test proves the idle releases without waiting for
+    /// the poll cadence. Returns whether the tick released anything.
+    #[doc(hidden)]
+    pub fn idle_tick_for_test(&self) -> bool {
+        self.inner.scheduler.idle_tick_now()
     }
 
     /// Install a model and request its generation, as a model swap does

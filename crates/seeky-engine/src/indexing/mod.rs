@@ -438,8 +438,12 @@ pub trait LaneExecutor: Send + Sync {
     }
 
     /// Called by a lane thread when it has no ready work, allowing idle-timeout
-    /// resources such as OCR sessions to unload (SPEC-0009-R26).
-    fn on_idle(&self, _lane: seeky_core::Lane) {}
+    /// resources such as OCR sessions to unload (SPEC-0009-R26) and the idle
+    /// cross-encoder to be evicted (SPEC-0007-R59). Returns whether anything was
+    /// released, so the scheduler's test seam can assert the tick.
+    fn on_idle(&self, _lane: seeky_core::Lane) -> bool {
+        false
+    }
 
     /// Called by a lane thread when `MemoryPressure` parks it, after the
     /// in-flight commit is flushed: release indexing-only inference sessions
