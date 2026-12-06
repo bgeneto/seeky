@@ -4817,7 +4817,7 @@ dependencies = [
 
 [[package]]
 name = "seeky-bench"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "anyhow",
  "seeky-engine",
@@ -4832,7 +4832,7 @@ dependencies = [
 
 [[package]]
 name = "seeky-core"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -4841,7 +4841,7 @@ dependencies = [
 
 [[package]]
 name = "seeky-desktop"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4871,7 +4871,7 @@ dependencies = [
 
 [[package]]
 name = "seeky-engine"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "notify",
  "proptest",
@@ -4893,7 +4893,7 @@ dependencies = [
 
 [[package]]
 name = "seeky-eval"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -4904,7 +4904,7 @@ dependencies = [
 
 [[package]]
 name = "seeky-extract"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "blake3",
  "calamine",
@@ -4920,7 +4920,7 @@ dependencies = [
 
 [[package]]
 name = "seeky-infer"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "half",
  "image",
@@ -4938,7 +4938,7 @@ dependencies = [
 
 [[package]]
 name = "seeky-provision"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "ed25519-dalek",
  "fs4",
@@ -4954,7 +4954,7 @@ dependencies = [
 
 [[package]]
 name = "seeky-publish"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -4965,7 +4965,7 @@ dependencies = [
 
 [[package]]
 name = "seeky-search"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "seeky-core",
  "thiserror 2.0.21",
@@ -4975,7 +4975,7 @@ dependencies = [
 
 [[package]]
 name = "seeky-store"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "blake3",
  "fs4",

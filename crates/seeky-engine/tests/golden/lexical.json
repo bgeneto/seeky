@@ -1,7 +1,7 @@
 {
   "poc_commit": "5943bc61a3354978fe93750af71c1a3a3d16eb44",
   "backend": "lexical-only",
-  "seeky_version": "0.7.2",
+  "seeky_version": "0.7.3",
   "golden_baseline_version": 2,
   "queries": [
     {

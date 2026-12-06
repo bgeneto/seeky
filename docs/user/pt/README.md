@@ -24,12 +24,12 @@ para Windows está disponível apenas em inglês.
 
 ## Estado atual
 
-O Seeky está na versão **0.7.2**, disponível para Windows 10/11 x64 e Linux
+O Seeky está na versão **0.7.3**, disponível para Windows 10/11 x64 e Linux
 x86_64. Alguns fluxos descritos aqui fazem parte do produto aprovado mas ainda
 não existem na compilação atual. Todas as páginas os assinalam como
 **previsto**, em vez de os descrever como funcionalidades disponíveis.
 
-| Área | Compilação atual (0.7.2) | Objetivo 1.0 |
+| Área | Compilação atual (0.7.3) | Objetivo 1.0 |
 |---|---|---|
 | Instalação | Instaladores não assinados para Windows x64 (MSI, NSIS) e Linux x86_64 (AppImage, `.deb`, `.rpm`) | Instaladores assinados para Windows e Linux; o macOS não faz parte do lançamento atual |
 | Pesquisa | Nome, palavras (BM25) e significado quando há um modelo local configurado | Resultados progressivos Instant → Hybrid → Refined |

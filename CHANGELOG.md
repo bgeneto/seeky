@@ -18,6 +18,8 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+## 0.7.3 — 2026-12-06
+
 ### Added
 
 - Global shortcut activation (`Alt+Space` by default, customizable or disableable
