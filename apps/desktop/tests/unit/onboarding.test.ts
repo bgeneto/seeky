@@ -11,10 +11,23 @@ import userEvent from "@testing-library/user-event";
 import { Onboarding } from "../../src/onboarding/Onboarding.tsx";
 import {
   SEARCH_TIPS,
+  calibrateOffered,
+  calibrateView,
   downloadView,
   onboardingDue,
+  onboardingSteps,
+  webgpuMeasured,
   type DownloadView,
+  type OnboardingStep,
 } from "../../src/onboarding/onboarding.ts";
+import type {
+  ComponentRoutingEntry,
+  GpuInfo,
+  ProviderBenchmarkReport,
+  ProviderDiagnostics,
+  ProviderId,
+} from "../../src/api/types.ts";
+import type { MessageKey } from "../../src/i18n/messages.ts";
 import type { FirstRunPlanView } from "../../src/provisioning/first-run.ts";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
@@ -119,7 +132,7 @@ describe("welcome tour", () => {
   function mount(
     download: DownloadView,
     calls: string[],
-    initialStep?: "welcome" | "search" | "download" | "folder",
+    initialStep?: OnboardingStep,
   ) {
     renderLocalized(
       createElement(Onboarding, {
@@ -127,6 +140,9 @@ describe("welcome tour", () => {
         download,
         downloadAvailable: true,
         folderCount: 0,
+        calibrate: false,
+        benchmark: { running: false, report: null, error: null },
+        onCalibrate: () => calls.push("calibrate"),
         onDownload: () => calls.push("download"),
         onAddFolder: () => calls.push("folder"),
         onClose: () => calls.push("close"),
@@ -205,5 +221,385 @@ describe("welcome tour", () => {
     );
     await user.keyboard("{Escape}");
     assert.deepEqual(calls, ["close", "close"]);
+  });
+});
+
+// ADR-0073, plan S6.3: the tour calibrates the machine once the assets are
+// there, between the download and the first folder. Auto-start (D3), but the
+// step is always skippable and never blocks the tour (ADR-0018, P1).
+describe("hardware calibration step (ADR-0073)", () => {
+  afterEach(resetDom);
+
+  const CPU: ProviderId = {
+    kind: "cpu",
+    supplier: "native",
+    device_index: 0,
+  };
+  const WEBGPU: ProviderId = {
+    kind: "webgpu",
+    supplier: "native",
+    device_index: 0,
+  };
+  const RTX_3090: GpuInfo = {
+    vendor: "nvidia",
+    is_discrete: true,
+    device_index: 0,
+    device_name: "NVIDIA GeForce RTX 3090",
+    driver_version: null,
+  };
+  const ROUTING: ComponentRoutingEntry[] = [
+    {
+      role: "query_embedding",
+      status: "active",
+      model_id: "bekko-a8m",
+      variant_id: "int8",
+      provider: CPU,
+      gpu_device: null,
+    },
+    {
+      role: "indexing_embedding",
+      status: "active",
+      model_id: "bekko-a8m",
+      variant_id: "int8",
+      provider: WEBGPU,
+      gpu_device: RTX_3090,
+    },
+    {
+      role: "reranking",
+      status: "disabled",
+      model_id: "hs-rerank-1",
+      variant_id: "int8",
+      provider: null,
+      gpu_device: null,
+    },
+    {
+      role: "ocr",
+      status: "ready",
+      model_id: "ppocrv6-tiny",
+      variant_id: "fp32",
+      provider: CPU,
+      gpu_device: null,
+    },
+  ];
+
+  function report(): ProviderBenchmarkReport {
+    return {
+      winner: "web_gpu",
+      weighted_speedup: 2.1,
+      elapsed_ms: 900,
+      embedder_winners: { query: "cpu", indexing: "web_gpu" },
+      gpu_device: RTX_3090,
+      routing: ROUTING,
+      components: [
+        {
+          component: "embedder",
+          weight: 0.8,
+          cpu: { median_ms: 340, samples: 5, capped: false },
+          webgpu: { median_ms: 160, samples: 5, capped: false },
+          speedup_ratio: 2.1,
+          winner: "web_gpu",
+          model_id: "bekko-a8m",
+        },
+        {
+          component: "ocr",
+          weight: 0.2,
+          cpu: { median_ms: 112, samples: 5, capped: false },
+          webgpu: { median_ms: 112, samples: 5, capped: false },
+          speedup_ratio: 1,
+          winner: "tie",
+          model_id: "ppocrv6-tiny",
+        },
+      ],
+    };
+  }
+
+  const ready: DownloadView = {
+    ready: true,
+    busy: false,
+    received: 0,
+    total: 0,
+    percent: null,
+    errorKey: null,
+  };
+
+  function mountCalibrate(options: {
+    calls?: string[];
+    download?: DownloadView;
+    initialStep?: OnboardingStep;
+    calibrate?: boolean;
+    running?: boolean;
+    report?: ProviderBenchmarkReport | null;
+    error?: MessageKey | null;
+  }) {
+    const calls = options.calls ?? [];
+    renderLocalized(
+      createElement(Onboarding, {
+        initialStep: options.initialStep ?? "calibrate",
+        download: options.download ?? ready,
+        downloadAvailable: true,
+        folderCount: 0,
+        calibrate: options.calibrate ?? true,
+        benchmark: {
+          running: options.running ?? false,
+          report: options.report ?? null,
+          error: options.error ?? null,
+        },
+        onCalibrate: () => calls.push("calibrate"),
+        onDownload: () => calls.push("download"),
+        onAddFolder: () => calls.push("folder"),
+        onClose: () => calls.push("close"),
+      }),
+    );
+    return calls;
+  }
+
+  test("onboarding_inserts_calibrate_step_between_download_and_folder_when_gpu_unmeasured", async () => {
+    assert.deepEqual(
+      onboardingSteps(true),
+      ["welcome", "search", "download", "calibrate", "folder"],
+      "the calibrate step sits between the download and the first folder",
+    );
+    assert.equal(
+      calibrateOffered({
+        availableBackends: ["cpu", "webgpu"],
+        webgpuInstalled: true,
+        measured: false,
+      }),
+      true,
+      "a supported GPU with the pack installed and no measurement calibrates",
+    );
+
+    mountCalibrate({ initialStep: "download" });
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: catalog["search.tour.action.next"] }),
+    );
+    assert.ok(
+      screen.getByText(catalog["search.tour.calibrate.title"]),
+      "the download step leads to calibrate",
+    );
+    await user.click(
+      screen.getByRole("button", { name: catalog["search.tour.action.next"] }),
+    );
+    assert.ok(
+      screen.getByText(catalog["search.tour.folder.title"]),
+      "calibrate leads to the first folder",
+    );
+  });
+
+  test("onboarding_skips_calibrate_step_on_cpu_only_or_already_measured_host", async () => {
+    assert.equal(
+      calibrateOffered({
+        availableBackends: ["cpu"],
+        webgpuInstalled: true,
+        measured: false,
+      }),
+      false,
+      "a CPU-only host has nothing to calibrate",
+    );
+    assert.equal(
+      calibrateOffered({
+        availableBackends: ["cpu", "webgpu"],
+        webgpuInstalled: false,
+        measured: false,
+      }),
+      false,
+      "no installed WebGPU pack means no calibration",
+    );
+    assert.equal(
+      calibrateOffered({
+        availableBackends: ["cpu", "webgpu"],
+        webgpuInstalled: true,
+        measured: true,
+      }),
+      false,
+      "an existing measurement is not repeated",
+    );
+    assert.deepEqual(
+      onboardingSteps(false),
+      ["welcome", "search", "download", "folder"],
+      "the step is omitted, not disabled",
+    );
+
+    const measured: ProviderDiagnostics = {
+      schema_version: 2,
+      events: [
+        {
+          provider_measured: {
+            measurement: {
+              schema_version: 1,
+              provider: WEBGPU,
+              workload: "query",
+              model_revision: "r1",
+              variant_id: "int8",
+              ort_version: "1.22.0",
+              device_fingerprint: "gpu-1",
+              driver_version: null,
+              metric: { query_latency: { p50_us: 900, p95_us: 1100 } },
+              peak_rss_bytes: null,
+              energy: { microjoules_per_item: null },
+              measured_at_unix_s: 1_700_000_000,
+            },
+          },
+        },
+      ],
+    };
+    assert.equal(
+      webgpuMeasured(measured, null),
+      true,
+      "a recorded WebGPU measurement counts",
+    );
+    assert.equal(
+      webgpuMeasured({ schema_version: 1, events: [] }, null),
+      false,
+      "no measurement means the host is unmeasured",
+    );
+
+    const calls = mountCalibrate({
+      calls: [],
+      calibrate: false,
+      initialStep: "download",
+    });
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: catalog["search.tour.action.next"] }),
+    );
+    assert.ok(screen.getByText(catalog["search.tour.folder.title"]));
+    assert.equal(
+      screen.queryByText(catalog["search.tour.calibrate.title"]),
+      null,
+      "a host that skips calibration never sees the step",
+    );
+    assert.deepEqual(calls, [], "and no speed test is started");
+  });
+
+  test("onboarding_calibrate_step_is_skippable_and_displays_per_role_combo", async () => {
+    const base = {
+      step: "calibrate" as const,
+      downloadReady: true,
+      started: false,
+      running: false,
+      report: null,
+      error: null,
+    };
+    assert.equal(calibrateView(base).start, true, "arriving starts the check");
+    assert.equal(calibrateView({ ...base, downloadReady: false }).start, false);
+    assert.equal(calibrateView({ ...base, started: true }).start, false);
+    assert.equal(calibrateView({ ...base, running: true }).start, false);
+    assert.equal(calibrateView({ ...base, report: report() }).start, false);
+    assert.equal(
+      calibrateView({ ...base, error: "settings.benchmark.error" }).start,
+      false,
+      "a failed check is not restarted behind the user's back",
+    );
+
+    // D3: entering the step starts the check by itself, once.
+    const calls = mountCalibrate({ calls: [] });
+    assert.deepEqual(calls, ["calibrate"], "the check starts on entering");
+    assert.ok(
+      screen.getByText(catalog["search.tour.calibrate.starting"]),
+      "the step states that it is starting while the engine reports nothing",
+    );
+    resetDom();
+
+    // The assets are not there yet: the step waits instead of measuring.
+    const unready = mountCalibrate({
+      calls: [],
+      download: { ...ready, ready: false },
+    });
+    assert.deepEqual(
+      unready,
+      [],
+      "an unfinished download never starts a check",
+    );
+    assert.ok(
+      screen.getByText(catalog["search.tour.calibrate.waiting"]),
+      "and the step says what it is waiting for",
+    );
+    assert.ok(
+      screen.getByRole("button", { name: catalog["search.tour.action.next"] }),
+      "the tour is not blocked by the missing download either",
+    );
+    resetDom();
+
+    // Running: one progress indicator, and Skip is offered at all times.
+    mountCalibrate({ running: true });
+    const progress = screen.getByRole("status");
+    assert.equal(
+      progress.textContent,
+      catalog["settings.benchmark.running"],
+      "the check states what it is doing",
+    );
+    assert.ok(
+      progress.querySelector(".spinner"),
+      "and shows a progress indicator",
+    );
+    assert.ok(
+      screen.getByRole("button", {
+        name: catalog["search.tour.calibrate.skip"],
+      }),
+      "Skip (use CPU) is offered while the check runs",
+    );
+    resetDom();
+
+    // Done: the engine's own per-role CPU/GPU combination, no winner claimed.
+    mountCalibrate({ report: report() });
+    assert.ok(screen.getByText(catalog["search.tour.calibrate.summaryTitle"]));
+    assert.ok(
+      screen.getByText(/GPU tested: NVIDIA GeForce RTX 3090 \(GPU #0\)/),
+      "the tested GPU is named",
+    );
+    assert.ok(
+      screen.getByText("Query embedding (bekko-a8m): CPU"),
+      "query embedding runs on the CPU",
+    );
+    assert.ok(
+      screen.getByText(
+        /Indexing embedding \(bekko-a8m\): WebGPU · NVIDIA GeForce RTX 3090/,
+      ),
+      "indexing embedding runs on the GPU",
+    );
+    assert.ok(
+      screen.getByText("Reranking (hs-rerank-1): Disabled"),
+      "a disabled role is stated, not invented",
+    );
+    assert.ok(
+      screen.getByText(/OCR \(ppocrv6-tiny\): CPU · OCR: about the same/),
+      "a tie reads about the same, never as a winner",
+    );
+
+    // Skip advances to the folder step and never closes the tour.
+    const skipped: string[] = [];
+    resetDom();
+    mountCalibrate({ calls: skipped, running: true });
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", {
+        name: catalog["search.tour.calibrate.skip"],
+      }),
+    );
+    assert.ok(
+      screen.getByText(catalog["search.tour.folder.title"]),
+      "Skip goes straight to the first folder",
+    );
+    assert.deepEqual(skipped, [], "Skip starts nothing and closes nothing");
+  });
+
+  test("onboarding_calibrate_failure_states_the_cpu_fallback", () => {
+    mountCalibrate({ error: "settings.benchmark.error" });
+    assert.ok(
+      screen.getByText(catalog["search.tour.calibrate.failed"]),
+      "a failed check states the CPU fallback",
+    );
+    assert.ok(
+      screen.getByRole("button", {
+        name: catalog["search.tour.calibrate.skip"],
+      }),
+      "and the user can still continue",
+    );
+    assert.ok(
+      screen.getByRole("button", { name: catalog["search.tour.action.next"] }),
+      "the tour is never blocked by a failed check",
+    );
   });
 });

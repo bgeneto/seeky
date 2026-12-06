@@ -42,8 +42,10 @@ import {
 import { Onboarding } from "./onboarding/Onboarding.tsx";
 import {
   ONBOARDING_KEY,
+  calibrateOffered,
   downloadView,
   onboardingDue,
+  webgpuMeasured,
   type OnboardingStep,
 } from "./onboarding/onboarding.ts";
 import { PreviewPane } from "./preview/PreviewPane.tsx";
@@ -201,6 +203,16 @@ function App({ api }: { api: DesktopApi }) {
     busy: indexing.firstRun.busy,
     errorKey: indexing.firstRun.errorKey,
     provisioning: indexing.provisioning,
+  });
+
+  // ADR-0073: the tour calibrates the hardware only on a host the engine
+  // offers WebGPU for, with the pack installed, and with nothing measured yet.
+  const calibrate = calibrateOffered({
+    availableBackends: status?.available_backends,
+    webgpuInstalled: (settings.packs ?? []).some(
+      (pack) => pack.kind === "webgpu" && pack.installed,
+    ),
+    measured: webgpuMeasured(settings.diagnostics, settings.benchmarkReport),
   });
 
   // First run: once the plan shows the search model is missing, the tour
@@ -896,6 +908,13 @@ function App({ api }: { api: DesktopApi }) {
           download={download}
           downloadAvailable={indexing.firstRun.plan !== null}
           folderCount={indexing.roots.length}
+          calibrate={calibrate}
+          benchmark={{
+            running: settings.benchmarkRunning,
+            report: settings.benchmarkReport,
+            error: settings.benchmarkError,
+          }}
+          onCalibrate={() => void settingsController.runProviderBenchmark()}
           onDownload={() => void indexingController.applyFirstRun()}
           onAddFolder={() => {
             void addFolder().then((added) => {
