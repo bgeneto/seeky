@@ -2214,9 +2214,17 @@ impl Engine {
                 config,
                 Arc::new(crate::indexing::PdfiumPages::new(config_pdfium.clone())),
                 Arc::new(crate::indexing::SystemClock),
-                Arc::new(crate::indexing::CeilingPressure::new(
+                Arc::new(crate::indexing::CeilingPressure::dynamic(
                     Arc::new(crate::extraction::ProcessMemory),
-                    governor.ceilings().effective_memory_ceiling(),
+                    // The governor's dynamic host-RAM ceiling, the same helper
+                    // the indexing lanes size their windows with (ADR-0071,
+                    // SPEC-0009-R26): read on every check, so the step stops at
+                    // the ceiling in force instead of a value captured before
+                    // the first memory observation.
+                    {
+                        let governor = governor.clone();
+                        Arc::new(move || governor.effective_memory_ceiling_bytes())
+                    },
                 )),
                 Arc::new({
                     let governor = governor.clone();

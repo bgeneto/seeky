@@ -100,20 +100,33 @@ impl OcrRasterizers for PdfiumPages {
 /// today's behaviour instead of fabricating pressure.
 pub struct CeilingPressure<G: super::MemoryGauge> {
     used: Arc<G>,
-    ceiling: u64,
+    /// Read on every check, so the dynamic host-RAM ceiling the governor
+    /// recomputes as it observes the host applies here too (ADR-0071). A fixed
+    /// ceiling is the degenerate case: a closure that always answers the same.
+    ceiling: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
 impl<G: super::MemoryGauge> CeilingPressure<G> {
-    /// A signal over one gauge and the governor's ceiling.
+    /// A signal over one gauge and a fixed ceiling.
     #[must_use]
     pub fn new(used: Arc<G>, ceiling: u64) -> Self {
+        Self {
+            used,
+            ceiling: Arc::new(move || ceiling),
+        }
+    }
+
+    /// A signal over one gauge and the ceiling a closure reports right now.
+    #[must_use]
+    pub fn dynamic(used: Arc<G>, ceiling: Arc<dyn Fn() -> u64 + Send + Sync>) -> Self {
         Self { used, ceiling }
     }
 }
 
 impl<G: super::MemoryGauge> OcrMemorySignal for CeilingPressure<G> {
     fn under_pressure(&self) -> bool {
-        self.ceiling > 0 && self.used.used_bytes() > self.ceiling
+        let ceiling = (self.ceiling)();
+        ceiling > 0 && self.used.used_bytes() > ceiling
     }
 }
 
@@ -941,6 +954,49 @@ mod tests {
         fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
             Ok(())
         }
+    }
+
+    /// A memory gauge that reports one fixed number of resident bytes.
+    struct FixedUsed(u64);
+    impl crate::indexing::MemoryGauge for FixedUsed {
+        fn used_bytes(&self) -> u64 {
+            self.0
+        }
+    }
+
+    // SPEC-0009-R26, ADR-0071, plan S4.4: the step's pressure signal reads the
+    // ceiling on every check, so the governor's dynamic host-RAM ceiling applies
+    // instead of a value captured once (the 1.75 GB floor forever).
+    #[test]
+    fn ocr_ceiling_pressure_reads_the_dynamic_ceiling() {
+        let ceiling = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let pressure = CeilingPressure::dynamic(Arc::new(FixedUsed(3_000_000_000)), {
+            let ceiling = Arc::clone(&ceiling);
+            Arc::new(move || ceiling.load(Ordering::SeqCst))
+        });
+        assert!(
+            !pressure.under_pressure(),
+            "an unknown ceiling never presses"
+        );
+        ceiling.store(4_000_000_000, Ordering::SeqCst);
+        assert!(
+            !pressure.under_pressure(),
+            "3 GB resident is below a 4 GB ceiling"
+        );
+        ceiling.store(2_000_000_000, Ordering::SeqCst);
+        assert!(
+            pressure.under_pressure(),
+            "the same resident set presses once the ceiling drops below it"
+        );
+
+        // The fixed form is the degenerate case: the ADR-0064 floor.
+        let floor = CeilingPressure::new(Arc::new(FixedUsed(2_000_000_000)), 1_750_000_000);
+        assert!(
+            floor.under_pressure(),
+            "2 GB resident exceeds the 1.75 GB floor"
+        );
+        let under = CeilingPressure::new(Arc::new(FixedUsed(1_000_000_000)), 1_750_000_000);
+        assert!(!under.under_pressure());
     }
 
     // SPEC-0009-R26, ADR-0064: the lane holds the only strong reference to the
