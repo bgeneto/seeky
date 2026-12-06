@@ -317,6 +317,7 @@ impl SearchTarget for EngineTarget<'_> {
 
     fn evict_query_cache(&self) {
         self.engine.clear_query_cache();
+        self.engine.clear_rerank_cache_for_test();
     }
 }
 

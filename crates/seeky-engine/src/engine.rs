@@ -573,6 +573,9 @@ struct Inner {
     ocr: Arc<crate::indexing::OcrLane>,
     /// Whether OCR is enabled (`ocr.enabled`, default on per ADR-0049).
     ocr_enabled: AtomicBool,
+    /// Harness-supplied OCR pack override (`Engine::set_ocr_pack_for_test`),
+    /// checked before `SEEKY_OCR_DIR` (debug only) and `InstalledAssets`.
+    ocr_dir: RwLock<Option<PathBuf>>,
 }
 
 /// Bounded process-local LRU of query embeddings (SPEC-0002 §10.5.6).
@@ -980,11 +983,15 @@ fn ocr_engine_factory(state: &Arc<Inner>) -> crate::indexing::OcrEngineFactory {
 fn build_installed_ocr_engine(
     state: &Arc<Inner>,
 ) -> Result<Option<Arc<dyn seeky_core::OcrEngine>>> {
+    let override_dir = state.ocr_dir.read().ok().and_then(|slot| slot.clone());
     let installed_dir = state
         .db_path
         .parent()
         .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
-    let Some(dir) = seeky_infer::dev_ocr_dir_override().or(installed_dir) else {
+    let Some(dir) = override_dir
+        .or_else(seeky_infer::dev_ocr_dir_override)
+        .or(installed_dir)
+    else {
         return Ok(None);
     };
     let registry = provider_registry(state)?;
@@ -1963,11 +1970,13 @@ fn installed_rerank_dir(state: &Inner) -> Option<PathBuf> {
 ///
 /// A debug build may name the pack with `SEEKY_OCR_DIR` instead of the asset set.
 fn installed_ocr_dir(state: &Inner) -> Option<PathBuf> {
+    let override_dir = state.ocr_dir.read().ok().and_then(|slot| slot.clone());
     let installed = state
         .db_path
         .parent()
         .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
-    seeky_infer::dev_ocr_dir_override()
+    override_dir
+        .or_else(seeky_infer::dev_ocr_dir_override)
         .or(installed)
         .filter(|dir| dir.join("model.json").is_file())
 }
@@ -2596,6 +2605,7 @@ impl Engine {
             model_load_last_failure,
             ocr,
             ocr_enabled: AtomicBool::new(ocr_enabled),
+            ocr_dir: RwLock::new(None),
         });
         let _ = engine_state.set(Arc::downgrade(&inner));
         // Start scheduler lanes only after `engine_state` is bound so the
@@ -3370,12 +3380,15 @@ impl Engine {
             .ok()
             .and_then(|slot| slot.clone());
         let ocr_dir = if self.ocr_enabled() {
+            let override_dir = self.inner.ocr_dir.read().ok().and_then(|slot| slot.clone());
             let installed_dir = self
                 .inner
                 .db_path
                 .parent()
                 .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
-            seeky_infer::dev_ocr_dir_override().or(installed_dir)
+            override_dir
+                .or_else(seeky_infer::dev_ocr_dir_override)
+                .or(installed_dir)
         } else {
             None
         };
@@ -4922,6 +4935,12 @@ impl Engine {
         }
     }
 
+    /// Drop every cached reranker score; hidden, for benchmark cold-cache runs.
+    #[doc(hidden)]
+    pub fn clear_rerank_cache_for_test(&self) {
+        self.inner.rerank_cache.clear();
+    }
+
     /// Number of cached query embeddings; hidden, for tests and diagnostics.
     #[doc(hidden)]
     #[must_use]
@@ -5019,6 +5038,9 @@ impl Engine {
     /// ordering; `None` removes the installed instance.
     #[doc(hidden)]
     pub fn set_reranker_pack_for_test(&self, dir: Option<PathBuf>) {
+        if let Ok(mut slot) = self.inner.rerank_dir.write() {
+            *slot = dir.clone();
+        }
         match dir {
             Some(dir) => {
                 install_reranker_pack(&self.inner, crate::rerank::RerankPackConfig::new(dir));
@@ -5028,6 +5050,31 @@ impl Engine {
                     *slot = None;
                 }
             }
+        }
+    }
+
+    /// Register a provisioned OCR pack directory and reload the OCR engine
+    /// (SPEC-0009-R14).
+    ///
+    /// Hidden: internal tooling (`seeky-bench`) builds the engine in release,
+    /// where `SEEKY_OCR_DIR` is ignored, so it names the pack here instead.
+    /// `None` clears the registered override and releases any loaded OCR
+    /// engine.
+    ///
+    /// # Errors
+    ///
+    /// A typed runtime or manifest failure when the named pack cannot load.
+    #[doc(hidden)]
+    pub fn set_ocr_pack_for_test(&self, dir: Option<PathBuf>) -> Result<bool> {
+        let has_dir = dir.is_some();
+        if let Ok(mut slot) = self.inner.ocr_dir.write() {
+            *slot = dir;
+        }
+        if has_dir {
+            self.load_installed_ocr_inner(true)
+        } else {
+            self.inner.ocr.release_now();
+            Ok(false)
         }
     }
 
@@ -8263,5 +8310,79 @@ mod tests {
         assert_eq!(engine.inner.rerank_cost.get(), None);
         engine.shutdown().expect("shutdown");
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn set_reranker_pack_for_test_populates_rerank_dir_for_routing_and_benchmark() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        let dir = scratch_dir("reranker-pack-for-test");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        engine.set_reranking_enabled(true).unwrap();
+
+        let pack = dir.join("rerank-pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("model.json"), "{}").unwrap();
+
+        engine.set_reranker_pack_for_test(Some(pack.clone()));
+        assert_eq!(installed_rerank_dir(&engine.inner), Some(pack));
+        let routing = engine.component_routing();
+        assert_eq!(routing[2].role, seeky_core::ComponentRole::Reranking);
+        assert_eq!(routing[2].status, seeky_core::ComponentStatus::Ready);
+
+        engine.set_reranker_pack_for_test(None);
+        assert_eq!(installed_rerank_dir(&engine.inner), None);
+        let routing_after = engine.component_routing();
+        assert_eq!(
+            routing_after[2].status,
+            seeky_core::ComponentStatus::NotInstalled
+        );
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_ocr_pack_for_test_registers_ocr_dir_without_debug_env_override() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        let dir = scratch_dir("ocr-pack-for-test");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        engine.set_ocr_enabled(true).unwrap();
+
+        let pack = dir.join("ocr-pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("model.json"), "{}").unwrap();
+
+        // Loading the placeholder manifest fails, but the override directory is
+        // persisted before loading so routing and benchmark_providers see it
+        // even in release builds where `SEEKY_OCR_DIR` is ignored.
+        let _ = engine.set_ocr_pack_for_test(Some(pack.clone()));
+        assert_eq!(installed_ocr_dir(&engine.inner), Some(pack));
+        let routing = engine.component_routing();
+        assert_eq!(routing[3].role, seeky_core::ComponentRole::Ocr);
+        assert_eq!(routing[3].status, seeky_core::ComponentStatus::Ready);
+
+        assert!(!engine.set_ocr_pack_for_test(None).expect("clear ocr pack"));
+        assert!(engine.inner.ocr_dir.read().expect("ocr_dir").is_none());
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

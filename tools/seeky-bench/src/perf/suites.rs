@@ -619,4 +619,72 @@ mod tests {
         assert_eq!(samples.missing, 6);
         assert!(samples.stages_ms.is_empty());
     }
+
+    #[test]
+    fn perf_cold_query_cache_evicts_rerank_cache_between_runs() {
+        // SPEC-0003-R25: `--stage reranked --query-cache cold` must evict both
+        // query-embedding and reranker score caches before every execution so
+        // repeated queries measure uncached cross-encoder work instead of 0 ms
+        // LRU hits.
+        #[derive(Default)]
+        struct RerankCachingTarget {
+            clock: FakeClock,
+            query_cached: AtomicBool,
+            rerank_cached: AtomicBool,
+            evictions: AtomicU64,
+        }
+
+        impl SearchTarget for RerankCachingTarget {
+            fn run_query(&self, query: &str, clock: &dyn Clock) -> Result<Option<u64>> {
+                Ok(self
+                    .run_query_detailed(query, clock)?
+                    .map(|execution| execution.finished_ns))
+            }
+
+            fn run_query_detailed(
+                &self,
+                _query: &str,
+                clock: &dyn Clock,
+            ) -> Result<Option<QueryExecution>> {
+                let query_hit = self.query_cached.swap(true, Ordering::SeqCst);
+                let rerank_hit = self.rerank_cached.swap(true, Ordering::SeqCst);
+                let embed_ns = if query_hit { 0 } else { 4 * MS };
+                let rerank_ns = if rerank_hit { 0 } else { 12 * MS };
+                self.clock.advance(embed_ns + rerank_ns);
+                Ok(Some(QueryExecution {
+                    finished_ns: clock.now_ns(),
+                    stages: vec![StageSample {
+                        stage: SearchStage::Rerank,
+                        duration_ns: rerank_ns,
+                    }],
+                    query_embedding_ns: Some(embed_ns),
+                }))
+            }
+
+            fn evict_query_cache(&self) {
+                self.query_cached.store(false, Ordering::SeqCst);
+                self.rerank_cached.store(false, Ordering::SeqCst);
+                self.evictions.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let target = RerankCachingTarget::default();
+        let warm = measure_search_with(&target.clock, &target, &plan(2, 2), QueryCacheMode::Warm)
+            .expect("warm");
+        assert!(warm.stages_ms["rerank"].iter().all(|ms| *ms == 0.0));
+        assert_eq!(target.evictions.load(Ordering::SeqCst), 0);
+
+        target.query_cached.store(false, Ordering::SeqCst);
+        target.rerank_cached.store(false, Ordering::SeqCst);
+        let cold = measure_search_with(&target.clock, &target, &plan(2, 2), QueryCacheMode::Cold)
+            .expect("cold");
+        assert_eq!(target.evictions.load(Ordering::SeqCst), 6);
+        assert_eq!(cold.stages_ms["rerank"].len(), 4);
+        for ms in &cold.stages_ms["rerank"] {
+            assert!((ms - 12.0).abs() < f64::EPSILON, "{ms}");
+        }
+        for ms in &cold.samples_ms {
+            assert!((ms - 16.0).abs() < f64::EPSILON, "{ms}");
+        }
+    }
 }

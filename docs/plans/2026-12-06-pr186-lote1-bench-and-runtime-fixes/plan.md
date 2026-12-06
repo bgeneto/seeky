@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** Implementing Waves 1 and 2 (`S1.1`–`S1.2`, `S2.1`–`S2.5`) across disjoint crate paths in parallel.
+- **Next:** `S2.1`: remove mutable `self.caps` clamp from `OrtTextEmbedder::recommended_indexing_batch()`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -84,8 +84,8 @@ The post-merge audit of PR #186 (`b04b8c9`) in [`docs/audits/2026-12-06-audit-pr
 
 ### Wave 1 — Unblock `seeky-bench` in `--release` (`C1`, `C2`, `A1`, `A2`)
 
-- [ ] S1.1 Persist `Inner.rerank_dir` in `Engine::set_reranker_pack_for_test` and add `Engine::set_ocr_pack_for_test` (backed by `Inner.ocr_dir`), wired through `installed_ocr_dir`, `build_installed_ocr_engine`, `benchmark_providers`, and `tools/seeky-bench/src/engine.rs` (`BenchInputs::register_ocr_pack`).
-- [ ] S1.2 Clear `Engine.rerank_cache` in `--query-cache cold` (`Engine::clear_rerank_cache_for_test` + `tools/seeky-bench/src/perf.rs`), and resolve `seeky-bench ocr --backend auto` through `seeky-engine` measurements/benchmarking (`tools/seeky-bench/src/ocr.rs`, `crates/seeky-engine/src/indexing/ocr_benchmark.rs`).
+- [x] S1.1 Persist `Inner.rerank_dir` in `Engine::set_reranker_pack_for_test` and add `Engine::set_ocr_pack_for_test` (backed by `Inner.ocr_dir`), wired through `installed_ocr_dir`, `build_installed_ocr_engine`, `benchmark_providers`, and `tools/seeky-bench/src/engine.rs` (`BenchInputs::register_ocr_pack`).
+- [x] S1.2 Clear `Engine.rerank_cache` in `--query-cache cold` (`Engine::clear_rerank_cache_for_test` + `tools/seeky-bench/src/perf.rs`), and resolve `seeky-bench ocr --backend auto` through `seeky-engine` measurements/benchmarking (`tools/seeky-bench/src/ocr.rs`, `crates/seeky-engine/src/indexing/ocr_benchmark.rs`).
 
 **Acceptance:** Even without `cfg!(debug_assertions)` (`--release`), `EngineAdapter` registers both `SEEKY_RERANK_DIR` and `SEEKY_OCR_DIR` so `benchmark_providers()` sees both packs, `config_snapshot()` reports non-null providers for `reranking` and `ocr`, `--query-cache cold` evicts `rerank_cache` before every execution, and `seeky-bench ocr --backend auto` resolves via `MeasurementTable` instead of hardcoding CPU.
 **Tests:**
@@ -151,3 +151,4 @@ None yet.
 
 - 2026-12-06 — antigravity — draft plan written from Batch 1 (Lote 1) of [`docs/audits/2026-12-06-audit-pr186-performance-auto-storage-bench.md`](../../audits/2026-12-06-audit-pr186-performance-auto-storage-bench.md) covering `C1`, `C2`, `A1`, `A2`, `A7`, `A8`, `A9`, `A10`, `A11`.
 - 2026-12-06 — maintainer — plan approved; started by antigravity on `plan/2026-12-06-pr186-lote1-bench-and-runtime-fixes`.
+- 2026-12-06 — antigravity — `S1.1` & `S1.2` done: release `seeky-bench` registers `SEEKY_RERANK_DIR` + `SEEKY_OCR_DIR` into `Inner.rerank_dir`/`Inner.ocr_dir`, `--query-cache cold` evicts `rerank_cache`, and `ocr --backend auto` resolves via `MeasurementTable`.
