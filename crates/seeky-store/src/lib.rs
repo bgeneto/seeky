@@ -57,7 +57,10 @@ pub use filename_challenger::{
     Fts5FilenameBuilder, Fts5FilenameIndex, TrigramFilenameBuilder, TrigramFilenameIndex,
     filename_query_terms, fold,
 };
-pub use flat_vector::{FLAT_INT8_MMAP, FORMAT_VERSION, FlatInt8MmapVectorWriter, build_component};
+pub use flat_vector::{
+    FLAT_INT8_MMAP, FORMAT_VERSION, FlatInt8MmapVectorWriter, build_component,
+    cached_snapshot_directories,
+};
 pub use history::{
     HISTORY_ENABLED_KEY, RecordedHistory, SEARCH_HISTORY_MAX_AGE, SEARCH_HISTORY_MAX_ENTRIES,
     StoredHistoryRow, canonical_history_filter, clear_history, clear_history_test_hooks,

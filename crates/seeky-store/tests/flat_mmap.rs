@@ -555,3 +555,99 @@ fn flat_int8_mmap_deleted_units_are_absent_after_commit() -> Result<(), Box<dyn 
     drop(store);
     Ok(())
 }
+
+// SPEC-0006-R37/R43: garbage collection removes a retired generation's
+// component directory even when a search already cached its mappings. On
+// Windows an open `Mmap` blocks the unlink with `PermissionDenied`, so the
+// process-wide snapshot cache is invalidated before the directory is removed.
+#[test]
+fn collect_garbage_deletes_cached_mmap_generation_on_windows()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (test_dir, store, units) = seed_flat(8, 2)?;
+    let active = |store: &Store| {
+        store
+            .generation_status()
+            .expect("status")
+            .into_iter()
+            .find(|status| status.channel.0 == "text")
+            .and_then(|status| status.active)
+            .expect("an active generation")
+    };
+    let first = active(&store);
+    // One search maps the component; dropping the snapshot leaves only the
+    // process-wide cache holding the mappings.
+    {
+        let snapshot = store.read()?;
+        let index = snapshot.vector(Modality::Text)?.expect("flat");
+        let values = vector(999, 8);
+        let query = QueryVector {
+            space_key: &index.space().space_key,
+            values: &values,
+        };
+        assert_eq!(index.search(&query, UnitFilter::All, 2)?.len(), 2);
+    }
+    let retired_location: String = raw(&test_dir).query_row(
+        "SELECT i.location FROM index_instances i
+         JOIN generation_components gc ON gc.instance_id = i.id
+         WHERE gc.generation_id = ?1 AND i.kind = 'vector' AND i.location != 'sqlite'",
+        [first.0],
+        |row| row.get(0),
+    )?;
+    let retired_dir = test_dir.data_dir().join("index").join(&retired_location);
+    assert!(retired_dir.is_dir(), "the retired component exists");
+
+    // A second generation in its own space retires the first on promotion.
+    store.ensure_text_generation(flat_recipe(12))?;
+    let building = store
+        .generation_status()?
+        .into_iter()
+        .find(|status| status.channel.0 == "text")
+        .and_then(|status| status.building)
+        .expect("a building generation");
+    let entries = units
+        .iter()
+        .map(|(unit, _)| {
+            embedded(
+                UnitRef::Passage(*unit),
+                &format!("{unit:?}"),
+                vector(unit.0 as usize, 12),
+            )
+        })
+        .collect();
+    store
+        .writer()
+        .submit(WriteCommand::CommitEmbeddings {
+            generation: building,
+            entries,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    store
+        .writer()
+        .submit(WriteCommand::Promote(building))?
+        .wait()?;
+    store
+        .writer()
+        .submit(WriteCommand::CollectGarbage)?
+        .wait()?;
+
+    assert_eq!(active(&store), building, "the new generation serves");
+    assert!(
+        !retired_dir.exists(),
+        "the retired component directory is deleted even though its mappings were cached: {}",
+        retired_dir.display()
+    );
+    // The mappings a search cached must be gone with it: a leftover handle
+    // keeps the swept segment files allocated on Windows even after their
+    // names disappear, which is what made the leak invisible in file listings.
+    let cached = seeky_store::cached_snapshot_directories()
+        .into_iter()
+        .filter(|directory| directory == &retired_dir)
+        .count();
+    assert_eq!(
+        cached, 0,
+        "the collected component's cached mappings are released"
+    );
+    store.shutdown()?;
+    Ok(())
+}

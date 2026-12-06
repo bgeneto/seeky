@@ -952,6 +952,7 @@ pub(crate) fn collect_garbage(
     // collected generations (SPEC-0006-R37).
     for (id, directory, instances) in &validated {
         if directory.exists() {
+            crate::flat_vector::invalidate_snapshot_cache(directory);
             freed = freed.saturating_add(directory_bytes(directory));
             std::fs::remove_dir_all(directory).map_err(|error| StoreError::Io(error.kind()))?;
             // Fault injection for the crash test: the directory is gone and the
@@ -1032,6 +1033,10 @@ pub(crate) fn collect_garbage(
         if let Some(path) = external_path
             && path.exists()
         {
+            // Release the mappings a reader cached for this component before
+            // it is unlinked; an open mapping delays reclamation on Windows
+            // and fails the unlink outright where delete sharing is refused.
+            crate::flat_vector::invalidate_snapshot_cache(path);
             freed = freed.saturating_add(directory_bytes(path));
             std::fs::remove_dir_all(path).map_err(|error| StoreError::Io(error.kind()))?;
         }
@@ -1068,6 +1073,7 @@ pub(crate) fn collect_garbage(
             let relative = format!("components/{name}");
             let path = safe_index_path(index_dir, &relative)?;
             if path.exists() {
+                crate::flat_vector::invalidate_snapshot_cache(&path);
                 freed = freed.saturating_add(directory_bytes(&path));
                 std::fs::remove_dir_all(&path).map_err(|error| StoreError::Io(error.kind()))?;
             }
@@ -1092,6 +1098,7 @@ pub(crate) fn collect_garbage(
                 .optional()
                 .map_err(sqlite_to_store_error)?;
             if id.is_none() && path.exists() {
+                crate::flat_vector::invalidate_snapshot_cache(&path);
                 freed = freed.saturating_add(directory_bytes(&path));
                 std::fs::remove_dir_all(&path).map_err(|error| StoreError::Io(error.kind()))?;
             }

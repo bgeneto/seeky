@@ -443,6 +443,20 @@ pub(crate) fn clear_snapshot_cache() {
     }
 }
 
+/// The component directories whose mappings the snapshot cache still holds.
+///
+/// Diagnostics and test seam: a directory listed here keeps its payload files
+/// mapped after the last read snapshot is dropped, which delays reclamation of
+/// a swept or collected component (SPEC-0006-R37, R43).
+#[doc(hidden)]
+#[must_use]
+pub fn cached_snapshot_directories() -> Vec<PathBuf> {
+    snapshot_cache()
+        .lock()
+        .map(|cache| cache.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
 /// The `flat-int8-mmap` vector index.
 pub struct FlatInt8MmapIndex {
     space: VectorSpace,
@@ -1257,6 +1271,12 @@ impl FlatInt8MmapWriter {
         write_manifest(&self.directory, &self.manifest)?;
         // The manifest is durable before any payload is unlinked; a crash leaves
         // only unreferenced files, which the next writer open sweeps.
+        //
+        // The cached snapshot maps the segments this commit retired, and an open
+        // mapping keeps them from being reclaimed on Windows, so it is dropped
+        // first: live readers hold their own `Arc`, and the next reader rebuilds
+        // from the new manifest.
+        invalidate_snapshot_cache(&self.directory);
         self.sweep_unreferenced();
         Ok(())
     }
