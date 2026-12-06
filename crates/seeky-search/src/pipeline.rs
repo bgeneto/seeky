@@ -1588,6 +1588,16 @@ fn run_reranked_stage(
                 Some(scored_pairs),
                 report.duration_ns,
             );
+            // SPEC-0002 §10.4.4: a v2 update's telemetry covers the stages the
+            // emission executed. The reranked emission runs these three, so the
+            // benchmark's reranked arm can report where its latency goes.
+            stage_log.record(
+                Emission::Reranked,
+                SearchStage::Rerank,
+                report.duration_ns,
+                Some(report.selected),
+                scored_pairs,
+            );
             let scores = report.scores;
             reranked_passages = Some(scores.keys().copied().collect());
             for (context, score) in &mut survivors {
@@ -1620,6 +1630,7 @@ fn run_reranked_stage(
                 &survivors,
                 &depths,
             );
+            let reaggregate_ns = retrieve::elapsed_ns(started);
             record_event(
                 &mut events,
                 Emission::Reranked,
@@ -1627,7 +1638,14 @@ fn run_reranked_stage(
                 switch_for(ranking.document.enabled),
                 Some(reaggregation.documents.len()),
                 Some(reaggregation.documents.len()),
-                retrieve::elapsed_ns(started),
+                reaggregate_ns,
+            );
+            stage_log.record(
+                Emission::Reranked,
+                SearchStage::Reaggregate,
+                reaggregate_ns,
+                Some(reaggregation.documents.len()),
+                reaggregation.documents.len(),
             );
             // Diversify runs again for the reranked emission (§5.5).
             retrieve::poll(cancel)?;
@@ -1650,6 +1668,7 @@ fn run_reranked_stage(
                 &ranking.diversity,
             )
             .documents;
+            let diversify_ns = retrieve::elapsed_ns(started);
             record_event(
                 &mut events,
                 Emission::Reranked,
@@ -1657,7 +1676,14 @@ fn run_reranked_stage(
                 switch_for(ranking.diversity.enabled),
                 Some(diversity_in),
                 Some(reranked_documents.len()),
-                retrieve::elapsed_ns(started),
+                diversify_ns,
+            );
+            stage_log.record(
+                Emission::Reranked,
+                SearchStage::Diversify,
+                diversify_ns,
+                Some(diversity_in),
+                reranked_documents.len(),
             );
             // The reranked ordering replaces the refined one: survivors follow
             // the document order and each document's passage order.

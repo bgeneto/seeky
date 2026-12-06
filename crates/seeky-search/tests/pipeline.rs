@@ -3499,3 +3499,99 @@ fn reranked_emission_reuses_refined_snippets_for_unchanged_hits() {
         );
     }
 }
+
+/// SPEC-0002 §10.4.4, R5: the reranked emission's telemetry covers the stages
+/// that emission executes — `Rerank`, `Reaggregate`, `Diversify` — in canonical
+/// order, so a benchmark can report where the reranked latency goes instead of
+/// only the total.
+#[test]
+fn reranked_emission_reports_its_own_stages_in_telemetry() {
+    use seeky_core::SearchStage;
+
+    let store = small_store();
+    let config = RankingConfig {
+        rerank: RerankConfig {
+            enabled: true,
+            passages_per_document: 1,
+            ..RerankConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let reranker = OrdinalReranker::new();
+    let cache = RerankCache::new(64);
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        cache: Some(&cache),
+        per_pair_ms: None,
+        clock: None,
+        cost_sink: None,
+    };
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    let first_stage = FirstStage {
+        lexical: Some(&lexical),
+        filename: Some(&filename),
+        vector: None,
+    };
+    let params = SearchParameters {
+        query: "chunk",
+        query_vector: None,
+        limit: 4,
+        candidate_depths: CandidateDepths {
+            filename: config.candidate.filename,
+            lexical: config.candidate.lexical,
+            dense: config.candidate.dense,
+        },
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage,
+        hydration: &store,
+        dedupe_hydration: Some(&store),
+        // The breakdown only exists under telemetry (SPEC-0002 §10.4.4).
+        telemetry: true,
+    };
+    let mut collector = EmissionCollector::default();
+    let mut dense = seeky_search::NoDenseQuery;
+    let mut options = seeky_search::ProgressiveOptions {
+        observer: &mut collector,
+        dense: &mut dense,
+        stop_after: Some(Emission::Reranked),
+        started: std::time::Instant::now(),
+        handoff: None,
+    };
+    let outcome = search_with_ranking_progressive_in(
+        &params,
+        &config,
+        None,
+        &QueryEnvironment::default(),
+        &wiring,
+        &seeky_search::SnippetWiring::none(),
+        &mut options,
+    )
+    .expect("the progressive pass reranks");
+    assert!(
+        matches!(outcome.rerank, RerankOutcome::Applied { .. }),
+        "the reranked emission ran: {:?}",
+        outcome.rerank
+    );
+
+    let reranked = collector.emission(Emission::Reranked);
+    let stages: Vec<SearchStage> = reranked.stages.iter().map(|timing| timing.stage).collect();
+    assert_eq!(
+        stages,
+        vec![
+            SearchStage::Rerank,
+            SearchStage::Reaggregate,
+            SearchStage::Diversify
+        ],
+        "the reranked emission reports only its own stages, in canonical order"
+    );
+    assert!(
+        reranked
+            .stages
+            .iter()
+            .all(|timing| timing.items_out.is_some()),
+        "each stage reports its output count"
+    );
+}
