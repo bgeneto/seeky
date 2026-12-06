@@ -54,6 +54,10 @@ lines, the oldest released versions move to
 - `seeky-bench` can measure `--stage reranked`, `--config ranking`,
   `--query-cache cold`, per-stage p50/p95, `ocr --backend`, and per-role `Auto`
   routing, instead of reporting cached query embeddings and CPU-only routing.
+- A reranker that was just loaded is no longer evicted as idle before its first
+  search, and the reranked emission reports its own `Rerank`, `Reaggregate`, and
+  `Diversify` timings, so the benchmark's `reranked` arm measures the real stage
+  instead of reporting no results.
 
 ## 0.7.2 — 2026-12-05
 

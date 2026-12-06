@@ -309,9 +309,8 @@ fn idle_reranker_unloads_after_120s_inactivity() -> TestResult {
     assert!(!engine.idle_tick_for_test(), "the eviction is idempotent");
 
     // A fresh use restarts the window: the model stays for another 119 s and
-    // goes at the window that follows it. The stamp is written before the
-    // instance is installed, because enabling reranking rebuilds the model from
-    // the pack directory and this fixture has none.
+    // goes at the window that follows it. The stamp is written when the
+    // instance is installed, so the reloaded model owns a fresh window.
     engine.set_reranking_enabled(true)?;
     engine.set_reranker_for_test(status.instance());
     clock.advance(119_000);
@@ -323,6 +322,39 @@ fn idle_reranker_unloads_after_120s_inactivity() -> TestResult {
     assert!(
         engine.idle_tick_for_test(),
         "the reloaded model is evicted once its own window closes"
+    );
+
+    engine.shutdown()?;
+    Ok(())
+}
+
+// S6.4, SPEC-0007-R50, ADR-0071: installing a model is a use, not idleness.
+//
+// The measured-Auto harness registers the reranker pack and then measures and
+// indexes before its first search. The idle evictor used to read "never used"
+// (a zero stamp) as "idle forever" and release the just-installed model on the
+// first memory sweep, so every timed search skipped the reranked emission while
+// a background warm-up reloaded it.
+#[test]
+fn a_just_installed_reranker_is_not_evicted_as_idle() -> TestResult {
+    let test_dir = TestDir::new("rerank-install-is-not-idle")?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let clock = Arc::new(seeky_engine::indexing::FakeClock::new(1_000));
+    engine.set_clock_for_test(Arc::clone(&clock) as Arc<dyn seeky_engine::indexing::Clock>);
+    let mut cache = RerankerCache::new(RerankPackConfig::new(test_dir.join("pack")));
+    let status = cache.ensure(true, &FailingPackLoader);
+
+    engine.set_reranker_for_test(status.instance());
+    assert!(
+        !engine.idle_tick_for_test(),
+        "a model that was just installed is not idle"
+    );
+
+    // The window still starts at the install: the same model goes at 120 s.
+    clock.set(1_000 + 120_000);
+    assert!(
+        engine.idle_tick_for_test(),
+        "the installed model is evicted once the window closes"
     );
 
     engine.shutdown()?;

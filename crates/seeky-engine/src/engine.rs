@@ -1803,8 +1803,28 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
         cache.configure(pack);
         cache.ensure(ranking.rerank.enabled, &loader).instance()
     };
+    let resident = instance.is_some();
     if let Ok(mut slot) = state.reranker.write() {
         *slot = instance;
+    }
+    if resident {
+        stamp_reranker_served(state);
+    }
+}
+
+/// Record that the resident reranker is in use (ADR-0071, SPEC-0007-R50).
+///
+/// The idle evictor releases a model that has not served within
+/// `RERANKER_IDLE_MS`. A model that was just installed has not served yet, so
+/// installing it must stamp the clock: without the stamp the first memory
+/// sweep reads "never used" and evicts a model that was never allowed to run,
+/// and the next search skips the reranked emission while a background warm-up
+/// reloads it (S6.4).
+fn stamp_reranker_served(state: &Inner) {
+    if let Ok(clock) = state.clock.read() {
+        state
+            .reranker_last_used_ms
+            .store(clock.now_ms(), Ordering::Relaxed);
     }
 }
 
@@ -3582,11 +3602,7 @@ impl Engine {
             // an immediate re-search after toggling the switch runs the
             // Reranked stage instead of skipping it during background warm-up.
             install_reranker(&self.inner);
-            if let Ok(clock) = self.inner.clock.read() {
-                self.inner
-                    .reranker_last_used_ms
-                    .store(clock.now_ms(), Ordering::Relaxed);
-            }
+            stamp_reranker_served(&self.inner);
         } else {
             register_reranker_pack(&self.inner);
         }
@@ -4973,8 +4989,12 @@ impl Engine {
         &self,
         reranker: Option<Arc<dyn seeky_core::CrossEncoderReranker>>,
     ) {
+        let resident = reranker.is_some();
         if let Ok(mut slot) = self.inner.reranker.write() {
             *slot = reranker;
+        }
+        if resident {
+            stamp_reranker_served(&self.inner);
         }
     }
 
@@ -5767,12 +5787,8 @@ fn run_session_pass(
     let reranker = inner.reranker.read().ok().and_then(|slot| slot.clone());
     if reranker.is_none() && job.ranking.rerank.enabled {
         spawn_lazy_reranker_warmup(inner);
-    } else if reranker.is_some()
-        && let Ok(clock) = inner.clock.read()
-    {
-        inner
-            .reranker_last_used_ms
-            .store(clock.now_ms(), Ordering::Relaxed);
+    } else if reranker.is_some() {
+        stamp_reranker_served(inner);
     }
     let rerank_clock = inner.rerank_clock.read().ok().and_then(|slot| slot.clone());
     let cost_sink = |per_pair_ms: f64| inner.rerank_cost.record(per_pair_ms);
