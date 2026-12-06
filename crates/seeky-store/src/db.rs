@@ -2333,6 +2333,13 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
             entry.passages_total = u64::try_from(passages_total).unwrap_or(0);
             entry.passages_embedded = u64::try_from(passages_embedded).unwrap_or(0);
             entry.files_complete = u64::try_from(files_complete).unwrap_or(0);
+            // ADR-0075/SPEC-0008-R31: a code file whose semantic job is done is
+            // complete even though its pure-body passages have no vector.
+            if !instances.is_empty() {
+                entry.files_complete = entry
+                    .files_complete
+                    .saturating_add(semantic_complete_code_files(conn, generation, chunking)?);
+            }
             entry.files_partial = entry.files_total.saturating_sub(entry.files_complete);
             // ADR-0058 decision 9: one reason per incomplete file, so the
             // breakdown always sums to `files_truncated`. Extraction coverage
@@ -2432,12 +2439,54 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
     Ok(coverage)
 }
 
+/// Count `FileClass::Code` files that still lack a vector only because their
+/// pure-body passages were intentionally skipped, and whose semantic job has
+/// completed (ADR-0075, SPEC-0008-R31).
+fn semantic_complete_code_files(conn: &Connection, generation: i64, chunking: i64) -> Result<u64> {
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT f.ext
+             FROM passages p
+             JOIN files f ON f.id = p.file_id
+             WHERE p.chunking_id = ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM vector_entries ve
+                   WHERE ve.instance_id IN (
+                           SELECT gc.instance_id
+                           FROM generation_components gc
+                           JOIN index_instances i ON i.id = gc.instance_id
+                           WHERE gc.generation_id = ?1
+                             AND i.kind = 'vector' AND i.modality = 'text')
+                     AND ve.unit_kind = 'passage' AND ve.unit_id = p.id)
+               AND EXISTS (
+                   SELECT 1 FROM jobs j
+                   WHERE j.root_id = f.root_id AND j.rel_path = f.rel_path
+                     AND j.lane = 'semantic' AND j.generation_id = ?1
+                     AND j.state = 'done')
+             GROUP BY p.file_id",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let extensions = statement
+        .query_map(params![generation, chunking], |row| row.get::<_, String>(0))
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    Ok(extensions
+        .into_iter()
+        .filter(|extension| is_code_extension(extension))
+        .count() as u64)
+}
+
 /// Files whose passages still lack a vector in one generation (SPEC-0006-R38).
 ///
 /// Returns `(root_id, rel_path)` pairs, sorted. A file counts when at least one
 /// of its passages in the generation's chunking has no `vector_entries` row in
 /// any text vector instance of that generation, so a resumed build enqueues
 /// exactly the files that still need work.
+///
+/// A `FileClass::Code` file whose semantic job is `done` is not a target: its
+/// pure-body passages were intentionally skipped by the distiller (ADR-0075,
+/// SPEC-0008-R31) and must not be re-enqueued forever.
 pub(crate) fn rebuild_targets(
     conn: &Connection,
     generation: seeky_core::GenerationId,
@@ -2449,7 +2498,11 @@ pub(crate) fn rebuild_targets(
             // (instance_id, unit_kind, unit_id): the generation's text-vector
             // instance is resolved once in the `IN` list, and no join or
             // `DISTINCT` runs over every passage.
-            "SELECT f.root_id, f.rel_path
+            "SELECT f.root_id, f.rel_path, f.ext,
+                    EXISTS (SELECT 1 FROM jobs j
+                            WHERE j.root_id = f.root_id AND j.rel_path = f.rel_path
+                              AND j.lane = 'semantic' AND j.generation_id = ?1
+                              AND j.state = 'done')
              FROM generations g CROSS JOIN files f
              WHERE g.id = ?1 AND g.chunking_id IS NOT NULL
                AND (?2 = 0 OR NOT EXISTS (
@@ -2471,13 +2524,31 @@ pub(crate) fn rebuild_targets(
              ORDER BY f.root_id, f.rel_path",
         )
         .map_err(sqlite_to_store_error)?;
-    statement
+    let rows = statement
         .query_map(params![generation.0, exclude_pending], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)? != 0,
+            ))
         })
         .map_err(sqlite_to_store_error)?
         .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(sqlite_to_store_error)
+        .map_err(sqlite_to_store_error)?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, _, extension, semantic_done)| {
+            !(*semantic_done && is_code_extension(extension))
+        })
+        .map(|(root_id, rel_path, _, _)| (root_id, rel_path))
+        .collect())
+}
+
+/// Whether one persisted extension classifies as opt-in source code.
+fn is_code_extension(extension: &str) -> bool {
+    seeky_core::classify_extension(&extension.to_ascii_lowercase())
+        .is_some_and(|(_, class)| class == seeky_core::FileClass::Code)
 }
 
 #[cfg(test)]
