@@ -1,15 +1,15 @@
 # Contextual Document Retrieval — Tiered Bake-Off and Additive Context Architecture
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** antigravity
+- **Approved:** maintainer, 2026-12-06
 - **Updated:** 2026-12-06
 - **Branch:** `plan/2026-12-06-contextual-document-retrieval`
 - **Records:** conditional — Wave 3 adds a Tier 1 ADR and amends `SPEC-0006`, `SPEC-0007`, `SPEC-0008`, `SPEC-0010`; Wave 4 (only if Wave 2 passes its gate) adds either a learned-sparse ADR (Tier 3) or a maintainer-approved narrow amendment to `vision.md` P6 / `ADR-0021` (Tier 4), plus amendments to `SPEC-0005`, `SPEC-0007`, `SPEC-0013`, `SPEC-0014`.
 
 ## Current state
 
-- **Next:** Review and approve this `draft` plan (maintainer or delegated acceptance reviewer per ADR-0029), then begin `S1.1` on branch `plan/2026-12-06-contextual-document-retrieval`.
+- **Next:** `S1.2`: author the synthetic, redistributable `sdc-context-dev` corpus and query set (`bench/corpora/sdc-context-dev/`, `bench/qrels/sdc-context-dev/`) plus `tools/context-bakeoff/tests` corpus/PII/qrel validation tests.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -89,7 +89,7 @@ Every target pain point (`"car rental contract"`, `"energy bill from March 2026"
 
 ### Wave 1 — Evaluation Slice & Candidate Screening (Offline)
 
-- [ ] S1.1 Refresh `docs/benchmarks/candidates.md` with verified permissive (`MIT`/`Apache-2.0`/`BSD`, ADR-0022) multilingual Tier 3 (learned sparse) and Tier 4 (0.3B–1B causal LM with ONNX/INT4 path) candidates, pinned revisions, sizes, and export feasibility.
+- [x] S1.1 Refresh `docs/benchmarks/candidates.md` with verified permissive (`MIT`/`Apache-2.0`/`BSD`, ADR-0022) multilingual Tier 3 (learned sparse) and Tier 4 (0.3B–1B causal LM with ONNX/INT4 path) candidates, pinned revisions, sizes, and export feasibility.
 - [ ] S1.2 Author the synthetic, redistributable `sdc-context-dev` corpus and query set (`bench/corpora/sdc-context-dev/`, `bench/qrels/sdc-context-dev/`): 60–100 documents covering utility bills, PIX/wire bank transfers, proofs of payment, tax docs (`IRPF`/`DARF`/`NF-e`/tax forms), table-only PDFs/spreadsheets, rental/service contracts, and multi-page theses/manuals; 40–60 positive queries (`pt`, `en`, and cross-lingual `pt↔en`) plus 15–20 hard-negative/distractor queries to measure false-positive hallucination impact.
 - [ ] S1.3 Run independent verification of `sdc-context-dev` qrels per ADR-0026 (human or distinct model family) and verify `seeky-bench` baseline `B0` executes deterministically on `sdc-context-dev` with `pool_unjudged: 0`.
 
@@ -199,3 +199,4 @@ Every target pain point (`"car rental contract"`, `"energy bill from March 2026"
 ## Log
 
 - 2026-12-06 — antigravity — plan written as `draft` per maintainer direction; awaiting approval before starting `S1.1`.
+- 2026-12-06 — antigravity — approved by maintainer ("siga com a wave 1"), started on `plan/2026-12-06-contextual-document-retrieval`; `S1.1` done: refreshed `docs/benchmarks/candidates.md` §4 (Tier 3 learned sparse) and §15 (Tier 4 conditional contextualizers) with verified Hugging Face revisions, ADR-0022 licenses, and ONNX byte sizes; next `S1.2`.

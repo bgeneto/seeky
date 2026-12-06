@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Living document — refreshed at the start of every bake-off |
-| Last refresh | 2026-11-29 (WP-2.9 Stage 0, vector stores) |
+| Last refresh | 2026-12-06 (plan `2026-12-06-contextual-document-retrieval` S1.1: Tier 3 learned sparse + Tier 4 conditional contextualizers) |
 | Related | [methodology](methodology.md), [ADR-0022](../adr/0022-permissive-license-gate.md), [inference-and-models](../architecture/inference-and-models.md) |
 
 This registry seeds the bake-offs. It is **not** a ranking. Facts marked
@@ -92,11 +92,13 @@ model before any result counts.
 
 ## 4. Learned sparse retrieval (gated)
 
-| Candidate | License | Role | Notes |
-|---|---|---|---|
-| OpenSearch multilingual neural-sparse document encoder (inference-free query side) | Apache-2.0 *(verify name/revision)* | challenger | Query cost ≈ tokenizer lookup; needs weighted-term index support |
-| `BAAI/bge-m3` sparse head | MIT | ceiling | Reference |
-| SPLADE v3 family | CC-BY-NC-SA | excluded | License; English-centric |
+Refreshed 2026-12-06 for plan [`2026-12-06-contextual-document-retrieval`](../plans/2026-12-06-contextual-document-retrieval/plan.md) (`S1.1`, Tier 3). Revisions and licenses verified via the Hugging Face API (`?blobs=true`) on 2026-12-06.
+
+| Candidate | Size / vocab | License | ONNX and export path | Maintained | Role | Notes |
+|---|---|---|---|---|---|---|
+| [`opensearch-project/opensearch-neural-sparse-encoding-multilingual-v1`](https://huggingface.co/opensearch-project/opensearch-neural-sparse-encoding-multilingual-v1/tree/1e0f096c2b51) | ~167M / 105,879 sparse dims | Apache-2.0 (`eligible`) | No published ONNX in upstream repo; exportable via Optimum/`AutoModelForMaskedLM` (parity check required) | 2025-06-30 | challenger (Tier 3) | Inference-free query side (tokenizer lookup); document-side expansion in one MLM forward pass; multilingual (`pt` + `en` + MIRACL) |
+| [`BAAI/bge-m3`](https://huggingface.co/BAAI/bge-m3/tree/5617a9f61b02) (sparse head) | 568M / 250,002 vocab | MIT (`eligible`) | Official ONNX `fp32` (`onnx/model.onnx` + 2.27 GB external data) | 2024-07-03 | ceiling | Offline quality reference; beyond CPU pack budget |
+| SPLADE v3 family (`naver/splade-v3*`) | ~110M | CC-BY-NC-SA (`ineligible`) | — | — | excluded | License fails ADR-0022; English-centric |
 
 ## 5. OCR
 
@@ -368,3 +370,17 @@ Sources checked 2026-11-27:
 [Nomic Embed Vision announcement](https://home.nomic.ai/blog/posts/nomic-embed-vision),
 [nomic-embed-vision-v1.5 card](https://huggingface.co/nomic-ai/nomic-embed-vision-v1.5).
 Stage 0 re-verifies every license file and revision.
+
+## 15. Document contextualizers (Tier 4, conditional)
+
+Refreshed 2026-12-06 for plan [`2026-12-06-contextual-document-retrieval`](../plans/2026-12-06-contextual-document-retrieval/plan.md) (`S1.1`). Every row below is **conditional**: shipping any causal LM requires (1) clearing the Wave 2 bake-off gate over Tier 1 (`≥ +3.0` nDCG@10 on `sdc-context-dev`, hallucination/false-positive rate `≤ 2%`, pack `≤ 700 MB`), and (2) a narrow maintainer amendment to `vision.md` P6 / [ADR-0021](../adr/0021-no-generative-models-in-product.md) for invisible, bounded index-time document context extraction (never user-facing text). All models must run on Seeky's single ONNX Runtime engine ([ADR-0019](../adr/0019-single-inference-engine.md)).
+
+Revisions, licenses, and ONNX byte sizes verified via the Hugging Face API (`?blobs=true`) on 2026-12-06:
+
+| Candidate | Params | License | ONNX / quantized variants (decimal MB) | Maintained | Role | Notes |
+|---|---|---|---|---|---|---|
+| [`Qwen/Qwen3-0.6B`](https://huggingface.co/Qwen/Qwen3-0.6B/tree/c1899de289a0) + [`onnx-community/Qwen3-0.6B-ONNX`](https://huggingface.co/onnx-community/Qwen3-0.6B-ONNX/tree/79346d370dfa) | 0.6B | Apache-2.0 (`LICENSE` verified; `eligible`) | `model_q4f16.onnx` 569.8 MB, `model_int8.onnx` 617.7 MB, `model_q4.onnx` 919.1 MB | 2026-11-11 (ONNX) / 2025-07-26 (base) | challenger (primary Tier 4) | Strong multilingual (`pt` + `en` + 100+ languages); run with thinking disabled (`/no_think`) and greedy `≤ 32`-token cap; parity against upstream fp32 required before shipping |
+| [`Qwen/Qwen2.5-0.5B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/tree/7ae557604adf) + [`onnx-community/Qwen2.5-0.5B-Instruct`](https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/tree/22942cb7d7ba) | 0.5B | Apache-2.0 (`LICENSE` verified; `eligible`) | `model_q4f16.onnx` 483.0 MB, `model_int8.onnx` 512.1 MB, `model_q4.onnx` 786.2 MB | 2026-10-07 (ONNX) / 2024-09-25 (base) | challenger (fast Tier 4) | Compact non-thinking multilingual instruct model (`pt` + `en`); lowest latency/bytes among multilingual challengers |
+| [`HuggingFaceTB/SmolLM2-360M-Instruct`](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/tree/a10cc1512eab) | 0.36B | Apache-2.0 (`eligible`) | Official ONNX in upstream repo: `model_q4f16.onnx` 272.7 MB, `model_int8.onnx` 364.6 MB, `model_q4.onnx` 387.9 MB | 2025-09-22 | probe (CPU lower bound) | Smallest official ONNX export, but English-centric; Portuguese quality is an explicit eligibility gate in Wave 2 |
+| [`ibm-granite/granite-3.1-1b-a400m-instruct`](https://huggingface.co/ibm-granite/granite-3.1-1b-a400m-instruct/tree/0da7a48b0276) | 1.3B total / 400M active MoE | Apache-2.0 (`eligible`) | No published ONNX; Optimum export required | 2026-07-07 | conditional | Explicitly supports `pt` and `en`; only exported if Qwen3-0.6B / Qwen2.5-0.5B miss CPU latency or quality gates |
+| [`google/gemma-3-270m-it`](https://huggingface.co/google/gemma-3-270m-it/tree/ac82b4e82054) | 0.27B | Gemma Terms (`license: gemma`; `ineligible`) | — | 2025-08-14 | excluded | Use-policy license fails ADR-0022 permissive gate |
