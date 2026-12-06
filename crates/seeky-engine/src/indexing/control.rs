@@ -9,6 +9,7 @@ use super::scheduler::Scheduler;
 use super::{Governor, IndexerError, JobHandle};
 use seeky_core::{GovernorMode, GovernorStatus, IndexStatus, IndexerEventReceiver, ReindexScope};
 use seeky_store::{Store, WriteCommand};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// What the engine asks for after a mode change persisted (SPEC-0012-R55): a
@@ -22,6 +23,7 @@ pub struct IndexControl {
     governor: Arc<Governor>,
     store: Store,
     on_mode_change: Arc<Mutex<Option<ModeChangeHook>>>,
+    mode_change_rebuilds: Arc<AtomicU64>,
 }
 
 impl IndexControl {
@@ -31,6 +33,7 @@ impl IndexControl {
             governor,
             store,
             on_mode_change: Arc::new(Mutex::new(None)),
+            mode_change_rebuilds: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -69,14 +72,21 @@ impl IndexControl {
             // SPEC-0007 §5.6: a reconcile deferred by the pause resumes.
             self.scheduler.resume_reconcile();
         }
-        // SPEC-0012-R55: entering or leaving full speed changes the governor
-        // hint, so a component that reads it for its provider rebuilds.
-        // Pausing or resuming between Default and Paused does not alter
-        // SessionConfig and must not trigger synchronous ONNX reloads.
+        // SPEC-0012-R55, R56: a component that reads the governor hint for its
+        // provider rebuilds when it changes. Entering or leaving full speed
+        // changes the hint; resuming from `Paused` must rebuild too, because the
+        // sessions built while paused hold only R56's CPU placeholder for
+        // `Indexing`, so without this a resume would keep indexing on CPU even
+        // though `Auto` measured the pack faster. The hook itself is lazy: it
+        // drops the session and wakes the lanes, so pausing never reloads ONNX
+        // models and resuming never blocks the caller on one.
+        let previous_was_paused = previous_mode == GovernorMode::Paused;
         let full_speed_changed = previous_mode != mode
             && mode != GovernorMode::Paused
             && (previous_mode == GovernorMode::FullSpeed || mode == GovernorMode::FullSpeed);
-        if full_speed_changed {
+        let resumed = previous_mode != mode && previous_was_paused && mode != GovernorMode::Paused;
+        if full_speed_changed || resumed {
+            self.mode_change_rebuilds.fetch_add(1, Ordering::SeqCst);
             let hook = self
                 .on_mode_change
                 .lock()
@@ -87,6 +97,17 @@ impl IndexControl {
             }
         }
         Ok(status)
+    }
+
+    /// How many mode changes asked their components to rebuild their sessions
+    /// (SPEC-0012-R56).
+    ///
+    /// Hidden: the governor-mode tests read it to prove that a resume rebuilds
+    /// and a pause does not, without loading a model.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn mode_change_rebuilds(&self) -> u64 {
+        self.mode_change_rebuilds.load(Ordering::SeqCst)
     }
 
     /// The governor's current state.
@@ -214,8 +235,10 @@ mod tests {
         }
     }
 
+    // SPEC-0012-R56: a pause reloads nothing, and a resume asks for the rebuild
+    // the paused placeholder sessions need.
     #[test]
-    fn pause_mode_does_not_reload_ocr_or_wake_lanes() {
+    fn pause_does_not_reload_sessions_and_resume_rebuilds_them() {
         let dir =
             std::env::temp_dir().join(format!("seeky-control-pause-mode-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -266,23 +289,36 @@ mod tests {
             hook_ref.fetch_add(1, Ordering::SeqCst);
         }));
 
-        // Default -> Paused and Paused -> Default must NOT invoke the session rebuild hook.
+        // Pausing must NOT invoke the session rebuild hook: a pause changes no
+        // `SessionConfig` and must not synchronously reload ONNX models
+        // (SPEC-0012-R56).
         index_control.set_mode(GovernorMode::Paused).unwrap();
         assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+        // Resuming DOES: the sessions built while paused hold only the CPU
+        // placeholder for `Indexing`, so the next job must rebuild them
+        // (SPEC-0012-R56, plan S4.1). The hook is lazy — it drops the session
+        // and wakes the lanes — so no ONNX reload happens here.
         index_control.set_mode(GovernorMode::Default).unwrap();
-        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+        // A second Default is no transition and rebuilds nothing.
+        index_control.set_mode(GovernorMode::Default).unwrap();
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
 
         // Default -> FullSpeed and FullSpeed -> Default DO invoke the rebuild hook.
         index_control.set_mode(GovernorMode::FullSpeed).unwrap();
-        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
-        index_control.set_mode(GovernorMode::Default).unwrap();
         assert_eq!(hook_calls.load(Ordering::SeqCst), 2);
+        index_control.set_mode(GovernorMode::Default).unwrap();
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 3);
 
-        // FullSpeed -> Paused must NOT synchronously reload ONNX models.
+        // FullSpeed -> Paused must NOT synchronously reload ONNX models;
+        // resuming from it rebuilds once, through the full-speed transition.
         index_control.set_mode(GovernorMode::FullSpeed).unwrap();
-        assert_eq!(hook_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 4);
         index_control.set_mode(GovernorMode::Paused).unwrap();
-        assert_eq!(hook_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 4);
+        index_control.set_mode(GovernorMode::FullSpeed).unwrap();
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 5);
+        assert_eq!(index_control.mode_change_rebuilds(), 5);
 
         let _ = store.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

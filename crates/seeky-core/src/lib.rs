@@ -65,8 +65,8 @@ pub use ocr::{
 pub use provider::{
     Arch, BenchmarkComponentKind, BenchmarkWinner, ComponentBenchmarkResult, ComponentRole,
     ComponentRoutingEntry, ComponentStatus, CpuInfo, EmbedderWorkloadWinners, EnergySample,
-    GpuInfo, GpuVendor, HardwareProfile, MEASUREMENT_SCHEMA_VERSION, MeasurementTable,
-    MetricSpread, NoopProviderEventSink, NpuInfo, NpuVendor, Os,
+    GpuInfo, GpuVendor, HardwareProfile, MEASUREMENT_SCHEMA_VERSION, MeasurementEnvironment,
+    MeasurementTable, MetricSpread, NoopProviderEventSink, NpuInfo, NpuVendor, Os,
     PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, PowerState, ProbeCompleteness, ProbeField, ProbeTiming,
     ProviderAvailability, ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent,
     ProviderEventSink, ProviderRefusal, ProviderState, RefusalScope, Selection, SelectionInputs,

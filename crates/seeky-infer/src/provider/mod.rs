@@ -29,9 +29,10 @@ pub(crate) use probe::{HardwareProbe, PlatformProbe, ProbeBudget, detect_hardwar
 pub(crate) use router::ResilientRunner;
 
 use seeky_core::{
-    GpuInfo, HardwareProfile, MeasurementTable, ProviderAvailability, ProviderDiagnostics,
-    ProviderEvent, ProviderEventSink, ProviderId, ProviderKind, ProviderRefusal, ProviderState,
-    Selection, SelectionInputs, Workload, WorkloadMeasurement, select_with,
+    GpuInfo, HardwareProfile, MeasurementEnvironment, MeasurementTable, ProviderAvailability,
+    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
+    ProviderRefusal, ProviderState, Selection, SelectionInputs, Workload, WorkloadMeasurement,
+    select_with,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -194,6 +195,11 @@ impl ProviderConfig {
             device_fingerprint: device_fingerprint.into(),
         }
     }
+
+    /// The runtime every record this process reads or writes belongs to (R5).
+    pub(crate) fn environment(&self) -> MeasurementEnvironment {
+        MeasurementEnvironment::new(self.ort_version.clone(), self.device_fingerprint.clone())
+    }
 }
 
 /// Persisted GPU-tier offer state (R10).
@@ -348,9 +354,17 @@ impl ProviderLayer {
         profile
     }
 
-    /// The persisted measurement table (§5.4).
+    /// The persisted measurement table (§5.4), scoped to this process's
+    /// runtime.
+    ///
+    /// A record measured under another ONNX Runtime build or on another device
+    /// is not a measurement of this one (R5): selection reads it as
+    /// `NotMeasured` instead of trusting a stale number forever after an
+    /// upgrade.
     pub(crate) fn measurements(&self) -> MeasurementTable {
-        MeasurementStore::in_cache(&self.cache).load()
+        MeasurementStore::in_cache(&self.cache)
+            .load()
+            .in_environment(self.config.environment())
     }
 
     /// Persist one completed workload measurement and emit a diagnostic event

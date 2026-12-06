@@ -98,12 +98,17 @@ impl MeasurementStore {
         std::fs::rename(&temporary, &self.path).map_err(|_| ProviderError::Measure)
     }
 
-    /// The record for `key`, if present and current.
+    /// The newest record for `key`, if present and current.
+    ///
+    /// A table that accumulated two records of one tuple — a replaced writer,
+    /// or a file written by a build before the tuple matched the driver — never
+    /// shadows a fresher one: the latest `measured_at` wins (R5).
     pub(crate) fn lookup(&self, key: &MeasurementKey) -> Option<WorkloadMeasurement> {
         self.load()
             .records
             .into_iter()
-            .find(|record| key.matches(record))
+            .filter(|record| key.matches(record))
+            .max_by_key(|record| record.measured_at_unix_s)
     }
 
     /// Insert or replace the record for its own tuple.
@@ -240,6 +245,7 @@ mod spread_tests {
         let written = serde_json::to_value(MeasurementTable {
             schema_version: MEASUREMENT_SCHEMA_VERSION,
             records: vec![record()],
+            ..MeasurementTable::empty()
         })
         .expect("a serialisable table");
         // Drop the additive fields, as an older build's file would not have them.

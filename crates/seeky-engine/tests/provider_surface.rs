@@ -8,6 +8,7 @@
 mod common;
 
 use common::{NoopEvents, TestDir, lexical_engine, write_documents};
+use seeky_core::GovernorMode;
 use seeky_engine::{
     Engine, EngineError, MAX_RETAINED_PROVIDER_EVENTS, ProviderEvent, ProviderKind, ProviderPolicy,
     ProviderRefusal, ProviderState, SearchRequest, SequencedProviderEventSink,
@@ -256,6 +257,43 @@ fn forwarded_refusals_carry_public_identifiers_only() -> common::TestResult {
     ] {
         assert!(!json.contains(banned), "leaked {banned}: {json}");
     }
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0012-R56, plan S4.1: while the governor is `Paused` the text embedder
+// holds only the CPU placeholder for `Indexing`, so `Paused -> Default` must ask
+// its components to rebuild before the next job is claimed; without that, a
+// machine whose `Auto` measured the WebGPU pack faster keeps indexing on the
+// placeholder's CPU session until a restart. A pause itself changes no session,
+// so it reloads nothing.
+#[test]
+fn paused_to_default_rebuilds_indexing_session_for_auto_gpu() -> common::TestResult {
+    let test_dir = TestDir::new("paused-resume-rebuild")?;
+    let engine = open_engine(&test_dir)?;
+    let control = engine.index_control();
+    assert_eq!(
+        control.mode_change_rebuilds(),
+        0,
+        "opening the engine rebuilds nothing through the governor"
+    );
+    control.set_mode(GovernorMode::Paused)?;
+    assert_eq!(
+        control.mode_change_rebuilds(),
+        0,
+        "a pause leaves the query session and every lane alone"
+    );
+    control.set_mode(GovernorMode::Default)?;
+    assert_eq!(
+        control.mode_change_rebuilds(),
+        1,
+        "resuming rebuilds the sessions built while paused"
+    );
+    // Resuming again after a second pause rebuilds again: the placeholder never
+    // outlives the pause that created it.
+    control.set_mode(GovernorMode::Paused)?;
+    control.set_mode(GovernorMode::Default)?;
+    assert_eq!(control.mode_change_rebuilds(), 2);
     engine.shutdown()?;
     Ok(())
 }

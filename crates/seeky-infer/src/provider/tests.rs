@@ -214,6 +214,7 @@ fn measurement_with_other_schema_version_is_remeasured() {
         .save(&MeasurementTable {
             schema_version: MEASUREMENT_SCHEMA_VERSION,
             records: vec![stale.clone()],
+            ..MeasurementTable::empty()
         })
         .expect("write a stale table");
     assert!(

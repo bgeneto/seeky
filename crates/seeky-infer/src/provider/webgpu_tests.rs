@@ -257,6 +257,7 @@ fn measurement_table(workload: Workload, cpu_score: f64, webgpu_score: f64) -> M
     MeasurementTable {
         schema_version: MEASUREMENT_SCHEMA_VERSION,
         records: vec![record(ProviderId::cpu()), record(webgpu_id())],
+        ..MeasurementTable::empty()
     }
 }
 
