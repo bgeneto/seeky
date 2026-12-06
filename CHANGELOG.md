@@ -18,6 +18,12 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Fixed
+
+- Typing in the search field no longer drops spaces: a live search that fired
+  right after a space wrote the trimmed query back into the field, so
+  "contrato imóvel" came out as "contratoimóvel".
+
 ## 0.7.2 — 2026-12-05
 
 ### Added

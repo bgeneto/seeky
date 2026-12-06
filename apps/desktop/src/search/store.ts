@@ -145,6 +145,11 @@ export function setDraft(state: SearchState, draft: string): SearchState {
  * An explicit submit: keep the rendered list and the slot until the new
  * session's first non-empty or final update replaces it (R22, R25). The
  * engine supersedes the previous session; the UI shows no flash and no error.
+ *
+ * The draft is the user's text and stays as typed: a live search fires
+ * mid-typing, so writing the trimmed query back would eat the space the user
+ * just typed (R23). Paths that restore a query (history replay) set the draft
+ * themselves.
  */
 export function submitSearch(
   state: SearchState,
@@ -165,7 +170,6 @@ export function submitSearch(
       : "idle";
   return {
     ...state,
-    draft: query,
     lastQuery: text,
     filters,
     status: "starting",

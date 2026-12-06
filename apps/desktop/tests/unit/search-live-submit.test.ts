@@ -410,4 +410,64 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
 
     controller.stop();
   });
+
+  // SPEC-0014-R23: a live search sends the trimmed query to the engine but
+  // never writes it back into the field. Regression: a search fired on the
+  // space keystroke (max-wait), after a pause following the space (debounce),
+  // or by the rerank upgrade replaced the draft with its trimmed form, so the
+  // next keystroke glued the words together ("contrato imóvel" became
+  // "contratoimóvel").
+  test("live_search_never_rewrites_the_typed_draft", async () => {
+    // Each keystroke appends to what the controlled <input> shows: the draft.
+    function typeText(
+      controller: ReturnType<typeof createSearchController>,
+      clock: ReturnType<typeof createFakeClock>,
+      text: string,
+      gapMs: number,
+    ): void {
+      for (const ch of text) {
+        controller.inputDraft(controller.getState().draft + ch, "typing");
+        clock.advance(gapMs);
+      }
+    }
+
+    for (const rerank of [false, true]) {
+      for (const pauseAfterSpaceMs of [0, 400]) {
+        const fake = fakeDesktopTransport({ searchHistoryEnabled: false });
+        const clock = createFakeClock(1000);
+        const controller = createSearchController(
+          createDesktopApi(fake.transport),
+          {
+            nowMs: clock.nowMs,
+            schedule: clock.schedule,
+            isRerankEnabled: () => rerank,
+          },
+        );
+        controller.start();
+        const label = `rerank=${rerank} pause=${pauseAfterSpaceMs}`;
+
+        typeText(controller, clock, "contrato ", 100);
+        clock.advance(pauseAfterSpaceMs);
+        await Promise.resolve();
+        const queries = fake.invocations
+          .filter((c) => c.command === "start_search")
+          .map((c) => c.args?.query);
+        assert.ok(
+          queries.includes("contrato"),
+          `${label}: a live search fired with the trimmed query`,
+        );
+        assert.equal(
+          controller.getState().draft,
+          "contrato ",
+          `${label}: the typed space survives the live search`,
+        );
+
+        typeText(controller, clock, "imóvel", 100);
+        clock.advance(2000);
+        await Promise.resolve();
+        assert.equal(controller.getState().draft, "contrato imóvel", label);
+        controller.stop();
+      }
+    }
+  });
 });
