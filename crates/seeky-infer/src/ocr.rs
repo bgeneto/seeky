@@ -102,7 +102,7 @@ impl OrtOcrTranscriber {
                 .vision
                 .lock()
                 .map_err(|_| poisoned(self.descriptor.provider))?;
-            vision.run(vec![tensor], &self.vision_io.outputs)?
+            vision.run(std::slice::from_ref(&tensor), &self.vision_io.outputs)?
         };
         outputs
             .into_iter()
@@ -171,7 +171,7 @@ impl OrtOcrTranscriber {
             .decoder
             .lock()
             .map_err(|_| poisoned(self.descriptor.provider))?;
-        let outputs = decoder.run(inputs, &self.decoder_io.outputs)?;
+        let outputs = decoder.run(&inputs, &self.decoder_io.outputs)?;
         let logits = outputs
             .iter()
             .find(|tensor| {
@@ -383,7 +383,7 @@ mod tests {
     impl SessionRunner for ScriptedDecoder {
         fn run(
             &mut self,
-            _inputs: Vec<NamedTensor>,
+            _inputs: &[NamedTensor],
             outputs: &[TensorSpec],
         ) -> Result<Vec<NamedTensor>> {
             let call = self.calls.fetch_add(1, Ordering::SeqCst);

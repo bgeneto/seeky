@@ -107,13 +107,13 @@ impl DetRecOcrEngine {
         session: &Mutex<Box<dyn SessionRunner>>,
         io: &ComponentIo,
         output_role: TensorRole,
-        input: NamedTensor,
+        input: &NamedTensor,
     ) -> Result<NamedTensor> {
         let outputs = {
             let mut session = session
                 .lock()
                 .map_err(|_| poisoned(self.descriptor.provider))?;
-            session.run(vec![input], &io.outputs)?
+            session.run(std::slice::from_ref(input), &io.outputs)?
         };
         let name = tensor_name(&io.outputs, output_role)?;
         outputs
@@ -146,7 +146,7 @@ impl DetRecOcrEngine {
             shape,
             values,
         );
-        let map = self.run(&self.det, &self.det_io, TensorRole::Boxes, input)?;
+        let map = self.run(&self.det, &self.det_io, TensorRole::Boxes, &input)?;
         let values = map.f32_values()?;
         let (map_height, map_width) = match map.shape.as_slice() {
             [.., h, w] => (*h, *w),
@@ -206,7 +206,7 @@ impl DetRecOcrEngine {
             &self.rec,
             &self.rec_io,
             TensorRole::RecognitionLogits,
-            input,
+            &input,
         )?;
         let classes = logits.shape.last().copied().unwrap_or(0);
         let decoded = self.table.decode(logits.f32_values()?, classes)?;

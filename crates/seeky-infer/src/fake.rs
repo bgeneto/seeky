@@ -292,19 +292,15 @@ fn f32_output(spec: &TensorSpec, shape: Vec<usize>, values: Vec<f32>) -> NamedTe
 }
 
 impl SessionRunner for FakeRunner {
-    fn run(
-        &mut self,
-        inputs: Vec<NamedTensor>,
-        outputs: &[TensorSpec],
-    ) -> Result<Vec<NamedTensor>> {
+    fn run(&mut self, inputs: &[NamedTensor], outputs: &[TensorSpec]) -> Result<Vec<NamedTensor>> {
         if let Ok(mut calls) = self.calls.lock() {
-            calls.push(inputs.clone());
+            calls.push(inputs.to_vec());
         }
         let mut hook = self.hook.lock().map_err(|_| InferError::Runtime {
             provider: self.provider,
             code: 1,
         })?;
-        hook(&inputs, outputs)
+        hook(inputs, outputs)
     }
 
     fn reconfigure(&mut self, limits: SessionLimits) -> Result<()> {

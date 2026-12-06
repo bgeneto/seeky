@@ -396,7 +396,8 @@ impl OrtVisionEmbedder {
             })?;
         let pixels = build_pixels_input(pixel_input, tensors)?;
         let batch = tensors.len();
-        let outputs = self.with_session(|runner| runner.run(vec![pixels], &self.io.outputs))?;
+        let outputs = self
+            .with_session(|runner| runner.run(std::slice::from_ref(&pixels), &self.io.outputs))?;
         let embedding = outputs
             .iter()
             .find(|tensor| {

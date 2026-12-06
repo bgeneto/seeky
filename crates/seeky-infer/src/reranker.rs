@@ -199,7 +199,7 @@ impl CrossEncoderReranker for OrtCrossEncoderReranker {
                 }
             }
             let mut session = self.session.lock().map_err(|_| poisoned(self.provider()))?;
-            let outputs = session.run(inputs, &self.io.outputs)?;
+            let outputs = session.run(&inputs, &self.io.outputs)?;
             let logits = outputs
                 .iter()
                 .find(|tensor| {
@@ -308,7 +308,7 @@ mod tests {
     impl SessionRunner for FailOnce {
         fn run(
             &mut self,
-            inputs: Vec<NamedTensor>,
+            inputs: &[NamedTensor],
             outputs: &[TensorSpec],
         ) -> Result<Vec<NamedTensor>> {
             let call = self.calls.fetch_add(1, Ordering::SeqCst);

@@ -34,6 +34,11 @@ pub(crate) type IndexingRebuild =
 const MICRO_BATCH_SIZE: usize = 32;
 /// Token cap of one micro-batch.
 const MICRO_BATCH_TOKENS: usize = 8192;
+/// Window an accelerator (or full-speed indexing) may fill per call
+/// (ADR-0056 decision 1, ADR-0025 item 4).
+const ACCELERATOR_WINDOW_PASSAGES: usize = 128;
+/// Token budget of that window (ADR-0056 decision 1).
+const ACCELERATOR_WINDOW_TOKENS: usize = 32_768;
 
 impl Default for BatchCaps {
     fn default() -> Self {
@@ -107,6 +112,10 @@ pub(crate) struct OrtTextEmbedder {
     modality: Modality,
     shape_mode: ShapeMode,
     shrink_arena: std::sync::atomic::AtomicBool,
+    /// Last power permission the lanes pushed, kept across a lazy rebuild
+    /// (ADR-0064): a session built while the machine is on battery must not
+    /// start on the accelerator again.
+    accelerator_allowed: std::sync::atomic::AtomicBool,
 }
 
 impl OrtTextEmbedder {
@@ -146,6 +155,7 @@ impl OrtTextEmbedder {
             modality,
             shape_mode,
             shrink_arena: std::sync::atomic::AtomicBool::new(false),
+            accelerator_allowed: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -227,7 +237,7 @@ impl OrtTextEmbedder {
     fn run_batch(
         session: &mut dyn SessionRunner,
         io: &ComponentIo,
-        inputs: Vec<NamedTensor>,
+        inputs: &[NamedTensor],
         encodings: &[Encoded],
         padded_len: usize,
         truncation: Option<u32>,
@@ -277,8 +287,23 @@ impl OrtTextEmbedder {
                     *slot = Some((self.indexing_rebuild)(limits)?);
                 }
                 let session = slot.as_mut().ok_or_else(|| poisoned(provider))?;
+                self.apply_indexing_flags(session.as_mut());
                 self.parity_with(session.as_mut(), provider, records, tolerance)
             }
+        }
+    }
+
+    /// Push the per-session flags the lanes own onto `session`.
+    ///
+    /// Both live outside the session so a rebuilt session starts with the
+    /// current policy instead of the wrapper's defaults (ADR-0064, ADR-0071):
+    /// a rebuild under battery pressure must not re-arm the accelerator, and a
+    /// rebuild under soft memory pressure must keep shrinking its arena.
+    fn apply_indexing_flags(&self, session: &mut dyn SessionRunner) {
+        let ordering = std::sync::atomic::Ordering::Relaxed;
+        session.set_shrink_arena(self.shrink_arena.load(ordering));
+        if self.indexing_provider != ProviderKind::Cpu {
+            session.set_accelerator_allowed(self.accelerator_allowed.load(ordering));
         }
     }
 
@@ -310,7 +335,7 @@ impl OrtTextEmbedder {
             let mut vectors = Self::run_batch(
                 session,
                 &self.io,
-                inputs,
+                &inputs,
                 std::slice::from_ref(&encoding),
                 batch.len,
                 self.truncation,
@@ -538,28 +563,46 @@ impl TextEmbedder for OrtTextEmbedder {
     }
 
     fn refresh_indexing_power_permission(&self, allowed: &dyn Fn() -> bool) {
-        if self.indexing_provider == ProviderKind::WebGpu
-            && let Ok(mut slot) = self.indexing.lock()
+        if self.indexing_provider == ProviderKind::Cpu {
+            return;
+        }
+        // Remembered so the lazy rebuild below starts from the current policy,
+        // not from the wrapper's `allowed` default (ADR-0064).
+        let permitted = allowed();
+        self.accelerator_allowed
+            .store(permitted, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut slot) = self.indexing.lock()
             && let Some(session) = slot.as_mut()
         {
-            session.set_accelerator_allowed(allowed());
+            session.set_accelerator_allowed(permitted);
         }
     }
 
     fn recommended_indexing_batch(&self) -> Option<(usize, usize)> {
-        let max_passages = match (&self.shape_mode, self.indexing_provider()) {
-            (ShapeMode::StaticBuckets { batch_sizes, .. }, provider)
-                if provider != ProviderKind::Cpu =>
-            {
-                batch_sizes
-                    .iter()
-                    .copied()
-                    .max()
-                    .map_or(1, |size| size as usize)
-            }
-            _ => MICRO_BATCH_SIZE,
+        // CPU keeps ADR-0056's measured micro-batch: raising it measured slower
+        // on CPU in the batch sweep, and full speed multiplies the *window*
+        // above it, not the micro-batch (ADR-0056 decisions 1 and 2).
+        if self.indexing_provider() == ProviderKind::Cpu {
+            return Some((MICRO_BATCH_SIZE, MICRO_BATCH_TOKENS));
+        }
+        // An accelerator may fill ADR-0056 decision 1's window instead of the
+        // CPU micro-batch. The governor still caps it: its hint is broken down
+        // into micro-batches by `plan_batches`, and the soft-band scale narrows
+        // it under memory pressure.
+        let max_passages = match &self.shape_mode {
+            ShapeMode::StaticBuckets { batch_sizes, .. } => batch_sizes
+                .iter()
+                .copied()
+                .max()
+                .map_or(ACCELERATOR_WINDOW_PASSAGES, |size| size as usize)
+                .min(ACCELERATOR_WINDOW_PASSAGES),
+            _ => ACCELERATOR_WINDOW_PASSAGES,
         };
-        Some((max_passages.min(MICRO_BATCH_SIZE), MICRO_BATCH_TOKENS))
+        let caps = self.caps.lock().map(|caps| *caps).unwrap_or_default();
+        Some((
+            max_passages.min(caps.max_batch_size.max(1)),
+            ACCELERATOR_WINDOW_TOKENS.min(caps.max_batch_tokens.max(1)),
+        ))
     }
 
     fn dimension(&self) -> u32 {
@@ -583,7 +626,7 @@ impl TextEmbedder for OrtTextEmbedder {
         let mut rows = Self::run_batch(
             session.as_mut(),
             &self.io,
-            inputs,
+            &inputs,
             std::slice::from_ref(&encoding),
             batch.len,
             self.truncation,
@@ -645,9 +688,8 @@ impl TextEmbedder for OrtTextEmbedder {
                 .map_err(|_| poisoned(self.indexing_provider))?;
             *slot = Some((self.indexing_rebuild)(limits)?);
         }
-        let shrink_arena = self.shrink_arena.load(std::sync::atomic::Ordering::Relaxed);
         if let Some(session) = slot.as_mut() {
-            session.set_shrink_arena(shrink_arena);
+            self.apply_indexing_flags(session.as_mut());
         }
         for batch_indices in batches {
             if cancel.is_cancelled() {
@@ -670,7 +712,7 @@ impl TextEmbedder for OrtTextEmbedder {
                         Self::run_batch(
                             session.as_mut(),
                             &self.io,
-                            inputs,
+                            &inputs,
                             &batch_encodings,
                             padded.len,
                             self.truncation,
@@ -794,6 +836,24 @@ mod tests {
         caps: BatchCaps,
         indexing_rebuild: IndexingRebuild,
     ) -> (OrtTextEmbedder, Arc<FakeTokenizer>) {
+        embedder_with_rebuild_provider(
+            json,
+            ProviderKind::Cpu,
+            query,
+            indexing,
+            caps,
+            indexing_rebuild,
+        )
+    }
+
+    fn embedder_with_rebuild_provider(
+        json: &str,
+        provider: ProviderKind,
+        query: Box<dyn SessionRunner>,
+        indexing: Box<dyn SessionRunner>,
+        caps: BatchCaps,
+        indexing_rebuild: IndexingRebuild,
+    ) -> (OrtTextEmbedder, Arc<FakeTokenizer>) {
         let dir = TestDir::new("embedder");
         let manifest = manifest(&dir, json);
         let component = manifest.component("text").expect("text").clone();
@@ -802,7 +862,7 @@ mod tests {
             manifest.manifest(),
             &component,
             &component.variants[0],
-            ProviderKind::Cpu,
+            provider,
             &SessionConfig::default(),
             crate::manifest::variant_digest(&component.variants[0]),
         )
@@ -928,7 +988,7 @@ mod tests {
                 let rows = OrtTextEmbedder::run_batch(
                     &mut session,
                     &io,
-                    inputs,
+                    &inputs,
                     std::slice::from_ref(&tokenizer),
                     batch.len,
                     Some(dimension),
@@ -966,7 +1026,7 @@ mod tests {
             OrtTextEmbedder::run_batch(
                 &mut session,
                 &io,
-                inputs,
+                &inputs,
                 std::slice::from_ref(&tokenizer),
                 batch.len,
                 Some(3),
@@ -1623,7 +1683,7 @@ mod tests {
         impl SessionRunner for ShrinkTrackingRunner {
             fn run(
                 &mut self,
-                inputs: Vec<NamedTensor>,
+                inputs: &[NamedTensor],
                 outputs: &[TensorSpec],
             ) -> Result<Vec<NamedTensor>> {
                 self.shrink_log
@@ -1691,5 +1751,72 @@ mod tests {
             *indexing_log.lock().expect("lock"),
             vec![false, true, true, false]
         );
+    }
+    /// Records every power permission the lanes push onto it.
+    struct PermissionRunner {
+        inner: FakeRunner,
+        permissions: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl SessionRunner for PermissionRunner {
+        fn run(
+            &mut self,
+            inputs: &[NamedTensor],
+            outputs: &[TensorSpec],
+        ) -> Result<Vec<NamedTensor>> {
+            self.inner.run(inputs, outputs)
+        }
+
+        fn reconfigure(&mut self, limits: SessionLimits) -> Result<()> {
+            self.inner.reconfigure(limits)
+        }
+
+        fn set_accelerator_allowed(&mut self, allowed: bool) {
+            self.permissions.lock().expect("lock").push(allowed);
+        }
+    }
+
+    // ADR-0064, plan S4.2: the battery policy lives on the embedder, not on one
+    // session, so a lazy rebuild under battery pressure must not start the
+    // accelerator again — the freshly built session takes the remembered
+    // permission instead of the wrapper's `allowed` default.
+    #[test]
+    fn lazy_indexing_rebuild_honors_battery_accelerator_policy() {
+        let query = FakeRunner::embedding(ProviderKind::WebGpu, Workload::Query, 8);
+        let first_log: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let rebuilt_log: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let make_indexing = |log: Arc<Mutex<Vec<bool>>>| -> Box<dyn SessionRunner> {
+            Box::new(PermissionRunner {
+                inner: FakeRunner::embedding(ProviderKind::WebGpu, Workload::Indexing, 8),
+                permissions: log,
+            })
+        };
+        let rebuild_log = Arc::clone(&rebuilt_log);
+        let (embedder, _) = embedder_with_rebuild_provider(
+            &base_manifest_json(),
+            ProviderKind::WebGpu,
+            Box::new(query),
+            make_indexing(Arc::clone(&first_log)),
+            BatchCaps::default(),
+            Arc::new(move |_| Ok(make_indexing(Arc::clone(&rebuild_log)))),
+        );
+
+        // On battery: the lanes revoke the accelerator.
+        embedder.refresh_indexing_power_permission(&|| false);
+        assert_eq!(*first_log.lock().expect("lock"), vec![false]);
+        // Memory pressure releases the session; the next job rebuilds it lazily.
+        embedder.release_indexing_session();
+        let _ = embedder
+            .embed_passages(&["rebuilt"], &CancelToken::new())
+            .expect("rebuilt indexing");
+        assert_eq!(
+            *rebuilt_log.lock().expect("lock"),
+            vec![false],
+            "the rebuilt session starts from the battery policy, not from allowed"
+        );
+
+        // Back on AC: the next permission reaches the live session.
+        embedder.refresh_indexing_power_permission(&|| true);
+        assert_eq!(*rebuilt_log.lock().expect("lock"), vec![false, true]);
     }
 }
