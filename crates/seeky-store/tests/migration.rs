@@ -1,9 +1,9 @@
-//! Pre-release schema reset tests (SPEC-0006-R2, R6; ADR-0066).
+//! Pre-release schema reset tests (SPEC-0006-R2, R6; ADR-0066, plan D4).
 //!
 //! Seeky has not been released publicly, so a database below schema v11 is
-//! quarantined and recreated instead of migrated. The PoC fixture is built
-//! from the frozen DDL in `tests/fixtures/poc-v1.sql`, never from the current
-//! schema code.
+//! deleted and recreated instead of migrated, and no retired copy is kept. The
+//! PoC fixture is built from the frozen DDL in `tests/fixtures/poc-v1.sql`,
+//! never from the current schema code.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -22,9 +22,10 @@ fn quarantine_entries(test_dir: &TestDir) -> Vec<std::path::PathBuf> {
 
 #[test]
 fn pre_release_schema_quarantines_and_recreates_at_v11() -> TestResult {
-    // SPEC-0006-R2/R6: a PoC store is moved aside, never migrated.
+    // SPEC-0006-R2/R6: a PoC store is recreated in place, never migrated and
+    // never copied aside (plan D4).
     let test_dir = TestDir::new()?;
-    let original = seed_poc(&test_dir);
+    seed_poc(&test_dir);
     let store = open(&test_dir)?;
     let snapshot = store.read()?;
     assert!(snapshot.list_roots()?.is_empty(), "the new store is empty");
@@ -47,14 +48,10 @@ fn pre_release_schema_quarantines_and_recreates_at_v11() -> TestResult {
     assert_eq!(has_documents, 0);
     drop(connection);
 
-    let entries = quarantine_entries(&test_dir);
-    assert_eq!(entries.len(), 1, "exactly one quarantined database");
-    assert_ne!(entries[0], original);
-    let moved = rusqlite::Connection::open(&entries[0]).unwrap();
-    let documents: i64 = moved
-        .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(documents, 4, "the moved file is untouched");
+    assert!(
+        quarantine_entries(&test_dir).is_empty(),
+        "no retired database copy is kept"
+    );
     Ok(())
 }
 
@@ -65,7 +62,7 @@ fn pre_release_poc_fingerprint_is_quarantined() -> TestResult {
     seed_poc(&test_dir);
     let store = open(&test_dir)?;
     drop(store);
-    assert_eq!(quarantine_entries(&test_dir).len(), 1);
+    assert!(quarantine_entries(&test_dir).is_empty());
     let connection = raw(&test_dir);
     let tables: i64 = connection
         .query_row(

@@ -1,24 +1,20 @@
 //! Embedding-cache orphans: the bounded sweep that reclaims cache rows no
-//! vector entry references once their grace period has passed, the one-time
-//! backfill for stores upgraded from schema 9, and the reference check both
-//! share with `RemoveRoot` (SPEC-0007-R51, ADR-0065).
+//! vector entry references once their grace period has passed, and the
+//! reference check it shares with `RemoveRoot` (SPEC-0007-R51, ADR-0065).
 //!
 //! An orphan row is advisory: it says a key *was* released at `orphaned_at`.
 //! The sweep re-checks the truth (`vector_entries`) inside the writer before
 //! it deletes anything, so a key referenced again is never pruned.
+//!
+//! Every write that can stop referencing a cache key records one: a vector
+//! delete or replace, a root removal, a cache-only write that the unit's own
+//! commit may never follow, and an overwritten vector entry. Without the record
+//! an unreferenced row is invisible to the sweep and leaks for good.
 
 use crate::Result;
 use crate::db;
 use crate::error::sqlite_to_store_error;
-use rusqlite::{Connection, OptionalExtension, params};
-
-/// `store_meta` key set to [`BACKFILL_DONE`] once the backfill has run.
-pub(crate) const BACKFILL_KEY: &str = "cache_orphan_backfill";
-/// Value of [`BACKFILL_KEY`] after the backfill.
-pub(crate) const BACKFILL_DONE: &str = "done";
-/// Resume point of an unfinished backfill: the last scanned cache row.
-const BACKFILL_CURSOR_SPACE: &str = "cache_orphan_backfill_space";
-const BACKFILL_CURSOR_KEY: &str = "cache_orphan_backfill_key";
+use rusqlite::{Connection, params};
 
 /// Whether any vector entry of an instance in `space_key` carries `embed_key`.
 /// A seek per vector instance of the space through
@@ -65,6 +61,43 @@ pub(crate) fn forget(conn: &Connection, space_key: &str, embed_key: &[u8]) -> Re
     Ok(())
 }
 
+/// Record that `(space_key, embed_key)` may stop being referenced.
+///
+/// Advisory only: the sweep re-checks `vector_entries` before it deletes a cache
+/// row, so recording a key that is still referenced costs one later reference
+/// check and never a wrong delete.
+pub(crate) fn record(conn: &Connection, space_key: &str, embed_key: &[u8]) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO embedding_cache_orphans(space_key, embed_key, orphaned_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(space_key, embed_key) DO UPDATE SET orphaned_at = excluded.orphaned_at",
+    )
+    .map_err(sqlite_to_store_error)?
+    .execute(params![space_key, embed_key, db::now_secs()])
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// Record a release reported by one instance, resolving its space in SQL.
+///
+/// An instance without a space (none today) has no cache rows to release.
+pub(crate) fn record_for_instance(
+    conn: &Connection,
+    instance_id: i64,
+    embed_key: &[u8],
+) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO embedding_cache_orphans(space_key, embed_key, orphaned_at)
+         SELECT space_key, ?2, ?3 FROM index_instances
+         WHERE id = ?1 AND space_key IS NOT NULL
+         ON CONFLICT(space_key, embed_key) DO UPDATE SET orphaned_at = excluded.orphaned_at",
+    )
+    .map_err(sqlite_to_store_error)?
+    .execute(params![instance_id, embed_key, db::now_secs()])
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
 /// What one sweep batch did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SweepOutcome {
@@ -72,22 +105,15 @@ pub(crate) struct SweepOutcome {
     pub(crate) pruned: u64,
     /// Orphan records settled (deleted cache row or still referenced).
     pub(crate) settled: u64,
-    /// Cache rows the backfill scanned in this batch.
-    pub(crate) backfilled: u64,
 }
 
 /// One bounded sweep batch (ADR-0065 decisions 2, 3, 5).
 ///
-/// First advances the one-time backfill by at most `limit` cache rows; when
-/// the backfill is done, settles at most `limit` orphan records whose
-/// `orphaned_at` is at or before `older_than_secs`.
+/// Settles at most `limit` orphan records whose `orphaned_at` is at or before
+/// `older_than_secs`.
 pub(crate) fn sweep(conn: &Connection, older_than_secs: i64, limit: u32) -> Result<SweepOutcome> {
     let limit = i64::from(limit.max(1));
     let mut outcome = SweepOutcome::default();
-    if !backfill_done(conn)? {
-        outcome.backfilled = backfill_batch(conn, limit)?;
-        return Ok(outcome);
-    }
     let due: Vec<(String, Vec<u8>)> = {
         let mut statement = conn
             .prepare_cached(
@@ -113,12 +139,9 @@ pub(crate) fn sweep(conn: &Connection, older_than_secs: i64, limit: u32) -> Resu
     Ok(outcome)
 }
 
-/// Whether a sweep batch at `older_than_secs` would do any work: the backfill
-/// is unfinished, or an orphan record is due.
+/// Whether a sweep batch at `older_than_secs` would do any work: an orphan
+/// record is due.
 pub(crate) fn pending(conn: &Connection, older_than_secs: i64) -> Result<bool> {
-    if !backfill_done(conn)? {
-        return Ok(true);
-    }
     conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM embedding_cache_orphans WHERE orphaned_at <= ?1)",
     )
@@ -127,124 +150,47 @@ pub(crate) fn pending(conn: &Connection, older_than_secs: i64) -> Result<bool> {
     .map_err(sqlite_to_store_error)
 }
 
-/// Whether the one-time backfill has finished.
-pub(crate) fn backfill_done(conn: &Connection) -> Result<bool> {
-    Ok(meta(conn, BACKFILL_KEY)?.as_deref() == Some(BACKFILL_DONE))
-}
-
-/// Scan at most `limit` cache rows after the stored cursor; record each one
-/// nothing references as an orphan at `now`, so it still gets the grace
-/// period. Marks the backfill done after the last row.
-fn backfill_batch(conn: &Connection, limit: i64) -> Result<u64> {
-    let cursor_space = meta(conn, BACKFILL_CURSOR_SPACE)?;
-    let cursor_key = meta(conn, BACKFILL_CURSOR_KEY)?.and_then(|hex| decode_hex(&hex));
-    let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
-    let rows: Vec<(String, Vec<u8>)> = match (cursor_space, cursor_key) {
-        (Some(space), Some(key)) => conn
-            .prepare_cached(
-                "SELECT space_key, embed_key FROM embedding_cache
-                 WHERE (space_key, embed_key) > (?1, ?2)
-                 ORDER BY space_key, embed_key LIMIT ?3",
-            )
-            .map_err(sqlite_to_store_error)?
-            .query_map(params![space, key, limit], read)
-            .map_err(sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)?,
-        _ => conn
-            .prepare_cached(
-                "SELECT space_key, embed_key FROM embedding_cache
-                 ORDER BY space_key, embed_key LIMIT ?1",
-            )
-            .map_err(sqlite_to_store_error)?
-            .query_map(params![limit], read)
-            .map_err(sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)?,
-    };
-    let now = db::now_secs();
-    for (space_key, embed_key) in &rows {
-        if !is_referenced(conn, space_key, embed_key)? {
-            conn.prepare_cached(
-                "INSERT INTO embedding_cache_orphans(space_key, embed_key, orphaned_at)
-                 VALUES (?1, ?2, ?3) ON CONFLICT(space_key, embed_key) DO NOTHING",
-            )
-            .map_err(sqlite_to_store_error)?
-            .execute(params![space_key, embed_key, now])
-            .map_err(sqlite_to_store_error)?;
-        }
-    }
-    let scanned = u64::try_from(rows.len()).unwrap_or(u64::MAX);
-    match rows.last() {
-        Some((space_key, embed_key)) if i64::try_from(rows.len()).unwrap_or(i64::MAX) >= limit => {
-            set_meta(conn, BACKFILL_CURSOR_SPACE, space_key)?;
-            set_meta(conn, BACKFILL_CURSOR_KEY, &encode_hex(embed_key))?;
-        }
-        _ => {
-            set_meta(conn, BACKFILL_KEY, BACKFILL_DONE)?;
-            delete_meta(conn, BACKFILL_CURSOR_SPACE)?;
-            delete_meta(conn, BACKFILL_CURSOR_KEY)?;
-        }
-    }
-    Ok(scanned)
-}
-
-fn meta(conn: &Connection, key: &str) -> Result<Option<String>> {
-    conn.prepare_cached("SELECT value FROM store_meta WHERE key = ?1")
-        .map_err(sqlite_to_store_error)?
-        .query_row(params![key], |row| row.get(0))
-        .optional()
-        .map_err(sqlite_to_store_error)
-}
-
-fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
-    conn.prepare_cached(
-        "INSERT INTO store_meta(key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-    )
-    .map_err(sqlite_to_store_error)?
-    .execute(params![key, value])
-    .map_err(sqlite_to_store_error)?;
-    Ok(())
-}
-
-fn delete_meta(conn: &Connection, key: &str) -> Result<()> {
-    conn.prepare_cached("DELETE FROM store_meta WHERE key = ?1")
-        .map_err(sqlite_to_store_error)?
-        .execute(params![key])
-        .map_err(sqlite_to_store_error)?;
-    Ok(())
-}
-
-fn encode_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut value = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        value.push(char::from(HEX[usize::from(byte >> 4)]));
-        value.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    value
-}
-
-fn decode_hex(value: &str) -> Option<Vec<u8>> {
-    if !value.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..value.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(value.get(index..index + 2)?, 16).ok())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{decode_hex, encode_hex};
+    use super::*;
 
     #[test]
-    fn backfill_cursor_hex_round_trips() {
-        let bytes = [0_u8, 1, 0x7f, 0x80, 0xff];
-        assert_eq!(decode_hex(&encode_hex(&bytes)).as_deref(), Some(&bytes[..]));
-        assert_eq!(decode_hex("abc"), None);
-        assert_eq!(decode_hex("zz"), None);
+    fn orphan_records_keep_the_grace_period_and_never_duplicate() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE index_instances(
+                   id INTEGER PRIMARY KEY, space_key TEXT, kind TEXT);
+                 INSERT INTO index_instances(id, space_key, kind)
+                 VALUES (1, 'space', 'vector');
+                 CREATE TABLE embedding_cache_orphans(
+                   space_key TEXT NOT NULL, embed_key BLOB NOT NULL,
+                   orphaned_at INTEGER NOT NULL,
+                   PRIMARY KEY (space_key, embed_key)) WITHOUT ROWID;",
+            )
+            .unwrap();
+        let now = db::now_secs();
+        record(&connection, "space", b"key").unwrap();
+        assert!(pending(&connection, now).unwrap(), "due within the second");
+        assert!(
+            !pending(&connection, now - 1).unwrap(),
+            "the grace period has not passed"
+        );
+        record_for_instance(&connection, 1, b"other").unwrap();
+        let recorded: i64 = connection
+            .query_row("SELECT COUNT(*) FROM embedding_cache_orphans", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(recorded, 2);
+        record(&connection, "space", b"key").unwrap();
+        let repeated: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM embedding_cache_orphans WHERE embed_key = ?1",
+                params![b"key".as_slice()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(repeated, 1, "a second release refreshes the record");
     }
 }

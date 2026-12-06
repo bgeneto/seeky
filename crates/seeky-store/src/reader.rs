@@ -537,6 +537,24 @@ impl ReadSnapshot {
         self.with(|connection| crate::cache_orphans::pending(connection, older_than_secs))
     }
 
+    /// Free pages on the database's freelist (SPEC-0007-R54).
+    ///
+    /// The scheduler re-arms its bounded `incremental_vacuum` while this is
+    /// above zero, so a removed root's pages are reclaimed over a few idle
+    /// ticks instead of waiting for the next hourly sweep.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn freelist_pages(&self) -> Result<u64> {
+        self.with(|connection| {
+            let pages: i64 = connection
+                .query_row("PRAGMA freelist_count", [], |row| row.get(0))
+                .map_err(sqlite_to_store_error)?;
+            Ok(u64::try_from(pages).unwrap_or(0))
+        })
+    }
+
     /// Files of one root that are the path or live under it.
     ///
     /// # Errors

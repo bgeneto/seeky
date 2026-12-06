@@ -388,53 +388,45 @@ fn set_user_version(conn: &Connection, version: u32) -> Result<()> {
         .map_err(sqlite_to_store_error)
 }
 
-/// Move a pre-release database, its WAL, and its SHM aside inside
-/// `quarantine/` (ADR-0066 decision 1).
+/// Delete an incompatible store so it can be recreated at the newest schema.
 ///
-/// The caller must not have an open connection on the moved files. A name
-/// collision (two opens in the same second) gets a numeric suffix so no file is
-/// ever overwritten.
-pub(crate) fn quarantine_database(data_dir: &Path) -> Result<()> {
-    let quarantine = data_dir.join("quarantine");
-    std::fs::create_dir_all(&quarantine).map_err(|error| StoreError::Io(error.kind()))?;
-    let stamp = now_secs();
-    let mut attempt = 0_u32;
-    loop {
-        let base = if attempt == 0 {
-            format!("{stamp}-seeky.db")
-        } else {
-            format!("{stamp}-{attempt}-seeky.db")
-        };
-        let target = quarantine.join(&base);
-        if !target.exists() {
-            for suffix in ["", "-wal", "-shm"] {
-                let source = data_dir.join(format!("seeky.db{suffix}"));
-                if source.exists() {
-                    let destination = quarantine.join(format!("{base}{suffix}"));
-                    std::fs::rename(&source, &destination)
-                        .map_err(|error| StoreError::Io(error.kind()))?;
-                }
-            }
-            // The v11 reset also owns every external generation and component.
-            // They are derived from the database, so they are removed instead
-            // of quarantined; leaving them would let the fresh database trust
-            // manifests that belong to the quarantined store.
-            let index = data_dir.join("index");
-            if index.exists() {
-                std::fs::remove_dir_all(&index).map_err(|error| StoreError::Io(error.kind()))?;
-            }
-            for stale in ["index.metadata.json", "index.lock", ".clean-shutdown"] {
-                let source = data_dir.join(stale);
-                if source.exists() {
-                    std::fs::remove_file(&source).map_err(|error| StoreError::Io(error.kind()))?;
-                }
-            }
-            return Ok(());
-        }
-        attempt = attempt.saturating_add(1);
-        if attempt > 1000 {
-            return Err(StoreError::Io(std::io::ErrorKind::AlreadyExists));
-        }
+/// ADR-0066 decision 1 as amended by the storage plan's D4: Seeky has no public
+/// release below v11, and the SQLite index is fully rebuildable from the user's
+/// files, so a pre-v11 store is recreated in place instead of being copied
+/// aside. Everything derived from it goes with it: the database with its WAL and
+/// SHM, the external index directory, the shutdown stamp, and any `quarantine/`
+/// copies an older build left behind, so no retired bytes are kept.
+///
+/// The caller must not have an open connection on the files.
+pub(crate) fn reset_incompatible_store(data_dir: &Path) -> Result<()> {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        remove_file_if_present(&data_dir.join(format!("seeky.db{suffix}")))?;
+    }
+    for name in ["index", "quarantine", "cache"] {
+        remove_dir_if_present(&data_dir.join(name))?;
+    }
+    for name in ["index.metadata.json", "index.lock", CLEAN_SHUTDOWN_NAME] {
+        remove_file_if_present(&data_dir.join(name))?;
+    }
+    Ok(())
+}
+
+/// The shutdown stamp's file name (written by `Store::shutdown`).
+const CLEAN_SHUTDOWN_NAME: &str = ".clean-shutdown";
+
+fn remove_file_if_present(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(StoreError::Io(error.kind())),
+    }
+}
+
+fn remove_dir_if_present(path: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(StoreError::Io(error.kind())),
     }
 }
 
@@ -812,5 +804,77 @@ mod tests {
     fn latest_schema_is_v11() {
         assert_eq!(LATEST_SCHEMA, 11);
         assert_eq!(COMPACT_STORAGE_SCHEMA, LATEST_SCHEMA);
+    }
+
+    /// A probe with unbounded free space, so no disk gate interferes.
+    struct PlentyDisk;
+
+    impl crate::DiskSpace for PlentyDisk {
+        fn free_bytes(&self) -> std::io::Result<u64> {
+            Ok(u64::MAX)
+        }
+    }
+
+    #[test]
+    fn pre_v11_store_recreates_cleanly_without_quarantine_or_stale_index_dir() {
+        // SPEC-0006-R25, ADR-0066 decision 1 as amended by plan D4: a pre-v11
+        // store is recreated in place. Nothing is copied aside, and everything
+        // derived from the old store - the external index, the shutdown stamp,
+        // and `quarantine/` backups - goes with it.
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path().join("data");
+        std::fs::create_dir_all(data_dir.join("index/components/stale")).unwrap();
+        std::fs::create_dir_all(data_dir.join("quarantine")).unwrap();
+        std::fs::write(data_dir.join("quarantine/1-seeky.db"), b"retired copy").unwrap();
+        std::fs::write(data_dir.join("index/components/stale/v0.rows"), b"stale").unwrap();
+        std::fs::write(data_dir.join(".clean-shutdown"), b"legacy stamp").unwrap();
+        {
+            let connection = Connection::open(data_dir.join("seeky.db")).unwrap();
+            connection
+                .execute_batch(
+                    "PRAGMA journal_mode = DELETE;
+                     CREATE TABLE legacy_notes(value TEXT);
+                     INSERT INTO legacy_notes(value) VALUES ('pre-v11 row');
+                     PRAGMA user_version = 9;",
+                )
+                .unwrap();
+        }
+
+        let store = crate::Store::open(
+            crate::StoreConfig::new(&data_dir),
+            std::sync::Arc::new(PlentyDisk) as std::sync::Arc<dyn crate::DiskSpace>,
+        )
+        .unwrap();
+        assert!(
+            !store.generation_status().unwrap().is_empty(),
+            "the recreated store serves the text channel"
+        );
+        // Drop without `shutdown`, so the only clean-shutdown stamp that could
+        // exist is the one the reset failed to delete.
+        drop(store);
+
+        let connection = Connection::open(data_dir.join("seeky.db")).unwrap();
+        assert_eq!(read_user_version(&connection).unwrap(), LATEST_SCHEMA);
+        let legacy: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'legacy_notes'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 0, "the pre-v11 rows are gone, not migrated");
+        assert!(
+            !data_dir.join("index/components/stale").exists(),
+            "stale index payloads are removed with the old store"
+        );
+        let retired = std::fs::read_dir(data_dir.join("quarantine"))
+            .map(std::iter::Iterator::count)
+            .unwrap_or(0);
+        assert_eq!(retired, 0, "no retired copy is kept");
+        assert!(
+            !data_dir.join(".clean-shutdown").exists(),
+            "the old shutdown stamp does not outlive the store"
+        );
     }
 }

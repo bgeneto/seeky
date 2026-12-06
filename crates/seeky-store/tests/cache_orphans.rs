@@ -336,7 +336,6 @@ fn orphan_sweep_is_bounded_per_batch() -> TestResult {
             })?
             .wait()?;
     }
-    sweep_all(&store, within_grace(), 2); // finish the backfill only
     assert_eq!(orphan_count(&test_dir), 5);
 
     sweep_once(&store, after_grace(), 2);
@@ -390,70 +389,84 @@ fn orphan_sweep_is_idempotent() -> TestResult {
     Ok(())
 }
 
-// ADR-0065 decision 5: a store upgraded from schema 9 already holds cache rows
-// nothing references; the backfill records them with the grace period intact,
-// and a later sweep reclaims them.
+// SPEC-0007-R51: a cache row can stop being referenced without a delete. A
+// re-embedded unit overwrites its vector entry, and a cache-only write (a
+// cross-file window's companion passage) may never be followed by the unit's
+// own commit; both must record an orphan, or the row leaks for good.
 #[test]
-fn backfill_sweep_reclaims_preexisting_orphans() -> TestResult {
+fn overwrite_vector_entry_and_aborted_cache_record_orphans() -> TestResult {
     let test_dir = TestDir::new()?;
     let (store, root_id, corpus) = store_with_corpus(&test_dir);
-    for index in 0..3 {
-        let name = format!("f{index}.txt");
-        write_file_with_vector(
-            &store,
-            &root_id,
-            &corpus.join(&name),
-            &name,
-            &format!("old body {index}"),
-            vector_of(index),
-        )?;
-    }
-    write_file_with_vector(
-        &store,
-        &root_id,
-        &corpus.join("live.txt"),
-        "live",
-        "live body",
-        vector_of(3),
-    )?;
-    // What a schema-9 store looks like after deletions: unreferenced cache
-    // rows, no orphan records, and no backfill marker.
-    {
-        let connection = raw(&test_dir);
-        let live: Vec<u8> = connection.query_row(
-            "SELECT ve.embed_key FROM vector_entries ve
-             JOIN passages p ON p.id = ve.unit_id
-             JOIN files f ON f.id = p.file_id
-             WHERE f.title = 'live'",
-            [],
-            |row| row.get(0),
-        )?;
-        connection.execute(
-            "DELETE FROM vector_entries WHERE embed_key != ?1",
-            rusqlite::params![live],
-        )?;
-        connection.execute_batch(
-            "DELETE FROM embedding_cache_orphans;
-             DELETE FROM store_meta WHERE key LIKE 'cache_orphan_backfill%';",
-        )?;
-    }
-    assert_eq!(cache_count(&test_dir), 4);
+    let path = corpus.join("note.txt");
+    write_file(&store, &root_id, &path, "note", "note body")?;
+    let (generation, passage) = {
+        let snapshot = store.read()?;
+        let generation = snapshot.text().expect("text").generation;
+        let file = snapshot
+            .file_ids_under_path(&root_id, &path)?
+            .into_iter()
+            .next()
+            .expect("file row");
+        let passage = seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[file])?
+            .into_iter()
+            .flatten()
+            .next()
+            .expect("passage");
+        (generation, passage)
+    };
+    let unit = seeky_core::UnitRef::Passage(passage);
+    let commit = |input: &str| -> TestResult {
+        store
+            .writer()
+            .submit(WriteCommand::CommitEmbeddings {
+                generation,
+                entries: vec![embedded(unit, input, vector_of(0))],
+                jobs_done: Vec::new(),
+            })?
+            .wait()?;
+        Ok(())
+    };
 
-    // Batches of two: the backfill resumes from its cursor.
-    let batches = sweep_all(&store, within_grace(), 2);
-    assert!(
-        batches >= 2,
-        "the backfill ran in bounded batches: {batches}"
-    );
+    // 1. The same unit embedded twice: the first cache row stops being
+    //    referenced by the overwritten vector entry.
+    commit("first embedding input")?;
+    assert_eq!(cache_count(&test_dir), 1);
+    assert_eq!(orphan_count(&test_dir), 0);
+    commit("second embedding input")?;
+    assert_eq!(cache_count(&test_dir), 2, "both rows exist for now");
     assert_eq!(
         orphan_count(&test_dir),
-        3,
-        "every unreferenced row recorded"
+        1,
+        "the overwritten key is recorded"
     );
-    assert_eq!(cache_count(&test_dir), 4, "and kept for the grace period");
+    sweep_all(&store, after_grace(), 1_000);
+    assert_eq!(
+        cache_count(&test_dir),
+        1,
+        "only the row the entry references stays"
+    );
+    assert_eq!(orphan_count(&test_dir), 0);
 
-    sweep_all(&store, after_grace(), 2);
-    assert_eq!(cache_count(&test_dir), 1, "only the live row stays");
+    // 2. A cache-only write nothing references: its own commit never lands.
+    store
+        .writer()
+        .submit(WriteCommand::CacheEmbeddings {
+            generation,
+            entries: vec![("aborted companion input".to_string(), vector_of(1))],
+        })?
+        .wait()?;
+    assert_eq!(cache_count(&test_dir), 2);
+    assert_eq!(
+        orphan_count(&test_dir),
+        1,
+        "the cache-only row is recorded as a candidate"
+    );
+    sweep_all(&store, after_grace(), 1_000);
+    assert_eq!(
+        cache_count(&test_dir),
+        1,
+        "an unreferenced pre-warm is reclaimed after the grace period"
+    );
     assert_eq!(orphan_count(&test_dir), 0);
     store.shutdown()?;
     Ok(())

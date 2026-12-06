@@ -21,7 +21,7 @@ use seeky_core::{
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError};
 use unicode_normalization::UnicodeNormalization;
 
@@ -515,7 +515,11 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
     });
     for flight in maintenance {
         let outcome = match &flight.command {
-            WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(&state.conn, *pages),
+            WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(
+                &state.conn,
+                *pages,
+                inner.hooks.vacuum_statements.as_deref(),
+            ),
             WriteCommand::ShrinkMemory => state
                 .conn
                 .execute_batch("PRAGMA shrink_memory;")
@@ -575,6 +579,14 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
     let garbage_collected = batch
         .iter()
         .any(|flight| matches!(&flight.command, WriteCommand::CollectGarbage));
+    // A root removal or a collection frees pages wholesale; reclaim them as soon
+    // as the transaction commits (SPEC-0007-R54).
+    let vacuum_due = batch.iter().any(|flight| {
+        matches!(
+            &flight.command,
+            WriteCommand::RemoveRoot { .. } | WriteCommand::CollectGarbage
+        )
+    });
 
     for flight in batch {
         let savepoint = state.conn.execute_batch("SAVEPOINT cmd");
@@ -686,6 +698,23 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             }
             for (flight, outcome) in resolved {
                 let _ = flight.reply.send(outcome.map(|()| new_seq));
+            }
+            if vacuum_due {
+                // Outside the committed transaction: the pages a removal or a
+                // collection released go now instead of waiting for the next
+                // idle tick (SPEC-0007-R54). Bounded, so a large removal never
+                // blocks the writer thread.
+                if let Err(error) = incremental_vacuum(
+                    &state.conn,
+                    VACUUM_AFTER_DELETE_PAGES,
+                    inner.hooks.vacuum_statements.as_deref(),
+                ) {
+                    tracing::debug!(
+                        target: "seeky::store",
+                        error = %error,
+                        "post-removal vacuum failed"
+                    );
+                }
             }
         }
         Err(error) => {
@@ -1212,7 +1241,6 @@ fn apply_one(
             tracing::debug!(
                 pruned = outcome.pruned,
                 settled = outcome.settled,
-                backfilled = outcome.backfilled,
                 "embedding cache sweep"
             );
             Ok(())
@@ -1221,7 +1249,9 @@ fn apply_one(
             delta.queue_changed = true;
             prune_missing(conn, root_id, keep, touched, touched_vectors, outbox, delta)
         }
-        WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(conn, *pages),
+        WriteCommand::IncrementalVacuum { pages } => {
+            incremental_vacuum(conn, *pages, inner.hooks.vacuum_statements.as_deref())
+        }
         WriteCommand::ShrinkMemory => conn
             .execute_batch("PRAGMA shrink_memory;")
             .map_err(sqlite_to_store_error),
@@ -1256,34 +1286,61 @@ fn apply_one(
     }
 }
 
+/// Most freelist pages one `incremental_vacuum` command releases.
+const MAX_VACUUM_PAGES: u32 = 100_000;
+/// Pages an idle vacuum batch tries to release after a root removal or a
+/// collection, so a deleted tree's pages go within minutes instead of waiting
+/// for the next hourly idle tick (SPEC-0007-R54).
+const VACUUM_AFTER_DELETE_PAGES: u32 = 4_096;
+
 /// Release up to `pages` freelist pages with `auto_vacuum = INCREMENTAL`.
 ///
-/// SQLite's incremental vacuum advances one page per statement in this
-/// format, so the command steps it until the requested budget is spent or the
-/// freelist is empty. The loop is bounded by `pages` (never by database size)
+/// One statement asks for the whole budget: a build that honours the page count
+/// finishes there, and this bundled SQLite advances exactly one page per
+/// statement. The remaining bounded one-page steps are therefore issued only
+/// when that first statement released exactly one page, so a build that
+/// honoured the request never sees the redundant loop and a zero budget never
+/// touches the file. The loop is bounded by `pages` (never by database size)
 /// and each step shrinks the file, which is what R54 asks for without a
 /// blocking full `VACUUM`.
-fn incremental_vacuum(conn: &Connection, pages: u32) -> Result<()> {
-    let before: i64 = conn
-        .query_row("PRAGMA freelist_count", [], |row| row.get(0))
-        .map_err(sqlite_to_store_error)?;
+fn incremental_vacuum(conn: &Connection, pages: u32, counted: Option<&AtomicU64>) -> Result<()> {
+    if pages == 0 {
+        return Ok(());
+    }
+    let before = freelist_pages(conn)?;
     if before <= 0 {
         return Ok(());
     }
     let budget = pages
-        .min(100_000)
+        .min(MAX_VACUUM_PAGES)
         .min(u32::try_from(before).unwrap_or(u32::MAX));
-    // Ask SQLite for the whole budget in one statement first. Builds that
-    // honour the count finish here; this bundled SQLite advances one page per
-    // statement, so the remaining bounded steps stay in the same transaction
-    // and no longer issue two freelist reads per page.
-    conn.execute_batch(&format!("PRAGMA incremental_vacuum({budget});"))
-        .map_err(sqlite_to_store_error)?;
+    vacuum_statement(conn, budget, counted)?;
+    let released = before.saturating_sub(freelist_pages(conn)?);
+    if released != 1 || budget == 1 {
+        // The request was honoured in that single statement (or the build
+        // refused, or it already released everything): nothing left to add.
+        return Ok(());
+    }
     for _ in 1..budget {
-        conn.execute_batch("PRAGMA incremental_vacuum(1);")
-            .map_err(sqlite_to_store_error)?;
+        vacuum_statement(conn, 1, counted)?;
     }
     Ok(())
+}
+
+/// One `PRAGMA incremental_vacuum` statement, counted when a test asks.
+fn vacuum_statement(conn: &Connection, pages: u32, counted: Option<&AtomicU64>) -> Result<()> {
+    conn.execute_batch(&format!("PRAGMA incremental_vacuum({pages});"))
+        .map_err(sqlite_to_store_error)?;
+    if let Some(counted) = counted {
+        counted.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+/// Free pages on the writer connection's freelist.
+fn freelist_pages(conn: &Connection) -> Result<i64> {
+    conn.query_row("PRAGMA freelist_count", [], |row| row.get(0))
+        .map_err(sqlite_to_store_error)
 }
 
 /// File rows of one root at `rel_path` or below it on a segment boundary.
@@ -2165,19 +2222,9 @@ fn delete_unit_vectors_tracked(
 
 /// Record that a vector entry of `instance_id` released `embed_key`, so the
 /// sweep can reclaim the cache row after the grace period unless something
-/// references it again (SPEC-0007-R51, ADR-0065). Instances without a space
-/// (none today) have no cache rows to release.
+/// references it again (SPEC-0007-R51, ADR-0065).
 fn record_cache_orphan(conn: &Connection, instance_id: i64, embed_key: &[u8]) -> Result<()> {
-    conn.prepare_cached(
-        "INSERT INTO embedding_cache_orphans(space_key, embed_key, orphaned_at)
-         SELECT space_key, ?2, ?3 FROM index_instances
-         WHERE id = ?1 AND space_key IS NOT NULL
-         ON CONFLICT(space_key, embed_key) DO UPDATE SET orphaned_at = excluded.orphaned_at",
-    )
-    .map_err(sqlite_to_store_error)?
-    .execute(params![instance_id, embed_key, db::now_secs()])
-    .map_err(sqlite_to_store_error)?;
-    Ok(())
+    crate::cache_orphans::record_for_instance(conn, instance_id, embed_key)
 }
 
 fn delete_file(
@@ -2372,6 +2419,11 @@ fn cache_embeddings(
                 dimension.and_then(|value| u32::try_from(value).ok()),
             )?;
             write_cache(conn, space_key, &embed_key, values)?;
+            // The row is referenced only once the unit's own commit lands. If
+            // that batch is superseded or its generation is abandoned, nothing
+            // else ever names this key, so record it now and let the sweep
+            // re-check after the grace period (SPEC-0007-R51).
+            crate::cache_orphans::record(conn, space_key, &embed_key)?;
         }
     }
     Ok(())
@@ -2509,6 +2561,27 @@ fn commit_embeddings(
             if inserted > 0 {
                 *delta.vectors.entry(instance.id).or_insert(0) += 1;
             } else {
+                // The row already existed, so its previous key stops being
+                // referenced by this unit. The same input keeps the same key,
+                // and a changed text leaves an unreferenced cache row that only
+                // this record makes visible to the sweep (SPEC-0007-R51).
+                let previous: Option<Vec<u8>> = conn
+                    .prepare_cached(
+                        "SELECT embed_key FROM vector_entries
+                         WHERE instance_id = ?1 AND unit_kind = ?2 AND unit_id = ?3",
+                    )
+                    .map_err(sqlite_to_store_error)?
+                    .query_row(
+                        params![instance.id, unit_kind_str, entry.unit.id()],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(sqlite_to_store_error)?;
+                if let Some(previous) = previous
+                    && previous.as_slice() != embed_key.as_slice()
+                {
+                    record_cache_orphan(conn, instance.id, &previous)?;
+                }
                 conn.prepare_cached(
                     "UPDATE vector_entries SET embed_key = ?4
                      WHERE instance_id = ?1 AND unit_kind = ?2 AND unit_id = ?3",

@@ -202,6 +202,90 @@ fn idle_incremental_vacuum_reclaims_freed_pages() -> TestResult {
     Ok(())
 }
 
+// SPEC-0007-R54: the bounded vacuum asks for the whole budget in one statement.
+// A build that honours the page count releases it there, a zero budget touches
+// nothing at all, and the pages released never exceed the pages requested.
+#[test]
+fn incremental_vacuum_reclaims_freelist_without_redundant_statements() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let statements = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let hooks = seeky_store::TestHooks {
+        vacuum_statements: Some(statements.clone()),
+        ..seeky_store::TestHooks::default()
+    };
+    let store = open_with(&test_dir, hooks)?;
+    {
+        let connection = raw(&test_dir);
+        connection.execute_batch(
+            "CREATE TABLE scratch(value BLOB);
+             WITH RECURSIVE rows(n) AS (
+               SELECT 1 UNION ALL SELECT n + 1 FROM rows WHERE n < 3000
+             )
+             INSERT INTO scratch SELECT randomblob(7000) FROM rows;",
+        )?;
+        connection.execute_batch("DROP TABLE scratch;")?;
+    }
+    let freed: i64 = {
+        let connection = raw(&test_dir);
+        scalar(&connection, "PRAGMA freelist_count")
+    };
+    assert!(freed > 16, "deleting the table leaves freelist pages");
+
+    // A zero budget releases nothing and issues no statement.
+    statements.store(0, std::sync::atomic::Ordering::SeqCst);
+    store
+        .writer()
+        .submit(WriteCommand::IncrementalVacuum { pages: 0 })?
+        .wait()?;
+    assert_eq!(
+        statements.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a zero budget costs no statement"
+    );
+    let unchanged: i64 = {
+        let connection = raw(&test_dir);
+        scalar(&connection, "PRAGMA freelist_count")
+    };
+    assert_eq!(unchanged, freed, "a zero budget reclaims nothing");
+
+    // Eight pages released for eight requested, and never more.
+    statements.store(0, std::sync::atomic::Ordering::SeqCst);
+    store
+        .writer()
+        .submit(WriteCommand::IncrementalVacuum { pages: 8 })?
+        .wait()?;
+    let after: i64 = {
+        let connection = raw(&test_dir);
+        scalar(&connection, "PRAGMA freelist_count")
+    };
+    assert_eq!(after, freed - 8, "exactly the requested budget is released");
+    let issued = statements.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        (1..=8).contains(&issued),
+        "eight pages cost at most eight statements, not a fixed budget loop: {issued}"
+    );
+
+    // Nothing left to free: no further statement.
+    statements.store(0, std::sync::atomic::Ordering::SeqCst);
+    store
+        .writer()
+        .submit(WriteCommand::IncrementalVacuum { pages: 8 })?
+        .wait()?;
+    let drained: i64 = {
+        let connection = raw(&test_dir);
+        scalar(&connection, "PRAGMA freelist_count")
+    };
+    let released = after - drained;
+    assert_eq!(released, 8, "the second request releases its budget too");
+    let issued = statements.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        (1..=u64::try_from(released).unwrap_or(0)).contains(&issued),
+        "no statement without a page: {issued} statements released {released} pages"
+    );
+    store.shutdown()?;
+    Ok(())
+}
+
 #[test]
 fn commit_file_segment_uses_coverage_chars_not_document_text() -> TestResult {
     // SPEC-0007-R53: the second segment's offset starts after the recorded
