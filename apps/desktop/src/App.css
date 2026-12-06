@@ -1064,10 +1064,21 @@ body.resizing {
   letter-spacing: 0.05em;
 }
 
+/* Longer locales (pt) do not fit the description and every action on one
+   line: the description keeps a usable width and the actions wrap, right
+   aligned, instead of overflowing the panel. */
+.health-heading > :first-child {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
 .health-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .health-actions .ghost-button {

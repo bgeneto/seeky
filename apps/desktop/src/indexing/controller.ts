@@ -429,7 +429,16 @@ export function createIndexingController(
             : state.firstRun.busy
               ? "first_run"
               : null;
-          if (event.operation !== active) return;
+          // First run fetches the WebGPU companion as its own operation after
+          // the search set (ADR-0073 decision 4). Its byte progress belongs to
+          // the same download; its budget and its failure do not, so they
+          // neither reset the bar nor fail the search set.
+          const companion =
+            active === "first_run" &&
+            event.operation === "webgpu" &&
+            event.stage !== "planned" &&
+            event.stage !== "failed";
+          if (event.operation !== active && !companion) return;
         }
         const provisioning = updateProvisionView(state.provisioning, event);
         if (provisioning !== state.provisioning)

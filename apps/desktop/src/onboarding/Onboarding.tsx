@@ -150,6 +150,25 @@ export function Onboarding({
     return t("search.tour.calibrate.roleLine", { role, value });
   }
 
+  // The download names the WebGPU pack whenever this host's plan still has it
+  // to fetch, before and during the download (ADR-0073 decision 4).
+  const withWebgpu = download.webgpuBytes !== null && download.webgpuBytes > 0;
+  const whatLabel = withWebgpu
+    ? t("search.tour.download.whatWebgpu")
+    : t("search.tour.download.what");
+
+  /** One part's figure: its size before, its count while, Done after. */
+  function partStatus(received: number, total: number, started: boolean) {
+    if (!download.busy) return i18n.bytes(total);
+    if (received >= total) return t("search.tour.download.partDone");
+    if (received === 0 && !started)
+      return t("search.tour.download.partWaiting");
+    return t("provisioning.download.progress", {
+      received: i18n.bytes(received),
+      total: i18n.bytes(total),
+    });
+  }
+
   return (
     <div className="modal-backdrop">
       <div
@@ -230,7 +249,9 @@ export function Onboarding({
             <p className="onboarding-lead">
               {download.ready
                 ? t("search.tour.download.ready")
-                : t("search.tour.download.body")}
+                : withWebgpu
+                  ? t("search.tour.download.bodyWebgpu")
+                  : t("search.tour.download.body")}
             </p>
             {!downloadAvailable && (
               <p className="muted">{t("search.tour.download.unavailable")}</p>
@@ -238,34 +259,37 @@ export function Onboarding({
             {downloadAvailable && !download.ready && (
               <div className="download-box">
                 <div className="download-head">
-                  <strong>{t("search.tour.download.what")}</strong>
+                  <strong>{whatLabel}</strong>
                   {!download.busy && (
                     <span className="muted">{i18n.bytes(download.total)}</span>
                   )}
                 </div>
-                {!download.busy &&
-                  download.webgpuBytes !== null &&
-                  download.webgpuBytes > 0 && (
-                    <ul className="download-breakdown">
-                      <li>
-                        <span>{t("search.tour.download.itemCore")}</span>
-                        <span className="muted">
-                          {i18n.bytes(download.coreBytes)}
-                        </span>
-                      </li>
-                      <li>
-                        <span>{t("search.tour.download.itemWebgpu")}</span>
-                        <span className="muted">
-                          {i18n.bytes(download.webgpuBytes)}
-                        </span>
-                      </li>
-                    </ul>
-                  )}
+                {withWebgpu && download.webgpuBytes !== null && (
+                  <ul className="download-breakdown">
+                    <li>
+                      <span>{t("search.tour.download.itemCore")}</span>
+                      <span className="muted">
+                        {partStatus(
+                          download.coreReceived,
+                          download.coreBytes,
+                          true,
+                        )}
+                      </span>
+                    </li>
+                    <li>
+                      <span>{t("search.tour.download.itemWebgpu")}</span>
+                      <span className="muted">
+                        {partStatus(
+                          download.webgpuReceived,
+                          download.webgpuBytes,
+                          download.coreReceived >= download.coreBytes,
+                        )}
+                      </span>
+                    </li>
+                  </ul>
+                )}
                 {download.busy && (
-                  <DownloadProgress
-                    label={t("search.tour.download.what")}
-                    progress={download}
-                  />
+                  <DownloadProgress label={whatLabel} progress={download} />
                 )}
                 {download.errorKey !== null && (
                   <p className="diagnostics-error" role="alert">
@@ -293,6 +317,30 @@ export function Onboarding({
                 {t("search.tour.download.done")}
               </p>
             )}
+            {download.ready && download.webgpu === "installed" && (
+              <p className="download-done">
+                <span className="watch-dot" aria-hidden="true" />
+                {t("search.tour.download.webgpuInstalled")}
+              </p>
+            )}
+            {download.ready &&
+              download.webgpu === "missing" &&
+              downloadAvailable && (
+                <div className="download-box">
+                  <p className="muted">
+                    {t("search.tour.download.webgpuMissing")}
+                  </p>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={onDownload}
+                  >
+                    {t("search.tour.download.webgpuAction", {
+                      size: i18n.bytes(download.total),
+                    })}
+                  </button>
+                </div>
+              )}
           </div>
         )}
 
