@@ -392,11 +392,12 @@ pub fn time_to_searchable(
 }
 
 /// Every executed pipeline stage, in SPEC-0002 §10.4.4 canonical order.
-pub const ALL_STAGES: [SearchStage; 11] = [
+pub const ALL_STAGES: [SearchStage; 12] = [
     SearchStage::Filename,
     SearchStage::Lexical,
     SearchStage::Dense,
     SearchStage::Fuse,
+    SearchStage::Hydrate,
     SearchStage::Document,
     SearchStage::Dedupe,
     SearchStage::Length,
@@ -415,6 +416,7 @@ pub fn stage_label(stage: SearchStage) -> &'static str {
         SearchStage::Lexical => "lexical",
         SearchStage::Dense => "dense",
         SearchStage::Fuse => "fuse",
+        SearchStage::Hydrate => "hydrate",
         SearchStage::Document => "document",
         SearchStage::Dedupe => "dedupe",
         SearchStage::Length => "length",
