@@ -13,18 +13,19 @@
 //! the report carries counts and timings.
 //!
 //! Development inputs, read by the harness (never by a release engine):
-//! `SEEKY_ORT_LIB`, `SEEKY_OCR_DIR`, and `SEEKY_PDFIUM_DLL`.
+//! `SEEKY_ORT_LIB`, `SEEKY_WEBGPU_LIB`, `SEEKY_OCR_DIR`, and `SEEKY_PDFIUM_DLL`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use seeky_engine::ProviderPolicy;
 use seeky_engine::indexing::ocr_benchmark::{
     CancelToken, ImageDecodeCaps, ImageInput, OcrEngine, OcrRasterConfig, PageRasterizer,
-    PdfiumRasterizer, decode_image_file, load_cpu_ocr,
+    PdfiumRasterizer, decode_image_file, load_ocr,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::perf::platform::current_rss_bytes;
 use crate::perf::stats::{interference_ratio, latency_metrics};
@@ -63,6 +64,112 @@ impl Page {
             height: self.height,
             bytes: &self.rgb,
         }
+    }
+}
+
+/// Execution provider an OCR run asks the product engine to select
+/// (`--backend`).
+///
+/// The engine always keeps CPU parity and falls back on a provider failure
+/// (ADR-0049, SPEC-0012-R55); the report records the provider the session
+/// actually ran on, so an `auto` or `webgpu` request that fell back is visible
+/// instead of implied.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum OcrBackend {
+    /// CPU only.
+    Cpu,
+    /// WebGPU with a CPU fallback.
+    WebGpu,
+    /// The engine's measured `Auto` rule (CPU until a measurement exists).
+    #[default]
+    Auto,
+}
+
+impl OcrBackend {
+    /// Parse a `--backend` value.
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "cpu" => Ok(Self::Cpu),
+            "webgpu" | "gpu" => Ok(Self::WebGpu),
+            "auto" => Ok(Self::Auto),
+            other => Err(Failure::usage(format!(
+                "--backend must be cpu, webgpu, or auto (got {other:?})"
+            ))),
+        }
+    }
+
+    /// Report label of the request.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::WebGpu => "webgpu",
+            Self::Auto => "auto",
+        }
+    }
+
+    /// The provider policy the product engine resolves for this request.
+    #[must_use]
+    pub fn policy(self) -> ProviderPolicy {
+        match self {
+            Self::Cpu => ProviderPolicy::Explicit(seeky_engine::ProviderKind::Cpu),
+            Self::WebGpu => ProviderPolicy::Explicit(seeky_engine::ProviderKind::WebGpu),
+            Self::Auto => ProviderPolicy::Auto,
+        }
+    }
+}
+
+/// Separated per-page timings of one OCR run.
+///
+/// `raster_ms` (decode or rasterize) is measured here, outside the engine;
+/// `det_ms`, `rec_ms`, and `page_ms` come from the per-page timings the OCR
+/// engine reports (SPEC-0009-R8, R37). A page whose engine reports no timings
+/// leaves `det_ms` and `rec_ms` empty rather than fabricating a zero, and the
+/// report says why.
+#[derive(Clone, Debug, Default)]
+pub struct StageTimings {
+    /// Decode or rasterize time per page, in milliseconds.
+    pub raster_ms: Vec<f64>,
+    /// Detection time per page, in milliseconds.
+    pub det_ms: Vec<f64>,
+    /// Recognition time per page, in milliseconds.
+    pub rec_ms: Vec<f64>,
+    /// Whole-page recognition time per page (detection plus recognition), in
+    /// milliseconds.
+    pub page_ms: Vec<f64>,
+}
+
+impl StageTimings {
+    /// The report block: every key is present, and a stage the engine cannot
+    /// separate is null (SPEC-0003-R27).
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let list = |values: &[f64]| {
+            if values.is_empty() {
+                Value::Null
+            } else {
+                json!(values)
+            }
+        };
+        json!({
+            "raster_ms": list(&self.raster_ms),
+            "det_ms": list(&self.det_ms),
+            "rec_ms": list(&self.rec_ms),
+            "page_ms": list(&self.page_ms),
+        })
+    }
+
+    /// Warnings for the timings this run cannot separate.
+    #[must_use]
+    pub fn warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.det_ms.is_empty() || self.rec_ms.is_empty() {
+            warnings.push(
+                "stages.det_ms and stages.rec_ms unavailable: this engine reported no per-page stage timings for the measured pages, so detection and recognition are not separable here"
+                    .to_string(),
+            );
+        }
+        warnings
     }
 }
 
@@ -197,15 +304,38 @@ fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from)
 }
 
-fn load_engine(cache: &Path) -> Result<(Arc<dyn OcrEngine>, f64)> {
+fn load_engine(
+    cache: &Path,
+    backend: OcrBackend,
+) -> Result<(Arc<dyn OcrEngine>, f64, Vec<String>)> {
     let ort = env_path("SEEKY_ORT_LIB")
         .ok_or_else(|| Failure::usage("set SEEKY_ORT_LIB to the ONNX Runtime library"))?;
     let dir = env_path("SEEKY_OCR_DIR")
         .ok_or_else(|| Failure::usage("set SEEKY_OCR_DIR to the OCR manifest directory"))?;
+    let webgpu = env_path("SEEKY_WEBGPU_LIB");
+    let mut warnings = Vec::new();
+    if backend == OcrBackend::WebGpu && webgpu.is_none() {
+        warnings.push(
+            "SEEKY_WEBGPU_LIB is not set: --backend webgpu can only fall back to CPU".to_string(),
+        );
+    }
     let start = Instant::now();
-    let engine =
-        load_cpu_ocr(&ort, &dir, cache).map_err(|error| Failure::engine(error.to_string()))?;
-    Ok((engine, start.elapsed().as_secs_f64() * 1_000.0))
+    let engine = load_ocr(&ort, webgpu.as_deref(), &dir, cache, backend.policy())
+        .map_err(|error| Failure::engine(error.to_string()))?;
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1_000.0;
+    // Record what the engine selected, not what was asked for: a provider
+    // refusal falls back to CPU and the report must show it (SPEC-0012-R55).
+    if backend != OcrBackend::Auto
+        && let Some(descriptor) = engine.descriptor()
+        && descriptor.provider.label() != backend.as_str()
+    {
+        warnings.push(format!(
+            "requested --backend {} but the OCR session runs on {}",
+            backend.as_str(),
+            descriptor.provider.label()
+        ));
+    }
+    Ok((engine, elapsed_ms, warnings))
 }
 
 /// Peak-RSS sampler thread (50 ms, the perf suite's interval).
@@ -246,15 +376,32 @@ impl PeakRss {
     }
 }
 
-fn recognize(engine: &dyn OcrEngine, page: &Page) -> Result<(f64, bool)> {
+/// One recognized page: its wall-clock total, the engine's own detection and
+/// recognition durations, and whether it produced text.
+struct Recognized {
+    /// Whole page, measured here so it is comparable across engines.
+    page_ms: f64,
+    /// Detector time the engine reported, in milliseconds.
+    det_ms: Option<f64>,
+    /// Recognizer time the engine reported, in milliseconds.
+    rec_ms: Option<f64>,
+    /// Whether the page produced any text.
+    has_text: bool,
+}
+
+fn recognize(engine: &dyn OcrEngine, page: &Page) -> Result<Recognized> {
     let start = Instant::now();
     let text = engine
         .recognize_page_detailed(page.input(), &CancelToken::new())
         .map_err(|error| Failure::engine(format!("{}: {error}", page.label)))?;
-    Ok((
-        start.elapsed().as_secs_f64() * 1_000.0,
-        !text.text.trim().is_empty(),
-    ))
+    let page_ms = start.elapsed().as_secs_f64() * 1_000.0;
+    let stages = text.stage_timings;
+    Ok(Recognized {
+        page_ms,
+        det_ms: stages.map(|timings| timings.detection.as_secs_f64() * 1_000.0),
+        rec_ms: stages.map(|timings| timings.recognition.as_secs_f64() * 1_000.0),
+        has_text: !text.text.trim().is_empty(),
+    })
 }
 
 /// Optional search side for S2/S5 while OCR runs.
@@ -309,6 +456,8 @@ pub struct OcrOptions {
     pub no_text: usize,
     /// Bootstrap and generator seed.
     pub seed: String,
+    /// Execution provider the run asks for (`--backend`).
+    pub backend: OcrBackend,
 }
 
 /// Run the OCR measurement and write `results.json` to `options.output`.
@@ -327,17 +476,24 @@ pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_jso
     // O2 baseline: pages are already decoded, so only OCR adds from here.
     let baseline_rss = current_rss_bytes().unwrap_or(0);
     let sampler = PeakRss::start();
-    let (engine, load_ms) = load_engine(&cache)?;
+    let (engine, load_ms, load_warnings) = load_engine(&cache, options.backend)?;
+    warnings.extend(load_warnings);
 
     // Warm-up pass on the first page (discarded), then the timed passes.
     recognize(engine.as_ref(), &pages[0])?;
     let mut page_ms = Vec::new();
+    let mut det_ms = Vec::new();
+    let mut rec_ms = Vec::new();
     let mut transcribed = 0_usize;
     for repetition in 0..options.repetitions {
         for page in &pages {
-            let (ms, has_text) = recognize(engine.as_ref(), page)?;
-            page_ms.push(ms);
-            if repetition == 0 && has_text {
+            let measured = recognize(engine.as_ref(), page)?;
+            page_ms.push(measured.page_ms);
+            if let (Some(det), Some(rec)) = (measured.det_ms, measured.rec_ms) {
+                det_ms.push(det);
+                rec_ms.push(rec);
+            }
+            if repetition == 0 && measured.has_text {
                 transcribed += 1;
             }
         }
@@ -355,9 +511,9 @@ pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_jso
     let mut no_text_with_text = 0_usize;
     let mut no_text_ms = Vec::new();
     for page in synthetic_no_text_pages(options.no_text, seed_value) {
-        let (ms, has_text) = recognize(engine.as_ref(), &page)?;
-        no_text_ms.push(ms);
-        if has_text {
+        let measured = recognize(engine.as_ref(), &page)?;
+        no_text_ms.push(measured.page_ms);
+        if measured.has_text {
             no_text_with_text += 1;
         }
     }
@@ -442,16 +598,30 @@ pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_jso
         )?)
     };
     let _ = std::fs::remove_dir_all(&cache);
+    let timings = StageTimings {
+        raster_ms: raster_ms.clone(),
+        det_ms: det_ms.clone(),
+        rec_ms: rec_ms.clone(),
+        page_ms: page_ms.clone(),
+    };
+    warnings.extend(timings.warnings());
+    let provider = engine
+        .descriptor()
+        .map(|descriptor| descriptor.provider.label())
+        .unwrap_or("unknown")
+        .to_string();
     let result = json!({
         "schema_version": 1,
         "kind": "ocr-stage-b",
         "engine": {
             "id": engine.identity().engine_id(),
             "revision": engine.identity().engine_revision(),
-            "session": "SessionConfig::default()",
+            "backend": options.backend.as_str(),
+            "provider": provider,
             "load_ms": load_ms,
         },
         "raster": { "dpi": OcrRasterConfig::provisional().dpi, "ms_per_page": raster_ms },
+        "stages": timings.to_json(),
         "pages": {
             "count": pages.len(),
             "labels": pages.iter().map(|page| page.label.clone()).collect::<Vec<_>>(),
@@ -492,6 +662,63 @@ pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_jso
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ocr_command_parses_backend_flag_and_stage_timings() {
+        // SPEC-0009-R14, SPEC-0012-R55: the harness can ask for CPU, WebGPU, or
+        // the engine's measured `Auto`, and the request maps onto the same
+        // provider policy the product resolves.
+        assert_eq!(OcrBackend::parse("cpu").expect("cpu"), OcrBackend::Cpu);
+        assert_eq!(
+            OcrBackend::parse("webgpu").expect("webgpu"),
+            OcrBackend::WebGpu
+        );
+        assert_eq!(OcrBackend::parse("auto").expect("auto"), OcrBackend::Auto);
+        assert_eq!(OcrBackend::default(), OcrBackend::Auto);
+        assert!(matches!(
+            OcrBackend::Cpu.policy(),
+            ProviderPolicy::Explicit(seeky_engine::ProviderKind::Cpu)
+        ));
+        assert!(matches!(
+            OcrBackend::WebGpu.policy(),
+            ProviderPolicy::Explicit(seeky_engine::ProviderKind::WebGpu)
+        ));
+        assert!(matches!(OcrBackend::Auto.policy(), ProviderPolicy::Auto));
+        let error = OcrBackend::parse("openvino").expect_err("unknown backend");
+        assert!(
+            error
+                .message
+                .contains("--backend must be cpu, webgpu, or auto")
+        );
+
+        // The report separates raster, detection, and recognition. The product
+        // engine reports one page-level duration (SPEC-0009-R8), so detection
+        // and recognition are null with a warning, never a fabricated zero.
+        let timings = StageTimings {
+            raster_ms: vec![1.5, 2.5],
+            det_ms: Vec::new(),
+            rec_ms: Vec::new(),
+            page_ms: vec![30.0, 40.0],
+        };
+        let json = timings.to_json();
+        assert_eq!(json["raster_ms"], json!([1.5, 2.5]));
+        assert!(json["det_ms"].is_null());
+        assert!(json["rec_ms"].is_null());
+        assert_eq!(json["page_ms"], json!([30.0, 40.0]));
+        let warnings = timings.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].starts_with("stages.det_ms and stages.rec_ms unavailable"));
+
+        // An engine that reports them renders arrays and no warning.
+        let separated = StageTimings {
+            det_ms: vec![10.0],
+            rec_ms: vec![15.0],
+            ..timings
+        };
+        assert_eq!(separated.to_json()["det_ms"], json!([10.0]));
+        assert_eq!(separated.to_json()["rec_ms"], json!([15.0]));
+        assert!(separated.warnings().is_empty());
+    }
 
     #[test]
     fn synthetic_no_text_pages_are_deterministic_and_sized() {

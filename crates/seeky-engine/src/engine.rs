@@ -16,10 +16,10 @@ use crate::session::{SearchSession, SessionError, SessionOutcome, SessionRegistr
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
-    Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, DeliveryStage,
-    DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FilterSupport,
-    GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexStatus,
-    IndexSummary, Lane, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs,
+    AssetClass, AssetEntry, Backend, CandidateDepths, CapabilityFailure, CapabilityKind,
+    CapabilityState, DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService,
+    FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress,
+    IndexStatus, IndexSummary, Lane, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs,
     ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
     ProviderKind, ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig,
     QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope,
@@ -30,8 +30,8 @@ use seeky_core::{
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_infer::{SelectionComponent, SelectionKey, selection_key};
 use seeky_provision::{
-    BuildKind, InstalledAssets, ProvisionOperation, ProvisionOutcome, ProvisionSnapshot,
-    SemanticParity, TargetProfile,
+    BuildKind, InstalledAssets, ProvisionOperation, ProvisionOutcome, ProvisionPlan,
+    ProvisionSnapshot, SemanticParity, TargetProfile,
 };
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
@@ -527,6 +527,26 @@ struct Inner {
     reranker_last_used_ms: std::sync::atomic::AtomicI64,
     /// Process-local reranker score cache, shared across sessions (R47).
     rerank_cache: seeky_search::RerankCache,
+    /// Rolling per-pair rerank cost the adaptive budget predicts with (S3.4).
+    rerank_cost: RerankCostEstimate,
+    /// A rerank time source a test pins; `None` keeps the per-pass clock.
+    ///
+    /// The engine's own clock ticks in epoch milliseconds, which the reranker's
+    /// S6 arithmetic cannot use (it subtracts the pass start from it), so the
+    /// stage keeps a monotonic pass clock unless a test names one.
+    rerank_clock: RwLock<Option<Arc<dyn seeky_search::RerankTime>>>,
+    /// The single `Refined` handoff of two-tier live search (SPEC-0002-R28).
+    ///
+    /// Keyed by the pinned generations, the store commit sequence, and a SHA-256
+    /// digest of `(query, filters, limit, ranking config hash)`, so the plaintext
+    /// query is never retained (R44). The value is computed data only: an idle
+    /// slot owns no lease and no read transaction (R31), and it is dropped on any
+    /// store write, any generation change, memory pressure, and when it would
+    /// exceed [`REFINED_HANDOFF_MAX_BYTES`].
+    refined_handoff: Mutex<Option<RefinedHandoffSlot>>,
+    /// Store snapshots the progressive sessions opened. Hidden, for the
+    /// two-tier test that proves an upgrade does not re-read the index.
+    session_reads: AtomicUsize,
     /// Session admission and accounting (R34).
     sessions: Arc<SessionRegistry>,
     /// The corpus-language analyzer policy this process serves (WP-3.9).
@@ -625,6 +645,14 @@ const NS_PER_MS: i64 = 1_000_000;
 
 /// How long the semantic lane waits before it retries a failed model load.
 const MODEL_LOAD_RETRY: Duration = Duration::from_secs(30);
+
+/// How long the reranker may sit unused before the idle tick evicts it
+/// (ADR-0071, SPEC-0007-R59).
+///
+/// The window is the spec's 120 s, not a setting: a shorter one would reload the
+/// model between two queries of the same session, a longer one would keep a
+/// cross-encoder's weights resident after the user moved on.
+const RERANKER_IDLE_MS: i64 = 120_000;
 
 /// The analyzer's external inputs, resolved once per search (SPEC-0010-R13 to
 /// R22; WP-4.2).
@@ -915,12 +943,49 @@ fn load_installed_ocr(state: &Arc<Inner>, reload: bool) -> Result<bool> {
     {
         return Ok(false);
     }
+    // The lane holds the only strong reference to the loaded engine, so its
+    // release paths (`release_now`, `release_if_idle`, `release_on_pressure`)
+    // free the engine's sessions only when the lane can rebuild it: give it
+    // that factory before an engine is installed (SPEC-0007-R57, plan S4.4).
+    state.ocr.set_engine_factory(ocr_engine_factory(state));
+    let Some(engine) = build_installed_ocr_engine(state)? else {
+        return Ok(false);
+    };
+    install_ocr_engine(state, engine)?;
+    Ok(true)
+}
+
+/// The factory the OCR lane reloads a released engine through
+/// (SPEC-0007-R57).
+///
+/// Weak on purpose: the factory is stored in the lane, the lane lives in
+/// `Inner`, so a strong handle here would keep this engine and its store alive
+/// after the last handle dropped.
+fn ocr_engine_factory(state: &Arc<Inner>) -> crate::indexing::OcrEngineFactory {
+    let state = Arc::downgrade(state);
+    Arc::new(move || {
+        let state = state.upgrade()?;
+        // A pack that is gone, or that cannot load now, is a typed load failure
+        // the pass reports once (R27); it never fabricates an engine.
+        build_installed_ocr_engine(&state).ok().flatten()
+    })
+}
+
+/// Build the installed CPU OCR engine without installing it (ADR-0049,
+/// SPEC-0009-R14, SPEC-0012-R55).
+///
+/// Returns `Ok(None)` when no pack is installed; the provider is re-decided on
+/// every call, so a reload after a release honors the settings and governor in
+/// force by then.
+fn build_installed_ocr_engine(
+    state: &Arc<Inner>,
+) -> Result<Option<Arc<dyn seeky_core::OcrEngine>>> {
     let installed_dir = state
         .db_path
         .parent()
         .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
     let Some(dir) = seeky_infer::dev_ocr_dir_override().or(installed_dir) else {
-        return Ok(false);
+        return Ok(None);
     };
     let registry = provider_registry(state)?;
     let manifest = registry.inspect_manifest(&dir, false)?;
@@ -949,8 +1014,7 @@ fn load_installed_ocr(state: &Arc<Inner>, reload: bool) -> Result<bool> {
         &manifest,
         &session_config_with_hint(decision.policy, state.control.status().governor.hint()),
     )?;
-    install_ocr_engine(state, engine)?;
-    Ok(true)
+    Ok(Some(engine))
 }
 
 /// Rebuild the sessions a governor mode change can move (SPEC-0012-R55, R58).
@@ -1226,6 +1290,57 @@ fn provider_snapshot(state: &Inner, registry: Option<&Arc<ModelRegistry>>) -> Pr
 
 /// Resolve the provider policy for a component about to be loaded
 /// (SPEC-0012-R4, R8, R9, R12).
+/// The backend a policy puts in force (SPEC-0012-R65).
+///
+/// An explicit policy names its provider. `Auto` names the provider it resolves
+/// to for a session created now, which is CPU while nothing is measured and the
+/// measured accelerator afterwards (SPEC-0012-R4, ADR-0061).
+fn policy_backend(state: &Inner, policy: ProviderPolicy) -> Backend {
+    match policy {
+        ProviderPolicy::Auto => match auto_query_provider(state).kind {
+            ProviderKind::Cpu => Backend::Cpu,
+            ProviderKind::WebGpu => Backend::WebGpu,
+            // Every other provider is an NPU-class accelerator in this build.
+            _ => Backend::Npu,
+        },
+        ProviderPolicy::Explicit(ProviderKind::Cpu) => Backend::Cpu,
+        ProviderPolicy::Explicit(ProviderKind::WebGpu) => Backend::WebGpu,
+        ProviderPolicy::Explicit(_) => Backend::Npu,
+    }
+}
+
+/// The provider `Auto` selects for a query session created right now.
+///
+/// The same decision a load takes (SPEC-0012-R4, R8), read without loading
+/// anything: no model directory, no registry, or no measurement keeps CPU.
+fn auto_query_provider(state: &Inner) -> ProviderId {
+    let Ok(registry) = provider_registry(state) else {
+        return ProviderId::cpu();
+    };
+    let Ok(model_dir) = text_model_dir(state) else {
+        return ProviderId::cpu();
+    };
+    let Ok(manifest) = registry.inspect_manifest(&model_dir, false) else {
+        return ProviderId::cpu();
+    };
+    let key = selection_key(manifest.manifest(), SelectionComponent::TextEmbedder);
+    let settings = state
+        .provider_settings
+        .read()
+        .map_or_else(|_| ProviderSettings::default(), |settings| settings.clone());
+    let backend = backend_from_state(state).unwrap_or(Backend::Auto);
+    let decision = session_decision_for_workload(
+        state,
+        &registry,
+        &settings,
+        backend,
+        &key.revision,
+        &key.variant_id,
+        ComponentWorkloads::QueryAndIndexing,
+    );
+    decision_provider_for(&decision, Workload::Query)
+}
+
 fn session_decision_for(
     state: &Inner,
     registry: &Arc<ModelRegistry>,
@@ -1273,7 +1388,10 @@ fn indexing_accelerator_allowed(
     let profile_power = profile.map_or(seeky_core::PowerState::Unknown, |profile| profile.power);
     let power = effective_power(status.power, profile_power);
     settings.policy_for(backend) != ProviderPolicy::Auto
-        || (power == seeky_core::PowerState::Ac && settings.use_gpu_for_background_indexing)
+        // An unknown power source behaves as AC, exactly as `energy.rs` decides
+        // (SPEC-0012-R9, ADR-0071): a host whose platform reports no power
+        // query is not refused a discrete GPU for the whole session.
+        || (power.is_ac_like() && settings.use_gpu_for_background_indexing)
 }
 
 fn session_decision_for_workload(
@@ -1486,17 +1604,97 @@ fn register_reranker_pack(state: &Inner) {
     }
 }
 
+/// Rolling per-pair cross-encoder cost, in milliseconds (S3.4; SPEC-0010 5.5).
+///
+/// The adaptive budget reduces whole micro-batches from a *predicted* cost, and
+/// before S3.4 the engine always passed `per_pair_ms: None`, so no prediction
+/// existed and only the elapsed-time check protected S6. The estimate is an
+/// alpha-weighted moving average of what the reranker actually charged per pair,
+/// sampled once per pass that ran inference, so batching follows measured cost
+/// instead of the configured micro-batch alone.
+#[derive(Debug, Default)]
+struct RerankCostEstimate {
+    /// The rolling estimate; `None` until a pass measured one.
+    per_pair_ms: Mutex<Option<f64>>,
+}
+
+impl RerankCostEstimate {
+    /// Weight of the newest sample in the rolling average.
+    const ALPHA: f64 = 0.3;
+
+    /// The current estimate, or `None` before the first measurement.
+    fn get(&self) -> Option<f64> {
+        self.per_pair_ms
+            .lock()
+            .ok()
+            .and_then(|slot| *slot)
+            .filter(|estimate| estimate.is_finite() && *estimate >= 0.0)
+    }
+
+    /// Fold one measured per-pair cost into the rolling estimate.
+    ///
+    /// A non-finite or negative measurement is not a cost and never poisons the
+    /// estimate; a zero measurement is a real one (a fast model on a fast host).
+    fn record(&self, per_pair_ms: f64) {
+        if !per_pair_ms.is_finite() || per_pair_ms < 0.0 {
+            return;
+        }
+        if let Ok(mut slot) = self.per_pair_ms.lock() {
+            *slot = Some(match *slot {
+                None => per_pair_ms,
+                Some(previous) => Self::ALPHA * per_pair_ms + (1.0 - Self::ALPHA) * previous,
+            });
+        }
+    }
+
+    /// Forget the estimate: a different model charges a different cost.
+    fn reset(&self) {
+        if let Ok(mut slot) = self.per_pair_ms.lock() {
+            *slot = None;
+        }
+    }
+}
+
+/// Evict the resident reranker once nothing has needed it for
+/// [`RERANKER_IDLE_MS`] (SPEC-0007-R59, ADR-0071).
+///
+/// The stamp is written by every path that hands the model a pass (enabling
+/// reranking, the progressive session, the reranked-only upgrade), so the idle
+/// window measures use, not residency. A stamp of `0` means the model was
+/// installed and never used, which is idle from the first tick: the next rerank
+/// reloads it lazily, and a search already holding its `Arc` is never
+/// interrupted. No release happens while a query is being served.
+fn release_reranker_if_idle(state: &Inner) -> bool {
+    if state.reranker.read().is_ok_and(|slot| slot.is_none()) {
+        return false;
+    }
+    let now_ms = state.clock.read().map_or(0, |clock| clock.now_ms());
+    let last_used_ms = state.reranker_last_used_ms.load(Ordering::Relaxed);
+    if last_used_ms != 0 && now_ms.saturating_sub(last_used_ms) < RERANKER_IDLE_MS {
+        return false;
+    }
+    release_idle_reranker(state)
+}
+
 /// Release a loaded reranker instance under Stage 2 memory pressure or idle
 /// eviction while keeping the pack configured for lazy reload on the next
 /// search (ADR-0071, SPEC-0007-R50).
 fn release_idle_reranker(state: &Inner) -> bool {
+    // The retained `Refined` handoff is only useful with a resident model, and
+    // memory relief may not keep a second copy of the pool alive
+    // (SPEC-0002-R28).
+    clear_refined_handoff(state);
     let released = if let Ok(mut slot) = state.reranker.write() {
         slot.take().is_some()
     } else {
         false
     };
-    if released && let Ok(mut cache) = state.reranker_cache.lock() {
-        cache.invalidate();
+    if released {
+        if let Ok(mut cache) = state.reranker_cache.lock() {
+            cache.invalidate();
+        }
+        // A reloaded model charges a different cost per pair (S3.4).
+        state.rerank_cost.reset();
     }
     released
 }
@@ -1560,6 +1758,7 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
         if let Ok(mut slot) = state.reranker.write() {
             *slot = None;
         }
+        state.rerank_cost.reset();
         return;
     }
     let Ok(registry) = provider_registry(state) else {
@@ -1604,8 +1803,28 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
         cache.configure(pack);
         cache.ensure(ranking.rerank.enabled, &loader).instance()
     };
+    let resident = instance.is_some();
     if let Ok(mut slot) = state.reranker.write() {
         *slot = instance;
+    }
+    if resident {
+        stamp_reranker_served(state);
+    }
+}
+
+/// Record that the resident reranker is in use (ADR-0071, SPEC-0007-R50).
+///
+/// The idle evictor releases a model that has not served within
+/// `RERANKER_IDLE_MS`. A model that was just installed has not served yet, so
+/// installing it must stamp the clock: without the stamp the first memory
+/// sweep reads "never used" and evicts a model that was never allowed to run,
+/// and the next search skips the reranked emission while a background warm-up
+/// reloads it (S6.4).
+fn stamp_reranker_served(state: &Inner) {
+    if let Ok(clock) = state.clock.read() {
+        state
+            .reranker_last_used_ms
+            .store(clock.now_ms(), Ordering::Relaxed);
     }
 }
 
@@ -1703,6 +1922,116 @@ fn update_health(state: &Inner, update: impl FnOnce(&mut IndexHealth)) {
     state.events.index_health(&payload);
 }
 
+/// The hardware-vendor tokens a first-run profile reports (ADR-0073
+/// decision 2, SPEC-0013-R46).
+///
+/// [`seeky_provision::WEBGPU_HARDWARE_VENDOR`] appears only on the platforms
+/// 1.0 publishes on x64 and only when the platform probe found at least one GPU
+/// the pinned WebGPU provider can run. Every other host reports no vendor, so
+/// its plan is exactly the CPU set it plans today; a detected GPU is necessary,
+/// never sufficient, to select an accelerator for a workload.
+fn webgpu_hardware_vendors(
+    os: PlatformOs,
+    arch: PlatformArch,
+    gpus: &[seeky_core::GpuInfo],
+) -> Vec<String> {
+    let published = matches!(
+        (os, arch),
+        (
+            PlatformOs::Windows | PlatformOs::Linux,
+            PlatformArch::X86_64
+        )
+    );
+    if published && !gpus.is_empty() {
+        vec![seeky_provision::WEBGPU_HARDWARE_VENDOR.to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The installed reranker pack, when its manifest is on disk (D-0177).
+fn installed_rerank_dir(state: &Inner) -> Option<PathBuf> {
+    state
+        .rerank_dir
+        .read()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .filter(|dir| dir.join("model.json").is_file())
+}
+
+/// The installed OCR pack, when its manifest is on disk (SPEC-0009-R14).
+///
+/// A debug build may name the pack with `SEEKY_OCR_DIR` instead of the asset set.
+fn installed_ocr_dir(state: &Inner) -> Option<PathBuf> {
+    let installed = state
+        .db_path
+        .parent()
+        .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
+    seeky_infer::dev_ocr_dir_override()
+        .or(installed)
+        .filter(|dir| dir.join("model.json").is_file())
+}
+
+/// Whether a table holds a current-tuple record for a component role this
+/// install serves (ADR-0073 decisions 7 and 9, SPEC-0014-R105).
+///
+/// Two filters, both required: the record must have been measured in the
+/// table's environment — this process's ONNX Runtime build and this device
+/// (SPEC-0012-R5) — and it must belong to a role that is installed, because a
+/// record for a component this host no longer runs is not a measurement of this
+/// host. A table with no environment reads every record, exactly as
+/// `MeasurementTable::record` does; the engine always hands it a scoped one.
+fn measured_for_current_fingerprint_of(table: &MeasurementTable, workloads: &[Workload]) -> bool {
+    if table.records.is_empty() || workloads.is_empty() {
+        return false;
+    }
+    table.records.iter().any(|record| {
+        record.schema_version == seeky_core::MEASUREMENT_SCHEMA_VERSION
+            && workloads.contains(&record.workload)
+            && table
+                .environment
+                .as_ref()
+                .is_none_or(|environment| environment.matches(record))
+    })
+}
+
+/// Split a first-run plan into the CPU set and the WebGPU companion
+/// (ADR-0073 decisions 1 and 4, SPEC-0013-R47).
+///
+/// The second half is `None` when the plan carries no `ep/webgpu/*` asset, which
+/// is every CPU-only and unsupported host's plan. The companion's bytes move to
+/// its own plan, so the CPU set the download step itemizes is charged only for
+/// itself.
+fn split_webgpu_companion(plan: &ProvisionPlan) -> (ProvisionPlan, Option<ProvisionPlan>) {
+    let is_companion = |asset: &AssetEntry| {
+        asset.class == AssetClass::ExecutionProvider
+            && asset
+                .provider
+                .eq_ignore_ascii_case(seeky_provision::WEBGPU_PROVIDER)
+    };
+    let mut companion = plan.clone();
+    companion.to_download.retain(&is_companion);
+    companion.already_valid.retain(&is_companion);
+    if companion.to_download.is_empty() && companion.already_valid.is_empty() {
+        return (plan.clone(), None);
+    }
+    let companion_bytes = companion
+        .to_download
+        .iter()
+        .flat_map(|asset| asset.files.iter())
+        .map(|file| file.bytes)
+        .fold(0_u64, u64::saturating_add);
+    companion.required_bytes = companion_bytes;
+    // The selection's skips belong to the set that reports them, once.
+    companion.skipped.clear();
+
+    let mut cpu_set = plan.clone();
+    cpu_set.to_download.retain(|asset| !is_companion(asset));
+    cpu_set.already_valid.retain(|asset| !is_companion(asset));
+    cpu_set.required_bytes = cpu_set.required_bytes.saturating_sub(companion_bytes);
+    (cpu_set, Some(companion))
+}
+
 fn status_of(state: &Inner) -> Result<EngineStatus> {
     let snapshot = state.store.read()?;
     let roots = snapshot.list_roots()?;
@@ -1756,6 +2085,21 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
         model_ready: live_model_dir.is_some(),
         health,
     })
+}
+
+/// Record a first-run WebGPU refusal as a typed diagnostics event
+/// (ADR-0073 decision 4, SPEC-0013-R47, SPEC-0017).
+///
+/// The record carries the provisioner's stable failure token and nothing else:
+/// no path, no asset file name, and no document content. It is a warning, not
+/// an error, because the CPU set stays usable.
+fn log_webgpu_refusal(error: &seeky_provision::ProvisionError) {
+    tracing::warn!(
+        target: "seeky_engine::diagnostics",
+        event = "first_run.webgpu_refused",
+        reason = error.kind().as_str(),
+        "the WebGPU companion could not be installed; the CPU set stays active"
+    );
 }
 
 impl Engine {
@@ -2098,9 +2442,17 @@ impl Engine {
                 config,
                 Arc::new(crate::indexing::PdfiumPages::new(config_pdfium.clone())),
                 Arc::new(crate::indexing::SystemClock),
-                Arc::new(crate::indexing::CeilingPressure::new(
+                Arc::new(crate::indexing::CeilingPressure::dynamic(
                     Arc::new(crate::extraction::ProcessMemory),
-                    governor.ceilings().effective_memory_ceiling(),
+                    // The governor's dynamic host-RAM ceiling, the same helper
+                    // the indexing lanes size their windows with (ADR-0071,
+                    // SPEC-0009-R26): read on every check, so the step stops at
+                    // the ceiling in force instead of a value captured before
+                    // the first memory observation.
+                    {
+                        let governor = governor.clone();
+                        Arc::new(move || governor.effective_memory_ceiling_bytes())
+                    },
                 )),
                 Arc::new({
                     let governor = governor.clone();
@@ -2143,6 +2495,15 @@ impl Engine {
                 )
                 .with_memory_gauge(Arc::new(crate::extraction::ProcessMemory))
                 .with_loaded_embedder(loaded_embedder)
+                .with_idle_reranker_evictor({
+                    let state = Arc::clone(&engine_state);
+                    Arc::new(move || {
+                        state
+                            .get()
+                            .and_then(std::sync::Weak::upgrade)
+                            .is_some_and(|inner| release_reranker_if_idle(&inner))
+                    })
+                })
                 .with_reranker_releaser({
                     let state = Arc::clone(&engine_state);
                     Arc::new(move || {
@@ -2223,6 +2584,10 @@ impl Engine {
             reranker_loading: AtomicBool::new(false),
             reranker_last_used_ms: std::sync::atomic::AtomicI64::new(0),
             rerank_cache: seeky_search::RerankCache::new(1024),
+            rerank_cost: RerankCostEstimate::default(),
+            rerank_clock: RwLock::new(None),
+            refined_handoff: Mutex::new(None),
+            session_reads: AtomicUsize::new(0),
             sessions: Arc::new(SessionRegistry::default()),
             analyzer_policy: RwLock::new(analyzer_policy),
             clock: RwLock::new(clock),
@@ -2450,6 +2815,14 @@ impl Engine {
     #[doc(hidden)]
     pub fn sweep_embedding_cache_for_test(&self) {
         self.inner.scheduler.sweep_cache_now();
+    }
+
+    /// Run one idle tick now, as a drained semantic lane would (SPEC-0009-R26,
+    /// SPEC-0007-R59), so a test proves the idle releases without waiting for
+    /// the poll cadence. Returns whether the tick released anything.
+    #[doc(hidden)]
+    pub fn idle_tick_for_test(&self) -> bool {
+        self.inner.scheduler.idle_tick_now()
     }
 
     /// Install a model and request its generation, as a model swap does
@@ -2709,14 +3082,7 @@ impl Engine {
         backend: Backend,
         gpus: &[seeky_core::GpuInfo],
     ) -> seeky_core::ComponentRoutingEntry {
-        let dir = self
-            .inner
-            .rerank_dir
-            .read()
-            .ok()
-            .and_then(|slot| slot.clone())
-            .filter(|dir| dir.join("model.json").is_file());
-        let Some(dir) = dir else {
+        let Some(dir) = installed_rerank_dir(&self.inner) else {
             return not_installed_routing(seeky_core::ComponentRole::Reranking);
         };
         let manifest_key = registry.and_then(|reg| {
@@ -2738,7 +3104,10 @@ impl Engine {
             && let Some(reranker) = slot.as_ref()
         {
             let desc = reranker.descriptor();
-            let provider = provider_id_for_kind(desc.provider);
+            // The live provider, not the one the model was loaded for: a
+            // WebGPU session that fell back to CPU is serving on CPU
+            // (SPEC-0012-R64).
+            let provider = provider_id_for_kind(reranker.active_provider());
             return seeky_core::ComponentRoutingEntry {
                 role: seeky_core::ComponentRole::Reranking,
                 status: seeky_core::ComponentStatus::Active,
@@ -2780,14 +3149,7 @@ impl Engine {
         backend: Backend,
         gpus: &[seeky_core::GpuInfo],
     ) -> seeky_core::ComponentRoutingEntry {
-        let installed_dir = self
-            .inner
-            .db_path
-            .parent()
-            .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
-        let dir = seeky_infer::dev_ocr_dir_override()
-            .or(installed_dir)
-            .filter(|dir| dir.join("model.json").is_file());
+        let dir = installed_ocr_dir(&self.inner);
         let manifest_key = dir.as_deref().and_then(|dir| {
             registry.and_then(|reg| {
                 reg.inspect_manifest(dir, false)
@@ -2811,7 +3173,11 @@ impl Engine {
             };
         }
         if let Some(desc) = self.inner.ocr.active_descriptor() {
-            let provider = provider_id_for_kind(desc.provider);
+            // The live provider, not the descriptor's: an OCR session that fell
+            // back to CPU is serving on CPU (SPEC-0012-R64). A release between
+            // the two reads leaves the descriptor as the honest answer.
+            let provider =
+                provider_id_for_kind(self.inner.ocr.active_provider().unwrap_or(desc.provider));
             return seeky_core::ComponentRoutingEntry {
                 role: seeky_core::ComponentRole::Ocr,
                 status: seeky_core::ComponentStatus::Active,
@@ -2872,6 +3238,52 @@ impl Engine {
         }
     }
 
+    /// Whether a measurement for this machine's current runtime tuple already
+    /// exists for an installed component role (ADR-0073 decisions 7 and 9,
+    /// SPEC-0014-R105).
+    ///
+    /// The first-run tour reads this to leave out the `calibrate` step when a
+    /// calibration has already been taken on this device with this ONNX Runtime.
+    /// A record measured under another runtime or on another device is not one
+    /// (SPEC-0012-R5), and no path, model identifier, or device string is
+    /// exposed: the caller sees one boolean.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn measured_for_current_fingerprint(&self) -> bool {
+        measured_for_current_fingerprint_of(
+            &self.provider_measurements(),
+            &self.installed_component_workloads(),
+        )
+    }
+
+    /// The workloads the components installed or loaded right now serve
+    /// (ADR-0073 decision 7).
+    ///
+    /// A role counts as installed when it is loaded, or when its pack is on disk
+    /// and valid: the tour asks before anything has loaded, so a loaded-only
+    /// answer would report "nothing installed" on the very host that just
+    /// downloaded the default set.
+    fn installed_component_workloads(&self) -> Vec<Workload> {
+        let mut workloads = Vec::new();
+        let embedder = self.inner.engine.lock().is_ok_and(|slot| slot.is_some())
+            || text_model_dir(&self.inner).is_ok();
+        if embedder {
+            workloads.push(Workload::Query);
+            workloads.push(Workload::Indexing);
+        }
+        let reranker = self.inner.reranker.read().is_ok_and(|slot| slot.is_some())
+            || installed_rerank_dir(&self.inner).is_some();
+        if reranker && !workloads.contains(&Workload::Query) {
+            workloads.push(Workload::Query);
+        }
+        let ocr =
+            self.inner.ocr.active_identity().is_some() || installed_ocr_dir(&self.inner).is_some();
+        if ocr && !workloads.contains(&Workload::Indexing) {
+            workloads.push(Workload::Indexing);
+        }
+        workloads
+    }
+
     /// The effective `providers.*` configuration (SPEC-0012 §4.5).
     #[doc(hidden)]
     #[must_use]
@@ -2917,7 +3329,15 @@ impl Engine {
         if self.inner.ocr.active_identity().is_some() {
             let _ = self.load_installed_ocr_inner(true);
         }
-        self.status()
+        let mut status = self.status()?;
+        // SPEC-0012-R65: the status this call returns states the backend the new
+        // policy puts in force, so a read right after the change never shows the
+        // previous policy's backend. Nothing is persisted here beyond the policy
+        // itself (SPEC-0012-R12).
+        let backend = policy_backend(&self.inner, policy);
+        status.backend = backend.label().to_ascii_lowercase();
+        status.backend_label = backend.label().to_string();
+        Ok(status)
     }
 
     /// Run a quick CPU-vs-WebGPU speed check across installed components
@@ -3182,11 +3602,7 @@ impl Engine {
             // an immediate re-search after toggling the switch runs the
             // Reranked stage instead of skipping it during background warm-up.
             install_reranker(&self.inner);
-            if let Ok(clock) = self.inner.clock.read() {
-                self.inner
-                    .reranker_last_used_ms
-                    .store(clock.now_ms(), Ordering::Relaxed);
-            }
+            stamp_reranker_served(&self.inner);
         } else {
             register_reranker_pack(&self.inner);
         }
@@ -3485,10 +3901,17 @@ impl Engine {
         let plan = link
             .plan_default_set(&profile)
             .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
+        // ADR-0073 decision 4, SPEC-0013-R47: the CPU set is applied first and
+        // on its own, so the companion's fetch, verification, or activation can
+        // never fail the runtime, the embedder, or OCR.
+        let (cpu_set, companion) = split_webgpu_companion(&plan);
         let sink = link.operation_sink(ProvisionOperation::FirstRun);
         let outcome = link
-            .apply_default_set(&plan, &sink)
+            .apply_default_set(&cpu_set, &sink)
             .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
+        if let Some(companion) = companion {
+            self.apply_webgpu_companion(&link, &companion);
+        }
         // Activate the text embedder first so the active semantic generation
         // exists, any files already indexed lexically are backfilled, and
         // semantic capability flips to `Ready` without a restart (ADR-0018).
@@ -3498,6 +3921,26 @@ impl Engine {
         self.activate_installed_ocr();
         self.notify_model_assets_changed();
         Ok(outcome)
+    }
+
+    /// Attempt the WebGPU companion of a first-run plan without ever failing
+    /// the CPU set (ADR-0073 decision 4, SPEC-0013-R47).
+    ///
+    /// A download, checksum, or activation failure is a typed refusal in the
+    /// diagnostics log and nothing else: no retry loop, no partial activation,
+    /// and the next start runs on CPU until the pack is present and valid.
+    fn apply_webgpu_companion(&self, link: &Arc<ProvisioningLink>, plan: &ProvisionPlan) {
+        let sink = link.operation_sink(ProvisionOperation::Webgpu);
+        match link.install_pack(plan, &sink) {
+            Ok(_) => {
+                // Usable without a restart, exactly as a Settings install is
+                // (SPEC-0012-R39).
+                if let Ok(registry) = provider_registry(&self.inner) {
+                    attach_installed_webgpu(&self.inner, &registry);
+                }
+            }
+            Err(error) => log_webgpu_refusal(&error),
+        }
     }
 
     /// Verify installed assets and re-download missing or corrupt files
@@ -3523,21 +3966,29 @@ impl Engine {
     }
 
     /// The profile the first-run and optional-pack planners use
-    /// (SPEC-0013 §5.1 step 2, R39–R41).
+    /// (SPEC-0013 §5.1 step 2, R39–R41; ADR-0073 decision 2).
     ///
-    /// The compile-time host platform, plus the CPU ISA level a probe has
-    /// already reported. It never initializes ONNX Runtime: first-run installs
-    /// the runtime, and optional packs (such as WebGPU) must be installable
-    /// before the runtime is loaded.
+    /// The compile-time host platform, the CPU ISA level a probe has already
+    /// reported, and the hardware-vendor tokens the plan reads. It never
+    /// initializes ONNX Runtime: first-run installs the runtime, and optional
+    /// packs (such as WebGPU) must be installable before the runtime is loaded.
+    /// When no probe has run yet, the platform probe answers instead: it reads
+    /// device enumeration only, so it downloads nothing and loads no runtime.
     fn first_run_profile(&self) -> TargetProfile {
         let (os, arch) = Self::current_platform();
-        let isa = provider_profile(&self.inner)
+        let probed = provider_profile(&self.inner);
+        let isa = probed
+            .as_ref()
             .map_or(seeky_core::CpuIsaLevel::Baseline, |profile| profile.cpu.isa);
+        let gpus = match probed {
+            Some(profile) => profile.gpus,
+            None => seeky_infer::probe_platform_hardware().gpus,
+        };
         TargetProfile {
             os,
             arch,
             isa,
-            hardware_vendors: Vec::new(),
+            hardware_vendors: webgpu_hardware_vendors(os, arch, &gpus),
         }
     }
 
@@ -4228,11 +4679,21 @@ impl Engine {
                 .as_ref()
                 .map(|filter| snapshot.filter_file_set(filter))
                 .transpose()?;
+            // S3.4: the pass predicts with the rolling measured cost and
+            // reports the cost it measured back to it.
+            let rerank_clock = self
+                .inner
+                .rerank_clock
+                .read()
+                .ok()
+                .and_then(|slot| slot.clone());
+            let cost_sink = |per_pair_ms: f64| self.inner.rerank_cost.record(per_pair_ms);
             let wiring = RerankWiring {
                 reranker: reranker.as_deref(),
                 cache: Some(&self.inner.rerank_cache),
-                per_pair_ms: None,
-                clock: None,
+                per_pair_ms: self.inner.rerank_cost.get(),
+                clock: rerank_clock.as_deref(),
+                cost_sink: Some(&cost_sink),
             };
             seeky_search::search_with_ranking_reranked_in(
                 &seeky_search::SearchParameters {
@@ -4388,6 +4849,7 @@ impl Engine {
             threads,
             &self.ranking_config(),
             self.query_cache_config(),
+            &self.component_routing(),
         )
     }
 
@@ -4492,6 +4954,17 @@ impl Engine {
         self.inner.sessions.active_interactive()
     }
 
+    /// Store snapshots the progressive sessions opened, cumulative.
+    ///
+    /// Hidden: a two-tier test records it after Tier 1 and asserts the Tier-2
+    /// upgrade opened none, which is the observable form of "the upgrade ran no
+    /// retrieval" (SPEC-0002-R28, R31).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn session_store_reads_for_test(&self) -> usize {
+        self.inner.session_reads.load(Ordering::Relaxed)
+    }
+
     /// Replace the engine's clock seam (WP-4.2).
     ///
     /// Hidden: the indexing stages and the query analyzer read the same clock,
@@ -4516,8 +4989,25 @@ impl Engine {
         &self,
         reranker: Option<Arc<dyn seeky_core::CrossEncoderReranker>>,
     ) {
+        let resident = reranker.is_some();
         if let Ok(mut slot) = self.inner.reranker.write() {
             *slot = reranker;
+        }
+        if resident {
+            stamp_reranker_served(&self.inner);
+        }
+    }
+
+    /// Pin the time source the reranked stage measures with (S3.4).
+    ///
+    /// Hidden: production keeps the stage's monotonic pass clock, because the
+    /// engine clock ticks in epoch milliseconds and the reranker's S6 arithmetic
+    /// subtracts the pass start from it. A test pins a stepping clock here to
+    /// assert the measured per-pair cost without a sleep.
+    #[doc(hidden)]
+    pub fn set_rerank_clock_for_test(&self, clock: Option<Arc<dyn seeky_search::RerankTime>>) {
+        if let Ok(mut slot) = self.inner.rerank_clock.write() {
+            *slot = clock;
         }
     }
 
@@ -4696,6 +5186,169 @@ struct SessionJob {
     backend: String,
 }
 
+/// Upper bound on the retained `Refined` handoff (SPEC-0002-R28).
+const REFINED_HANDOFF_MAX_BYTES: usize = 6 * 1024 * 1024;
+
+/// The identity of one retained `Refined` handoff.
+///
+/// A slot is valid only for the generations it was computed on, the store
+/// commit sequence it saw (any committed write moves it), and the digest of the
+/// normalized request. The digest is a SHA-256: the plaintext query is never
+/// stored (SPEC-0002-R44).
+#[derive(Clone, PartialEq, Eq)]
+struct RefinedHandoffKey {
+    generations: Vec<seeky_core::GenerationId>,
+    commit_seq: u64,
+    digest: String,
+}
+
+impl RefinedHandoffKey {
+    fn for_job(lease: &seeky_store::GenerationLease, job: &SessionJob) -> Self {
+        Self {
+            generations: lease.generations(),
+            commit_seq: lease.commit_seq().0,
+            digest: refined_request_digest(
+                &job.query,
+                job.filter.as_ref(),
+                job.limit,
+                &job.ranking,
+            ),
+        }
+    }
+}
+
+/// One retained `Refined` state and the key it is valid for.
+struct RefinedHandoffSlot {
+    key: RefinedHandoffKey,
+    state: seeky_search::RefinedState,
+}
+
+/// Publishes a pass's `Refined` state into the engine's single slot.
+struct SessionHandoffSink {
+    inner: Arc<Inner>,
+    key: RefinedHandoffKey,
+}
+
+impl seeky_search::RefinedHandoffSink for SessionHandoffSink {
+    fn publish(&mut self, state: seeky_search::RefinedState) {
+        store_refined_handoff(&self.inner, self.key.clone(), state);
+    }
+}
+
+/// SHA-256 over `(query, filters, limit, ranking config hash)`.
+///
+/// Every field is length-prefixed, so two different requests never serialize to
+/// the same bytes. The digest is the only form the handoff cache keeps
+/// (SPEC-0002-R44).
+fn refined_request_digest(
+    query: &str,
+    filter: Option<&ResolvedFilter>,
+    limit: usize,
+    ranking: &RankingConfig,
+) -> String {
+    let mut canonical = String::with_capacity(query.len() + 512);
+    push_digest_field(&mut canonical, "query", query);
+    push_digest_field(&mut canonical, "limit", &limit.to_string());
+    push_digest_field(&mut canonical, "ranking", &ranking.config_hash());
+    match filter {
+        None => push_digest_field(&mut canonical, "filter", "none"),
+        Some(filter) => {
+            push_digest_field(&mut canonical, "filter", "some");
+            for extension in &filter.extensions {
+                push_digest_field(&mut canonical, "ext", extension);
+            }
+            push_digest_field(
+                &mut canonical,
+                "after",
+                &filter
+                    .modified_after_ns
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            );
+            push_digest_field(
+                &mut canonical,
+                "before",
+                &filter
+                    .modified_before_ns
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            );
+            push_digest_field(
+                &mut canonical,
+                "folder",
+                filter.folder_absolute_prefix.as_deref().unwrap_or(""),
+            );
+            push_digest_field(
+                &mut canonical,
+                "min",
+                &filter
+                    .min_bytes
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            );
+            push_digest_field(
+                &mut canonical,
+                "max",
+                &filter
+                    .max_bytes
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    seeky_core::sha256_hex_bytes(canonical.as_bytes())
+}
+
+fn push_digest_field(canonical: &mut String, name: &str, value: &str) {
+    canonical.push_str(name);
+    canonical.push(':');
+    canonical.push_str(&value.len().to_string());
+    canonical.push(':');
+    canonical.push_str(value);
+    canonical.push(';');
+}
+
+/// Takes the retained state when the slot still matches `key`.
+///
+/// A slot for another generation, another commit, or another request is dropped
+/// instead of compared again (SPEC-0002-R28).
+fn take_refined_handoff(
+    inner: &Inner,
+    key: &RefinedHandoffKey,
+) -> Option<seeky_search::RefinedState> {
+    let mut slot = inner.refined_handoff.lock().ok()?;
+    let matches = slot.as_ref().is_some_and(|entry| entry.key == *key);
+    if !matches {
+        *slot = None;
+        return None;
+    }
+    slot.take().map(|entry| entry.state)
+}
+
+/// Retains one `Refined` state, unless it is larger than the slot bound.
+fn store_refined_handoff(inner: &Inner, key: RefinedHandoffKey, state: seeky_search::RefinedState) {
+    if state.estimated_bytes() > REFINED_HANDOFF_MAX_BYTES {
+        clear_refined_handoff(inner);
+        return;
+    }
+    if let Ok(mut slot) = inner.refined_handoff.lock() {
+        *slot = Some(RefinedHandoffSlot { key, state });
+    }
+}
+
+/// Drops the retained handoff; memory relief, a policy change, and a store
+/// write all reach it.
+fn clear_refined_handoff(inner: &Inner) {
+    if let Ok(mut slot) = inner.refined_handoff.lock() {
+        *slot = None;
+    }
+}
+
+/// The installed cross-encoder, when one is resident (SPEC-0002-R40).
+fn installed_reranker(inner: &Inner) -> Option<Arc<dyn seeky_core::CrossEncoderReranker>> {
+    inner.reranker.read().ok().and_then(|slot| slot.clone())
+}
+
 /// Validate a start request without touching any session (SPEC-0002-R27).
 fn validate_session_request(
     engine: &Engine,
@@ -4763,6 +5416,16 @@ struct LeasedReader<'a> {
     lexical: Option<seeky_core::BackendDescriptor>,
     filename: Option<seeky_core::BackendDescriptor>,
     vector: Option<(seeky_core::BackendDescriptor, seeky_core::VectorSpace)>,
+    /// Snapshots this pass opened; the two-tier test reads it through
+    /// `Engine::session_store_reads_for_test` to prove an upgrade reads none.
+    reads: &'a AtomicUsize,
+    /// The snapshot of the emission phase in progress (SPEC-0002-R31).
+    ///
+    /// The contiguous non-inference reads of one phase share it instead of
+    /// opening a separate WAL transaction each, and the observer drops it at
+    /// every emission boundary, so no read transaction is open across an
+    /// inference call or while an update is undelivered.
+    phase: Mutex<Option<seeky_store::ReadSnapshot>>,
 }
 
 struct LeasedLexical<'a> {
@@ -4782,12 +5445,52 @@ struct LeasedVector<'a> {
 }
 
 impl LeasedReader<'_> {
+    /// One counted read snapshot, dropped before the caller sees a result.
+    ///
+    /// The index retrievers use this: lexical and filename run concurrently, so
+    /// each call opens its own reader instead of serializing on the phase
+    /// snapshot.
+    fn snapshot(&self) -> std::result::Result<seeky_store::ReadSnapshot, seeky_core::StoreError> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.store.read_leased(self.lease)
+    }
+
+    /// Runs one read of the current emission phase on the phase snapshot,
+    /// opening it on first use.
+    fn read_phase<T>(
+        &self,
+        run: impl FnOnce(&seeky_store::ReadSnapshot) -> std::result::Result<T, seeky_core::StoreError>,
+    ) -> std::result::Result<T, seeky_core::StoreError> {
+        let mut slot = self
+            .phase
+            .lock()
+            .map_err(|_| seeky_core::StoreError::Corrupt {
+                component: seeky_core::StoreComponent::Database,
+            })?;
+        if slot.is_none() {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            *slot = Some(self.store.read_leased(self.lease)?);
+        }
+        let Some(snapshot) = slot.as_ref() else {
+            return Err(seeky_core::StoreError::Corrupt {
+                component: seeky_core::StoreComponent::Database,
+            });
+        };
+        run(snapshot)
+    }
+
+    /// Drops the phase snapshot at an emission boundary (SPEC-0002-R31).
+    fn release_phase(&self) {
+        if let Ok(mut slot) = self.phase.lock() {
+            *slot = None;
+        }
+    }
+
     fn open_snapshot(
         &self,
         kind: seeky_core::IndexKind,
     ) -> std::result::Result<seeky_store::ReadSnapshot, seeky_core::IndexError> {
-        self.store
-            .read_leased(self.lease)
+        self.snapshot()
             .map_err(|_| seeky_core::IndexError::Unavailable { kind })
     }
 
@@ -4937,16 +5640,14 @@ impl seeky_core::Hydration for LeasedReader<'_> {
         &self,
         ids: &[seeky_core::PassageId],
     ) -> std::result::Result<Vec<seeky_core::ChunkContext>, seeky_core::StoreError> {
-        let snapshot = self.store.read_leased(self.lease)?;
-        snapshot.hydrate(ids)
+        self.read_phase(|snapshot| snapshot.hydrate(ids))
     }
 
     fn ordinal_zero_passages(
         &self,
         files: &[seeky_core::FileId],
     ) -> std::result::Result<Vec<Option<seeky_core::PassageId>>, seeky_core::StoreError> {
-        let snapshot = self.store.read_leased(self.lease)?;
-        snapshot.ordinal_zero_passages(files)
+        self.read_phase(|snapshot| snapshot.ordinal_zero_passages(files))
     }
 }
 
@@ -4955,32 +5656,28 @@ impl seeky_core::DedupeHydration for LeasedReader<'_> {
         &self,
         passages: &[seeky_core::PassageId],
     ) -> std::result::Result<Vec<seeky_core::PassageDigest>, seeky_core::StoreError> {
-        let snapshot = self.store.read_leased(self.lease)?;
-        snapshot.passage_digests(passages)
+        self.read_phase(|snapshot| snapshot.passage_digests(passages))
     }
 
     fn document_digests(
         &self,
         documents: &[String],
     ) -> std::result::Result<Vec<seeky_core::DocumentDigest>, seeky_core::StoreError> {
-        let snapshot = self.store.read_leased(self.lease)?;
-        snapshot.document_digests(documents)
+        self.read_phase(|snapshot| snapshot.document_digests(documents))
     }
 
     fn passage_document_frequencies(
         &self,
         hashes: &[[u8; 32]],
     ) -> std::result::Result<Vec<([u8; 32], u32)>, seeky_core::StoreError> {
-        let snapshot = self.store.read_leased(self.lease)?;
-        snapshot.passage_document_frequencies(hashes)
+        self.read_phase(|snapshot| snapshot.passage_document_frequencies(hashes))
     }
 
     fn passage_vectors(
         &self,
         passages: &[seeky_core::PassageId],
     ) -> std::result::Result<Vec<(seeky_core::PassageId, Vec<f32>)>, seeky_core::StoreError> {
-        let snapshot = self.store.read_leased(self.lease)?;
-        snapshot.passage_vectors(passages)
+        self.read_phase(|snapshot| snapshot.passage_vectors(passages))
     }
 }
 
@@ -5003,9 +5700,22 @@ fn run_session_pass(
         .store
         .lease()
         .map_err(|error| SessionError::from_store(&error))?;
+    let handoff_key = RefinedHandoffKey::for_job(&lease, job);
+    // Two-tier live search (SPEC-0002-R28): a full pass for the same normalized
+    // request on the same generation and commit runs only the reranked stage
+    // over the state Tier 1 already computed — no FTS5, filename, dense,
+    // hydration, dedupe, or aggregation work is repeated — and opens no store
+    // snapshot at all, so no read transaction exists while it runs (R31).
+    if job.options.stop_after.is_none()
+        && let Some(reranker) = installed_reranker(inner)
+        && let Some(refined) = take_refined_handoff(inner, &handoff_key)
+    {
+        return run_rerank_only_pass(inner, job, state, refined, &reranker);
+    }
     // Open one short-lived snapshot to capture the filter file set and backend
     // metadata, then drop it immediately before any inference can run (R31).
     let (allowed, reader) = {
+        inner.session_reads.fetch_add(1, Ordering::Relaxed);
         let snapshot = inner
             .store
             .read_leased(&lease)
@@ -5038,6 +5748,8 @@ fn run_session_pass(
                 lexical,
                 filename,
                 vector,
+                reads: &inner.session_reads,
+                phase: Mutex::new(None),
             },
         )
     };
@@ -5075,18 +5787,17 @@ fn run_session_pass(
     let reranker = inner.reranker.read().ok().and_then(|slot| slot.clone());
     if reranker.is_none() && job.ranking.rerank.enabled {
         spawn_lazy_reranker_warmup(inner);
-    } else if reranker.is_some()
-        && let Ok(clock) = inner.clock.read()
-    {
-        inner
-            .reranker_last_used_ms
-            .store(clock.now_ms(), Ordering::Relaxed);
+    } else if reranker.is_some() {
+        stamp_reranker_served(inner);
     }
+    let rerank_clock = inner.rerank_clock.read().ok().and_then(|slot| slot.clone());
+    let cost_sink = |per_pair_ms: f64| inner.rerank_cost.record(per_pair_ms);
     let wiring = RerankWiring {
         reranker: reranker.as_deref(),
         cache: Some(&inner.rerank_cache),
-        per_pair_ms: None,
-        clock: None,
+        per_pair_ms: inner.rerank_cost.get(),
+        clock: rerank_clock.as_deref(),
+        cost_sink: Some(&cost_sink),
     };
     // WP-4.2: a session analyzes with the same environment as the blocking
     // path, so `ext:`, `in:`, and relative dates resolve here too.
@@ -5104,6 +5815,7 @@ fn run_session_pass(
         query: &semantic_query,
         telemetry: job.options.search.telemetry,
     };
+    let release_phase = || reader.release_phase();
     let mut observer = SessionObserver {
         state: Arc::clone(state),
         job,
@@ -5111,19 +5823,93 @@ fn run_session_pass(
         started: Instant::now(),
         sequence: 0,
         query_guard: Some(query_guard),
+        release_phase: Some(&release_phase),
     };
     let started = observer.started;
+    // Only a pass that can end at `Refined` while a model is installed offers
+    // its state to the two-tier handoff (SPEC-0002-R28).
+    let mut handoff = SessionHandoffSink {
+        inner: Arc::clone(inner),
+        key: handoff_key,
+    };
+    let handoff_enabled = job.ranking.rerank.enabled && reranker.is_some();
     let mut options = ProgressiveOptions {
         observer: &mut observer,
         dense: &mut dense,
         stop_after: job.options.stop_after,
         started,
+        handoff: handoff_enabled
+            .then_some(&mut handoff as &mut dyn seeky_search::RefinedHandoffSink),
     };
     seeky_search::search_progressive(
         &params,
         &job.ranking,
         Some(state.cancel_token()),
         &environment,
+        &wiring,
+        &SnippetWiring::none(),
+        &mut options,
+    )
+    .map_err(SessionError::from)?;
+    Ok(())
+}
+
+/// Runs only the reranked stage over Tier 1's `Refined` state
+/// (SPEC-0002-R28).
+///
+/// The state carries every passage, group, and ranking the stage reads, so this
+/// pass opens no store snapshot, loads no model, and re-runs no retrieval: it
+/// emits exactly one update, `Reranked` with `is_final = true`.
+fn run_rerank_only_pass(
+    inner: &Arc<Inner>,
+    job: &SessionJob,
+    state: &Arc<SessionState>,
+    refined: seeky_search::RefinedState,
+    reranker: &Arc<dyn seeky_core::CrossEncoderReranker>,
+) -> std::result::Result<(), SessionError> {
+    let _span = tracing::info_span!(
+        "search.session.rerank",
+        session = state.id().0,
+        limit = job.limit
+    )
+    .entered();
+    let query_guard = inner.scheduler.query_guard();
+    if let Ok(clock) = inner.clock.read() {
+        inner
+            .reranker_last_used_ms
+            .store(clock.now_ms(), Ordering::Relaxed);
+    }
+    let rerank_clock = inner.rerank_clock.read().ok().and_then(|slot| slot.clone());
+    let cost_sink = |per_pair_ms: f64| inner.rerank_cost.record(per_pair_ms);
+    let wiring = RerankWiring {
+        reranker: Some(reranker.as_ref()),
+        cache: Some(&inner.rerank_cache),
+        per_pair_ms: inner.rerank_cost.get(),
+        clock: rerank_clock.as_deref(),
+        cost_sink: Some(&cost_sink),
+    };
+    let mut observer = SessionObserver {
+        state: Arc::clone(state),
+        job,
+        inner,
+        started: Instant::now(),
+        sequence: 0,
+        query_guard: Some(query_guard),
+        release_phase: None,
+    };
+    let started = observer.started;
+    let mut dense = seeky_search::NoDenseQuery;
+    let mut options = ProgressiveOptions {
+        observer: &mut observer,
+        dense: &mut dense,
+        stop_after: None,
+        started,
+        handoff: None,
+    };
+    seeky_search::search_reranked_from_refined(
+        refined,
+        &job.ranking,
+        Some(state.cancel_token()),
         &wiring,
         &SnippetWiring::none(),
         &mut options,
@@ -5163,6 +5949,7 @@ impl DenseQuerySource for SessionDense<'_> {
         if !semantic_ready(self.inner) || self.cancel.is_cancelled() {
             return None;
         }
+        self.inner.session_reads.fetch_add(1, Ordering::Relaxed);
         let snapshot = self.inner.store.read_leased(self.lease).ok()?;
         if !(snapshot.dense_available() && dense_space_matches(self.inner, &snapshot)) {
             return None;
@@ -5228,10 +6015,19 @@ struct SessionObserver<'a> {
     /// search, but released across `state.push()` so a stalled consumer can
     /// never block indexing writes (SPEC-0002-R31).
     query_guard: Option<crate::indexing::QueryGuard>,
+    /// Drops the pass's phase read snapshot at every emission boundary, so no
+    /// read transaction is open across the next inference call or while this
+    /// update is undelivered (SPEC-0002-R31).
+    release_phase: Option<&'a dyn Fn()>,
 }
 
 impl EmissionObserver for SessionObserver<'_> {
     fn emit(&mut self, payload: EmissionPayload) -> bool {
+        // The phase is over: release its snapshot before this update can be
+        // delivered and before the next stage may run inference (R31).
+        if let Some(release) = self.release_phase {
+            release();
+        }
         let elapsed_ns = self.started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         let snippets: Vec<HitSnippet> = payload
             .hits
@@ -5921,6 +6717,61 @@ mod tests {
     use super::*;
     use notify::event::{CreateKind, RemoveKind};
 
+    /// Captured log output plus the buffer it wrote into.
+    #[derive(Clone, Default)]
+    struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLog {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("log buffer").extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl CapturedLog {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().expect("log buffer").clone()).expect("utf8 log")
+        }
+    }
+
+    // SPEC-0013-R47, ADR-0073 decision 4: a first-run WebGPU failure is a typed
+    // refusal record that names the provisioner's stable token and nothing a
+    // user could not share, and it never escalates to an error.
+    #[test]
+    fn webgpu_failure_is_a_typed_refusal_and_keeps_the_cpu_set() {
+        let captured = CapturedLog::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let error = seeky_provision::ProvisionError::ChecksumMismatch {
+            asset: seeky_core::AssetId("ep/webgpu/0.6.0-windows-x64".to_owned()),
+            role: seeky_core::FileRole::RuntimeLib,
+        };
+        tracing::subscriber::with_default(subscriber, || log_webgpu_refusal(&error));
+        let text = captured.text();
+        assert!(
+            text.contains("first_run.webgpu_refused"),
+            "the refusal is recorded: {text}"
+        );
+        assert!(
+            text.contains(&format!("reason={}", error.kind().as_str()))
+                || text.contains(error.kind().as_str()),
+            "the record carries the typed reason: {text}"
+        );
+        assert!(
+            !text.contains("C:\\") && !text.contains("/home/"),
+            "the record carries no path: {text}"
+        );
+    }
+
     /// A per-test directory under the process temp directory; the caller removes
     /// it. Extends `tag` so two tests in this module never share one.
     fn scratch_dir(tag: &str) -> PathBuf {
@@ -5929,6 +6780,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("scratch dir");
         directory
+    }
+
+    // SPEC-0007-R57, plan S4.4: the engine gives the OCR lane the factory that
+    // rebuilds a released engine, so each release path genuinely frees it
+    // instead of leaving the lane's own reference holding its sessions forever.
+    #[test]
+    fn load_installed_ocr_installs_the_reload_factory() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let dir = scratch_dir("ocr-reload-factory");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        assert!(
+            !engine.load_installed_ocr().expect("no pack is installed"),
+            "the fixture installs no OCR pack"
+        );
+
+        engine
+            .install_ocr_engine(crate::indexing::fake_ocr::StandInOcr::installed(
+                "ocr/installed",
+            ))
+            .expect("install the engine a capability transition made available");
+        assert!(engine.inner.ocr.active_identity().is_some());
+        assert!(
+            engine.inner.ocr.release_now(),
+            "with a factory installed, a release drops the only strong reference"
+        );
+        assert!(
+            engine.inner.ocr.active_identity().is_none(),
+            "the released engine is gone, not merely unhooked from the slot"
+        );
+        assert!(
+            !engine.inner.ocr.release_now(),
+            "a second release is an idempotent no-op"
+        );
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // SPEC-0012-R55: an `IndexingOnly` component's session takes its indexing
@@ -5961,6 +6856,135 @@ mod tests {
         assert_eq!(config.indexing_intra_op_threads, 1);
         assert_eq!(config.indexing_max_batch_size, 1);
         assert_eq!(config.indexing_max_batch_tokens, 1);
+    }
+
+    // SPEC-0013-R46, ADR-0073 decision 2: the WebGPU vendor token appears only
+    // for a published platform that reports at least one GPU, so no CPU-only or
+    // unsupported host ever plans the pack by default.
+    #[test]
+    fn first_run_profile_reports_webgpu_vendor_only_for_supported_platform_and_gpu() {
+        let gpu = seeky_core::GpuInfo {
+            vendor: seeky_core::GpuVendor::Nvidia,
+            is_discrete: true,
+            device_index: 0,
+            device_name: None,
+            driver_version: None,
+        };
+        let token = vec![seeky_provision::WEBGPU_HARDWARE_VENDOR.to_string()];
+        assert_eq!(
+            webgpu_hardware_vendors(
+                PlatformOs::Windows,
+                PlatformArch::X86_64,
+                std::slice::from_ref(&gpu)
+            ),
+            token,
+            "Windows x64 with a supported GPU plans the companion"
+        );
+        assert_eq!(
+            webgpu_hardware_vendors(
+                PlatformOs::Linux,
+                PlatformArch::X86_64,
+                std::slice::from_ref(&gpu)
+            ),
+            token,
+            "Linux x64 with a supported GPU plans the companion"
+        );
+        assert!(
+            webgpu_hardware_vendors(PlatformOs::Windows, PlatformArch::X86_64, &[]).is_empty(),
+            "a host with no GPU plans the CPU set only"
+        );
+        assert!(
+            webgpu_hardware_vendors(
+                PlatformOs::MacOs,
+                PlatformArch::Aarch64,
+                std::slice::from_ref(&gpu)
+            )
+            .is_empty(),
+            "an unpublished platform never plans the pack, even with a GPU"
+        );
+        assert!(
+            webgpu_hardware_vendors(
+                PlatformOs::Windows,
+                PlatformArch::Aarch64,
+                std::slice::from_ref(&gpu)
+            )
+            .is_empty(),
+            "an unpublished architecture never plans the pack"
+        );
+        assert!(
+            webgpu_hardware_vendors(
+                PlatformOs::Other,
+                PlatformArch::X86_64,
+                std::slice::from_ref(&gpu)
+            )
+            .is_empty(),
+            "an unknown platform never plans the pack"
+        );
+        // The token the plan and `TargetProfile::declares_webgpu` agree on.
+        let profile = TargetProfile {
+            os: PlatformOs::Windows,
+            arch: PlatformArch::X86_64,
+            isa: seeky_core::CpuIsaLevel::Avx2,
+            hardware_vendors: token,
+        };
+        assert!(profile.declares_webgpu());
+    }
+
+    // SPEC-0012-R9, plan S4.1's leftover at this call site: a host whose power
+    // source is unknown behaves as AC, so a Linux discrete-GPU machine is not
+    // refused GPU indexing for the whole session.
+    #[test]
+    fn unknown_power_state_permits_discrete_gpu_indexing_at_the_engine_call_site() {
+        let profile = seeky_core::HardwareProfile {
+            os: seeky_core::Os::Linux,
+            arch: seeky_core::Arch::X86_64,
+            cpu: seeky_core::CpuInfo {
+                isa: seeky_core::CpuIsaLevel::Avx2,
+                physical_cores: 8,
+                logical_cores: 16,
+            },
+            npus: Vec::new(),
+            gpus: vec![seeky_core::GpuInfo {
+                vendor: seeky_core::GpuVendor::Nvidia,
+                is_discrete: true,
+                device_index: 0,
+                device_name: None,
+                driver_version: None,
+            }],
+            power: seeky_core::PowerState::Unknown,
+            probed: seeky_core::ProbeCompleteness::Complete,
+        };
+        let settings = ProviderSettings {
+            use_gpu_for_background_indexing: true,
+            ..ProviderSettings::default()
+        };
+        // The governor observed no power query either, so the profile decides.
+        let status = seeky_core::GovernorStatus::default();
+        assert!(indexing_accelerator_allowed(
+            &status,
+            Some(&profile),
+            &settings,
+            Backend::Auto
+        ));
+
+        // On battery the `Auto` policy still keeps background indexing on CPU.
+        let battery = seeky_core::HardwareProfile {
+            power: seeky_core::PowerState::Battery,
+            ..profile.clone()
+        };
+        assert!(!indexing_accelerator_allowed(
+            &status,
+            Some(&battery),
+            &settings,
+            Backend::Auto
+        ));
+        // An explicit policy never depends on the power source.
+        assert!(indexing_accelerator_allowed(
+            &status,
+            Some(&battery),
+            &settings,
+            Backend::WebGpu
+        ));
     }
 
     /// A text embedder that only reports which provider loaded it (R51).
@@ -6674,6 +7698,151 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// One measurement record for the tuple a test names (SPEC-0012-R5).
+    fn measurement(
+        workload: Workload,
+        ort_version: &str,
+        device_fingerprint: &str,
+    ) -> seeky_core::WorkloadMeasurement {
+        seeky_core::WorkloadMeasurement {
+            schema_version: seeky_core::MEASUREMENT_SCHEMA_VERSION,
+            provider: ProviderId::cpu(),
+            workload,
+            model_revision: "r1".to_string(),
+            variant_id: "int8".to_string(),
+            ort_version: ort_version.to_string(),
+            device_fingerprint: device_fingerprint.to_string(),
+            driver_version: None,
+            metric: seeky_core::WorkloadMetric::QueryLatency {
+                p50_us: 900,
+                p95_us: 1_100,
+            },
+            peak_rss_bytes: None,
+            energy: seeky_core::EnergySample::unavailable(),
+            measured_at_unix_s: 1_700_000_000,
+            spread: None,
+            samples: 0,
+            capped: false,
+        }
+    }
+
+    // SPEC-0014-R105, ADR-0073 decisions 7 and 9: the signal the tour reads is
+    // false until this exact runtime and device has a record for a role the host
+    // runs, and true once one exists.
+    #[test]
+    fn measured_for_current_fingerprint_is_false_until_the_current_tuple_has_a_record() {
+        let current = seeky_core::MeasurementEnvironment::new("1.22.0", "windows-x86_64");
+        let roles = [Workload::Query, Workload::Indexing];
+        assert!(
+            !measured_for_current_fingerprint_of(&MeasurementTable::empty(), &roles),
+            "nothing measured is not measured"
+        );
+
+        // A record taken under another runtime, or on another device, is not a
+        // measurement of this one and is dropped by the table's environment.
+        let stale = MeasurementTable {
+            schema_version: seeky_core::MEASUREMENT_SCHEMA_VERSION,
+            records: vec![measurement(Workload::Query, "1.20.0", "windows-x86_64")],
+            environment: None,
+        };
+        assert!(!measured_for_current_fingerprint_of(
+            &stale.clone().in_environment(current.clone()),
+            &roles
+        ));
+        let other_device = MeasurementTable {
+            records: vec![measurement(Workload::Query, "1.22.0", "linux-x86_64")],
+            ..MeasurementTable::empty()
+        };
+        assert!(!measured_for_current_fingerprint_of(
+            &other_device.in_environment(current.clone()),
+            &roles
+        ));
+
+        // A measurement for a current role, taken in this environment, counts.
+        let fresh = MeasurementTable {
+            records: vec![measurement(Workload::Query, "1.22.0", "windows-x86_64")],
+            ..MeasurementTable::empty()
+        };
+        assert!(measured_for_current_fingerprint_of(
+            &fresh.clone().in_environment(current.clone()),
+            &roles
+        ));
+        assert!(
+            measured_for_current_fingerprint_of(&fresh, &roles),
+            "an unscoped table reads every record, as its own lookup does"
+        );
+
+        // A host that runs no role has nothing to calibrate, and a record for a
+        // workload no installed role serves is not a measurement of this host.
+        assert!(!measured_for_current_fingerprint_of(
+            &fresh.clone().in_environment(current.clone()),
+            &[]
+        ));
+        assert!(
+            !measured_for_current_fingerprint_of(
+                &fresh.clone().in_environment(current.clone()),
+                &[Workload::Indexing]
+            ),
+            "a query record does not measure an indexing-only host"
+        );
+
+        // A superseded schema version is not a measurement either.
+        let superseded = MeasurementTable {
+            records: vec![seeky_core::WorkloadMeasurement {
+                schema_version: 0,
+                ..measurement(Workload::Query, "1.22.0", "windows-x86_64")
+            }],
+            ..MeasurementTable::empty()
+        };
+        assert!(!measured_for_current_fingerprint_of(
+            &superseded.in_environment(current),
+            &roles
+        ));
+    }
+
+    // SPEC-0012-R65, ADR-0073 decision 10: the status a policy change returns
+    // states the backend the new policy puts in force, so the shell never shows
+    // the previous policy's backend after the call.
+    #[test]
+    fn set_provider_policy_keeps_status_backend_in_sync() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let dir = scratch_dir("policy-status-backend");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        // The v1 selector says `Auto`, which is what a stale status would keep
+        // reporting after an explicit policy.
+        assert_eq!(engine.status().unwrap().backend, "auto");
+
+        let status = engine
+            .set_provider_policy(ProviderPolicy::Explicit(ProviderKind::Cpu))
+            .unwrap();
+        assert_eq!(status.backend, "cpu", "the explicit provider is reported");
+        assert_eq!(status.backend_label, "CPU");
+
+        let status = engine
+            .set_provider_policy(ProviderPolicy::Explicit(ProviderKind::WebGpu))
+            .unwrap();
+        assert_eq!(status.backend, "webgpu");
+
+        // `Auto` with nothing measured resolves to CPU, and the status says so
+        // instead of repeating `webgpu` from the previous policy.
+        let status = engine.set_provider_policy(ProviderPolicy::Auto).unwrap();
+        assert_eq!(status.backend, "cpu");
+        assert_eq!(status.backend_label, "CPU");
+        // The v1 selector itself is untouched: this call writes only the policy.
+        assert_eq!(engine.status().unwrap().backend_label, "Auto");
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // SPEC-0012-R62
     #[test]
     fn component_routing_reports_disabled_and_not_installed_reranker_and_ocr() {
@@ -6725,6 +7894,120 @@ mod tests {
             "installed reranker with reranking_enabled=false must report Disabled"
         );
         assert_eq!(routing_after[2].provider, None);
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0012-R64: a role that fell back to CPU after it loaded is reported
+    // as CPU, not as the accelerator it was requested for.
+    #[test]
+    fn component_routing_reports_live_fallback_for_reranker_and_ocr() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        /// A cross-encoder loaded for WebGPU whose session fell back to CPU.
+        struct FallenBackReranker {
+            descriptor: seeky_core::ActiveModelDescriptor,
+        }
+        impl seeky_core::CrossEncoderReranker for FallenBackReranker {
+            fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+                &self.descriptor
+            }
+            fn active_provider(&self) -> ProviderKind {
+                ProviderKind::Cpu
+            }
+            fn score_pairs(
+                &self,
+                _query: &str,
+                passages: &[&str],
+                _options: seeky_core::RerankOptions,
+                _cancel: &seeky_core::CancelToken,
+            ) -> std::result::Result<Vec<f32>, seeky_core::InferError> {
+                Ok(vec![0.5; passages.len()])
+            }
+        }
+
+        fn descriptor(role: seeky_core::ModelRole, id: &str) -> seeky_core::ActiveModelDescriptor {
+            seeky_core::ActiveModelDescriptor {
+                role,
+                id: id.to_string(),
+                revision: "r1".to_string(),
+                component: "text".to_string(),
+                modality: seeky_core::Modality::Text,
+                variant_id: "fp32-cpu".to_string(),
+                precision: seeky_core::Precision::Fp32,
+                provider: ProviderKind::WebGpu,
+                dimension: None,
+                space_id: None,
+                parity_group: None,
+                tokenizer_revision: Some("tok-v1".to_string()),
+                preprocessing: "tok-v1".to_string(),
+                sha256: "b".repeat(64),
+            }
+        }
+
+        let dir = scratch_dir("routing-live-fallback");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        engine.set_reranking_enabled(true).unwrap();
+        // An installed reranker pack: the routing entry needs the directory to
+        // report an installed model, exactly as the Settings card does.
+        let pack = dir.join("rerank-pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("model.json"), "{}").unwrap();
+        if let Ok(mut slot) = engine.inner.rerank_dir.write() {
+            *slot = Some(pack);
+        }
+        engine.set_reranker_for_test(Some(Arc::new(FallenBackReranker {
+            descriptor: descriptor(seeky_core::ModelRole::Rerank, "rerank/fixture"),
+        })));
+        engine
+            .install_ocr_engine(crate::indexing::fake_ocr::StandInOcr::falling_back(
+                descriptor(seeky_core::ModelRole::OcrRecognize, "ocr/fixture"),
+                ProviderKind::Cpu,
+            ))
+            .unwrap();
+
+        let routing = engine.component_routing();
+        assert_eq!(
+            routing[2].status,
+            seeky_core::ComponentStatus::Active,
+            "the reranker is loaded"
+        );
+        assert_eq!(
+            routing[2].provider.map(|provider| provider.kind),
+            Some(ProviderKind::Cpu),
+            "the fallen-back reranker reports the provider serving it: {:?}",
+            routing[2]
+        );
+        assert_eq!(
+            routing[3].status,
+            seeky_core::ComponentStatus::Active,
+            "the OCR engine is loaded"
+        );
+        assert_eq!(
+            routing[3].provider.map(|provider| provider.kind),
+            Some(ProviderKind::Cpu),
+            "the fallen-back OCR engine reports the provider serving it: {:?}",
+            routing[3]
+        );
+        // The descriptor still names the requested provider, which is what the
+        // routing entry must not report.
+        assert_eq!(
+            engine
+                .inner
+                .ocr
+                .active_descriptor()
+                .map(|desc| desc.provider),
+            Some(ProviderKind::WebGpu)
+        );
 
         engine.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -6829,5 +8112,156 @@ mod tests {
             Some("NVIDIA GeForce RTX 3090")
         );
         assert_eq!(report.routing, routing);
+    }
+
+    /// S3.4: the reranked stage folds the per-pair cost it measured into the
+    /// engine's rolling estimate, and the following pass predicts with it.
+    ///
+    /// The time source is a stepping fake, so the measurement is exact: one pair
+    /// per micro-batch and one millisecond per clock read make a pass cost
+    /// 1.0 ms per pair, and a three-millisecond clock makes the next one cost
+    /// 3.0 ms, which the alpha-weighted average turns into 1.6 ms.
+    #[test]
+    fn engine_updates_rolling_rerank_per_pair_ms_estimate() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        /// A cross-encoder that always answers 0.5 and never touches a model.
+        struct FixedReranker {
+            descriptor: seeky_core::ActiveModelDescriptor,
+        }
+        impl FixedReranker {
+            fn new() -> Self {
+                Self {
+                    descriptor: seeky_core::ActiveModelDescriptor {
+                        role: seeky_core::ModelRole::Rerank,
+                        id: "rerank/test/v1".into(),
+                        revision: "r1".into(),
+                        component: "text".into(),
+                        modality: seeky_core::Modality::Text,
+                        variant_id: "fp32-cpu".into(),
+                        precision: seeky_core::Precision::Fp32,
+                        provider: ProviderKind::Cpu,
+                        dimension: None,
+                        space_id: None,
+                        parity_group: None,
+                        tokenizer_revision: Some("tok-v1".into()),
+                        preprocessing: "tok-v1/192/right/1/in_graph/true".into(),
+                        sha256: "a".repeat(64),
+                    },
+                }
+            }
+        }
+        impl seeky_core::CrossEncoderReranker for FixedReranker {
+            fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+                &self.descriptor
+            }
+            fn score_pairs(
+                &self,
+                _query: &str,
+                passages: &[&str],
+                _options: seeky_core::RerankOptions,
+                _cancel: &seeky_core::CancelToken,
+            ) -> std::result::Result<Vec<f32>, seeky_core::InferError> {
+                Ok(vec![0.5; passages.len()])
+            }
+        }
+
+        /// One millisecond per read (or `step`), starting at zero.
+        struct StepClock {
+            now: std::sync::Mutex<u64>,
+            step: u64,
+        }
+        impl seeky_search::RerankTime for StepClock {
+            fn now_ms(&self) -> u64 {
+                let mut now = self.now.lock().expect("step clock");
+                let value = *now;
+                *now = now.saturating_add(self.step);
+                value
+            }
+        }
+
+        let directory =
+            std::env::temp_dir().join(format!("seeky-rerank-estimate-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("scratch dir");
+        let root = directory.join("corpus");
+        std::fs::create_dir_all(&root).expect("corpus dir");
+        std::fs::write(
+            root.join("a.txt"),
+            "The needle and the haystack share one passage so the reranker scores it.              A second sentence keeps the chunker from dropping the document, and the              third gives the pair enough text to be a real cross-encoder input.",
+        )
+        .expect("corpus file");
+        let engine = Engine::open_lexical_for_test(
+            EngineConfig {
+                data_dir: directory.join("data"),
+                resource_dir: None,
+            },
+            Arc::new(NoopEvents),
+        )
+        .expect("engine");
+        engine.index_path(&root).expect("index");
+        let mut ranking = engine.ranking_config();
+        // SPEC-0010-R44 keeps the ten-pair floor for an enabled stage; the
+        // corpus holds one document, so the pass sends one pair per call.
+        ranking.rerank.enabled = true;
+        ranking.rerank.documents = 10;
+        ranking.rerank.passages_per_document = 1;
+        ranking.rerank.max_pairs = 10;
+        ranking.rerank.micro_batch = 1;
+        ranking.rerank.latency_budget_ms = Some(10_000);
+        ranking.rerank.skip_margin = None;
+        engine.set_ranking_config(ranking).expect("ranking config");
+        engine.set_reranker_for_test(Some(Arc::new(FixedReranker::new())));
+        engine.set_rerank_clock_for_test(Some(Arc::new(StepClock {
+            now: std::sync::Mutex::new(0),
+            step: 1,
+        })));
+
+        let outcome = engine
+            .search_ranked(
+                &SearchRequest {
+                    query: "needle".into(),
+                    limit: Some(5),
+                },
+                &SearchOptions::default(),
+            )
+            .expect("the first pass reranks");
+        assert!(
+            matches!(outcome.outcome.response.hits.len(), 1..),
+            "the corpus has a hit"
+        );
+        assert_eq!(engine.inner.rerank_cost.get(), Some(1.0));
+
+        // A different query is a cache miss, so the second pass measures again;
+        // a three-millisecond clock makes it 3.0 ms per pair and the rolling
+        // average lands at 0.3 * 3.0 + 0.7 * 1.0.
+        engine.set_rerank_clock_for_test(Some(Arc::new(StepClock {
+            now: std::sync::Mutex::new(0),
+            step: 3,
+        })));
+        engine
+            .search_ranked(
+                &SearchRequest {
+                    query: "haystack".into(),
+                    limit: Some(5),
+                },
+                &SearchOptions::default(),
+            )
+            .expect("the second pass reranks");
+        let estimate = engine.inner.rerank_cost.get().expect("an estimate");
+        assert!(
+            (estimate - 1.6).abs() < 1e-9,
+            "the estimate rolls towards the newest sample: {estimate}"
+        );
+
+        // Releasing the reranker drops the estimate with it: a different model
+        // has a different cost.
+        release_idle_reranker(&engine.inner);
+        assert_eq!(engine.inner.rerank_cost.get(), None);
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

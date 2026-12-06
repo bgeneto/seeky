@@ -284,19 +284,25 @@ pub(crate) struct SessionDecision {
 
 impl SessionDecision {
     /// The policies a component's session configuration takes, given whether the
-    /// indexer is running (SPEC-0012-R58).
+    /// indexer is running (SPEC-0012-R56).
     ///
     /// `Auto` selects both workloads even while the indexer is paused, so the
-    /// diagnostics show the provider the measurement really chose; but a paused
-    /// indexer builds no indexing session, so a paused embedder holds no
-    /// accelerator memory. Resuming, or a governor mode change, re-decides and
-    /// rebuilds the session with the indexing policy this returns.
+    /// diagnostics show the provider the measurement really chose. A paused
+    /// indexer still builds the `Indexing` session, but on CPU: R56's placeholder
+    /// keeps the workload ready while the embedder holds no accelerator memory.
+    /// Without it a paused `Query = WebGpu` component would build its indexing
+    /// session on the pack — the very session the pause exists to avoid — and a
+    /// resume would keep indexing there. Resuming, or a governor mode change,
+    /// re-decides and rebuilds the session with the indexing policy this returns.
     pub(crate) fn session_policies(
         &self,
         paused: bool,
     ) -> (ProviderPolicy, Option<ProviderPolicy>) {
         if paused {
-            (self.policy, None)
+            (
+                self.policy,
+                Some(ProviderPolicy::Explicit(ProviderKind::Cpu)),
+            )
         } else {
             (self.policy, self.indexing_policy)
         }

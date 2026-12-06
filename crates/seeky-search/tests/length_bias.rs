@@ -452,6 +452,7 @@ fn run(
                 cache: Some(&cache),
                 per_pair_ms: None,
                 clock: None,
+                cost_sink: None,
             };
             search_with_ranking_reranked_in(&parameters, config, None, &environment, &wiring)
                 .expect("reranked run")

@@ -132,6 +132,20 @@ impl CrossEncoderReranker for OrtCrossEncoderReranker {
         &self.descriptor
     }
 
+    /// CPU once the session fell back at run time, so diagnostics never report
+    /// a WebGPU reranker that is serving on CPU (SPEC-0012-R62).
+    fn active_provider(&self) -> ProviderKind {
+        if self.descriptor.provider != ProviderKind::Cpu
+            && self
+                .session
+                .lock()
+                .is_ok_and(|session| session.serving_cpu_fallback())
+        {
+            return ProviderKind::Cpu;
+        }
+        self.descriptor.provider
+    }
+
     fn score_pairs(
         &self,
         query: &str,
@@ -199,7 +213,7 @@ impl CrossEncoderReranker for OrtCrossEncoderReranker {
                 }
             }
             let mut session = self.session.lock().map_err(|_| poisoned(self.provider()))?;
-            let outputs = session.run(inputs, &self.io.outputs)?;
+            let outputs = session.run(&inputs, &self.io.outputs)?;
             let logits = outputs
                 .iter()
                 .find(|tensor| {
@@ -308,7 +322,7 @@ mod tests {
     impl SessionRunner for FailOnce {
         fn run(
             &mut self,
-            inputs: Vec<NamedTensor>,
+            inputs: &[NamedTensor],
             outputs: &[TensorSpec],
         ) -> Result<Vec<NamedTensor>> {
             let call = self.calls.fetch_add(1, Ordering::SeqCst);

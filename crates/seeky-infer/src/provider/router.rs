@@ -49,11 +49,7 @@ impl ResilientRunner {
 }
 
 impl SessionRunner for ResilientRunner {
-    fn run(
-        &mut self,
-        inputs: Vec<NamedTensor>,
-        outputs: &[TensorSpec],
-    ) -> Result<Vec<NamedTensor>> {
+    fn run(&mut self, inputs: &[NamedTensor], outputs: &[TensorSpec]) -> Result<Vec<NamedTensor>> {
         if self.serving_cpu_fallback() {
             if self.fallback.is_none() {
                 self.fallback = Some((self.fallback_factory)()?);
@@ -67,7 +63,9 @@ impl SessionRunner for ResilientRunner {
             // classify them (R6, §5.9).
             return self.primary.run(inputs, outputs);
         }
-        match self.primary.run(inputs.clone(), outputs) {
+        // Borrowed inputs: an accelerator call copies no tensor to reach the
+        // session, and the rare CPU fallback re-reads the same buffers (S4.2).
+        match self.primary.run(inputs, outputs) {
             Ok(rows) => Ok(rows),
             Err(_accelerator_failure) => {
                 // Emit before the retry so the event is reported even if the
@@ -112,6 +110,7 @@ mod tests {
     use crate::fake::FakeRunner;
     use crate::session::TensorValues;
     use seeky_core::{ProviderKind, TensorDtype, TensorRole, Workload};
+    use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
 
     fn outputs() -> Vec<TensorSpec> {
@@ -139,7 +138,7 @@ mod tests {
     impl SessionRunner for FlakyRunner {
         fn run(
             &mut self,
-            _inputs: Vec<NamedTensor>,
+            _inputs: &[NamedTensor],
             _outputs: &[TensorSpec],
         ) -> Result<Vec<NamedTensor>> {
             if self.remaining > 0 {
@@ -186,13 +185,14 @@ mod tests {
             armed,
         );
         // The failing call still returns a complete result, from CPU.
-        let rows = runner.run(inputs(), &outputs()).expect("served on CPU");
+        let inputs = inputs();
+        let rows = runner.run(&inputs, &outputs()).expect("served on CPU");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].shape, vec![1, 2]);
         assert_eq!(fallbacks.load(Ordering::SeqCst), 1);
         assert_eq!(cpu_calls.load(Ordering::SeqCst), 1);
         // Later calls go straight to CPU: no second fallback event.
-        let _ = runner.run(inputs(), &outputs()).expect("cpu");
+        let _ = runner.run(&inputs, &outputs()).expect("cpu");
         assert_eq!(fallbacks.load(Ordering::SeqCst), 1);
         assert_eq!(cpu_calls.load(Ordering::SeqCst), 1);
     }
@@ -217,7 +217,8 @@ mod tests {
             }),
             armed,
         );
-        assert!(runner.run(inputs(), &outputs()).is_err());
+        let inputs = inputs();
+        assert!(runner.run(&inputs, &outputs()).is_err());
         assert_eq!(fallbacks.load(Ordering::SeqCst), 0);
     }
 
@@ -245,7 +246,8 @@ mod tests {
         );
         runner.set_accelerator_allowed(false);
         assert!(runner.serving_cpu_fallback());
-        let _ = runner.run(inputs(), &outputs()).expect("cpu fallback");
+        let inputs = inputs();
+        let _ = runner.run(&inputs, &outputs()).expect("cpu fallback");
         assert_eq!(created.load(Ordering::SeqCst), 1);
         assert!(runner.fallback.is_some());
 
@@ -253,7 +255,85 @@ mod tests {
         runner.set_accelerator_allowed(true);
         assert!(!runner.serving_cpu_fallback());
         assert!(runner.fallback.is_none());
-        let _ = runner.run(inputs(), &outputs()).expect("webgpu resumed");
+        let _ = runner.run(&inputs, &outputs()).expect("webgpu resumed");
         assert_eq!(created.load(Ordering::SeqCst), 1);
+    }
+    /// Records the address of the payload the primary session was handed.
+    struct PointerRunner {
+        seen: Arc<Mutex<Vec<usize>>>,
+    }
+
+    impl SessionRunner for PointerRunner {
+        fn run(
+            &mut self,
+            inputs: &[NamedTensor],
+            outputs: &[TensorSpec],
+        ) -> Result<Vec<NamedTensor>> {
+            let address = inputs
+                .first()
+                .and_then(|input| match &input.values {
+                    TensorValues::I64(values) => Some(values.as_ptr() as usize),
+                    _ => None,
+                })
+                .unwrap_or(0);
+            if let Ok(mut seen) = self.seen.lock() {
+                seen.push(address);
+            }
+            Ok(vec![NamedTensor {
+                name: outputs[0].name.clone(),
+                dtype: TensorDtype::F32,
+                shape: vec![1, 2],
+                values: TensorValues::F32(vec![1.0, 0.0]),
+            }])
+        }
+
+        fn reconfigure(&mut self, _limits: SessionLimits) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    // SPEC-0012-R7, plan S4.2: the accelerator path hands the caller's own
+    // buffers to the primary session. A clone would surface as a different
+    // payload address, so the recorded address proves the happy path copies
+    // nothing — the OCR det page alone is ~33.5 MB per call.
+    #[test]
+    fn resilient_runner_avoids_input_clone_on_primary_success() {
+        let armed = Arc::new(AtomicBool::new(true));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let fallbacks = Arc::new(AtomicUsize::new(0));
+        let hook = Arc::clone(&fallbacks);
+        let mut runner = ResilientRunner::new(
+            Box::new(PointerRunner {
+                seen: Arc::clone(&seen),
+            }),
+            Box::new(|| {
+                Ok(Box::new(FakeRunner::embedding(
+                    ProviderKind::Cpu,
+                    Workload::Query,
+                    2,
+                )))
+            }),
+            Box::new(move || {
+                hook.fetch_add(1, Ordering::SeqCst);
+            }),
+            armed,
+        );
+        let inputs = inputs();
+        let address = match &inputs[0].values {
+            TensorValues::I64(values) => values.as_ptr() as usize,
+            _ => 0,
+        };
+        let rows = runner.run(&inputs, &outputs()).expect("primary served");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            seen.lock().map(|seen| seen.clone()).unwrap_or_default(),
+            vec![address],
+            "the primary session reads the caller's payload, not a copy"
+        );
+        assert_eq!(
+            fallbacks.load(Ordering::SeqCst),
+            0,
+            "no fallback for a healthy accelerator"
+        );
     }
 }

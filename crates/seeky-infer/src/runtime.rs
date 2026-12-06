@@ -1873,7 +1873,7 @@ mod tests {
         impl SessionRunner for FlakyWebGpuRunner {
             fn run(
                 &mut self,
-                inputs: Vec<crate::session::NamedTensor>,
+                inputs: &[crate::session::NamedTensor],
                 outputs: &[seeky_core::TensorSpec],
             ) -> Result<Vec<crate::session::NamedTensor>> {
                 if self.is_webgpu && self.fail_webgpu.load(Ordering::SeqCst) {
@@ -2430,7 +2430,7 @@ mod tests {
     impl SessionRunner for FaultyRunner {
         fn run(
             &mut self,
-            inputs: Vec<crate::session::NamedTensor>,
+            inputs: &[crate::session::NamedTensor],
             outputs: &[seeky_core::TensorSpec],
         ) -> Result<Vec<crate::session::NamedTensor>> {
             if self.fail.load(Ordering::SeqCst)
@@ -2496,7 +2496,7 @@ mod tests {
     impl SessionRunner for CountingRunner {
         fn run(
             &mut self,
-            inputs: Vec<crate::session::NamedTensor>,
+            inputs: &[crate::session::NamedTensor],
             outputs: &[seeky_core::TensorSpec],
         ) -> Result<Vec<crate::session::NamedTensor>> {
             self.runs.fetch_add(1, Ordering::SeqCst);

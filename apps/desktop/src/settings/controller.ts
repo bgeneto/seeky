@@ -281,6 +281,18 @@ export function createSettingsController(
     }
   }
 
+  /**
+   * SPEC-0014-R104 (plan S6.2): **Model & device routing** must state what the
+   * engine is doing now, so every action that can change it re-reads the
+   * snapshot instead of leaving the one read at startup on screen. A failed
+   * read states the error and keeps the last rows (`readDiagnostics`), so a
+   * refresh never fails the action that caused it.
+   */
+  async function refreshRouting() {
+    if (stopped) return;
+    await readDiagnostics();
+  }
+
   async function refreshCapabilities() {
     try {
       const projection = await api.getCapabilitiesProjection();
@@ -514,6 +526,9 @@ export function createSettingsController(
   }
 
   async function openDiagnostics() {
+    // Every expansion re-reads the routing (R104, plan S6.2), so the section
+    // never shows what startup happened to catch.
+    await refreshRouting();
     // The snapshot is fetched only here, never on startup or per search
     // (R42, §4.8.2), and a second open reuses the value already read.
     if (stopped || state.snapshot !== null || state.snapshotLoading) return;
@@ -572,6 +587,7 @@ export function createSettingsController(
     try {
       await api.setProviderPolicy(policy);
       if (!stopped) publish({ ...state, policyError: null });
+      await refreshRouting();
     } catch {
       if (!stopped) {
         publish({ ...state, policyError: "errors.settings.policy" });
@@ -603,6 +619,7 @@ export function createSettingsController(
       if (!stopped) {
         publish({ ...state, rerankingEnabled, rerankingError: null });
       }
+      await refreshRouting();
     } catch {
       if (!stopped) {
         publish({
@@ -620,6 +637,7 @@ export function createSettingsController(
       if (!stopped) {
         publish({ ...state, ocrEnabled: persisted, ocrError: null });
       }
+      await refreshRouting();
     } catch {
       if (!stopped) {
         publish({ ...state, ocrError: "errors.settings.ocr" });
@@ -649,6 +667,7 @@ export function createSettingsController(
           packRestart: false,
         });
       }
+      await refreshRouting();
     } catch {
       if (!stopped) {
         publish({
@@ -683,6 +702,7 @@ export function createSettingsController(
           packRestart: true,
         });
       }
+      await refreshRouting();
     } catch {
       if (!stopped) {
         publish({
@@ -717,6 +737,7 @@ export function createSettingsController(
           packProgress: null,
         });
       }
+      await refreshRouting();
     } catch {
       if (!stopped) {
         publish({
@@ -787,6 +808,7 @@ export function createSettingsController(
           packProgress: null,
         });
       }
+      await refreshRouting();
     } catch {
       if (!stopped) {
         publish({
@@ -811,6 +833,7 @@ export function createSettingsController(
           useGpuForBackgroundIndexingError: null,
         });
       }
+      await refreshRouting();
     } catch {
       if (!stopped) {
         publish({

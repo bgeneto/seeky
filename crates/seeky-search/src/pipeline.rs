@@ -296,7 +296,6 @@ fn run_layered(
     ranking.validate()?;
     let progressive = progress.is_some();
     let limit = params.limit.max(1);
-    let pass_clock = crate::rerank::PassClock::default();
     let mut depths = ranking.candidate;
     if params.query_vector.is_none() && !progressive {
         depths.dense = 0;
@@ -395,6 +394,11 @@ fn run_layered(
 
     // The Instant emission: analysis, the two Instant retrievers, and grouping.
     // It never waits for the model, so S1 measures lexical work only.
+    //
+    // The contexts it hydrates and decompresses are carried into the Hybrid
+    // stage, which then hydrates only the passage ids this map does not hold —
+    // the dense candidates — instead of the whole fused pool again (S3.2).
+    let mut hydrated: HashMap<i64, ChunkContext> = HashMap::new();
     let mut semantic_used = false;
     let mut query_embedding: Option<QueryEmbeddingTiming> = None;
     if let Some(options) = progress.as_mut() {
@@ -412,7 +416,17 @@ fn run_layered(
             cancel,
             &ranking.document,
             ranking,
+            &mut hydrated,
         )?;
+        if instant.hydration.requested > 0 {
+            stage_log.record(
+                Emission::Instant,
+                SearchStage::Hydrate,
+                instant.hydration.duration_ns,
+                Some(instant.hydration.requested),
+                instant.hydration.returned,
+            );
+        }
         stage_log.record(
             Emission::Instant,
             SearchStage::Document,
@@ -608,18 +622,37 @@ fn run_layered(
             pool_len.min(limit)
         };
         retrieve::poll(cancel)?;
-        let ids: Vec<PassageId> = fused_passages[..fetch].iter().map(|(id, _)| *id).collect();
-        let contexts = params
-            .hydration
-            .hydrate(&ids)
-            .map_err(RankingError::Store)?;
-        let by_id: HashMap<i64, ChunkContext> = contexts
-            .into_iter()
-            .map(|context| (context.chunk_id, context))
+        let missing: Vec<PassageId> = fused_passages[..fetch]
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| !hydrated.contains_key(&id.0))
             .collect();
+        let hydration_started = Instant::now();
+        let mut hydrated_now = 0;
+        if !missing.is_empty() {
+            let contexts = params
+                .hydration
+                .hydrate(&missing)
+                .map_err(RankingError::Store)?;
+            hydrated_now = contexts.len();
+            hydrated.extend(
+                contexts
+                    .into_iter()
+                    .map(|context| (context.chunk_id, context)),
+            );
+        }
+        if progressive && !missing.is_empty() {
+            stage_log.record(
+                Emission::Hybrid,
+                SearchStage::Hydrate,
+                retrieve::elapsed_ns(hydration_started),
+                Some(missing.len()),
+                hydrated_now,
+            );
+        }
         let mut candidates: Vec<(ChunkContext, f64)> = Vec::new();
         for (id, score) in &fused_passages[..fetch] {
-            if let Some(context) = by_id.get(&id.0) {
+            if let Some(context) = hydrated.get(&id.0) {
                 candidates.push((context.clone(), *score));
             }
         }
@@ -1023,11 +1056,12 @@ fn run_layered(
     // The reranked emission needs the pre-diversity groups for its
     // re-aggregation (R49) and pair selection (R44); only clone when a model may
     // actually run.
-    let rerank_possible = refine_allowed
-        && budget.rerank_allowed
-        && ranking.rerank.enabled
-        && wiring.reranker.is_some();
-    let pre_diversity = if rerank_possible {
+    // A pass stopped at `Refined` still captures the pre-diversity groups: the
+    // Tier-2 upgrade of SPEC-0002-R28 runs only the reranked stage over this
+    // state, and it must select its pairs exactly as a single full pass would.
+    let rerank_capable = refine_allowed && ranking.rerank.enabled && wiring.reranker.is_some();
+    let rerank_possible = rerank_capable && budget.rerank_allowed;
+    let pre_diversity = if rerank_capable {
         Some(grouping.documents.clone())
     } else {
         None
@@ -1050,7 +1084,7 @@ fn run_layered(
     retrieve::poll(cancel)?;
     let started = Instant::now();
     let diversity_in = grouping.documents.len();
-    let mut diverse = if refine_allowed {
+    let diverse = if refine_allowed {
         let diversity_texts: BTreeMap<i64, &str> = survivors
             .iter()
             .map(|(context, _)| (context.chunk_id, context.text.as_str()))
@@ -1100,7 +1134,9 @@ fn run_layered(
     // delivered first and `is_final` is false (ADR-0027 decision 1,
     // SPEC-0002-R28).
     let selected = survivors.len().min(limit);
-    let mut refined_built: Option<outcome::BuiltHits> = None;
+    // The snippets the Refined update extracted, for the Reranked update that
+    // follows it in this pass (S3.4).
+    let mut snippet_reuse: Option<HashMap<i64, outcome::ReusedSnippet>> = None;
     if let Some(options) = progress.as_mut() {
         let options = &mut **options;
         let refined_top = if ranking.document.enabled {
@@ -1124,6 +1160,12 @@ fn run_layered(
             top
         };
         let selected_refined = refined_top.len();
+        // S3.4: the text of each Refined hit, so the Reranked emission can tell
+        // an unchanged hit from a changed one and reuse its snippet.
+        let refined_texts: HashMap<i64, String> = refined_top
+            .iter()
+            .map(|(context, _)| (context.chunk_id, context.text.clone()))
+            .collect();
         let started_snippets = Instant::now();
         let refined = build_hit_list(
             &analysis,
@@ -1136,6 +1178,7 @@ fn run_layered(
             cancel,
         )?;
         let snippets_ns = retrieve::elapsed_ns(started_snippets);
+        snippet_reuse = reusable_snippets(&refined, &refined_texts);
         for reason in &refined.degraded {
             events.push(RankingEvent::Degraded {
                 emission: Emission::Refined,
@@ -1196,26 +1239,45 @@ fn run_layered(
         } else {
             None
         };
-        if will_rerank {
-            emit_payload(
-                options,
-                &events,
-                &mut stage_log,
-                EmissionPayload {
-                    emission: Emission::Refined,
-                    is_final: false,
-                    hits: refined.hits.clone(),
-                    snippets: refined.snippets.clone(),
-                    depth,
-                    filter: refined_filter,
-                    events: Vec::new(),
-                    stages: Vec::new(),
-                    semantic_used: semantic,
-                    query_embedding: timing,
-                },
-            )?;
-            refined_built = Some(refined);
-        } else {
+        if !will_rerank {
+            // This pass stops at `Refined`: hand the state to the engine's
+            // single-slot cache so a Tier-2 upgrade of the same normalized
+            // request re-runs only the reranked stage (SPEC-0002-R28). The copy
+            // holds computed data only, never a lease or a snapshot (R31).
+            if let Some(sink) = options.handoff.as_deref_mut() {
+                sink.publish(RefinedState {
+                    analysis: analysis.clone(),
+                    retrieval: retrieval.clone(),
+                    depths,
+                    doc_sources: doc_sources.clone(),
+                    survivors: survivors.clone(),
+                    diverse: diverse.clone(),
+                    pre_diversity: pre_diversity.clone(),
+                    dropped_by_cap,
+                    diversity_vectors: diversity_vectors.clone(),
+                    diversity_aspects: diversity_aspects.clone(),
+                    protected_documents: protected_documents.clone(),
+                    protected_passages: protected_passages.clone(),
+                    document: document.clone(),
+                    filter_report: filter_report.clone(),
+                    events: events.clone(),
+                    stage_log: stage_log.clone(),
+                    phrases: phrases.clone(),
+                    fused_ns,
+                    candidates_in,
+                    ranks_by_passage: ranks_by_passage.clone(),
+                    dedupe: report,
+                    duplicates: duplicates.clone(),
+                    limit,
+                    refine_allowed,
+                    // The class budget, not this pass's `stop_after`-lowered
+                    // one: the upgrade that reuses this state runs with the
+                    // full budget (SPEC-0002-R28).
+                    rerank_allowed: analysis.stage_budget.rerank_allowed,
+                    semantic_ran: semantic,
+                    query_embedding: timing.clone(),
+                });
+            }
             emit_payload(
                 options,
                 &events,
@@ -1246,15 +1308,224 @@ fn run_layered(
                 limit,
             ));
         }
+        emit_payload(
+            options,
+            &events,
+            &mut stage_log,
+            EmissionPayload {
+                emission: Emission::Refined,
+                is_final: false,
+                hits: refined.hits.clone(),
+                snippets: refined.snippets.clone(),
+                depth,
+                filter: refined_filter,
+                events: Vec::new(),
+                stages: Vec::new(),
+                semantic_used: semantic,
+                query_embedding: timing,
+            },
+        )?;
     }
 
+    // The rest of the pass is the Reranked stage over exactly the state the
+    // `Refined` emission came from, so a `Reranked`-only pass over a captured
+    // copy of it yields the same list (SPEC-0002-R37).
+    let rerank_allowed = analysis.stage_budget.rerank_allowed;
+    let state = RefinedState {
+        analysis,
+        retrieval,
+        depths,
+        doc_sources,
+        survivors,
+        diverse,
+        pre_diversity,
+        dropped_by_cap,
+        diversity_vectors,
+        diversity_aspects,
+        protected_documents,
+        protected_passages,
+        document,
+        filter_report,
+        events,
+        stage_log,
+        phrases,
+        fused_ns,
+        candidates_in,
+        ranks_by_passage,
+        dedupe: report,
+        duplicates,
+        limit,
+        refine_allowed,
+        rerank_allowed,
+        semantic_ran: query_vector.is_some(),
+        query_embedding: if params.telemetry {
+            query_embedding
+        } else {
+            None
+        },
+    };
+    run_reranked_stage(
+        state,
+        ranking,
+        cancel,
+        wiring,
+        snippet_wiring,
+        progress,
+        snippet_reuse.as_ref(),
+    )
+}
+
+/// One pass's `Refined` state: everything the `Reranked` stage consumes.
+///
+/// The engine retains at most one of these as the two-tier live-search handoff
+/// (SPEC-0002-R28). It owns computed data only — passages, groups, rankings,
+/// diagnostics — never a lease, a lock, or a SQLite snapshot, so an idle
+/// handoff holds no transaction (R31), and running the reranked stage over it
+/// produces the list a single full pass produces (R37).
+#[derive(Clone)]
+pub struct RefinedState {
+    analysis: QueryAnalysis,
+    retrieval: retrieve::Retrieval,
+    depths: RankingCandidateDepths,
+    doc_sources: Option<HashMap<DocId, u8>>,
+    survivors: Vec<(ChunkContext, f64)>,
+    diverse: Vec<crate::document::DocumentGroup>,
+    pre_diversity: Option<Vec<crate::document::DocumentGroup>>,
+    dropped_by_cap: usize,
+    diversity_vectors: Option<HashMap<PassageId, Vec<f32>>>,
+    diversity_aspects: Vec<String>,
+    protected_documents: HashSet<DocId>,
+    protected_passages: HashSet<i64>,
+    document: Option<DocumentLayerReport>,
+    filter_report: Option<FilterReport>,
+    events: Vec<RankingEvent>,
+    stage_log: StageLog,
+    /// The quoted-phrase constraint the final selection keeps (R14).
+    phrases: Vec<String>,
+    /// Fusion diagnostics the reranked outcome reports unchanged.
+    fused_ns: u64,
+    candidates_in: usize,
+    ranks_by_passage: HashMap<i64, Vec<RetrieverRank>>,
+    dedupe: DedupeReport,
+    duplicates: Vec<crate::document::DuplicateCluster>,
+    limit: usize,
+    refine_allowed: bool,
+    rerank_allowed: bool,
+    semantic_ran: bool,
+    query_embedding: Option<QueryEmbeddingTiming>,
+}
+
+impl RefinedState {
+    /// A conservative size estimate of the retained state, in bytes.
+    ///
+    /// The engine bounds its single handoff slot with it and drops the slot
+    /// instead of pinning a large pool (SPEC-0002-R28).
+    #[must_use]
+    pub fn estimated_bytes(&self) -> usize {
+        let passages: usize = self
+            .survivors
+            .iter()
+            .map(|(context, _)| context.text.len() + context.path.len() + 192)
+            .sum();
+        let vectors: usize = self.diversity_vectors.as_ref().map_or(0, |vectors| {
+            vectors
+                .values()
+                .map(|vector| vector.len() * std::mem::size_of::<f32>())
+                .sum()
+        });
+        let groups: usize = self
+            .pre_diversity
+            .iter()
+            .chain(std::iter::once(&self.diverse))
+            .map(|documents| {
+                documents
+                    .iter()
+                    .map(|document| document.candidates.len() * 96 + 64)
+                    .sum::<usize>()
+            })
+            .sum();
+        passages + vectors + groups + 4_096
+    }
+}
+
+/// Runs only the `Reranked` stage over a captured [`RefinedState`].
+///
+/// The engine's two-tier live search uses it for the Tier-2 upgrade of the same
+/// normalized request on the same generation: the retrieval, fusion, hydration,
+/// dedupe, and aggregation of the `Refined` pass are not repeated, and the pass
+/// emits exactly one update, `Reranked` with `is_final = true`
+/// (SPEC-0002-R28). A miss runs a full pass instead, and the two agree on the
+/// final list (R37).
+///
+/// # Errors
+///
+/// As the reranked stage of a full pass: a typed cancellation, index, store, or
+/// snippet failure.
+pub fn search_reranked_from_refined(
+    state: RefinedState,
+    ranking: &RankingConfig,
+    cancel: Option<&CancelToken>,
+    wiring: &crate::rerank::RerankWiring<'_>,
+    snippet_wiring: &crate::snippet::SnippetWiring<'_>,
+    options: &mut crate::progressive::ProgressiveOptions<'_>,
+) -> std::result::Result<RankingOutcome, RankingError> {
+    run_reranked_stage(
+        state,
+        ranking,
+        cancel,
+        wiring,
+        snippet_wiring,
+        Some(options),
+        None,
+    )
+}
+
+/// The reranked stage of one pass over its `Refined` state (SPEC-0010 §5.5).
+fn run_reranked_stage(
+    state: RefinedState,
+    ranking: &RankingConfig,
+    cancel: Option<&CancelToken>,
+    wiring: &crate::rerank::RerankWiring<'_>,
+    snippet_wiring: &crate::snippet::SnippetWiring<'_>,
+    mut progress: Option<&mut crate::progressive::ProgressiveOptions<'_>>,
+    reuse: Option<&HashMap<i64, outcome::ReusedSnippet>>,
+) -> std::result::Result<RankingOutcome, RankingError> {
+    let RefinedState {
+        analysis,
+        retrieval,
+        depths,
+        doc_sources,
+        mut survivors,
+        mut diverse,
+        pre_diversity,
+        dropped_by_cap,
+        diversity_vectors,
+        diversity_aspects,
+        protected_documents,
+        protected_passages,
+        mut document,
+        mut filter_report,
+        mut events,
+        mut stage_log,
+        phrases,
+        fused_ns,
+        candidates_in,
+        ranks_by_passage,
+        dedupe: report,
+        duplicates,
+        limit,
+        refine_allowed,
+        rerank_allowed,
+        semantic_ran,
+        query_embedding,
+    } = state;
+    let pass_clock = crate::rerank::PassClock::default();
+    let progressive = progress.is_some();
     // Reranked emission (WP-4.8; R44-R50; ADR-0027). It starts from the final
     // Refined ordering, so a skip or a failure keeps it untouched (R48).
-    let mut document = document;
     let mut rerank = seeky_core::RerankOutcome::Disabled;
     let mut reranked_passages: Option<HashSet<i64>> = None;
-    let mut rerank_applied = false;
-    if !budget.rerank_allowed {
+    if !rerank_allowed {
         // R19: the class forbids the reranked emission and says so.
         rerank = rerank::class_forbidden().0;
         record_event(
@@ -1289,6 +1560,7 @@ fn run_layered(
                 texts: &texts,
                 length: &ranking.length,
                 per_pair_ms: wiring.per_pair_ms,
+                cost_sink: wiring.cost_sink,
                 skip: None,
             },
             wiring.reranker,
@@ -1301,7 +1573,6 @@ fn run_layered(
         }
         rerank = report.outcome;
         if report.applied {
-            rerank_applied = true;
             let scored_pairs = match report.outcome {
                 seeky_core::RerankOutcome::Applied { pairs, .. } => pairs,
                 _ => 0,
@@ -1316,6 +1587,16 @@ fn run_layered(
                 Some(report.selected),
                 Some(scored_pairs),
                 report.duration_ns,
+            );
+            // SPEC-0002 §10.4.4: a v2 update's telemetry covers the stages the
+            // emission executed. The reranked emission runs these three, so the
+            // benchmark's reranked arm can report where its latency goes.
+            stage_log.record(
+                Emission::Reranked,
+                SearchStage::Rerank,
+                report.duration_ns,
+                Some(report.selected),
+                scored_pairs,
             );
             let scores = report.scores;
             reranked_passages = Some(scores.keys().copied().collect());
@@ -1349,6 +1630,7 @@ fn run_layered(
                 &survivors,
                 &depths,
             );
+            let reaggregate_ns = retrieve::elapsed_ns(started);
             record_event(
                 &mut events,
                 Emission::Reranked,
@@ -1356,7 +1638,14 @@ fn run_layered(
                 switch_for(ranking.document.enabled),
                 Some(reaggregation.documents.len()),
                 Some(reaggregation.documents.len()),
-                retrieve::elapsed_ns(started),
+                reaggregate_ns,
+            );
+            stage_log.record(
+                Emission::Reranked,
+                SearchStage::Reaggregate,
+                reaggregate_ns,
+                Some(reaggregation.documents.len()),
+                reaggregation.documents.len(),
             );
             // Diversify runs again for the reranked emission (§5.5).
             retrieve::poll(cancel)?;
@@ -1379,6 +1668,7 @@ fn run_layered(
                 &ranking.diversity,
             )
             .documents;
+            let diversify_ns = retrieve::elapsed_ns(started);
             record_event(
                 &mut events,
                 Emission::Reranked,
@@ -1386,7 +1676,14 @@ fn run_layered(
                 switch_for(ranking.diversity.enabled),
                 Some(diversity_in),
                 Some(reranked_documents.len()),
-                retrieve::elapsed_ns(started),
+                diversify_ns,
+            );
+            stage_log.record(
+                Emission::Reranked,
+                SearchStage::Diversify,
+                diversify_ns,
+                Some(diversity_in),
+                reranked_documents.len(),
             );
             // The reranked ordering replaces the refined one: survivors follow
             // the document order and each document's passage order.
@@ -1456,44 +1753,7 @@ fn run_layered(
     // Snippets run last, in the Refined emission, over the results this
     // emission will show (SPEC-0011-R30). The class budget may stop the pass at
     // Hybrid; the stage still reports why.
-    let (hits, built_snippets, snippet_report) = if progressive && !rerank_applied {
-        if let Some(reused) = refined_built.take() {
-            (reused.hits, reused.snippets, reused.report)
-        } else {
-            let owned_clock = crate::snippet::SnippetPassClock::default();
-            let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
-            let expanded_sources = doc_sources
-                .as_ref()
-                .map(|sources| hit_sources_for_hits(&survivors, sources));
-            let hit_sources = match &expanded_sources {
-                Some((lexical, dense, filename)) => HitSources {
-                    lexical,
-                    dense,
-                    filename,
-                },
-                None => HitSources {
-                    lexical: &retrieval.lexical,
-                    dense: &retrieval.dense,
-                    filename: &retrieval.filename,
-                },
-            };
-            let built = outcome::build_hits(
-                survivors,
-                &analysis.semantic_text,
-                &hit_sources,
-                &outcome::SnippetPass {
-                    enabled: refine_allowed && ranking.snippets.enabled,
-                    config: &ranking.snippets,
-                    lexical_keys: &analysis.lexical_keys,
-                    scorer: snippet_wiring.scorer,
-                    clock: snippet_clock,
-                    cancel,
-                    headroom_ms: snippet_wiring.headroom_ms,
-                },
-            )?;
-            (built.hits, built.snippets, built.report)
-        }
-    } else {
+    let (hits, built_snippets, snippet_report) = {
         let owned_clock = crate::snippet::SnippetPassClock::default();
         let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
         let expanded_sources = doc_sources
@@ -1523,6 +1783,7 @@ fn run_layered(
                 clock: snippet_clock,
                 cancel,
                 headroom_ms: snippet_wiring.headroom_ms,
+                reuse,
             },
         )?;
         let degraded_emission = if progressive {
@@ -1610,12 +1871,8 @@ fn run_layered(
     // model (SPEC-0002-R35, R40).
     if let Some(options) = progress.as_mut() {
         let options = &mut **options;
-        let semantic = query_vector.is_some();
-        let timing = if params.telemetry {
-            query_embedding.clone()
-        } else {
-            None
-        };
+        let semantic = semantic_ran;
+        let timing = query_embedding;
         emit_payload(
             options,
             &events,
@@ -1951,8 +2208,48 @@ fn build_hit_list(
             clock,
             cancel,
             headroom_ms: snippet_wiring.headroom_ms,
+            reuse: None,
         },
     )
+}
+
+/// The snippets a `Refined` emission already extracted (S3.4).
+///
+/// A snippet is a function of the query and the passage text (SPEC-0011 §5.4),
+/// and the rerank changes neither of them, so the `Reranked` emission of the
+/// same pass keeps the earlier snippet of a hit whose passage and text are
+/// unchanged instead of decompressing and scoring it again. A pass whose
+/// extraction degraded offers nothing: the second emission recomputes, exactly
+/// as it did before.
+fn reusable_snippets(
+    built: &outcome::BuiltHits,
+    texts: &HashMap<i64, String>,
+) -> Option<HashMap<i64, outcome::ReusedSnippet>> {
+    if built
+        .report
+        .as_ref()
+        .is_some_and(|report| report.degraded > 0)
+    {
+        return None;
+    }
+    let mut reusable: HashMap<i64, outcome::ReusedSnippet> = HashMap::new();
+    for (hit, snippet) in built.hits.iter().zip(built.snippets.iter()) {
+        let Some(snippet) = snippet else {
+            continue;
+        };
+        let Some(text) = texts.get(&hit.chunk_id) else {
+            continue;
+        };
+        reusable.insert(
+            hit.chunk_id,
+            outcome::ReusedSnippet {
+                text: text.clone(),
+                snippet_text: snippet.text.clone(),
+                detail: Some(snippet.clone()),
+            },
+        );
+    }
+    (!reusable.is_empty()).then_some(reusable)
 }
 
 /// One emission's list and diagnostics, before the observer wraps them.
@@ -1961,6 +2258,20 @@ pub(crate) struct EmissionOutcome {
     snippets: Vec<Option<seeky_core::Snippet>>,
     depth: DepthReport,
     filter: Option<FilterReport>,
+    /// The passage hydration this emission performed.
+    hydration: HydrationTiming,
+}
+
+/// One emission's passage hydration, for the `hydrate` stage row.
+///
+/// The duration covers the store read and the zstd decompression of every
+/// context the read returned, which is the work one phase does at most once per
+/// passage (SPEC-0002 §10.4.4, R31).
+#[derive(Clone, Copy, Default)]
+struct HydrationTiming {
+    duration_ns: u64,
+    requested: usize,
+    returned: usize,
 }
 
 /// The Instant emission's list: the two Instant retrievers, deduplicated in
@@ -1983,6 +2294,7 @@ fn instant_emission(
     cancel: Option<&CancelToken>,
     document_config: &seeky_core::DocumentConfig,
     ranking: &RankingConfig,
+    hydrated: &mut HashMap<i64, ChunkContext>,
 ) -> std::result::Result<EmissionOutcome, RankingError> {
     let mut ids: Vec<PassageId> =
         Vec::with_capacity(retrieval.filename.len() + retrieval.lexical.len());
@@ -1992,17 +2304,32 @@ fn instant_emission(
             ids.push(*id);
         }
     }
-    let hydrated = params
-        .hydration
-        .hydrate(&ids)
-        .map_err(RankingError::Store)?;
-    let by_id: HashMap<i64, ChunkContext> = hydrated
-        .into_iter()
-        .map(|context| (context.chunk_id, context))
+    let missing: Vec<PassageId> = ids
+        .iter()
+        .copied()
+        .filter(|id| !hydrated.contains_key(&id.0))
         .collect();
+    let hydration_started = Instant::now();
+    let mut hydration = HydrationTiming {
+        requested: missing.len(),
+        ..HydrationTiming::default()
+    };
+    if !missing.is_empty() {
+        let contexts = params
+            .hydration
+            .hydrate(&missing)
+            .map_err(RankingError::Store)?;
+        hydration.returned = contexts.len();
+        hydrated.extend(
+            contexts
+                .into_iter()
+                .map(|context| (context.chunk_id, context)),
+        );
+    }
+    hydration.duration_ns = retrieve::elapsed_ns(hydration_started);
     let mut candidates: Vec<(ChunkContext, f64)> = Vec::with_capacity(ids.len());
     for (position, id) in ids.iter().enumerate() {
-        if let Some(context) = by_id.get(&id.0) {
+        if let Some(context) = hydrated.get(&id.0) {
             candidates.push((context.clone(), 1.0 / (position as f64 + 1.0)));
         }
     }
@@ -2089,6 +2416,7 @@ fn instant_emission(
         snippets: built.snippets,
         depth,
         filter: filter_report,
+        hydration,
     })
 }
 
@@ -2517,5 +2845,376 @@ fn inline_filter(
         None
     } else {
         Some(resolved)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::SearchParameters;
+    use crate::progressive::{EmissionObserver, EmissionPayload, ProgressiveOptions};
+    use crate::query::QueryEnvironment;
+    use crate::rerank::RerankWiring;
+    use crate::retrieve::FirstStage;
+    use crate::snippet::SnippetWiring;
+    use seeky_core::{
+        BackendDescriptor, CandidateDepths, ChunkContext, DedupeHydration, DocumentDigest,
+        Emission, FileId, FilenameIndex, FilenameQuery, FilterSupport, Hydration, IndexError,
+        IndexKind, LexicalIndex, LexicalQuery, Modality, PassageDigest, PassageId, RankingConfig,
+        Scored, StoreError, UnitFilter,
+    };
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    fn descriptor(kind: IndexKind) -> BackendDescriptor {
+        BackendDescriptor {
+            kind,
+            backend: "fake",
+            backend_version: 1,
+            build_key: "bk".into(),
+            supports_pushdown: false,
+        }
+    }
+
+    fn context(id: i64) -> ChunkContext {
+        ChunkContext {
+            chunk_id: id,
+            doc_id: "doc-1".into(),
+            title: "doc".into(),
+            path: "C:/corpus/doc.txt".into(),
+            ext: "txt".into(),
+            text: format!("alpha passage {id}"),
+            page: None,
+            start: 0,
+            end: 8,
+            size: 64,
+            modified_ns: 1_000,
+            modality: Modality::Text,
+            partial: false,
+            partial_reason: None,
+            locator: None,
+        }
+    }
+
+    /// Records how many times each passage id reached `hydrate`.
+    #[derive(Default)]
+    struct CountingHydration {
+        calls: Mutex<HashMap<i64, usize>>,
+    }
+
+    impl CountingHydration {
+        /// Every id that was hydrated more than once.
+        fn repeated(&self) -> Vec<i64> {
+            let calls = self.calls.lock().unwrap();
+            let mut repeated: Vec<i64> = calls
+                .iter()
+                .filter(|(_, count)| **count > 1)
+                .map(|(id, _)| *id)
+                .collect();
+            repeated.sort_unstable();
+            repeated
+        }
+
+        fn hydrated_ids(&self) -> usize {
+            self.calls.lock().unwrap().len()
+        }
+    }
+
+    impl Hydration for CountingHydration {
+        fn hydrate(&self, ids: &[PassageId]) -> Result<Vec<ChunkContext>, StoreError> {
+            let mut calls = self.calls.lock().unwrap();
+            for id in ids {
+                *calls.entry(id.0).or_insert(0) += 1;
+            }
+            Ok(ids.iter().map(|id| context(id.0)).collect())
+        }
+
+        fn ordinal_zero_passages(
+            &self,
+            files: &[FileId],
+        ) -> Result<Vec<Option<PassageId>>, StoreError> {
+            // File 1 owns passage 9, file 2 owns passage 10.
+            Ok(files
+                .iter()
+                .map(|file| Some(PassageId(file.0 + 8)))
+                .collect())
+        }
+    }
+
+    impl DedupeHydration for CountingHydration {
+        fn passage_digests(
+            &self,
+            _passages: &[PassageId],
+        ) -> Result<Vec<PassageDigest>, StoreError> {
+            Ok(Vec::new())
+        }
+
+        fn document_digests(
+            &self,
+            _documents: &[String],
+        ) -> Result<Vec<DocumentDigest>, StoreError> {
+            Ok(Vec::new())
+        }
+
+        fn passage_document_frequencies(
+            &self,
+            _hashes: &[[u8; 32]],
+        ) -> Result<Vec<([u8; 32], u32)>, StoreError> {
+            Ok(Vec::new())
+        }
+
+        fn passage_vectors(
+            &self,
+            _passages: &[PassageId],
+        ) -> Result<Vec<(PassageId, Vec<f32>)>, StoreError> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Passages 1..=8 in descending score order.
+    struct FakeLexical {
+        descriptor: BackendDescriptor,
+    }
+
+    impl LexicalIndex for FakeLexical {
+        fn descriptor(&self) -> &BackendDescriptor {
+            &self.descriptor
+        }
+
+        fn search(
+            &self,
+            _query: &LexicalQuery,
+            _filter: UnitFilter<'_>,
+            _limit: usize,
+        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
+            Ok((1..=8)
+                .map(|id| Scored {
+                    unit: PassageId(id),
+                    score: 10.0 - id as f32,
+                })
+                .collect())
+        }
+    }
+
+    /// Files 1 and 2, mapping to passages 9 and 10.
+    struct FakeFilename {
+        descriptor: BackendDescriptor,
+    }
+
+    impl FilenameIndex for FakeFilename {
+        fn descriptor(&self) -> &BackendDescriptor {
+            &self.descriptor
+        }
+
+        fn search(
+            &self,
+            _query: &FilenameQuery,
+            _filter: UnitFilter<'_>,
+            _limit: usize,
+        ) -> Result<Vec<Scored<FileId>>, IndexError> {
+            Ok(vec![
+                Scored {
+                    unit: FileId(2),
+                    score: 2.0,
+                },
+                Scored {
+                    unit: FileId(1),
+                    score: 1.5,
+                },
+            ])
+        }
+    }
+
+    #[derive(Default)]
+    struct Collector {
+        emissions: Vec<Emission>,
+        stages: Vec<(Emission, Vec<seeky_core::StageTiming>)>,
+    }
+
+    impl EmissionObserver for Collector {
+        fn emit(&mut self, payload: EmissionPayload) -> bool {
+            self.emissions.push(payload.emission);
+            self.stages.push((payload.emission, payload.stages));
+            true
+        }
+    }
+
+    /// The fixture of `progressive_pass_hydrates_each_passage_id_at_most_once`
+    /// with telemetry on: one Instant emission over ten passages, no dense
+    /// channel.
+    fn progressive_telemetry_run() -> (Collector, super::RankingOutcome) {
+        let hydration = CountingHydration::default();
+        let lexical = FakeLexical {
+            descriptor: descriptor(IndexKind::Lexical),
+        };
+        let filename = FakeFilename {
+            descriptor: descriptor(IndexKind::Filename),
+        };
+        let ranking = RankingConfig::default();
+        let params = SearchParameters {
+            query: "alpha",
+            query_vector: None,
+            limit: 10,
+            candidate_depths: CandidateDepths {
+                filename: ranking.candidate.filename,
+                lexical: ranking.candidate.lexical,
+                dense: ranking.candidate.dense,
+            },
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: Some(&lexical),
+                filename: Some(&filename),
+                vector: None,
+            },
+            hydration: &hydration,
+            dedupe_hydration: Some(&hydration),
+            telemetry: true,
+        };
+        let environment = QueryEnvironment {
+            now_ns: None,
+            extensions: &[],
+            roots: &[],
+        };
+        let mut observer = Collector::default();
+        let mut dense = crate::progressive::NoDenseQuery;
+        let mut options = ProgressiveOptions {
+            observer: &mut observer,
+            dense: &mut dense,
+            stop_after: None,
+            started: std::time::Instant::now(),
+            handoff: None,
+        };
+        let outcome = crate::progressive::search_progressive(
+            &params,
+            &ranking,
+            None,
+            &environment,
+            &RerankWiring::none(),
+            &SnippetWiring::none(),
+            &mut options,
+        )
+        .expect("progressive pass");
+        (observer, outcome)
+    }
+
+    /// SPEC-0002 §10.4.4, S3.2: the progressive telemetry of a phase that
+    /// hydrates carries a `hydrate` row with its duration and counts, and the
+    /// pass's results are unchanged by it.
+    #[test]
+    fn progressive_telemetry_reports_a_hydrate_stage() {
+        let (observer, outcome) = progressive_telemetry_run();
+        let instant_rows = observer
+            .stages
+            .iter()
+            .find(|(emission, _)| *emission == Emission::Instant)
+            .map(|(_, rows)| rows)
+            .expect("an Instant emission");
+        let hydrate = instant_rows
+            .iter()
+            .find(|timing| timing.stage == seeky_core::SearchStage::Hydrate)
+            .expect("the Instant telemetry has a hydrate row");
+        assert_eq!(hydrate.items_in, Some(10), "ten passages requested");
+        assert_eq!(hydrate.items_out, Some(10), "ten contexts hydrated");
+        // The pipeline's other Instant stages are still reported, in canonical
+        // order, so the bench reads one flat breakdown per emission.
+        let names: Vec<seeky_core::SearchStage> =
+            instant_rows.iter().map(|timing| timing.stage).collect();
+        assert!(
+            names.contains(&seeky_core::SearchStage::Lexical)
+                && names.contains(&seeky_core::SearchStage::Filename)
+                && names.contains(&seeky_core::SearchStage::Document),
+            "the Instant breakdown keeps its other stages: {names:?}"
+        );
+        // The row is one observation of the phase, not one per passage.
+        assert_eq!(
+            instant_rows
+                .iter()
+                .filter(|timing| timing.stage == seeky_core::SearchStage::Hydrate)
+                .count(),
+            1
+        );
+        assert!(!outcome.hits.is_empty());
+    }
+
+    /// SPEC-0002-R31, S3.2: one progressive pass hydrates and decompresses each
+    /// passage once. The Instant emission's contexts are carried into the
+    /// Hybrid stage, which therefore hydrates only what Instant did not.
+    #[test]
+    fn progressive_pass_hydrates_each_passage_id_at_most_once() {
+        let hydration = CountingHydration::default();
+        let lexical = FakeLexical {
+            descriptor: descriptor(IndexKind::Lexical),
+        };
+        let filename = FakeFilename {
+            descriptor: descriptor(IndexKind::Filename),
+        };
+        let ranking = RankingConfig::default();
+        let params = SearchParameters {
+            query: "alpha",
+            query_vector: None,
+            limit: 10,
+            candidate_depths: CandidateDepths {
+                filename: ranking.candidate.filename,
+                lexical: ranking.candidate.lexical,
+                dense: ranking.candidate.dense,
+            },
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: Some(&lexical),
+                filename: Some(&filename),
+                vector: None,
+            },
+            hydration: &hydration,
+            dedupe_hydration: Some(&hydration),
+            telemetry: false,
+        };
+        let environment = QueryEnvironment {
+            now_ns: None,
+            extensions: &[],
+            roots: &[],
+        };
+        let mut observer = Collector::default();
+        let mut dense = crate::progressive::NoDenseQuery;
+        let mut options = ProgressiveOptions {
+            observer: &mut observer,
+            dense: &mut dense,
+            stop_after: None,
+            started: std::time::Instant::now(),
+            handoff: None,
+        };
+        let outcome = crate::progressive::search_progressive(
+            &params,
+            &ranking,
+            None,
+            &environment,
+            &RerankWiring::none(),
+            &SnippetWiring::none(),
+            &mut options,
+        )
+        .expect("progressive pass");
+        assert!(
+            observer
+                .emissions
+                .starts_with(&[Emission::Instant, Emission::Hybrid]),
+            "the pass emits Instant then Hybrid: {:?}",
+            observer.emissions
+        );
+        assert!(
+            !outcome.hits.is_empty(),
+            "the fixture produces hits to hydrate"
+        );
+        assert_eq!(
+            hydration.repeated(),
+            Vec::<i64>::new(),
+            "no passage id is hydrated twice in one pass"
+        );
+        // Ten candidates exist (eight lexical, two filename), all of them
+        // hydrated exactly once, with no second pass over the fused pool.
+        assert_eq!(hydration.hydrated_ids(), 10);
     }
 }

@@ -473,6 +473,12 @@ pub enum SearchStage {
     Dense,
     /// Reciprocal rank fusion.
     Fuse,
+    /// Passage hydration and text decompression (SPEC-0002 §10.4.4).
+    ///
+    /// Sits between fusion and grouping because it is the fused pool that is
+    /// hydrated, and it is the phase S3.2 of the 2026-12-06 performance plan
+    /// makes single-pass.
+    Hydrate,
     /// Document grouping and aggregation.
     Document,
     /// Passage and document near-duplicate collapsing.

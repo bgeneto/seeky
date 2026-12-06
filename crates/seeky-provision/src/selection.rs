@@ -25,6 +25,23 @@ pub const DEFAULT_SET_LIMIT_BYTES: u64 = 350_000_000;
 /// O3: CPU OCR pack download (methodology §5.4).
 pub const OCR_PACK_LIMIT_BYTES: u64 = 150_000_000;
 
+/// The hardware vendor token a profile reports for a host whose GPU can run
+/// the pinned WebGPU execution-provider pack (ADR-0073).
+///
+/// It is a vendor *class*, not a device: the pack accelerates any supported
+/// GPU through ONNX Runtime's WebGPU provider, so a profile adds this token
+/// once the platform probe finds a supported GPU on a supported platform. The
+/// token never selects a provider by itself; it only lets the first-run plan
+/// carry the hardware-conditional companion asset.
+pub const WEBGPU_HARDWARE_VENDOR: &str = "gpu-webgpu";
+
+/// The provider token of the pinned WebGPU execution-provider pack (ADR-0073
+/// decision 1).
+///
+/// The first-run plan carries an `ExecutionProvider` asset only for this
+/// provider; any other provider's pack stays strictly opt-in.
+pub const WEBGPU_PROVIDER: &str = "webgpu";
+
 /// The target a manifest is matched against.
 ///
 /// WP-5.1's `HardwareProfile` (SPEC-0012 §4.1) supplies these values at
@@ -53,6 +70,18 @@ impl TargetProfile {
             isa,
             hardware_vendors: Vec::new(),
         }
+    }
+
+    /// Whether the profile reports a host that can run the pinned WebGPU
+    /// execution-provider pack (ADR-0073 decision 1).
+    ///
+    /// The first-run plan carries that pack as a hardware-conditional companion
+    /// asset only when this is true; every other profile plans the CPU set.
+    #[must_use]
+    pub fn declares_webgpu(&self) -> bool {
+        self.hardware_vendors
+            .iter()
+            .any(|vendor| vendor.eq_ignore_ascii_case(WEBGPU_HARDWARE_VENDOR))
     }
 
     /// Why `asset` does not match this profile, or `None` when it does.

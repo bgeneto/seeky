@@ -9,8 +9,10 @@ import userEvent from "@testing-library/user-event";
 import { createDesktopApi } from "../../src/api/desktop.ts";
 import type {
   ComponentRoutingEntry,
+  ComponentStatus,
   GpuInfo,
   ProviderBenchmarkReport,
+  ProviderDiagnostics,
 } from "../../src/api/types.ts";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
@@ -310,5 +312,126 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
       assert.ok(en[key].length > 0, `empty en key ${key}`);
       assert.ok(pt[key].length > 0, `empty pt key ${key}`);
     }
+  });
+});
+
+// SPEC-0014-R104, plan S6.2: **Model & device routing** states the engine's
+// current routing, so the controller re-reads the provider diagnostics after
+// every action that changes it, and every time the disclosure opens — not once
+// at startup (the defect: "Reranking: DISABLED" stayed on screen while
+// reranking ran).
+describe("Advanced diagnostics live routing refresh (SPEC-0014-R104)", () => {
+  /** Lets every pending IPC promise settle (the controller never blocks). */
+  async function flush(): Promise<void> {
+    for (let step = 0; step < 12; step += 1) await Promise.resolve();
+  }
+
+  function routingReads(fake: ReturnType<typeof fakeDesktopTransport>): number {
+    return fake
+      .commands()
+      .filter((command) => command === "get_provider_diagnostics").length;
+  }
+
+  function withReranking(status: ComponentStatus): ProviderDiagnostics {
+    return {
+      ...diagnostics([]),
+      gpus: [],
+      routing: [
+        { ...SAMPLE_ROUTING[0] },
+        { ...SAMPLE_ROUTING[1] },
+        { ...SAMPLE_ROUTING[2], status },
+        { ...SAMPLE_ROUTING[3] },
+      ],
+    };
+  }
+
+  test("settings_controller_refreshes_routing_on_rerank_ocr_policy_and_diagnostics_open", async () => {
+    const fake = fakeDesktopTransport({
+      providerDiagnostics: withReranking("disabled"),
+      rerankingEnabled: false,
+      ocrEnabled: true,
+    });
+    const controller = createSettingsController(
+      createDesktopApi(fake.transport),
+    );
+    controller.start();
+    await flush();
+    assert.equal(routingReads(fake), 1, "the startup read is the first one");
+
+    await controller.setRerankingEnabled(true);
+    await flush();
+    assert.equal(routingReads(fake), 2, "enabling reranking re-reads routing");
+
+    await controller.setOcrEnabled(false);
+    await flush();
+    assert.equal(routingReads(fake), 3, "changing OCR re-reads routing");
+
+    await controller.setPolicy("webgpu");
+    await flush();
+    assert.equal(routingReads(fake), 4, "changing the policy re-reads routing");
+
+    await controller.setUseGpuForBackgroundIndexing(false);
+    await flush();
+    assert.equal(
+      routingReads(fake),
+      5,
+      "the background-indexing GPU switch re-reads routing",
+    );
+
+    await controller.installWebgpuPack();
+    await flush();
+    assert.equal(routingReads(fake), 6, "installing a pack re-reads routing");
+
+    await controller.removeWebgpuPack();
+    await flush();
+    assert.equal(routingReads(fake), 7, "removing a pack re-reads routing");
+
+    await controller.installRerankerPack();
+    await flush();
+    assert.equal(
+      routingReads(fake),
+      8,
+      "installing the reranker pack re-reads routing",
+    );
+
+    await controller.openDiagnostics();
+    await flush();
+    await controller.openDiagnostics();
+    await flush();
+    assert.equal(
+      routingReads(fake),
+      10,
+      "each expansion of Advanced diagnostics re-reads routing",
+    );
+  });
+
+  test("a_failed_routing_read_keeps_the_last_rows_and_reports_the_error", async () => {
+    const fake = fakeDesktopTransport({
+      providerDiagnostics: withReranking("active"),
+      rerankingEnabled: false,
+    });
+    const controller = createSettingsController(
+      createDesktopApi(fake.transport),
+    );
+    controller.start();
+    await flush();
+    const before = controller.getState().diagnostics;
+    assert.equal(before?.routing?.length, 4);
+
+    fake.failNext("get_provider_diagnostics", new Error("unavailable"));
+    await controller.setRerankingEnabled(true);
+    await flush();
+
+    const after = controller.getState();
+    assert.equal(
+      after.diagnostics?.routing,
+      before?.routing,
+      "a failed read leaves the last routing visible",
+    );
+    assert.equal(
+      after.diagnosticsError,
+      "errors.settings.diagnostics",
+      "and states the failure instead of throwing",
+    );
   });
 });

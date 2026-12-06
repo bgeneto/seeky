@@ -9,6 +9,8 @@
 mod batching;
 mod control;
 mod energy;
+#[cfg(test)]
+pub(crate) mod fake_ocr;
 mod governor;
 mod ingress;
 mod lanes;
@@ -45,7 +47,9 @@ pub use ocr::{
     OcrProvenance, OcrProvenanceStore, OcrRunConfig, OcrWrite, OcrWriteError, RasterPages,
     RawOcrFileRow, RawOcrPageRow, decode_provenance, outcome_label, page_hashes, write_error_kind,
 };
-pub use ocr_lane::{CeilingPressure, OcrLane, OcrRasterizers, OcrStep, PdfiumPages};
+pub use ocr_lane::{
+    CeilingPressure, OcrEngineFactory, OcrLane, OcrRasterizers, OcrStep, PdfiumPages,
+};
 pub use ocr_store::StoreOcrProvenance;
 pub(crate) use reconcile::ReconcileCoordinator;
 pub use reconcile::{JournalMode, ReconcileConfig, ReconcileScope};
@@ -434,8 +438,12 @@ pub trait LaneExecutor: Send + Sync {
     }
 
     /// Called by a lane thread when it has no ready work, allowing idle-timeout
-    /// resources such as OCR sessions to unload (SPEC-0009-R26).
-    fn on_idle(&self, _lane: seeky_core::Lane) {}
+    /// resources such as OCR sessions to unload (SPEC-0009-R26) and the idle
+    /// cross-encoder to be evicted (SPEC-0007-R59). Returns whether anything was
+    /// released, so the scheduler's test seam can assert the tick.
+    fn on_idle(&self, _lane: seeky_core::Lane) -> bool {
+        false
+    }
 
     /// Called by a lane thread when `MemoryPressure` parks it, after the
     /// in-flight commit is flushed: release indexing-only inference sessions

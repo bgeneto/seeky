@@ -28,6 +28,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Rebuilds the installed OCR engine after a release (plan S4.4).
+///
+/// The lane holds the only strong reference to the loaded engine, so releasing
+/// it returns its sessions and their memory; the next job rebuilds it through
+/// this factory from the assets the capability transition used.
+pub type OcrEngineFactory = Arc<dyn Fn() -> Option<Arc<dyn OcrEngine>> + Send + Sync>;
+
 /// One document's pages and the renderer that produces them (SPEC-0009-R16).
 ///
 /// A seam, not a policy: the engine supplies the PDFium renderer, and a test
@@ -93,20 +100,33 @@ impl OcrRasterizers for PdfiumPages {
 /// today's behaviour instead of fabricating pressure.
 pub struct CeilingPressure<G: super::MemoryGauge> {
     used: Arc<G>,
-    ceiling: u64,
+    /// Read on every check, so the dynamic host-RAM ceiling the governor
+    /// recomputes as it observes the host applies here too (ADR-0071). A fixed
+    /// ceiling is the degenerate case: a closure that always answers the same.
+    ceiling: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
 impl<G: super::MemoryGauge> CeilingPressure<G> {
-    /// A signal over one gauge and the governor's ceiling.
+    /// A signal over one gauge and a fixed ceiling.
     #[must_use]
     pub fn new(used: Arc<G>, ceiling: u64) -> Self {
+        Self {
+            used,
+            ceiling: Arc::new(move || ceiling),
+        }
+    }
+
+    /// A signal over one gauge and the ceiling a closure reports right now.
+    #[must_use]
+    pub fn dynamic(used: Arc<G>, ceiling: Arc<dyn Fn() -> u64 + Send + Sync>) -> Self {
         Self { used, ceiling }
     }
 }
 
 impl<G: super::MemoryGauge> OcrMemorySignal for CeilingPressure<G> {
     fn under_pressure(&self) -> bool {
-        self.ceiling > 0 && self.used.used_bytes() > self.ceiling
+        let ceiling = (self.ceiling)();
+        ceiling > 0 && self.used.used_bytes() > ceiling
     }
 }
 
@@ -134,7 +154,12 @@ pub struct OcrLane {
     pass: OcrPass,
     rasterizers: Arc<dyn OcrRasterizers>,
     /// The engine a capability transition installed, read by the slot's loader.
+    ///
+    /// The lane owns the only strong reference while an engine is loaded, so a
+    /// release actually drops it (plan S4.4).
     installed: Arc<Mutex<Option<Arc<dyn OcrEngine>>>>,
+    /// Rebuilds the engine a release dropped (plan S4.4).
+    factory: Arc<Mutex<Option<OcrEngineFactory>>>,
     /// Whether a pack is installed, which is the availability the pass reads on
     /// every run (R14).
     ready: Arc<AtomicBool>,
@@ -157,14 +182,26 @@ impl OcrLane {
         hooks: OcrPassHooks,
     ) -> Self {
         let installed: Arc<Mutex<Option<Arc<dyn OcrEngine>>>> = Arc::new(Mutex::new(None));
+        let factory: Arc<Mutex<Option<OcrEngineFactory>>> = Arc::new(Mutex::new(None));
         let ready = Arc::new(AtomicBool::new(false));
         let mut config = config;
         let preprocessing_version = config.preprocessing_version;
         let enabled = Arc::new(AtomicBool::new(config.enabled));
         let slot = {
             let installed = Arc::clone(&installed);
+            let factory = Arc::clone(&factory);
             Arc::new(OcrEngineSlot::new(Arc::new(move || {
-                installed.lock().ok().and_then(|engine| engine.clone())
+                if let Some(engine) = installed.lock().ok().and_then(|engine| engine.clone()) {
+                    return Some(engine);
+                }
+                // A release dropped the engine; rebuild it from the assets the
+                // capability transition installed it from (plan S4.4).
+                let factory = factory.lock().ok().and_then(|factory| factory.clone())?;
+                let engine = factory()?;
+                if let Ok(mut slot) = installed.lock() {
+                    *slot = Some(Arc::clone(&engine));
+                }
+                Some(engine)
             })))
         };
         let availability = live_availability(Arc::clone(&ready), Arc::clone(&enabled));
@@ -184,6 +221,7 @@ impl OcrLane {
             .with_hooks(hooks),
             rasterizers,
             installed,
+            factory,
             ready,
             enabled,
             preprocessing_version,
@@ -198,16 +236,59 @@ impl OcrLane {
         }
     }
 
-    /// Release the loaded OCR session when it has been idle for
-    /// `ocr.session_idle_seconds` (SPEC-0009-R26).
-    pub fn release_if_idle(&self) -> bool {
-        self.pass.release_if_idle()
+    /// Install the factory a release reloads through (plan S4.4).
+    ///
+    /// Until a factory is installed the lane cannot free a released engine and
+    /// reload it, so it keeps today's behaviour: the slot's cache is dropped and
+    /// the installed engine stays.
+    pub fn set_engine_factory(&self, factory: OcrEngineFactory) {
+        if let Ok(mut slot) = self.factory.lock() {
+            *slot = Some(factory);
+        }
     }
 
-    /// Release the loaded OCR session now, at a memory-pressure pause boundary
+    /// Release the loaded OCR engine when it has been idle for
+    /// `ocr.session_idle_seconds` (SPEC-0009-R26).
+    pub fn release_if_idle(&self) -> bool {
+        let released = self.pass.release_if_idle();
+        if released {
+            self.drop_installed();
+        }
+        released
+    }
+
+    /// Release the loaded OCR engine on a memory-pressure signal
+    /// (SPEC-0009-R26).
+    pub fn release_on_pressure(&self) -> bool {
+        let released = self.pass.release_on_pressure();
+        if released {
+            self.drop_installed();
+        }
+        released
+    }
+
+    /// Release the loaded OCR engine now, at a memory-pressure pause boundary
     /// (ADR-0064 / SPEC-0007-R50). Idempotent.
     pub fn release_now(&self) -> bool {
-        self.pass.release_now()
+        let cached = self.pass.release_now();
+        // An explicit release always drops the engine, even when the slot's
+        // cache was already empty: the lane's reference is what keeps its
+        // sessions and memory alive (plan S4.4).
+        self.drop_installed() || cached
+    }
+
+    /// Drop the lane's only strong reference to the loaded engine.
+    ///
+    /// The next job rebuilds one through the factory; with no factory there is
+    /// nothing to reload from, so the engine stays installed.
+    fn drop_installed(&self) -> bool {
+        let has_factory = self.factory.lock().is_ok_and(|factory| factory.is_some());
+        if !has_factory {
+            return false;
+        }
+        self.installed
+            .lock()
+            .is_ok_and(|mut stored| stored.take().is_some())
     }
 
     /// Install the engine a capability transition made available (R14).
@@ -221,6 +302,17 @@ impl OcrLane {
         // A cached load failure belongs to the previous engine (R27).
         self.pass.reset_engine_failure();
         self.ready.store(true, Ordering::SeqCst);
+    }
+
+    /// The provider the installed engine serves on right now (SPEC-0012-R62).
+    #[must_use]
+    pub fn active_provider(&self) -> Option<seeky_core::ProviderKind> {
+        let engine = self
+            .installed
+            .lock()
+            .ok()
+            .and_then(|engine| engine.clone())?;
+        Some(engine.active_provider())
     }
 
     /// The installed engine's identity, for the re-OCR rule (R19, R20).
@@ -399,7 +491,7 @@ fn live_availability(ready: Arc<AtomicBool>, enabled: Arc<AtomicBool>) -> OcrAva
 mod tests {
     use super::*;
     use crate::indexing::ocr::{OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow};
-    use crate::indexing::{NoMemoryPressure, SystemClock};
+    use crate::indexing::{FakeClock, NoMemoryPressure, SystemClock};
     use seeky_core::{ImageInput, InferError, OcrCapabilityIdentity, OcrLine, OcrPageText};
     use seeky_extract::{PageImage, RasterError, RasterRequest};
 
@@ -445,6 +537,7 @@ mod tests {
                     confidence: Some(0.95),
                 }],
                 mean_confidence: Some(0.95),
+                stage_timings: None,
             })
         }
     }
@@ -515,6 +608,7 @@ mod tests {
                         confidence: Some(0.95),
                     }],
                     mean_confidence: Some(0.95),
+                    stage_timings: None,
                 })
             }
         }
@@ -591,6 +685,7 @@ mod tests {
                         confidence: Some(0.9),
                     }],
                     mean_confidence: Some(0.9),
+                    stage_timings: None,
                 })
             }
         }
@@ -792,5 +887,254 @@ mod tests {
             writes[0].file.outcome,
             Some(OcrFileOutcome::Ocred { pages: 0 })
         );
+    }
+
+    /// An engine whose drop is observable, so "the last reference went away" is
+    /// an assertion about the engine itself and not about a state flag.
+    struct DroppableOcrEngine {
+        id: OcrCapabilityIdentity,
+        drops: Arc<std::sync::atomic::AtomicUsize>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl OcrEngine for DroppableOcrEngine {
+        fn identity(&self) -> &OcrCapabilityIdentity {
+            &self.id
+        }
+        fn supported_languages(&self) -> &[String] {
+            &[]
+        }
+        fn recognize_page_detailed(
+            &self,
+            _image: ImageInput<'_>,
+            _cancel: &CancelToken,
+        ) -> Result<OcrPageText, InferError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(OcrPageText {
+                text: "ok".into(),
+                lines: vec![OcrLine {
+                    text: "ok".into(),
+                    confidence: Some(0.9),
+                }],
+                mean_confidence: Some(0.9),
+                stage_timings: None,
+            })
+        }
+    }
+
+    impl Drop for DroppableOcrEngine {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn droppable_engine(
+        asset_id: &str,
+        drops: &Arc<std::sync::atomic::AtomicUsize>,
+        calls: &Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Arc<dyn OcrEngine> {
+        Arc::new(DroppableOcrEngine {
+            id: OcrCapabilityIdentity::Asset {
+                asset_id: asset_id.into(),
+                revision: "r1".into(),
+            },
+            drops: Arc::clone(drops),
+            calls: Arc::clone(calls),
+        })
+    }
+
+    struct OkayStore;
+    impl OcrProvenanceStore for OkayStore {
+        fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
+            None
+        }
+        fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
+            Vec::new()
+        }
+        fn commit_ocr(&self, _write: OcrWrite) -> Result<(), OcrWriteError> {
+            Ok(())
+        }
+    }
+
+    /// A memory gauge that reports one fixed number of resident bytes.
+    struct FixedUsed(u64);
+    impl crate::indexing::MemoryGauge for FixedUsed {
+        fn used_bytes(&self) -> u64 {
+            self.0
+        }
+    }
+
+    // SPEC-0009-R26, ADR-0071, plan S4.4: the step's pressure signal reads the
+    // ceiling on every check, so the governor's dynamic host-RAM ceiling applies
+    // instead of a value captured once (the 1.75 GB floor forever).
+    #[test]
+    fn ocr_ceiling_pressure_reads_the_dynamic_ceiling() {
+        let ceiling = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let pressure = CeilingPressure::dynamic(Arc::new(FixedUsed(3_000_000_000)), {
+            let ceiling = Arc::clone(&ceiling);
+            Arc::new(move || ceiling.load(Ordering::SeqCst))
+        });
+        assert!(
+            !pressure.under_pressure(),
+            "an unknown ceiling never presses"
+        );
+        ceiling.store(4_000_000_000, Ordering::SeqCst);
+        assert!(
+            !pressure.under_pressure(),
+            "3 GB resident is below a 4 GB ceiling"
+        );
+        ceiling.store(2_000_000_000, Ordering::SeqCst);
+        assert!(
+            pressure.under_pressure(),
+            "the same resident set presses once the ceiling drops below it"
+        );
+
+        // The fixed form is the degenerate case: the ADR-0064 floor.
+        let floor = CeilingPressure::new(Arc::new(FixedUsed(2_000_000_000)), 1_750_000_000);
+        assert!(
+            floor.under_pressure(),
+            "2 GB resident exceeds the 1.75 GB floor"
+        );
+        let under = CeilingPressure::new(Arc::new(FixedUsed(1_000_000_000)), 1_750_000_000);
+        assert!(!under.under_pressure());
+    }
+
+    // SPEC-0009-R26, ADR-0064: the lane holds the only strong reference to the
+    // loaded engine, so each release frees the engine's sessions and memory
+    // instead of dropping a slot clone while the lane keeps the engine alive.
+    // The next job rebuilds one through the factory (plan S4.4).
+    #[test]
+    fn ocr_lane_release_drops_last_engine_arc() {
+        let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let builds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let clock = Arc::new(FakeClock::new(0));
+        let lane = OcrLane::production(
+            OcrRunConfig {
+                session_idle_seconds: 1,
+                ..OcrRunConfig::default()
+            },
+            Arc::new(OnePageRasterizers),
+            clock.clone(),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        lane.set_engine_factory(Arc::new({
+            let drops = Arc::clone(&drops);
+            let calls = Arc::clone(&calls);
+            let builds = Arc::clone(&builds);
+            move || {
+                builds.fetch_add(1, Ordering::SeqCst);
+                Some(droppable_engine("ocr/reload", &drops, &calls))
+            }
+        }));
+        lane.install(droppable_engine("ocr/installed", &drops, &calls));
+        assert!(matches!(
+            lane.step(
+                1,
+                Path::new("scan.pdf"),
+                &OkayStore,
+                &CancelToken::new(),
+                false
+            ),
+            OcrStep::Ran(_)
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let installed = lane.active_identity().expect("installed engine");
+
+        // An explicit release drops the last reference.
+        assert!(lane.release_now(), "release_now reports the release");
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            1,
+            "the lane's only Arc is gone, so the engine's sessions are freed"
+        );
+        assert!(lane.active_identity().is_none());
+
+        // The next job reloads through the factory and serves normally.
+        assert!(matches!(
+            lane.step(
+                2,
+                Path::new("scan.pdf"),
+                &OkayStore,
+                &CancelToken::new(),
+                false
+            ),
+            OcrStep::Ran(_)
+        ));
+        assert_eq!(builds.load(Ordering::SeqCst), 1, "one reload");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            lane.active_identity().map(|active| active.engine_id),
+            Some("ocr/reload".to_string()),
+            "the reloaded engine is the one installed again"
+        );
+
+        // An idle release behaves the same.
+        clock.advance(2_000);
+        assert!(lane.release_if_idle(), "idle for longer than the ceiling");
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        assert!(matches!(
+            lane.step(
+                3,
+                Path::new("scan.pdf"),
+                &OkayStore,
+                &CancelToken::new(),
+                false
+            ),
+            OcrStep::Ran(_)
+        ));
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
+
+        // And so does a pressure release.
+        struct PressedSignal;
+        impl OcrMemorySignal for PressedSignal {
+            fn under_pressure(&self) -> bool {
+                true
+            }
+        }
+        let pressed = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(OnePageRasterizers),
+            Arc::new(SystemClock),
+            Arc::new(PressedSignal),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        pressed.set_engine_factory(Arc::new({
+            let drops = Arc::clone(&drops);
+            let calls = Arc::clone(&calls);
+            move || Some(droppable_engine("ocr/pressed", &drops, &calls))
+        }));
+        pressed.install(droppable_engine("ocr/pressed", &drops, &calls));
+        let _ = pressed.step(
+            4,
+            Path::new("scan.pdf"),
+            &OkayStore,
+            &CancelToken::new(),
+            false,
+        );
+        assert!(
+            pressed.release_on_pressure(),
+            "a pressed signal releases the engine"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 3);
+
+        // Without a factory there is nothing to reload from, so a release keeps
+        // the installed engine instead of stranding the lane (R14).
+        let bare = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(OnePageRasterizers),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        bare.install(droppable_engine("ocr/bare", &drops, &calls));
+        assert!(!bare.release_now(), "no factory, no release");
+        assert!(bare.active_identity().is_some());
+        assert_eq!(drops.load(Ordering::SeqCst), 3, "nothing was dropped");
+        assert_eq!(installed.engine_id, "ocr/installed");
     }
 }

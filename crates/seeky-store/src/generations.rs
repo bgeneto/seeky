@@ -255,14 +255,24 @@ fn vector_bytes_per_unit(encoding: &str, dimension: u32) -> u64 {
     bytes.saturating_add(64)
 }
 
+/// Bytes the embedding cache holds for one unit of `dimension` (SPEC-0006-R41).
+///
+/// Every vector is also cached as one `f16le` row inside `seeky.db`, so the
+/// cache is part of a build's footprint; the 64 bytes cover the rowid table's
+/// per-row overhead and key.
+fn cache_bytes_per_unit(dimension: u32) -> u64 {
+    u64::from(dimension).saturating_mul(2).saturating_add(64)
+}
+
 /// Estimated bytes one build needs before it starts (SPEC-0006-R39, §5.6).
 ///
 /// `units × bytes_per_unit(encoding, dimension)` per new vector instance plus
-/// 10 % slack. The as-built lexical and filename components live inside
-/// `seeky.db`, so their growth is part of the database file the build shares
-/// with the active generation and cannot be attributed to the candidate; the
-/// vector estimate dominates on any semantic build. The formula is provisional
-/// and is checked against the WP-3.7 report's measured numbers.
+/// the `embedding_cache` row each unit also writes, plus 10 % slack. The
+/// as-built lexical and filename components live inside `seeky.db`, so their
+/// growth is part of the database file the build shares with the active
+/// generation and cannot be attributed to the candidate; the vector and cache
+/// estimate dominates on any semantic build. The formula is provisional and is
+/// checked against the WP-3.7 report's measured numbers.
 pub(crate) fn estimate_build_bytes(conn: &Connection, recipe: &GenerationRecipe) -> Result<u64> {
     let units: i64 = if recipe.channel == ChannelId::text() {
         match recipe.chunking_key.as_deref() {
@@ -289,6 +299,10 @@ pub(crate) fn estimate_build_bytes(conn: &Connection, recipe: &GenerationRecipe)
         bytes = bytes.saturating_add(
             vector_bytes_per_unit(&choice.encoding, dimension).saturating_mul(units),
         );
+    }
+    if !recipe.vectors.is_empty() {
+        // One `embedding_cache` row per unit, whatever the vector encoding.
+        bytes = bytes.saturating_add(cache_bytes_per_unit(dimension).saturating_mul(units));
     }
     Ok(bytes.saturating_add(bytes / 10))
 }
@@ -952,6 +966,7 @@ pub(crate) fn collect_garbage(
     // collected generations (SPEC-0006-R37).
     for (id, directory, instances) in &validated {
         if directory.exists() {
+            crate::flat_vector::invalidate_snapshot_cache(directory);
             freed = freed.saturating_add(directory_bytes(directory));
             std::fs::remove_dir_all(directory).map_err(|error| StoreError::Io(error.kind()))?;
             // Fault injection for the crash test: the directory is gone and the
@@ -1032,6 +1047,10 @@ pub(crate) fn collect_garbage(
         if let Some(path) = external_path
             && path.exists()
         {
+            // Release the mappings a reader cached for this component before
+            // it is unlinked; an open mapping delays reclamation on Windows
+            // and fails the unlink outright where delete sharing is refused.
+            crate::flat_vector::invalidate_snapshot_cache(path);
             freed = freed.saturating_add(directory_bytes(path));
             std::fs::remove_dir_all(path).map_err(|error| StoreError::Io(error.kind()))?;
         }
@@ -1068,6 +1087,7 @@ pub(crate) fn collect_garbage(
             let relative = format!("components/{name}");
             let path = safe_index_path(index_dir, &relative)?;
             if path.exists() {
+                crate::flat_vector::invalidate_snapshot_cache(&path);
                 freed = freed.saturating_add(directory_bytes(&path));
                 std::fs::remove_dir_all(&path).map_err(|error| StoreError::Io(error.kind()))?;
             }
@@ -1092,6 +1112,7 @@ pub(crate) fn collect_garbage(
                 .optional()
                 .map_err(sqlite_to_store_error)?;
             if id.is_none() && path.exists() {
+                crate::flat_vector::invalidate_snapshot_cache(&path);
                 freed = freed.saturating_add(directory_bytes(&path));
                 std::fs::remove_dir_all(&path).map_err(|error| StoreError::Io(error.kind()))?;
             }

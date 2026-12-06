@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crate::ModelIdentity;
 
@@ -896,6 +897,16 @@ impl Default for RerankOptions {
 /// Cross-encoder reranker capability (query-latency pool, cancellable, fail-open).
 pub trait CrossEncoderReranker: Send + Sync {
     fn descriptor(&self) -> &ActiveModelDescriptor;
+
+    /// The provider serving this reranker right now (SPEC-0012-R62).
+    ///
+    /// The descriptor names the provider the component was loaded for; a
+    /// runtime fallback moves the live session to CPU without replacing it, so
+    /// diagnostics read this instead of the descriptor.
+    fn active_provider(&self) -> ProviderKind {
+        self.descriptor().provider
+    }
+
     fn score_pairs(
         &self,
         query: &str,
@@ -983,8 +994,24 @@ pub struct OcrLine {
     pub confidence: Option<f32>,
 }
 
+/// Wall-clock durations of one page's OCR stages (SPEC-0009-R37).
+///
+/// Additive and optional: an engine that times nothing reports `None` in
+/// [`OcrPageText::stage_timings`], and a reader that ignores the field behaves
+/// exactly as before it existed. The durations describe the same page the
+/// transcript came from and never take part in [`OcrPageText`] equality.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OcrStageTimings {
+    /// The detection pass: the detector graph over the prepared page.
+    pub detection: Duration,
+    /// The recognition pass: the line crops and every recognizer batch.
+    pub recognition: Duration,
+    /// The whole page transcription, of which the two above are parts.
+    pub page: Duration,
+}
+
 /// Verbatim transcription of one page (SPEC-0009-R8).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct OcrPageText {
     /// Lines joined with `\n`; NFC is applied by the caller's normalizer.
     pub text: String,
@@ -992,6 +1019,19 @@ pub struct OcrPageText {
     pub lines: Vec<OcrLine>,
     /// Mean line confidence; `None` when the engine scores nothing.
     pub mean_confidence: Option<f32>,
+    /// Stage durations when the engine times them (SPEC-0009-R37); `None` when
+    /// it does not, such as the OS component.
+    pub stage_timings: Option<OcrStageTimings>,
+}
+
+impl PartialEq for OcrPageText {
+    /// The transcript alone: two transcriptions of one page are equal whether
+    /// or not either of them was timed (SPEC-0009-R37).
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+            && self.lines == other.lines
+            && self.mean_confidence == other.mean_confidence
+    }
 }
 
 /// OCR tier (SPEC-0009-R1): the CPU default or the optional GPU pack.
@@ -1015,6 +1055,17 @@ pub trait OcrEngine: Send + Sync {
     /// component returns `None` rather than fabricating them (R7).
     fn descriptor(&self) -> Option<&ActiveModelDescriptor> {
         None
+    }
+
+    /// The provider serving this OCR engine right now (SPEC-0012-R62).
+    ///
+    /// The descriptor names the provider the engine was loaded for; a runtime
+    /// fallback moves the live sessions to CPU without replacing the engine, so
+    /// diagnostics read this instead of the descriptor. An engine with no
+    /// descriptor (the OS component) reports CPU.
+    fn active_provider(&self) -> ProviderKind {
+        self.descriptor()
+            .map_or(ProviderKind::Cpu, |descriptor| descriptor.provider)
     }
 
     /// Tier of this engine (default: the CPU default tier).

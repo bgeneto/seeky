@@ -91,7 +91,8 @@ pub use resolver::{InstalledAssets, onnxruntime_library_name};
 pub use selection::{
     AssetSelection, BudgetCheck, ByteReport, DEFAULT_SET_LIMIT_BYTES, DefaultSet, DefaultSetReport,
     INSTALLER_LIMIT_BYTES, OCR_PACK_LIMIT_BYTES, SkipReason, SkippedAsset, TargetProfile,
-    default_set_report, installer_payload, select_assets, select_default_set,
+    WEBGPU_HARDWARE_VENDOR, WEBGPU_PROVIDER, default_set_report, installer_payload, select_assets,
+    select_default_set,
 };
 pub use signature::{TRUSTED_KEYS, TrustedKey, Verifier};
 pub use transport::{

@@ -388,6 +388,14 @@ pub(crate) struct ProviderDiagnosticsView {
     pub gpus: Vec<GpuInfo>,
     /// Complete per-role component routing snapshot (SPEC-0012-R62).
     pub routing: Vec<ComponentRoutingEntry>,
+    /// Whether a measurement for this machine's current runtime tuple already
+    /// exists for an installed component role (ADR-0073 decisions 7 and 9,
+    /// SPEC-0014-R105).
+    ///
+    /// Additive: a bundle that ignores the key keeps working, and the first-run
+    /// tour reads it to leave the `calibrate` step out. No path, model
+    /// identifier, or device string is exposed.
+    pub measured_for_current_fingerprint: bool,
 }
 
 /// The diagnostics command payload.
@@ -402,6 +410,7 @@ pub(crate) fn provider_diagnostics_view(engine: &Engine) -> ProviderDiagnosticsV
         providers: engine.provider_availability(),
         gpus: hardware.gpus,
         routing: engine.component_routing(),
+        measured_for_current_fingerprint: engine.measured_for_current_fingerprint(),
     }
 }
 
@@ -1310,9 +1319,18 @@ mod tests {
         // while the base fields stay pinned to the shared golden.
         assert!(diagnostics["gpus"].is_array());
         assert_eq!(diagnostics["routing"].as_array().map(Vec::len), Some(4));
+        // ADR-0073 decisions 7 and 9: the additive calibration signal is part of
+        // the payload and is false before anything has been measured, which is
+        // what a lexical engine with no runtime reports. The shared golden is
+        // the engine's own envelope, so the view-only key is asserted here.
+        assert_eq!(
+            diagnostics["measured_for_current_fingerprint"],
+            serde_json::json!(false)
+        );
         if let Some(obj) = diagnostics.as_object_mut() {
             obj.remove("gpus");
             obj.remove("routing");
+            obj.remove("measured_for_current_fingerprint");
         }
         assert_eq!(diagnostics, golden("provider-diagnostics-view.json"));
         let notices = engine.notices(&[]).expect("notices");

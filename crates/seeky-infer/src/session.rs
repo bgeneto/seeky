@@ -8,10 +8,10 @@ use crate::Result;
 use half::f16;
 use ort::environment::Environment;
 use ort::session::{
-    Session,
+    Session, SessionInputValue,
     builder::{GraphOptimizationLevel, PrepackedWeights},
 };
-use ort::value::Tensor;
+use ort::value::TensorRef;
 use seeky_core::{
     InferError, Precision, ProviderKind, ProviderPolicy, ShapeMode, TensorDtype, TensorSpec,
     Workload,
@@ -141,9 +141,12 @@ pub(crate) struct SessionSpec {
 }
 
 /// A runnable session. `ort` requires `&mut self`, so every pool holds a lock.
+///
+/// `inputs` is borrowed so a fallback wrapper never copies a tensor to reach the
+/// primary provider; ONNX Runtime reads the caller's buffer for the duration of
+/// the run (S4.2, ADR-0071).
 pub(crate) trait SessionRunner: Send {
-    fn run(&mut self, inputs: Vec<NamedTensor>, outputs: &[TensorSpec])
-    -> Result<Vec<NamedTensor>>;
+    fn run(&mut self, inputs: &[NamedTensor], outputs: &[TensorSpec]) -> Result<Vec<NamedTensor>>;
 
     fn reconfigure(&mut self, limits: SessionLimits) -> Result<()>;
 
@@ -284,7 +287,7 @@ impl OrtSessionRunner {
                 .with_optimization_level(level)
                 .map_err(|_| runtime_error(-1))?;
         }
-        if let Some(cache_path) = &spec.cache_path {
+        if let Some(cache_path) = optimization_cache_path(spec.cache_path.as_deref()) {
             if let Some(parent) = cache_path.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| InferError::Io(error.kind()))?;
             }
@@ -349,67 +352,51 @@ fn optimization_level(value: Option<&str>) -> Option<GraphOptimizationLevel> {
 }
 
 impl SessionRunner for OrtSessionRunner {
-    fn run(
-        &mut self,
-        inputs: Vec<NamedTensor>,
-        outputs: &[TensorSpec],
-    ) -> Result<Vec<NamedTensor>> {
-        let mut feeds: Vec<(String, ort::session::SessionInputValue<'_>)> =
-            Vec::with_capacity(inputs.len());
-        for input in inputs {
-            let value = match input.values {
-                TensorValues::I64(values) => Tensor::from_array((input.shape, values))
-                    .map_err(|_| runtime_error(-1))?
-                    .into_dyn(),
-                TensorValues::F32(values) => Tensor::from_array((input.shape, values))
-                    .map_err(|_| runtime_error(-1))?
-                    .into_dyn(),
+    fn run(&mut self, inputs: &[NamedTensor], outputs: &[TensorSpec]) -> Result<Vec<NamedTensor>> {
+        // F16 inputs need a widened buffer; keep it alive for the run so every
+        // tensor below can borrow its payload instead of owning a copy.
+        let widened: Vec<Option<Vec<f16>>> = inputs
+            .iter()
+            .map(|input| match &input.values {
                 TensorValues::F16(values) => {
-                    let values: Vec<f16> = values.into_iter().map(f16::from_f32).collect();
-                    Tensor::from_array((input.shape, values))
-                        .map_err(|_| runtime_error(-1))?
-                        .into_dyn()
+                    Some(values.iter().map(|value| f16::from_f32(*value)).collect())
                 }
-            };
-            feeds.push((input.name, value.into()));
-        }
-        let shrink_options = if self.shrink_arena && self.shrink_supported {
-            let target = match self.provider {
-                ProviderKind::WebGpu => "cpu:0;gpu:0",
-                _ => "cpu:0",
-            };
-            match ort::session::RunOptions::new().and_then(|mut opts| {
-                opts.set("memory.enable_memory_arena_shrinkage", target)?;
-                Ok(opts)
+                _ => None,
+            })
+            .collect();
+        // Per-run arena shrinkage is a CPU-session option only until the WebGPU
+        // EP's allocator name is validated (ADR-0071, S4.2): a rejected option
+        // would cost a GPU run for no benefit.
+        let mut supported = self.shrink_supported;
+        let target = arena_shrink_target(self.provider, self.shrink_arena && supported);
+        let options = target.and_then(|target| {
+            match ort::session::RunOptions::new().and_then(|mut options| {
+                options.set(ARENA_SHRINK_OPTION, target)?;
+                Ok(options)
             }) {
                 Ok(options) => Some(options),
                 Err(_) => {
-                    // Fail-open if an EP or runtime build rejects the option (ADR-0071).
-                    self.shrink_supported = false;
+                    // Fail open: the runtime build does not know the option.
+                    supported = false;
                     None
                 }
             }
-        } else {
-            None
-        };
-        let available = match shrink_options.as_ref() {
-            Some(options) => self
-                .session
-                .run_with_options(feeds, options)
-                .map_err(|_| runtime_error(-1))?,
-            None => self.session.run(feeds).map_err(|_| runtime_error(-1))?,
-        };
-        let mut result = Vec::with_capacity(outputs.len());
-        for output in outputs {
-            let value = available
-                .get(&output.name)
-                .ok_or_else(|| InferError::ShapeMismatch {
-                    expected: output.name.clone(),
-                    got: "missing output".to_string(),
-                })?;
-            result.push(extract_tensor(&output.name, output.dtype, value)?);
-        }
-        Ok(result)
+        });
+        // A runtime that rejects the option at run time must not fail the call
+        // nor fail the provider over: shrink is switched off for this session
+        // and the same run is repeated without it (ADR-0071).
+        let rows = run_fail_open(&mut supported, options.as_ref(), |options| {
+            let available = match options {
+                Some(options) => self
+                    .session
+                    .run_with_options(feeds(inputs, &widened)?, options),
+                None => self.session.run(feeds(inputs, &widened)?),
+            }
+            .map_err(|_| runtime_error(-1))?;
+            extract_outputs(&available, outputs)
+        });
+        self.shrink_supported = supported;
+        rows
     }
 
     fn reconfigure(&mut self, limits: SessionLimits) -> Result<()> {
@@ -426,6 +413,101 @@ impl SessionRunner for OrtSessionRunner {
     fn set_shrink_arena(&mut self, shrink: bool) {
         self.shrink_arena = shrink;
     }
+}
+
+/// ORT session option that shrinks the memory arena after one run (ADR-0071).
+const ARENA_SHRINK_OPTION: &str = "memory.enable_memory_arena_shrinkage";
+/// The allocator list a CPU session shrinks.
+///
+/// The WebGPU EP's allocator name is not validated yet, so no GPU session asks
+/// for shrinkage: an EP that rejects the name would cost a GPU run.
+const CPU_ARENA_SHRINK_TARGET: &str = "cpu:0";
+
+/// The arena-shrink target a session may ask for, if any (ADR-0071).
+fn arena_shrink_target(provider: ProviderKind, enabled: bool) -> Option<&'static str> {
+    (enabled && provider == ProviderKind::Cpu).then_some(CPU_ARENA_SHRINK_TARGET)
+}
+
+/// Run `attempt` with `options`, and again without them when the runtime
+/// rejects the option.
+///
+/// A rejected per-run arena shrink is an option problem, never a provider
+/// failure: clearing `supported` keeps every later run away from the option,
+/// and repeating the run on the same session keeps the primary provider
+/// serving instead of failing the workload over to CPU (ADR-0071).
+fn run_fail_open<T, E, O: ?Sized>(
+    supported: &mut bool,
+    options: Option<&O>,
+    mut attempt: impl FnMut(Option<&O>) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    let Some(options) = options else {
+        return attempt(None);
+    };
+    match attempt(Some(options)) {
+        Ok(value) => Ok(value),
+        Err(_) => {
+            *supported = false;
+            attempt(None)
+        }
+    }
+}
+
+/// The named ORT feeds for one run, borrowing the caller's payloads.
+///
+/// ONNX Runtime reads the buffer for the duration of the run, so nothing is
+/// copied to reach it and a retry can build the same feeds again for free.
+fn feeds<'a>(
+    inputs: &'a [NamedTensor],
+    widened: &'a [Option<Vec<f16>>],
+) -> Result<Vec<(String, SessionInputValue<'a>)>> {
+    let mut feeds = Vec::with_capacity(inputs.len());
+    for (index, input) in inputs.iter().enumerate() {
+        let value = match &input.values {
+            TensorValues::I64(values) => {
+                TensorRef::from_array_view((input.shape.clone(), values.as_slice()))
+                    .map_err(|_| runtime_error(-1))?
+                    .into_dyn()
+            }
+            TensorValues::F32(values) => {
+                TensorRef::from_array_view((input.shape.clone(), values.as_slice()))
+                    .map_err(|_| runtime_error(-1))?
+                    .into_dyn()
+            }
+            TensorValues::F16(_) => match widened.get(index) {
+                Some(Some(values)) => {
+                    TensorRef::from_array_view((input.shape.clone(), values.as_slice()))
+                        .map_err(|_| runtime_error(-1))?
+                        .into_dyn()
+                }
+                _ => {
+                    return Err(InferError::ShapeMismatch {
+                        expected: input.name.clone(),
+                        got: "f16".to_string(),
+                    });
+                }
+            },
+        };
+        feeds.push((input.name.clone(), SessionInputValue::from(value)));
+    }
+    Ok(feeds)
+}
+
+/// The declared outputs of one run, in the order the caller asked for them.
+fn extract_outputs(
+    available: &ort::session::SessionOutputs<'_>,
+    outputs: &[TensorSpec],
+) -> Result<Vec<NamedTensor>> {
+    let mut result = Vec::with_capacity(outputs.len());
+    for output in outputs {
+        let value = available
+            .get(&output.name)
+            .ok_or_else(|| InferError::ShapeMismatch {
+                expected: output.name.clone(),
+                got: "missing output".to_string(),
+            })?;
+        result.push(extract_tensor(&output.name, output.dtype, value)?);
+    }
+    Ok(result)
 }
 
 fn extract_tensor(
@@ -504,6 +586,18 @@ pub(crate) fn ort_cache_path(
         .join(sanitize_segment(variant_id))
         .join(provider.label())
         .join("optimized.onnx")
+}
+
+/// The offline-optimization cache path to hand ORT, if any (SPEC-0005-R18).
+///
+/// `with_optimized_model_path` makes ORT *write* the optimized graph; it never
+/// reads the file back. The query and indexing sessions share one path, so
+/// setting it on every load re-optimizes and rewrites a shared `optimized.onnx`
+/// while another session may be writing it. The first load that finds no file
+/// writes it once; later loads skip the option and optimize in memory.
+#[must_use]
+fn optimization_cache_path(cache_path: Option<&Path>) -> Option<&Path> {
+    cache_path.filter(|path| !path.is_file())
 }
 
 fn sanitize_segment(value: &str) -> String {
@@ -712,5 +806,84 @@ mod tests {
             !rendered.contains("/ort/ort/"),
             "cache path must not double the ort directory: {rendered}"
         );
+    }
+    // ADR-0071, plan S4.2: a runtime or EP that rejects the per-run arena
+    // shrink is an option problem, not a provider failure. The flag is cleared,
+    // the same run is repeated without the option, and the primary provider
+    // keeps serving — a returned error would fail the workload over to CPU for
+    // the rest of the process.
+    #[test]
+    fn arena_shrinkage_run_error_disables_shrink_and_keeps_primary_provider() {
+        let mut supported = true;
+        let attempts = std::cell::RefCell::new(Vec::new());
+        let rows = run_fail_open(&mut supported, Some("cpu:0"), |target| {
+            // Record whether the option was present; the borrow cannot escape.
+            attempts.borrow_mut().push(target.is_some());
+            match target {
+                // The EP rejects the option exactly as a shrunken GPU arena would.
+                Some(_) => Err("arena shrinkage unsupported".to_string()),
+                None => Ok(vec![1, 0]),
+            }
+        })
+        .expect("the retry serves the call");
+        assert_eq!(rows, vec![1, 0]);
+        assert_eq!(
+            attempts.borrow().as_slice(),
+            [true, false],
+            "one rejected attempt, then the same run without the option"
+        );
+        assert!(!supported, "shrink stays off for the rest of the session");
+
+        // Every later run skips the option: no second rejection.
+        let later = run_fail_open(
+            &mut supported,
+            None::<&'static str>,
+            |target| -> std::result::Result<Vec<i32>, String> {
+                assert_eq!(target, None);
+                Ok(vec![2, 0])
+            },
+        );
+        assert_eq!(later.expect("served"), vec![2, 0]);
+        assert!(!supported);
+    }
+
+    // Plan S4.2: only a CPU session asks for `cpu:0` shrinkage until the WebGPU
+    // EP's allocator name is validated.
+    #[test]
+    fn arena_shrinkage_target_is_restricted_to_cpu_sessions() {
+        assert_eq!(
+            arena_shrink_target(ProviderKind::Cpu, true),
+            Some(CPU_ARENA_SHRINK_TARGET)
+        );
+        assert_eq!(arena_shrink_target(ProviderKind::Cpu, false), None);
+        assert_eq!(arena_shrink_target(ProviderKind::WebGpu, true), None);
+        assert_eq!(arena_shrink_target(ProviderKind::OpenVino, true), None);
+    }
+
+    // SPEC-0005-R18, plan S4.2: the optimized-graph cache file is written once,
+    // never rewritten by every session load that shares it.
+    #[test]
+    fn optimization_cache_path_is_written_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "seeky-session-optimized-{}-{}",
+            std::process::id(),
+            std::line!()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cache = dir.join("optimized.onnx");
+
+        // Absent: ORT may write it.
+        assert_eq!(optimization_cache_path(Some(&cache)), Some(cache.as_path()));
+        std::fs::write(&cache, b"optimized graph").expect("write the cache");
+        // Present: no load rewrites the shared file.
+        assert_eq!(optimization_cache_path(Some(&cache)), None);
+        assert_eq!(optimization_cache_path(None), None);
+        assert_eq!(
+            std::fs::read(&cache).expect("read the cache"),
+            b"optimized graph"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

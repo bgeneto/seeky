@@ -173,9 +173,10 @@ fn storage_report_sums_components() -> TestResult {
     )?;
     let report: StorageReport = store.storage_report()?;
     let total = report.total_bytes();
+    // The cache lives inside `seeky.db`, so its bytes are a breakdown of
+    // `database_bytes` and never added to the total again.
     let parts = report.database_bytes
         + report.wal_bytes
-        + report.cache_bytes
         + report
             .index_instances
             .iter()

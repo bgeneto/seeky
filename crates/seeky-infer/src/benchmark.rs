@@ -1004,6 +1004,7 @@ mod probe_tests {
                 })
                 .collect(),
             mean_confidence: None,
+            stage_timings: None,
         }
     }
 

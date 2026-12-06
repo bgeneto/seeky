@@ -57,7 +57,10 @@ pub use filename_challenger::{
     Fts5FilenameBuilder, Fts5FilenameIndex, TrigramFilenameBuilder, TrigramFilenameIndex,
     filename_query_terms, fold,
 };
-pub use flat_vector::{FLAT_INT8_MMAP, FORMAT_VERSION, FlatInt8MmapVectorWriter, build_component};
+pub use flat_vector::{
+    FLAT_INT8_MMAP, FORMAT_VERSION, FlatInt8MmapVectorWriter, build_component,
+    cached_snapshot_directories,
+};
 pub use history::{
     HISTORY_ENABLED_KEY, RecordedHistory, SEARCH_HISTORY_MAX_AGE, SEARCH_HISTORY_MAX_ENTRIES,
     StoredHistoryRow, canonical_history_filter, clear_history, clear_history_test_hooks,
@@ -338,6 +341,14 @@ pub trait ExternalIndexApplier: Send + Sync {
     fn rebuild(&self, _instance_id: i64) -> std::result::Result<(), IndexError> {
         Ok(())
     }
+
+    /// Drop any per-instance state held for instances that no longer exist.
+    ///
+    /// Garbage collection deletes collected instances (SPEC-0006-R37); a
+    /// backend that keeps a writer or mapping per instance releases it here
+    /// instead of holding the retired component until the store closes. A
+    /// backend without per-instance state keeps the default no-op.
+    fn retain_live(&self, _live: &[i64]) {}
 }
 
 /// Injected seams for tests and child processes.
@@ -358,6 +369,10 @@ pub struct TestHooks {
     /// Minimum corpus size for high-DF pruning (ADR-0070). `None` keeps the
     /// shipped 1,000 passages. Test seam only.
     pub high_df_min_passages: Option<u64>,
+    /// Counts the `PRAGMA incremental_vacuum` statements the writer issues, so
+    /// a test can prove the bounded vacuum is not redundant (SPEC-0007-R54).
+    /// Test seam only.
+    pub vacuum_statements: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 
 /// The published generation snapshot of every channel.
@@ -647,21 +662,30 @@ impl Store {
                 schema_state = schema::SchemaState::Current;
             }
             schema::SchemaState::Older(version) => {
-                // ADR-0066 decision 1: no public release exists, so a
-                // pre-release store is moved aside and recreated at v11. The
-                // connection must be closed before Windows will rename the
-                // database file.
+                // ADR-0066 decision 1 as amended by the storage plan's D4: no
+                // public release exists below v11 and the index is rebuildable,
+                // so a pre-v11 store is deleted and recreated instead of being
+                // kept aside. The connection must be closed before Windows will
+                // delete the database file.
                 drop(connection);
-                schema::quarantine_database(&config.data_dir)?;
+                schema::reset_incompatible_store(&config.data_dir)?;
+                // The reset removed every derived directory; restore the empty
+                // layout the store owns (SPEC-0006-R1, §4.1).
+                std::fs::create_dir_all(index_dir.join("components"))
+                    .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+                std::fs::create_dir_all(config.data_dir.join("quarantine"))
+                    .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+                std::fs::create_dir_all(config.data_dir.join("cache"))
+                    .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
                 connection = open_write_connection(&db_path)?;
                 schema::create_latest_schema(&mut connection, &config.backends)?;
                 apply_pragmas(&connection)?;
                 schema_state = schema::SchemaState::Current;
                 tracing::warn!(
                     target: "seeky::startup",
-                    step = "store.pre_release_schema_quarantined",
+                    step = "store.pre_release_schema_recreated",
                     from_version = version,
-                    "pre-release store quarantined and recreated at v11"
+                    "pre-release store deleted and recreated at v11"
                 );
             }
             schema::SchemaState::TooNew(found) => {

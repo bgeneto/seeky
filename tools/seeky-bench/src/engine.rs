@@ -84,6 +84,110 @@ impl EngineEvents for NoopEvents {
     fn index_health(&self, _health: &IndexHealth) {}
 }
 
+/// The engine operations [`EngineAdapter::open_with_events`] performs before an
+/// `Auto` speed check reads the installed components (SPEC-0002-R4,
+/// SPEC-0012-R4/R5).
+///
+/// The measurement reads the ranking configuration, the reranker pack, and the
+/// OCR pack from the engine, so all three must be registered first; a native
+/// trait keeps that order testable without inference hardware.
+trait MeasurementInputs {
+    /// Apply the run's `RankingConfig` document.
+    fn apply_ranking(&self, document: &str) -> Result<()>;
+    /// Name the provisioned reranker pack, if any.
+    fn register_reranker_pack(&self, dir: Option<PathBuf>);
+    /// Load the installed OCR pack, if any.
+    fn register_ocr_pack(&self) -> Result<()>;
+    /// Seed the measurement table when the run asked for a measured `Auto`.
+    fn benchmark(&self) -> Result<()>;
+}
+
+/// Register every component an `Auto` measurement reads, then measure
+/// (`measured_auto` runs only).
+///
+/// Order matters and is the defect this pins: `benchmark_providers` measures
+/// the reranker and OCR packs the engine has been told about, so registering
+/// them afterwards made `measured_auto` silently fall back to CPU for both.
+fn register_then_measure(inputs: &dyn MeasurementInputs, config: &RunConfig) -> Result<()> {
+    // The ranking configuration is applied before the snapshot is taken, before
+    // any measurement, and before any search, so the schema-2 `ranking` object
+    // (version and digest) names the variant the run actually executes
+    // (SPEC-0010-R4, SPEC-0002-R42/R43). The engine validates every range; a
+    // rejection stops the run before a query is issued.
+    if let Some(document) = &config.ranking {
+        inputs.apply_ranking(document)?;
+    }
+    // WP-4.8: a release engine reads no path override (SPEC-0013-R22), so the
+    // harness names the provisioned reranker pack here. No pack named is a typed
+    // no-op, and `ranking.rerank.enabled` decides whether it is used.
+    inputs.register_reranker_pack(dev_path("SEEKY_RERANK_DIR"));
+    // A release engine reads no path override either, so an installed OCR pack
+    // is loaded through the engine's own installed-asset set; a debug build may
+    // also name one with `SEEKY_OCR_DIR` (SPEC-0009-R14, SPEC-0013-R22). No pack
+    // installed is a typed no-op.
+    inputs.register_ocr_pack()?;
+    if config.measured_auto {
+        inputs.benchmark()?;
+        // Measuring releases a resident reranker so the next load picks the
+        // provider the measurement just chose (SPEC-0012-R51). The timed
+        // searches are that next load, and a session that finds no model skips
+        // the reranked stage, so the harness registers the pack again here
+        // instead of paying the reload inside the measured window (S6.4).
+        inputs.register_reranker_pack(dev_path("SEEKY_RERANK_DIR"));
+    }
+    Ok(())
+}
+
+/// [`MeasurementInputs`] over a live engine.
+struct BenchInputs<'a> {
+    engine: &'a Engine,
+}
+
+impl MeasurementInputs for BenchInputs<'_> {
+    fn apply_ranking(&self, document: &str) -> Result<()> {
+        let supported = self.engine.ranking_config().version;
+        let ranking = serde_json::from_str(document)
+            .map_err(|error| Failure::usage(format!("invalid --config ranking: {error}")))?;
+        self.engine
+            .set_ranking_config(ranking)
+            .map_err(|error| Failure::usage(format!("invalid --config ranking: {error}")))?;
+        if self.engine.ranking_config().version != supported {
+            return Err(Failure::usage(
+                "--config ranking version does not match this build",
+            ));
+        }
+        Ok(())
+    }
+
+    fn register_reranker_pack(&self, dir: Option<PathBuf>) {
+        self.engine.set_reranker_pack_for_test(dir);
+    }
+
+    fn register_ocr_pack(&self) -> Result<()> {
+        self.engine
+            .load_installed_ocr()
+            .map(|_installed| ())
+            .map_err(|error| {
+                Failure::engine(format!(
+                    "the installed OCR pack could not be loaded: {error}"
+                ))
+            })
+    }
+
+    fn benchmark(&self) -> Result<()> {
+        // An existing measurement table (from this data directory) is the
+        // record `Auto` already routes on; re-measuring would spend 6-15 s of
+        // CPU and GPU probes per run and change the routing mid-run.
+        if !self.engine.provider_measurements().records.is_empty() {
+            return Ok(());
+        }
+        self.engine
+            .benchmark_providers()
+            .map(|_report| ())
+            .map_err(|error| Failure::engine(error.to_string()))
+    }
+}
+
 /// Engine facade used by the harness.
 pub struct EngineAdapter {
     engine: Engine,
@@ -131,33 +235,7 @@ impl EngineAdapter {
                 .set_backend(backend)
                 .map_err(|error| Failure::engine(error.to_string()))?;
         }
-        if config.measured_auto && engine.provider_measurements().records.is_empty() {
-            engine
-                .benchmark_providers()
-                .map_err(|error| Failure::engine(error.to_string()))?;
-        }
-        // The ranking configuration is applied before the snapshot is taken
-        // and before any search, so the schema-2 `ranking` object (version and
-        // digest) names the variant the run actually executes
-        // (SPEC-0010-R4, SPEC-0002-R42/R43). The engine validates every range;
-        // a rejection stops the run before a query is issued.
-        if let Some(document) = &config.ranking {
-            let supported = engine.ranking_config().version;
-            let ranking = serde_json::from_str(document)
-                .map_err(|error| Failure::usage(format!("invalid --config ranking: {error}")))?;
-            engine
-                .set_ranking_config(ranking)
-                .map_err(|error| Failure::usage(format!("invalid --config ranking: {error}")))?;
-            if engine.ranking_config().version != supported {
-                return Err(Failure::usage(
-                    "--config ranking version does not match this build",
-                ));
-            }
-        }
-        // WP-4.8: a release engine reads no path override (SPEC-0013-R22), so
-        // the harness names the provisioned reranker pack here. No pack named is
-        // a typed no-op, and `ranking.rerank.enabled` decides whether it is used.
-        engine.set_reranker_pack_for_test(dev_path("SEEKY_RERANK_DIR"));
+        register_then_measure(&BenchInputs { engine: &engine }, config)?;
         Ok(Self {
             engine,
             ranked: config.ranking.is_some(),
@@ -522,6 +600,80 @@ pub fn aggregate_filter_mode(saw_filter: bool, saw_post: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Records the registration order of [`register_then_measure`].
+    #[derive(Default)]
+    struct RecordingInputs {
+        steps: std::sync::Mutex<Vec<&'static str>>,
+    }
+
+    impl RecordingInputs {
+        fn steps(&self) -> Vec<&'static str> {
+            self.steps.lock().expect("steps").clone()
+        }
+
+        fn push(&self, step: &'static str) {
+            self.steps.lock().expect("steps").push(step);
+        }
+    }
+
+    impl MeasurementInputs for RecordingInputs {
+        fn apply_ranking(&self, _document: &str) -> Result<()> {
+            self.push("ranking");
+            Ok(())
+        }
+
+        fn register_reranker_pack(&self, _dir: Option<PathBuf>) {
+            self.push("reranker");
+        }
+
+        fn register_ocr_pack(&self) -> Result<()> {
+            self.push("ocr");
+            Ok(())
+        }
+
+        fn benchmark(&self) -> Result<()> {
+            self.push("benchmark");
+            Ok(())
+        }
+    }
+
+    fn auto_config(measured_auto: bool, ranking: Option<&str>) -> RunConfig {
+        RunConfig {
+            name: "measured-auto".to_string(),
+            backend: "auto".to_string(),
+            semantic: true,
+            measured_auto,
+            ranking: ranking.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn measured_auto_registers_reranker_and_ocr_before_benchmark() {
+        // SPEC-0012-R4, R5; SPEC-0003-R25: the speed check reads the ranking
+        // configuration, the reranker pack, and the OCR pack from the engine, so
+        // every registration precedes it. The regression was the opposite order,
+        // which measured and then routed an engine without either pack. The
+        // reranker is registered again after the measurement, which releases the
+        // resident one: the timed searches must find it resident (S6.4).
+        let inputs = RecordingInputs::default();
+        register_then_measure(&inputs, &auto_config(true, Some("{}"))).expect("sequence");
+        assert_eq!(
+            inputs.steps(),
+            ["ranking", "reranker", "ocr", "benchmark", "reranker"]
+        );
+
+        // Without a ranking document the other registrations still precede it.
+        let inputs = RecordingInputs::default();
+        register_then_measure(&inputs, &auto_config(true, None)).expect("sequence");
+        assert_eq!(inputs.steps(), ["reranker", "ocr", "benchmark", "reranker"]);
+
+        // A run that did not ask for a measured Auto never measures, and never
+        // pays the second registration either.
+        let inputs = RecordingInputs::default();
+        register_then_measure(&inputs, &auto_config(false, None)).expect("sequence");
+        assert_eq!(inputs.steps(), ["reranker", "ocr"]);
+    }
 
     #[test]
     fn relative_path_strips_the_root_prefix() {

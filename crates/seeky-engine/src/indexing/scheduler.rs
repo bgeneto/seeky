@@ -60,9 +60,12 @@ pub struct SchedulerConfig {
     pub cache_sweep_batch: u32,
     /// Sweep batches per idle tick; the rest continues on the next tick.
     pub cache_sweep_batches_per_tick: u32,
-    /// Freelist pages an idle bounded `incremental_vacuum` releases after a
-    /// completed cache sweep (SPEC-0007-R54).
+    /// Freelist pages one idle bounded `incremental_vacuum` releases
+    /// (SPEC-0007-R54). 1,024 pages is 8 MiB at the store's 8 KiB page size.
     pub vacuum_pages_per_tick: u32,
+    /// Least time between idle vacuum batches while the freelist stays
+    /// non-empty, so freed pages go within minutes instead of an hour.
+    pub vacuum_interval_ms: i64,
 }
 
 impl Default for SchedulerConfig {
@@ -80,9 +83,20 @@ impl Default for SchedulerConfig {
             cache_sweep_interval_ms: 60 * 60 * 1_000,
             cache_sweep_batch: 1_000,
             cache_sweep_batches_per_tick: 8,
-            vacuum_pages_per_tick: 256,
+            vacuum_pages_per_tick: 1_024,
+            vacuum_interval_ms: 30_000,
         }
     }
+}
+
+/// When the idle bounded vacuum last ran and whether pages are left
+/// (SPEC-0007-R54).
+#[derive(Debug, Default)]
+struct VacuumState {
+    /// Clock time of the last vacuum batch, `None` before the first.
+    last_ms: Option<i64>,
+    /// The last batch left free pages, so the next idle tick re-arms.
+    retry: bool,
 }
 
 /// When the idle cache sweep last ran (SPEC-0007-R51).
@@ -339,6 +353,8 @@ struct Inner {
     reconcile: Arc<super::ReconcileCoordinator>,
     /// The idle embedding-cache sweep's cadence (SPEC-0007-R51).
     cache_sweep: Mutex<CacheSweepState>,
+    /// The idle bounded vacuum's cadence (SPEC-0007-R54).
+    vacuum: Mutex<VacuumState>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
@@ -428,6 +444,7 @@ impl Scheduler {
             committed_status: Mutex::new(None),
             reconcile,
             cache_sweep: Mutex::new(CacheSweepState::default()),
+            vacuum: Mutex::new(VacuumState::default()),
             threads: Mutex::new(Vec::new()),
         });
         Scheduler { inner }
@@ -658,6 +675,13 @@ impl Scheduler {
     /// grace period (tests; production sweeps on idle ticks, SPEC-0007-R51).
     pub(crate) fn sweep_cache_now(&self) {
         let _ = run_cache_sweep(&self.inner, u32::MAX);
+    }
+
+    /// Run one idle tick for the semantic lane now (tests, and the seam the
+    /// idle releases are proved through): OCR's idle session release
+    /// (SPEC-0009-R26) and the reranker's idle eviction (SPEC-0007-R59).
+    pub(crate) fn idle_tick_now(&self) -> bool {
+        self.inner.executor.on_idle(Lane::Semantic)
     }
 
     /// Start a startup or watcher-resume reconcile (SPEC-0007-R27).
@@ -1935,6 +1959,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
             inner.executor.on_idle(lane);
             if lane == Lane::Semantic {
                 cache_sweep_tick(inner);
+                vacuum_tick(inner);
             }
             inner
                 .control
@@ -1999,14 +2024,27 @@ fn cache_sweep_tick(inner: &Arc<Inner>) {
         state.unfinished = false;
     }
     let left = run_cache_sweep(inner, inner.config.cache_sweep_batches_per_tick);
-    if left {
-        if let Ok(mut state) = inner.cache_sweep.lock() {
-            state.unfinished = true;
-        }
-        return;
+    if left && let Ok(mut state) = inner.cache_sweep.lock() {
+        state.unfinished = true;
     }
-    // SPEC-0007-R54: only an idle, completed sweep tick triggers the bounded
-    // vacuum; it never competes with a query or a lane's next job.
+}
+
+/// Whether a bounded idle vacuum batch is due (SPEC-0007-R54).
+///
+/// Due immediately when the last batch left free pages, and otherwise once per
+/// `interval_ms`, so removing a root reclaims its pages over a few idle ticks
+/// instead of waiting for the next hourly cache sweep.
+fn vacuum_due(state: &VacuumState, now_ms: i64, interval_ms: i64) -> bool {
+    state.retry
+        || state
+            .last_ms
+            .is_none_or(|last| now_ms.saturating_sub(last) >= interval_ms)
+}
+
+/// Release one bounded batch of freelist pages while the semantic lane is idle
+/// and no walk or query runs, and keep the tick armed while pages remain
+/// (SPEC-0007-R54).
+fn vacuum_tick(inner: &Arc<Inner>) {
     if !idle_vacuum_allowed(
         inner.control.is_stopping(),
         inner.control.query_active(),
@@ -2014,13 +2052,37 @@ fn cache_sweep_tick(inner: &Arc<Inner>) {
     ) {
         return;
     }
-    let _ = inner
+    let now_ms = inner.clock.now_ms();
+    {
+        let Ok(state) = inner.vacuum.lock() else {
+            return;
+        };
+        if !vacuum_due(&state, now_ms, inner.config.vacuum_interval_ms) {
+            return;
+        }
+    }
+    let submitted = inner
         .store
         .writer()
         .submit(seeky_store::WriteCommand::IncrementalVacuum {
             pages: inner.config.vacuum_pages_per_tick,
         })
         .and_then(seeky_store::Pending::wait);
+    if let Err(error) = submitted {
+        tracing::debug!(error = ?error, "idle vacuum batch failed");
+        return;
+    }
+    // Re-arm while the freelist stays non-empty; each batch shrinks the file,
+    // and the interval keeps the writer available for real work in between.
+    let remaining = inner
+        .store
+        .read()
+        .and_then(|snapshot| snapshot.freelist_pages())
+        .unwrap_or(0);
+    if let Ok(mut state) = inner.vacuum.lock() {
+        state.last_ms = Some(now_ms);
+        state.retry = remaining > 0;
+    }
 }
 
 /// Submit at most `max_batches` bounded sweep batches, yielding to a query or
@@ -4511,6 +4573,117 @@ mod tests {
             "70 cancelled head-of-line jobs must not starve the 71st live job"
         );
 
+        store.shutdown()?;
+        Ok(())
+    }
+
+    // SPEC-0007-R54: the idle vacuum is bounded, but it re-arms itself while
+    // the freelist stays non-empty. Removing a root must reclaim its pages over
+    // a few idle ticks at the configured interval, not wait for the next hourly
+    // cache sweep.
+    #[test]
+    fn remove_root_rearms_idle_vacuum_until_freelist_empty() -> seeky_store::Result<()> {
+        let dir = TestDir::new("remove-root-vacuum").unwrap();
+        let store = Store::open(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("corpus");
+        std::fs::create_dir_all(&root_path).unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        // A tree large enough that deleting it leaves freelist pages behind.
+        for index in 0..400 {
+            let name = format!("file-{index}.txt");
+            store
+                .writer()
+                .submit(WriteCommand::CommitFile {
+                    file: FileRecord {
+                        root_id: root_id.clone(),
+                        path: root_path.join(&name),
+                        title: name.clone(),
+                        ext: "txt".into(),
+                        size: 4_096,
+                        modified: 1,
+                        modified_ns: 1,
+                        file_key: None,
+                        language: Some("en".into()),
+                        content: format!("body {index}").repeat(200),
+                    },
+                    passages: Vec::new(),
+                    jobs_done: Vec::new(),
+                })?
+                .wait()?;
+        }
+
+        let events = Arc::new(EventBus::default());
+        let control = Control::new();
+        let clock = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let config = SchedulerConfig {
+            poll_ms: 1,
+            ..SchedulerConfig::default()
+        };
+        let interval_ms = config.vacuum_interval_ms;
+        let pages_per_tick = config.vacuum_pages_per_tick;
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None)),
+            events,
+            control,
+            clock.clone(),
+            config,
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        );
+
+        store
+            .writer()
+            .submit(WriteCommand::RemoveRoot { id: root_id })?
+            .wait()?;
+        let freed = store.read()?.freelist_pages()?;
+        assert!(freed > 0, "removing the tree leaves freelist pages");
+
+        // Idle ticks at the configured interval: the pages go, and no tick
+        // waits for the hourly cache sweep to come round.
+        let mut ticks = 0_u64;
+        while store.read()?.freelist_pages()? > 0 && ticks < 16 {
+            clock.advance(interval_ms);
+            vacuum_tick(&scheduler.inner);
+            ticks += 1;
+        }
+        let left = store.read()?.freelist_pages()?;
+        assert_eq!(left, 0, "the re-armed idle vacuum empties the freelist");
+        let needed = freed.div_ceil(u64::from(pages_per_tick));
+        assert!(
+            ticks <= needed + 1,
+            "{ticks} idle ticks for {freed} pages at {pages_per_tick} per tick"
+        );
         store.shutdown()?;
         Ok(())
     }

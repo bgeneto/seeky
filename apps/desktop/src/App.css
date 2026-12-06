@@ -2843,6 +2843,22 @@ body.resizing {
   background: var(--color-success);
 }
 
+/* ADR-0073: the tour's hardware calibration step. The per-role summary reuses
+   .benchmark-routing-list, the same list the Settings speed test renders. */
+.calibrate-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--color-muted);
+}
+
+.calibrate-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+}
+
 .onboarding-foot {
   display: flex;
   align-items: center;

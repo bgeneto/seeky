@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Implemented (v1, v1.1; §5.5 amended in v1.2); v2 Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v2.1 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029); §11 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029) |
-| Version | 0.12 (API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 progressive search accepted for WP-4.3; API v2.1 adds the terminal-failure transport; §11 Accepted adds local search history for WP-7.10; §4.3 adds `EngineError::NetworkRoot`, ADR-0052) |
+| Status | Implemented (v1, v1.1; §5.5 amended in v1.2); v2 Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v2.1 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029); §11 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v0.13 adds §12 (R61–R62, the single-slot `Refined` handoff of API v2.2) with plan `2026-12-06-performance-auto-storage-and-bench-hardening`, both rows `Implemented` |
+| Version | 0.13 (API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 progressive search accepted for WP-4.3; API v2.1 adds the terminal-failure transport; §11 Accepted adds local search history for WP-7.10; §4.3 adds `EngineError::NetworkRoot`, ADR-0052; §12 adds the API v2.2 single-slot `Refined` handoff, plan `2026-12-06-performance-auto-storage-and-bench-hardening`) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 0 — WP-0.2, WP-0.3; Phase 1 — prerequisite for WP-1.2, WP-1.6, and B0 (SPEC-0003 H1); Phase 4 — WP-4.3, and the API prerequisite for WP-7.3–WP-7.5, WP-7.7; Phase 7 — WP-7.10 (search history, §11) |
 | Crates touched | `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-desktop`; v1.1 adds no crate and no shell change; v2 adds session and update types to `seeky-core`, a progressive emission seam to `seeky-search`, session runner and config plumbing to `seeky-engine`, and three shell commands; v2.1 adds `SessionMessage`/`SessionFailure` to `seeky-engine`; §11 adds history types to `seeky-core`, the table and retention to `seeky-store`, the history methods to `seeky-engine`, and six narrow shell commands |
@@ -76,6 +76,13 @@ WP-4.3 now that it is Accepted.
 **Draft** and do not change, supersede, or renumber R1–R49. R36 stays in force
 for search sessions: `search`, `search_with`, and `start_search` still persist
 nothing.
+
+v0.13 adds SPEC-0002-R61–R62 in §12 for API v2.2, the single-slot `Refined`
+handoff of the two-tier live search (plan
+[`2026-12-06-performance-auto-storage-and-bench-hardening`](../plans/2026-12-06-performance-auto-storage-and-bench-hardening/plan.md),
+step S3.1). Those rows are **Open** and do not change, supersede, or renumber
+R1–R60; R61 qualifies R44's cache-privacy rule by reuse, and R62 qualifies
+R28's first-emission rule for the handoff case only.
 
 ## 4. Interfaces
 
@@ -215,7 +222,8 @@ across inference or user-file I/O.
 
 `index.path`, `index.scan`, `index.file`, `index.extract`, `index.chunk`,
 `index.embed`, `index.store`, `watch.batch`, `search`, `search.lexical`,
-`search.filename`, `search.dense`, `search.fuse`, `search.snippets`. Fields are
+`search.filename`, `search.dense`, `search.fuse`, `search.hydrate`,
+`search.snippets`. Fields are
 counts, sizes, durations, IDs, and extension; never content or full paths. No
 subscriber is installed by the engine; the shell installs none in v1, so
 runtime behavior is unchanged.
@@ -317,6 +325,7 @@ behavior. Index and search timings must not be claimed better or worse.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.13 | 2026-12-06 | **API v2.2 single-slot `Refined` handoff (§12, R61–R62)**, plan `2026-12-06-performance-auto-storage-and-bench-hardening` step S1.2 and Wave 3. One bounded, digest-keyed, generation- and store-change-verified record of a delivered `Refined` emission, holding no lease, transaction, worker slot, or plaintext query (R44), so a Tier-2 `start_search` for the same normalised request runs only the `Reranked` stages and emits a single `Reranked` update (R62), which cannot regress a view already at `Refined` and keeps R37's progressive-equals-blocking equality. Both rows are `Open`. §10.6.1 gains the pairing test. |
 | 0.12 | 2026-12-01 | Records only: section 6.1 now names the test that exists for R16 (`config_resolves_explicit_locations`, `inline_filter_is_applied_before_the_first_ranking_stage`, `dense_calibration_precedes_the_ranking`, `highlight_ranges_are_valid_into_the_hit_snippet`, `pending_jobs_replay_after_a_restart`), as `tools/spec-tests` reports them; no requirement text changed. |
 | 0.12 | 2026-11-30 | §4.3 lists `EngineError::NetworkRoot` (maintainer decision D-0147, [ADR-0052](../adr/0052-network-roots-are-refused.md)): `add_root` and `index_path` refuse UNC and device roots before canonicalizing; the shell maps it to a stable code the UI localizes. Additive variant; no requirement ID changes. |
 | 0.11 | 2026-11-30 | **Accepted §11 (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029).** No requirement text changed at acceptance. R50–R60 stay Open for WP-7.10. |
@@ -1404,6 +1413,7 @@ slots SPEC-0010 §7 Q3 asks for, in this canonical order:
 ```rust
 pub enum SearchStage {
     Filename, Lexical, Dense, Fuse,       // v1.1 values and order
+    Hydrate,                              // new: fused-pool hydration (v0.13, S3.2)
     Document, Dedupe, Length,             // new: document layer slots
     Rerank, Reaggregate, Diversify, Snippets,
 }
@@ -1411,8 +1421,10 @@ pub enum SearchStage {
 
 A v2 update's `telemetry` covers only the stages executed in that emission, at
 most once each, in that order; `total_ns` is cumulative from session start.
-Only `Document`, `Dedupe`, `Length`, `Rerank`, `Reaggregate`, and `Diversify`
-are new; the five v1.1 values stay. Both bumps are **declared v1.1 changes**
+Only `Hydrate`, `Document`, `Dedupe`, `Length`, `Rerank`, `Reaggregate`, and
+`Diversify` are new; the five v1.1 values stay. `Hydrate` sits between `Fuse`
+and `Document` because the fused pool is what is hydrated, and it is emitted
+only by a phase that hydrates, so `search_with` never reports it. Both bumps are **declared v1.1 changes**
 (R41): `search_with` still reports `delivery_stage = single`, but its telemetry
 is `schema_version = 2` with the extended stage vocabulary, and every exhaustive
 match in an in-repo consumer is updated in WP-4.3. No hit, score, order, filter,
@@ -1819,6 +1831,7 @@ fixtures, fake models for component failures, and no network.
 | `final_emission_equals_blocking_ranking_pass` | R37 |
 | `final_emission_tie_order_is_total_and_stable` | R37 |
 | `progressive_and_blocking_agree_with_a_fake_model` | R37 |
+| `tier2_rerank_upgrade_reuses_refined_handoff_without_rerunning_retrieval` | R61, R62 (v0.13, §12) |
 | `two_sessions_are_identical` | R38 |
 | `session_emissions_match_the_committed_fixture` | R38 |
 | `timing_decisions_are_reported_not_implicit` | R38 |
@@ -2350,3 +2363,36 @@ log; this draft does not edit that file.
 the history step because WP-7.10's owned migration lands in `schema.rs`. The
 orchestrator should add a SPEC-0006 changelog sentence when the integer is
 known. This draft cannot edit SPEC-0006.
+
+## 12. API v2.2 — single-slot `Refined` handoff (Open)
+
+### 12.1 Problem and goal
+
+The two-tier live search of R28 fires Tier 2 from the desktop after a settle
+delay, as a fresh `start_search` with no `stop_after` cap. Without a handoff,
+that second call re-runs FTS5, the filename scan, the vector scan, hydration,
+dedupe, aggregation, and snippets for a request the same process finished a
+moment earlier, and the UI can fall back from `Refined` to `Instant` while it
+does. Keeping a paused session open instead would hold a generation lease and
+a worker slot across the user's think-time, against R33 and R34.
+
+R61 keeps one bounded record of the finished `Refined` emission, keyed by a
+digest and verified against the generation and the store's change sequence, so
+R62 can serve the upgrade from it without a lease, a transaction, or a second
+retrieval pass. A miss is a full pass: the behaviour of R26–R49 is unchanged
+whenever no record matches.
+
+### 12.2 Requirements (EARS)
+
+| ID | Requirement | Verification | Status |
+|---|---|---|---|
+| SPEC-0002-R61 | When a session's `Refined` emission has been delivered, the engine shall keep at most one process-local handoff record of it, keyed by the SHA-256 digest of the normalised query together with the filter, limit, and ranking-config hashes and bound to the index generation id and store change sequence it was computed on, so that a later `start_search` for the same normalised request is served from it; the record shall hold no plaintext query (R44), no document or passage text, and no user path, shall hold no generation lease, read snapshot, transaction, or worker slot, shall be dropped on a generation change, on any store change, on memory pressure, and on `clear_query_cache`, and a miss shall fall back to a full pass with no error and no change to R26–R49. | integration `tier2_rerank_upgrade_reuses_refined_handoff_without_rerunning_retrieval`; inspection: the record holds a digest, ids, and the computed result only | Implemented |
+| SPEC-0002-R62 | When `start_search` is served from the R61 record, the session shall run only the `Reranked` stages over the retained `Refined` state, reuse each unchanged hit's `Refined` snippet, and emit exactly one update carrying the complete result list with stage `Reranked` and `is_final = true`, followed by one terminal `Finished`; it shall emit no `Instant`, `Hybrid`, or `Refined` update, so a view already showing `Refined` for that request cannot regress, and the emitted hits, scores, and order shall equal the blocking ranking pass over the same inputs (R37). This qualifies R28's `Instant`-first and one-emission-per-budget rules for this case only; R29, R33, R34, R35, and R36 apply unchanged. | integration `tier2_rerank_upgrade_reuses_refined_handoff_without_rerunning_retrieval`; integration `final_emission_equals_blocking_ranking_pass` stays green | Implemented |
+
+### 12.3 Acceptance
+
+The R37 equality suite of §10.6.1 stays green with the record enabled and
+disabled, and every test of R28, R30, and R33 passes unchanged. No new store
+format, persisted file, command, or wire payload is introduced: the record is
+process-local and dies with the process.
+

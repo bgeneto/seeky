@@ -86,6 +86,18 @@ impl DenseQuerySource for NoDenseQuery {
     }
 }
 
+/// Receives the `Refined` state of a pass that ends at that emission.
+///
+/// Two-tier live search keeps at most one such state and runs only the
+/// reranked stage over it when the full pass for the same normalized request
+/// arrives (SPEC-0002-R28). The state owns computed data only, so retaining it
+/// holds no lock, lease, or read transaction (R31), and its key is a digest of
+/// the request — never the plaintext query (R44).
+pub trait RefinedHandoffSink {
+    /// Take one pass's `Refined` state.
+    fn publish(&mut self, state: crate::pipeline::RefinedState);
+}
+
 /// Everything one progressive pass needs beyond [`SearchParameters`].
 pub struct ProgressiveOptions<'a> {
     /// Where each emission goes.
@@ -96,6 +108,9 @@ pub struct ProgressiveOptions<'a> {
     pub stop_after: Option<Emission>,
     /// Monotonic session start, for the budget decisions that are reported.
     pub started: Instant,
+    /// Where a pass that ends at `Refined` publishes its state, when the caller
+    /// keeps one for a later reranked-only pass (SPEC-0002-R28).
+    pub handoff: Option<&'a mut dyn RefinedHandoffSink>,
 }
 
 /// Run one progressive ranking pass.
@@ -135,6 +150,7 @@ pub fn search_progressive(
 /// In progressive mode one record per emission keeps the telemetry of each
 /// update to the stages that emission executed; the blocking path keeps one
 /// flat list in canonical order, exactly as v1.1 reported it.
+#[derive(Clone)]
 pub(crate) struct StageLog {
     enabled: bool,
     progressive: bool,

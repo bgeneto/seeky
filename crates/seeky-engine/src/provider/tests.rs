@@ -127,6 +127,7 @@ fn faster_table() -> MeasurementTable {
                 EnergySample::measured(120),
             ),
         ],
+        ..MeasurementTable::empty()
     }
 }
 
@@ -895,9 +896,11 @@ fn ocr_reloads_when_the_gpu_policy_changes_its_provider() {
     assert_eq!(again.policy, on.policy);
 }
 
-// SPEC-0012-R58: a paused indexer builds no indexing session, not even a CPU
-// one, so a paused embedder holds no accelerator memory while `Auto` has
-// already decided that indexing belongs on the pack.
+// SPEC-0012-R56: a paused indexer keeps a CPU placeholder for `Indexing`, never
+// the accelerator session `Auto` decided on, so a paused embedder holds no
+// accelerator memory. A paused `Query = WebGpu` component is the case the
+// placeholder exists for: its same-provider load would otherwise build the
+// indexing session on the pack.
 #[test]
 fn paused_indexing_builds_no_accelerator_session() {
     let decision = decide(
@@ -919,12 +922,45 @@ fn paused_indexing_builds_no_accelerator_session() {
     );
     assert_eq!(
         decision.session_policies(true),
-        (ProviderPolicy::Explicit(ProviderKind::Cpu), None),
-        "paused, no indexing session is built at all"
+        (
+            ProviderPolicy::Explicit(ProviderKind::Cpu),
+            Some(ProviderPolicy::Explicit(ProviderKind::Cpu))
+        ),
+        "paused, indexing keeps a CPU placeholder and never the pack"
+    );
+
+    // The pack wins the query workload here; paused, only the query session may
+    // be on it, so the split load keeps indexing on the CPU placeholder.
+    let mut pack_query = mixed_webgpu_table();
+    pack_query.records[1].metric = WorkloadMetric::QueryLatency {
+        p50_us: 500,
+        p95_us: 750,
+    };
+    let pack_query_decision = decide(
+        &ProviderSettings::default(),
+        ProviderPolicy::Auto,
+        &profile(vec![discrete_intel()], PowerState::Ac),
+        &measured_webgpu(),
+        &pack_query,
+        GovernorHint::default(),
+        ComponentWorkloads::QueryAndIndexing,
+    );
+    assert_eq!(
+        pack_query_decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::WebGpu),
+        "query stays on the measured pack"
+    );
+    assert_eq!(
+        pack_query_decision.session_policies(true),
+        (
+            ProviderPolicy::Explicit(ProviderKind::WebGpu),
+            Some(ProviderPolicy::Explicit(ProviderKind::Cpu))
+        ),
+        "a paused pack query never drags its indexing session onto the pack"
     );
 }
 
-// SPEC-0012-R58: a speed test run while paused takes effect on resume. The
+// SPEC-0012-R56: a speed test run while paused takes effect on resume. The
 // selection is not hidden by the pause (the diagnostics show the measured
 // winner), and the resumed session carries the measured provider, so no restart
 // is needed.
@@ -949,8 +985,8 @@ fn paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing() {
     assert_eq!(indexing, webgpu(), "the measurement says the pack wins");
     assert_eq!(
         measured.session_policies(true).1,
-        None,
-        "but no indexing session exists while paused"
+        Some(ProviderPolicy::Explicit(ProviderKind::Cpu)),
+        "but the paused indexing session is only a CPU placeholder"
     );
 
     // Resuming asks the same decision for its running policies; this is what the
@@ -1154,6 +1190,7 @@ fn mixed_webgpu_table() -> MeasurementTable {
                 EnergySample::measured(140),
             ),
         ],
+        ..MeasurementTable::empty()
     }
 }
 

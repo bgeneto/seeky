@@ -146,6 +146,24 @@ pub enum PowerState {
     Unknown,
 }
 
+impl PowerState {
+    /// Whether the machine is on battery.
+    #[must_use]
+    pub fn is_battery(self) -> bool {
+        matches!(self, Self::Battery)
+    }
+
+    /// Whether the machine is on mains power, or its source is unknown.
+    ///
+    /// `Unknown` behaves as AC, exactly as the governor's power policy reads it
+    /// (SPEC-0007 §5.8): a platform that exposes no power query must not refuse
+    /// a discrete GPU in `Default` mode forever (SPEC-0012-R9).
+    #[must_use]
+    pub fn is_ac_like(self) -> bool {
+        !self.is_battery()
+    }
+}
+
 /// In-process hardware profile; carries no user path, host name, serial number,
 /// or account identifier (SPEC-0012-R3).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -427,6 +445,40 @@ pub struct WorkloadMeasurement {
     pub capped: bool,
 }
 
+/// The runtime a persisted measurement belongs to (R5, SPEC-0005-R17's tuple).
+///
+/// An ONNX Runtime upgrade or a device change makes every record describe a
+/// runtime this process is not running, so a record from another tuple is not a
+/// measurement of *this* runtime: `Auto` ignores it instead of trusting a stale
+/// number forever. The driver version is not part of this value because one
+/// table serves every provider; [`select_with`] matches it against the current
+/// availability list.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MeasurementEnvironment {
+    /// ONNX Runtime version label, part of the parity tuple.
+    pub ort_version: String,
+    /// Public device fingerprint, part of the same tuple.
+    pub device_fingerprint: String,
+}
+
+impl MeasurementEnvironment {
+    /// The environment one process measures in.
+    #[must_use]
+    pub fn new(ort_version: impl Into<String>, device_fingerprint: impl Into<String>) -> Self {
+        Self {
+            ort_version: ort_version.into(),
+            device_fingerprint: device_fingerprint.into(),
+        }
+    }
+
+    /// Whether `record` was measured in this environment.
+    #[must_use]
+    pub fn matches(&self, record: &WorkloadMeasurement) -> bool {
+        record.ort_version == self.ort_version
+            && record.device_fingerprint == self.device_fingerprint
+    }
+}
+
 /// The persisted measurement table (§4.2, §5.4).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -435,6 +487,13 @@ pub struct MeasurementTable {
     pub schema_version: u16,
     /// One record per measured tuple and workload.
     pub records: Vec<WorkloadMeasurement>,
+    /// The runtime lookup is scoped to (R5); `None` reads every record, which
+    /// is what a table this process did not load in an environment keeps doing.
+    ///
+    /// Never persisted: the file stays bit-identical to what earlier builds
+    /// write, and every earlier file still loads.
+    #[serde(skip)]
+    pub environment: Option<MeasurementEnvironment>,
 }
 
 impl MeasurementTable {
@@ -444,10 +503,26 @@ impl MeasurementTable {
         Self {
             schema_version: MEASUREMENT_SCHEMA_VERSION,
             records: Vec::new(),
+            environment: None,
         }
     }
 
-    /// The record for this tuple and workload, if present and current.
+    /// The table scoped to `environment`: only records measured with that ONNX
+    /// Runtime build, on that device, are its measurements (R5).
+    #[must_use]
+    pub fn in_environment(mut self, environment: MeasurementEnvironment) -> Self {
+        self.environment = Some(environment);
+        self
+    }
+
+    /// The newest record matching this tuple and workload, if present and
+    /// current.
+    ///
+    /// A table scoped with [`Self::in_environment`] only matches records of that
+    /// runtime, so an ORT or device change drops to `NotMeasured` (and CPU)
+    /// instead of returning a stale number forever; `select_with` matches the
+    /// record's driver version against the provider's current one. Of the
+    /// records that match, the newest `measured_at` wins (R5).
     #[must_use]
     pub fn record(
         &self,
@@ -456,13 +531,21 @@ impl MeasurementTable {
         variant_id: &str,
         workload: Workload,
     ) -> Option<&WorkloadMeasurement> {
-        self.records.iter().find(|record| {
-            record.schema_version == MEASUREMENT_SCHEMA_VERSION
-                && record.provider == provider
-                && record.workload == workload
-                && record.model_revision == model_revision
-                && record.variant_id == variant_id
-        })
+        self.records
+            .iter()
+            .filter(|record| {
+                record.schema_version == MEASUREMENT_SCHEMA_VERSION
+                    && record.provider == provider
+                    && record.workload == workload
+                    && record.model_revision == model_revision
+                    && record.variant_id == variant_id
+            })
+            .filter(|record| {
+                self.environment
+                    .as_ref()
+                    .is_none_or(|environment| environment.matches(record))
+            })
+            .max_by_key(|record| record.measured_at_unix_s)
     }
 }
 
@@ -525,14 +608,15 @@ fn power_refused(
 ) -> bool {
     // A discrete GPU under the default governor mode is refused for indexing
     // unless the opt-in pack is installed (the provider is usable), the machine
-    // is on AC power, and the background-indexing switch is on (R9,
-    // ADR-0053 decision 8). Full-speed indexing overrides the rule.
+    // is on mains power or its power source is unknown, and the
+    // background-indexing switch is on (R9, ADR-0053 decision 8). Full-speed
+    // indexing overrides the rule.
     inputs.workload == Workload::Indexing
         && !inputs.governor.allow_discrete_gpu
         && profile_gpu_discrete(provider.id)
         && !(provider.id.kind == ProviderKind::WebGpu
             && provider.state.is_usable()
-            && inputs.power == PowerState::Ac
+            && inputs.power.is_ac_like()
             && inputs.use_gpu_for_background_indexing)
 }
 
@@ -632,6 +716,17 @@ pub fn select_with(
                     refused.push((provider.id, ProviderRefusal::NotMeasured));
                     continue;
                 };
+                // A record measured on another driver describes a runtime this
+                // process is not running, so it is not a measurement of this
+                // tuple either (R5, R48): the driver update drops the provider
+                // to CPU until the next speed test measures the new driver. A
+                // probe that reports no driver keeps the record usable.
+                if provider.driver_version.is_some()
+                    && record.driver_version != provider.driver_version
+                {
+                    refused.push((provider.id, ProviderRefusal::NotMeasured));
+                    continue;
+                }
                 let Some(cpu_record) = cpu_record else {
                     // Without a CPU baseline nothing can be shown faster (R48).
                     refused.push((provider.id, ProviderRefusal::NotMeasured));

@@ -1091,6 +1091,68 @@ fn webgpu_indexing_respects_the_power_policy() {
     );
 }
 
+// SPEC-0012-R9, SPEC-0007 §5.8: an unreadable power source behaves as AC, so a
+// discrete-GPU machine whose platform exposes no power query (Linux) is not
+// refused in `Default` mode under `Auto` forever.
+#[test]
+fn unknown_power_state_permits_discrete_gpu_indexing_in_default_mode() {
+    let webgpu = provider(ProviderKind::WebGpu, 0, ProviderState::Eligible);
+    let fixture = Fixture::new()
+        .with(webgpu.clone())
+        .measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Indexing,
+            indexing_throughput(10.0),
+            EnergySample::unavailable(),
+        ))
+        .measured(measurement(
+            ProviderKind::WebGpu,
+            0,
+            Workload::Indexing,
+            indexing_throughput(1_000.0),
+            EnergySample::unavailable(),
+        ));
+    let select = |power| {
+        select_with(
+            &SelectionInputs {
+                model_revision: REVISION,
+                variant_id: VARIANT,
+                workload: Workload::Indexing,
+                providers: &fixture.providers,
+                measurements: &fixture.table,
+                power,
+                governor: GovernorHint::default(),
+                policy: ProviderPolicy::Auto,
+                use_gpu_for_background_indexing: true,
+                min_improvement: 0.10,
+            },
+            |id| id.kind == ProviderKind::WebGpu,
+        )
+    };
+    assert_eq!(
+        select(PowerState::Unknown).chosen,
+        webgpu.id,
+        "an unknown power source behaves as AC"
+    );
+    assert_eq!(
+        select(PowerState::Ac).chosen,
+        webgpu.id,
+        "mains power keeps the measured pack"
+    );
+    let battery = select(PowerState::Battery);
+    assert_eq!(
+        battery.chosen,
+        ProviderId::cpu(),
+        "battery still refuses the discrete GPU in the default mode"
+    );
+    assert!(
+        battery
+            .refused
+            .contains(&(webgpu.id, ProviderRefusal::PowerPolicy))
+    );
+}
+
 fn every_event() -> Vec<ProviderEvent> {
     let profile = profile(
         PowerState::Ac,
@@ -1222,6 +1284,151 @@ fn measurement_record_is_keyed_by_tuple() {
             .record(npu(), REVISION, VARIANT, Workload::Query)
             .is_none(),
         "a schema change invalidates the record"
+    );
+}
+
+// SPEC-0012-R5: a record is only a measurement of the runtime it was taken in.
+// An ONNX Runtime, device, or driver change therefore drops `Auto` to
+// `NotMeasured` (and CPU) instead of returning a stale number forever, and of
+// the records that still match, the newest wins.
+#[test]
+fn measurement_record_matches_current_ort_driver_and_fingerprint() {
+    let current = MeasurementEnvironment::new("ort-2.0.0-rc.10", "windows-x86_64");
+    let stale_ort = {
+        let mut record = measurement(
+            ProviderKind::WebGpu,
+            0,
+            Workload::Indexing,
+            indexing_throughput(9_000.0),
+            EnergySample::unavailable(),
+        );
+        record.ort_version = "ort-1.20.0".to_string();
+        record
+    };
+    let stale_fingerprint = {
+        let mut record = stale_ort.clone();
+        record.ort_version = current.ort_version.clone();
+        record.device_fingerprint = "linux-x86_64".to_string();
+        record
+    };
+    let older_matching = {
+        let mut record = stale_ort.clone();
+        record.ort_version = current.ort_version.clone();
+        record.device_fingerprint = current.device_fingerprint.clone();
+        record.measured_at_unix_s = 1_700_000_000;
+        record
+    };
+    let newest_matching = {
+        let mut record = older_matching.clone();
+        record.measured_at_unix_s = 1_800_000_000;
+        record
+    };
+    let table = MeasurementTable {
+        schema_version: MEASUREMENT_SCHEMA_VERSION,
+        records: vec![
+            stale_ort,
+            stale_fingerprint,
+            older_matching,
+            newest_matching.clone(),
+        ],
+        ..MeasurementTable::empty()
+    };
+    // Unscoped, the table keeps reading every record: an earlier build's table
+    // still loads and a caller without an environment is unchanged.
+    assert!(
+        table
+            .record(webgpu_id(), REVISION, VARIANT, Workload::Indexing)
+            .is_some(),
+        "an unscoped table reads every record"
+    );
+
+    let scoped = table.clone().in_environment(current.clone());
+    assert_eq!(
+        scoped
+            .record(webgpu_id(), REVISION, VARIANT, Workload::Indexing)
+            .map(|record| record.measured_at_unix_s),
+        Some(1_800_000_000),
+        "the newest record of this runtime wins"
+    );
+    let upgraded = table.clone().in_environment(MeasurementEnvironment::new(
+        "ort-2.0.0-rc.11",
+        current.device_fingerprint.clone(),
+    ));
+    assert!(
+        upgraded
+            .record(webgpu_id(), REVISION, VARIANT, Workload::Indexing)
+            .is_none(),
+        "an ORT update invalidates every record"
+    );
+    // A record is matched per device, so a lookup on the other device never
+    // returns this device's number.
+    let other_device = table.clone().in_environment(MeasurementEnvironment::new(
+        current.ort_version.clone(),
+        "linux-x86_64",
+    ));
+    assert_eq!(
+        other_device
+            .record(webgpu_id(), REVISION, VARIANT, Workload::Indexing)
+            .map(|record| record.device_fingerprint.as_str()),
+        Some("linux-x86_64"),
+        "records are matched per device"
+    );
+
+    // The driver version is matched where the current one is known: the
+    // provider's availability entry. A record from another driver is not a
+    // measurement of this tuple, so the accelerator stays refused.
+    let gpu = provider(ProviderKind::WebGpu, 0, ProviderState::Eligible);
+    let mut stale_driver = newest_matching.clone();
+    stale_driver.provider = gpu.id;
+    stale_driver.driver_version = Some("31.0.100.1000".to_string());
+    let cpu_baseline = measurement(
+        ProviderKind::Cpu,
+        0,
+        Workload::Indexing,
+        indexing_throughput(10.0),
+        EnergySample::unavailable(),
+    );
+    let providers = vec![
+        provider(ProviderKind::Cpu, 0, ProviderState::Measured),
+        gpu.clone(),
+    ];
+    let select = |record: WorkloadMeasurement| {
+        let table = MeasurementTable {
+            schema_version: MEASUREMENT_SCHEMA_VERSION,
+            records: vec![cpu_baseline.clone(), record],
+            ..MeasurementTable::empty()
+        };
+        select_with(
+            &SelectionInputs {
+                model_revision: REVISION,
+                variant_id: VARIANT,
+                workload: Workload::Indexing,
+                providers: &providers,
+                measurements: &table,
+                power: PowerState::Ac,
+                governor: GovernorHint::default(),
+                policy: ProviderPolicy::Auto,
+                use_gpu_for_background_indexing: true,
+                min_improvement: 0.10,
+            },
+            |id| id.kind == ProviderKind::WebGpu,
+        )
+    };
+    let refused = select(stale_driver);
+    assert_eq!(
+        refused.chosen,
+        ProviderId::cpu(),
+        "a record from another driver is not this runtime's measurement"
+    );
+    assert!(
+        refused
+            .refused
+            .contains(&(gpu.id, ProviderRefusal::NotMeasured))
+    );
+    assert_eq!(
+        select(newest_matching).chosen,
+        gpu.id,
+        "the record of the driver in use still selects the pack"
     );
 }
 

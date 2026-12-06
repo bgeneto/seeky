@@ -38,7 +38,7 @@ Template: [`_template.md`](_template.md).
 | [0013](0013-hierarchical-multilingual-retrieval.md) | SOTA multilingual hierarchical retrieval | Accepted |
 | [0014](0014-multilingual-model-backend-policy.md) | Multilingual model and backend policy | Superseded by 0016, 0019 |
 | [0015](0015-engine-first-architecture.md) | Engine-first architecture: UI-independent Rust engine | Accepted |
-| [0016](0016-cpu-first-npu-ready-execution.md) | CPU-first, NPU-ready, GPU-optional execution | Accepted (amended by 0025, 0053) |
+| [0016](0016-cpu-first-npu-ready-execution.md) | CPU-first, NPU-ready, GPU-optional execution | Accepted (amended by 0025, 0053; decision 3 by 0073) |
 | [0017](0017-spec-and-benchmark-driven-development.md) | Spec-Driven + Benchmark-Driven Development | Accepted (decision 1 superseded by 0059) |
 | [0018](0018-lexical-first-availability.md) | Lexical-first availability before model provisioning | Accepted |
 | [0019](0019-single-inference-engine.md) | ONNX Runtime as the single inference engine, with a validation gate | Accepted |
@@ -47,7 +47,7 @@ Template: [`_template.md`](_template.md).
 | [0022](0022-permissive-license-gate.md) | Permissive-license gate for code, models, and data | Accepted (amended by 0053) |
 | [0023](0023-multimodal-ready-engine.md) | Multimodal-ready engine; visual retrieval as an optional, gated pack | Accepted |
 | [0024](0024-source-code-indexing-opt-in.md) | Source-code indexing is opt-in; source files are never opened directly | Accepted |
-| [0025](0025-automatic-provider-opt-in-gpu-tier-full-speed.md) | Automatic provider selection, opt-in GPU quality tier, and full-speed indexing (amends 0016) | Accepted (amended by 0053; decision 1 refined by 0061) |
+| [0025](0025-automatic-provider-opt-in-gpu-tier-full-speed.md) | Automatic provider selection, opt-in GPU quality tier, and full-speed indexing (amends 0016) | Accepted (amended by 0053; decision 1 refined by 0061; item 5 amended by 0073) |
 | [0026](0026-model-verified-evaluation-judgments.md) | Model-verified evaluation judgments (amends 0021) | Accepted (amended by 0028) |
 | [0027](0027-progressive-reranking-budget.md) | Progressive reranking with its own latency budget | Accepted |
 | [0028](0028-hosted-drafting-for-synthetic-corpora.md) | Hosted-model drafting of evaluation data for synthetic corpora (amends 0021, 0026) | Accepted |
@@ -75,11 +75,11 @@ Template: [`_template.md`](_template.md).
 | [0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) | Release 1.0 offers an opt-in NVIDIA CUDA acceleration pack (amends 0016, 0022, 0025, 0038, 0042) | Superseded by 0053 |
 | [0051](0051-progressive-ranking-default.md) | MMR is off in the 1.0 progressive default (supersedes the MMR part of 0048/SPEC-0010; the fusion candidate remains unselected) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0052](0052-network-roots-are-refused.md) | Network (UNC and device) roots are refused | Accepted (maintainer decision, 2026-11-30) |
-| [0053](0053-webgpu-replaces-cuda.md) | WebGPU replaces CUDA as the 1.0 GPU acceleration path (supersedes 0050) | Accepted (maintainer direction, 2026-11-30; decision 10 throughput criterion superseded by 0057; decision 7 refined by 0061) |
+| [0053](0053-webgpu-replaces-cuda.md) | WebGPU replaces CUDA as the 1.0 GPU acceleration path (supersedes 0050) | Accepted (maintainer direction, 2026-11-30; decision 10 throughput criterion superseded by 0057; decision 7 refined by 0061; decisions 1, 8, 9 amended by 0073) |
 | [0054](0054-query-class-weighted-fusion-default.md) | Query-class-weighted RRF (`u0b-cand-b`) as the 1.0 progressive fusion default (supersedes progressive fusion part of 0035/0051) | Accepted (maintainer decision, 2026-12-01) |
 | [0055](0055-strict-boolean-and-phrase-search.md) | Strict Boolean and exact-phrase search (amends SPEC-0010 R14) | Accepted (maintainer decision, 2026-12-01) |
 | [0056](0056-indexing-batch-window-default.md) | Indexing batch window default: 128 passages, 32,768 tokens (by the batch sweep) | Accepted (maintainer-directed, 2026-12-01) |
-| [0057](0057-webgpu-pack-ships-at-measured-ratio.md) | The WebGPU pack ships in 1.0 at the measured 1.65× indexing ratio (supersedes 0053 decision 10's 2.0× criterion) | Accepted (maintainer decision, 2026-12-01) |
+| [0057](0057-webgpu-pack-ships-at-measured-ratio.md) | The WebGPU pack ships in 1.0 at the measured 1.65× indexing ratio (supersedes 0053 decision 10's 2.0× criterion) | Accepted (maintainer decision, 2026-12-01; decision 1's opt-in wording amended by 0073) |
 | [0058](0058-large-document-work-budgets.md) | Large documents use per-format work budgets and bounded partial coverage | Accepted (maintainer decision, 2026-12-03; OCR pass bound and continuation priority superseded in part by 0060) |
 | [0059](0059-plan-driven-change-process.md) | Plan-driven change process (supersedes 0017 decision 1 and 0029 decisions 3 and 6) | Accepted (maintainer decision, 2026-12-04) |
 | [0060](0060-incremental-ocr-passes.md) | An OCR pass ends at a wall-clock budget (supersedes in part 0058 decisions 2 and 7) | Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029) |
@@ -94,5 +94,6 @@ Template: [`_template.md`](_template.md).
 | [0069](0069-defer-structure-chunking-default.md) | Keep the PoC `1200/200` window deployed until the chunking bake-off and smoke gate authorize the switch | Accepted (delegated: llm:deepseek-v4.1-flash@2026-12-05, ADR-0029) |
 | [0070](0070-query-time-high-df-lexical-pruning.md) | Query-time high-DF pruning on unquoted FTS5 `OR` queries (refines 0030) | Accepted (maintainer directive, 2026-12-05) |
 | [0071](0071-memory-footprint-and-pressure-liveness.md) | Dynamic host-RAM memory budget, footprint reduction, escalating relief, and guaranteed indexing liveness (supersedes 0064 decisions 2, 3, 5) | Accepted (maintainer directive, 2026-12-05) |
-| [0072](0072-linux-packages-and-tag-releases.md) | Publish Windows and Linux packages (including RPM) from a tag; macOS leaves the public matrix (amends SPEC-0015 §4.1/R1/R33) | Accepted (maintainer directive, 2026-12-05; site trigger and manual release path amended by [0074](0074-release-site-trigger.md)) |
+| [0072](0072-linux-packages-and-tag-releases.md) | Publish Windows and Linux packages (including RPM) from a tag; macOS leaves the public matrix (amends SPEC-0015 §4.1/R1/R33) | Accepted (maintainer directive, 2026-12-05) |
+| [0073](0073-first-run-webgpu-and-onboarding-calibration.md) | Hardware-conditional WebGPU in first-run provisioning and an onboarding calibration step (amends 0053 decisions 1, 8, 9; 0016 decision 3; 0025 item 5; 0057 decision 1; P1, D1, D2, and 0061 unchanged) | Accepted (delegated: llm:mistral-large-4@revision-unavailable, 2026-12-06, ADR-0029; same-model-family limitation) |
 | [0074](0074-release-site-trigger.md) | Tag releases trigger the site via `workflow_run`; manual releases use a site workflow dispatch (amends 0072 decision 4) | Accepted (maintainer directive, 2026-12-06) |

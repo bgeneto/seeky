@@ -176,8 +176,9 @@ fn unknown_schema_is_refused_without_writes() -> TestResult {
 }
 
 #[test]
-fn older_known_schema_is_quarantined_at_open() -> TestResult {
-    // SPEC-0006-R2/R6 (ADR-0066): a pre-release v10 store is not migrated.
+fn older_known_schema_is_recreated_cleanly_at_open() -> TestResult {
+    // SPEC-0006-R2/R6 (ADR-0066, plan 2026-12-06 D4): a pre-release v10 store
+    // is recreated in place, not migrated and not copied aside.
     let test_dir = TestDir::new()?;
     drop(open(&test_dir)?);
     {
@@ -189,10 +190,10 @@ fn older_known_schema_is_quarantined_at_open() -> TestResult {
     let store = open(&test_dir)?;
     drop(store);
     assert_eq!(user_version(&test_dir), seeky_store::LATEST_SCHEMA_VERSION);
-    let quarantine = std::fs::read_dir(test_dir.data_dir().join("quarantine"))
-        .unwrap()
-        .count();
-    assert_eq!(quarantine, 1);
+    let retired = std::fs::read_dir(test_dir.data_dir().join("quarantine"))
+        .map(std::iter::Iterator::count)
+        .unwrap_or(0);
+    assert_eq!(retired, 0, "a pre-v11 store leaves no retired copy behind");
     let connection = raw(&test_dir);
     let roots: i64 = connection
         .query_row("SELECT COUNT(*) FROM roots", [], |row| row.get(0))

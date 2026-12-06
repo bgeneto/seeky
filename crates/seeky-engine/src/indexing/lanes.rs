@@ -113,6 +113,9 @@ pub struct FileLaneExecutor {
     loaded_embedder: Option<EmbedderSource>,
     /// Stage 2 relief hook: release an idle cross-encoder reranker (ADR-0071).
     release_reranker: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Idle eviction hook: release the reranker once nothing has needed it for
+    /// `RERANKER_IDLE_MS` (SPEC-0007-R59).
+    evict_idle_reranker: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// Stage 3 relief hook: drop an idle cached embedder slot when no query is
     /// active (ADR-0071).
     release_idle_embedder: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
@@ -153,6 +156,7 @@ impl FileLaneExecutor {
             memory: None,
             loaded_embedder: None,
             release_reranker: None,
+            evict_idle_reranker: None,
             release_idle_embedder: None,
             trim_memory: Arc::new(crate::extraction::trim_process_memory),
             ocr_revalidated: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -173,6 +177,20 @@ impl FileLaneExecutor {
         release: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         self.release_reranker = Some(release);
+        self
+    }
+
+    /// Attach the idle reranker eviction hook (SPEC-0007-R59).
+    ///
+    /// Separate from the Stage 2 pressure hook: that one releases a resident
+    /// model because memory is short, this one because nothing has needed it
+    /// for the idle window.
+    #[must_use]
+    pub(crate) fn with_idle_reranker_evictor(
+        mut self,
+        evict: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        self.evict_idle_reranker = Some(evict);
         self
     }
 
@@ -1400,12 +1418,26 @@ impl LaneExecutor for FileLaneExecutor {
         }
     }
 
-    fn on_idle(&self, lane: Lane) {
-        if lane == Lane::Semantic
-            && let Some(ocr) = &self.ocr
-        {
-            ocr.release_if_idle();
+    fn on_idle(&self, lane: Lane) -> bool {
+        // The semantic lane is the one that ticks on every idle poll; the fast
+        // lane's ticks must not double the check (SPEC-0007-R59).
+        if lane != Lane::Semantic {
+            return false;
         }
+        let mut released = false;
+        if let Some(ocr) = &self.ocr {
+            released |= ocr.release_if_idle();
+        }
+        // A query in flight holds its own `Arc` to the model, so eviction would
+        // not interrupt it; it would still make the next pair reload a model the
+        // user is actively using, so the tick waits for the lane to be free
+        // (SPEC-0007-R59).
+        if !self.control.query_active()
+            && let Some(evict) = &self.evict_idle_reranker
+        {
+            released |= evict();
+        }
+        released
     }
 }
 
@@ -2704,6 +2736,7 @@ mod tests {
                         confidence: Some(0.95),
                     }],
                     mean_confidence: Some(0.95),
+                    stage_timings: None,
                 })
             }
         }

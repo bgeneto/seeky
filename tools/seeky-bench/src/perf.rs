@@ -22,20 +22,25 @@ use crate::environment::{self, EvaluationSettings};
 use crate::{Failure, Result};
 use budget::{Eligibility, HostFacts, QuietWindow, TierDeclaration};
 use seeky_engine::{
-    Emission, Engine, EngineEvents, IndexHealth, IndexProgress, QueryEmbeddingProbe, SearchMode,
-    SearchOptions, SearchPoll, SearchRequest, SearchSessionOptions, SessionOutcome,
+    ComponentRole, ComponentStatus, Emission, Engine, EngineEvents, IndexHealth, IndexProgress,
+    QueryEmbeddingProbe, SearchMode, SearchOptions, SearchPoll, SearchRequest,
+    SearchSessionOptions, SearchStage, SessionOutcome, Supersession,
 };
 use seeky_eval::{
     Artifacts, CommitInfo, Decision, DecisionStatus, PerformanceReport, QueryEmbeddingMetrics,
     Report, ReportKind, ReportMetadata, ResourceMetrics, SCHEMA_VERSION, SearchMeasurement,
-    SearchableLatency, Split, TimeToSearchable, ToolInfo,
+    SearchableLatency, Split, StageLatency, TimeToSearchable, ToolInfo,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
-use suites::{Clock, EmbeddingTarget, MonotonicClock, QueryPlan, SearchTarget};
+use suites::{
+    Clock, EmbeddingTarget, MonotonicClock, QueryCacheMode, QueryExecution, QueryPlan,
+    SearchTarget, StageSample,
+};
 
 /// Maximum dev queries in the fixed set (SPEC-0003 section 4.8).
 pub const MAX_QUERIES: usize = 1_000;
@@ -106,8 +111,9 @@ pub fn parse_stage(value: &str) -> Result<Option<Emission>> {
         "instant" => Ok(Some(Emission::Instant)),
         "hybrid" => Ok(Some(Emission::Hybrid)),
         "refined" => Ok(Some(Emission::Refined)),
+        "reranked" => Ok(Some(Emission::Reranked)),
         _ => Err(Failure::usage(
-            "--stage must be single, instant, hybrid, or refined",
+            "--stage must be single, instant, hybrid, refined, or reranked",
         )),
     }
 }
@@ -120,6 +126,26 @@ fn stage_label(stage: Option<Emission>) -> &'static str {
         Some(Emission::Refined) => "refined",
         Some(Emission::Reranked) => "reranked",
     }
+}
+
+/// Refuse a `--stage reranked` run whose ranking configuration disables
+/// reranking (SPEC-0003-R27, SPEC-0010-R4, ADR-0027).
+///
+/// Reranking is opt-in (D-0177), so the delivered default never reaches the
+/// reranked emission, and a run without `--config ranking` cannot either. That
+/// run would spend every query and then report the stage as unavailable, which
+/// hides a configuration mistake behind a metric that looks like a defect in
+/// the pipeline. The refusal is a usage error: the harness validates its inputs
+/// before the engine measures anything.
+fn require_rerank_reachable(stage: Option<Emission>, enabled: bool) -> Result<()> {
+    if stage == Some(Emission::Reranked) && !enabled {
+        return Err(Failure::usage(
+            "--stage reranked needs a ranking configuration with `rerank.enabled: true` \
+             (`--config ranking`): reranking is opt-in, so the default configuration \
+             never reaches the reranked emission",
+        ));
+    }
+    Ok(())
 }
 
 /// Parse a positive integer flag.
@@ -153,6 +179,8 @@ pub struct PerfOptions {
     pub suites: Suites,
     /// Requested search stage.
     pub stage: Option<Emission>,
+    /// Query-embedding cache condition of every search measurement.
+    pub query_cache: QueryCacheMode,
     /// An optional independent indexing corpus and its manifest hash.
     pub interference_corpus: Option<(Corpus, String)>,
     /// Fixed-set repetitions.
@@ -206,33 +234,76 @@ struct EngineTarget<'a> {
 
 impl SearchTarget for EngineTarget<'_> {
     fn run_query(&self, query: &str, clock: &dyn Clock) -> Result<Option<u64>> {
+        Ok(self
+            .run_query_detailed(query, clock)?
+            .map(|execution| execution.finished_ns))
+    }
+
+    /// One progressive pass, measured to the requested emission (or to the
+    /// session's last emission for `--stage single`).
+    ///
+    /// Every stage runs as a progressive session, never the frozen v1
+    /// `Engine::search` path: the session is the only path that reads the run's
+    /// `RankingConfig`, so `--config ranking` measures the variant the run
+    /// records (SPEC-0002-R42/R43, SPEC-0003-R27). Telemetry is on, so the
+    /// execution reports its own per-stage timings instead of the harness
+    /// guessing them.
+    fn run_query_detailed(&self, query: &str, clock: &dyn Clock) -> Result<Option<QueryExecution>> {
         let request = SearchRequest {
             query: query.to_string(),
             limit: None,
-        };
-        let Some(stage) = self.stage else {
-            self.engine.search(&request).map_err(engine_failure)?;
-            return Ok(Some(clock.now_ns()));
         };
         let session = self
             .engine
             .start_search(
                 &request,
                 &SearchSessionOptions {
-                    stop_after: Some(stage),
-                    ..SearchSessionOptions::default()
+                    search: SearchOptions {
+                        telemetry: true,
+                        ..SearchOptions::default()
+                    },
+                    supersession: Supersession::None,
+                    stop_after: self.stage,
                 },
             )
             .map_err(engine_failure)?;
         let mut received = None;
+        let mut stages: Vec<StageSample> = Vec::new();
+        let mut query_embedding_ns = None;
         loop {
             match session.next() {
-                SearchPoll::Update(update) if update.stage == stage => {
-                    received = Some(clock.now_ns());
+                SearchPoll::Update(update) => {
+                    let accepted = self.stage.is_none_or(|stage| update.stage == stage);
+                    // A pass reports the stages each emission executed, so the
+                    // breakdown of one execution sums every emission up to the
+                    // requested one; stages emitted after it are not part of
+                    // the measured latency.
+                    if received.is_none() || accepted {
+                        if let Some(telemetry) = &update.telemetry {
+                            for stage in &telemetry.stages {
+                                add_stage(&mut stages, stage.stage, stage.duration_ns);
+                            }
+                            if query_embedding_ns.is_none() {
+                                query_embedding_ns = telemetry
+                                    .query_embedding
+                                    .as_ref()
+                                    .map(|embedding| embedding.duration_ns);
+                            }
+                        }
+                        if accepted {
+                            received = Some(clock.now_ns());
+                        }
+                    }
                 }
                 SearchPoll::Finished(outcome) => {
                     return match &*outcome {
-                        SessionOutcome::Completed { .. } => Ok(received),
+                        SessionOutcome::Completed { .. } => {
+                            Ok(received.map(|finished_ns| QueryExecution {
+                                finished_ns,
+                                stages,
+                                query_embedding_ns,
+                            }))
+                        }
                         SessionOutcome::Failed { error, .. } => Err(Failure::engine(format!(
                             "performance search failed: {error}"
                         ))),
@@ -242,6 +313,20 @@ impl SearchTarget for EngineTarget<'_> {
                 _ => {}
             }
         }
+    }
+
+    fn evict_query_cache(&self) {
+        self.engine.clear_query_cache();
+    }
+}
+
+/// Add one stage record to a pass's breakdown, summing repeats of the same
+/// stage (a pass that runs `snippets` twice reports one total for it).
+fn add_stage(stages: &mut Vec<StageSample>, stage: SearchStage, duration_ns: u64) {
+    if let Some(existing) = stages.iter_mut().find(|sample| sample.stage == stage) {
+        existing.duration_ns = existing.duration_ns.saturating_add(duration_ns);
+    } else {
+        stages.push(StageSample { stage, duration_ns });
     }
 }
 
@@ -298,11 +383,12 @@ pub(crate) fn run(
     options: &PerfOptions,
     command: &[String],
 ) -> Result<()> {
-    if config.ranking.is_some() {
-        // `perf` measures the frozen search path; a ranking variant is an
-        // `eval` concern and refusing it here avoids a silent mismatch between
-        // the recorded hash and the measured behavior.
-        return Err(Failure::usage("--config ranking is honored by `eval` only"));
+    if config.ranking.is_some() && !config.semantic {
+        // A ranking document without the semantic channel would measure the
+        // frozen lexical path and record a variant it never ran.
+        return Err(Failure::usage(
+            "--config ranking requires a semantic run configuration",
+        ));
     }
     let sidecar = engine::sidecar_path(data_dir);
     if !sidecar.is_file() {
@@ -323,8 +409,18 @@ pub(crate) fn run(
     if let Some((background, hash)) = &options.interference_corpus {
         environment["interference_corpus"] = json!({ "id": background.id, "hash": hash });
     }
+    // A search latency is only comparable when the report names the query-cache
+    // condition it was measured under (warm hits versus cold embeddings).
+    environment["search"] = json!({
+        "query_cache": options.query_cache.as_str(),
+        "stage": stage_label(options.stage),
+    });
 
     let adapter = EngineAdapter::open(data_dir, config)?;
+    require_rerank_reachable(
+        options.stage,
+        adapter.engine().ranking_config().rerank.enabled,
+    )?;
     engine::verify_index(
         adapter.engine(),
         &sidecar,
@@ -375,7 +471,7 @@ pub(crate) fn run(
         stage: options.stage,
     };
     if options.suites.search {
-        let samples = suites::measure_search(&clock, &target, &plan)?;
+        let samples = suites::measure_search_with(&clock, &target, &plan, options.query_cache)?;
         record_latency_samples(
             &mut collected,
             &samples,
@@ -408,6 +504,21 @@ pub(crate) fn run(
                 .chunks,
         );
     }
+    // An installed OCR pack is exercised by the indexing suite (the OCR step
+    // runs during bulk indexing); this suite does not time its pages. Ask the
+    // engine, so the report never claims no pack is installed when one is
+    // (SPEC-0012-R62, SPEC-0009-R14).
+    let ocr_installed = adapter
+        .engine()
+        .component_routing()
+        .into_iter()
+        .any(|entry| {
+            entry.role == ComponentRole::Ocr
+                && matches!(
+                    entry.status,
+                    ComponentStatus::Active | ComponentStatus::Ready
+                )
+        });
     adapter.shutdown()?;
     // R4 (SPEC-0003 section 4.10): walk the data directory only after the
     // store has checkpointed its WAL, and skip the runtime artifact caches.
@@ -474,9 +585,14 @@ pub(crate) fn run(
     } else {
         collected.warn("resources not measured: suite not requested");
     }
+    let ocr_reason = if ocr_installed {
+        "the perf suite does not time OCR pages; run `seeky-bench ocr`"
+    } else {
+        "no OCR pack is installed"
+    };
     for (field, reason) in [
         ("distribution", "no installer package is part of this run"),
-        ("ocr", "no OCR pack is installed"),
+        ("ocr", ocr_reason),
         ("visual", "no visual pack is installed"),
         ("energy", "energy is not measurable by the harness"),
     ] {
@@ -616,14 +732,55 @@ fn record_latency_samples(
         ));
         return Ok(());
     }
+    let stage_latency_ms = stage_latency_breakdown(samples);
+    if stage_latency_ms.is_none() {
+        collected.warn(format!(
+            "search {stage} {condition} stage latencies unavailable: the engine reported no telemetry"
+        ));
+    }
     collected.performance.search.push(SearchMeasurement {
         stage: stage.to_string(),
         condition: condition.to_string(),
         queries: samples.queries,
         repetitions: samples.repetitions,
         latency_ms: stats::latency_metrics(&samples.samples_ms, seed, stats::RESAMPLES)?,
+        stage_latency_ms,
     });
     Ok(())
+}
+
+/// Per-stage p50/p95 of one measured search, keyed by the SPEC-0002 §10.4.4
+/// stage label, with the query embedding as its own `query_embed` row.
+///
+/// `None` when the target reported no telemetry at all: an unavailable value is
+/// null with a warning, never zero.
+fn stage_latency_breakdown(
+    samples: &suites::SearchSamples,
+) -> Option<BTreeMap<String, StageLatency>> {
+    if samples.stages_ms.is_empty() && samples.query_embedding_ms.is_empty() {
+        return None;
+    }
+    let mut breakdown = BTreeMap::new();
+    let mut insert = |label: &str, values: &[f64]| {
+        let mut sorted = values.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        if sorted.is_empty() {
+            return;
+        }
+        breakdown.insert(
+            label.to_string(),
+            StageLatency {
+                samples: sorted.len() as u64,
+                p50: stats::percentile_type7(&sorted, 0.50),
+                p95: stats::percentile_type7(&sorted, 0.95),
+            },
+        );
+    };
+    for (label, values) in &samples.stages_ms {
+        insert(label, values);
+    }
+    insert("query_embed", &samples.query_embedding_ms);
+    Some(breakdown)
 }
 
 fn embedding_suite(
@@ -782,6 +939,7 @@ fn fresh_index_suites(
             plan,
             &options.seed,
             options.stage.map(|_| Emission::Hybrid),
+            options.query_cache,
             config.semantic,
             &progress,
             &workspace.0,
@@ -911,12 +1069,13 @@ fn interference_suite(
     plan: &QueryPlan,
     seed: &str,
     stage: Option<Emission>,
+    cache: QueryCacheMode,
     semantic: bool,
     progress: &ProgressCounter,
     workspace: &Path,
 ) -> Result<()> {
     let target = EngineTarget { engine, stage };
-    let idle = suites::measure_search(clock, &target, plan)?;
+    let idle = suites::measure_search_with(clock, &target, plan, cache)?;
     let mut copies = Vec::new();
     let roots = if let Some(background) = background {
         &background.roots
@@ -951,7 +1110,7 @@ fn interference_suite(
             std::thread::yield_now();
         }
         let active = || !done.load(Ordering::SeqCst);
-        let samples = suites::measure_search_while(clock, &target, plan, &active);
+        let samples = suites::measure_search_while_with(clock, &target, plan, &active, cache);
         engine.cancel_indexing();
         let joined = worker
             .join()
@@ -993,4 +1152,136 @@ fn interference_suite(
         Err(_) => collected.warn("interference_ratio unavailable: idle p95 is 0"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perf_accepts_reranked_stage_and_ranking_config() {
+        // SPEC-0003-R27: `perf` measures the progressive path, so the reranked
+        // stage and a ranking variant are ordinary perf inputs. `single` keeps
+        // working, and an unknown stage still fails before any engine work.
+        assert_eq!(
+            parse_stage("reranked").expect("reranked stage"),
+            Some(Emission::Reranked)
+        );
+        assert_eq!(stage_label(Some(Emission::Reranked)), "reranked");
+        assert_eq!(parse_stage("single").expect("single stage"), None);
+        assert_eq!(stage_label(None), "single");
+        assert!(parse_stage("rerank").is_err());
+        // The query-cache condition is additive to the CLI and defaults to the
+        // v1 warm behavior.
+        assert_eq!(QueryCacheMode::default(), QueryCacheMode::Warm);
+        assert_eq!(
+            QueryCacheMode::parse("cold").expect("cold"),
+            QueryCacheMode::Cold
+        );
+        assert_eq!(
+            QueryCacheMode::parse("warm").expect("warm"),
+            QueryCacheMode::Warm
+        );
+        assert!(QueryCacheMode::parse("lukewarm").is_err());
+    }
+
+    #[test]
+    fn reranked_stage_without_reranking_is_a_usage_error() {
+        // S6.4: `sdc-smoke` with the default configuration reported the stage as
+        // "no results received" after every query, because reranking is opt-in
+        // and the run never enabled it. That reads like a pipeline defect; the
+        // harness must refuse the arm before measuring instead.
+        let refusal = require_rerank_reachable(Some(Emission::Reranked), false)
+            .expect_err("reranking disabled");
+        assert_eq!(refusal.code, 2, "a usage error, not an engine failure");
+        assert!(
+            refusal.message.contains("rerank.enabled"),
+            "the refusal names the field to set: {}",
+            refusal.message
+        );
+        require_rerank_reachable(Some(Emission::Reranked), true).expect("enabled reranking");
+        // Every other stage is measured whether or not reranking is enabled.
+        for stage in [None, Some(Emission::Instant), Some(Emission::Refined)] {
+            require_rerank_reachable(stage, false).expect("stage does not need reranking");
+        }
+    }
+
+    #[test]
+    fn perf_report_includes_per_stage_latency_breakdown() {
+        // SPEC-0003-R27: results.json carries p50/p95 per executed stage, with
+        // the query embedding as its own row; a target without telemetry leaves
+        // the breakdown null with a warning instead of zero.
+        let mut samples = suites::SearchSamples {
+            samples_ms: vec![10.0, 20.0, 30.0],
+            queries: 3,
+            repetitions: 1,
+            missing: 0,
+            stages_ms: BTreeMap::from([
+                ("lexical", vec![1.0, 2.0, 3.0]),
+                ("rerank", vec![1.0, 2.0, 3.0]),
+            ]),
+            query_embedding_ms: vec![4.0, 4.0, 4.0],
+        };
+        let mut collected = Collected {
+            performance: empty_performance("T2"),
+            eligibility: Eligibility::new(
+                budget::Tier::T2,
+                &QuietWindow {
+                    verified: true,
+                    heavy_processes: Vec::new(),
+                },
+                false,
+            ),
+        };
+        record_latency_samples(
+            &mut collected,
+            &samples,
+            Some(Emission::Reranked),
+            "warm_idle",
+            "seeky-eval-v1",
+        )
+        .expect("recorded");
+        let measurement = &collected.performance.search[0];
+        assert_eq!(measurement.stage, "reranked");
+        let breakdown = measurement
+            .stage_latency_ms
+            .as_ref()
+            .expect("stage breakdown");
+        assert_eq!(breakdown["lexical"].samples, 3);
+        assert!((breakdown["lexical"].p50 - 2.0).abs() < 1e-9);
+        assert!((breakdown["rerank"].p95 - 2.9).abs() < 1e-9);
+        assert_eq!(breakdown["query_embed"].samples, 3);
+        assert!((breakdown["query_embed"].p50 - 4.0).abs() < 1e-9);
+
+        // No telemetry at all: null, plus a warning naming the stage/condition.
+        samples.stages_ms.clear();
+        samples.query_embedding_ms.clear();
+        let mut collected = Collected {
+            performance: empty_performance("T2"),
+            eligibility: Eligibility::new(
+                budget::Tier::T2,
+                &QuietWindow {
+                    verified: true,
+                    heavy_processes: Vec::new(),
+                },
+                false,
+            ),
+        };
+        record_latency_samples(
+            &mut collected,
+            &samples,
+            Some(Emission::Instant),
+            "warm_idle",
+            "seeky-eval-v1",
+        )
+        .expect("recorded");
+        assert!(collected.performance.search[0].stage_latency_ms.is_none());
+        assert!(
+            collected
+                .performance
+                .warnings
+                .iter()
+                .any(|warning| warning.starts_with("search instant warm_idle stage latencies"))
+        );
+    }
 }

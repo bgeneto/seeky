@@ -18,6 +18,7 @@ use seeky_core::{
 
 use super::*;
 use crate::ProvisionErrorKind;
+use crate::WEBGPU_HARDWARE_VENDOR;
 use crate::fake::{FakeClock, FakeFreeSpace, FixedJitter, RecordingSleeper, ScriptedTransport};
 use crate::fixture::{content_asset, payload, trusted};
 use crate::selection::TargetProfile;
@@ -314,6 +315,87 @@ fn default_plan_excludes_execution_provider_packs() {
             .chain(plan.already_valid.iter())
             .all(|asset| asset.id != pack.id),
         "the default first-run plan never installs an opt-in EP pack"
+    );
+}
+
+// SPEC-0013-R39-R41, ADR-0073 decision 1: the WebGPU pack is a
+// hardware-conditional companion of the first-run set, and only a profile that
+// reports a supported GPU plans it.
+#[test]
+fn first_run_plan_includes_webgpu_only_when_supported_gpu_present() {
+    let mut harness = Harness::new();
+    let pack = harness.add_webgpu_pack();
+    let provisioner = harness.provisioner();
+
+    // A CPU-only host plans exactly the CPU set: no execution-provider asset,
+    // and the reranker stays opt-in on both hosts.
+    let cpu_plan = harness.plan(&provisioner).expect("the CPU first-run plan");
+    assert!(
+        cpu_plan
+            .to_download
+            .iter()
+            .chain(cpu_plan.already_valid.iter())
+            .all(|asset| asset.id != pack.id),
+        "a CPU-only profile never plans the WebGPU pack"
+    );
+    assert!(
+        cpu_plan
+            .to_download
+            .iter()
+            .all(|asset| asset.class != AssetClass::RerankerModel),
+        "the reranker pack stays opt-in"
+    );
+
+    // The same manifest on a host that reports a supported GPU carries the
+    // pack as a companion asset, and the plan's own byte accounting covers it.
+    let gpu_profile = TargetProfile {
+        hardware_vendors: vec![WEBGPU_HARDWARE_VENDOR.to_owned()],
+        ..harness.profile()
+    };
+    let gpu_plan = provisioner
+        .plan(&harness.verified(), &gpu_profile)
+        .expect("the GPU first-run plan");
+    assert!(
+        gpu_plan.to_download.iter().any(|asset| asset.id == pack.id),
+        "the GPU profile plans the WebGPU pack"
+    );
+    assert!(
+        gpu_plan
+            .to_download
+            .iter()
+            .any(|asset| asset.class == AssetClass::Runtime),
+        "the CPU runtime is still planned alongside the pack"
+    );
+    assert!(
+        gpu_plan
+            .to_download
+            .iter()
+            .all(|asset| asset.class != AssetClass::RerankerModel),
+        "the GPU companion does not pull in the reranker pack"
+    );
+    let expected: u64 = gpu_plan
+        .to_download
+        .iter()
+        .map(|asset| asset.total_bytes().expect("no overflow"))
+        .sum();
+    assert_eq!(gpu_plan.required_bytes, expected);
+    assert!(gpu_plan.required_bytes > cpu_plan.required_bytes);
+
+    // The companion is the WebGPU provider only: another accelerator's pack
+    // stays opt-in even on a host that reports a supported GPU.
+    let mut other = pack.clone();
+    other.id = AssetId("ep/example-npu/1.0-windows-x64".to_owned());
+    other.provider = "example-npu".to_owned();
+    harness.manifest.assets.push(other.clone());
+    let gpu_plan = provisioner
+        .plan(&harness.verified(), &gpu_profile)
+        .expect("the GPU first-run plan");
+    assert!(
+        gpu_plan
+            .to_download
+            .iter()
+            .all(|asset| asset.id != other.id),
+        "a non-WebGPU execution-provider pack is never planned by default"
     );
 }
 

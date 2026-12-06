@@ -92,7 +92,7 @@ impl OrtSparseEncoder {
         }
         let outputs = {
             let mut session = self.session.lock().map_err(|_| poisoned(self.provider()))?;
-            session.run(inputs, &self.io.outputs)?
+            session.run(&inputs, &self.io.outputs)?
         };
         let logits = outputs
             .iter()

@@ -2723,3 +2723,150 @@ fn start_search_enforces_cross_chunk_boolean_exclusion() -> TestResult {
     engine.shutdown()?;
     Ok(())
 }
+
+/// Whether one session's update sequence is the single reranked emission of a
+/// handoff hit (SPEC-0002-R28).
+fn is_single_reranked(updates: &[SearchUpdate]) -> bool {
+    stages(updates) == vec![Emission::Reranked] && updates[0].is_final && updates[0].sequence == 0
+}
+
+/// SPEC-0002-R28, R31, R37, R44: the Tier-2 upgrade of the same normalized
+/// request on the same generation re-runs only the reranked stage.
+///
+/// Tier 1 is the live-search pass capped at `Refined`; the upgrade arrives as
+/// `start_search(..., stop_after: None)`. The engine answers it from its
+/// single-slot handoff, so the store is not queried a second time: the counter
+/// is the number of read snapshots the sessions opened, and it must not move.
+#[test]
+fn tier2_rerank_upgrade_reuses_refined_handoff_without_running_retrieval() -> TestResult {
+    let test_dir = TestDir::new("two-tier-handoff")?;
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("a.txt", NEEDLE),
+            ("b.txt", &format!("{NEEDLE} b")),
+            ("c.txt", &format!("{NEEDLE} c")),
+        ],
+    )?;
+    let mut config = v1_equivalent();
+    config.rerank.enabled = true;
+    engine.set_ranking_config(config)?;
+    let reranker = Arc::new(RecordingReranker::new());
+    engine.set_reranker_for_test(Some(Arc::clone(&reranker) as Arc<dyn CrossEncoderReranker>));
+
+    // Tier 1: the live pass, capped at `Refined`, publishes the handoff.
+    let tier1 = SearchSessionOptions {
+        stop_after: Some(Emission::Refined),
+        ..SearchSessionOptions::default()
+    };
+    let (tier1_updates, tier1_outcome) =
+        drain(&engine.start_search(&request("needle", None), &tier1)?);
+    assert_eq!(
+        stages(&tier1_updates),
+        vec![Emission::Instant, Emission::Hybrid, Emission::Refined]
+    );
+    assert!(tier1_updates.last().expect("tier 1 final").is_final);
+    assert!(matches!(*tier1_outcome, SessionOutcome::Completed { .. }));
+    let reads_after_tier1 = engine.session_store_reads_for_test();
+    assert!(
+        reads_after_tier1 > 0,
+        "tier 1 retrieves and hydrates from the store"
+    );
+    // One short-lived snapshot per phase (S3.3), not one per read: the initial
+    // filter and descriptor snapshot, the two index retrievers' own readers,
+    // and the phase snapshot the hydration shares.
+    assert!(
+        reads_after_tier1 <= 6,
+        "tier 1 opened {reads_after_tier1} read snapshots"
+    );
+    let rerank_calls_after_tier1 = reranker.calls.load(Ordering::SeqCst);
+
+    // Tier 2: the same request with the full budget. Only the reranked stage
+    // runs, and it opens no read snapshot at all.
+    let (tier2_updates, tier2_outcome) =
+        drain(&engine.start_search(&request("needle", None), &interactive())?);
+    assert!(
+        is_single_reranked(&tier2_updates),
+        "the upgrade emits exactly one final Reranked update: {:?}",
+        stages(&tier2_updates)
+    );
+    assert!(matches!(*tier2_outcome, SessionOutcome::Completed { .. }));
+    assert_eq!(
+        engine.session_store_reads_for_test(),
+        reads_after_tier1,
+        "the upgrade re-ran no retrieval, hydration, dedupe, or aggregation"
+    );
+    assert_eq!(
+        reranker.calls.load(Ordering::SeqCst),
+        rerank_calls_after_tier1 + 1,
+        "the upgrade is the reranker pass, not a second retrieval pass"
+    );
+
+    // The handoff was consumed, so the next request is a full pass from
+    // scratch: its final list must equal the upgrade's (R37).
+    let (full_updates, _) = drain(&engine.start_search(&request("needle", None), &interactive())?);
+    assert!(
+        engine.session_store_reads_for_test() > reads_after_tier1,
+        "a handoff miss falls back to a full pass"
+    );
+    let final_keys = |updates: &[SearchUpdate]| -> Vec<String> {
+        updates
+            .last()
+            .expect("final update")
+            .response
+            .hits
+            .iter()
+            .map(hit_key)
+            .collect()
+    };
+    assert_eq!(
+        final_keys(&tier2_updates),
+        final_keys(&full_updates),
+        "the handoff rerank equals the blocking full pass (R37)"
+    );
+    assert_eq!(
+        tier2_updates
+            .last()
+            .expect("tier 2 final")
+            .response
+            .hits
+            .len(),
+        full_updates.last().expect("full final").response.hits.len()
+    );
+
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// S3.3: one short-lived read snapshot per emission phase.
+///
+/// With the shipped ranking configuration (document layer, dedupe, and
+/// diversity enabled) a query reads the store for retrieval, hydration, digest
+/// lookups, vectors, and frequencies; they share the phase snapshot instead of
+/// opening a WAL transaction each.
+#[test]
+fn progressive_pass_bounds_store_snapshots_per_emission_phase() -> TestResult {
+    let test_dir = TestDir::new("phase-snapshots")?;
+    let (engine, _root) = corpus(
+        &test_dir,
+        &[
+            ("a.txt", NEEDLE),
+            ("b.txt", &format!("{NEEDLE} b")),
+            ("c.txt", &format!("{NEEDLE} c")),
+            ("d.txt", &format!("{NEEDLE} d")),
+        ],
+    )?;
+    let (updates, _outcome) =
+        drain(&engine.start_search(&request("needle", None), &interactive())?);
+    assert!(!updates.is_empty());
+    let reads = engine.session_store_reads_for_test();
+    // The initial filter and descriptor read, the two index retrievers, the
+    // dense capability probe, and one phase snapshot for every hydration,
+    // digest, vector, and frequency read of the pass.
+    assert!(
+        (1..=6).contains(&reads),
+        "the pass opened {reads} read snapshots"
+    );
+    engine.shutdown()?;
+    Ok(())
+}

@@ -68,7 +68,8 @@ pub struct StorageReport {
     pub database_bytes: u64,
     /// `seeky.db-wal` size when present.
     pub wal_bytes: u64,
-    /// Bytes held by the embedding cache (inside SQLite as built).
+    /// Bytes held by the embedding cache; part of `database_bytes` as built,
+    /// reported separately and never counted twice.
     pub cache_bytes: u64,
     /// One entry per index instance.
     pub index_instances: Vec<InstanceStorage>,
@@ -77,12 +78,15 @@ pub struct StorageReport {
 }
 
 impl StorageReport {
-    /// Total of every reported component.
+    /// Actual on-disk bytes of the store.
+    ///
+    /// The embedding cache lives inside `seeky.db` as built, so `cache_bytes` is
+    /// a breakdown of `database_bytes` and never added again; only the external
+    /// index instances hold bytes of their own (SPEC-0006-R14).
     #[must_use]
     pub fn total_bytes(&self) -> u64 {
         self.database_bytes
             .saturating_add(self.wal_bytes)
-            .saturating_add(self.cache_bytes)
             .saturating_add(
                 self.index_instances
                     .iter()
@@ -263,4 +267,91 @@ fn recipe_key_of(conn: &Connection, generation: Option<GenerationId>) -> Result<
     )
     .optional()
     .map_err(sqlite_to_store_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_report_total_bytes_does_not_double_count_embedding_cache() {
+        // SPEC-0006-R14: `cache_bytes` is a slice of `database_bytes`, so the
+        // total is the database, its WAL, and the external components only.
+        let report = StorageReport {
+            database_bytes: 81_920,
+            wal_bytes: 4_096,
+            cache_bytes: 24_576,
+            index_instances: vec![
+                InstanceStorage {
+                    instance_id: 1,
+                    kind: IndexKind::Lexical,
+                    external: false,
+                    bytes: 0,
+                },
+                InstanceStorage {
+                    instance_id: 2,
+                    kind: IndexKind::Vector,
+                    external: true,
+                    bytes: 16_384,
+                },
+            ],
+            generations: Vec::new(),
+        };
+        assert_eq!(
+            report.total_bytes(),
+            81_920 + 4_096 + 16_384,
+            "the cache slice is counted once, inside the database"
+        );
+    }
+
+    #[test]
+    fn storage_report_categories_sum_to_the_total() {
+        // SPEC-0006-R52: the reported categories add up to the total, and the
+        // cache slice is a part of the database rather than a fourth category.
+        let report = StorageReport {
+            database_bytes: 65_536,
+            wal_bytes: 8_192,
+            cache_bytes: 32_768,
+            index_instances: vec![
+                InstanceStorage {
+                    instance_id: 1,
+                    kind: IndexKind::Lexical,
+                    external: false,
+                    bytes: 0,
+                },
+                InstanceStorage {
+                    instance_id: 2,
+                    kind: IndexKind::Vector,
+                    external: true,
+                    bytes: 40_960,
+                },
+                InstanceStorage {
+                    instance_id: 3,
+                    kind: IndexKind::Vector,
+                    external: true,
+                    bytes: 1_024,
+                },
+            ],
+            generations: Vec::new(),
+        };
+        let components: u64 = report
+            .index_instances
+            .iter()
+            .map(|instance| instance.bytes)
+            .sum();
+        assert_eq!(
+            report.total_bytes(),
+            report.database_bytes + report.wal_bytes + components,
+            "every reported category is counted, and only once"
+        );
+        assert!(
+            report.cache_bytes <= report.database_bytes,
+            "the cache slice is inside the database figure"
+        );
+        assert_ne!(
+            report.total_bytes(),
+            report.database_bytes + report.wal_bytes + components + report.cache_bytes,
+            "the cache is not a category of its own"
+        );
+    }
 }

@@ -220,6 +220,7 @@ mod tests {
                     },
                 ],
                 mean_confidence: Some(0.8),
+                stage_timings: None,
             })
         }
     }

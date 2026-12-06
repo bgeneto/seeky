@@ -1396,59 +1396,110 @@ struct PassageRow {
     locator: Option<String>,
 }
 
-/// Hydrate passages, preserving the caller's order.
-pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<ChunkContext>> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let sql = format!(
+/// Fixed `IN`-list sizes of the hydration query.
+///
+/// One prepared statement per bucket is compiled and cached on the connection,
+/// instead of compiling a fresh `WHERE p.id IN (?, ?, ...)` for every call: the
+/// statement text no longer varies with the number of passages hydrated.
+const HYDRATE_BUCKETS: [usize; 3] = [16, 64, 256];
+
+/// The hydration `SELECT` of each bucket, built once per process.
+fn hydration_statements() -> &'static [String; HYDRATE_BUCKETS.len()] {
+    static STATEMENTS: std::sync::OnceLock<[String; HYDRATE_BUCKETS.len()]> =
+        std::sync::OnceLock::new();
+    STATEMENTS.get_or_init(|| HYDRATE_BUCKETS.map(hydration_select))
+}
+
+/// The hydration `SELECT` with exactly `bucket` placeholders.
+///
+/// The OCR state is a `LEFT JOIN` on the `ocr_files` primary key — at most one
+/// row per file — instead of two correlated `EXISTS` subqueries evaluated per
+/// passage row. The per-file reason precedence is unchanged: a fully OCRed file
+/// reports no partial reason, an incomplete extraction reports its coverage
+/// reason, and a page-budget OCR pass reports `ocr_page_budget`.
+fn hydration_select(bucket: usize) -> String {
+    let placeholders = vec!["?"; bucket].join(",");
+    format!(
         "SELECT p.id, f.doc_id, f.title, f.path, f.ext, p.text_zstd, p.page,
                 p.start_offset, p.end_offset, f.size, f.modified_ns,
                 CASE
-                  WHEN EXISTS(SELECT 1 FROM ocr_files o
-                              WHERE o.file_id = f.id AND o.outcome = 'ocred')
-                    THEN NULL
+                  WHEN o.outcome = 'ocred' THEN NULL
                   WHEN COALESCE(fc.complete, 1) = 0 THEN COALESCE(fc.reason, 'hard_skip')
-                  WHEN EXISTS(SELECT 1 FROM ocr_files o
-                              WHERE o.file_id = f.id AND o.outcome = 'partial_ocred')
-                    THEN 'ocr_page_budget'
+                  WHEN o.outcome = 'partial_ocred' THEN 'ocr_page_budget'
                 END,
                 p.locator
          FROM passages p
          JOIN files f ON f.id = p.file_id
          LEFT JOIN file_coverage fc ON fc.file_id = f.id
+         LEFT JOIN ocr_files o ON o.file_id = f.id
          WHERE p.id IN ({placeholders})"
-    );
-    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-    let parameters: Vec<&dyn rusqlite::ToSql> =
-        ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
-    let rows: Vec<PassageRow> = statement
-        .query_map(parameters.as_slice(), |row| {
-            let partial_reason = row
-                .get::<_, Option<String>>(11)?
-                .as_deref()
-                .and_then(PartialReason::parse);
-            Ok(PassageRow {
-                chunk_id: row.get(0)?,
-                doc_id: row.get(1)?,
-                title: row.get(2)?,
-                path: row.get(3)?,
-                ext: row.get(4)?,
-                text_zstd: row.get(5)?,
-                page: row.get(6)?,
-                start: row.get(7)?,
-                end: row.get(8)?,
-                size: row.get(9)?,
-                modified_ns: row.get(10)?,
-                partial: partial_reason.is_some(),
-                partial_reason,
-                locator: row.get(12)?,
-            })
-        })
-        .map_err(sqlite_to_store_error)?
-        .collect::<rusqlite::Result<Vec<_>>>()
+    )
+}
+
+/// The smallest bucket that holds `len` ids; a larger request is chunked.
+fn hydrate_bucket(len: usize) -> usize {
+    HYDRATE_BUCKETS
+        .iter()
+        .copied()
+        .find(|bucket| *bucket >= len)
+        .unwrap_or(HYDRATE_BUCKETS[HYDRATE_BUCKETS.len() - 1])
+}
+
+/// One joined passage row of the hydration query.
+fn passage_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PassageRow> {
+    let partial_reason = row
+        .get::<_, Option<String>>(11)?
+        .as_deref()
+        .and_then(PartialReason::parse);
+    Ok(PassageRow {
+        chunk_id: row.get(0)?,
+        doc_id: row.get(1)?,
+        title: row.get(2)?,
+        path: row.get(3)?,
+        ext: row.get(4)?,
+        text_zstd: row.get(5)?,
+        page: row.get(6)?,
+        start: row.get(7)?,
+        end: row.get(8)?,
+        size: row.get(9)?,
+        modified_ns: row.get(10)?,
+        partial: partial_reason.is_some(),
+        partial_reason,
+        locator: row.get(12)?,
+    })
+}
+
+/// Hydrate passages, preserving the caller's order.
+pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<ChunkContext>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bucket = hydrate_bucket(ids.len());
+    let statements = hydration_statements();
+    let index = HYDRATE_BUCKETS
+        .iter()
+        .position(|size| *size == bucket)
+        .unwrap_or(0);
+    let mut statement = conn
+        .prepare_cached(&statements[index])
         .map_err(sqlite_to_store_error)?;
+    let mut rows: Vec<PassageRow> = Vec::with_capacity(ids.len());
+    // A short window pads its `IN` list with `-1`, which never matches a rowid,
+    // so the statement arity stays fixed across calls.
+    let mut padded: Vec<i64> = Vec::with_capacity(bucket);
+    for window in ids.chunks(bucket) {
+        padded.clear();
+        padded.extend_from_slice(window);
+        padded.resize(bucket, -1);
+        let parameters: Vec<&dyn rusqlite::ToSql> =
+            padded.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        let found = statement
+            .query_map(parameters.as_slice(), passage_row)
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?;
+        rows.extend(found);
+    }
     let mut result = Vec::with_capacity(rows.len());
     for row in rows {
         result.push(ChunkContext {
@@ -2433,8 +2484,251 @@ pub(crate) fn rebuild_targets(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::stitch_document;
+    use super::{
+        HYDRATE_BUCKETS, chunk_contexts, hydrate_bucket, hydration_select, hydration_statements,
+        stitch_document,
+    };
     use proptest::prelude::*;
+    use rusqlite::Connection;
+    use seeky_core::PartialReason;
+
+    /// The pre-optimization hydration query: two correlated `EXISTS`
+    /// subqueries per passage row. It stays here as the reference the
+    /// `LEFT JOIN` form must keep matching.
+    fn correlated_reference(connection: &Connection, ids: &[i64]) -> Vec<(bool, Option<String>)> {
+        let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT
+                CASE
+                  WHEN EXISTS(SELECT 1 FROM ocr_files o
+                              WHERE o.file_id = f.id AND o.outcome = 'ocred')
+                    THEN NULL
+                  WHEN COALESCE(fc.complete, 1) = 0 THEN COALESCE(fc.reason, 'hard_skip')
+                  WHEN EXISTS(SELECT 1 FROM ocr_files o
+                              WHERE o.file_id = f.id AND o.outcome = 'partial_ocred')
+                    THEN 'ocr_page_budget'
+                END
+             FROM passages p
+             JOIN files f ON f.id = p.file_id
+             LEFT JOIN file_coverage fc ON fc.file_id = f.id
+             WHERE p.id IN ({placeholders})"
+        );
+        let mut statement = connection.prepare(&sql).expect("reference statement");
+        let parameters: Vec<&dyn rusqlite::ToSql> =
+            ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        let mut rows: Vec<(bool, Option<String>)> = statement
+            .query_map(parameters.as_slice(), |row| {
+                let reason: Option<String> = row.get(0)?;
+                Ok((reason.is_some(), reason))
+            })
+            .expect("reference query")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("reference rows");
+        rows.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+        rows
+    }
+
+    /// An in-memory schema with a file per OCR/coverage case.
+    ///
+    /// File 1 has no `ocr_files` row and no coverage row (the `COALESCE`
+    /// default); file 2 was fully OCRed; file 3 was extracted with a coverage
+    /// reason; file 4 is partial with an OCR page budget; file 5 is fully OCRed
+    /// *and* its extraction is incomplete, where OCR wins.
+    fn hydration_fixture() -> Connection {
+        let mut connection = Connection::open_in_memory().expect("in-memory sqlite");
+        crate::schema::create_latest_schema(&mut connection, &crate::BackendDefaults::default())
+            .expect("schema");
+        connection
+            .execute(
+                "INSERT INTO roots(id, path, created_at, watch_enabled)
+                 VALUES ('root-1', '/corpus', 0, 0)",
+                [],
+            )
+            .expect("root");
+        for file in 1..=5 {
+            connection
+                .execute(
+                    "INSERT INTO files(
+                       id, doc_id, root_id, rel_path, path, title, ext, size, modified,
+                       modified_ns, status, indexed_at
+                     ) VALUES (?1, ?2, 'root-1', ?3, ?4, ?5, 'pdf', 10, 0, 0, 'indexed', 0)",
+                    rusqlite::params![
+                        file,
+                        format!("doc-{file}"),
+                        format!("f{file}.pdf"),
+                        format!("/corpus/f{file}.pdf"),
+                        format!("f{file}")
+                    ],
+                )
+                .expect("file");
+            connection
+                .execute(
+                    "INSERT INTO passages(
+                       id, file_id, chunking_id, ordinal, text_zstd, start_offset, end_offset
+                     ) VALUES (?1, ?1, 1, 0, ?2, 0, 5)",
+                    rusqlite::params![
+                        file,
+                        crate::codec::compress_passage("alpha").expect("compress")
+                    ],
+                )
+                .expect("passage");
+        }
+        let ocr = |file: i64, outcome: &str| {
+            connection
+                .execute(
+                    "INSERT INTO ocr_files(
+                       file_id, engine_id, engine_revision, preprocessing_version,
+                       outcome, pages_total, pages_ocred, updated_at
+                     ) VALUES (?1, 'fake-ocr', 'r1', 1, ?2, 3, 1, 0)",
+                    rusqlite::params![file, outcome],
+                )
+                .expect("ocr row");
+        };
+        ocr(2, "ocred");
+        ocr(4, "partial_ocred");
+        ocr(5, "ocred");
+        for (file, complete, reason) in [
+            (3_i64, 0_i64, Some("page_budget")),
+            (5, 0, Some("page_budget")),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO file_coverage(
+                       file_id, complete, reason, updated_at
+                     ) VALUES (?1, ?2, ?3, 0)",
+                    rusqlite::params![file, complete, reason],
+                )
+                .expect("coverage");
+        }
+        connection
+    }
+
+    /// SPEC-0006-R55 (microbenchmark): the hydration statement count is bounded
+    /// by the fixed bucket set and never grows with the row count.
+    ///
+    /// This is a count, not a timing: a row-count-dependent statement count is
+    /// the defect R55 removes, so the invariant is asserted directly.
+    #[test]
+    fn chunk_contexts_batch_statement_count() {
+        let statements = hydration_statements();
+        assert_eq!(
+            statements.len(),
+            HYDRATE_BUCKETS.len(),
+            "one cached statement per bucket, built once per process"
+        );
+        for (statement, bucket) in statements.iter().zip(HYDRATE_BUCKETS) {
+            assert_eq!(
+                statement.matches('?').count(),
+                bucket,
+                "a bucket statement has exactly its arity in placeholders"
+            );
+        }
+        // Any id count needs exactly one of those statements, whatever it is.
+        for ids in [
+            0_usize, 1, 15, 16, 17, 63, 64, 65, 255, 256, 257, 5_000, 100_000,
+        ] {
+            let bucket = hydrate_bucket(ids);
+            assert!(
+                HYDRATE_BUCKETS.contains(&bucket),
+                "{ids} ids must map onto a fixed bucket, got {bucket}"
+            );
+            assert_eq!(
+                HYDRATE_BUCKETS
+                    .iter()
+                    .filter(|size| **size == bucket)
+                    .count(),
+                1,
+                "exactly one statement serves {ids} ids"
+            );
+        }
+        // The largest bucket is the ceiling: a bigger request pages through it.
+        assert_eq!(
+            hydrate_bucket(usize::MAX),
+            HYDRATE_BUCKETS[HYDRATE_BUCKETS.len() - 1]
+        );
+    }
+
+    /// SPEC-0002-R31 hydration: the `LEFT JOIN` form reports exactly the
+    /// partial status of the correlated-`EXISTS` query, for files with no OCR
+    /// row, a full OCR pass, a coverage reason, and a partial OCR pass.
+    #[test]
+    fn chunk_contexts_matches_ocr_partial_status_without_correlated_subqueries() {
+        let connection = hydration_fixture();
+        let ids = [1_i64, 2, 3, 4, 5];
+        let contexts = chunk_contexts(&connection, &ids).expect("hydration");
+        assert_eq!(
+            contexts.len(),
+            ids.len(),
+            "every requested passage is hydrated"
+        );
+        let actual: Vec<(bool, Option<String>)> = contexts
+            .iter()
+            .map(|context| {
+                (
+                    context.partial,
+                    context
+                        .partial_reason
+                        .map(|reason| reason.label().to_string()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                // no OCR row, no coverage row: complete.
+                (false, None),
+                // fully OCRed: complete.
+                (false, None),
+                // extraction coverage reason.
+                (true, Some("page_budget".to_string())),
+                // OCR page budget.
+                (true, Some(PartialReason::OcrPageBudget.label().to_string())),
+                // fully OCRed wins over the incomplete extraction.
+                (false, None),
+            ]
+        );
+        // The pre-optimization shape agrees once both lists are sorted.
+        let mut reference = correlated_reference(&connection, &ids);
+        let mut expected = actual;
+        reference.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+        expected.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+        assert_eq!(reference, expected);
+
+        // The statement itself no longer carries a correlated `EXISTS`.
+        let sql = hydration_select(16);
+        assert!(
+            sql.contains("LEFT JOIN ocr_files"),
+            "the OCR state is a join: {sql}"
+        );
+        assert!(
+            !sql.contains("EXISTS(SELECT 1 FROM ocr_files"),
+            "no correlated OCR subquery remains: {sql}"
+        );
+    }
+
+    /// Hydration keeps the caller's order, hydrates a short request from a
+    /// fixed-arity statement, and hydrates nothing from no ids.
+    #[test]
+    fn chunk_contexts_preserves_order_across_buckets() {
+        let connection = hydration_fixture();
+        let ids: Vec<i64> = vec![5, 2, 4, 1, 3];
+        let contexts = chunk_contexts(&connection, &ids).expect("hydration");
+        assert_eq!(
+            contexts
+                .iter()
+                .map(|context| context.chunk_id)
+                .collect::<Vec<_>>(),
+            ids
+        );
+        let single = chunk_contexts(&connection, &[5]).expect("hydration");
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].chunk_id, 5);
+        assert!(
+            chunk_contexts(&connection, &[])
+                .expect("hydration")
+                .is_empty()
+        );
+    }
 
     #[test]
     fn document_preview_reconstructs_overlapping_passages_without_file_contents() {

@@ -1,6 +1,6 @@
 # ADR-0057 — The WebGPU pack ships in 1.0 at the measured 1.65× indexing ratio
 
-- **Status:** Accepted (maintainer decision, 2026-12-01)
+- **Status:** Accepted (maintainer decision, 2026-12-01); decision 1's "opt-in exactly as ADR-0053 decisions 3, 7, and 8 describe" amended by [ADR-0073](0073-first-run-webgpu-and-onboarding-calibration.md) (the first-run plan carries the pack on a capable host)
 - **Date:** 2026-12-01
 - **Supersedes:** [ADR-0053](0053-webgpu-replaces-cuda.md) decision 10, the
   indexing-throughput criterion only (≥ 2.0× T2 CPU). Every other part of

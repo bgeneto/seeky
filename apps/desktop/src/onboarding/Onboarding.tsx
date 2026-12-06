@@ -1,14 +1,23 @@
 // The first-run welcome tour: what Seeky is, how to search, one download with
-// one progress bar, and the first folder. It is a modal the user can close at
-// any step; closing never stops a running download, and search keeps working
-// underneath (ADR-0018). Every string comes from the en/pt catalogs.
+// one progress bar, the hardware calibration the engine offers on a machine
+// with a supported GPU, and the first folder. It is a modal the user can close
+// at any step; closing never stops a running download or the speed check, and
+// search keeps working underneath (ADR-0018, ADR-0073). Every string comes from
+// the en/pt catalogs.
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { ProviderBenchmarkReport } from "../api/types.ts";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider";
+import type { MessageKey } from "../i18n/messages.ts";
 import { DownloadProgress } from "../provisioning/DownloadProgress.tsx";
+import type {
+  BenchmarkComponentChip,
+  BenchmarkRoutingLine,
+} from "../settings/providers.ts";
 import {
-  ONBOARDING_STEPS,
   SEARCH_TIPS,
+  calibrateView,
+  onboardingSteps,
   type DownloadView,
   type OnboardingStep,
 } from "./onboarding.ts";
@@ -20,6 +29,16 @@ export type OnboardingProps = {
   /** False when this build cannot plan the download; the step says so. */
   downloadAvailable: boolean;
   folderCount: number;
+  /** Whether this host gets the hardware calibrate step (ADR-0073). */
+  calibrate: boolean;
+  /** The quick CPU-vs-GPU check the calibrate step runs and shows. */
+  benchmark: {
+    running: boolean;
+    report: ProviderBenchmarkReport | null;
+    error: MessageKey | null;
+  };
+  /** Start the speed check; Skip, Back, Next, and Close stay available. */
+  onCalibrate(): void;
   onDownload(): void;
   onAddFolder(): void;
   /** Close the tour; it does not open by itself again. */
@@ -31,6 +50,9 @@ export function Onboarding({
   download,
   downloadAvailable,
   folderCount,
+  calibrate,
+  benchmark,
+  onCalibrate,
   onDownload,
   onAddFolder,
   onClose,
@@ -40,8 +62,27 @@ export function Onboarding({
   const [step, setStep] = useState<OnboardingStep>(initialStep);
   const dialogRef = useRef<HTMLDivElement>(null);
   const nextRef = useRef<HTMLButtonElement>(null);
-  const index = ONBOARDING_STEPS.indexOf(step);
-  const last = index === ONBOARDING_STEPS.length - 1;
+  // The steps of this host's tour: `calibrate` only when it can calibrate
+  // (ADR-0073), so a CPU-only machine walks four steps, not five.
+  const steps = onboardingSteps(calibrate);
+  const index = Math.max(0, steps.indexOf(step));
+  const last = index === steps.length - 1;
+  // D3: the check starts by itself on entering, once. Skip, Back, Next, and
+  // Close stay available the whole time, so the tour never blocks (ADR-0018).
+  const [benchmarkStarted, setBenchmarkStarted] = useState(false);
+  const calibrateState = calibrateView({
+    step: steps[index],
+    downloadReady: download.ready,
+    started: benchmarkStarted,
+    running: benchmark.running,
+    report: benchmark.report,
+    error: benchmark.error,
+  });
+  useEffect(() => {
+    if (!calibrateState.start) return;
+    setBenchmarkStarted(true);
+    onCalibrate();
+  }, [calibrateState.start, onCalibrate]);
 
   // Each step lands on its forward action, so Enter walks the tour.
   useEffect(() => {
@@ -74,11 +115,59 @@ export function Onboarding({
       onClose();
       return;
     }
-    setStep(ONBOARDING_STEPS[index + 1]);
+    setStep(steps[index + 1]);
   }
 
   function back() {
-    if (index > 0) setStep(ONBOARDING_STEPS[index - 1]);
+    if (index > 0) setStep(steps[index - 1]);
+  }
+
+  /**
+   * Skip (use CPU): advance without measuring. Nothing is written, so `Auto`
+   * keeps its choice and Settings can still run the check later (P1).
+   */
+  function skipCalibration() {
+    setStep(steps[index + 1]);
+  }
+
+  /** The per-role line, formatted exactly as the Settings speed test does. */
+  function routingLineText(line: BenchmarkRoutingLine): string {
+    const role = t(line.roleKey);
+    const speed =
+      line.speedChip === null ? "" : ` · ${chipText(line.speedChip)}`;
+    if (line.target !== null) {
+      return (
+        (line.modelId !== null
+          ? t("settings.benchmark.routingActive", {
+              role,
+              model: line.modelId,
+              target: line.target,
+            })
+          : t("settings.benchmark.routingActiveNoModel", {
+              role,
+              target: line.target,
+            })) + speed
+      );
+    }
+    return (
+      (line.modelId !== null
+        ? t("settings.benchmark.routingInactive", {
+            role,
+            model: line.modelId,
+            status: t(line.statusKey),
+          })
+        : t("settings.benchmark.routingInactiveNoModel", {
+            role,
+            status: t(line.statusKey),
+          })) + speed
+    );
+  }
+
+  function chipText(chip: BenchmarkComponentChip): string {
+    const name = t(chip.nameKey);
+    return chip.pct !== undefined
+      ? t(chip.statusKey, { name, pct: chip.pct })
+      : t(chip.statusKey, { name });
   }
 
   return (
@@ -209,6 +298,57 @@ export function Onboarding({
           </div>
         )}
 
+        {step === "calibrate" && (
+          <div className="onboarding-body">
+            <h2 id="onboarding-title">{t("search.tour.calibrate.title")}</h2>
+            <p className="onboarding-lead">{t("search.tour.calibrate.body")}</p>
+            {calibrateState.phase === "blocked" && (
+              <p className="muted">{t("search.tour.calibrate.waiting")}</p>
+            )}
+            {calibrateState.phase === "starting" && (
+              <p className="muted">{t("search.tour.calibrate.starting")}</p>
+            )}
+            {calibrateState.phase === "running" && (
+              <p className="calibrate-progress" role="status">
+                <span className="spinner" aria-hidden="true" />
+                {t("settings.benchmark.running")}
+              </p>
+            )}
+            {calibrateState.phase === "failed" && (
+              <p className="diagnostics-error" role="alert">
+                {t("search.tour.calibrate.failed")}
+              </p>
+            )}
+            {calibrateState.phase === "done" && (
+              <div className="calibrate-summary">
+                <strong>{t("search.tour.calibrate.summaryTitle")}</strong>
+                {calibrateState.gpu !== null && (
+                  <p className="muted">
+                    {t("settings.benchmark.gpuTested", {
+                      gpu: calibrateState.gpu,
+                    })}
+                  </p>
+                )}
+                <ul className="benchmark-routing-list">
+                  {calibrateState.lines.map((line) => (
+                    <li key={line.role} className="muted">
+                      {routingLineText(line)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <button
+              type="button"
+              className="secondary"
+              onClick={skipCalibration}
+            >
+              {t("search.tour.calibrate.skip")}
+            </button>
+            <p className="muted">{t("search.tour.calibrate.note")}</p>
+          </div>
+        )}
+
         {step === "folder" && (
           <div className="onboarding-body">
             <h2 id="onboarding-title">{t("search.tour.folder.title")}</h2>
@@ -227,14 +367,14 @@ export function Onboarding({
 
         <div className="onboarding-foot">
           <div className="onboarding-dots" aria-hidden="true">
-            {ONBOARDING_STEPS.map((name) => (
+            {steps.map((name) => (
               <span key={name} className={name === step ? "active" : ""} />
             ))}
           </div>
           <span className="sr-only">
             {t("search.tour.stepOf", {
               step: index + 1,
-              total: ONBOARDING_STEPS.length,
+              total: steps.length,
             })}
           </span>
           <div className="onboarding-nav">

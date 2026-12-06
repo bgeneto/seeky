@@ -172,6 +172,7 @@ impl OcrEngine for FakeEngine {
                 text: "   ".into(),
                 lines: Vec::new(),
                 mean_confidence: None,
+                stage_timings: None,
             });
         }
         let text = format!("page {page} verbatim text");
@@ -182,6 +183,7 @@ impl OcrEngine for FakeEngine {
                 confidence: Some(0.9),
             }],
             mean_confidence: Some(0.9),
+            stage_timings: None,
         })
     }
 }

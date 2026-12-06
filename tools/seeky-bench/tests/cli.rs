@@ -88,15 +88,16 @@ fn unknown_or_conflicting_flags_fail_before_engine_open() {
     assert!(!data.exists());
 }
 
-/// WP-1.7: only `eval` honors a ranking document; perf measures the frozen
-/// path and must refuse it instead of recording a hash it did not run.
+/// SPEC-0003-R27: `perf` measures the progressive path, so it accepts a
+/// ranking document and the reranked stage; both flags reach the engine instead
+/// of being refused as usage errors.
 #[test]
-fn perf_rejects_a_ranking_config() {
+fn perf_accepts_a_ranking_config_and_reranked_stage() {
     let fixture = support::build();
     let config = fixture.config("ranked.json");
     support::write(
         &config,
-        r#"{"schema_version":1,"name":"ranked","backend":"cpu","semantic":false,"ranking":{"version":2}}"#,
+        r#"{"schema_version":1,"name":"ranked","backend":"cpu","semantic":true,"ranking":{"version":2}}"#,
     );
     let output = binary()
         .env("SEEKY_BENCH_ROOT", &fixture.root)
@@ -110,15 +111,48 @@ fn perf_rejects_a_ranking_config() {
             fixture.data_dir("ranked-perf").to_str().unwrap(),
             "--output",
             fixture.output("ranked-perf").to_str().unwrap(),
+            "--suite",
+            "search",
+            "--stage",
+            "reranked",
+            "--query-cache",
+            "cold",
+        ]))
+        .output()
+        .expect("run");
+    // The run reaches the index check, which is the first engine-side gate: the
+    // flags were accepted, and nothing was built for them.
+    assert_eq!(output.status.code(), Some(4));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no index metadata"), "{stderr}");
+    assert!(!stderr.contains("honored by `eval` only"), "{stderr}");
+}
+
+/// SPEC-0003-R27: an unknown `--query-cache` value fails before engine work.
+#[test]
+fn perf_rejects_an_unknown_query_cache_mode() {
+    let fixture = support::build();
+    let data = fixture.data_dir("never-created-query-cache");
+    let output = binary()
+        .env("SEEKY_BENCH_ROOT", &fixture.root)
+        .args(args(&[
+            "perf",
+            "--corpus",
+            "tiny",
+            "--config",
+            fixture.config("default.json").to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--output",
+            fixture.work.join("never-out").to_str().unwrap(),
+            "--query-cache",
+            "lukewarm",
         ]))
         .output()
         .expect("run");
     assert_eq!(output.status.code(), Some(2));
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("honored by `eval` only"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--query-cache must be cold or warm"));
+    assert!(!data.exists(), "engine work started before validation");
 }
 
 /// SPEC-0003-R15

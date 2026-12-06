@@ -98,12 +98,17 @@ impl MeasurementStore {
         std::fs::rename(&temporary, &self.path).map_err(|_| ProviderError::Measure)
     }
 
-    /// The record for `key`, if present and current.
+    /// The newest record for `key`, if present and current.
+    ///
+    /// A table that accumulated two records of one tuple — a replaced writer,
+    /// or a file written by a build before the tuple matched the driver — never
+    /// shadows a fresher one: the latest `measured_at` wins (R5).
     pub(crate) fn lookup(&self, key: &MeasurementKey) -> Option<WorkloadMeasurement> {
         self.load()
             .records
             .into_iter()
-            .find(|record| key.matches(record))
+            .filter(|record| key.matches(record))
+            .max_by_key(|record| record.measured_at_unix_s)
     }
 
     /// Insert or replace the record for its own tuple.
@@ -240,6 +245,7 @@ mod spread_tests {
         let written = serde_json::to_value(MeasurementTable {
             schema_version: MEASUREMENT_SCHEMA_VERSION,
             records: vec![record()],
+            ..MeasurementTable::empty()
         })
         .expect("a serialisable table");
         // Drop the additive fields, as an older build's file would not have them.
@@ -274,5 +280,119 @@ mod spread_tests {
         let table = store.load();
         assert!(table.records.is_empty(), "a corrupt file is no measurement");
         assert_eq!(table.schema_version, MEASUREMENT_SCHEMA_VERSION);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seeky_core::{
+        EpSupplier, MeasurementEnvironment, ProviderId, ProviderKind, Workload,
+        WorkloadMeasurement, WorkloadMetric,
+    };
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// A unique table path: a system temporary directory, never a user path,
+    /// unique per process and per call so parallel tests cannot collide.
+    fn table_path() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "seeky-measurements-{}-{unique}.json",
+            std::process::id()
+        ))
+    }
+
+    fn legacy_record() -> WorkloadMeasurement {
+        WorkloadMeasurement {
+            schema_version: MEASUREMENT_SCHEMA_VERSION,
+            provider: ProviderId {
+                kind: ProviderKind::WebGpu,
+                supplier: EpSupplier::Native,
+                device_index: 0,
+            },
+            workload: Workload::Query,
+            model_revision: "revision-1".to_string(),
+            variant_id: "published-default".to_string(),
+            ort_version: "ort-2.0.0-rc.15".to_string(),
+            device_fingerprint: "windows-x86_64".to_string(),
+            driver_version: Some("32.0.15.6094".to_string()),
+            metric: WorkloadMetric::QueryLatency {
+                p50_us: 4_210,
+                p95_us: 4_900,
+            },
+            peak_rss_bytes: None,
+            energy: EnergySample::unavailable(),
+            measured_at_unix_s: 1_800_000_000,
+            spread: None,
+            samples: 0,
+            capped: false,
+        }
+    }
+
+    // SPEC-0012-R63: the runtime a record was taken in is never persisted, and
+    // every field this plan added to the file is optional with a default, so a
+    // `measurements.json` written by an earlier build still loads.
+    #[test]
+    fn legacy_measurements_file_without_fingerprint_still_loads() {
+        let path = table_path();
+        let store = MeasurementStore::new(&path);
+
+        // The file an earlier build wrote: the record carries no `spread`,
+        // `samples`, `capped`, or `environment` member.
+        let mut legacy = serde_json::to_value(MeasurementTable {
+            schema_version: MEASUREMENT_SCHEMA_VERSION,
+            records: vec![legacy_record()],
+            environment: Some(MeasurementEnvironment::new(
+                "ort-2.0.0-rc.15",
+                "windows-x86_64",
+            )),
+        })
+        .expect("the table serializes");
+        let record = legacy
+            .get_mut("records")
+            .and_then(|records| records.get_mut(0))
+            .and_then(serde_json::Value::as_object_mut)
+            .expect("one record object");
+        for newer in ["spread", "samples", "capped"] {
+            record.remove(newer);
+        }
+        legacy
+            .as_object_mut()
+            .expect("the table object")
+            .remove("environment");
+        std::fs::write(
+            &path,
+            serde_json::to_vec_pretty(&legacy).expect("legacy bytes"),
+        )
+        .expect("write the legacy table");
+
+        let loaded = store.load();
+        assert_eq!(loaded.schema_version, MEASUREMENT_SCHEMA_VERSION);
+        assert_eq!(loaded.records.len(), 1, "the legacy record still loads");
+        let record = &loaded.records[0];
+        assert_eq!(record.samples, 0, "a missing sample count defaults to zero");
+        assert!(!record.capped, "a missing cap flag defaults to false");
+        assert!(record.spread.is_none(), "a missing spread stays absent");
+        assert!(
+            record.driver_version.is_some(),
+            "the persisted tuple still carries the driver"
+        );
+
+        // The tuple it was taken in still resolves, so an upgrade keeps a valid
+        // record instead of silently dropping it.
+        let key = MeasurementKey {
+            provider: record.provider,
+            model_revision: record.model_revision.clone(),
+            variant_id: record.variant_id.clone(),
+            workload: record.workload,
+            ort_version: record.ort_version.clone(),
+            device_fingerprint: record.device_fingerprint.clone(),
+            driver_version: record.driver_version.clone(),
+        };
+        let found = store.lookup(&key).expect("the legacy record matches");
+        assert_eq!(found.measured_at_unix_s, record.measured_at_unix_s);
+
+        let _ = std::fs::remove_file(&path);
     }
 }
