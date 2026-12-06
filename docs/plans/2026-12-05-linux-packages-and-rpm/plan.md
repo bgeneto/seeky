@@ -11,8 +11,9 @@
 
 ## Current state
 
-- **Next:** S3.1: push the v0.7.2 release commit, wait for CI green, tag
-  `v0.7.2`, and let the tag workflow build, publish, and update the site.
+- **Next:** S3.1: wait for CI green on `bf9c6b9`, tag `v0.7.2`, and let the
+  tag workflow build and publish; its completion triggers the site/Pages
+  workflow on `main`.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test --workspace`, the two tools suites,
   and `python tools/spec-tests/spec_tests.py --check` — all green on the
@@ -131,7 +132,7 @@ say Linux is unavailable; the site names Windows 10/11 x64 and Linux x86_64.
 
 - [ ] S3.1 Commit v0.7.2, tag `v0.7.2`, and push the tag; the tag workflow
   must build Windows + Linux, publish the five installers and checksums, and
-  call the site/Pages workflows.
+  trigger the site/Pages workflows on completion.
 - [ ] S3.2 Verify the public release assets and digests, the bot site commit,
   the Pages deployment, and the live Linux/RPM buttons; close the
   maintainer-queue observation row.
@@ -182,8 +183,12 @@ ADR-0072.
 
 ## Open questions
 
-None blocking. RPM is declared unsigned and clean-machine-unverified, matching
-the release policy.
+| # | Question | Options | Recommendation | Blocks |
+|---|---|---|---|---|
+| Q1 | **Linux reconcile lock flake.** `reconcile_enqueues_only_differences` failed once on `ubuntu-24.04` with `Io(WouldBlock)` from the instance lock; Windows and earlier CI runs pass, and the release changes touch no engine code. | reproduce under a Linux stress loop and fix the shutdown/lock race; quarantine the test with a reason | reproduce and fix before 1.0; the release may proceed on a green rerun | no release work; a follow-up plan |
+
+RPM is declared unsigned and clean-machine-unverified, matching the release
+policy.
 
 ## Decisions
 

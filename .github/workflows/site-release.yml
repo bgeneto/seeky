@@ -64,6 +64,11 @@ jobs:
             else
               tag="$RUN_TAG"
               if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                # workflow_run may expose the default branch rather than the
+                # tag; fall back to the latest published release.
+                tag="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
+              fi
+              if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
                 skip=true
               elif gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" \
                   > "$RUNNER_TEMP/release.json" 2>/dev/null; then
