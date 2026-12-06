@@ -237,6 +237,20 @@ fn cancel_search(
         .map_err(|error| error.to_string())
 }
 
+/// ADR-0073 decision 6: discard calibration measurements for this machine's
+/// current runtime tuple and cancel any in-flight calibration so `Auto` stays
+/// on CPU.
+#[tauri::command]
+async fn discard_calibration(state: State<'_, Engine>) -> Result<(), String> {
+    let engine = state.inner().clone();
+    run_blocking("discard_calibration", move || {
+        engine
+            .discard_calibration()
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
 /// SPEC-0002-R46 and SPEC-0014-R46: the capability value plus pack size and
 /// licence. The capability list is the provisioner's, unchanged.
 #[tauri::command]
@@ -745,6 +759,7 @@ pub fn run() {
             projections::install_webgpu_pack,
             projections::remove_webgpu_pack,
             projections::benchmark_providers,
+            discard_calibration,
             projections::install_reranker_pack,
             projections::remove_reranker_pack,
             first_run::plan_first_run,
@@ -938,6 +953,7 @@ mod tests {
             "install_webgpu_pack",
             "remove_webgpu_pack",
             "benchmark_providers",
+            "discard_calibration",
             "install_reranker_pack",
             "remove_reranker_pack",
             "plan_first_run",

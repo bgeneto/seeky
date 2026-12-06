@@ -44,7 +44,7 @@ use seeky_store::{
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -464,6 +464,16 @@ struct Inner {
     /// Single-flight guard for `benchmark_providers` so concurrent speed tests
     /// cannot race each other or overlap session rebuilds.
     benchmark_lock: Mutex<()>,
+    /// Monotonic epoch incremented by [`Engine::discard_calibration`] so an
+    /// in-flight `benchmark_providers` run cannot persist measurements after
+    /// the user skipped calibration (ADR-0073 decision 6).
+    calibration_epoch: AtomicU64,
+    /// Pre-calibration measurement table snapshot taken at the start of
+    /// `benchmark_providers`, restored if `discard_calibration` is called.
+    calibration_snapshot: Mutex<Option<MeasurementTable>>,
+    /// Typed provisioner refusal token from the most recent first-run WebGPU
+    /// companion attempt, cleared on success (ADR-0073 decision 4).
+    webgpu_first_run_error: RwLock<Option<String>>,
     backend: Arc<Mutex<Backend>>,
     watcher: Arc<WatchManager>,
     health: Arc<Mutex<IndexHealth>>,
@@ -2004,6 +2014,59 @@ fn measured_for_current_fingerprint_of(table: &MeasurementTable, workloads: &[Wo
     })
 }
 
+/// Persisted provider measurement table path, matching `seeky_infer`'s
+/// `AssetCache::from_ort_cache(&cache_dir).measurements_path()`.
+fn measurements_path(cache_dir: &Path) -> PathBuf {
+    cache_dir
+        .parent()
+        .map_or_else(|| cache_dir.to_path_buf(), Path::to_path_buf)
+        .join("providers")
+        .join("measurements.json")
+}
+
+/// Read the persisted measurement table from disk; a missing or corrupt file
+/// yields an empty table at the current schema version.
+fn load_measurements_file(path: &Path) -> MeasurementTable {
+    let Ok(bytes) = std::fs::read(path) else {
+        return MeasurementTable::empty();
+    };
+    match serde_json::from_slice::<MeasurementTable>(&bytes) {
+        Ok(mut table) if table.schema_version == seeky_core::MEASUREMENT_SCHEMA_VERSION => {
+            table
+                .records
+                .retain(|record| record.schema_version == seeky_core::MEASUREMENT_SCHEMA_VERSION);
+            table
+        }
+        _ => MeasurementTable::empty(),
+    }
+}
+
+/// Write `table` atomically (temp file + rename) to `path`.
+fn save_measurements_file(path: &Path, table: &MeasurementTable) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(table)
+        .map_err(|error| internal!("serialize measurement table: {error}"))?;
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, &bytes)?;
+    std::fs::rename(&temporary, path)?;
+    Ok(())
+}
+
+/// Remove records belonging to `environment` (or every record of the current
+/// schema when no runtime environment is loaded) from `table` (ADR-0073
+/// decision 6).
+fn discard_environment_measurements(
+    table: &mut MeasurementTable,
+    environment: Option<&seeky_core::MeasurementEnvironment>,
+) {
+    table.records.retain(|record| match environment {
+        Some(env) => !env.matches(record),
+        None => record.schema_version != seeky_core::MEASUREMENT_SCHEMA_VERSION,
+    });
+}
+
 /// Split a first-run plan into the CPU set and the WebGPU companion
 /// (ADR-0073 decisions 1 and 4, SPEC-0013-R47).
 ///
@@ -2555,6 +2618,9 @@ impl Engine {
             engine: engine_slot,
             engine_load: Mutex::new(()),
             benchmark_lock: Mutex::new(()),
+            calibration_epoch: AtomicU64::new(0),
+            calibration_snapshot: Mutex::new(None),
+            webgpu_first_run_error: RwLock::new(None),
             backend: Arc::new(Mutex::new(backend)),
             watcher,
             health,
@@ -2902,6 +2968,18 @@ impl Engine {
     #[must_use]
     pub fn capabilities(&self) -> ProvisionCapabilities {
         capabilities_of(&self.inner)
+    }
+
+    /// Typed provisioner refusal token from the most recent first-run WebGPU
+    /// companion attempt, or `None` when no refusal occurred or WebGPU
+    /// installed cleanly (ADR-0073 decision 4).
+    #[must_use]
+    pub fn webgpu_first_run_error(&self) -> Option<String> {
+        self.inner
+            .webgpu_first_run_error
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 
     /// The provisioner's capability value plus path-free installed coverage
@@ -3339,15 +3417,18 @@ impl Engine {
         if self.inner.ocr.active_identity().is_some() {
             let _ = self.load_installed_ocr_inner(true);
         }
-        let mut status = self.status()?;
-        // SPEC-0012-R65: the status this call returns states the backend the new
-        // policy puts in force, so a read right after the change never shows the
-        // previous policy's backend. Nothing is persisted here beyond the policy
-        // itself (SPEC-0012-R12).
+        // SPEC-0012-R65: synchronize the in-memory backend slot so both the
+        // returned status and subsequent `status()` / `component_routing()`
+        // calls immediately state the backend the new policy puts in force.
+        // Nothing is persisted here beyond `providers.policy` itself
+        // (SPEC-0012-R12).
         let backend = policy_backend(&self.inner, policy);
-        status.backend = backend.label().to_ascii_lowercase();
-        status.backend_label = backend.label().to_string();
-        Ok(status)
+        *self
+            .inner
+            .backend
+            .lock()
+            .map_err(|_| internal!("backend lock poisoned"))? = backend;
+        self.status()
     }
 
     /// Run a quick CPU-vs-WebGPU speed check across installed components
@@ -3365,6 +3446,12 @@ impl Engine {
             .benchmark_lock
             .lock()
             .map_err(|_| internal!("benchmark lock poisoned"))?;
+        let epoch = self.inner.calibration_epoch.load(Ordering::SeqCst);
+        let table_path = measurements_path(&self.inner.cache_dir);
+        let pre_table = load_measurements_file(&table_path);
+        if let Ok(mut snapshot) = self.inner.calibration_snapshot.lock() {
+            *snapshot = Some(pre_table.clone());
+        }
         let embedder_dir = text_model_dir(&self.inner)?;
         let has_webgpu = self.inner.webgpu_lib.is_some()
             || provisioning(&self.inner)
@@ -3405,6 +3492,18 @@ impl Engine {
             min_improvement,
         );
         crate::diagnostics::benchmark_contended(contended);
+        if self.inner.calibration_epoch.load(Ordering::SeqCst) != epoch {
+            // The user discarded calibration while the probes were running
+            // (ADR-0073 decision 6). Restore the pre-calibration table so no
+            // record written mid-run survives on disk, and leave resident
+            // sessions on CPU.
+            let _ = save_measurements_file(&table_path, &pre_table);
+            if let Ok(mut snapshot) = self.inner.calibration_snapshot.lock() {
+                *snapshot = None;
+            }
+            drop(benchmark_guard);
+            return Ok(measured?);
+        }
         let report = measured?;
         crate::diagnostics::benchmark_report(&report);
         // Rebuild cached sessions while `benchmark_guard` still quiesces the
@@ -3429,6 +3528,56 @@ impl Engine {
         attach_benchmark_context(&mut final_report, &hardware.gpus, self.component_routing());
         drop(benchmark_guard);
         Ok(final_report)
+    }
+
+    /// Discard provider calibration measurements for this machine's current
+    /// runtime tuple and cancel any in-flight calibration so `Auto` reverts to
+    /// CPU with no lingering GPU sessions (ADR-0073 decision 6).
+    ///
+    /// # Errors
+    ///
+    /// A typed I/O or lock error if persisting the restored measurement table
+    /// fails.
+    pub fn discard_calibration(&self) -> Result<()> {
+        self.inner.calibration_epoch.fetch_add(1, Ordering::SeqCst);
+        let table_path = measurements_path(&self.inner.cache_dir);
+        let restored = self
+            .inner
+            .calibration_snapshot
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        match restored {
+            Some(snapshot) => {
+                save_measurements_file(&table_path, &snapshot)?;
+            }
+            None => {
+                let mut table = load_measurements_file(&table_path);
+                let environment = provider_registry(&self.inner)
+                    .ok()
+                    .and_then(|registry| registry.provider_measurements().environment);
+                discard_environment_measurements(&mut table, environment.as_ref());
+                save_measurements_file(&table_path, &table)?;
+            }
+        }
+        *self
+            .inner
+            .engine
+            .lock()
+            .map_err(|_| internal!("engine lock poisoned"))? = None;
+        let reranker_loaded = self
+            .inner
+            .reranker
+            .read()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false);
+        if reranker_loaded {
+            release_idle_reranker(&self.inner);
+        }
+        if self.inner.ocr.active_identity().is_some() {
+            let _ = self.load_installed_ocr_inner(true);
+        }
+        Ok(())
     }
 
     /// Change the provider policy from its setting string
@@ -3946,13 +4095,34 @@ impl Engine {
         let sink = link.operation_sink(ProvisionOperation::Webgpu);
         match link.install_pack(plan, &sink) {
             Ok(_) => {
+                if let Ok(mut slot) = self.inner.webgpu_first_run_error.write() {
+                    *slot = None;
+                }
                 // Usable without a restart, exactly as a Settings install is
                 // (SPEC-0012-R39).
                 if let Ok(registry) = provider_registry(&self.inner) {
                     attach_installed_webgpu(&self.inner, &registry);
                 }
             }
-            Err(error) => log_webgpu_refusal(&error),
+            Err(error) => {
+                log_webgpu_refusal(&error);
+                let token = error.kind().as_str();
+                if let Ok(mut slot) = self.inner.webgpu_first_run_error.write() {
+                    *slot = Some(token.to_owned());
+                }
+                let reason = if token == "license_refused" {
+                    ProviderRefusal::LicenceRefused
+                } else {
+                    ProviderRefusal::NotProvisioned
+                };
+                self.inner
+                    .provider_events
+                    .emit(ProviderEvent::ProviderRefused {
+                        provider: provider_id(Backend::WebGpu),
+                        reason,
+                        scope: None,
+                    });
+            }
         }
     }
 
@@ -4216,6 +4386,18 @@ impl Engine {
                 ),
             ]))?
             .wait()?;
+        let reranker_loaded = self
+            .inner
+            .reranker
+            .read()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false);
+        if reranker_loaded {
+            release_idle_reranker(&self.inner);
+        }
+        if self.inner.ocr.active_identity().is_some() {
+            let _ = self.load_installed_ocr_inner(true);
+        }
         self.status()
     }
 
@@ -7872,19 +8054,27 @@ mod tests {
             .unwrap();
         assert_eq!(status.backend, "cpu", "the explicit provider is reported");
         assert_eq!(status.backend_label, "CPU");
+        let after_cpu = engine.status().unwrap();
+        assert_eq!(after_cpu.backend, "cpu");
+        assert_eq!(after_cpu.backend_label, "CPU");
 
         let status = engine
             .set_provider_policy(ProviderPolicy::Explicit(ProviderKind::WebGpu))
             .unwrap();
         assert_eq!(status.backend, "webgpu");
+        let after_webgpu = engine.status().unwrap();
+        assert_eq!(after_webgpu.backend, "webgpu");
+        assert_eq!(after_webgpu.backend_label, "WebGPU");
 
-        // `Auto` with nothing measured resolves to CPU, and the status says so
-        // instead of repeating `webgpu` from the previous policy.
+        // `Auto` with nothing measured resolves to CPU, and both the returned
+        // status and subsequent `status()` calls say so instead of repeating
+        // `webgpu` from the previous policy.
         let status = engine.set_provider_policy(ProviderPolicy::Auto).unwrap();
         assert_eq!(status.backend, "cpu");
         assert_eq!(status.backend_label, "CPU");
-        // The v1 selector itself is untouched: this call writes only the policy.
-        assert_eq!(engine.status().unwrap().backend_label, "Auto");
+        let after_auto = engine.status().unwrap();
+        assert_eq!(after_auto.backend, "cpu");
+        assert_eq!(after_auto.backend_label, "CPU");
 
         engine.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -8381,6 +8571,180 @@ mod tests {
 
         assert!(!engine.set_ocr_pack_for_test(None).expect("clear ocr pack"));
         assert!(engine.inner.ocr_dir.read().expect("ocr_dir").is_none());
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0012-R65: `set_provider_policy` updates `self.inner.backend` so a
+    // subsequent `status()` call observes the new backend without waiting for a
+    // session load.
+    #[test]
+    fn set_provider_policy_updates_stored_backend_for_subsequent_status() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        let dir = scratch_dir("policy-updates-stored-backend");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+
+        let returned = engine
+            .set_provider_policy(ProviderPolicy::Explicit(ProviderKind::WebGpu))
+            .unwrap();
+        assert_eq!(returned.backend, "webgpu");
+        let subsequent = engine.status().unwrap();
+        assert_eq!(subsequent.backend, "webgpu");
+        assert_eq!(subsequent.backend_label, "WebGPU");
+
+        let returned = engine
+            .set_provider_policy(ProviderPolicy::Explicit(ProviderKind::Cpu))
+            .unwrap();
+        assert_eq!(returned.backend, "cpu");
+        let subsequent = engine.status().unwrap();
+        assert_eq!(subsequent.backend, "cpu");
+        assert_eq!(subsequent.backend_label, "CPU");
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // `select_backend` releases any resident reranker just as
+    // `set_provider_policy` does so no session lingers on the old provider.
+    #[test]
+    fn select_backend_releases_resident_reranker() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        struct DummyReranker {
+            descriptor: seeky_core::ActiveModelDescriptor,
+        }
+        impl seeky_core::CrossEncoderReranker for DummyReranker {
+            fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+                &self.descriptor
+            }
+            fn score_pairs(
+                &self,
+                _query: &str,
+                passages: &[&str],
+                _options: seeky_core::RerankOptions,
+                _cancel: &seeky_core::CancelToken,
+            ) -> std::result::Result<Vec<f32>, seeky_core::InferError> {
+                Ok(vec![0.5; passages.len()])
+            }
+        }
+
+        let dir = scratch_dir("select-backend-releases-reranker");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        engine.set_reranker_for_test(Some(Arc::new(DummyReranker {
+            descriptor: seeky_core::ActiveModelDescriptor {
+                role: seeky_core::ModelRole::Rerank,
+                id: "rerank/fixture".to_string(),
+                revision: "r1".to_string(),
+                component: "text".to_string(),
+                modality: seeky_core::Modality::Text,
+                variant_id: "fp32-cpu".to_string(),
+                precision: seeky_core::Precision::Fp32,
+                provider: ProviderKind::Cpu,
+                dimension: None,
+                space_id: None,
+                parity_group: None,
+                tokenizer_revision: Some("tok-v1".to_string()),
+                preprocessing: "tok-v1".to_string(),
+                sha256: "b".repeat(64),
+            },
+        })));
+        assert!(engine.inner.reranker.read().expect("reranker").is_some());
+
+        let status = engine.set_backend(Backend::WebGpu).unwrap();
+        assert_eq!(status.backend, "webgpu");
+        assert!(
+            engine.inner.reranker.read().expect("reranker").is_none(),
+            "select_backend must release any resident reranker"
+        );
+
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ADR-0073 decision 6: `discard_calibration` advances the epoch, removes
+    // current-fingerprint measurements (or restores a pre-calibration snapshot),
+    // and clears resident sessions so `Auto` stays on CPU.
+    #[test]
+    fn discard_calibration_removes_current_fingerprint_measurements() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        // Pure environment-filtering check: current-fingerprint records are
+        // removed while records from another runtime/device stay intact.
+        let current = seeky_core::MeasurementEnvironment::new("1.22.0", "windows-x86_64");
+        let mut table = MeasurementTable {
+            records: vec![
+                measurement(Workload::Query, "1.22.0", "windows-x86_64"),
+                measurement(Workload::Indexing, "1.22.0", "windows-x86_64"),
+                measurement(Workload::Query, "1.21.0", "windows-x86_64"),
+                measurement(Workload::Query, "1.22.0", "linux-x86_64"),
+            ],
+            ..MeasurementTable::empty()
+        };
+        discard_environment_measurements(&mut table, Some(&current));
+        assert_eq!(table.records.len(), 2);
+        assert!(
+            table.records.iter().all(|record| !current.matches(record)),
+            "all current-fingerprint records must be removed"
+        );
+
+        // Engine-level discard: writes cleared measurements.json, increments
+        // calibration_epoch, and restores a snapshot when one was recorded.
+        let dir = scratch_dir("discard-calibration");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        let path = measurements_path(&engine.inner.cache_dir);
+        let seeded = MeasurementTable {
+            records: vec![measurement(Workload::Query, "1.22.0", "windows-x86_64")],
+            ..MeasurementTable::empty()
+        };
+        save_measurements_file(&path, &seeded).unwrap();
+        assert_eq!(load_measurements_file(&path).records.len(), 1);
+
+        let epoch_before = engine.inner.calibration_epoch.load(Ordering::SeqCst);
+        engine.discard_calibration().unwrap();
+        assert_eq!(
+            engine.inner.calibration_epoch.load(Ordering::SeqCst),
+            epoch_before + 1
+        );
+        assert!(
+            load_measurements_file(&path).records.is_empty(),
+            "discard_calibration removes current-schema measurements from disk"
+        );
+
+        // Snapshot restoration path: a pre-calibration table is restored over
+        // records written during an in-flight calibration run.
+        let pre_snapshot = MeasurementTable {
+            records: vec![measurement(Workload::Query, "1.21.0", "other-host")],
+            ..MeasurementTable::empty()
+        };
+        *engine.inner.calibration_snapshot.lock().unwrap() = Some(pre_snapshot.clone());
+        save_measurements_file(&path, &seeded).unwrap();
+        engine.discard_calibration().unwrap();
+        assert_eq!(load_measurements_file(&path).records, pre_snapshot.records);
 
         engine.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

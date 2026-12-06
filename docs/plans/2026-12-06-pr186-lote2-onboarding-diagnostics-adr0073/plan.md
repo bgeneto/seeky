@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** Implementing Waves 1 and 2 (`S1.1`–`S1.2`, `S2.1`–`S2.2`) across disjoint Rust and TypeScript paths in parallel.
+- **Next:** `S2.1`: commit frontend diagnostics sequencing and `measured_for_current_fingerprint` preservation.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -53,8 +53,8 @@ The post-merge audit of PR #186 (`b04b8c9`) in [`docs/audits/2026-12-06-audit-pr
 
 ### Wave 1 — Engine backend sync, capability state & calibration discard (`A14`, `C4` backend, `M14` capability)
 
-- [ ] S1.1 Synchronize `self.inner.backend` in `Engine::set_provider_policy`, release/reload reranker and OCR in `Engine::select_backend`, and record WebGPU companion failure in capability state during `apply_first_run` (`crates/seeky-engine/src/engine.rs`).
-- [ ] S1.2 Add `Engine::discard_calibration(&self)` with epoch-guarded `benchmark_providers()` snapshot/restore (`crates/seeky-engine/src/engine.rs`) and expose Tauri command `discard_calibration` (`apps/desktop/src-tauri/src/lib.rs`).
+- [x] S1.1 Synchronize `self.inner.backend` in `Engine::set_provider_policy`, release/reload reranker and OCR in `Engine::select_backend`, and record WebGPU companion failure in capability state during `apply_first_run` (`crates/seeky-engine/src/engine.rs`).
+- [x] S1.2 Add `Engine::discard_calibration(&self)` with epoch-guarded `benchmark_providers()` snapshot/restore (`crates/seeky-engine/src/engine.rs`) and expose Tauri command `discard_calibration` (`apps/desktop/src-tauri/src/lib.rs`).
 
 **Acceptance:** Subsequent `engine.status()` and `component_routing()` immediately reflect the new backend after `set_provider_policy`; `select_backend` releases/reloads reranker and OCR consistently; WebGPU failure in `apply_first_run` is visible in capability state; calling `discard_calibration` discards measurements written by calibration and prevents an in-flight calibration from persisting results.
 **Tests:**
@@ -109,3 +109,4 @@ None yet.
 ## Log
 
 - 2026-12-06 — antigravity — plan written and approved by maintainer direction ("siga para Lote 2"), started on `plan/2026-12-06-pr186-lote2-onboarding-diagnostics-adr0073` stacked on Batch 1 (`d5842ab`).
+- 2026-12-06 — antigravity — `S1.1` & `S1.2` done: `set_provider_policy` updates `Inner.backend`, `select_backend` releases/reloads reranker and OCR, `apply_webgpu_companion` records refusal state, and `discard_calibration` is wired in `Engine` and Tauri IPC.
