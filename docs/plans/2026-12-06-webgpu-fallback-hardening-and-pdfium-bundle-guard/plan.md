@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S3.1 & S3.2 — commit the fail-closed PDFium pre-bundle guard (`check-pdfium.mjs`, `tauri.conf.json`, unit test, and Windows build docs).
+- **Next:** S4.1 — run full `AGENTS.md` §5 green suite, verify WebGPU fallback on local hardware (`hw-tests`), stage local PDFium via `fetch_pdfium.py --host`, update `CHANGELOG.md` and `maintainer-queue.md`.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-engine --lib -- select_backend set_provider_policy`
+- **Verify before continuing:** `cd apps/desktop && npm run test:unit && npm run format:check`
 - **Notes for the next agent:** On Windows x64 with Intel UHD Graphics (driver `31.0.101.4032`), ONNX Runtime 1.32.0 + WebGPU EP 0.6.0 (`onnxruntime_providers_webgpu.dll`) succeeds at `commit_from_file` and fails lazily on the first `session.run()` inside Dawn's `CompileShaderDXC` with `E_FAIL`. Adding `dxil.dll` does not resolve that driver/DXC failure, so Seeky must fail over cleanly to CPU on first-run shader compilation errors, cache the refusal for the process lifetime, avoid duplicate WebGPU session churn on policy switch, and refuse to bundle an installer when `pdfium.dll` / `libpdfium.*` is not staged.
 
 ## Context and goal
@@ -129,8 +129,8 @@ Two production-impacting defects were reproduced on a locally built Windows x64 
 
 ### Wave 3 — Fail-closed PDFium bundle guardrail (`apps/desktop`)
 
-- [ ] S3.1 Add `apps/desktop/scripts/check-pdfium.mjs` validating `apps/desktop/src-tauri/resources/pdfium/<library>` presence, byte size, and SHA-256 against `tools/seeky-pdfium/pins.json` (with `SEEKY_ALLOW_MISSING_PDFIUM=1` opt-out) and wire it into `apps/desktop/src-tauri/tauri.conf.json` `beforeBuildCommand`.
-- [ ] S3.2 Add unit tests for `check-pdfium.mjs` covering valid staged file, missing file, SHA-256 mismatch, and opt-out flag; update `docs/user/build-and-install-windows.md` to note the automatic pre-bundle check.
+- [x] S3.1 Add `apps/desktop/scripts/check-pdfium.mjs` validating `apps/desktop/src-tauri/resources/pdfium/<library>` presence, byte size, and SHA-256 against `tools/seeky-pdfium/pins.json` (with `SEEKY_ALLOW_MISSING_PDFIUM=1` opt-out) and wire it into `apps/desktop/src-tauri/tauri.conf.json` `beforeBuildCommand`.
+- [x] S3.2 Add unit tests for `check-pdfium.mjs` covering valid staged file, missing file, SHA-256 mismatch, and opt-out flag; update `docs/user/build-and-install-windows.md` to note the automatic pre-bundle check.
 
 **Acceptance:**
 - Running `node apps/desktop/scripts/check-pdfium.mjs` fails non-zero with the exact `fetch_pdfium.py` command when `pdfium.dll` is absent or corrupted, and exits 0 when `fetch_pdfium.py --host` has staged the pinned library.
@@ -199,3 +199,4 @@ Two production-impacting defects were reproduced on a locally built Windows x64 
 - 2026-12-06 — antigravity — plan written after reproducing Intel UHD Graphics DXC `E_FAIL`, `verify_parity` fatal error bypass, duplicate policy-switch OCR reload, `onnxruntime_providers_webgpu.dll` `0xc0000005` crash, and unguarded local Tauri build missing `pdfium.dll`.
 - 2026-12-06 — antigravity — Wave 1 (`S1.1`, `S1.2`, `S1.3`) done: attributed provider + redacted ORT error logging, CPU-only `SharedWeights`, `ParityFailure::RuntimeFallback` across all four loaders with process-lifetime refusal caching, serialized WebGPU session creation, and OCR non-CPU load probe (209 `seeky-infer` unit tests passing). Next: Wave 2 (`S2.1`).
 - 2026-12-06 — antigravity — Wave 2 (`S2.1`, `S2.2`) done: `Engine::select_backend` skips redundant engine/reranker/OCR teardown when `provider_settings.policy` already matches (D1); added `set_provider_policy_then_select_backend_does_not_double_reset_engine` (4/4 policy tests passing). Next: Wave 3 (`S3.1`, `S3.2`).
+- 2026-12-06 — antigravity — Wave 3 (`S3.1`, `S3.2`) done: added `apps/desktop/scripts/check-pdfium.mjs` wired into `tauri.conf.json` `beforeBuildCommand`, unit test `check_pdfium_fails_when_library_missing_or_corrupt_and_passes_when_valid`, and updated `docs/user/build-and-install-windows.md` (515/515 desktop unit tests passing). Next: Wave 4 (`S4.1`).
