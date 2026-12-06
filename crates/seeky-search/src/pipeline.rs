@@ -1276,6 +1276,7 @@ fn run_layered(
                     rerank_allowed: analysis.stage_budget.rerank_allowed,
                     semantic_ran: semantic,
                     query_embedding: timing.clone(),
+                    snippet_reuse: snippet_reuse.clone(),
                 });
             }
             emit_payload(
@@ -1363,16 +1364,9 @@ fn run_layered(
         } else {
             None
         },
+        snippet_reuse,
     };
-    run_reranked_stage(
-        state,
-        ranking,
-        cancel,
-        wiring,
-        snippet_wiring,
-        progress,
-        snippet_reuse.as_ref(),
-    )
+    run_reranked_stage(state, ranking, cancel, wiring, snippet_wiring, progress)
 }
 
 /// One pass's `Refined` state: everything the `Reranked` stage consumes.
@@ -1413,6 +1407,9 @@ pub struct RefinedState {
     rerank_allowed: bool,
     semantic_ran: bool,
     query_embedding: Option<QueryEmbeddingTiming>,
+    /// Snippets already extracted during the `Refined` emission, carried so a
+    /// Tier-2 `search_reranked_from_refined` upgrade reuses them (S3.4 / M4).
+    snippet_reuse: Option<HashMap<i64, outcome::ReusedSnippet>>,
 }
 
 impl RefinedState {
@@ -1444,7 +1441,12 @@ impl RefinedState {
                     .sum::<usize>()
             })
             .sum();
-        passages + vectors + groups + 4_096
+        let snippets: usize = self.snippet_reuse.as_ref().map_or(0, |map| {
+            map.values()
+                .map(|entry| entry.text.len() + entry.snippet_text.len() + 96)
+                .sum()
+        });
+        passages + vectors + groups + snippets + 4_096
     }
 }
 
@@ -1452,10 +1454,11 @@ impl RefinedState {
 ///
 /// The engine's two-tier live search uses it for the Tier-2 upgrade of the same
 /// normalized request on the same generation: the retrieval, fusion, hydration,
-/// dedupe, and aggregation of the `Refined` pass are not repeated, and the pass
-/// emits exactly one update, `Reranked` with `is_final = true`
-/// (SPEC-0002-R28). A miss runs a full pass instead, and the two agree on the
-/// final list (R37).
+/// dedupe, aggregation, and already-extracted snippets of the `Refined` pass
+/// are not repeated, and the pass emits exactly one final update — `Reranked`
+/// when reranking ran, or `Refined` when reranking was skipped/disabled so no
+/// spurious `Reranked` emission is fabricated (SPEC-0002-R28, R40). A miss runs
+/// a full pass instead, and the two agree on the final list (R37).
 ///
 /// # Errors
 ///
@@ -1476,7 +1479,6 @@ pub fn search_reranked_from_refined(
         wiring,
         snippet_wiring,
         Some(options),
-        None,
     )
 }
 
@@ -1488,7 +1490,6 @@ fn run_reranked_stage(
     wiring: &crate::rerank::RerankWiring<'_>,
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
     mut progress: Option<&mut crate::progressive::ProgressiveOptions<'_>>,
-    reuse: Option<&HashMap<i64, outcome::ReusedSnippet>>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
     let RefinedState {
         analysis,
@@ -1518,6 +1519,7 @@ fn run_reranked_stage(
         rerank_allowed,
         semantic_ran,
         query_embedding,
+        snippet_reuse,
     } = state;
     let pass_clock = crate::rerank::PassClock::default();
     let progressive = progress.is_some();
@@ -1721,6 +1723,8 @@ fn run_reranked_stage(
         }
     }
 
+    let rerank_ran = matches!(rerank, seeky_core::RerankOutcome::Applied { .. });
+
     // Refined/Reranked final selection (R9, R52, R53): when the document layer
     // is enabled, collapse to one representative passage per document over
     // `diverse` (which is MMR-selected when diversity is enabled, or the
@@ -1783,10 +1787,10 @@ fn run_reranked_stage(
                 clock: snippet_clock,
                 cancel,
                 headroom_ms: snippet_wiring.headroom_ms,
-                reuse,
+                reuse: snippet_reuse.as_ref(),
             },
         )?;
-        let degraded_emission = if progressive {
+        let degraded_emission = if progressive && rerank_ran {
             Emission::Reranked
         } else {
             Emission::Refined
@@ -1868,17 +1872,22 @@ fn run_reranked_stage(
     // The Reranked emission closes a progressive pass whose Refined update was
     // already delivered (and marked non-final). A rerank that failed open keeps
     // the Refined ordering and reports why; it is never fabricated without a
-    // model (SPEC-0002-R35, R40).
+    // model or when skipped/disabled (SPEC-0002-R35, R40; M4).
     if let Some(options) = progress.as_mut() {
         let options = &mut **options;
         let semantic = semantic_ran;
         let timing = query_embedding;
+        let emission = if rerank_ran {
+            Emission::Reranked
+        } else {
+            Emission::Refined
+        };
         emit_payload(
             options,
             &events,
             &mut stage_log,
             EmissionPayload {
-                emission: Emission::Reranked,
+                emission,
                 is_final: true,
                 hits: hits.clone(),
                 snippets: built_snippets,

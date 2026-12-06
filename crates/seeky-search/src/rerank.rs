@@ -499,15 +499,8 @@ pub fn run(
     let mut scored = cache_hits;
     let mut reduced_by_budget = 0;
     let mut measured_per_pair = request.per_pair_ms;
-    let mut fresh_per_pair: Option<f64> = None;
-    // S3.4: bucket the *whole* uncached set by estimated token length before it
-    // is sliced. Slicing the refined selection order first mixed a short pair
-    // with a long one in the same call, and a call costs the longest pair in it
-    // (the model pads every pair up to that length). A stable sort keeps the
-    // refined order among pairs of equal length, so the scores, the cache keys
-    // and the resulting ranking do not change.
-    let longest_pair = config.token_budget.max(1);
-    uncached.sort_by_key(|(_, _, text)| pair_token_estimate(text, longest_pair));
+    let mut total_uncached_cost_ms = 0.0_f64;
+    let mut total_uncached_pairs = 0_usize;
     // 2026-12-02 inference EP bake-off: WebGPU cross-encoder inference is ~2.2x
     // faster at 10 pairs per dispatch than 4 (19.9 ms vs 44.0 ms on RTX 3090),
     // while CPU keeps the configured micro-batch unchanged.
@@ -520,6 +513,40 @@ pub fn run(
     } else {
         config.micro_batch.max(1)
     };
+    // M3: When a predictive per-pair estimate is available and bounds how many
+    // uncached pairs fit within the remaining budget, truncate in rank order
+    // *before* sorting by token length so long top-ranked passages are never
+    // dropped in favor of short low-ranked ones.
+    if let Some(per_pair) = request
+        .per_pair_ms
+        .filter(|value| value.is_finite() && *value > 0.0)
+    {
+        let remaining_ms = budget_ms.saturating_sub(clock.now_ms().saturating_sub(started));
+        let affordable = (remaining_ms as f64 / per_pair).floor();
+        let max_pairs = if affordable >= uncached.len() as f64 {
+            uncached.len()
+        } else {
+            affordable.max(0.0) as usize
+        };
+        if max_pairs < uncached.len() {
+            if max_pairs == 0 && cache_hits == 0 {
+                return Ok(RerankReport::skipped(
+                    SkipReason::Budget,
+                    clock.now_ms().saturating_sub(started) * 1_000_000,
+                ));
+            }
+            reduced_by_budget = uncached.len() - max_pairs;
+            uncached.truncate(max_pairs);
+        }
+    }
+    // S3.4: bucket the kept uncached set by estimated token length before it
+    // is sliced. Slicing the refined selection order first mixed a short pair
+    // with a long one in the same call, and a call costs the longest pair in it
+    // (the model pads every pair up to that length). A stable sort keeps the
+    // refined order among pairs of equal length, so the scores, the cache keys
+    // and the resulting ranking do not change.
+    let longest_pair = config.token_budget.max(1);
+    uncached.sort_by_key(|(_, _, text)| pair_token_estimate(text, longest_pair));
     let _span = tracing::info_span!(
         "search.rerank",
         pairs = pairs.len(),
@@ -583,7 +610,14 @@ pub fn run(
             ));
         }
         let cost = after.saturating_sub(before);
+        total_uncached_cost_ms += cost as f64;
+        total_uncached_pairs += batch.len();
         if cost > remaining {
+            // M3: report the measured cost even on overrun so an overly
+            // optimistic rolling estimate is corrected for subsequent queries.
+            if let Some(sink) = request.cost_sink {
+                sink(total_uncached_cost_ms / total_uncached_pairs as f64);
+            }
             // The call itself exceeded the S6 headroom; discard it entirely
             // and keep the refined ordering (R48).
             return Ok(RerankReport::degraded(
@@ -591,10 +625,10 @@ pub fn run(
                 clock.now_ms().saturating_sub(started) * 1_000_000,
             ));
         }
-        // S3.4: one sample per completed call is the pass's measured cost,
-        // reported to the engine's rolling estimate after the stage ends.
-        measured_per_pair = Some(cost as f64 / batch.len() as f64);
-        fresh_per_pair = measured_per_pair;
+        // S3.4 / M3: track the cumulative mean per-pair cost across all
+        // completed batches so length-sorted late batches do not bias the
+        // rolling estimate upward.
+        measured_per_pair = Some(total_uncached_cost_ms / total_uncached_pairs as f64);
         for ((passage, passage_digest, text), value) in batch.iter().zip(values) {
             scores.insert(passage.0, calibrated_score(value, text, request.length)?);
             cache.insert(
@@ -612,10 +646,12 @@ pub fn run(
     }
 
     let duration_ns = clock.now_ms().saturating_sub(started) * 1_000_000;
-    // S3.4: the measured cost of this pass is the engine's next prediction. A
-    // pass with no completed call has nothing to report and says nothing.
-    if let (Some(sink), Some(sample)) = (request.cost_sink, fresh_per_pair) {
-        sink(sample);
+    // S3.4 / M3: report the unbiased mean per-pair cost across all completed
+    // uncached batches. A pass with no completed call has nothing to report.
+    if let Some(sink) = request.cost_sink
+        && total_uncached_pairs > 0
+    {
+        sink(total_uncached_cost_ms / total_uncached_pairs as f64);
     }
     if scores.is_empty() {
         return Ok(RerankReport::skipped(SkipReason::NoPairs, duration_ns));
@@ -1715,6 +1751,168 @@ mod tests {
                 reduced_by_budget: 2,
                 degraded: None,
             }
+        );
+    }
+
+    #[test]
+    fn reranker_budget_cutoff_preserves_top_ranked_pairs_and_reports_mean_cost() {
+        // M3: predictive budget sizing truncates in rank order *before* length
+        // sorting, reports the unbiased mean per-pair cost across all batches,
+        // and also reports cost when a batch overruns S6.
+        struct ScriptedClock {
+            readings: Vec<u64>,
+            index: AtomicUsize,
+        }
+        impl ScriptedClock {
+            fn new(readings: &[u64]) -> Self {
+                Self {
+                    readings: readings.to_vec(),
+                    index: AtomicUsize::new(0),
+                }
+            }
+        }
+        impl RerankTime for ScriptedClock {
+            fn now_ms(&self) -> u64 {
+                let idx = self.index.fetch_add(1, Ordering::SeqCst);
+                self.readings
+                    .get(idx)
+                    .copied()
+                    .unwrap_or_else(|| self.readings.last().copied().unwrap_or(0))
+            }
+        }
+
+        // 16 documents in descending rank order:
+        //   ranks 0..4   (passages 1..=4):   20 words (long, highest rank)
+        //   ranks 4..8   (passages 5..=8):   10 words (medium)
+        //   ranks 8..12  (passages 9..=12):   3 words (short)
+        //   ranks 12..16 (passages 13..=16):  1 word  (shortest, lowest rank)
+        let word_counts = [20, 20, 20, 20, 10, 10, 10, 10, 3, 3, 3, 3, 1, 1, 1, 1usize];
+        let mut documents: Vec<DocumentGroup> = Vec::new();
+        let mut texts: BTreeMap<i64, &'static str> = BTreeMap::new();
+        for (rank, &words) in word_counts.iter().enumerate() {
+            let doc = format!("doc-{rank:02}");
+            let passage = rank as i64 + 1;
+            let text: &'static str = Box::leak(vec!["w"; words].join(" ").into_boxed_str());
+            texts.insert(passage, text);
+            let score = 1.0 / (passage as f64 + 1.0);
+            documents.push(document(&doc, score, vec![candidate(passage, &doc, score)]));
+        }
+
+        let config = RerankConfig {
+            documents: 16,
+            passages_per_document: 1,
+            max_pairs: 16,
+            micro_batch: 4,
+            token_budget: 64,
+            latency_budget_ms: Some(120),
+            ..enabled_config()
+        };
+        let reranker = FakeReranker::new(Behaviour::Scores);
+        let cache = RerankCache::new(64);
+        // Batch costs: batch 0 (short) = 10ms, batch 1 (medium) = 20ms,
+        // batch 2 (long) = 60ms -> total 90ms over 12 pairs = 7.5 ms/pair
+        // (not the last batch's 60/4 = 15.0 ms/pair).
+        let clock = ScriptedClock::new(&[0, 0, 0, 0, 10, 10, 10, 30, 30, 30, 90, 90]);
+        let reported: Mutex<Vec<f64>> = Mutex::new(Vec::new());
+        let sink = |sample: f64| {
+            reported
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(sample);
+        };
+        let mut req = request(&config, &documents, &texts);
+        req.per_pair_ms = Some(10.0);
+        req.cost_sink = Some(&sink);
+
+        let report = run(&req, Some(&reranker), None, &cache, &clock).expect("not cancelled");
+        assert!(report.applied);
+        assert_eq!(
+            report.outcome,
+            RerankOutcome::Applied {
+                pairs: 12,
+                reduced_by_budget: 4,
+                degraded: None,
+            }
+        );
+        // Top 12 ranked passages (including long ranks 0..4) were scored;
+        // shortest low-rank passages 13..=16 were dropped by rank-priority cutoff.
+        for passage in 1..=12 {
+            assert!(
+                report.scores.contains_key(&passage),
+                "top-ranked passage {passage} must be preserved"
+            );
+        }
+        for passage in 13..=16 {
+            assert!(
+                !report.scores.contains_key(&passage),
+                "low-ranked passage {passage} must be cut off"
+            );
+        }
+        // Kept 12 pairs were still length-sorted before micro-batching.
+        let batch_lengths: Vec<usize> = reranker
+            .text_batches()
+            .iter()
+            .flatten()
+            .map(|text| length::tokens(text))
+            .collect();
+        assert!(
+            batch_lengths.windows(2).all(|pair| pair[0] <= pair[1]),
+            "kept pairs remain length-sorted: {batch_lengths:?}"
+        );
+        let samples = reported
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(samples.len(), 1);
+        assert!(
+            (samples[0] - 7.5).abs() < 1e-9,
+            "expected mean 7.5 ms/pair, got {}",
+            samples[0]
+        );
+
+        // Overrun reporting: when a batch exceeds remaining S6 headroom,
+        // `cost_sink` is still called so an optimistic EWMA is corrected.
+        let overrun_config = RerankConfig {
+            latency_budget_ms: Some(50),
+            ..config
+        };
+        let overrun_clock = ScriptedClock::new(&[0, 0, 0, 0, 100, 100]);
+        let overrun_reported: Mutex<Vec<f64>> = Mutex::new(Vec::new());
+        let overrun_sink = |sample: f64| {
+            overrun_reported
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(sample);
+        };
+        let mut overrun_req = request(&overrun_config, &documents, &texts);
+        overrun_req.per_pair_ms = Some(1.0);
+        overrun_req.cost_sink = Some(&overrun_sink);
+        let overrun = run(
+            &overrun_req,
+            Some(&FakeReranker::new(Behaviour::Scores)),
+            None,
+            &RerankCache::new(64),
+            &overrun_clock,
+        )
+        .expect("not cancelled");
+        assert!(!overrun.applied);
+        assert_eq!(
+            overrun.outcome,
+            RerankOutcome::Applied {
+                pairs: 0,
+                reduced_by_budget: 0,
+                degraded: Some(DegradeReason::RerankerBudget),
+            }
+        );
+        let overrun_samples = overrun_reported
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(overrun_samples.len(), 1);
+        assert!(
+            (overrun_samples[0] - 25.0).abs() < 1e-9,
+            "expected overrun mean 25.0 ms/pair, got {}",
+            overrun_samples[0]
         );
     }
 }
