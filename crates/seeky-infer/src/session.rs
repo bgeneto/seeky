@@ -233,9 +233,15 @@ pub(crate) fn init_runtime(path: &Path, webgpu_library: Option<&Path>) -> Result
         };
     }
     let environment = ort::init_from(canonical.to_string_lossy().to_string())
-        .map_err(|_| runtime_error(-1))?
+        .map_err(|error| {
+            log_ort_error("init_from", ProviderKind::Cpu, &error);
+            runtime_error(ProviderKind::Cpu, -1)
+        })?
         .build()
-        .map_err(|_| runtime_error(-1))?;
+        .map_err(|error| {
+            log_ort_error("env_build", ProviderKind::Cpu, &error);
+            runtime_error(ProviderKind::Cpu, -1)
+        })?;
     let slot = OnceLock::new();
     if let Some(library) = webgpu_library {
         let _ = slot.set(library.to_path_buf());
@@ -275,17 +281,30 @@ impl OrtSessionRunner {
             });
         }
         let runtime = runtime()?;
-        let mut builder = Session::builder(runtime.environment()).map_err(|_| runtime_error(-1))?;
+        let _webgpu_guard =
+            (spec.provider == ProviderKind::WebGpu).then(crate::webgpu::session_lock);
+        let provider = spec.provider;
+        let mut builder = Session::builder(runtime.environment()).map_err(|error| {
+            log_ort_error("session_builder", provider, &error);
+            runtime_error(provider, -1)
+        })?;
         builder = builder
             .with_intra_threads(spec.intra_op_threads.max(1))
-            .map_err(|_| runtime_error(-1))?;
+            .map_err(|error| {
+                log_ort_error("with_intra_threads", provider, &error);
+                runtime_error(provider, -1)
+            })?;
         builder = builder
             .with_inter_threads(spec.inter_op_threads)
-            .map_err(|_| runtime_error(-1))?;
+            .map_err(|error| {
+                log_ort_error("with_inter_threads", provider, &error);
+                runtime_error(provider, -1)
+            })?;
         if let Some(level) = optimization_level(spec.graph_optimization.as_deref()) {
-            builder = builder
-                .with_optimization_level(level)
-                .map_err(|_| runtime_error(-1))?;
+            builder = builder.with_optimization_level(level).map_err(|error| {
+                log_ort_error("with_optimization_level", provider, &error);
+                runtime_error(provider, -1)
+            })?;
         }
         if let Some(cache_path) = optimization_cache_path(spec.cache_path.as_deref()) {
             if let Some(parent) = cache_path.parent() {
@@ -293,7 +312,10 @@ impl OrtSessionRunner {
             }
             builder = builder
                 .with_optimized_model_path(cache_path)
-                .map_err(|_| runtime_error(-1))?;
+                .map_err(|error| {
+                    log_ort_error("with_optimized_model_path", provider, &error);
+                    runtime_error(provider, -1)
+                })?;
         }
         match spec.provider {
             ProviderKind::Cpu => {}
@@ -315,11 +337,15 @@ impl OrtSessionRunner {
         if let Some(shared) = &spec.shared_weights {
             builder = builder
                 .with_prepacked_weights(shared.get_or_init())
-                .map_err(|_| runtime_error(-1))?;
+                .map_err(|error| {
+                    log_ort_error("with_prepacked_weights", provider, &error);
+                    runtime_error(provider, -1)
+                })?;
         }
-        let session = builder
-            .commit_from_file(&spec.file)
-            .map_err(|_| runtime_error(-1))?;
+        let session = builder.commit_from_file(&spec.file).map_err(|error| {
+            log_ort_error("commit_from_file", provider, &error);
+            runtime_error(provider, -1)
+        })?;
         Ok(Self {
             session,
             limits: SessionLimits {
@@ -334,11 +360,53 @@ impl OrtSessionRunner {
     }
 }
 
-fn runtime_error(code: i32) -> InferError {
-    InferError::Runtime {
-        provider: ProviderKind::Cpu,
-        code,
+fn runtime_error(provider: ProviderKind, code: i32) -> InferError {
+    InferError::Runtime { provider, code }
+}
+
+/// Emit a redacted, single-line warning for an ONNX Runtime error so operator
+/// logs preserve the underlying failure cause (such as DXC shader compilation
+/// errors) without leaking filesystem paths (SPEC-0017).
+pub(crate) fn log_ort_error(
+    stage: &'static str,
+    provider: ProviderKind,
+    error: &impl std::fmt::Display,
+) {
+    let summary = redact_ort_error(&error.to_string());
+    tracing::warn!(stage, ?provider, detail = %summary, "onnx runtime call failed");
+}
+
+/// Collapse an ORT error to its first non-empty line, redact any drive-letter
+/// or POSIX-style filesystem path tokens, and bound its length.
+fn redact_ort_error(message: &str) -> String {
+    const MAX_LEN: usize = 240;
+    let first = message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("unknown runtime error");
+    let mut out = String::with_capacity(first.len().min(MAX_LEN));
+    for (idx, token) in first.split_whitespace().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        let looks_like_path = token.contains('\\')
+            || token.starts_with('/')
+            || (token.len() >= 3
+                && token.as_bytes()[0].is_ascii_alphabetic()
+                && token.as_bytes()[1] == b':'
+                && (token.as_bytes()[2] == b'\\' || token.as_bytes()[2] == b'/'));
+        if looks_like_path {
+            out.push_str("<path>");
+        } else {
+            out.push_str(token);
+        }
+        if out.len() >= MAX_LEN {
+            out.truncate(out.floor_char_boundary(MAX_LEN));
+            break;
+        }
     }
+    out
 }
 
 fn optimization_level(value: Option<&str>) -> Option<GraphOptimizationLevel> {
@@ -385,14 +453,18 @@ impl SessionRunner for OrtSessionRunner {
         // A runtime that rejects the option at run time must not fail the call
         // nor fail the provider over: shrink is switched off for this session
         // and the same run is repeated without it (ADR-0071).
+        let provider = self.provider;
         let rows = run_fail_open(&mut supported, options.as_ref(), |options| {
             let available = match options {
                 Some(options) => self
                     .session
-                    .run_with_options(feeds(inputs, &widened)?, options),
-                None => self.session.run(feeds(inputs, &widened)?),
+                    .run_with_options(feeds(inputs, &widened, provider)?, options),
+                None => self.session.run(feeds(inputs, &widened, provider)?),
             }
-            .map_err(|_| runtime_error(-1))?;
+            .map_err(|error| {
+                log_ort_error("session_run", provider, &error);
+                runtime_error(provider, -1)
+            })?;
             extract_outputs(&available, outputs)
         });
         self.shrink_supported = supported;
@@ -459,24 +531,25 @@ fn run_fail_open<T, E, O: ?Sized>(
 fn feeds<'a>(
     inputs: &'a [NamedTensor],
     widened: &'a [Option<Vec<f16>>],
+    provider: ProviderKind,
 ) -> Result<Vec<(String, SessionInputValue<'a>)>> {
     let mut feeds = Vec::with_capacity(inputs.len());
     for (index, input) in inputs.iter().enumerate() {
         let value = match &input.values {
             TensorValues::I64(values) => {
                 TensorRef::from_array_view((input.shape.clone(), values.as_slice()))
-                    .map_err(|_| runtime_error(-1))?
+                    .map_err(|_| runtime_error(provider, -1))?
                     .into_dyn()
             }
             TensorValues::F32(values) => {
                 TensorRef::from_array_view((input.shape.clone(), values.as_slice()))
-                    .map_err(|_| runtime_error(-1))?
+                    .map_err(|_| runtime_error(provider, -1))?
                     .into_dyn()
             }
             TensorValues::F16(_) => match widened.get(index) {
                 Some(Some(values)) => {
                     TensorRef::from_array_view((input.shape.clone(), values.as_slice()))
-                        .map_err(|_| runtime_error(-1))?
+                        .map_err(|_| runtime_error(provider, -1))?
                         .into_dyn()
                 }
                 _ => {
@@ -885,5 +958,16 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redact_ort_error_strips_paths_and_collapses_lines() {
+        let raw = "Non-zero status code at C:\\Users\\Alice\\model.onnx and /home/bob/lib.so\nsecond line ignored";
+        let redacted = redact_ort_error(raw);
+        assert!(redacted.contains("Non-zero status code"));
+        assert!(!redacted.contains("Alice"));
+        assert!(!redacted.contains("bob"));
+        assert!(!redacted.contains("second line"));
+        assert!(redacted.contains("<path>"));
     }
 }

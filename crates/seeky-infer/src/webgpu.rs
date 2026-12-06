@@ -79,6 +79,15 @@ pub(crate) fn supported_here() -> bool {
     WebGpuBackend::current().is_some()
 }
 
+/// Process-wide lock serializing WebGPU EP registration and session creation so
+/// concurrent threads never race inside Dawn's D3D12/Vulkan/Metal device
+/// initialization or teardown.
+pub(crate) fn session_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Register the plugin once per process on success. A failed registration is
 /// not permanently cached so a subsequent repair or pack install can succeed
 /// without restarting the process.
@@ -91,8 +100,11 @@ fn registered(env: &Environment, library: &Path) -> Result<()> {
         return Ok(());
     }
     env.register_ep_library(REGISTRATION_NAME, library)
-        .map_err(|_| InferError::ProviderUnavailable {
-            provider: ProviderKind::WebGpu,
+        .map_err(|error| {
+            crate::session::log_ort_error("register_ep_library", ProviderKind::WebGpu, &error);
+            InferError::ProviderUnavailable {
+                provider: ProviderKind::WebGpu,
+            }
         })?;
     *done = true;
     Ok(())
@@ -151,8 +163,11 @@ pub(crate) fn configure(
     })?;
     builder
         .with_devices(devices, Some(&options))
-        .map_err(|_| InferError::ProviderUnavailable {
-            provider: ProviderKind::WebGpu,
+        .map_err(|error| {
+            crate::session::log_ort_error("with_devices", ProviderKind::WebGpu, &error);
+            InferError::ProviderUnavailable {
+                provider: ProviderKind::WebGpu,
+            }
         })
 }
 
