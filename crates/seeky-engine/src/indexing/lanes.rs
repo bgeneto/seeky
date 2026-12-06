@@ -18,8 +18,8 @@ use seeky_core::{
     PartialReason, TextEmbedder,
 };
 use seeky_store::{
-    EmbedRequest, EmbeddedUnit, FileRecord, PassageRecord, Store, TEXT_INPUT_RECIPE_VERSION,
-    WriteCommand,
+    EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, PassageRecord, Store,
+    TEXT_INPUT_RECIPE_VERSION, WriteCommand,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -779,27 +779,34 @@ impl FileLaneExecutor {
                 JobExecution::uncommitted(JobOutcome::Skipped { reason }).with_ocr(ocr),
             );
         }
-        let inputs: Vec<String> = passages
-            .iter()
-            .map(|passage| embedding_input(passage.heading_path.as_deref(), &passage.text))
-            .collect();
+        let inputs = semantic_inputs(job.rel_path.as_str(), &passages);
         // Skip passages that already have a vector entry in this generation so
         // resumed multi-pass files do not re-read `embedding_cache` or rewrite
-        // `vector_entries` in O(N^2).
+        // `vector_entries` in O(N^2). A distilled code passage with no signal is
+        // intentionally skipped and treated as satisfied (ADR-0075).
         let unindexed_indices: Vec<usize> = passages
             .iter()
             .enumerate()
             .filter_map(|(index, passage)| {
-                (!already_indexed.contains(&passage.id)).then_some(index)
+                (inputs[index].is_some() && !already_indexed.contains(&passage.id)).then_some(index)
             })
             .collect();
-        let already_hits =
-            u32::try_from(passages.len() - unindexed_indices.len()).unwrap_or(u32::MAX);
+        let skipped = inputs.iter().filter(|input| input.is_none()).count();
+        let already_hits = u32::try_from(
+            passages
+                .iter()
+                .filter(|passage| already_indexed.contains(&passage.id))
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
         let requests: Vec<EmbedRequest> = unindexed_indices
             .iter()
             .map(|&index| EmbedRequest {
                 unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(passages[index].id)),
-                input: inputs[index].clone(),
+                input: inputs[index]
+                    .as_ref()
+                    .expect("a semantic candidate has an input")
+                    .clone(),
             })
             .collect();
         let lookups = if requests.is_empty() {
@@ -833,7 +840,10 @@ impl FileLaneExecutor {
                             passages[index].id,
                         )),
                         parity_group: String::new(),
-                        input: inputs[index].clone(),
+                        input: inputs[index]
+                            .as_ref()
+                            .expect("a semantic candidate has an input")
+                            .clone(),
                         values: values.as_ref().to_vec(),
                     });
                 }
@@ -901,7 +911,8 @@ impl FileLaneExecutor {
             activity.set(Some(LaneActivity::Embedding {
                 done: u32::try_from(cursor)
                     .unwrap_or(u32::MAX)
-                    .saturating_add(hits),
+                    .saturating_add(hits)
+                    .saturating_add(u32::try_from(skipped).unwrap_or(u32::MAX)),
                 total: u32::try_from(passages.len()).unwrap_or(u32::MAX),
             }));
             let hint = self.sync_embedder_hint(embedder.as_ref(), self.governor.hint());
@@ -909,7 +920,12 @@ impl FileLaneExecutor {
             let window_texts: Vec<String> = misses[cursor..]
                 .iter()
                 .take(max_window)
-                .map(|index| inputs[*index].clone())
+                .map(|index| {
+                    inputs[*index]
+                        .as_ref()
+                        .expect("a semantic miss has an input")
+                        .clone()
+                })
                 .collect();
             let window = plan_window(&window_texts, &hint);
             if window.is_empty() {
@@ -920,8 +936,15 @@ impl FileLaneExecutor {
             let last = cursor + head_len == misses.len();
             let room = hint.indexing_max_batch_size.saturating_sub(head_len);
             let companions = if last && !budgeted && !ocr_partial && room > 0 {
-                let mut combined: Vec<String> =
-                    slice.iter().map(|index| inputs[*index].clone()).collect();
+                let mut combined: Vec<String> = slice
+                    .iter()
+                    .map(|index| {
+                        inputs[*index]
+                            .as_ref()
+                            .expect("a semantic miss has an input")
+                            .clone()
+                    })
+                    .collect();
                 self.collect_companions(
                     job,
                     generation,
@@ -934,7 +957,15 @@ impl FileLaneExecutor {
             } else {
                 Vec::new()
             };
-            let mut texts: Vec<&str> = slice.iter().map(|index| inputs[*index].as_str()).collect();
+            let mut texts: Vec<&str> = slice
+                .iter()
+                .map(|index| {
+                    inputs[*index]
+                        .as_ref()
+                        .expect("a semantic miss has an input")
+                        .as_str()
+                })
+                .collect();
             for comp in &companions {
                 for (_, input) in &comp.miss_units {
                     texts.push(input.as_str());
@@ -983,7 +1014,10 @@ impl FileLaneExecutor {
                 entries.push(EmbeddedUnit {
                     unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(passages[*index].id)),
                     parity_group: String::new(),
-                    input: inputs[*index].clone(),
+                    input: inputs[*index]
+                        .as_ref()
+                        .expect("a semantic miss has an input")
+                        .clone(),
                     values: vector.values,
                 });
             }
@@ -1460,6 +1494,65 @@ pub fn embedding_input(heading_path: Option<&str>, text: &str) -> String {
         Some(heading) if !heading.is_empty() => format!("{heading}\n{text}"),
         _ => text.to_string(),
     }
+}
+
+/// The embedding preimages of one file's passages for the semantic lane.
+///
+/// Document files keep the as-built heading path plus text. A `FileClass::Code`
+/// file is distilled (ADR-0075): a passage with comments, docstrings, or
+/// declarations gets the distilled input, a pure-body passage is omitted
+/// (`None`) so no vector is inferred or stored for it, and a file with no
+/// distilled passage at all falls back to passage 0 with identifier splitting so
+/// it remains semantically reachable. The file name, folder, and extension
+/// never enter an input (SPEC-0008-R18).
+fn semantic_inputs(rel_path: &str, passages: &[FilePassage]) -> Vec<Option<String>> {
+    if super::ingress::class_of_rel_path(rel_path) != Some(super::ingress::FileClass::Code) {
+        return passages
+            .iter()
+            .map(|passage| {
+                Some(embedding_input(
+                    passage.heading_path.as_deref(),
+                    &passage.text,
+                ))
+            })
+            .collect();
+    }
+    let extension = Path::new(rel_path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("");
+    let mut inputs: Vec<Option<String>> = passages
+        .iter()
+        .map(|passage| {
+            seeky_extract::distill_code_embedding_input(
+                extension,
+                passage.heading_path.as_deref(),
+                &passage.text,
+            )
+        })
+        .collect();
+    if inputs.iter().all(Option::is_none)
+        && let Some(first) = inputs.first_mut()
+    {
+        let passage = &passages[0];
+        *first = Some(code_fallback_embedding_input(
+            passage.heading_path.as_deref(),
+            &passage.text,
+        ));
+    }
+    inputs
+}
+
+/// Passage-0 fallback for an uncommented code file: identifier-split text with
+/// its in-document heading path, never a file name or path (ADR-0075).
+fn code_fallback_embedding_input(heading_path: Option<&str>, text: &str) -> String {
+    let mut out = String::new();
+    if let Some(heading) = heading_path.filter(|heading| !heading.is_empty()) {
+        out.push_str(&seeky_extract::split_identifiers(heading));
+        out.push('\n');
+    }
+    out.push_str(&seeky_extract::split_identifiers(text));
+    out
 }
 
 /// Convenience for the engine: the file record of one prepared file.
@@ -3102,5 +3195,27 @@ mod tests {
 
         let _ = store.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn document_embedding_input_is_unchanged_by_code_distillation() {
+        let passage = FilePassage {
+            id: 7,
+            text: "Renewal terms for the annual contract.".into(),
+            heading_path: Some("# Contract Terms".into()),
+            token_len: None,
+        };
+        let inputs = semantic_inputs("renewal.txt", &[passage]);
+        assert_eq!(
+            inputs,
+            vec![Some(embedding_input(
+                Some("# Contract Terms"),
+                "Renewal terms for the annual contract."
+            ))]
+        );
+        assert_eq!(
+            inputs[0].as_deref(),
+            Some("# Contract Terms\nRenewal terms for the annual contract.")
+        );
     }
 }

@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S3.2: wire `FileClass::Code` heading-path propagation in `crates/seeky-engine/src/indexer.rs` and selective distilled embedding + short-file fallback in `crates/seeky-engine/src/indexing/lanes.rs`, with the six SPEC-0008-R31 named tests.
+- **Next:** S4.1: build the synthetic multilingual (en + pt) `code_enabled` evaluation set and run the controlled verbatim-vs-distilled comparison (vector count, embedding latency/throughput, nDCG@10, MRR@10).
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-extract formats::code::` and `cargo test -p seeky-engine`
-- **Notes for the next agent:** Wave 2 (`S2.1`, `S2.2`) and `S3.1` are complete. `CodeScanner` is reused by `distill_code_embedding_input`; `split_identifiers` is exported from `seeky_extract` for the passage-0 fallback.
+- **Verify before continuing:** `cargo test -p seeky-engine --test code_semantic_distillation` and `python tools/spec-tests/spec_tests.py --check`
+- **Notes for the next agent:** Wave 3 (`S3.1`–`S3.3`) is complete and green. `split_identifiers`/`distill_code_embedding_input` are exported from `seeky_extract`; the engine derives `chunk_headings` from code blocks in the default `poc-v1` path and treats a done code file as complete in coverage and backfill.
 
 ## Context and goal
 
@@ -100,8 +100,8 @@ Seeky already supports 45 source-code extensions as opt-in `FileClass::Code` (`D
 ### Wave 3 — Semantic distillation and engine wiring (Idea B)
 
 - [x] S3.1 Implement `distill_code_embedding_input` and `split_identifiers` in `crates/seeky-extract/src/formats/code.rs` (exported from `seeky_extract`), with property tests verifying determinism, privacy (no path/filename), and fallback eligibility.
-- [ ] S3.2 Wire `FileClass::Code` heading-path propagation in `crates/seeky-engine/src/indexer.rs` and selective distilled embedding + short-file fallback in `crates/seeky-engine/src/indexing/lanes.rs` (both single-file and batched semantic paths), keeping `FileClass::Document` untouched and semantic coverage complete.
-- [ ] S3.3 Mark `SPEC-0008-R31` as `Implemented` with its named tests and verify `python tools/spec-tests/spec_tests.py --check`.
+- [x] S3.2 Wire `FileClass::Code` heading-path propagation in `crates/seeky-engine/src/indexer.rs` and selective distilled embedding + short-file fallback in `crates/seeky-engine/src/indexing/lanes.rs` (both single-file and batched semantic paths), keeping `FileClass::Document` untouched and semantic coverage complete.
+- [x] S3.3 Mark `SPEC-0008-R31` as `Implemented` with its named tests and verify `python tools/spec-tests/spec_tests.py --check`.
 
 **Acceptance:** For `FileClass::Code`, FTS5 indexes 100% of passages (exact body tokens still match), while the semantic lane embeds only distilled high-signal passages (or passage 0 fallback for uncommented files) with identifier splitting and `heading_path`; files report complete semantic coverage; `FileClass::Document` passages and vectors are unchanged.
 **Tests:** `code_distillation_extracts_comments_declarations_and_splits_identifiers` (`SPEC-0008-R31`), `code_distillation_skips_pure_body_passages_and_keeps_fts_searchable` (`SPEC-0008-R31`), `uncommented_short_code_file_falls_back_to_first_passage_embedding` (`SPEC-0008-R31`), `code_embedding_input_never_contains_filename_or_path` (`SPEC-0008-R18`), `code_semantic_backfill_marks_file_complete_when_body_passages_are_skipped`, `document_embedding_input_is_unchanged_by_code_distillation`.
@@ -172,3 +172,4 @@ Seeky already supports 45 source-code extensions as opt-in `FileClass::Code` (`D
 - 2026-12-06 — agent — `S2.1` landed: 5-family lexical scanner and `CodeExtractor` implemented in `crates/seeky-extract/src/formats/code.rs` and wired in `registry.rs`; next `S2.2`.
 - 2026-12-06 — agent — `S2.2` landed: 5-family classification, Fortran fixed/free-form, `.m` heuristic, line-locator, unterminated-comment, and resumption tests added; Wave 2 complete, next `S3.1`.
 - 2026-12-06 — agent — `S3.1` landed: `split_identifiers` and `distill_code_embedding_input` exported from `seeky_extract`, with unit and property tests (privacy, determinism, fallback eligibility); next `S3.2`.
+- 2026-12-06 — agent — `S3.2` landed: code `chunk_headings` derived from extracted declarations in the default window; the semantic lane distils code passages, skips pure bodies, falls back to passage 0, and coverage/backfill treat a done code file as complete. `S3.3` landed in the same commit: SPEC-0008 v0.17 marks R31 Implemented; the six named tests pass and `spec_tests.py --check` is clean. Wave 3 complete, next `S4.1`.
