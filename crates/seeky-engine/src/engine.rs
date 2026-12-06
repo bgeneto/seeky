@@ -4388,6 +4388,7 @@ impl Engine {
             threads,
             &self.ranking_config(),
             self.query_cache_config(),
+            &self.component_routing(),
         )
     }
 

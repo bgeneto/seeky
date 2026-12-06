@@ -8,7 +8,9 @@
 //! knob; `search` carries only delivery, limits, filters, and the query cache.
 
 use crate::Result;
-use seeky_core::{ActiveModelDescriptor, Backend, QueryCacheConfig, RankingConfig};
+use seeky_core::{
+    ActiveModelDescriptor, Backend, ComponentRoutingEntry, QueryCacheConfig, RankingConfig,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -48,12 +50,32 @@ impl EngineConfigSnapshot {
         intra_op_threads: u32,
         ranking: &RankingConfig,
         query_cache: QueryCacheConfig,
+        routing: &[ComponentRoutingEntry],
     ) -> Result<Self> {
         let provider = match backend {
             Backend::Auto | Backend::Cpu => "cpu",
             Backend::WebGpu => "webgpu",
             Backend::Npu => "npu",
         };
+        // The effective provider of each neural role, in fixed role order. A
+        // backend of `Auto` resolves per role (for example a WebGPU query
+        // session and a CPU indexing session), so the single `provider` key
+        // above cannot describe it; this array can (SPEC-0012-R62). Only the
+        // role and the provider label are recorded: model identity, GPU names,
+        // and driver versions are host or asset facts with their own single
+        // source, and a role with no provider (disabled or not installed)
+        // records `null` instead of a fabricated CPU label. The entry is
+        // configuration, not runtime state, so a session moving `Ready` to
+        // `Active` does not change the digest.
+        let routing = routing
+            .iter()
+            .map(|entry| {
+                json!({
+                    "role": entry.role,
+                    "provider": entry.provider.as_ref().map(seeky_core::ProviderId::label),
+                })
+            })
+            .collect::<Vec<_>>();
         let models = match model {
             Some(model) => json!([{
                 "task": model.role.task(),
@@ -103,6 +125,7 @@ impl EngineConfigSnapshot {
                 "intra_op_threads": intra_op_threads,
                 "inter_op_threads": 1,
                 "query_batch": 1,
+                "routing": routing,
             },
             "ranking": {
                 "config": ranking_document,
@@ -118,6 +141,21 @@ impl EngineConfigSnapshot {
 mod tests {
     use super::*;
 
+    fn routing_entry(
+        role: seeky_core::ComponentRole,
+        status: seeky_core::ComponentStatus,
+        provider: Option<seeky_core::ProviderId>,
+    ) -> ComponentRoutingEntry {
+        ComponentRoutingEntry {
+            role,
+            status,
+            model_id: Some("model".into()),
+            variant_id: Some("int8".into()),
+            provider,
+            gpu_device: None,
+        }
+    }
+
     #[test]
     fn snapshot_json_is_compact_and_sorted() {
         let snapshot = EngineConfigSnapshot::build(
@@ -126,6 +164,7 @@ mod tests {
             4,
             &RankingConfig::default(),
             QueryCacheConfig::default(),
+            &[],
         )
         .expect("snapshot");
         let json = snapshot.canonical_json();
@@ -148,6 +187,7 @@ mod tests {
             2,
             &ranking,
             QueryCacheConfig::default(),
+            &[],
         )
         .expect("snapshot");
         let value: Value = serde_json::from_str(&snapshot.canonical_json()).expect("json");
@@ -160,5 +200,102 @@ mod tests {
             value["ranking"]["config"],
             serde_json::from_str::<Value>(&ranking.canonical_json()).expect("canonical")
         );
+    }
+
+    #[test]
+    fn config_snapshot_records_per_role_hybrid_routing() {
+        // SPEC-0002-R42 (routing), SPEC-0012-R62: an `Auto` backend that routes
+        // the query role to WebGPU and the others to CPU must not read as one
+        // flattened `cpu` provider, and the array is additive to schema 2.
+        let webgpu = seeky_core::ProviderId {
+            kind: seeky_core::ProviderKind::WebGpu,
+            supplier: seeky_core::EpSupplier::Native,
+            device_index: 0,
+        };
+        let cpu = seeky_core::ProviderId::cpu();
+        let routing = vec![
+            routing_entry(
+                seeky_core::ComponentRole::QueryEmbedding,
+                seeky_core::ComponentStatus::Active,
+                Some(webgpu),
+            ),
+            routing_entry(
+                seeky_core::ComponentRole::IndexingEmbedding,
+                seeky_core::ComponentStatus::Active,
+                Some(cpu),
+            ),
+            routing_entry(
+                seeky_core::ComponentRole::Reranking,
+                seeky_core::ComponentStatus::Disabled,
+                None,
+            ),
+            routing_entry(
+                seeky_core::ComponentRole::Ocr,
+                seeky_core::ComponentStatus::Ready,
+                Some(webgpu),
+            ),
+        ];
+        let snapshot = EngineConfigSnapshot::build(
+            &Backend::Auto,
+            None,
+            8,
+            &RankingConfig::default(),
+            QueryCacheConfig::default(),
+            &routing,
+        )
+        .expect("snapshot");
+        let value: Value = serde_json::from_str(&snapshot.canonical_json()).expect("json");
+        // The requested policy key is unchanged (additive change only).
+        assert_eq!(value["execution"]["provider"], "cpu");
+        assert_eq!(value["schema_version"], 2);
+        let entries = value["execution"]["routing"]
+            .as_array()
+            .expect("routing array");
+        assert_eq!(entries.len(), 4);
+        let roles: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry["role"].as_str().expect("role"))
+            .collect();
+        assert_eq!(
+            roles,
+            ["query_embedding", "indexing_embedding", "reranking", "ocr"]
+        );
+        assert_eq!(entries[0]["provider"], "webgpu/native/0");
+        assert_eq!(entries[1]["provider"], "cpu/native/0");
+        // A disabled or not-installed role has no effective provider: the key
+        // is null rather than a fabricated CPU label.
+        assert!(entries[2]["provider"].is_null());
+        assert_eq!(entries[3]["provider"], "webgpu/native/0");
+        // No model identity, GPU name, or driver version leaks into the digest.
+        let json = snapshot.canonical_json();
+        assert!(!json.contains("\"model_id\""));
+        assert!(!json.contains("gpu_device"));
+        // A role's runtime status (`ready` versus `active`) is not
+        // configuration, so it must not change the digest.
+        let loaded = vec![routing_entry(
+            seeky_core::ComponentRole::Ocr,
+            seeky_core::ComponentStatus::Active,
+            Some(webgpu),
+        )];
+        let ready = vec![routing_entry(
+            seeky_core::ComponentRole::Ocr,
+            seeky_core::ComponentStatus::Ready,
+            Some(webgpu),
+        )];
+        let build = |routing: &[ComponentRoutingEntry]| {
+            EngineConfigSnapshot::build(
+                &Backend::Auto,
+                None,
+                8,
+                &RankingConfig::default(),
+                QueryCacheConfig::default(),
+                routing,
+            )
+            .expect("snapshot")
+            .sha256()
+        };
+        assert_eq!(build(&loaded), build(&ready));
+        // The routing is part of the hashed configuration.
+        assert_ne!(snapshot.sha256(), build(&[]));
     }
 }
