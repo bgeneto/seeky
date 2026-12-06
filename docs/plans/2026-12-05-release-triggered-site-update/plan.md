@@ -9,6 +9,10 @@
 
 ## Current state
 
+- **Superseded in part (2026-12-06):** [ADR-0072](../adr/0072-linux-packages-and-tag-releases.md)
+  replaced the `release: published` trigger with `workflow_run` on the completed
+  Release run; [ADR-0074](../adr/0074-release-site-trigger.md) records the
+  manual dispatch path. The renderer and its tests remain current.
 - **Next:** none. All waves are complete; the plan is `done`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python -m unittest discover -s tools/site-release/tests`

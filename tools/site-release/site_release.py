@@ -3,8 +3,9 @@
 The site is static: `site/index.html` and `site/sitemap.xml` are the deployed
 bytes. This tool reads a GitHub release payload, validates the application
 release, and rewrites the marked download/version blocks and the JSON-LD
-fields. It never creates, uploads, or publishes a release; publication stays a
-maintainer action (SPEC-0015-R33, AGENTS.md section 4.5).
+fields. It never creates, uploads, or publishes a release; a tag-triggered
+release is published by the Release workflow (SPEC-0015-R33), and the site
+workflow runs from the completed Release run or a manual dispatch (ADR-0074).
 
 Offline, stdlib only (Python 3.12+), internal tooling that is never shipped
 (ADR-0008).

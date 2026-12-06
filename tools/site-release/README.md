@@ -4,9 +4,10 @@ Renders the release-dependent blocks of the static landing page in `site/`
 from a GitHub release payload.
 
 Offline, stdlib Python 3.12+, internal tooling that is never shipped
-(ADR-0008). It never creates, uploads, or publishes a release; a release is
-published by the maintainer (SPEC-0015-R33, AGENTS.md §4.5), and this tool
-only reflects it.
+(ADR-0008). It never creates, uploads, or publishes a release; a tag-triggered
+release is published by the Release workflow (SPEC-0015-R33), and this tool
+only renders it. The site workflow runs from the completed Release run
+(`workflow_run`) or a manual dispatch (ADR-0074).
 
 ```powershell
 python tools/site-release/site_release.py update --release release.json
