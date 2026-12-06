@@ -1,6 +1,8 @@
 # ADR-0072 — Publish Windows and Linux packages from a tag, with RPM
 
-- **Status:** Accepted
+- **Status:** Accepted (maintainer directive, 2026-12-05; decision 4's
+  site-trigger and manual-release sentences amended by
+  [ADR-0074](0074-release-site-trigger.md))
 - **Date:** 2026-12-05
 - **Related:** [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md)
   v0.7, [ADR-0062](0062-installer-budget-200-mb.md),

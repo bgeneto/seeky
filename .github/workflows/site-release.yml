@@ -4,8 +4,9 @@ name: Update site for release
 # deploys Pages. The tag-triggered Release workflow cannot chain a second event
 # with GITHUB_TOKEN, so this workflow starts from workflow_run: it runs in the
 # default-branch context, which is also the only ref the github-pages
-# environment allows. A manual release can be rendered with workflow_dispatch.
-# This workflow never creates or publishes a release.
+# environment allows. A manual `gh release create` is not auto-rendered;
+# dispatch this workflow with the tag instead (ADR-0074). This workflow never
+# creates or publishes a release.
 
 on:
   workflow_run:

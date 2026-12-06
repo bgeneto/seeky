@@ -39,6 +39,9 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- Typing in the search field no longer drops spaces: a live search that fired
+  right after a space wrote the trimmed query back into the field, so
+  "contrato imóvel" came out as "contratoimóvel".
 - Two-tier live search no longer re-runs retrieval or flickers back to lexical
   results when the reranked tier arrives: the second tier reuses the refined
   handoff and runs only the rerank stage (SPEC-0002-R61, R62).

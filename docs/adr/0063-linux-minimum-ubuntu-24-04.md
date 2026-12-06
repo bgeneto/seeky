@@ -12,7 +12,7 @@ SPEC-0015 §4.1 declares Linux x86_64 support from **Ubuntu 22.04, glibc 2.35**,
 marked provisional until a clean-machine check confirms it. The release
 workflow builds Linux on `ubuntu-24.04`, matching CI's pinned Linux legs,
 because the `ubuntu-latest` label moved past the Tauri/WebKit packages
-([`release-bundles.yml`](../../.github/workflows/release-bundles.yml) lines
+([`release.yml`](../../.github/workflows/release.yml) lines
 89–98). A binary built on 24.04 records glibc 2.39 symbols and refuses to start
 on 22.04 with a missing-version error.
 
@@ -66,7 +66,7 @@ dropped from the 1.0 matrix by the same SPEC-0015 amendment.
 - [2026-11-30 distribution summary](../benchmarks/results/2026-11-30-distribution/summary.md)
   §3 "Threats to validity": the 24.04 build raises the glibc floor above the
   provisional minimum, and the earlier 22.04 run built both formats.
-- `.github/workflows/release-bundles.yml`: the Linux matrix entry and its
+- `.github/workflows/release.yml`: the Linux matrix entry and its
   comment; CI's Linux legs are pinned to 24.04 for the same WebKit reason.
 - `tools/seeky-release/seeky_release.py`: the build catalog's `linux-x86_64`
   entry carries `minimum_os`.
