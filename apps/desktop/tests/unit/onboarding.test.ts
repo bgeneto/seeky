@@ -31,6 +31,7 @@ import type { MessageKey } from "../../src/i18n/messages.ts";
 import type { FirstRunPlanView } from "../../src/provisioning/first-run.ts";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
+import { I18nProvider } from "../../src/i18n/I18nProvider.tsx";
 import { renderLocalized, resetDom } from "../support/render.tsx";
 
 const catalog = en as Record<string, string>;
@@ -51,6 +52,8 @@ const idle: DownloadView = {
   busy: false,
   received: 0,
   total: 1000,
+  coreBytes: 1000,
+  webgpuBytes: null,
   percent: null,
   errorKey: null,
 };
@@ -318,6 +321,8 @@ describe("hardware calibration step (ADR-0073)", () => {
     busy: false,
     received: 0,
     total: 0,
+    coreBytes: 0,
+    webgpuBytes: null,
     percent: null,
     errorKey: null,
   };
@@ -330,6 +335,7 @@ describe("hardware calibration step (ADR-0073)", () => {
     running?: boolean;
     report?: ProviderBenchmarkReport | null;
     error?: MessageKey | null;
+    onSkipCalibration?: () => void;
   }) {
     const calls = options.calls ?? [];
     renderLocalized(
@@ -345,6 +351,8 @@ describe("hardware calibration step (ADR-0073)", () => {
           error: options.error ?? null,
         },
         onCalibrate: () => calls.push("calibrate"),
+        onSkipCalibration:
+          options.onSkipCalibration ?? (() => calls.push("skip")),
         onDownload: () => calls.push("download"),
         onAddFolder: () => calls.push("folder"),
         onClose: () => calls.push("close"),
@@ -575,33 +583,31 @@ describe("hardware calibration step (ADR-0073)", () => {
     );
     resetDom();
 
-    // Done: the engine's own per-role CPU/GPU combination, no winner claimed.
+    // Done: capability-level per-role CPU/GPU summary, no model IDs or scores.
     mountCalibrate({ report: report() });
     assert.ok(screen.getByText(catalog["search.tour.calibrate.summaryTitle"]));
     assert.ok(
-      screen.getByText(/GPU tested: NVIDIA GeForce RTX 3090 \(GPU #0\)/),
-      "the tested GPU is named",
-    );
-    assert.ok(
-      screen.getByText("Query embedding (bekko-a8m): CPU"),
+      screen.getByText("Query embedding: CPU"),
       "query embedding runs on the CPU",
     );
     assert.ok(
-      screen.getByText(
-        /Indexing embedding \(bekko-a8m\): WebGPU · NVIDIA GeForce RTX 3090/,
-      ),
+      screen.getByText("Indexing embedding: GPU"),
       "indexing embedding runs on the GPU",
     );
     assert.ok(
-      screen.getByText("Reranking (hs-rerank-1): Disabled"),
+      screen.getByText("Reranking: Disabled"),
       "a disabled role is stated, not invented",
     );
-    assert.ok(
-      screen.getByText(/OCR \(ppocrv6-tiny\): CPU · OCR: about the same/),
-      "a tie reads about the same, never as a winner",
+    assert.ok(screen.getByText("OCR: CPU"), "OCR runs on the CPU");
+    assert.equal(
+      screen.queryByRole("button", {
+        name: catalog["search.tour.calibrate.skip"],
+      }),
+      null,
+      "Skip (use CPU) is hidden once calibration finishes",
     );
 
-    // Skip advances to the folder step and never closes the tour.
+    // Skip discards calibration measurements and advances to the folder step.
     const skipped: string[] = [];
     resetDom();
     mountCalibrate({ calls: skipped, running: true });
@@ -615,7 +621,192 @@ describe("hardware calibration step (ADR-0073)", () => {
       screen.getByText(catalog["search.tour.folder.title"]),
       "Skip goes straight to the first folder",
     );
-    assert.deepEqual(skipped, [], "Skip starts nothing and closes nothing");
+    assert.deepEqual(
+      skipped,
+      ["skip"],
+      "Skip discards calibration and never closes the tour",
+    );
+  });
+
+  test("onboarding_next_advances_to_folder_after_calibration_flips_measured_true", async () => {
+    const props = {
+      initialStep: "calibrate" as const,
+      download: ready,
+      downloadAvailable: true,
+      folderCount: 0,
+      calibrate: true,
+      benchmark: { running: true, report: null, error: null },
+      onCalibrate: () => undefined,
+      onSkipCalibration: () => undefined,
+      onDownload: () => undefined,
+      onAddFolder: () => undefined,
+      onClose: () => undefined,
+    };
+    const { rerender } = renderLocalized(createElement(Onboarding, props));
+    // Calibration finishes: App.tsx sees measured=true so calibrate flips false
+    // while Onboarding is still on step="calibrate".
+    rerender(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(Onboarding, {
+          ...props,
+          calibrate: false,
+          benchmark: { running: false, report: report(), error: null },
+        }),
+      ),
+    );
+    assert.ok(
+      screen.getByText(catalog["search.tour.calibrate.summaryTitle"]),
+      "stays on calibrate summary after measured flips true",
+    );
+    assert.ok(
+      screen.getByRole("button", { name: catalog["search.tour.action.back"] }),
+      "Back stays visible on calibrate",
+    );
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: catalog["search.tour.action.next"] }),
+    );
+    assert.ok(
+      screen.getByText(catalog["search.tour.folder.title"]),
+      "Next advances cleanly to folder instead of jumping back to search",
+    );
+  });
+
+  test("onboarding_download_itemizes_webgpu_pack_and_bytes_before_start", () => {
+    const withWebgpu: FirstRunPlanView = {
+      manifestId: "stable",
+      rows: [
+        {
+          id: "ort-cpu",
+          classKey: "provisioning.firstRun.class.runtime",
+          version: "1.0.0",
+          spdx: "MIT",
+          bytes: 30_000_000,
+          installed: false,
+        },
+        {
+          id: "bekko-a8m",
+          classKey: "provisioning.firstRun.class.embeddingModel",
+          version: "1.0.0",
+          spdx: "Apache-2.0",
+          bytes: 70_000_000,
+          installed: false,
+        },
+        {
+          id: "ort-webgpu",
+          classKey: "provisioning.firstRun.class.executionProvider",
+          version: "1.0.0",
+          spdx: "MIT",
+          bytes: 40_000_000,
+          installed: false,
+        },
+      ],
+      downloadCount: 3,
+      downloadBytes: 140_000_000,
+      complete: false,
+      skipped: [],
+    };
+    const view = downloadView({
+      plan: withWebgpu,
+      busy: false,
+      errorKey: null,
+      provisioning: { assets: [], failure: null },
+    });
+    assert.equal(view.webgpuBytes, 40_000_000);
+    assert.equal(view.coreBytes, 100_000_000);
+
+    const cpuOnly = downloadView({
+      plan: {
+        ...withWebgpu,
+        rows: withWebgpu.rows.slice(0, 2),
+        downloadCount: 2,
+        downloadBytes: 100_000_000,
+      },
+      busy: false,
+      errorKey: null,
+      provisioning: { assets: [], failure: null },
+    });
+    assert.equal(cpuOnly.webgpuBytes, null);
+    assert.equal(cpuOnly.coreBytes, 100_000_000);
+
+    mountCalibrate({
+      initialStep: "download",
+      download: view,
+      calibrate: false,
+    });
+    assert.ok(
+      screen.getByText(catalog["search.tour.download.itemWebgpu"]),
+      "WebGPU pack is itemized before starting download",
+    );
+    assert.ok(
+      screen.getAllByText(catalog["search.tour.download.itemCore"]).length >= 1,
+      "core bundle is itemized alongside WebGPU",
+    );
+    assert.ok(
+      screen.getByText("38 MB"),
+      "WebGPU pack displays its own byte count",
+    );
+    assert.ok(
+      screen.getByText("95 MB"),
+      "core bundle displays its own byte count",
+    );
+  });
+
+  test("onboarding_skip_calibration_discards_measurements_and_summary_is_capability_level", async () => {
+    let discarded = 0;
+    mountCalibrate({
+      running: true,
+      onSkipCalibration: () => {
+        discarded += 1;
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", {
+        name: catalog["search.tour.calibrate.skip"],
+      }),
+    );
+    assert.equal(
+      discarded,
+      1,
+      "Skip (use CPU) invokes discardCalibration before advancing",
+    );
+    assert.ok(screen.getByText(catalog["search.tour.folder.title"]));
+
+    resetDom();
+    mountCalibrate({ report: report() });
+    const dialogText = screen.getByRole("dialog").textContent ?? "";
+    assert.ok(dialogText.includes("Query embedding: CPU"));
+    assert.ok(dialogText.includes("Indexing embedding: GPU"));
+    assert.ok(dialogText.includes("Reranking: Disabled"));
+    assert.ok(dialogText.includes("OCR: CPU"));
+    assert.equal(
+      dialogText.includes("bekko-a8m"),
+      false,
+      "onboarding summary omits embedder model ID",
+    );
+    assert.equal(
+      dialogText.includes("hs-rerank-1"),
+      false,
+      "onboarding summary omits reranker model ID",
+    );
+    assert.equal(
+      dialogText.includes("ppocrv6-tiny"),
+      false,
+      "onboarding summary omits OCR model ID",
+    );
+    assert.equal(
+      dialogText.includes("GPU #0"),
+      false,
+      "onboarding summary omits GPU device index",
+    );
+    assert.equal(
+      dialogText.includes("%"),
+      false,
+      "onboarding summary omits percentage speedup scores",
+    );
   });
 
   test("onboarding_calibrate_failure_states_the_cpu_fallback", () => {

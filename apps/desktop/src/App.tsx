@@ -808,9 +808,21 @@ function App({ api }: { api: DesktopApi }) {
                 onReindexRoot={(id) => void indexingController.reindex(id)}
                 onReindexAll={() => void indexingController.reindexAll()}
                 onCancel={() => void indexingController.cancelIndex()}
-                onPause={() => void indexingController.pause()}
-                onResume={() => void indexingController.resume()}
-                onFullSpeed={() => void indexingController.toggleFullSpeed()}
+                onPause={() => {
+                  void indexingController.pause().then(() => {
+                    void settingsController.refreshRouting();
+                  });
+                }}
+                onResume={() => {
+                  void indexingController.resume().then(() => {
+                    void settingsController.refreshRouting();
+                  });
+                }}
+                onFullSpeed={() => {
+                  void indexingController.toggleFullSpeed().then(() => {
+                    void settingsController.refreshRouting();
+                  });
+                }}
                 onApplyFirstRun={() => void indexingController.applyFirstRun()}
                 onRepair={() => void indexingController.repairAssets()}
               />
@@ -826,7 +838,7 @@ function App({ api }: { api: DesktopApi }) {
                 themePreference={theme.preference}
                 onThemePreference={theme.setPreference}
                 probing={probing}
-                onChoosePolicy={(policy) => void chooseBackend(policy)}
+                onChoosePolicy={(policy) => chooseBackend(policy)}
                 onRefreshStatus={() => void indexingController.refresh()}
               />
             )}
@@ -921,6 +933,7 @@ function App({ api }: { api: DesktopApi }) {
             error: settings.benchmarkError,
           }}
           onCalibrate={() => void settingsController.runProviderBenchmark()}
+          onSkipCalibration={() => void settingsController.discardCalibration()}
           onDownload={() => void indexingController.applyFirstRun()}
           onAddFolder={() => {
             void addFolder().then((added) => {

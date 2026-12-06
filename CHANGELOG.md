@@ -39,6 +39,7 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- Fixed onboarding calibration and Advanced Diagnostics regressions (ADR-0073): completing calibration now advances to the folder step instead of jumping back to search, **Skip (use CPU)** discards calibration measurements via `discard_calibration`, the download step itemizes the WebGPU pack and its byte size, the calibration summary stays capability-level, and policy/mode switches keep **Model & device routing** in sync.
 - Fixed post-PR-#186 runtime regressions: WebGPU indexing batches no longer ratchet down irreversibly under memory pressure, `PdfiumRasterizer` releases its cached PDF file handle on drop, `OcrLane` drops its installed engine on idle/pressure even when the slot is already unloaded, idle vacuum no longer busy-loops at 20 Hz, and `flat-int8-mmap` honors configured `probe_multiplier`/`probe_floor` end-to-end.
 - Release `seeky-bench` now registers `SEEKY_RERANK_DIR` and `SEEKY_OCR_DIR` for `measured_auto` and `config_snapshot`, evicts `rerank_cache` under `--query-cache cold`, and resolves `ocr --backend auto` from hardware measurements.
 - Typing in the search field no longer drops spaces: a live search that fired

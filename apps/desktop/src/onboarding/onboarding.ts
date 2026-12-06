@@ -95,6 +95,10 @@ export type DownloadView = {
   busy: boolean;
   received: number;
   total: number;
+  /** Bytes for core search assets (total minus WebGPU pack bytes). */
+  coreBytes: number;
+  /** Bytes for the WebGPU execution-provider pack when planned, or null. */
+  webgpuBytes: number | null;
   /** Whole percent, or null before any byte is known. */
   percent: number | null;
   /** A localized failure message, or null. */
@@ -109,11 +113,23 @@ export function downloadView(input: {
 }): DownloadView {
   const { plan, busy, provisioning } = input;
   const progress = downloadProgress(provisioning, plan?.downloadBytes);
+  const total = busy ? progress.total : (plan?.downloadBytes ?? 0);
+  const webgpuSum = (plan?.rows ?? [])
+    .filter(
+      (row) =>
+        !row.installed &&
+        row.classKey === "provisioning.firstRun.class.executionProvider",
+    )
+    .reduce((sum, row) => sum + row.bytes, 0);
+  const webgpuBytes = webgpuSum > 0 ? webgpuSum : null;
+  const coreBytes = Math.max(0, total - (webgpuBytes ?? 0));
   return {
     ready: plan !== null && plan.complete && !busy,
     busy,
     ...progress,
-    total: busy ? progress.total : (plan?.downloadBytes ?? 0),
+    total,
+    coreBytes,
+    webgpuBytes,
     percent:
       busy &&
       (provisioning.total !== undefined || provisioning.assets.length > 0)
