@@ -1050,14 +1050,8 @@ fn ocr_rec_batches_lines_by_width_bucket_with_parity() {
     );
     assert_eq!(wide.len(), 5);
 
-    // The ceiling: 1 line on Windows WebGPU (onnxruntime_providers_webgpu 0.6.0
-    // D3D12 BindGroup crashes with 0xc0000005 on batch >= 2), 16 on non-Windows
-    // WebGPU, 4 on CPU, and the rollback knob.
-    let expected_webgpu_limit = if cfg!(target_os = "windows") { 1 } else { 16 };
-    assert_eq!(
-        rec_batch_limit(ProviderKind::WebGpu, None),
-        expected_webgpu_limit
-    );
+    // The ceiling: 16 lines on WebGPU, 4 on CPU, and the rollback knob.
+    assert_eq!(rec_batch_limit(ProviderKind::WebGpu, None), 16);
     assert_eq!(rec_batch_limit(ProviderKind::Cpu, None), 4);
     assert_eq!(rec_batch_limit(ProviderKind::WebGpu, Some("1")), 1);
     assert_eq!(rec_batch_limit(ProviderKind::Cpu, Some(" 8 ")), 8);

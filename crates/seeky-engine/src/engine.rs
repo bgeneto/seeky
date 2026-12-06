@@ -3432,6 +3432,15 @@ impl Engine {
         if reranker_loaded {
             release_idle_reranker(&self.inner);
         }
+        // Validate the text embedder BEFORE reloading OCR when switching to a
+        // non-CPU policy: if the host GPU/driver fails WebGPU shader
+        // compilation (e.g. Dawn DXC E_FAIL on Intel iGPUs), `ensure_engine`
+        // catches it safely, records a process-wide WebGPU runtime refusal, and
+        // falls back to CPU so OCR never enters the broken GPU runtime while
+        // working NVIDIA/AMD GPUs keep full WebGPU batching (`batch = 16`).
+        if !self.inner.test_lexical && policy != ProviderPolicy::Explicit(ProviderKind::Cpu) {
+            let _ = ensure_engine(&self.inner);
+        }
         if self.inner.ocr.active_identity().is_some() {
             let _ = self.load_installed_ocr_inner(true);
         }
@@ -4424,6 +4433,9 @@ impl Engine {
                 .unwrap_or(false);
             if reranker_loaded {
                 release_idle_reranker(&self.inner);
+            }
+            if !self.inner.test_lexical && policy != ProviderPolicy::Explicit(ProviderKind::Cpu) {
+                let _ = ensure_engine(&self.inner);
             }
             if self.inner.ocr.active_identity().is_some() {
                 let _ = self.load_installed_ocr_inner(true);

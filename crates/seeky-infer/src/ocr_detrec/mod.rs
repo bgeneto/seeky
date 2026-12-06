@@ -86,7 +86,6 @@ fn rec_batch_limit(provider: ProviderKind, knob: Option<&str>) -> usize {
         return limit;
     }
     match provider {
-        ProviderKind::WebGpu if cfg!(target_os = "windows") => 1,
         ProviderKind::WebGpu => 16,
         _ => 4,
     }
