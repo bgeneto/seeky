@@ -1290,6 +1290,57 @@ fn provider_snapshot(state: &Inner, registry: Option<&Arc<ModelRegistry>>) -> Pr
 
 /// Resolve the provider policy for a component about to be loaded
 /// (SPEC-0012-R4, R8, R9, R12).
+/// The backend a policy puts in force (SPEC-0012-R65).
+///
+/// An explicit policy names its provider. `Auto` names the provider it resolves
+/// to for a session created now, which is CPU while nothing is measured and the
+/// measured accelerator afterwards (SPEC-0012-R4, ADR-0061).
+fn policy_backend(state: &Inner, policy: ProviderPolicy) -> Backend {
+    match policy {
+        ProviderPolicy::Auto => match auto_query_provider(state).kind {
+            ProviderKind::Cpu => Backend::Cpu,
+            ProviderKind::WebGpu => Backend::WebGpu,
+            // Every other provider is an NPU-class accelerator in this build.
+            _ => Backend::Npu,
+        },
+        ProviderPolicy::Explicit(ProviderKind::Cpu) => Backend::Cpu,
+        ProviderPolicy::Explicit(ProviderKind::WebGpu) => Backend::WebGpu,
+        ProviderPolicy::Explicit(_) => Backend::Npu,
+    }
+}
+
+/// The provider `Auto` selects for a query session created right now.
+///
+/// The same decision a load takes (SPEC-0012-R4, R8), read without loading
+/// anything: no model directory, no registry, or no measurement keeps CPU.
+fn auto_query_provider(state: &Inner) -> ProviderId {
+    let Ok(registry) = provider_registry(state) else {
+        return ProviderId::cpu();
+    };
+    let Ok(model_dir) = text_model_dir(state) else {
+        return ProviderId::cpu();
+    };
+    let Ok(manifest) = registry.inspect_manifest(&model_dir, false) else {
+        return ProviderId::cpu();
+    };
+    let key = selection_key(manifest.manifest(), SelectionComponent::TextEmbedder);
+    let settings = state
+        .provider_settings
+        .read()
+        .map_or_else(|_| ProviderSettings::default(), |settings| settings.clone());
+    let backend = backend_from_state(state).unwrap_or(Backend::Auto);
+    let decision = session_decision_for_workload(
+        state,
+        &registry,
+        &settings,
+        backend,
+        &key.revision,
+        &key.variant_id,
+        ComponentWorkloads::QueryAndIndexing,
+    );
+    decision_provider_for(&decision, Workload::Query)
+}
+
 fn session_decision_for(
     state: &Inner,
     registry: &Arc<ModelRegistry>,
@@ -3165,7 +3216,15 @@ impl Engine {
         if self.inner.ocr.active_identity().is_some() {
             let _ = self.load_installed_ocr_inner(true);
         }
-        self.status()
+        let mut status = self.status()?;
+        // SPEC-0012-R65: the status this call returns states the backend the new
+        // policy puts in force, so a read right after the change never shows the
+        // previous policy's backend. Nothing is persisted here beyond the policy
+        // itself (SPEC-0012-R12).
+        let backend = policy_backend(&self.inner, policy);
+        status.backend = backend.label().to_ascii_lowercase();
+        status.backend_label = backend.label().to_string();
+        Ok(status)
     }
 
     /// Run a quick CPU-vs-WebGPU speed check across installed components
@@ -7477,6 +7536,49 @@ mod tests {
         engine.shutdown().unwrap();
         let reopened = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
         reopened.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0012-R65, ADR-0073 decision 10: the status a policy change returns
+    // states the backend the new policy puts in force, so the shell never shows
+    // the previous policy's backend after the call.
+    #[test]
+    fn set_provider_policy_keeps_status_backend_in_sync() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let dir = scratch_dir("policy-status-backend");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        // The v1 selector says `Auto`, which is what a stale status would keep
+        // reporting after an explicit policy.
+        assert_eq!(engine.status().unwrap().backend, "auto");
+
+        let status = engine
+            .set_provider_policy(ProviderPolicy::Explicit(ProviderKind::Cpu))
+            .unwrap();
+        assert_eq!(status.backend, "cpu", "the explicit provider is reported");
+        assert_eq!(status.backend_label, "CPU");
+
+        let status = engine
+            .set_provider_policy(ProviderPolicy::Explicit(ProviderKind::WebGpu))
+            .unwrap();
+        assert_eq!(status.backend, "webgpu");
+
+        // `Auto` with nothing measured resolves to CPU, and the status says so
+        // instead of repeating `webgpu` from the previous policy.
+        let status = engine.set_provider_policy(ProviderPolicy::Auto).unwrap();
+        assert_eq!(status.backend, "cpu");
+        assert_eq!(status.backend_label, "CPU");
+        // The v1 selector itself is untouched: this call writes only the policy.
+        assert_eq!(engine.status().unwrap().backend_label, "Auto");
+
+        engine.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
