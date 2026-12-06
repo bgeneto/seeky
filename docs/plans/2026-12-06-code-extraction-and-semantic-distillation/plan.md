@@ -1,7 +1,7 @@
 # Structured source-code extraction and semantic distillation
 
 - **Status:** in progress
-- **Owner:** agent
+- **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-06
 - **Updated:** 2026-12-06
 - **Branch:** plan/code-extraction-and-semantic-distillation
@@ -171,5 +171,6 @@ Seeky already supports 45 source-code extensions as opt-in `FileClass::Code` (`D
 - 2026-12-06 — agent — `S1.2` landed: 50 new opt-in `FileClass::Code` extensions added to `seeky-core` with classification tests; Wave 1 complete, next `S2.1`.
 - 2026-12-06 — agent — `S2.1` landed: 5-family lexical scanner and `CodeExtractor` implemented in `crates/seeky-extract/src/formats/code.rs` and wired in `registry.rs`; next `S2.2`.
 - 2026-12-06 — agent — `S2.2` landed: 5-family classification, Fortran fixed/free-form, `.m` heuristic, line-locator, unterminated-comment, and resumption tests added; Wave 2 complete, next `S3.1`.
+- 2026-12-06 — agent — handed off cleanly after Wave 2 (`Owner: unassigned`); ready for next agent to resume at `S3.1` on branch `plan/code-extraction-and-semantic-distillation`.
 - 2026-12-06 — agent — `S3.1` landed: `split_identifiers` and `distill_code_embedding_input` exported from `seeky_extract`, with unit and property tests (privacy, determinism, fallback eligibility); next `S3.2`.
 - 2026-12-06 — agent — `S3.2` landed: code `chunk_headings` derived from extracted declarations in the default window; the semantic lane distils code passages, skips pure bodies, falls back to passage 0, and coverage/backfill treat a done code file as complete. `S3.3` landed in the same commit: SPEC-0008 v0.17 marks R31 Implemented; the six named tests pass and `spec_tests.py --check` is clean. Wave 3 complete, next `S4.1`.
