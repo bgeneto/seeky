@@ -89,21 +89,38 @@ export function onboardingDue(stored: string | null): boolean {
  * operation budget is authoritative.
  */
 export type DownloadView = {
-  /** Nothing is missing: semantic search can run. */
+  /**
+   * The search set is installed: semantic search can run. The optional WebGPU
+   * companion may still be missing; `webgpu` says so (ADR-0073 decision 4).
+   */
   ready: boolean;
   /** A download is running. */
   busy: boolean;
+  /** Bytes received across the search set and the WebGPU companion. */
   received: number;
+  /** Bytes the whole download fetches: search set plus WebGPU companion. */
   total: number;
   /** Bytes for core search assets (total minus WebGPU pack bytes). */
   coreBytes: number;
+  /** Bytes received for the core search assets. */
+  coreReceived: number;
   /** Bytes for the WebGPU execution-provider pack when planned, or null. */
   webgpuBytes: number | null;
+  /** Bytes received for the WebGPU pack. */
+  webgpuReceived: number;
+  /**
+   * The WebGPU companion: `none` when this host's plan has no WebGPU pack,
+   * `installed` when it is on disk, `missing` when it is still to fetch (or a
+   * best-effort install did not land; the CPU set never depends on it).
+   */
+  webgpu: "none" | "installed" | "missing";
   /** Whole percent, or null before any byte is known. */
   percent: number | null;
   /** A localized failure message, or null. */
   errorKey: MessageKey | null;
 };
+
+const EXECUTION_PROVIDER = "provisioning.firstRun.class.executionProvider";
 
 export function downloadView(input: {
   plan: FirstRunPlanView | null;
@@ -112,28 +129,63 @@ export function downloadView(input: {
   provisioning: ProvisionView;
 }): DownloadView {
   const { plan, busy, provisioning } = input;
-  const progress = downloadProgress(provisioning, plan?.downloadBytes);
-  const total = busy ? progress.total : (plan?.downloadBytes ?? 0);
-  const webgpuSum = (plan?.rows ?? [])
-    .filter(
-      (row) =>
-        !row.installed &&
-        row.classKey === "provisioning.firstRun.class.executionProvider",
-    )
+  const rows = plan?.rows ?? [];
+  const webgpuRows = rows.filter((row) => row.classKey === EXECUTION_PROVIDER);
+  const webgpuIds = new Set(webgpuRows.map((row) => row.id));
+  const webgpuSum = webgpuRows
+    .filter((row) => !row.installed)
     .reduce((sum, row) => sum + row.bytes, 0);
   const webgpuBytes = webgpuSum > 0 ? webgpuSum : null;
-  const coreBytes = Math.max(0, total - (webgpuBytes ?? 0));
+  const planned = plan?.downloadBytes ?? 0;
+  const plannedCore = Math.max(0, planned - (webgpuBytes ?? 0));
+
+  // The engine fetches the search set first and the WebGPU companion as a
+  // second operation (ADR-0073 decision 4). Split the events by asset id so
+  // one bar covers both, with each part's own count.
+  const core = downloadProgress(
+    {
+      ...provisioning,
+      assets: provisioning.assets.filter((asset) => !webgpuIds.has(asset.id)),
+    },
+    plannedCore,
+  );
+  const gpu = downloadProgress({
+    assets: provisioning.assets.filter((asset) => webgpuIds.has(asset.id)),
+    failure: null,
+  });
+  const coreBytes = busy ? core.total : plannedCore;
+  const gpuTotal = Math.max(webgpuBytes ?? 0, gpu.total);
+  const total = busy ? coreBytes + gpuTotal : planned;
+  const received = busy ? Math.min(total, core.received + gpu.received) : 0;
+
+  const coreComplete =
+    plan !== null &&
+    (plan.complete ||
+      (webgpuRows.length > 0 &&
+        rows.every(
+          (row) => row.installed || row.classKey === EXECUTION_PROVIDER,
+        )));
+  const webgpu =
+    webgpuRows.length === 0
+      ? "none"
+      : webgpuRows.every((row) => row.installed)
+        ? "installed"
+        : "missing";
   return {
-    ready: plan !== null && plan.complete && !busy,
+    ready: coreComplete && !busy,
     busy,
-    ...progress,
+    received,
     total,
     coreBytes,
+    coreReceived: busy ? core.received : 0,
     webgpuBytes,
+    webgpuReceived: busy ? gpu.received : 0,
+    webgpu,
     percent:
       busy &&
-      (provisioning.total !== undefined || provisioning.assets.length > 0)
-        ? progress.percent
+      (provisioning.total !== undefined || provisioning.assets.length > 0) &&
+      total > 0
+        ? Math.min(100, Math.floor((received / total) * 100))
         : null,
     errorKey: input.errorKey ?? provisioning.failure?.key ?? null,
   };

@@ -53,7 +53,7 @@ describe("provisioning progress (SPEC-0014-R34)", () => {
       }
       emit("b", "downloading", 0, 100);
       fake.emit("provisioning-progress", {
-        operation: "webgpu",
+        operation: "rerank",
         asset_id: "other",
         stage: "downloading",
         received: 500,
@@ -70,6 +70,55 @@ describe("provisioning progress (SPEC-0014-R34)", () => {
         [
           ["a", 100, "installed"],
           ["b", 80, "downloading"],
+        ],
+      );
+      await run;
+    } finally {
+      controller.stop();
+    }
+  });
+
+  test("first_run_counts_the_webgpu_companion_without_resetting_its_budget", async () => {
+    // ADR-0073 decision 4: the engine fetches the WebGPU pack as a second
+    // operation after the search set. Its bytes belong to the first-run bar;
+    // its own budget and its failure must not replace the search set's.
+    const fake = fakeDesktopTransport();
+    const controller = createIndexingController(
+      createIndexingApi(fake.transport),
+    );
+    await controller.start();
+    try {
+      const run = controller.applyFirstRun();
+      const emit = (operation: string, event: Record<string, unknown>) =>
+        fake.emit("provisioning-progress", { operation, ...event });
+      emit("first_run", { stage: "planned", total: 185 });
+      emit("first_run", {
+        asset_id: "core",
+        stage: "downloading",
+        received: 185,
+        total: 185,
+      });
+      emit("first_run", { asset_id: "core", stage: "installed" });
+      emit("webgpu", { stage: "planned", total: 42 });
+      emit("webgpu", {
+        asset_id: "gpu",
+        stage: "downloading",
+        received: 21,
+        total: 42,
+      });
+      emit("webgpu", { stage: "failed", error: "offline" });
+      const provisioning = controller.getState().provisioning;
+      assert.equal(provisioning.total, 185);
+      assert.equal(provisioning.failure, null);
+      assert.deepEqual(
+        provisioning.assets.map(({ id, received, state }) => [
+          id,
+          received,
+          state,
+        ]),
+        [
+          ["core", 185, "installed"],
+          ["gpu", 21, "downloading"],
         ],
       );
       await run;

@@ -47,13 +47,46 @@ function plan(downloadBytes: number): FirstRunPlanView {
   };
 }
 
+function webgpuPlan(coreInstalled: boolean, gpuInstalled: boolean) {
+  const rows = [
+    {
+      id: "core",
+      classKey: "provisioning.firstRun.class.embeddingModel" as MessageKey,
+      version: "1",
+      spdx: "MIT",
+      bytes: 185,
+      installed: coreInstalled,
+    },
+    {
+      id: "gpu",
+      classKey: "provisioning.firstRun.class.executionProvider" as MessageKey,
+      version: "1",
+      spdx: "MIT",
+      bytes: 42,
+      installed: gpuInstalled,
+    },
+  ];
+  const missing = rows.filter((row) => !row.installed);
+  return {
+    manifestId: "stable",
+    rows,
+    downloadCount: missing.length,
+    downloadBytes: missing.reduce((sum, row) => sum + row.bytes, 0),
+    complete: missing.length === 0,
+    skipped: [],
+  } satisfies FirstRunPlanView;
+}
+
 const idle: DownloadView = {
   ready: false,
   busy: false,
   received: 0,
   total: 1000,
   coreBytes: 1000,
+  coreReceived: 0,
   webgpuBytes: null,
+  webgpuReceived: 0,
+  webgpu: "none",
   percent: null,
   errorKey: null,
 };
@@ -112,6 +145,80 @@ describe("single download figure", () => {
       },
     });
     assert.equal(view.errorKey, "provisioning.error.offline");
+  });
+
+  test("the_bar_counts_the_webgpu_pack_with_the_search_set", () => {
+    // The engine budgets only the search set (185); the WebGPU companion (42)
+    // follows as its own operation, and the one bar covers both (ADR-0073).
+    const started = downloadView({
+      plan: webgpuPlan(false, false),
+      busy: true,
+      errorKey: null,
+      provisioning: { assets: [], total: 185, failure: null },
+    });
+    assert.equal(started.total, 227);
+    assert.equal(started.coreBytes, 185);
+    assert.equal(started.webgpuBytes, 42);
+
+    const midway = downloadView({
+      plan: webgpuPlan(false, false),
+      busy: true,
+      errorKey: null,
+      provisioning: {
+        total: 185,
+        failure: null,
+        assets: [
+          {
+            id: "core",
+            state: "installed",
+            received: 185,
+            total: 185,
+            percent: 100,
+          },
+          {
+            id: "gpu",
+            state: "downloading",
+            received: 21,
+            total: 42,
+            percent: 50,
+          },
+        ],
+      },
+    });
+    assert.equal(midway.total, 227);
+    assert.equal(midway.received, 206);
+    assert.equal(midway.coreReceived, 185);
+    assert.equal(midway.webgpuReceived, 21);
+    assert.equal(midway.percent, 90);
+    assert.equal(midway.ready, false);
+  });
+
+  test("the_webgpu_pack_state_follows_the_plan", () => {
+    const view = (core: boolean, gpu: boolean) =>
+      downloadView({
+        plan: webgpuPlan(core, gpu),
+        busy: false,
+        errorKey: null,
+        provisioning: { assets: [], failure: null },
+      });
+    const both = view(true, true);
+    assert.equal(both.ready, true);
+    assert.equal(both.webgpu, "installed");
+    // A WebGPU install that did not land never holds back semantic search.
+    const cpuOnly = view(true, false);
+    assert.equal(cpuOnly.ready, true);
+    assert.equal(cpuOnly.webgpu, "missing");
+    assert.equal(cpuOnly.total, 42);
+    assert.equal(view(false, false).ready, false);
+    assert.equal(
+      downloadView({
+        plan: plan(0),
+        busy: false,
+        errorKey: null,
+        provisioning: { assets: [], failure: null },
+      }).webgpu,
+      "none",
+    );
   });
 
   test("the_tour_is_due_until_it_is_done", () => {
@@ -672,6 +779,31 @@ describe("hardware calibration step (ADR-0073)", () => {
       screen.getByText(catalog["search.tour.folder.title"]),
       "Next advances cleanly to folder instead of jumping back to search",
     );
+  });
+
+  test("the_done_step_says_whether_gpu_acceleration_is_installed", () => {
+    const view = (gpu: boolean) =>
+      downloadView({
+        plan: webgpuPlan(true, gpu),
+        busy: false,
+        errorKey: null,
+        provisioning: { assets: [], failure: null },
+      });
+    mountCalibrate({
+      initialStep: "download",
+      download: view(true),
+      calibrate: false,
+    });
+    assert.ok(
+      screen.getByText(catalog["search.tour.download.webgpuInstalled"]),
+    );
+    resetDom();
+    mountCalibrate({
+      initialStep: "download",
+      download: view(false),
+      calibrate: false,
+    });
+    assert.ok(screen.getByText(catalog["search.tour.download.webgpuMissing"]));
   });
 
   test("onboarding_download_itemizes_webgpu_pack_and_bytes_before_start", () => {
