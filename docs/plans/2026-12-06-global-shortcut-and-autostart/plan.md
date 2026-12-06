@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.3: implement `apps/desktop/src-tauri/src/shortcut.rs` (atomic `shell-settings.json`, validation/normalization, registration with rollback, Wayland detection, commands) and unit tests.
+- **Next:** S2.1: wire `DesktopApi` (`src/api/desktop.ts`, `src/api/types.ts`), `main.tsx` (`shouldShow` via `getStartedHidden` fail-open), and `App.tsx` (`shortcut-focus-search` switches to Search and focuses the query input).
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** Maintainer approved all four design decisions on 2026-12-06: default shortcut `Alt+Space` (editable/disableable in Settings), always show-and-focus search on press (never hide), autostart off by default and launches minimized in the system tray (`--autostart`), implemented on this plan branch.
@@ -54,15 +54,15 @@ The goal of this plan is to add both features cleanly within Seeky's narrow-shel
 
 - [x] S1.1 Write ADR-0075, amend SPEC-0014 (v0.22, R108–R111), and add this plan
 - [x] S1.2 Add `tauri-plugin-global-shortcut` and `tauri-plugin-autostart` to workspace/desktop `Cargo.toml` and `deny.toml` (`tauri` wrapper list), verifying `cargo deny check`
-- [~] S1.3 Implement `apps/desktop/src-tauri/src/shortcut.rs` (atomic `shell-settings.json`, validation/normalization, registration with rollback, Wayland detection, commands) and unit tests — agent:antigravity, 2026-12-06
-- [ ] S1.4 Implement `apps/desktop/src-tauri/src/autostart.rs` (`--autostart` detection, `get_autostart`/`set_autostart`/`get_started_hidden`, tray-start suppression in `lib.rs`) and wire both plugins/commands into `lib.rs`
+- [x] S1.3 Implement `apps/desktop/src-tauri/src/shortcut.rs` (atomic `shell-settings.json`, validation/normalization, registration with rollback, Wayland detection, commands) and unit tests
+- [x] S1.4 Implement `apps/desktop/src-tauri/src/autostart.rs` (`--autostart` detection, `get_autostart`/`set_autostart`/`get_started_hidden`, tray-start suppression in `lib.rs`) and wire both plugins/commands into `lib.rs`
 
 **Acceptance:** `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy --workspace --all-targets --features hw-tests -- -D warnings`, and `cargo deny check` pass; `capabilities/default.json` and CSP are unchanged.
 **Tests:** `shell_settings_defaults_and_round_trips_atomically`, `shortcut_validation_requires_modifier_and_normalizes`, `autostart_flag_is_detected_from_launch_args`, `startup_fallback_skips_show_when_started_hidden`, `settings_commands_are_on_the_invoke_allowlist`.
 
 ### Wave 2 — Frontend IPC, controller, Settings UI, and closeout
 
-- [ ] S2.1 Wire `DesktopApi` (`src/api/desktop.ts`, `src/api/types.ts`), `main.tsx` (`shouldShow` via `getStartedHidden` fail-open), and `App.tsx` (`shortcut-focus-search` switches to Search and focuses the query input)
+- [~] S2.1 Wire `DesktopApi` (`src/api/desktop.ts`, `src/api/types.ts`), `main.tsx` (`shouldShow` via `getStartedHidden` fail-open), and `App.tsx` (`shortcut-focus-search` switches to Search and focuses the query input) — agent:antigravity, 2026-12-06
 - [ ] S2.2 Add pure `src/settings/shortcut.ts`, extend `SettingsController` and `SettingsView.tsx` with Global Shortcut recorder + Start at login switch, and add `en`/`pt` i18n keys
 - [ ] S2.3 Add frontend unit tests (`settings-shortcut.test.ts`, `settings-autostart.test.ts`, `api-boundary.test.ts`, `theme.test.ts`), mark SPEC-0014 R108–R111 Implemented, update `CHANGELOG.md` and `docs/plans/maintainer-queue.md`, and run the full green suite
 
@@ -116,3 +116,4 @@ The goal of this plan is to add both features cleanly within Seeky's narrow-shel
 - 2026-12-06 — agent:antigravity — plan written and approved by maintainer in session; starting Wave 1.
 - 2026-12-06 — agent:antigravity — S1.1 landed: ADR-0075 and SPEC-0014 v0.22 (R108–R111) written and indexed. Next: S1.2.
 - 2026-12-06 — agent:antigravity — S1.2 landed: `tauri-plugin-global-shortcut` (2.4.1) and `tauri-plugin-autostart` (2.7.0) added to workspace/desktop Cargo.toml and `deny.toml` `tauri` wrappers; `cargo check` and `cargo deny check` green. Next: S1.3.
+- 2026-12-06 — agent:antigravity — S1.3 & S1.4 landed: `shortcut.rs`, `autostart.rs`, and `lib.rs` wiring + 86 desktop unit tests and clippy green. Next: S2.1.

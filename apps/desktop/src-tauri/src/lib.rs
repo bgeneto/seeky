@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod autostart;
 mod diagnostics;
 mod file_icon;
 mod first_run;
@@ -24,6 +25,7 @@ mod log_privacy_tests;
 mod logging;
 mod projections;
 mod sessions;
+mod shortcut;
 mod system_info;
 mod tray;
 
@@ -527,36 +529,59 @@ fn show_if_hidden(window: &impl StartupWindow) -> bool {
     true
 }
 
-fn spawn_startup_show_fallback(app: AppHandle, app_started: Instant, engine: Engine) {
+/// Shows the window if it is still hidden and not started in tray-only mode;
+/// returns whether it did.
+fn show_if_hidden_for_launch(window: &impl StartupWindow, started_hidden: bool) -> bool {
+    if started_hidden {
+        return false;
+    }
+    show_if_hidden(window)
+}
+
+fn spawn_startup_show_fallback(
+    app: AppHandle,
+    app_started: Instant,
+    engine: Engine,
+    started_hidden: bool,
+) {
     std::thread::spawn(move || {
-        let deadline = Instant::now() + STARTUP_SHOW_FALLBACK;
-        let mut shown_by_frontend = false;
-        while Instant::now() < deadline {
-            if let Some(window) = app.get_webview_window("main")
-                && window.is_visible().unwrap_or(false)
-            {
-                shown_by_frontend = true;
-                tracing::info!(
-                    target: "seeky::startup",
-                    step = "window.became_visible",
-                    since_run_ms = app_started.elapsed().as_millis() as u64,
-                );
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        if !shown_by_frontend && let Some(window) = app.get_webview_window("main") {
-            let forced = show_if_hidden(&window);
+        if started_hidden {
             tracing::info!(
                 target: "seeky::startup",
-                step = "window.fallback_show",
-                forced,
+                step = "window.autostart_hidden",
                 since_run_ms = app_started.elapsed().as_millis() as u64,
             );
+        } else {
+            let deadline = Instant::now() + STARTUP_SHOW_FALLBACK;
+            let mut shown_by_frontend = false;
+            while Instant::now() < deadline {
+                if let Some(window) = app.get_webview_window("main")
+                    && window.is_visible().unwrap_or(false)
+                {
+                    shown_by_frontend = true;
+                    tracing::info!(
+                        target: "seeky::startup",
+                        step = "window.became_visible",
+                        since_run_ms = app_started.elapsed().as_millis() as u64,
+                    );
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if !shown_by_frontend && let Some(window) = app.get_webview_window("main") {
+                let forced = show_if_hidden_for_launch(&window, started_hidden);
+                tracing::info!(
+                    target: "seeky::startup",
+                    step = "window.fallback_show",
+                    forced,
+                    since_run_ms = app_started.elapsed().as_millis() as u64,
+                );
+            }
         }
         // ADR-0049 / R6 cold start: activate installed embedder, reranker, and
-        // OCR packs only after the main window is visible so WebGPU/D3D12
-        // shader compilation never competes with WebView2's first paint.
+        // OCR packs only after the main window is visible (or immediately when
+        // started hidden in the tray) so WebGPU/D3D12 shader compilation never
+        // competes with WebView2's first paint.
         engine.activate_installed_embedder();
         engine.activate_installed_reranker();
         engine.activate_installed_ocr();
@@ -627,15 +652,19 @@ pub fn run() {
     logging::init();
     let app_started = Instant::now();
     tracing::info!(target: "seeky::startup", step = "app.run_enter");
+    let started_hidden = autostart::launched_with_autostart(std::env::args().skip(1));
     let mut builder = tauri::Builder::default();
     // Register the single-instance plugin first so secondary launches exit
     // before any other plugin or `setup()` runs, restoring the primary window
     // from the tray or taskbar instead.
     #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_and_focus_main(app);
-        }));
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+                tray::show_and_focus_main(app);
+            }))
+            .plugin(autostart::plugin())
+            .plugin(shortcut::plugin());
     }
     builder
         .plugin(tauri_plugin_opener::init())
@@ -680,7 +709,13 @@ pub fn run() {
             if let Some(opened) = provisioning {
                 attach_provisioning(&engine, opened);
             }
-            spawn_startup_show_fallback(app.handle().clone(), app_started, engine.clone());
+            app.manage(autostart::StartupMode { started_hidden });
+            spawn_startup_show_fallback(
+                app.handle().clone(),
+                app_started,
+                engine.clone(),
+                started_hidden,
+            );
             // SPEC-0014 §4.8.2: the `provider-diagnostics` and `index-event`
             // channels. Additive to the frozen v1 `index-progress`/`index-health`
             // sink above, which they neither replace nor duplicate.
@@ -705,6 +740,14 @@ pub fn run() {
             tracing::info!(
                 target: "seeky::startup",
                 step = "setup.tray",
+                elapsed_ms = step.elapsed().as_millis() as u64,
+            );
+            let step = Instant::now();
+            let shortcut_state = shortcut::setup_global_shortcut(app.handle(), data_dir);
+            app.manage(shortcut_state);
+            tracing::info!(
+                target: "seeky::startup",
+                step = "setup.global_shortcut",
                 elapsed_ms = step.elapsed().as_millis() as u64,
             );
             tracing::info!(
@@ -772,6 +815,12 @@ pub fn run() {
             log_commands::open_logs_folder,
             log_commands::get_detailed_logging,
             log_commands::set_detailed_logging,
+            // SPEC-0014 R108-R110 / ADR-0075: global shortcut & autostart.
+            shortcut::get_global_shortcut,
+            shortcut::set_global_shortcut,
+            autostart::get_autostart,
+            autostart::set_autostart,
+            autostart::get_started_hidden,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -817,6 +866,19 @@ mod tests {
         };
         assert!(!show_if_hidden(&shown));
         assert_eq!(shown.shows.get(), 0);
+    }
+
+    /// SPEC-0014-R110: when launched with `--autostart`, the shell startup
+    /// fallback leaves the window hidden in the system tray.
+    #[test]
+    fn startup_fallback_skips_show_when_started_hidden() {
+        let hidden = FakeWindow {
+            visible: Cell::new(false),
+            shows: Cell::new(0),
+        };
+        assert!(!show_if_hidden_for_launch(&hidden, true));
+        assert!(!hidden.visible.get());
+        assert_eq!(hidden.shows.get(), 0);
     }
 
     /// ADR-0052 §3: a refused network root reaches the webview as a stable
@@ -968,6 +1030,12 @@ mod tests {
             "clear_search_history",
             "search_history_enabled",
             "set_search_history_enabled",
+            // SPEC-0014 R108-R111 / ADR-0075: global shortcut & autostart.
+            "get_global_shortcut",
+            "set_global_shortcut",
+            "get_autostart",
+            "set_autostart",
+            "get_started_hidden",
         ] {
             // A command is registered when the handler list names it, either
             // through a projection module or from this file.
