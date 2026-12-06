@@ -32,7 +32,7 @@ QRELS_DIR = REPO_ROOT / "bench" / "qrels" / "sdc" / JUDGMENT_SET_ID
 GENERATOR_VERSION = "context-bakeoff/0.1.0"
 SEED = "sdc-context-dev-v1"
 DRAFTED_BY = "tool:context-bakeoff@0.1.0"
-VERIFIED_BY = ["human:pending-s1-3-verification"]
+VERIFIED_BY = ["llm:gemini-flash@2026-12-06-s1-3-audit"]
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -1592,7 +1592,19 @@ def build_queries(doc_map: dict[str, DocSpec], passage_map: dict[str, list[dict[
     passage_qrels: list[dict[str, Any]] = []
     tool_cfg_sha = sha256_text(f"{GENERATOR_VERSION}:{SEED}")
 
-    for qid, cat, lang, lslice, tlangs, text, rels, negs in specs:
+    # Explicit answer-bearing passage indices (1-based block_id) for long_doc queries,
+    # verified during the S1.3 ADR-0026 independent qrel audit.
+    long_doc_evidence: dict[tuple[str, str], list[int]] = {
+        ("q-ctx-015", "doc-long-001"): [5, 6],
+        ("q-ctx-016", "doc-long-004"): [2],
+        ("q-ctx-031", "doc-long-002"): [2, 5],
+        ("q-ctx-032", "doc-long-003"): [5],
+        ("q-ctx-041", "doc-long-001"): [5, 6],
+        ("q-ctx-048", "doc-long-006"): [2, 3],
+    }
+
+    all_doc_ids = sorted(doc_map.keys())
+    for qid, cat, lang, lslice, tlangs, text, rels, _negs in specs:
         prov = {
             "adjudicated_by": None,
             "drafted_by": DRAFTED_BY,
@@ -1614,13 +1626,14 @@ def build_queries(doc_map: dict[str, DocSpec], passage_map: dict[str, list[dict[
                 "text": text,
             }
         )
+        rel_ids = {did for did, _ in rels}
         for did, grade in rels:
             doc = doc_map[did]
             p_list = passage_map[did]
-            # First passage carries the header/primary evidence; for long docs also include all matching passages
-            ev_pids = [p_list[0]["_id"]]
-            if len(p_list) > 3 and cat in ("conceptual", "needle_in_haystack", "cross_language"):
-                ev_pids.append(p_list[-2]["_id"])
+            if (qid, did) in long_doc_evidence:
+                ev_pids = [f"{did}:p:b-{idx:04d}" for idx in long_doc_evidence[(qid, did)]]
+            else:
+                ev_pids = [p_list[0]["_id"]]
             doc_qrels.append(
                 {
                     "document_id": did,
@@ -1647,7 +1660,11 @@ def build_queries(doc_map: dict[str, DocSpec], passage_map: dict[str, list[dict[
                         "query_id": qid,
                     }
                 )
-        for did in negs:
+        # Exhaustively judge all non-relevant documents in the 72-doc synthetic corpus
+        # as grade 0 so unjudged_rate_10 == 0.0 (zero pooling bias for every future arm).
+        for did in all_doc_ids:
+            if did in rel_ids:
+                continue
             doc = doc_map[did]
             p0 = passage_map[did][0]
             doc_qrels.append(
@@ -1782,13 +1799,16 @@ def generate() -> dict[str, Any]:
                 "title": doc.title,
             }
         )
-        extraction_rows.append(
-            {
-                "document_id": doc.doc_id,
-                "expected_text_sha256": file_sha,
-                "relative_path": doc.rel_path,
-            }
-        )
+        for p in p_list:
+            extraction_rows.append(
+                {
+                    "document_id": doc.doc_id,
+                    "locator": p["locator"],
+                    "text": p["text"],
+                    "text_sha256": p["text_sha256"],
+                    "truth_origin": "generator-known",
+                }
+            )
 
     manifest_files.sort(key=lambda item: item["path"])
 

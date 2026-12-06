@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S1.3`: run independent verification of `sdc-context-dev` qrels per ADR-0026, wire `sdc-context-dev` into `tools/seeky-bench/src/corpus.rs`, and run baseline `B0` via `seeky-bench eval --corpus sdc-context-dev --split dev` to confirm `pool_unjudged: 0` and reproducible metrics.
+- **Next:** `S2.1`: build offline Tier 1 arms (`T1a`: deterministic bilingual date normalization + table header-cell linearization + de-noised document head + 1 doc-level `bekko-a8m` vector fused via RRF; `T1b`: `T1a` + zero-shot `bekko-a8m` multilingual prototype taxonomy matching) in `tools/context-bakeoff/` with unit tests.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -91,7 +91,7 @@ Every target pain point (`"car rental contract"`, `"energy bill from March 2026"
 
 - [x] S1.1 Refresh `docs/benchmarks/candidates.md` with verified permissive (`MIT`/`Apache-2.0`/`BSD`, ADR-0022) multilingual Tier 3 (learned sparse) and Tier 4 (0.3B–1B causal LM with ONNX/INT4 path) candidates, pinned revisions, sizes, and export feasibility.
 - [x] S1.2 Author the synthetic, redistributable `sdc-context-dev` corpus and query set (`bench/corpora/sdc-context-dev/`, `bench/qrels/sdc-context-dev/`): 60–100 documents covering utility bills, PIX/wire bank transfers, proofs of payment, tax docs (`IRPF`/`DARF`/`NF-e`/tax forms), table-only PDFs/spreadsheets, rental/service contracts, and multi-page theses/manuals; 40–60 positive queries (`pt`, `en`, and cross-lingual `pt↔en`) plus 15–20 hard-negative/distractor queries to measure false-positive hallucination impact.
-- [ ] S1.3 Run independent verification of `sdc-context-dev` qrels per ADR-0026 (human or distinct model family) and verify `seeky-bench` baseline `B0` executes deterministically on `sdc-context-dev` with `pool_unjudged: 0`.
+- [x] S1.3 Run independent verification of `sdc-context-dev` qrels per ADR-0026 (human or distinct model family) and verify `seeky-bench` baseline `B0` executes deterministically on `sdc-context-dev` with `pool_unjudged: 0`.
 
 **Acceptance:** Every candidate in `candidates.md` has a verified permissive license and pinned revision; `sdc-context-dev` contains zero personal data, passes ADR-0022 provenance checks, has verified qrels (`pool_unjudged: 0`), and reproduces a deterministic `B0` baseline score.
 **Tests:**
@@ -201,3 +201,4 @@ Every target pain point (`"car rental contract"`, `"energy bill from March 2026"
 - 2026-12-06 — antigravity — plan written as `draft` per maintainer direction; awaiting approval before starting `S1.1`.
 - 2026-12-06 — antigravity — approved by maintainer ("siga com a wave 1"), started on `plan/2026-12-06-contextual-document-retrieval`; `S1.1` done: refreshed `docs/benchmarks/candidates.md` §4 (Tier 3 learned sparse) and §15 (Tier 4 conditional contextualizers) with verified Hugging Face revisions, ADR-0022 licenses, and ONNX byte sizes; next `S1.2`.
 - 2026-12-06 — antigravity — `S1.2` done: generated synthetic redistributable `sdc-context-dev` corpus (72 docs, 151 passages, `corpus_hash=ef9893451e26`) and `sdc-context-dev-v1` dev judgment set (48 positive queries across `pt`/`en`/`cross_lingual` + 18 hard-negative distractor queries) via `tools/context-bakeoff/generate_corpus.py`, verified by `tools/context-bakeoff/tests/test_corpus.py` (3/3 pass); next `S1.3`.
+- 2026-12-06 — antigravity — `S1.3` done (Wave 1 complete, 3/14): independent ADR-0026 audit (`llm:gemini-flash@2026-12-06-s1-3-audit`) verified 0 doc-level and 0 negative-query issues and caught a passage-evidence mismatch on `q-ctx-016` (fixed with explicit long-doc evidence passages); upgraded qrels to exhaustive 72-doc judgments per query (3,456 doc qrels, `unjudged_rate_10 = 0.0`); wired `sdc-context-dev` into `tools/seeky-bench/src/corpus.rs` and verified `seeky-bench` B0 lexical baseline (`macro nDCG@10 = 0.4442`, `pt = 0.2631`, `en = 0.7917`, `cross_lingual = 0.2779`, `success@1 = 0.3333`); next `S2.1`.

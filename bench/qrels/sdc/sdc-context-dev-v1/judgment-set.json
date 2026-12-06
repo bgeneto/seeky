@@ -1,12 +1,12 @@
 {
   "compatible_corpus_hashes": [
-    "ef9893451e26ab38c1bacd28745b8864e7e358cc5b5e91261d85a1a0cebf27fa"
+    "79eb51bcdc7f59d23d25a98edb19f4d69859d2747437e394fc28f776e60a1093"
   ],
   "file_sha256": {
     "pools.dev.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "qrels.dev.documents.jsonl": "1d0fb58d7bb3b50b7e5b6dc38935ff8fc98d917d3171fa21ddb80fb63b47701e",
-    "qrels.dev.passages.jsonl": "7430e33bc98d4998377fc6a336a7d70013b33e4990c52565c8d009aea676021d",
-    "queries.dev.jsonl": "711307d96b63e05a00d6d2ec2f6c0414b89d6d713c5cbfd1c9daa44e5a2b360d"
+    "qrels.dev.documents.jsonl": "ff9218670cea99f0f8547c51efb7f7e16eaf42ef42eef967a5851f00919f9795",
+    "qrels.dev.passages.jsonl": "b8f9b2b46ed603cecaf605794023059eb6343b5efeff97d7a124b6956588dda6",
+    "queries.dev.jsonl": "b9fef772797be771ac5b25321547d264ff2d095cadbed63bfc7c09dca8249955"
   },
   "judgment_set_id": "sdc-context-dev-v1",
   "query_counts": {
@@ -14,7 +14,7 @@
     "test": 0
   },
   "query_file_sha256": {
-    "dev": "711307d96b63e05a00d6d2ec2f6c0414b89d6d713c5cbfd1c9daa44e5a2b360d"
+    "dev": "b9fef772797be771ac5b25321547d264ff2d095cadbed63bfc7c09dca8249955"
   },
   "schema_version": 1,
   "split_seed": "sdc-context-dev-v1-split-v1",

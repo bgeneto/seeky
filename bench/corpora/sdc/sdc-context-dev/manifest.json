@@ -3,7 +3,7 @@
     "files/documents",
     "files/code"
   ],
-  "corpus_hash": "ef9893451e26ab38c1bacd28745b8864e7e358cc5b5e91261d85a1a0cebf27fa",
+  "corpus_hash": "79eb51bcdc7f59d23d25a98edb19f4d69859d2747437e394fc28f776e60a1093",
   "corpus_id": "sdc-context-dev",
   "default_roots": [
     "files/documents"
@@ -388,7 +388,7 @@
   "sidecars": {
     "corpus.jsonl": "0280b5992b7734c70428643cee838fee9ca5e2314feb4f4eaa233599aab927a0",
     "duplicate-clusters.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "extraction-truth.jsonl": "154eba996aa0b85b2f89aa88754f3b531d262e5c99cd5657b7226c1581b9af4e",
+    "extraction-truth.jsonl": "9c851adbc19493e7eef320d21e771bc03bd92bf12f2014dcba98051edbb157a6",
     "passages.jsonl": "bf439ddef828a834568d90907cb3adfad2fdddc6db00c951351ada01119e428b",
     "versions.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },

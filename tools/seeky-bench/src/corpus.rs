@@ -143,7 +143,7 @@ struct BeirSplit {
 /// Resolve a corpus ID.
 pub fn resolve(paths: &BenchPaths, id: &str, code_enabled: bool) -> Result<Corpus> {
     match id {
-        "sdc-smoke" | "sdc-s" | "sdc-m" | "code-semantic-distill" => {
+        "sdc-smoke" | "sdc-s" | "sdc-m" | "code-semantic-distill" | "sdc-context-dev" => {
             resolve_sdc(paths, id, code_enabled)
         }
         _ => resolve_beir(paths, id, code_enabled),
@@ -187,6 +187,7 @@ fn resolve_sdc(paths: &BenchPaths, id: &str, code_enabled: bool) -> Result<Corpu
     let judgment_set = match id {
         "sdc-smoke" => "sdc-smoke-v1",
         "code-semantic-distill" => "code-semantic-distill-v1",
+        "sdc-context-dev" => "sdc-context-dev-v1",
         _ => "sdc-v1",
     };
     Ok(Corpus {
