@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S2.4`: fix scheduler 20 Hz idle vacuum busy-loop in `vacuum_due()` and `vacuum_tick()`.
+- **Next:** `S2.5`: wire `ProbeConfig` through `generations::begin_generation()` and `FlatInt8MmapApplier::rebuild()`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -99,7 +99,7 @@ The post-merge audit of PR #186 (`b04b8c9`) in [`docs/audits/2026-12-06-audit-pr
 - [x] S2.1 Remove mutable `self.caps` clamping from `OrtTextEmbedder::recommended_indexing_batch()` (`crates/seeky-infer/src/embedder.rs`) so WebGPU indexing batches stay at the static capability ceiling and recover after memory pressure / `crawl_mode`.
 - [x] S2.2 Implement `Drop` on `PdfiumRasterizer` (`crates/seeky-extract/src/ocr/pdfium.rs`) to evict `self.pdf` from thread-local `OPEN_DOCUMENT`, releasing the OS file handle as soon as the file's rasterizer drops.
 - [x] S2.3 Fix `OcrLane::release_if_idle()` and `OcrLane::release_on_pressure()` (`crates/seeky-engine/src/indexing/ocr_lane.rs`, `ocr.rs`) to drop `self.installed` whenever the idle/pressure condition holds even when `OcrEngineSlot` is already `Unloaded`.
-- [ ] S2.4 Fix `scheduler::vacuum_due()` and `vacuum_tick()` (`crates/seeky-engine/src/indexing/scheduler.rs`) so `state.retry` respects `vacuum_interval_ms` and clears `retry` when a tick makes zero progress.
+- [x] S2.4 Fix `scheduler::vacuum_due()` and `vacuum_tick()` (`crates/seeky-engine/src/indexing/scheduler.rs`) so `state.retry` respects `vacuum_interval_ms` and clears `retry` when a tick makes zero progress.
 - [ ] S2.5 Wire `ProbeConfig` from `choice.backend.config` through `generations::begin_generation()` (`crates/seeky-store/src/generations.rs`) and `FlatInt8MmapApplier::rebuild()` (`crates/seeky-store/src/flat_vector.rs`), ensuring `flat-int8-mmap` honors configured `probe_multiplier` and `probe_floor` end-to-end.
 
 **Acceptance:** WebGPU `recommended_indexing_batch()` does not shrink monotonically after repeated `apply_governor_hint()` calls and recovers when pressure clears; dropping `PdfiumRasterizer` clears the thread-local document slot so the PDF can be deleted/replaced immediately on Windows; `OcrLane::release_if_idle()` and `release_on_pressure()` drop the last `Arc<dyn OcrEngine>` even if `OcrEngineSlot` was already `Unloaded`; `vacuum_due()` never fires faster than `vacuum_interval_ms` and stops retrying on zero progress; `Store::ensure_text_generation` with custom `probe_multiplier`/`probe_floor` persists those values into `MANIFEST.json` and preserves them across `rebuild()`.
@@ -155,3 +155,4 @@ None yet.
 - 2026-12-06 — antigravity — `S2.1` done: removed mutable `self.caps` clamp from `OrtTextEmbedder::recommended_indexing_batch()`, eliminating the WebGPU downward batch ratchet.
 - 2026-12-06 — antigravity — `S2.2` done: implemented `Drop` on `PdfiumRasterizer` to evict the thread-local `OPEN_DOCUMENT` handle when the rasterizer finishes.
 - 2026-12-06 — antigravity — `S2.3` done: `OcrLane::release_if_idle()` and `release_on_pressure()` now drop `self.installed` whenever idle/pressure holds, even if `OcrEngineSlot` is already `Unloaded`.
+- 2026-12-06 — antigravity — `S2.4` done: `vacuum_due()` now enforces `vacuum_interval_ms` while retrying and `vacuum_tick()` clears `retry` on zero progress, eliminating the 20 Hz busy-loop.
