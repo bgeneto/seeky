@@ -303,4 +303,55 @@ mod tests {
             "the cache slice is counted once, inside the database"
         );
     }
+
+    #[test]
+    fn storage_report_categories_sum_to_the_total() {
+        // SPEC-0006-R52: the reported categories add up to the total, and the
+        // cache slice is a part of the database rather than a fourth category.
+        let report = StorageReport {
+            database_bytes: 65_536,
+            wal_bytes: 8_192,
+            cache_bytes: 32_768,
+            index_instances: vec![
+                InstanceStorage {
+                    instance_id: 1,
+                    kind: IndexKind::Lexical,
+                    external: false,
+                    bytes: 0,
+                },
+                InstanceStorage {
+                    instance_id: 2,
+                    kind: IndexKind::Vector,
+                    external: true,
+                    bytes: 40_960,
+                },
+                InstanceStorage {
+                    instance_id: 3,
+                    kind: IndexKind::Vector,
+                    external: true,
+                    bytes: 1_024,
+                },
+            ],
+            generations: Vec::new(),
+        };
+        let components: u64 = report
+            .index_instances
+            .iter()
+            .map(|instance| instance.bytes)
+            .sum();
+        assert_eq!(
+            report.total_bytes(),
+            report.database_bytes + report.wal_bytes + components,
+            "every reported category is counted, and only once"
+        );
+        assert!(
+            report.cache_bytes <= report.database_bytes,
+            "the cache slice is inside the database figure"
+        );
+        assert_ne!(
+            report.total_bytes(),
+            report.database_bytes + report.wal_bytes + components + report.cache_bytes,
+            "the cache is not a category of its own"
+        );
+    }
 }

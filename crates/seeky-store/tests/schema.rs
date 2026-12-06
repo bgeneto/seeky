@@ -176,7 +176,7 @@ fn unknown_schema_is_refused_without_writes() -> TestResult {
 }
 
 #[test]
-fn older_known_schema_is_quarantined_at_open() -> TestResult {
+fn older_known_schema_is_recreated_cleanly_at_open() -> TestResult {
     // SPEC-0006-R2/R6 (ADR-0066, plan 2026-12-06 D4): a pre-release v10 store
     // is recreated in place, not migrated and not copied aside.
     let test_dir = TestDir::new()?;
