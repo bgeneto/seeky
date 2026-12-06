@@ -18,7 +18,7 @@ use seeky_core::{
 use seeky_search::{
     FirstStage, QueryEnvironment, RankingError, RankingOutcome, RerankCache, RerankWiring,
     SearchParameters, SearchResult, search_first_stage, search_with_ranking,
-    search_with_ranking_in, search_with_ranking_reranked,
+    search_with_ranking_in, search_with_ranking_progressive_in, search_with_ranking_reranked,
 };
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2311,6 +2311,7 @@ fn reranked_order_replaces_refined_order() {
             cache: Some(&cache),
             per_pair_ms: None,
             clock: None,
+            cost_sink: None,
         },
     )
     .expect("ranking");
@@ -2426,6 +2427,7 @@ fn failed_rerank_call_keeps_the_refined_order() {
             cache: Some(&cache),
             per_pair_ms: None,
             clock: None,
+            cost_sink: None,
         },
     )
     .expect("a failed rerank still returns a result");
@@ -3156,6 +3158,7 @@ fn reranked_negative_logit_is_not_overridden_by_unscored_sibling_chunk() {
             cache: Some(&cache),
             per_pair_ms: None,
             clock: None,
+            cost_sink: None,
         },
     )
     .expect("reranked");
@@ -3319,4 +3322,180 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
         0,
         "dense_query must not run after cancellation"
     );
+}
+
+/// A snippet scorer that counts the results it was asked to score (S3.4).
+struct CountingScorer {
+    id: seeky_core::SnippetScorerId,
+    calls: AtomicUsize,
+}
+
+impl CountingScorer {
+    fn new() -> Self {
+        Self {
+            id: seeky_core::SnippetScorerId::Heuristic { version: 1 },
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl seeky_core::SnippetScorer for CountingScorer {
+    fn id(&self) -> &seeky_core::SnippetScorerId {
+        &self.id
+    }
+
+    fn score_sentences(
+        &self,
+        _query: &str,
+        sentences: &[&str],
+        _options: seeky_core::SnippetOptions,
+        _cancel: &CancelToken,
+    ) -> std::result::Result<Vec<f32>, InferError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![1.0; sentences.len()])
+    }
+}
+
+/// Collects every update of one progressive pass.
+#[derive(Default)]
+struct EmissionCollector {
+    emissions: Vec<seeky_search::EmissionPayload>,
+}
+
+impl EmissionCollector {
+    fn emission(&self, emission: Emission) -> &seeky_search::EmissionPayload {
+        self.emissions
+            .iter()
+            .find(|payload| payload.emission == emission)
+            .unwrap_or_else(|| panic!("no {emission:?} emission"))
+    }
+}
+
+impl seeky_search::EmissionObserver for EmissionCollector {
+    fn emit(&mut self, payload: seeky_search::EmissionPayload) -> bool {
+        self.emissions.push(payload);
+        true
+    }
+}
+
+impl seeky_search::DenseQuerySource for FakeStore {
+    fn dense_query(&mut self) -> Option<seeky_search::DenseQuery> {
+        None
+    }
+}
+
+/// S3.4: the `Reranked` emission reuses the snippet the `Refined` emission
+/// already extracted for every hit the rerank did not change.
+///
+/// A snippet is a function of the query and the passage text (SPEC-0011 §5.4),
+/// and the rerank changes neither: it only reorders. The scorer here counts its
+/// calls, so one extraction per visible result — instead of two, once per
+/// emission — is the observable difference.
+#[test]
+fn reranked_emission_reuses_refined_snippets_for_unchanged_hits() {
+    let store = small_store();
+    let config = RankingConfig {
+        rerank: RerankConfig {
+            enabled: true,
+            passages_per_document: 1,
+            ..RerankConfig::default()
+        },
+        // The counting scorer only runs under the model engine (R22-R26).
+        snippets: seeky_core::SnippetConfig {
+            engine: seeky_core::SnippetEngineKind::BiEncoder,
+            ..seeky_core::SnippetConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let reranker = OrdinalReranker::new();
+    let cache = RerankCache::new(64);
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        cache: Some(&cache),
+        per_pair_ms: None,
+        clock: None,
+        cost_sink: None,
+    };
+    let scorer = CountingScorer::new();
+    let snippet_wiring = seeky_search::SnippetWiring {
+        scorer: Some(&scorer),
+        clock: None,
+        headroom_ms: None,
+    };
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    let first_stage = FirstStage {
+        lexical: Some(&lexical),
+        filename: Some(&filename),
+        vector: None,
+    };
+    let params = SearchParameters {
+        query: "chunk",
+        query_vector: None,
+        limit: 4,
+        candidate_depths: CandidateDepths {
+            filename: config.candidate.filename,
+            lexical: config.candidate.lexical,
+            dense: config.candidate.dense,
+        },
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage,
+        hydration: &store,
+        dedupe_hydration: Some(&store),
+        telemetry: false,
+    };
+    let mut collector = EmissionCollector::default();
+    let mut dense = seeky_search::NoDenseQuery;
+    let mut options = seeky_search::ProgressiveOptions {
+        observer: &mut collector,
+        dense: &mut dense,
+        stop_after: None,
+        started: std::time::Instant::now(),
+        handoff: None,
+    };
+    let outcome = search_with_ranking_progressive_in(
+        &params,
+        &config,
+        None,
+        &QueryEnvironment::default(),
+        &wiring,
+        &snippet_wiring,
+        &mut options,
+    )
+    .expect("the progressive pass reranks");
+    assert!(
+        matches!(outcome.rerank, RerankOutcome::Applied { .. }),
+        "the reranked emission ran: {:?}",
+        outcome.rerank
+    );
+
+    let refined = collector.emission(Emission::Refined);
+    let reranked = collector.emission(Emission::Reranked);
+    assert!(!refined.hits.is_empty(), "the Refined emission has hits");
+    assert_eq!(
+        scorer.calls(),
+        refined.hits.len(),
+        "each visible result is extracted once, not once per emission"
+    );
+    for hit in &reranked.hits {
+        let earlier = refined
+            .hits
+            .iter()
+            .find(|other| other.chunk_id == hit.chunk_id)
+            .expect("the reranked emission carries the refined passages");
+        assert_eq!(
+            hit.snippet, earlier.snippet,
+            "an unchanged hit keeps its Refined snippet"
+        );
+        assert!(
+            !hit.snippet.is_empty(),
+            "the snippet was reused, not dropped"
+        );
+    }
 }

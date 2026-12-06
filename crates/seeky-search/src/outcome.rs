@@ -10,7 +10,7 @@ use seeky_core::{
     RankingCandidateDepths, RankingDiagnostics, RankingEvent, RerankOutcome, RetrieverRank,
     SearchHit, SnippetConfig, SnippetError, SnippetScorer, StageTiming,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// v1.1 pipeline output: hits plus depth and filter diagnostics.
 #[derive(Clone, Debug)]
@@ -127,6 +127,22 @@ impl RankingOutcome {
     }
 }
 
+/// A snippet an earlier emission of the same pass already extracted (S3.4).
+///
+/// The `Reranked` emission reorders the passages the `Refined` emission
+/// already dressed, so reusing the earlier result skips a second extraction of
+/// the same text. The entry carries the passage text it was extracted from, so
+/// the reuse is only taken for a hit that really is that passage's text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReusedSnippet {
+    /// The passage text the snippet was extracted from.
+    pub text: String,
+    /// The snippet's text, which is the v1 `SearchHit.snippet` (R31).
+    pub snippet_text: String,
+    /// The structured snippet, projected by SPEC-0002 v2.
+    pub detail: Option<seeky_core::Snippet>,
+}
+
 /// Snippet inputs of one hit list (SPEC-0011-R30).
 pub struct SnippetPass<'a> {
     /// Whether snippets are computed at all (Refined emission and the switch).
@@ -143,6 +159,12 @@ pub struct SnippetPass<'a> {
     pub cancel: Option<&'a CancelToken>,
     /// Remaining S3 headroom in milliseconds, if the caller tracks it (§5.4).
     pub headroom_ms: Option<u64>,
+    /// Snippets an earlier emission of this pass already extracted (S3.4).
+    ///
+    /// Keyed by passage ID. A hit whose passage and text match an entry keeps
+    /// that snippet instead of being extracted again; the report describes the
+    /// extraction this call performed, so a fully reused list reports none.
+    pub reuse: Option<&'a HashMap<i64, ReusedSnippet>>,
 }
 
 /// Hits plus what the snippet pass did (WP-4.10).
@@ -225,19 +247,37 @@ pub fn build_hits(
     // Snippets first, in result order, so the later sort cannot mis-associate
     // them (R15): one bounded batch per hit list.
     let (texts, details, report, degraded) = if snippets.enabled {
-        let items: Vec<PassageInput<'_>> = top
-            .iter()
-            .enumerate()
-            .map(|(rank, (context, _))| PassageInput {
-                document_text: context.text.as_str(),
-                passage: PassageSpan {
-                    start_char: 0,
-                    end_char: char_count(&context.text),
-                    locator: passage_locator(context),
-                },
-                passage_rank: rank,
-            })
-            .collect();
+        // S3.4: a hit an earlier emission of this pass already dressed keeps
+        // that snippet, provided the passage text is the same one it was
+        // extracted from. Only the rest reaches the extractor, so the `Reranked`
+        // update of a two-tier pass does not decompress and score the same
+        // passages a second time.
+        let budget = top
+            .len()
+            .min(snippets.config.max_results)
+            .min(snippets.config.max_results_cap);
+        let mut reused: Vec<Option<&ReusedSnippet>> = Vec::with_capacity(top.len());
+        let mut items: Vec<PassageInput<'_>> = Vec::with_capacity(top.len());
+        let mut fresh: Vec<usize> = Vec::with_capacity(top.len());
+        for (rank, (context, _)) in top.iter().enumerate() {
+            let earlier = (rank < budget)
+                .then(|| snippets.reuse.and_then(|map| map.get(&context.chunk_id)))
+                .flatten()
+                .filter(|earlier| earlier.text == context.text);
+            if earlier.is_none() {
+                fresh.push(rank);
+                items.push(PassageInput {
+                    document_text: context.text.as_str(),
+                    passage: PassageSpan {
+                        start_char: 0,
+                        end_char: char_count(&context.text),
+                        locator: passage_locator(context),
+                    },
+                    passage_rank: rank,
+                });
+            }
+            reused.push(earlier);
+        }
         let options = ExtractOptions {
             config: snippets.config,
             scorer: snippets.scorer,
@@ -251,17 +291,21 @@ pub fn build_hits(
                     SnippetError::Cancelled => RankingError::Cancelled,
                     other => RankingError::Snippet(other),
                 })?;
-        let texts: Vec<String> = batch
-            .snippets
-            .iter()
-            .map(|snippet| {
-                snippet
-                    .as_ref()
-                    .map(|snippet| snippet.text.clone())
-                    .unwrap_or_default()
-            })
-            .collect();
-        (texts, batch.snippets, Some(batch.report), batch.degraded)
+        let mut texts: Vec<String> = vec![String::new(); top.len()];
+        let mut details: Vec<Option<seeky_core::Snippet>> = vec![None; top.len()];
+        for (index, earlier) in reused.iter().enumerate() {
+            if let Some(earlier) = earlier {
+                texts[index] = earlier.snippet_text.clone();
+                details[index] = earlier.detail.clone();
+            }
+        }
+        for (slot, index) in fresh.into_iter().enumerate() {
+            if let Some(snippet) = batch.snippets.get(slot).cloned().flatten() {
+                texts[index] = snippet.text.clone();
+                details[index] = Some(snippet);
+            }
+        }
+        (texts, details, Some(batch.report), batch.degraded)
     } else {
         (
             vec![String::new(); top.len()],
@@ -419,6 +463,7 @@ mod tests {
                 clock: &self.clock,
                 cancel: None,
                 headroom_ms: None,
+                reuse: None,
             }
         }
     }

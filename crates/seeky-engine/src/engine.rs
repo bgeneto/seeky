@@ -527,6 +527,14 @@ struct Inner {
     reranker_last_used_ms: std::sync::atomic::AtomicI64,
     /// Process-local reranker score cache, shared across sessions (R47).
     rerank_cache: seeky_search::RerankCache,
+    /// Rolling per-pair rerank cost the adaptive budget predicts with (S3.4).
+    rerank_cost: RerankCostEstimate,
+    /// A rerank time source a test pins; `None` keeps the per-pass clock.
+    ///
+    /// The engine's own clock ticks in epoch milliseconds, which the reranker's
+    /// S6 arithmetic cannot use (it subtracts the pass start from it), so the
+    /// stage keeps a monotonic pass clock unless a test names one.
+    rerank_clock: RwLock<Option<Arc<dyn seeky_search::RerankTime>>>,
     /// The single `Refined` handoff of two-tier live search (SPEC-0002-R28).
     ///
     /// Keyed by the pinned generations, the store commit sequence, and a SHA-256
@@ -1498,6 +1506,57 @@ fn register_reranker_pack(state: &Inner) {
     }
 }
 
+/// Rolling per-pair cross-encoder cost, in milliseconds (S3.4; SPEC-0010 5.5).
+///
+/// The adaptive budget reduces whole micro-batches from a *predicted* cost, and
+/// before S3.4 the engine always passed `per_pair_ms: None`, so no prediction
+/// existed and only the elapsed-time check protected S6. The estimate is an
+/// alpha-weighted moving average of what the reranker actually charged per pair,
+/// sampled once per pass that ran inference, so batching follows measured cost
+/// instead of the configured micro-batch alone.
+#[derive(Debug, Default)]
+struct RerankCostEstimate {
+    /// The rolling estimate; `None` until a pass measured one.
+    per_pair_ms: Mutex<Option<f64>>,
+}
+
+impl RerankCostEstimate {
+    /// Weight of the newest sample in the rolling average.
+    const ALPHA: f64 = 0.3;
+
+    /// The current estimate, or `None` before the first measurement.
+    fn get(&self) -> Option<f64> {
+        self.per_pair_ms
+            .lock()
+            .ok()
+            .and_then(|slot| *slot)
+            .filter(|estimate| estimate.is_finite() && *estimate >= 0.0)
+    }
+
+    /// Fold one measured per-pair cost into the rolling estimate.
+    ///
+    /// A non-finite or negative measurement is not a cost and never poisons the
+    /// estimate; a zero measurement is a real one (a fast model on a fast host).
+    fn record(&self, per_pair_ms: f64) {
+        if !per_pair_ms.is_finite() || per_pair_ms < 0.0 {
+            return;
+        }
+        if let Ok(mut slot) = self.per_pair_ms.lock() {
+            *slot = Some(match *slot {
+                None => per_pair_ms,
+                Some(previous) => Self::ALPHA * per_pair_ms + (1.0 - Self::ALPHA) * previous,
+            });
+        }
+    }
+
+    /// Forget the estimate: a different model charges a different cost.
+    fn reset(&self) {
+        if let Ok(mut slot) = self.per_pair_ms.lock() {
+            *slot = None;
+        }
+    }
+}
+
 /// Release a loaded reranker instance under Stage 2 memory pressure or idle
 /// eviction while keeping the pack configured for lazy reload on the next
 /// search (ADR-0071, SPEC-0007-R50).
@@ -1511,8 +1570,12 @@ fn release_idle_reranker(state: &Inner) -> bool {
     } else {
         false
     };
-    if released && let Ok(mut cache) = state.reranker_cache.lock() {
-        cache.invalidate();
+    if released {
+        if let Ok(mut cache) = state.reranker_cache.lock() {
+            cache.invalidate();
+        }
+        // A reloaded model charges a different cost per pair (S3.4).
+        state.rerank_cost.reset();
     }
     released
 }
@@ -1576,6 +1639,7 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
         if let Ok(mut slot) = state.reranker.write() {
             *slot = None;
         }
+        state.rerank_cost.reset();
         return;
     }
     let Ok(registry) = provider_registry(state) else {
@@ -2239,6 +2303,8 @@ impl Engine {
             reranker_loading: AtomicBool::new(false),
             reranker_last_used_ms: std::sync::atomic::AtomicI64::new(0),
             rerank_cache: seeky_search::RerankCache::new(1024),
+            rerank_cost: RerankCostEstimate::default(),
+            rerank_clock: RwLock::new(None),
             refined_handoff: Mutex::new(None),
             session_reads: AtomicUsize::new(0),
             sessions: Arc::new(SessionRegistry::default()),
@@ -4246,11 +4312,21 @@ impl Engine {
                 .as_ref()
                 .map(|filter| snapshot.filter_file_set(filter))
                 .transpose()?;
+            // S3.4: the pass predicts with the rolling measured cost and
+            // reports the cost it measured back to it.
+            let rerank_clock = self
+                .inner
+                .rerank_clock
+                .read()
+                .ok()
+                .and_then(|slot| slot.clone());
+            let cost_sink = |per_pair_ms: f64| self.inner.rerank_cost.record(per_pair_ms);
             let wiring = RerankWiring {
                 reranker: reranker.as_deref(),
                 cache: Some(&self.inner.rerank_cache),
-                per_pair_ms: None,
-                clock: None,
+                per_pair_ms: self.inner.rerank_cost.get(),
+                clock: rerank_clock.as_deref(),
+                cost_sink: Some(&cost_sink),
             };
             seeky_search::search_with_ranking_reranked_in(
                 &seeky_search::SearchParameters {
@@ -4548,6 +4624,19 @@ impl Engine {
     ) {
         if let Ok(mut slot) = self.inner.reranker.write() {
             *slot = reranker;
+        }
+    }
+
+    /// Pin the time source the reranked stage measures with (S3.4).
+    ///
+    /// Hidden: production keeps the stage's monotonic pass clock, because the
+    /// engine clock ticks in epoch milliseconds and the reranker's S6 arithmetic
+    /// subtracts the pass start from it. A test pins a stepping clock here to
+    /// assert the measured per-pair cost without a sleep.
+    #[doc(hidden)]
+    pub fn set_rerank_clock_for_test(&self, clock: Option<Arc<dyn seeky_search::RerankTime>>) {
+        if let Ok(mut slot) = self.inner.rerank_clock.write() {
+            *slot = clock;
         }
     }
 
@@ -5334,11 +5423,14 @@ fn run_session_pass(
             .reranker_last_used_ms
             .store(clock.now_ms(), Ordering::Relaxed);
     }
+    let rerank_clock = inner.rerank_clock.read().ok().and_then(|slot| slot.clone());
+    let cost_sink = |per_pair_ms: f64| inner.rerank_cost.record(per_pair_ms);
     let wiring = RerankWiring {
         reranker: reranker.as_deref(),
         cache: Some(&inner.rerank_cache),
-        per_pair_ms: None,
-        clock: None,
+        per_pair_ms: inner.rerank_cost.get(),
+        clock: rerank_clock.as_deref(),
+        cost_sink: Some(&cost_sink),
     };
     // WP-4.2: a session analyzes with the same environment as the blocking
     // path, so `ext:`, `in:`, and relative dates resolve here too.
@@ -5420,11 +5512,14 @@ fn run_rerank_only_pass(
             .reranker_last_used_ms
             .store(clock.now_ms(), Ordering::Relaxed);
     }
+    let rerank_clock = inner.rerank_clock.read().ok().and_then(|slot| slot.clone());
+    let cost_sink = |per_pair_ms: f64| inner.rerank_cost.record(per_pair_ms);
     let wiring = RerankWiring {
         reranker: Some(reranker.as_ref()),
         cache: Some(&inner.rerank_cache),
-        per_pair_ms: None,
-        clock: None,
+        per_pair_ms: inner.rerank_cost.get(),
+        clock: rerank_clock.as_deref(),
+        cost_sink: Some(&cost_sink),
     };
     let mut observer = SessionObserver {
         state: Arc::clone(state),
@@ -7163,5 +7258,156 @@ mod tests {
             Some("NVIDIA GeForce RTX 3090")
         );
         assert_eq!(report.routing, routing);
+    }
+
+    /// S3.4: the reranked stage folds the per-pair cost it measured into the
+    /// engine's rolling estimate, and the following pass predicts with it.
+    ///
+    /// The time source is a stepping fake, so the measurement is exact: one pair
+    /// per micro-batch and one millisecond per clock read make a pass cost
+    /// 1.0 ms per pair, and a three-millisecond clock makes the next one cost
+    /// 3.0 ms, which the alpha-weighted average turns into 1.6 ms.
+    #[test]
+    fn engine_updates_rolling_rerank_per_pair_ms_estimate() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        /// A cross-encoder that always answers 0.5 and never touches a model.
+        struct FixedReranker {
+            descriptor: seeky_core::ActiveModelDescriptor,
+        }
+        impl FixedReranker {
+            fn new() -> Self {
+                Self {
+                    descriptor: seeky_core::ActiveModelDescriptor {
+                        role: seeky_core::ModelRole::Rerank,
+                        id: "rerank/test/v1".into(),
+                        revision: "r1".into(),
+                        component: "text".into(),
+                        modality: seeky_core::Modality::Text,
+                        variant_id: "fp32-cpu".into(),
+                        precision: seeky_core::Precision::Fp32,
+                        provider: ProviderKind::Cpu,
+                        dimension: None,
+                        space_id: None,
+                        parity_group: None,
+                        tokenizer_revision: Some("tok-v1".into()),
+                        preprocessing: "tok-v1/192/right/1/in_graph/true".into(),
+                        sha256: "a".repeat(64),
+                    },
+                }
+            }
+        }
+        impl seeky_core::CrossEncoderReranker for FixedReranker {
+            fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+                &self.descriptor
+            }
+            fn score_pairs(
+                &self,
+                _query: &str,
+                passages: &[&str],
+                _options: seeky_core::RerankOptions,
+                _cancel: &seeky_core::CancelToken,
+            ) -> std::result::Result<Vec<f32>, seeky_core::InferError> {
+                Ok(vec![0.5; passages.len()])
+            }
+        }
+
+        /// One millisecond per read (or `step`), starting at zero.
+        struct StepClock {
+            now: std::sync::Mutex<u64>,
+            step: u64,
+        }
+        impl seeky_search::RerankTime for StepClock {
+            fn now_ms(&self) -> u64 {
+                let mut now = self.now.lock().expect("step clock");
+                let value = *now;
+                *now = now.saturating_add(self.step);
+                value
+            }
+        }
+
+        let directory =
+            std::env::temp_dir().join(format!("seeky-rerank-estimate-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("scratch dir");
+        let root = directory.join("corpus");
+        std::fs::create_dir_all(&root).expect("corpus dir");
+        std::fs::write(
+            root.join("a.txt"),
+            "The needle and the haystack share one passage so the reranker scores it.              A second sentence keeps the chunker from dropping the document, and the              third gives the pair enough text to be a real cross-encoder input.",
+        )
+        .expect("corpus file");
+        let engine = Engine::open_lexical_for_test(
+            EngineConfig {
+                data_dir: directory.join("data"),
+                resource_dir: None,
+            },
+            Arc::new(NoopEvents),
+        )
+        .expect("engine");
+        engine.index_path(&root).expect("index");
+        let mut ranking = engine.ranking_config();
+        // SPEC-0010-R44 keeps the ten-pair floor for an enabled stage; the
+        // corpus holds one document, so the pass sends one pair per call.
+        ranking.rerank.enabled = true;
+        ranking.rerank.documents = 10;
+        ranking.rerank.passages_per_document = 1;
+        ranking.rerank.max_pairs = 10;
+        ranking.rerank.micro_batch = 1;
+        ranking.rerank.latency_budget_ms = Some(10_000);
+        ranking.rerank.skip_margin = None;
+        engine.set_ranking_config(ranking).expect("ranking config");
+        engine.set_reranker_for_test(Some(Arc::new(FixedReranker::new())));
+        engine.set_rerank_clock_for_test(Some(Arc::new(StepClock {
+            now: std::sync::Mutex::new(0),
+            step: 1,
+        })));
+
+        let outcome = engine
+            .search_ranked(
+                &SearchRequest {
+                    query: "needle".into(),
+                    limit: Some(5),
+                },
+                &SearchOptions::default(),
+            )
+            .expect("the first pass reranks");
+        assert!(
+            matches!(outcome.outcome.response.hits.len(), 1..),
+            "the corpus has a hit"
+        );
+        assert_eq!(engine.inner.rerank_cost.get(), Some(1.0));
+
+        // A different query is a cache miss, so the second pass measures again;
+        // a three-millisecond clock makes it 3.0 ms per pair and the rolling
+        // average lands at 0.3 * 3.0 + 0.7 * 1.0.
+        engine.set_rerank_clock_for_test(Some(Arc::new(StepClock {
+            now: std::sync::Mutex::new(0),
+            step: 3,
+        })));
+        engine
+            .search_ranked(
+                &SearchRequest {
+                    query: "haystack".into(),
+                    limit: Some(5),
+                },
+                &SearchOptions::default(),
+            )
+            .expect("the second pass reranks");
+        let estimate = engine.inner.rerank_cost.get().expect("an estimate");
+        assert!(
+            (estimate - 1.6).abs() < 1e-9,
+            "the estimate rolls towards the newest sample: {estimate}"
+        );
+
+        // Releasing the reranker drops the estimate with it: a different model
+        // has a different cost.
+        release_idle_reranker(&engine.inner);
+        assert_eq!(engine.inner.rerank_cost.get(), None);
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

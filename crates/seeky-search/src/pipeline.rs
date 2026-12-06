@@ -1134,6 +1134,9 @@ fn run_layered(
     // delivered first and `is_final` is false (ADR-0027 decision 1,
     // SPEC-0002-R28).
     let selected = survivors.len().min(limit);
+    // The snippets the Refined update extracted, for the Reranked update that
+    // follows it in this pass (S3.4).
+    let mut snippet_reuse: Option<HashMap<i64, outcome::ReusedSnippet>> = None;
     if let Some(options) = progress.as_mut() {
         let options = &mut **options;
         let refined_top = if ranking.document.enabled {
@@ -1157,6 +1160,12 @@ fn run_layered(
             top
         };
         let selected_refined = refined_top.len();
+        // S3.4: the text of each Refined hit, so the Reranked emission can tell
+        // an unchanged hit from a changed one and reuse its snippet.
+        let refined_texts: HashMap<i64, String> = refined_top
+            .iter()
+            .map(|(context, _)| (context.chunk_id, context.text.clone()))
+            .collect();
         let started_snippets = Instant::now();
         let refined = build_hit_list(
             &analysis,
@@ -1169,6 +1178,7 @@ fn run_layered(
             cancel,
         )?;
         let snippets_ns = retrieve::elapsed_ns(started_snippets);
+        snippet_reuse = reusable_snippets(&refined, &refined_texts);
         for reason in &refined.degraded {
             events.push(RankingEvent::Degraded {
                 emission: Emission::Refined,
@@ -1354,7 +1364,15 @@ fn run_layered(
             None
         },
     };
-    run_reranked_stage(state, ranking, cancel, wiring, snippet_wiring, progress)
+    run_reranked_stage(
+        state,
+        ranking,
+        cancel,
+        wiring,
+        snippet_wiring,
+        progress,
+        snippet_reuse.as_ref(),
+    )
 }
 
 /// One pass's `Refined` state: everything the `Reranked` stage consumes.
@@ -1458,6 +1476,7 @@ pub fn search_reranked_from_refined(
         wiring,
         snippet_wiring,
         Some(options),
+        None,
     )
 }
 
@@ -1469,6 +1488,7 @@ fn run_reranked_stage(
     wiring: &crate::rerank::RerankWiring<'_>,
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
     mut progress: Option<&mut crate::progressive::ProgressiveOptions<'_>>,
+    reuse: Option<&HashMap<i64, outcome::ReusedSnippet>>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
     let RefinedState {
         analysis,
@@ -1540,6 +1560,7 @@ fn run_reranked_stage(
                 texts: &texts,
                 length: &ranking.length,
                 per_pair_ms: wiring.per_pair_ms,
+                cost_sink: wiring.cost_sink,
                 skip: None,
             },
             wiring.reranker,
@@ -1736,6 +1757,7 @@ fn run_reranked_stage(
                 clock: snippet_clock,
                 cancel,
                 headroom_ms: snippet_wiring.headroom_ms,
+                reuse,
             },
         )?;
         let degraded_emission = if progressive {
@@ -2160,8 +2182,48 @@ fn build_hit_list(
             clock,
             cancel,
             headroom_ms: snippet_wiring.headroom_ms,
+            reuse: None,
         },
     )
+}
+
+/// The snippets a `Refined` emission already extracted (S3.4).
+///
+/// A snippet is a function of the query and the passage text (SPEC-0011 §5.4),
+/// and the rerank changes neither of them, so the `Reranked` emission of the
+/// same pass keeps the earlier snippet of a hit whose passage and text are
+/// unchanged instead of decompressing and scoring it again. A pass whose
+/// extraction degraded offers nothing: the second emission recomputes, exactly
+/// as it did before.
+fn reusable_snippets(
+    built: &outcome::BuiltHits,
+    texts: &HashMap<i64, String>,
+) -> Option<HashMap<i64, outcome::ReusedSnippet>> {
+    if built
+        .report
+        .as_ref()
+        .is_some_and(|report| report.degraded > 0)
+    {
+        return None;
+    }
+    let mut reusable: HashMap<i64, outcome::ReusedSnippet> = HashMap::new();
+    for (hit, snippet) in built.hits.iter().zip(built.snippets.iter()) {
+        let Some(snippet) = snippet else {
+            continue;
+        };
+        let Some(text) = texts.get(&hit.chunk_id) else {
+            continue;
+        };
+        reusable.insert(
+            hit.chunk_id,
+            outcome::ReusedSnippet {
+                text: text.clone(),
+                snippet_text: snippet.text.clone(),
+                detail: Some(snippet.clone()),
+            },
+        );
+    }
+    (!reusable.is_empty()).then_some(reusable)
 }
 
 /// One emission's list and diagnostics, before the observer wraps them.

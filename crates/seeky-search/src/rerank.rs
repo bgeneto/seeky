@@ -75,6 +75,16 @@ pub fn select_pairs(documents: &[DocumentGroup], config: &RerankConfig) -> Vec<P
     pairs
 }
 
+/// Estimated tokens of one pair, as the micro-batch scheduler sees it (S3.4).
+///
+/// The model truncates every pair to `max_pair_tokens`, so a passage longer than
+/// the budget costs no more than one at the budget. The estimate has to agree
+/// with that ceiling, or the sort would separate two pairs the model treats as
+/// equally long.
+fn pair_token_estimate(text: &str, token_budget: usize) -> usize {
+    length::tokens(text).min(token_budget.max(1))
+}
+
 /// Tuple key of a cached score (R47): query digest, passage digest, variant
 /// digest.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -242,6 +252,13 @@ pub struct RerankWiring<'a> {
     pub per_pair_ms: Option<f64>,
     /// Time source of the adaptive budget; `None` uses a [`PassClock`].
     pub clock: Option<&'a dyn RerankTime>,
+    /// Where a pass reports the per-pair cost it measured (S3.4).
+    ///
+    /// The engine folds the sample into its rolling estimate, so the next pass
+    /// predicts the adaptive budget with measured cost instead of `None`. The
+    /// stage calls it at most once per pass, and only when at least one
+    /// inference call completed; it is never called while a lock is held.
+    pub cost_sink: Option<&'a dyn Fn(f64)>,
 }
 
 impl RerankWiring<'_> {
@@ -253,6 +270,7 @@ impl RerankWiring<'_> {
             cache: None,
             per_pair_ms: None,
             clock: None,
+            cost_sink: None,
         }
     }
 }
@@ -273,6 +291,8 @@ pub struct RerankRequest<'a> {
     pub length: &'a LengthConfig,
     /// Rolling per-pair cost estimate in milliseconds; `None` until measured.
     pub per_pair_ms: Option<f64>,
+    /// Where the pass reports the per-pair cost it measured (S3.4).
+    pub cost_sink: Option<&'a dyn Fn(f64)>,
     /// A skip the caller decided (for example a class that forbids reranking).
     pub skip: Option<SkipReason>,
 }
@@ -479,6 +499,15 @@ pub fn run(
     let mut scored = cache_hits;
     let mut reduced_by_budget = 0;
     let mut measured_per_pair = request.per_pair_ms;
+    let mut fresh_per_pair: Option<f64> = None;
+    // S3.4: bucket the *whole* uncached set by estimated token length before it
+    // is sliced. Slicing the refined selection order first mixed a short pair
+    // with a long one in the same call, and a call costs the longest pair in it
+    // (the model pads every pair up to that length). A stable sort keeps the
+    // refined order among pairs of equal length, so the scores, the cache keys
+    // and the resulting ranking do not change.
+    let longest_pair = config.token_budget.max(1);
+    uncached.sort_by_key(|(_, _, text)| pair_token_estimate(text, longest_pair));
     // 2026-12-02 inference EP bake-off: WebGPU cross-encoder inference is ~2.2x
     // faster at 10 pairs per dispatch than 4 (19.9 ms vs 44.0 ms on RTX 3090),
     // while CPU keeps the configured micro-batch unchanged.
@@ -562,7 +591,10 @@ pub fn run(
                 clock.now_ms().saturating_sub(started) * 1_000_000,
             ));
         }
+        // S3.4: one sample per completed call is the pass's measured cost,
+        // reported to the engine's rolling estimate after the stage ends.
         measured_per_pair = Some(cost as f64 / batch.len() as f64);
+        fresh_per_pair = measured_per_pair;
         for ((passage, passage_digest, text), value) in batch.iter().zip(values) {
             scores.insert(passage.0, calibrated_score(value, text, request.length)?);
             cache.insert(
@@ -580,6 +612,11 @@ pub fn run(
     }
 
     let duration_ns = clock.now_ms().saturating_sub(started) * 1_000_000;
+    // S3.4: the measured cost of this pass is the engine's next prediction. A
+    // pass with no completed call has nothing to report and says nothing.
+    if let (Some(sink), Some(sample)) = (request.cost_sink, fresh_per_pair) {
+        sink(sample);
+    }
     if scores.is_empty() {
         return Ok(RerankReport::skipped(SkipReason::NoPairs, duration_ns));
     }
@@ -745,6 +782,7 @@ mod tests {
         behaviour: Behaviour,
         calls: AtomicUsize,
         batches: Mutex<Vec<usize>>,
+        texts: Mutex<Vec<Vec<String>>>,
     }
 
     impl FakeReranker {
@@ -754,6 +792,7 @@ mod tests {
                 behaviour,
                 calls: AtomicUsize::new(0),
                 batches: Mutex::new(Vec::new()),
+                texts: Mutex::new(Vec::new()),
             }
         }
 
@@ -768,6 +807,14 @@ mod tests {
 
         fn batches(&self) -> Vec<usize> {
             self.batches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }
+
+        /// The passage text of every call, in call order (S3.4).
+        fn text_batches(&self) -> Vec<Vec<String>> {
+            self.texts
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone()
@@ -795,6 +842,10 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(passages.len());
+            self.texts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(passages.iter().map(|text| (*text).to_string()).collect());
             match self.behaviour {
                 Behaviour::Scores => Ok(passages
                     .iter()
@@ -854,6 +905,7 @@ mod tests {
             texts,
             length: default_length(),
             per_pair_ms: None,
+            cost_sink: None,
             skip: None,
         }
     }
@@ -1482,6 +1534,72 @@ mod tests {
         assert!(gpu_report.applied);
         assert_eq!(gpu.batches(), vec![10]);
         assert_eq!(cpu_report.outcome, gpu_report.outcome);
+    }
+
+    /// S3.4: the whole uncached pair set is length-sorted *before* it is sliced
+    /// into micro-batches, so one call never mixes a long pair with a short one.
+    ///
+    /// The pre-S3.4 order sliced the refined selection order directly, which put
+    /// the 1-word and the 9-word passage of this fixture in the same call: the
+    /// model pads every pair to the longest one in its batch, so the short pair
+    /// paid for the long one.
+    #[test]
+    fn reranker_sorts_all_uncached_pairs_by_length_before_micro_batching() {
+        let config = RerankConfig {
+            documents: 6,
+            passages_per_document: 2,
+            max_pairs: 12,
+            micro_batch: 3,
+            token_budget: 64,
+            latency_budget_ms: Some(10_000),
+            ..enabled_config()
+        };
+        // Deliberately interleaved word counts, in refined selection order.
+        let word_counts = [1usize, 9, 2, 8, 3, 7, 4, 6, 5, 5, 10, 1];
+        let mut documents: Vec<DocumentGroup> = Vec::new();
+        let mut texts: BTreeMap<i64, &'static str> = BTreeMap::new();
+        for document_index in 0..6 {
+            let doc = format!("doc-{document_index:02}");
+            let mut candidates = Vec::new();
+            for slot in 0..2 {
+                let position = document_index * 2 + slot;
+                let passage = position as i64 + 1;
+                let text: &'static str =
+                    Box::leak(vec!["w"; word_counts[position]].join(" ").into_boxed_str());
+                texts.insert(passage, text);
+                candidates.push(candidate(passage, &doc, 1.0 / (passage as f64 + 1.0)));
+            }
+            documents.push(document(&doc, candidates[0].score, candidates));
+        }
+        let reranker = FakeReranker::new(Behaviour::Scores);
+        let report = run(
+            &request(&config, &documents, &texts),
+            Some(&reranker),
+            None,
+            &RerankCache::new(64),
+            &FakeClock::new(0),
+        )
+        .expect("the pass reranks");
+        assert!(report.applied);
+
+        let scored: Vec<usize> = reranker
+            .text_batches()
+            .iter()
+            .flatten()
+            .map(|text| length::tokens(text))
+            .collect();
+        assert_eq!(scored.len(), word_counts.len(), "every pair is scored once");
+        assert!(
+            scored.windows(2).all(|pair| pair[0] <= pair[1]),
+            "the calls are length-sorted end to end: {scored:?}"
+        );
+        // A global sort gives cost-homogeneous batches, and the batch shape is
+        // still the configured micro-batch (only the last one is short).
+        assert_eq!(
+            reranker.batches(),
+            vec![3, 3, 3, 3],
+            "micro-batch slicing happens after the sort"
+        );
     }
 
     // ------------------------------------------------------------------
