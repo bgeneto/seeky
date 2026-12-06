@@ -2704,6 +2704,7 @@ mod tests {
                         confidence: Some(0.95),
                     }],
                     mean_confidence: Some(0.95),
+                    stage_timings: None,
                 })
             }
         }

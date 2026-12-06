@@ -19,9 +19,10 @@ use recognize::line_widths;
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, ColorSpace, ComponentIo, CtcRecognizerSpec, DbDetectorSpec,
     ImageErrorReason, ImageInput, ImagePreprocessingSpec, InferError, OcrCapabilityIdentity,
-    OcrEngine, OcrLine, OcrPageText, ProviderKind, TensorRole,
+    OcrEngine, OcrLine, OcrPageText, OcrStageTimings, ProviderKind, TensorRole,
 };
 use std::sync::Mutex;
+use std::time::Instant;
 
 /// One graph with its declared I/O, preprocessing, and session.
 pub(crate) struct OcrStage {
@@ -464,6 +465,7 @@ impl OcrEngine for DetRecOcrEngine {
         if cancel.is_cancelled() {
             return Err(InferError::Cancelled);
         }
+        let page_started = Instant::now();
         let mut page = self.page_raster(image)?;
         if let Some((width, height)) = bounded_page_size(page.width, page.height, &self.det_spec) {
             if width == 0 || height == 0 {
@@ -474,8 +476,11 @@ impl OcrEngine for DetRecOcrEngine {
             pixel_budget(width, height)?;
             page = page.resize_bilinear(width, height);
         }
+        let detection_started = Instant::now();
         let quads = self.detect(&page)?;
+        let detection = detection_started.elapsed();
         span.record("boxes", quads.len());
+        let recognition_started = Instant::now();
         let prepared = self.prepare_lines(&page, &quads)?;
         let min_score = f64::from(self.rec_spec.min_line_score);
         let recognized = recognize_prepared(
@@ -490,6 +495,7 @@ impl OcrEngine for DetRecOcrEngine {
             &prepared,
             cancel,
         )?;
+        let recognition = recognition_started.elapsed();
         let mut lines = Vec::with_capacity(recognized.len());
         for (text, score) in recognized {
             if text.trim().is_empty() || score < min_score {
@@ -520,6 +526,11 @@ impl OcrEngine for DetRecOcrEngine {
             text,
             lines,
             mean_confidence,
+            stage_timings: Some(OcrStageTimings {
+                detection,
+                recognition,
+                page: page_started.elapsed(),
+            }),
         })
     }
 }

@@ -413,6 +413,40 @@ fn detrec_engine_transcribes_lines_in_reading_order() {
     assert!((confidence - 0.9).abs() < 1e-5);
 }
 
+// SPEC-0009-R37: the bench reports the stages apart, so one page carries its
+// detection and recognition wall-clock beside the page total, and timing it
+// changes nothing a reader sees.
+#[test]
+fn ocr_result_reports_detection_and_recognition_durations() {
+    let fixture = load(
+        DetScript::TwoBars,
+        vec!["ABC", "BOOK PRINT"],
+        0.9,
+        classes(),
+    );
+    let page_text = fixture
+        .engine
+        .recognize_page_detailed(page(), &CancelToken::new())
+        .expect("page");
+    let stage_timings = page_text
+        .stage_timings
+        .expect("the model-backed engine times its stages");
+    assert!(
+        !stage_timings.detection.is_zero(),
+        "the detector pass is measured: {stage_timings:?}"
+    );
+    assert!(
+        !stage_timings.recognition.is_zero(),
+        "the recognizer batches are measured: {stage_timings:?}"
+    );
+    assert!(
+        stage_timings.detection + stage_timings.recognition <= stage_timings.page,
+        "both stages happen inside the page: {stage_timings:?}"
+    );
+    assert_eq!(page_text.text, "ABC\nBOOK PRINT");
+    assert_eq!(page_text.lines.len(), 2);
+}
+
 // SPEC-0009-R8
 #[test]
 fn recognize_page_returns_the_detailed_text() {

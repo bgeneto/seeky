@@ -72,6 +72,7 @@ impl OcrEngine for FakeEngine {
                 confidence: Some(0.8),
             }],
             mean_confidence: Some(0.8),
+            stage_timings: None,
         })
     }
 }

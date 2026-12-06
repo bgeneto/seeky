@@ -257,6 +257,7 @@ impl OcrEngine for CountingOcrEngine {
                 confidence: Some(0.95),
             }],
             mean_confidence: Some(0.95),
+            stage_timings: None,
         })
     }
 }
