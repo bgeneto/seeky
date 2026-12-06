@@ -745,17 +745,20 @@ impl Provisioner {
         profile: &TargetProfile,
     ) -> Result<ProvisionPlan, ProvisionError> {
         let selection = select_assets(manifest, profile);
-        // Execution-provider and reranker packs are opt-in: only `plan_pack` /
-        // `plan_reranker_pack` select them, never the default first-run plan
-        // (ADR-0053 decision 9; D-0137 / D-0177).
+        // Reranker packs stay opt-in: only `plan_reranker_pack` selects them.
+        // Execution-provider packs are opt-in too, with one exception: ADR-0073
+        // makes the pinned WebGPU pack a hardware-conditional companion of the
+        // first-run set, so a profile that reports a supported GPU plans it
+        // here and every other profile plans exactly the CPU set (ADR-0053
+        // decision 9, D-0137 / D-0177).
+        let companion_webgpu = profile.declares_webgpu();
         let selected: Vec<AssetEntry> = selection
             .selected
             .into_iter()
-            .filter(|asset| {
-                !matches!(
-                    asset.class,
-                    AssetClass::ExecutionProvider | AssetClass::RerankerModel
-                )
+            .filter(|asset| match asset.class {
+                AssetClass::RerankerModel => false,
+                AssetClass::ExecutionProvider => companion_webgpu,
+                _ => true,
             })
             .collect();
         self.check_licences(selected.iter())?;
