@@ -2461,8 +2461,21 @@ fn semantic_complete_code_files(conn: &Connection, generation: i64, chunking: i6
                AND EXISTS (
                    SELECT 1 FROM jobs j
                    WHERE j.root_id = f.root_id AND j.rel_path = f.rel_path
-                     AND j.lane = 'semantic' AND j.generation_id = ?1
-                     AND j.state = 'done')
+                     AND j.lane = 'semantic' AND j.state = 'done'
+                     AND (j.generation_id = ?1
+                          OR (j.generation_id = 0
+                              AND EXISTS (
+                                  SELECT 1 FROM passages p2
+                                  JOIN vector_entries ve2
+                                    ON ve2.unit_kind = 'passage' AND ve2.unit_id = p2.id
+                                  WHERE p2.file_id = f.id AND p2.chunking_id = ?2
+                                    AND ve2.instance_id IN (
+                                        SELECT gc.instance_id
+                                        FROM generation_components gc
+                                        JOIN index_instances i ON i.id = gc.instance_id
+                                        WHERE gc.generation_id = ?1
+                                          AND i.kind = 'vector'
+                                          AND i.modality = 'text')))))
              GROUP BY p.file_id",
         )
         .map_err(sqlite_to_store_error)?;
@@ -2501,8 +2514,21 @@ pub(crate) fn rebuild_targets(
             "SELECT f.root_id, f.rel_path, f.ext,
                     EXISTS (SELECT 1 FROM jobs j
                             WHERE j.root_id = f.root_id AND j.rel_path = f.rel_path
-                              AND j.lane = 'semantic' AND j.generation_id = ?1
-                              AND j.state = 'done')
+                              AND j.lane = 'semantic' AND j.state = 'done'
+                              AND (j.generation_id = ?1
+                                   OR (j.generation_id = 0
+                                       AND EXISTS (
+                                           SELECT 1 FROM passages p2
+                                           JOIN vector_entries ve2
+                                             ON ve2.unit_kind = 'passage' AND ve2.unit_id = p2.id
+                                           WHERE p2.file_id = f.id AND p2.chunking_id = g.chunking_id
+                                             AND ve2.instance_id IN (
+                                                 SELECT gc.instance_id
+                                                 FROM generation_components gc
+                                                 JOIN index_instances i ON i.id = gc.instance_id
+                                                 WHERE gc.generation_id = ?1
+                                                   AND i.kind = 'vector'
+                                                   AND i.modality = 'text')))))
              FROM generations g CROSS JOIN files f
              WHERE g.id = ?1 AND g.chunking_id IS NOT NULL
                AND (?2 = 0 OR NOT EXISTS (

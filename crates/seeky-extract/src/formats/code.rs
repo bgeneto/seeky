@@ -1062,10 +1062,11 @@ fn push_identifier_word(word: &[char], first_word: &mut bool, out: &mut String) 
 /// Distil one code passage into the text a text embedder sees (ADR-0075).
 ///
 /// The result contains the in-document `heading_path` (identifier-split), then
-/// the passage's comments/docstrings and declaration lines in source order.
-/// Bodies, braces, imports, and other boilerplate are omitted. `None` means the
-/// passage carries no semantic signal and the semantic lane must not embed it
-/// (the caller applies the passage-0 fallback for a whole uncommented file).
+/// the passage's comments/docstrings (with comment delimiters stripped and
+/// identifiers split) and declaration lines in source order. Bodies, braces,
+/// imports, and other boilerplate are omitted. `None` means the passage carries
+/// no semantic signal and the semantic lane must not embed it (the caller
+/// applies the passage-0 fallback for a whole uncommented file).
 ///
 /// The function receives only the extension, the in-document heading path, and
 /// the passage text: the file name, folder path, and extension never enter the
@@ -1078,7 +1079,39 @@ pub fn distill_code_embedding_input(
 ) -> Option<String> {
     let family = resolve_code_family(extension, text);
     let mut scanner = CodeScanner::new(family);
-    let mut signals: Vec<Cow<'_, str>> = Vec::new();
+    distill_passage_with_scanner(&mut scanner, family, heading_path, text)
+}
+
+/// Distil all passages of one code file in order (ADR-0075).
+///
+/// Unlike calling [`distill_code_embedding_input`] on each passage in isolation,
+/// this resolves the lexical family once from the file's opening passage (so
+/// `.m` files stay consistently classified as Objective-C or MATLAB across
+/// later passages) and carries multi-line block-comment state across chunk
+/// boundaries.
+#[must_use]
+pub fn distill_code_passages(
+    extension: &str,
+    passages: &[(Option<&str>, &str)],
+) -> Vec<Option<String>> {
+    let sample = passages.first().map_or("", |(_, text)| *text);
+    let family = resolve_code_family(extension, sample);
+    let mut scanner = CodeScanner::new(family);
+    passages
+        .iter()
+        .map(|(heading_path, text)| {
+            distill_passage_with_scanner(&mut scanner, family, *heading_path, text)
+        })
+        .collect()
+}
+
+fn distill_passage_with_scanner(
+    scanner: &mut CodeScanner,
+    family: CodeFamily,
+    heading_path: Option<&str>,
+    text: &str,
+) -> Option<String> {
+    let mut signals: Vec<String> = Vec::new();
     for raw_line in text.split_inclusive('\n') {
         let line = strip_line_ending(raw_line);
         let trimmed = line.trim();
@@ -1087,12 +1120,13 @@ pub fn distill_code_embedding_input(
         }
         match scanner.classify_line(line) {
             CodeLineKind::Comment => {
-                if trimmed.chars().any(char::is_alphanumeric) {
-                    signals.push(Cow::Borrowed(trimmed));
+                let cleaned = strip_comment_markers(line, trimmed, family);
+                if cleaned.chars().any(char::is_alphanumeric) {
+                    signals.push(split_identifiers(cleaned));
                 }
             }
             CodeLineKind::Declaration { .. } => {
-                signals.push(Cow::Owned(split_identifiers(trimmed)));
+                signals.push(split_identifiers(trimmed));
             }
             CodeLineKind::Body => {}
         }
@@ -1115,6 +1149,145 @@ pub fn distill_code_embedding_input(
         out.push_str(signal);
     }
     Some(out)
+}
+
+/// Remove leading and trailing comment delimiters so the embedder sees clean
+/// natural-language prose instead of syntax noise (`//`, `/*`, `*`, `#`, `--`).
+fn strip_comment_markers<'a>(raw_line: &'a str, trimmed: &'a str, family: CodeFamily) -> &'a str {
+    let mut s = trimmed;
+    match family {
+        CodeFamily::CLike { hash_comment, .. } => {
+            if let Some(rest) = s.strip_prefix("/*") {
+                s = rest;
+            } else if let Some(rest) = s.strip_prefix("///") {
+                s = rest;
+            } else if let Some(rest) = s.strip_prefix("//!") {
+                s = rest;
+            } else if let Some(rest) = s.strip_prefix("//") {
+                s = rest;
+            } else if hash_comment && let Some(rest) = s.strip_prefix('#') {
+                s = rest;
+            }
+            if let Some(rest) = s.strip_suffix("*/") {
+                s = rest;
+            }
+            s = s.trim_start_matches('*');
+        }
+        CodeFamily::HashScript {
+            triple_quotes,
+            ps_block,
+            ruby_block,
+        } => {
+            if triple_quotes {
+                if let Some(rest) = s.strip_prefix("\"\"\"") {
+                    s = rest;
+                } else if let Some(rest) = s.strip_prefix("'''") {
+                    s = rest;
+                }
+                if let Some(rest) = s.strip_suffix("\"\"\"") {
+                    s = rest;
+                } else if let Some(rest) = s.strip_suffix("'''") {
+                    s = rest;
+                }
+            }
+            if ps_block {
+                if let Some(rest) = s.strip_prefix("<#") {
+                    s = rest;
+                }
+                if let Some(rest) = s.strip_suffix("#>") {
+                    s = rest;
+                }
+            }
+            if ruby_block && (s == "=begin" || s == "=end") {
+                return "";
+            }
+            s = s.trim_start_matches('#');
+        }
+        CodeFamily::Fortran { fixed_form } => {
+            if let Some(rest) = s.strip_prefix('!') {
+                s = rest;
+            } else if fixed_form
+                && matches!(raw_line.as_bytes().first(), Some(b'C' | b'c' | b'*' | b'!'))
+            {
+                s = &raw_line[1..];
+            }
+        }
+        CodeFamily::DashSqlPascal {
+            pascal,
+            brace_dash,
+            lua_block,
+        } => {
+            if lua_block {
+                if let Some(rest) = s.strip_prefix("--[[") {
+                    s = rest;
+                }
+                if let Some(rest) = s.strip_suffix("]]") {
+                    s = rest;
+                }
+            }
+            if brace_dash {
+                if let Some(rest) = s.strip_prefix("{-") {
+                    s = rest;
+                }
+                if let Some(rest) = s.strip_suffix("-}") {
+                    s = rest;
+                }
+            }
+            if pascal {
+                if let Some(rest) = s.strip_prefix("(*") {
+                    s = rest;
+                } else if let Some(rest) = s.strip_prefix('{') {
+                    s = rest;
+                } else if let Some(rest) = s.strip_prefix("//") {
+                    s = rest;
+                }
+                if let Some(rest) = s.strip_suffix("*)") {
+                    s = rest;
+                } else if let Some(rest) = s.strip_suffix('}') {
+                    s = rest;
+                }
+            }
+            if let Some(rest) = s.strip_prefix("/*") {
+                s = rest;
+            }
+            if let Some(rest) = s.strip_suffix("*/") {
+                s = rest;
+            }
+            s = s.trim_start_matches('-').trim_start_matches('*');
+        }
+        CodeFamily::SemicolonPercentBatch(variant) => match variant {
+            MiscVariant::Semicolon { .. } => {
+                s = s.trim_start_matches(';');
+            }
+            MiscVariant::Percent { matlab } => {
+                if matlab {
+                    if let Some(rest) = s.strip_prefix("%{") {
+                        s = rest;
+                    }
+                    if let Some(rest) = s.strip_suffix("%}") {
+                        s = rest;
+                    }
+                }
+                s = s.trim_start_matches('%');
+            }
+            MiscVariant::Batch => {
+                let no_at = s.trim_start_matches('@');
+                if let Some(rest) = s.strip_prefix("::") {
+                    s = rest;
+                } else if starts_with_keyword_ci(no_at, "rem") {
+                    s = &no_at[3..];
+                }
+            }
+            MiscVariant::VbScript => {
+                if let Some(rest) = s.strip_prefix('\'') {
+                    s = rest;
+                } else if starts_with_keyword_ci(s, "rem") {
+                    s = &s[3..];
+                }
+            }
+        },
+    }
+    s.trim()
 }
 
 #[cfg(test)]
@@ -1509,6 +1682,55 @@ mod tests {
             distill_code_embedding_input("rs", Some("# fn compute()"), "let total = 2;\n"),
             None
         );
+
+        // Comment markers are stripped and identifiers inside comments are split.
+        let commented = "/*\n * Calls computeInvoiceTotal for billing\n */\nint x = 1;\n";
+        let distilled = distill_code_embedding_input("c", None, commented).expect("comment");
+        assert_eq!(distilled, "Calls compute Invoice Total for billing");
+    }
+
+    #[test]
+    fn distill_code_passages_carries_m_family_and_multiline_comments_across_chunks() {
+        // Objective-C `.m` file: passage 0 has `#import`, passage 1 has only a
+        // `//` comment and a method (no Objective-C header markers).
+        let objc_passages = [
+            (
+                None,
+                "#import <Foundation/Foundation.h>\n@implementation Ledger\n",
+            ),
+            (
+                Some("# @implementation Ledger"),
+                "// Reconciles monthlyBalance\n- (void)syncLedger {\n  return;\n}\n",
+            ),
+        ];
+        let distilled = distill_code_passages("m", &objc_passages);
+        let second = distilled[1]
+            .as_deref()
+            .expect("passage 1 stays Objective-C");
+        assert!(
+            second.contains("Reconciles monthly Balance"),
+            "second={second}"
+        );
+        assert!(second.contains("sync Ledger"), "second={second}");
+
+        // Multi-line block comment crossing a passage boundary stays Comment.
+        let c_passages = [
+            (
+                None,
+                "/* Start of long explanation\n   about spectral_filter",
+            ),
+            (
+                None,
+                "   continued explanation of fourierTransform\n*/\nint body = 0;\n",
+            ),
+        ];
+        let distilled = distill_code_passages("c", &c_passages);
+        let second = distilled[1].as_deref().expect("continued comment kept");
+        assert!(
+            second.contains("continued explanation of fourier Transform"),
+            "second={second}"
+        );
+        assert!(!second.contains("int body"), "second={second}");
     }
 
     proptest! {

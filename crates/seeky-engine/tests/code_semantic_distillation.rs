@@ -67,6 +67,10 @@ impl RecordingEmbedder {
     fn passages(&self) -> usize {
         self.passages.load(Ordering::SeqCst)
     }
+
+    fn call_count(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
 }
 
 fn vector_for(text: &str) -> Vec<f32> {
@@ -388,5 +392,52 @@ fn code_semantic_backfill_marks_file_complete_when_body_passages_are_skipped() -
     );
     drop(snapshot);
     store.shutdown()?;
+    Ok(())
+}
+
+// Companion batching packs distilled passages from multiple small code files
+// into shared embedder calls while still omitting pure-body passages.
+#[test]
+fn code_files_batch_together_as_semantic_companions_while_skipping_bodies() -> common::TestResult {
+    let test_dir = TestDir::new("code-distill-companions")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let body = "    let scratch_value = item_count * 3;\n".repeat(70);
+    for idx in 0..8 {
+        let source = format!(
+            "// Computes invoice subtotal batch {idx}\npub fn computeSubtotal{idx}(itemCount: usize) -> usize {{\n{body}    itemCount\n}}\n"
+        );
+        std::fs::write(corpus.join(format!("mod_{idx}.rs")), source)?;
+    }
+
+    let embedder = Arc::new(RecordingEmbedder::new());
+    let engine = Engine::open_with_embedder_for_test(
+        config(&test_dir),
+        Arc::new(NoopEvents),
+        embedder.clone(),
+    )?;
+    engine.set_code_indexing(true)?;
+    engine.index_path(&corpus)?;
+    assert!(
+        wait_until(|| lanes_idle(&engine) && coverage_complete(&engine, 8)),
+        "all 8 code files must complete: {:?}",
+        engine.index_control().status()
+    );
+    let inputs = embedder.inputs();
+    assert_eq!(
+        inputs.len(),
+        8,
+        "each file has 1 distilled passage (bodies skipped): {inputs:?}"
+    );
+    assert!(
+        inputs.iter().all(|text| !text.contains("scratch_value")),
+        "pure-body passages stay omitted even under companion batching"
+    );
+    assert!(
+        embedder.call_count() < 8,
+        "companion batching should coalesce code files into fewer embedder calls (got {})",
+        embedder.call_count()
+    );
+    engine.shutdown()?;
     Ok(())
 }

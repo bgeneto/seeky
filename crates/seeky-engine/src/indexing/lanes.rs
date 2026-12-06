@@ -1116,8 +1116,6 @@ impl FileLaneExecutor {
             candidate.id != job.id
                 && !skip_ids.contains(&candidate.id)
                 && !self.control.is_cancelled(&JobKey::of(candidate))
-                && super::ingress::class_of_rel_path(candidate.rel_path.as_str())
-                    != Some(super::ingress::FileClass::Code)
                 && !ocr_candidate_in(&snapshot, candidate)
         });
         candidates.sort_by_key(|(candidate, _)| {
@@ -1127,6 +1125,7 @@ impl FileLaneExecutor {
 
         struct PreparedCandidate {
             job: IndexJob,
+            total_passages: usize,
             passages: Vec<(seeky_core::PassageId, String)>,
             req_start: usize,
             req_len: usize,
@@ -1142,23 +1141,31 @@ impl FileLaneExecutor {
             let Ok(passages) = snapshot.passages_for_file(file) else {
                 continue;
             };
-            if passages.is_empty() || passages.len() > room {
+            if passages.is_empty() {
+                continue;
+            }
+            let total_passages = passages.len();
+            let inputs = semantic_inputs(candidate.rel_path.as_str(), &passages);
+            let mut pairs = Vec::with_capacity(total_passages);
+            for (passage, input) in passages.into_iter().zip(inputs) {
+                if let Some(input) = input {
+                    pairs.push((seeky_core::PassageId(passage.id), input));
+                }
+            }
+            if pairs.is_empty() || pairs.len() > room {
                 continue;
             }
             let req_start = all_requests.len();
-            let mut pairs = Vec::with_capacity(passages.len());
-            for passage in passages {
-                let pid = seeky_core::PassageId(passage.id);
-                let input = embedding_input(passage.heading_path.as_deref(), &passage.text);
+            for (pid, input) in &pairs {
                 all_requests.push(EmbedRequest {
-                    unit: seeky_core::UnitRef::Passage(pid),
+                    unit: seeky_core::UnitRef::Passage(*pid),
                     input: input.clone(),
                 });
-                pairs.push((pid, input));
             }
             let req_len = pairs.len();
             prepared.push(PreparedCandidate {
                 job: candidate,
+                total_passages,
                 passages: pairs,
                 req_start,
                 req_len,
@@ -1216,7 +1223,7 @@ impl FileLaneExecutor {
             }
             out.push(CompanionJob {
                 job: cand.job,
-                passages: cand.req_len,
+                passages: cand.total_passages,
                 cached_entries,
                 miss_units,
             });
@@ -1521,16 +1528,11 @@ fn semantic_inputs(rel_path: &str, passages: &[FilePassage]) -> Vec<Option<Strin
         .extension()
         .and_then(|extension| extension.to_str())
         .unwrap_or("");
-    let mut inputs: Vec<Option<String>> = passages
+    let raw_pairs: Vec<(Option<&str>, &str)> = passages
         .iter()
-        .map(|passage| {
-            seeky_extract::distill_code_embedding_input(
-                extension,
-                passage.heading_path.as_deref(),
-                &passage.text,
-            )
-        })
+        .map(|passage| (passage.heading_path.as_deref(), passage.text.as_str()))
         .collect();
+    let mut inputs = seeky_extract::distill_code_passages(extension, &raw_pairs);
     if inputs.iter().all(Option::is_none)
         && let Some(first) = inputs.first_mut()
     {
