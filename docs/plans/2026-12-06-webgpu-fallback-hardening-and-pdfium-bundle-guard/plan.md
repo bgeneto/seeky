@@ -1,6 +1,6 @@
 # WebGPU fallback hardening, crash mitigation, and PDFium bundle guard
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** antigravity
 - **Approved:** maintainer, 2026-12-06
 - **Updated:** 2026-12-06
@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S4.1 — run full `AGENTS.md` §5 green suite, verify WebGPU fallback on local hardware (`hw-tests`), stage local PDFium via `fetch_pdfium.py --host`, update `CHANGELOG.md` and `maintainer-queue.md`.
+- **Next:** none — all waves complete; branch ready for review/merge and local installer rebuild.
 - **Work in progress:** none
-- **Verify before continuing:** `cd apps/desktop && npm run test:unit && npm run format:check`
+- **Verify before continuing:** `cargo test -p seeky-infer -p seeky-engine && cd apps/desktop && npm run test:unit && node scripts/check-pdfium.mjs`
 - **Notes for the next agent:** On Windows x64 with Intel UHD Graphics (driver `31.0.101.4032`), ONNX Runtime 1.32.0 + WebGPU EP 0.6.0 (`onnxruntime_providers_webgpu.dll`) succeeds at `commit_from_file` and fails lazily on the first `session.run()` inside Dawn's `CompileShaderDXC` with `E_FAIL`. Adding `dxil.dll` does not resolve that driver/DXC failure, so Seeky must fail over cleanly to CPU on first-run shader compilation errors, cache the refusal for the process lifetime, avoid duplicate WebGPU session churn on policy switch, and refuse to bundle an installer when `pdfium.dll` / `libpdfium.*` is not staged.
 
 ## Context and goal
@@ -142,7 +142,7 @@ Two production-impacting defects were reproduced on a locally built Windows x64 
 
 ### Wave 4 — Full green gate, changelog, and local hardware verification
 
-- [ ] S4.1 Run the full hardware-free green suite (`AGENTS.md` §5), add a concise `CHANGELOG.md` entry under `Unreleased`, stage PDFium locally with `fetch_pdfium.py --host`, verify `check-pdfium.mjs` passes, and queue the manual desktop verification (both themes, both locales, WebGPU button click + Advanced Diagnostics PDFium status) in `docs/plans/maintainer-queue.md`.
+- [x] S4.1 Run the full hardware-free green suite (`AGENTS.md` §5), add a concise `CHANGELOG.md` entry under `Unreleased`, stage PDFium locally with `fetch_pdfium.py --host`, verify `check-pdfium.mjs` passes, and queue the manual desktop verification (both themes, both locales, WebGPU button click + Advanced Diagnostics PDFium status) in `docs/plans/maintainer-queue.md`.
 
 **Acceptance:**
 - Every command in `AGENTS.md` §5 passes locally.
@@ -200,3 +200,4 @@ Two production-impacting defects were reproduced on a locally built Windows x64 
 - 2026-12-06 — antigravity — Wave 1 (`S1.1`, `S1.2`, `S1.3`) done: attributed provider + redacted ORT error logging, CPU-only `SharedWeights`, `ParityFailure::RuntimeFallback` across all four loaders with process-lifetime refusal caching, serialized WebGPU session creation, and OCR non-CPU load probe (209 `seeky-infer` unit tests passing). Next: Wave 2 (`S2.1`).
 - 2026-12-06 — antigravity — Wave 2 (`S2.1`, `S2.2`) done: `Engine::select_backend` skips redundant engine/reranker/OCR teardown when `provider_settings.policy` already matches (D1); added `set_provider_policy_then_select_backend_does_not_double_reset_engine` (4/4 policy tests passing). Next: Wave 3 (`S3.1`, `S3.2`).
 - 2026-12-06 — antigravity — Wave 3 (`S3.1`, `S3.2`) done: added `apps/desktop/scripts/check-pdfium.mjs` wired into `tauri.conf.json` `beforeBuildCommand`, unit test `check_pdfium_fails_when_library_missing_or_corrupt_and_passes_when_valid`, and updated `docs/user/build-and-install-windows.md` (515/515 desktop unit tests passing). Next: Wave 4 (`S4.1`).
+- 2026-12-06 — antigravity — Wave 4 (`S4.1`) done: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets` (with and without `hw-tests`, `-D warnings`), `cargo test -p seeky-infer -p seeky-engine` (209 + 262 unit + all integration tests), `spec_tests.py --check`, `plan_status.py --check` (0 problems), frontend `build`/`format:check`/`theme:check`/`i18n:check`/`test:unit` (515/515) all green; staged `pdfium.dll` via `fetch_pdfium.py --host` and verified `check-pdfium.mjs`; verified on local Intel UHD Graphics (`webgpu_hw`) that `load_text_embedder(Explicit(WebGpu))` falls back cleanly to CPU on Dawn `CompileShaderDXC: E_FAIL` without crashing. Plan complete (`Status: done`).
