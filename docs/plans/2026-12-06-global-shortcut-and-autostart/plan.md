@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.2: add `tauri-plugin-global-shortcut` and `tauri-plugin-autostart` to workspace/desktop `Cargo.toml` and `deny.toml` (`tauri` wrapper list), and verify `cargo deny check`.
+- **Next:** S1.3: implement `apps/desktop/src-tauri/src/shortcut.rs` (atomic `shell-settings.json`, validation/normalization, registration with rollback, Wayland detection, commands) and unit tests.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** Maintainer approved all four design decisions on 2026-12-06: default shortcut `Alt+Space` (editable/disableable in Settings), always show-and-focus search on press (never hide), autostart off by default and launches minimized in the system tray (`--autostart`), implemented on this plan branch.
@@ -53,8 +53,8 @@ The goal of this plan is to add both features cleanly within Seeky's narrow-shel
 ### Wave 1 — Governance, dependencies, and shell modules
 
 - [x] S1.1 Write ADR-0075, amend SPEC-0014 (v0.22, R108–R111), and add this plan
-- [~] S1.2 Add `tauri-plugin-global-shortcut` and `tauri-plugin-autostart` to workspace/desktop `Cargo.toml` and `deny.toml` (`tauri` wrapper list), verifying `cargo deny check` — agent:antigravity, 2026-12-06
-- [ ] S1.3 Implement `apps/desktop/src-tauri/src/shortcut.rs` (atomic `shell-settings.json`, validation/normalization, registration with rollback, Wayland detection, commands) and unit tests
+- [x] S1.2 Add `tauri-plugin-global-shortcut` and `tauri-plugin-autostart` to workspace/desktop `Cargo.toml` and `deny.toml` (`tauri` wrapper list), verifying `cargo deny check`
+- [~] S1.3 Implement `apps/desktop/src-tauri/src/shortcut.rs` (atomic `shell-settings.json`, validation/normalization, registration with rollback, Wayland detection, commands) and unit tests — agent:antigravity, 2026-12-06
 - [ ] S1.4 Implement `apps/desktop/src-tauri/src/autostart.rs` (`--autostart` detection, `get_autostart`/`set_autostart`/`get_started_hidden`, tray-start suppression in `lib.rs`) and wire both plugins/commands into `lib.rs`
 
 **Acceptance:** `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy --workspace --all-targets --features hw-tests -- -D warnings`, and `cargo deny check` pass; `capabilities/default.json` and CSP are unchanged.
@@ -115,3 +115,4 @@ The goal of this plan is to add both features cleanly within Seeky's narrow-shel
 
 - 2026-12-06 — agent:antigravity — plan written and approved by maintainer in session; starting Wave 1.
 - 2026-12-06 — agent:antigravity — S1.1 landed: ADR-0075 and SPEC-0014 v0.22 (R108–R111) written and indexed. Next: S1.2.
+- 2026-12-06 — agent:antigravity — S1.2 landed: `tauri-plugin-global-shortcut` (2.4.1) and `tauri-plugin-autostart` (2.7.0) added to workspace/desktop Cargo.toml and `deny.toml` `tauri` wrappers; `cargo check` and `cargo deny check` green. Next: S1.3.
