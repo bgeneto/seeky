@@ -39,6 +39,8 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- Fixed post-PR-#186 runtime regressions: WebGPU indexing batches no longer ratchet down irreversibly under memory pressure, `PdfiumRasterizer` releases its cached PDF file handle on drop, `OcrLane` drops its installed engine on idle/pressure even when the slot is already unloaded, idle vacuum no longer busy-loops at 20 Hz, and `flat-int8-mmap` honors configured `probe_multiplier`/`probe_floor` end-to-end.
+- Release `seeky-bench` now registers `SEEKY_RERANK_DIR` and `SEEKY_OCR_DIR` for `measured_auto` and `config_snapshot`, evicts `rerank_cache` under `--query-cache cold`, and resolves `ocr --backend auto` from hardware measurements.
 - Typing in the search field no longer drops spaces: a live search that fired
   right after a space wrote the trimmed query back into the field, so
   "contrato imóvel" came out as "contratoimóvel".

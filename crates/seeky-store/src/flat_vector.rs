@@ -119,7 +119,7 @@ impl ProbeConfig {
 
     /// Parse the backend choice's `config` JSON; unknown keys and a malformed
     /// document keep the shipped defaults.
-    fn parse(config: &str) -> Self {
+    pub(crate) fn parse(config: &str) -> Self {
         #[derive(Deserialize)]
         struct ChoiceConfig {
             probe_multiplier: Option<u32>,
@@ -1141,19 +1141,23 @@ impl FlatInt8MmapWriter {
         Self::open_with_probe(directory, space, ProbeConfig::DEFAULT)
     }
 
-    /// Open a component, recording `probe` when it has to be created.
-    ///
-    /// An existing manifest keeps the width it was written with: the backend
-    /// choice is part of the build key, so a different width is a different
-    /// component directory.
+    /// Open a component, recording `probe` when it has to be created or
+    /// updating the in-memory manifest width when it differs from `probe` so
+    /// the next commit persists the configured probe width.
     pub(crate) fn open_with_probe(
         directory: &Path,
         space: &VectorSpace,
         probe: ProbeConfig,
     ) -> Result<Self> {
         let manifest = match read_manifest(directory) {
-            Ok(manifest) => {
+            Ok(mut manifest) => {
                 manifest.validate(space)?;
+                if manifest.probe_multiplier != probe.multiplier
+                    || manifest.probe_floor != probe.floor
+                {
+                    manifest.probe_multiplier = probe.multiplier;
+                    manifest.probe_floor = probe.floor;
+                }
                 manifest
             }
             Err(StoreError::Io(std::io::ErrorKind::NotFound)) => Manifest::empty(space, probe),
@@ -1819,7 +1823,7 @@ impl FlatInt8MmapApplier {
     ///
     /// A missing or unreadable recipe keeps the shipped defaults instead of
     /// failing the apply: the recipe is only a tuning input here.
-    fn probe_config(&self, conn: &Connection, instance_id: i64) -> ProbeConfig {
+    fn probe_config(&self, conn: &Connection, instance_id: i64, modality: Modality) -> ProbeConfig {
         let recipe: Option<String> = conn
             .query_row(
                 "SELECT g.recipe FROM generations g
@@ -1841,7 +1845,13 @@ impl FlatInt8MmapApplier {
         recipe
             .vectors
             .iter()
-            .find(|choice| choice.backend.backend == FLAT_INT8_MMAP)
+            .find(|choice| choice.backend.backend == FLAT_INT8_MMAP && choice.modality == modality)
+            .or_else(|| {
+                recipe
+                    .vectors
+                    .iter()
+                    .find(|choice| choice.backend.backend == FLAT_INT8_MMAP)
+            })
             .map_or(ProbeConfig::DEFAULT, |choice| {
                 ProbeConfig::parse(&choice.backend.config)
             })
@@ -1945,6 +1955,7 @@ impl FlatInt8MmapApplier {
 
     fn rebuild(&self, conn: &Connection, instance_id: i64, meta: &InstanceMeta) -> Result<()> {
         let space = meta.space();
+        let probe = self.probe_config(conn, instance_id, space.modality);
         let directory = self.index_dir.join(&meta.location);
         invalidate_snapshot_cache(&directory);
         match std::fs::remove_dir_all(&directory) {
@@ -1952,7 +1963,7 @@ impl FlatInt8MmapApplier {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(StoreError::Io(error.kind())),
         }
-        let mut writer = FlatInt8MmapWriter::open(&directory, &space)?;
+        let mut writer = FlatInt8MmapWriter::open_with_probe(&directory, &space, probe)?;
         let commit_seq: u64 = conn
             .query_row(
                 "SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = 'commit_seq'",
@@ -2128,7 +2139,7 @@ fn apply_entries(
     let meta = applier.backend_meta(connection, instance_id)?;
     let space = meta.space();
     let dimension = space.dimension;
-    let probe = applier.probe_config(connection, instance_id);
+    let probe = applier.probe_config(connection, instance_id, space.modality);
     let fetched = applier.fetch_vectors(connection, instance_id, entries, dimension)?;
     let mut writers = applier
         .writers

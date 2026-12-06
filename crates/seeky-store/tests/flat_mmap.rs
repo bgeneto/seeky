@@ -651,3 +651,130 @@ fn collect_garbage_deletes_cached_mmap_generation_on_windows()
     store.shutdown()?;
     Ok(())
 }
+
+#[test]
+fn store_begin_generation_and_rebuild_preserve_configured_probe_width()
+-> Result<(), Box<dyn std::error::Error>> {
+    // SPEC-0006-R43 / ADR-0067: custom probe_multiplier and probe_floor survive
+    // generation creation, embedding commits, rebuilds, and reopens.
+    let dimension = 8;
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let mut recipe = flat_recipe(dimension);
+    recipe.vectors[0].backend.config = "{\"probe_floor\":128,\"probe_multiplier\":8}".into();
+    store.ensure_text_generation(recipe)?;
+
+    let location: String = raw(&test_dir).query_row(
+        "SELECT location FROM index_instances WHERE backend = ?1",
+        [FLAT_INT8_MMAP],
+        |row| row.get(0),
+    )?;
+    let directory = test_dir.data_dir().join("index").join(location);
+    let manifest_path = directory.join("MANIFEST.json");
+    let read_probe = |path: &std::path::Path| -> Result<(u64, u64), Box<dyn std::error::Error>> {
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        let multiplier = manifest["probe_multiplier"]
+            .as_u64()
+            .expect("probe_multiplier");
+        let floor = manifest["probe_floor"].as_u64().expect("probe_floor");
+        Ok((multiplier, floor))
+    };
+
+    assert_eq!(
+        read_probe(&manifest_path)?,
+        (8, 128),
+        "begin_generation writes the configured probe width into MANIFEST.json"
+    );
+
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    let root_id = add_root(&store, &root)?;
+    let path = root.join("doc-0.txt");
+    write_file(&store, &root_id, &path, "doc-0", "probe width passage")?;
+    let snapshot = store.read()?;
+    let file = snapshot
+        .file_ids_under_path(&root_id, &path)?
+        .into_iter()
+        .next()
+        .expect("file");
+    let passage = seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[file])?
+        .into_iter()
+        .flatten()
+        .next()
+        .expect("passage");
+    let generation = snapshot.text().expect("text generation").generation;
+    drop(snapshot);
+
+    store
+        .writer()
+        .submit(WriteCommand::CommitEmbeddings {
+            generation,
+            entries: vec![embedded(
+                UnitRef::Passage(passage),
+                "passage-0",
+                vector(0, dimension as usize),
+            )],
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    assert_eq!(
+        read_probe(&manifest_path)?,
+        (8, 128),
+        "committing embeddings preserves the configured probe width"
+    );
+
+    // Rebuild from SQLite after removing the component directory.
+    std::fs::remove_dir_all(&directory)?;
+    store.shutdown()?;
+    let store = open(&test_dir)?;
+    assert!(!store.read()?.dense_available(), "the component is invalid");
+    store.rebuild_invalid_instances()?;
+    assert_eq!(
+        read_probe(&manifest_path)?,
+        (8, 128),
+        "rebuilding the component preserves the configured probe width"
+    );
+
+    let snapshot = store.read()?;
+    let index = snapshot.vector(Modality::Text)?.expect("flat");
+    let query_values = vector(0, dimension as usize);
+    let hits = index.search(
+        &QueryVector {
+            space_key: &index.space().space_key,
+            values: &query_values,
+        },
+        UnitFilter::All,
+        5,
+    )?;
+    assert_eq!(hits.len(), 1);
+    drop(snapshot);
+
+    // A stale manifest with default probe width is healed on the next commit
+    // when opened via `FlatInt8MmapWriter::open_with_probe`.
+    store.shutdown()?;
+    let mut stale: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+    stale["probe_multiplier"] = serde_json::json!(4);
+    stale["probe_floor"] = serde_json::json!(64);
+    std::fs::write(&manifest_path, serde_json::to_vec(&stale)?)?;
+
+    let store = open(&test_dir)?;
+    store
+        .writer()
+        .submit(WriteCommand::CommitEmbeddings {
+            generation,
+            entries: vec![embedded(
+                UnitRef::Passage(passage),
+                "passage-0-updated",
+                vector(1, dimension as usize),
+            )],
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    assert_eq!(
+        read_probe(&manifest_path)?,
+        (8, 128),
+        "open_with_probe updates a stale manifest's probe width on the next commit"
+    );
+    store.shutdown()?;
+    Ok(())
+}
