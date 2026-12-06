@@ -382,7 +382,7 @@ mod tests {
         // The tuple it was taken in still resolves, so an upgrade keeps a valid
         // record instead of silently dropping it.
         let key = MeasurementKey {
-            provider: record.provider.clone(),
+            provider: record.provider,
             model_revision: record.model_revision.clone(),
             variant_id: record.variant_id.clone(),
             workload: record.workload,
