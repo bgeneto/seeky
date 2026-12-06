@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29 for v0.2; llm:deepseek-flash@2026-11-30 for v0.3, ADR-0029; maintainer direction, 2026-12-01 for v0.4, ADR-0055; maintainer directive 2026-12-05 for v0.5, ADR-0070); v0.6 adds R64–R68 with plan `2026-12-06-performance-auto-storage-and-bench-hardening` (single-pass hydration, parallel `Instant` retrieval, length-sorted rerank micro-batches, rolling per-pair cost, `Reranked` snippet reuse), all `Open` |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29 for v0.2; llm:deepseek-flash@2026-11-30 for v0.3, ADR-0029; maintainer direction, 2026-12-01 for v0.4, ADR-0055; maintainer directive 2026-12-05 for v0.5, ADR-0070); v0.6 adds R64–R68 with plan `2026-12-06-performance-auto-storage-and-bench-hardening` (single-pass hydration, parallel `Instant` retrieval, length-sorted rerank micro-batches, rolling per-pair cost, `Reranked` snippet reuse), all `Implemented` |
 | Version | 0.6 (plan `2026-12-06-performance-auto-storage-and-bench-hardening`, R64–R68: single-pass hydration, parallel `Instant` retrieval, length-sorted rerank micro-batches with a rolling per-pair estimate, and snippet reuse in `Reranked`) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 4 — WP-4.1, WP-4.2, WP-4.4, WP-4.5, WP-4.6, WP-4.7, WP-4.8, WP-4.9 |

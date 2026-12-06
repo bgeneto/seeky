@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Implemented (v1, v1.1; §5.5 amended in v1.2); v2 Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v2.1 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029); §11 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v0.13 adds §12 (R61–R62, the single-slot `Refined` handoff of API v2.2) with plan `2026-12-06-performance-auto-storage-and-bench-hardening`, both rows `Open` |
+| Status | Implemented (v1, v1.1; §5.5 amended in v1.2); v2 Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v2.1 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029); §11 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v0.13 adds §12 (R61–R62, the single-slot `Refined` handoff of API v2.2) with plan `2026-12-06-performance-auto-storage-and-bench-hardening`, both rows `Implemented` |
 | Version | 0.13 (API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 progressive search accepted for WP-4.3; API v2.1 adds the terminal-failure transport; §11 Accepted adds local search history for WP-7.10; §4.3 adds `EngineError::NetworkRoot`, ADR-0052; §12 adds the API v2.2 single-slot `Refined` handoff, plan `2026-12-06-performance-auto-storage-and-bench-hardening`) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 0 — WP-0.2, WP-0.3; Phase 1 — prerequisite for WP-1.2, WP-1.6, and B0 (SPEC-0003 H1); Phase 4 — WP-4.3, and the API prerequisite for WP-7.3–WP-7.5, WP-7.7; Phase 7 — WP-7.10 (search history, §11) |

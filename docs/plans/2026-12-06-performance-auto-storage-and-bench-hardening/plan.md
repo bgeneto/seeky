@@ -1,7 +1,7 @@
 # Performance, Auto-Mode Calibration, Storage Reclamation, Diagnostics, and Benchmark Hardening
 
 - **Status:** in progress
-- **Owner:** llm:mistral-large-4
+- **Owner:** unassigned (handed off at 19/20; `S6.4` waits on the maintainer queue)
 - **Approved:** maintainer, 2026-12-06
 - **Updated:** 2026-12-06
 - **Branch:** `plan/2026-12-06-performance-auto-storage-and-bench-hardening`
@@ -10,7 +10,7 @@
 ## Current state
 
 - **Next:** `S6.4` only. All code and docs are merged; the hardware closeout is queued in [`../maintainer-queue.md`](../maintainer-queue.md) with its three blockers (the `--stage reranked` arm receives no emission, `perf` reports the OCR pack unavailable despite a valid `SEEKY_OCR_DIR`, and the real-corpus bake-off needs `mldr-pt`/`beir-scifact` materialized). The partial run is in [`../../benchmarks/results/2026-12-06-search-auto-storage/report.md`](../../benchmarks/results/2026-12-06-search-auto-storage/report.md).
-- **Work in progress:** none. Every requirement row this plan adds is `Implemented`; `spec_tests.py --check` and `plan_status.py --check` are green.
+- **Work in progress:** none. All code, specs, ADR, changelog, and the partial benchmark report are committed and pushed; the working tree is clean.
 - **Verify before continuing:** the full `AGENTS.md` §5 suite, then `python tools/spec-tests/spec_tests.py --check` and `python tools/plan-status/plan_status.py --check`.
 - **Notes for the next agent:**
   - Finish `S6.4` from the queue item; nothing else in this plan is open. Do not claim `S1`/`S2`/`S5`/`S6`/`R*`/`Q*` until a report is committed.
@@ -315,3 +315,4 @@ None — all open questions were resolved by the maintainer on 2026-12-06 (see D
 - 2026-12-06 — llm:mistral-large-4 — `S2.1`–`S2.3` done and merged from `plan/2026-12-06-perf-bench`; SPEC-0003-R35, R36, R38, R39 flipped to `Implemented` (R37 waits for the `hydrate` stage landing with Wave 3, and SPEC-0009-R37 for the OCR det/rec durations asked of the infer lane). Added the `perf_query_cache_mode_defaults_to_warm` unit test the spec named.
 - 2026-12-06 — llm:mistral-large-4 — Waves 4 and 5 merged (`plan/2026-12-06-perf-infer`, `plan/2026-12-06-perf-store`) while Wave 3 runs, so the merge order is 1, 2, 4, 5, then 3; each wave is verified green before its rows flip. Added the two spec-named tests the lanes left out and wired the new `OcrStageTimings` into `seeky-bench ocr`. Wave 5 recorded that the bundled SQLite releases exactly one page per `incremental_vacuum` statement, which is why the single-statement-plus-freelist-check shape stays.
 - 2026-12-06 — llm:mistral-large-4 — `S4.4`, `S6.1` and `S6.3` done and merged from `plan/2026-12-06-perf-engine`: the OCR lane reloads through its factory, the OCR pass reads the dynamic ceiling, the idle reranker is evicted after 120 s, `component_routing()` reports the provider actually serving, `first_run_profile` reports the WebGPU vendor and `apply_first_run` fails open with a typed refusal, `set_provider_policy` reports the effective backend, and the diagnostics payload carries `measured_for_current_fingerprint` for the calibrate step. Added the `webgpu_failure_is_a_typed_refusal_and_keeps_the_cpu_set` unit test that SPEC-0013-R47 names. `main` was merged in (ADR-0074, the audit report, and a live-search draft fix); 503 frontend tests pass.
+- 2026-12-06 — llm:mistral-large-4 — handoff at 19/20. `AGENTS.md` §5 verified on the merged tree: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and the same with `--features hw-tests` (0 diagnostics), `cargo test --workspace` (132 suites, 2,267 passed, 0 failed, 16 ignored), `cargo deny check` (advisories, bans, licenses, sources ok), `spec_tests.py --check`, `plan_status.py --check`, the two tool unit-test suites, and `npm run format:check`/`i18n:check`/`theme:check`/`test:unit` (503 passed)/`build`. Only `S6.4` remains, queued with its three blockers; the spec headers and index were reconciled to `Implemented` in the same pass.
