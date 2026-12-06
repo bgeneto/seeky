@@ -459,6 +459,13 @@ fn system_clock() -> u64 {
 /// already queued; it never waits for work that has not been submitted. The
 /// clock is a parameter so the bound is tested without sleeping
 /// (SPEC-0006-R8).
+/// Generation transitions that must commit and publish in isolation so a
+/// pipelined `CollectGarbage` can never drop a generation still held by
+/// `inner.published` before `Promote` swaps it.
+fn is_generation_barrier(cmd: &WriteCommand) -> bool {
+    matches!(cmd, WriteCommand::Promote(_) | WriteCommand::CollectGarbage)
+}
+
 pub(crate) fn next_batch(
     receiver: &Receiver<StoreMessage>,
     first: InFlight,
@@ -467,6 +474,9 @@ pub(crate) fn next_batch(
     clock: &dyn Fn() -> u64,
     deferred: &mut VecDeque<StoreMessage>,
 ) -> (Vec<InFlight>, bool) {
+    if is_generation_barrier(&first.command) {
+        return (vec![first], false);
+    }
     let mut units = first.command.units();
     let mut batch = vec![first];
     let started = clock();
@@ -481,6 +491,10 @@ pub(crate) fn next_batch(
         }
         match receiver.try_recv() {
             Ok(StoreMessage::Command(command, reply)) => {
+                if is_generation_barrier(&command) {
+                    deferred.push_back(StoreMessage::Command(command, reply));
+                    break;
+                }
                 units = units.saturating_add(command.units());
                 batch.push(InFlight {
                     command: *command,
@@ -580,13 +594,9 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
         .iter()
         .any(|flight| matches!(&flight.command, WriteCommand::CollectGarbage));
     // A root removal or a collection frees pages wholesale; reclaim them as soon
-    // as the transaction commits (SPEC-0007-R54).
-    let vacuum_due = batch.iter().any(|flight| {
-        matches!(
-            &flight.command,
-            WriteCommand::RemoveRoot { .. } | WriteCommand::CollectGarbage
-        )
-    });
+    // as the transaction commits, only when the command actually succeeded
+    // (SPEC-0007-R54).
+    let mut vacuum_due = false;
 
     for flight in batch {
         let savepoint = state.conn.execute_batch("SAVEPOINT cmd");
@@ -619,6 +629,12 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
         match outcome {
             Ok(()) => {
                 let _ = state.conn.execute_batch("RELEASE cmd");
+                if matches!(
+                    &flight.command,
+                    WriteCommand::RemoveRoot { .. } | WriteCommand::CollectGarbage
+                ) {
+                    vacuum_due = true;
+                }
                 touched.extend(cmd_touched);
                 touched_vectors.extend(cmd_touched_vectors);
                 outbox.extend(cmd_outbox);
@@ -1315,13 +1331,23 @@ fn incremental_vacuum(conn: &Connection, pages: u32, counted: Option<&AtomicU64>
         .min(MAX_VACUUM_PAGES)
         .min(u32::try_from(before).unwrap_or(u32::MAX));
     vacuum_statement(conn, budget, counted)?;
-    let released = before.saturating_sub(freelist_pages(conn)?);
+    let after = freelist_pages(conn)?;
+    let released = before.saturating_sub(after);
     if released != 1 || budget == 1 {
         // The request was honoured in that single statement (or the build
         // refused, or it already released everything): nothing left to add.
         return Ok(());
     }
-    for _ in 1..budget {
+    // Probe one extra step before looping: if only 1 page was reclaimable
+    // (rather than a build that advances 1 page per statement), the probe
+    // makes no progress and we stop immediately instead of issuing up to
+    // `budget - 1` redundant no-op statements.
+    vacuum_statement(conn, 1, counted)?;
+    let after_probe = freelist_pages(conn)?;
+    if after_probe >= after {
+        return Ok(());
+    }
+    for _ in 2..budget {
         vacuum_statement(conn, 1, counted)?;
     }
     Ok(())
@@ -2762,6 +2788,121 @@ mod tests {
         let mut deferred = VecDeque::new();
         let (batch, _) = next_batch(&receiver, first, 2, 500, &clock, &mut deferred);
         assert_eq!(batch.len(), 1);
+    }
+
+    #[test]
+    fn promote_and_collect_garbage_are_never_batched_in_one_transaction() {
+        // Case 1: Promote followed immediately by CollectGarbage and another command.
+        let (sender, receiver) = channel();
+        sender
+            .send(StoreMessage::Command(
+                Box::new(WriteCommand::Promote(GenerationId(2))),
+                reply(),
+            ))
+            .unwrap();
+        sender
+            .send(StoreMessage::Command(
+                Box::new(WriteCommand::CollectGarbage),
+                reply(),
+            ))
+            .unwrap();
+        sender
+            .send(StoreMessage::Command(Box::new(file_with(1)), reply()))
+            .unwrap();
+
+        let clock = || 1_000u64;
+        let mut deferred = VecDeque::new();
+        let first = match receiver.recv().unwrap() {
+            StoreMessage::Command(command, reply) => InFlight {
+                command: *command,
+                reply,
+            },
+            _ => unreachable!(),
+        };
+        let (batch1, shutdown1) = next_batch(&receiver, first, 100, 500, &clock, &mut deferred);
+        assert!(!shutdown1);
+        assert_eq!(batch1.len(), 1, "Promote must commit in its own batch");
+        assert!(matches!(batch1[0].command, WriteCommand::Promote(_)));
+
+        let second = match deferred
+            .pop_front()
+            .unwrap_or_else(|| receiver.recv().unwrap())
+        {
+            StoreMessage::Command(command, reply) => InFlight {
+                command: *command,
+                reply,
+            },
+            _ => unreachable!(),
+        };
+        let (batch2, shutdown2) = next_batch(&receiver, second, 100, 500, &clock, &mut deferred);
+        assert!(!shutdown2);
+        assert_eq!(
+            batch2.len(),
+            1,
+            "CollectGarbage must run in its own batch after Promote publishes"
+        );
+        assert!(matches!(batch2[0].command, WriteCommand::CollectGarbage));
+
+        // Case 2: A normal command followed by Promote and CollectGarbage.
+        let (sender, receiver) = channel();
+        sender
+            .send(StoreMessage::Command(Box::new(file_with(1)), reply()))
+            .unwrap();
+        sender
+            .send(StoreMessage::Command(
+                Box::new(WriteCommand::Promote(GenerationId(3))),
+                reply(),
+            ))
+            .unwrap();
+        sender
+            .send(StoreMessage::Command(
+                Box::new(WriteCommand::CollectGarbage),
+                reply(),
+            ))
+            .unwrap();
+
+        let mut deferred = VecDeque::new();
+        let first = match receiver.recv().unwrap() {
+            StoreMessage::Command(command, reply) => InFlight {
+                command: *command,
+                reply,
+            },
+            _ => unreachable!(),
+        };
+        let (batch1, _) = next_batch(&receiver, first, 100, 500, &clock, &mut deferred);
+        assert_eq!(
+            batch1.len(),
+            1,
+            "encountering a generation barrier ends the preceding batch"
+        );
+        assert!(matches!(batch1[0].command, WriteCommand::CommitFile { .. }));
+        assert_eq!(
+            deferred.len(),
+            1,
+            "the barrier command is held in deferred for the next batch"
+        );
+
+        let second = match deferred.pop_front().unwrap() {
+            StoreMessage::Command(command, reply) => InFlight {
+                command: *command,
+                reply,
+            },
+            _ => unreachable!(),
+        };
+        let (batch2, _) = next_batch(&receiver, second, 100, 500, &clock, &mut deferred);
+        assert_eq!(batch2.len(), 1);
+        assert!(matches!(batch2[0].command, WriteCommand::Promote(_)));
+
+        let third = match receiver.recv().unwrap() {
+            StoreMessage::Command(command, reply) => InFlight {
+                command: *command,
+                reply,
+            },
+            _ => unreachable!(),
+        };
+        let (batch3, _) = next_batch(&receiver, third, 100, 500, &clock, &mut deferred);
+        assert_eq!(batch3.len(), 1);
+        assert!(matches!(batch3[0].command, WriteCommand::CollectGarbage));
     }
 
     #[test]

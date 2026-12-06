@@ -1,7 +1,7 @@
 # PR #186 Post-Merge Fixes — Batch 3 (Search Handoff/Snippets/Reranker & Storage/TOCTOU Hardening)
 
-- **Status:** in progress
-- **Owner:** antigravity
+- **Status:** done
+- **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-06
 - **Updated:** 2026-12-06
 - **Branch:** `plan/2026-12-06-pr186-lote3-search-storage-toctou-fixes`
@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S2.2`: commit `Promote`/`CollectGarbage` batch barrier, `incremental_vacuum` probe, `quarantine/` pruning + `quarantine_and_recreate` cleanup, and close plan.
+- **Next:** none (all 5/5 steps complete; Batches 1, 2, and 3 are all green and ready for PR review and merge into `main`).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -69,7 +69,7 @@ Batch 3 closes all remaining High and Medium defects from the PR #186 post-merge
 ### Wave 2 — Storage TOCTOU, writer batch barriers, vacuum & quarantine (`A12`, `M10`, `M11`, `M12`)
 
 - [x] S2.1 Guard `flat_vector::snapshot_cache()` insertions with an invalidation epoch checked under the cache lock (`crates/seeky-store/src/flat_vector.rs`).
-- [ ] S2.2 Make `Promote` and `CollectGarbage` writer batch boundaries, fix `incremental_vacuum` false-trigger and failed-command vacuum (`crates/seeky-store/src/writer.rs`), prune `quarantine/` on v11 open and clean `index/`/`.clean-shutdown`/`snapshot_cache` in `Store::quarantine_and_recreate` (`crates/seeky-store/src/lib.rs`).
+- [x] S2.2 Make `Promote` and `CollectGarbage` writer batch boundaries, fix `incremental_vacuum` false-trigger and failed-command vacuum (`crates/seeky-store/src/writer.rs`), prune `quarantine/` on v11 open and clean `index/`/`.clean-shutdown`/`snapshot_cache` in `Store::quarantine_and_recreate` (`crates/seeky-store/src/lib.rs`).
 
 **Acceptance:** Concurrent `FlatInt8MmapIndex::open` cannot re-insert a snapshot invalidated mid-open; pipelined `Promote` + `CollectGarbage` never run in the same transaction; `incremental_vacuum` stops immediately when a second step makes no progress; v11 open prunes leftover `quarantine/` directories and `quarantine_and_recreate` leaves no stale `index/` files.
 **Tests:**
@@ -108,3 +108,4 @@ None yet.
 - 2026-12-06 — antigravity — `S1.2` done: live-search trailing space preserves Tier-2 upgrade timer, `stageFloor` avoids `"starting"` flicker, and `is_final: true` below `stageFloor` is adopted cleanly.
 - 2026-12-06 — antigravity — `S1.3` done: hardened `RefinedHandoffSlot` (TTL, `semantic_available`, `telemetry`, clearing), removed double `QueryGuard`, guarded `ensure_engine` with `engine_load_gen`, filtered `driver_version` before `max_by_key`, and retained `OcrActiveIdentity` in `OcrLane`.
 - 2026-12-06 — antigravity — `S2.1` done: serialized `SnapshotCache` with an invalidation epoch under the cache mutex so concurrent `FlatInt8MmapIndex::open` calls never re-insert invalidated mmaps.
+- 2026-12-06 — antigravity — `S2.2` done and plan closed (`5/5`): isolated `Promote`/`CollectGarbage` into separate writer batches, fixed `incremental_vacuum` false-trigger and failed-command vacuum, pruned `quarantine/` on v11 open, and cleaned `index/`/`.clean-shutdown`/`snapshot_cache` in `quarantine_and_recreate`. Full Rust + Frontend §5 suite green (`cargo fmt`, `clippy` with/without `hw-tests`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py`, `plan_status.py`, `npm run format:check`/`i18n:check`/`theme:check`/`test:unit` 509/509/`build`).

@@ -463,3 +463,36 @@ fn document_preview_reconstructs_overlapping_passages_without_file_contents() ->
     );
     Ok(())
 }
+
+#[test]
+fn v11_open_prunes_quarantine_and_recreate_cleans_index_dir() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let data_dir = test_dir.data_dir();
+    let quarantine = data_dir.join("quarantine");
+    std::fs::create_dir_all(&quarantine)?;
+    std::fs::write(quarantine.join("old.db"), b"retired backup")?;
+
+    let store = open(&test_dir)?;
+    assert!(
+        !quarantine.exists(),
+        "opening a v11 store prunes any leftover quarantine directory"
+    );
+    store.shutdown()?;
+
+    let stale_component = data_dir.join("index/components/stale");
+    std::fs::create_dir_all(&stale_component)?;
+    std::fs::write(stale_component.join("v0.rows"), b"stale payload")?;
+    let stamp = data_dir.join(".clean-shutdown");
+    std::fs::write(&stamp, b"stale stamp")?;
+
+    seeky_store::Store::quarantine_and_recreate(&config(&test_dir))?;
+    assert!(
+        !data_dir.join("index").exists(),
+        "quarantine_and_recreate removes the stale index directory"
+    );
+    assert!(
+        !stamp.exists(),
+        "quarantine_and_recreate removes the stale clean-shutdown stamp"
+    );
+    Ok(())
+}

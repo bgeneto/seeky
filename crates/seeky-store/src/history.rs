@@ -1949,15 +1949,6 @@ mod tests {
         let config = StoreConfig::new(dir.path());
         store.shutdown().unwrap();
         Store::quarantine_and_recreate(&config).unwrap();
-        let store = open_dir(dir.path());
-        assert!(list_history(&db).unwrap().is_empty());
-        store.shutdown().unwrap();
-        let bytes = std::fs::read(&db).unwrap();
-        assert!(
-            !bytes
-                .windows(needle.len())
-                .any(|window| window == needle.as_bytes())
-        );
         let quarantine = dir.path().join("quarantine");
         let mut found = false;
         for entry in std::fs::read_dir(&quarantine).unwrap() {
@@ -1971,5 +1962,14 @@ mod tests {
             }
         }
         assert!(found, "the quarantined file keeps its own history");
+        let store = open_dir(dir.path());
+        assert!(list_history(&db).unwrap().is_empty());
+        store.shutdown().unwrap();
+        let bytes = std::fs::read(&db).unwrap();
+        assert!(
+            !bytes
+                .windows(needle.len())
+                .any(|window| window == needle.as_bytes())
+        );
     }
 }
