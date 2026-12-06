@@ -418,6 +418,15 @@ fn run_layered(
             ranking,
             &mut hydrated,
         )?;
+        if instant.hydration.requested > 0 {
+            stage_log.record(
+                Emission::Instant,
+                SearchStage::Hydrate,
+                instant.hydration.duration_ns,
+                Some(instant.hydration.requested),
+                instant.hydration.returned,
+            );
+        }
         stage_log.record(
             Emission::Instant,
             SearchStage::Document,
@@ -618,15 +627,27 @@ fn run_layered(
             .map(|(id, _)| *id)
             .filter(|id| !hydrated.contains_key(&id.0))
             .collect();
+        let hydration_started = Instant::now();
+        let mut hydrated_now = 0;
         if !missing.is_empty() {
             let contexts = params
                 .hydration
                 .hydrate(&missing)
                 .map_err(RankingError::Store)?;
+            hydrated_now = contexts.len();
             hydrated.extend(
                 contexts
                     .into_iter()
                     .map(|context| (context.chunk_id, context)),
+            );
+        }
+        if progressive && !missing.is_empty() {
+            stage_log.record(
+                Emission::Hybrid,
+                SearchStage::Hydrate,
+                retrieve::elapsed_ns(hydration_started),
+                Some(missing.len()),
+                hydrated_now,
             );
         }
         let mut candidates: Vec<(ChunkContext, f64)> = Vec::new();
@@ -2149,6 +2170,20 @@ pub(crate) struct EmissionOutcome {
     snippets: Vec<Option<seeky_core::Snippet>>,
     depth: DepthReport,
     filter: Option<FilterReport>,
+    /// The passage hydration this emission performed.
+    hydration: HydrationTiming,
+}
+
+/// One emission's passage hydration, for the `hydrate` stage row.
+///
+/// The duration covers the store read and the zstd decompression of every
+/// context the read returned, which is the work one phase does at most once per
+/// passage (SPEC-0002 §10.4.4, R31).
+#[derive(Clone, Copy, Default)]
+struct HydrationTiming {
+    duration_ns: u64,
+    requested: usize,
+    returned: usize,
 }
 
 /// The Instant emission's list: the two Instant retrievers, deduplicated in
@@ -2186,17 +2221,24 @@ fn instant_emission(
         .copied()
         .filter(|id| !hydrated.contains_key(&id.0))
         .collect();
+    let hydration_started = Instant::now();
+    let mut hydration = HydrationTiming {
+        requested: missing.len(),
+        ..HydrationTiming::default()
+    };
     if !missing.is_empty() {
         let contexts = params
             .hydration
             .hydrate(&missing)
             .map_err(RankingError::Store)?;
+        hydration.returned = contexts.len();
         hydrated.extend(
             contexts
                 .into_iter()
                 .map(|context| (context.chunk_id, context)),
         );
     }
+    hydration.duration_ns = retrieve::elapsed_ns(hydration_started);
     let mut candidates: Vec<(ChunkContext, f64)> = Vec::with_capacity(ids.len());
     for (position, id) in ids.iter().enumerate() {
         if let Some(context) = hydrated.get(&id.0) {
@@ -2286,6 +2328,7 @@ fn instant_emission(
         snippets: built.snippets,
         depth,
         filter: filter_report,
+        hydration,
     })
 }
 
@@ -2730,8 +2773,8 @@ mod tests {
     use seeky_core::{
         BackendDescriptor, CandidateDepths, ChunkContext, DedupeHydration, DocumentDigest,
         Emission, FileId, FilenameIndex, FilenameQuery, FilterSupport, Hydration, IndexError,
-        IndexKind, LexicalIndex, LexicalQuery, Modality, PassageDigest, PassageId, QueryAnalysis,
-        RankingConfig, Scored, StoreError, UnitFilter,
+        IndexKind, LexicalIndex, LexicalQuery, Modality, PassageDigest, PassageId, RankingConfig,
+        Scored, StoreError, UnitFilter,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -2898,22 +2941,114 @@ mod tests {
     #[derive(Default)]
     struct Collector {
         emissions: Vec<Emission>,
+        stages: Vec<(Emission, Vec<seeky_core::StageTiming>)>,
     }
 
     impl EmissionObserver for Collector {
         fn emit(&mut self, payload: EmissionPayload) -> bool {
             self.emissions.push(payload.emission);
+            self.stages.push((payload.emission, payload.stages));
             true
         }
     }
 
-    fn analysis() -> QueryAnalysis {
+    /// The fixture of `progressive_pass_hydrates_each_passage_id_at_most_once`
+    /// with telemetry on: one Instant emission over ten passages, no dense
+    /// channel.
+    fn progressive_telemetry_run() -> (Collector, super::RankingOutcome) {
+        let hydration = CountingHydration::default();
+        let lexical = FakeLexical {
+            descriptor: descriptor(IndexKind::Lexical),
+        };
+        let filename = FakeFilename {
+            descriptor: descriptor(IndexKind::Filename),
+        };
+        let ranking = RankingConfig::default();
+        let params = SearchParameters {
+            query: "alpha",
+            query_vector: None,
+            limit: 10,
+            candidate_depths: CandidateDepths {
+                filename: ranking.candidate.filename,
+                lexical: ranking.candidate.lexical,
+                dense: ranking.candidate.dense,
+            },
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: Some(&lexical),
+                filename: Some(&filename),
+                vector: None,
+            },
+            hydration: &hydration,
+            dedupe_hydration: Some(&hydration),
+            telemetry: true,
+        };
         let environment = QueryEnvironment {
             now_ns: None,
             extensions: &[],
             roots: &[],
         };
-        crate::query::analyze("alpha", &seeky_core::QueryConfig::default(), &environment)
+        let mut observer = Collector::default();
+        let mut dense = crate::progressive::NoDenseQuery;
+        let mut options = ProgressiveOptions {
+            observer: &mut observer,
+            dense: &mut dense,
+            stop_after: None,
+            started: std::time::Instant::now(),
+            handoff: None,
+        };
+        let outcome = crate::progressive::search_progressive(
+            &params,
+            &ranking,
+            None,
+            &environment,
+            &RerankWiring::none(),
+            &SnippetWiring::none(),
+            &mut options,
+        )
+        .expect("progressive pass");
+        (observer, outcome)
+    }
+
+    /// SPEC-0002 §10.4.4, S3.2: the progressive telemetry of a phase that
+    /// hydrates carries a `hydrate` row with its duration and counts, and the
+    /// pass's results are unchanged by it.
+    #[test]
+    fn progressive_telemetry_reports_a_hydrate_stage() {
+        let (observer, outcome) = progressive_telemetry_run();
+        let instant_rows = observer
+            .stages
+            .iter()
+            .find(|(emission, _)| *emission == Emission::Instant)
+            .map(|(_, rows)| rows)
+            .expect("an Instant emission");
+        let hydrate = instant_rows
+            .iter()
+            .find(|timing| timing.stage == seeky_core::SearchStage::Hydrate)
+            .expect("the Instant telemetry has a hydrate row");
+        assert_eq!(hydrate.items_in, Some(10), "ten passages requested");
+        assert_eq!(hydrate.items_out, Some(10), "ten contexts hydrated");
+        // The pipeline's other Instant stages are still reported, in canonical
+        // order, so the bench reads one flat breakdown per emission.
+        let names: Vec<seeky_core::SearchStage> =
+            instant_rows.iter().map(|timing| timing.stage).collect();
+        assert!(
+            names.contains(&seeky_core::SearchStage::Lexical)
+                && names.contains(&seeky_core::SearchStage::Filename)
+                && names.contains(&seeky_core::SearchStage::Document),
+            "the Instant breakdown keeps its other stages: {names:?}"
+        );
+        // The row is one observation of the phase, not one per passage.
+        assert_eq!(
+            instant_rows
+                .iter()
+                .filter(|timing| timing.stage == seeky_core::SearchStage::Hydrate)
+                .count(),
+            1
+        );
+        assert!(!outcome.hits.is_empty());
     }
 
     /// SPEC-0002-R31, S3.2: one progressive pass hydrates and decompresses each
@@ -2928,7 +3063,6 @@ mod tests {
         let filename = FakeFilename {
             descriptor: descriptor(IndexKind::Filename),
         };
-        let analysis = analysis();
         let ranking = RankingConfig::default();
         let params = SearchParameters {
             query: "alpha",
@@ -2994,7 +3128,5 @@ mod tests {
         // Ten candidates exist (eight lexical, two filename), all of them
         // hydrated exactly once, with no second pass over the fused pool.
         assert_eq!(hydration.hydrated_ids(), 10);
-        // The analysis-only depth still reports the pool it read.
-        assert!(!analysis.normalized.is_empty());
     }
 }
