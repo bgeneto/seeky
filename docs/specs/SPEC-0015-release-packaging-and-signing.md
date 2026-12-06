@@ -543,8 +543,8 @@ cargo run -p seeky-provision --example release_trust --offline -- verify <manife
    digest (R31).
 7. **Publish.** The asset release `assets-<manifest_id>` that the build embeds
    is already published (R18). For an application release, a `v<version>` tag
-   publishes automatically after the checks (R33). For an asset release or a
-   manual application release, the maintainer creates the release, uploads
+   publishes automatically after the checks (R33). A manual application release
+   remains a maintainer action: the maintainer creates the release, uploads
    exactly the artifacts in the record, and re-downloads, re-hashes, and
    verifies the signature of each one (§6.4). A manual application release's
    site update is rendered by dispatching the site workflow with the tag
