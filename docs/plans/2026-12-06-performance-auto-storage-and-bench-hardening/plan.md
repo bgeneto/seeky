@@ -296,9 +296,19 @@ None — all open questions were resolved by the maintainer on 2026-12-06 (see D
 - Chosen: **(B)**, per maintainer direction; preserves P1 (CPU-first, GPU optional/fail-open) and ADR-0018 (non-blocking tour, skippable at any step) while ensuring `Auto` runs on real hardware measurements before initial bulk indexing begins. Requires `ADR-0073` amending `ADR-0053` decisions 1, 8, and 9.
 - Revert: Supersede `ADR-0073` and remove the `calibrate` step / WebGPU first-run filter.
 
+### D6 — Amend ADR-0016 decision 3 and ADR-0025 item 5 rather than claim they are untouched (2026-12-06)
+
+- By: llm:mistral-large-4
+- Trigger: the delegated review of `ADR-0073` (ADR-0029) found that a first-run WebGPU download contradicts ADR-0016 decision 3 ("no GPU runtime is downloaded by default") and ADR-0025 item 5 ("no GPU runtime is downloaded without the user's explicit choice"), and that ADR-0057 decision 1's "opt-in exactly as ADR-0053 decisions 3, 7, and 8 describe" no longer holds.
+- Options: (A) leave those records untouched and claim the first-run plan is still opt-in (false, and AGENTS.md §3 forbids silently picking one); (B) amend them in `ADR-0073` for this one asset, and make the consent explicit in the download step's itemized plan.
+- Chosen: **(B)**. `ADR-0073` decision 3 records the narrow amendment: a GPU runtime may be planned by default only on a capable host, only for the pinned MIT WebGPU provider, and only when the download step itemizes the pack and its bytes before the user starts it. ADR-0016's, ADR-0025's, and ADR-0057's status lines and index rows point at `ADR-0073`; no accepted decision text inside them was rewritten.
+- Also settled by the same review, recorded in `ADR-0073`: the true pack sizes (Windows 43.9 MB, Linux 17.7 MB), that the gating token comes from the platform probe and not from a manifest `hardware` block, that only provider `webgpu` is planned, that **Skip** discards the records the calibration run wrote so the label is literal, and that the calibration summary stays capability-level (vision §5.2).
+- Revert: supersede `ADR-0073` and restore the unconditional `ExecutionProvider` filter in `Provisioner::plan`.
+
 ## Log
 
 - 2026-12-06 — antigravity — draft plan written from full codebase audit (provider routing/`Auto`, storage/DB size, search/live-search/memory pipeline, Advanced Diagnostics refresh bug, `seeky-bench` blind spots) and maintainer direction for onboarding WebGPU download + `calibrate` step.
 - 2026-12-06 — antigravity — recorded maintainer decisions D3 (auto-start `calibrate` once `download.ready` with immediate Skip), D4 (remove pre-v11 backward-compatibility quarantine/backfill code), and D5 (group waves into minimal PRs); cleared Open questions.
 - 2026-12-06 — maintainer — plan approved; ready to start Wave 1 (`S1.1`).
 - 2026-12-06 — llm:mistral-large-4 — `S1.1` done: `ADR-0073` written and indexed (amends ADR-0053 decisions 1, 8, 9; P1, D1, D2, ADR-0061 unchanged), ADR-0053's status line and the ADR index point at it. Waves 2–6 are being worked on parallel per-wave branches from `main` and land here wave by wave; this branch is the only writer of `plan.md` and `CHANGELOG.md` (AGENTS.md §4.6).
+- 2026-12-06 — llm:mistral-large-4 — delegated review of `ADR-0073` (ADR-0029) returned six blocking findings; all six fixed and the amendments widened to ADR-0016 decision 3, ADR-0025 item 5, and ADR-0057 decision 1 (decision D6). `S6.1` provisioning half narrowed to provider `webgpu`.

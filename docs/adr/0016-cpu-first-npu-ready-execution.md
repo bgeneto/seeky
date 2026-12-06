@@ -1,6 +1,6 @@
 # ADR-0016 — CPU-first, NPU-ready, GPU-optional execution
 
-- **Status:** Accepted (amended by [ADR-0025](0025-automatic-provider-opt-in-gpu-tier-full-speed.md), and by [ADR-0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) (superseded) and [ADR-0053](0053-webgpu-replaces-cuda.md))
+- **Status:** Accepted (amended by [ADR-0025](0025-automatic-provider-opt-in-gpu-tier-full-speed.md), and by [ADR-0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) (superseded) and [ADR-0053](0053-webgpu-replaces-cuda.md); decision 3's "no GPU runtime is downloaded by default" amended by [ADR-0073](0073-first-run-webgpu-and-onboarding-calibration.md) for the pinned MIT WebGPU pack on a capable host)
 - **Date:** 2026-11-27
 - **Supersedes:** backend parts of ADR-0004 and ADR-0014
 
