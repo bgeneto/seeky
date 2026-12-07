@@ -156,3 +156,83 @@ The fix is a separate change: a bug with its own regression test, outside this p
 
 - Raw per-query results, perf results, query classes: [`raw-results/`](raw-results/). Configs: [`configs/`](configs/).
 - Indexes and full output directories (checksums, snapshots, TREC runs) stayed in local scratch and are not committed. Rebuild them with the commands in §1, at about 2 minutes per `sdc-s` index on the T2 workstation.
+
+---
+
+## 6. 2026-12-07 — Post-D10 / S1.4 Re-baseline (reference for B0 and `prog`)
+
+Re-measured at plan step `S1.4` after direct fixes landed on `main` and were merged into `plan/search-relevance-funnel-bottlenecks`:
+
+- `d466b205`: re-probe rerank cost estimate after budget skips so a slow pass cannot permanently disable reranking (D9).
+- `99353f1e` + `8d59c987`: fold all filename matches in Rust via `bm25::fold_into` and sort only matching rows (D10, SPEC-0006 v0.14 R45).
+- `6b53d3f3`: per-directory/prefix flat-vector snapshot cache invalidation.
+
+**Commit:** code at `main` `6b53d3f3` (run from plan branch `85cb5a01`). Same configs ([`configs/`](configs/)), same `sdc-s` / `sdc-smoke` / `sdc-context-dev` indexes (query-time changes only), same T1-emulated pinning (`-SkipPowerPlan`, logical CPUs 0–7, 12 GiB cap; **not budget-eligible**: quiet window failed due to unrelated `node`/`node_repl` host processes and 504 < 1,000 executions), and same paired bootstrap settings (10,000 resamples, seed `20261207`, 95% CI). Decided on `dev` only; no held-out `test` confirmation (ADR-0047).
+
+**Reference rule:** The `S1.4` figures below supersede `S1.3` as the B0 (`v1`) and `prog` baseline for every Wave 2–5 gate in ADR-0083. The `S1.3` tables in §§1–4 remain above for history.
+
+### 6.1 Overall (S1.4; nDCG@10, MRR@10, Recall@100, Success@1 in points)
+
+| Set | Arm | nDCG@10 (macro) | weighted nDCG@10 | MRR@10 | Recall@100 | Success@1 | Δ vs S1.3 (95% CI) |
+|---|---|---:|---:|---:|---:|---:|---|
+| `sdc-v3` dev (168) | `v1` (B0) | 51.80 | 47.49 | 56.64 | 72.79 | 50.60 | +0.16 [+0.00, +0.49] (1 query) |
+| | **`prog`** | **62.77** | **59.12** | **69.11** | 73.41 | 63.69 | 0.00 [0.00, 0.00] (0 queries) |
+| | `rr512` | 63.12 | 59.79 | 69.66 | 74.35 | 64.88 | 0.00 [0.00, 0.00] (0 queries) |
+| `sdc-smoke-v1` dev (40) | `v1` (B0) | 56.17 | — | 58.00 | 84.96 | 45.00 | −0.92 [−2.77, +0.00] (1 query) |
+| | **`prog`** | **58.71** | — | **68.96** | 79.24 | 62.50 | −0.91 [−2.77, +0.04] (2 queries) |
+| | `rr512` | 60.02 | — | 70.90 | 78.99 | 65.00 | +0.10 [−2.71, +2.86] (6 queries) |
+| `sdc-context-dev` (48) | `v1` (B0) | 59.02 | — | 53.14 | 100.00 | 41.67 | 0.00 [0.00, 0.00] (0 queries) |
+| | **`prog`** | **82.71** | — | **78.54** | 100.00 | 64.58 | 0.00 [0.00, 0.00] (0 queries) |
+| | `rr512` | 88.87 | — | 86.58 | 100.00 | 81.25 | 0.00 [0.00, 0.00] (0 queries) |
+
+### 6.2 Paired differences against `prog` (S1.4; nDCG@10, points, 95% bootstrap CI)
+
+| Set | `rr512` − `prog` | `v1` − `prog` |
+|---|---|---|
+| `sdc-v3` dev | +0.35 [−0.41, +1.19] (tie) | −10.97 [−14.77, −7.46] |
+| `sdc-smoke-v1` dev | +1.31 [−1.18, +4.38] (tie) | −2.55 [−9.14, +4.31] (tie) |
+| `sdc-context-dev` | +6.16 [+0.06, +12.02] | −23.69 [−33.96, −13.71] |
+
+### 6.3 `sdc-v3` dev by category, language slice, and query class (S1.4; nDCG@10)
+
+| Category | n | `v1` | `prog` | `rr512` |
+|---|---:|---:|---:|---:|
+| conceptual | 5 | 42.98 | 45.29 | 50.00 |
+| cross_language | 13 | 13.16 | 28.13 | 31.98 |
+| exact_identifier | 35 | 52.96 | 80.82 | 80.82 |
+| exploratory | 3 | 35.75 | 47.54 | 52.49 |
+| filename_partial | 11 | 20.66 | 21.56 | 21.14 |
+| known_item | 39 | 64.73 | 80.39 | 80.39 |
+| mixed_semantic_metadata | 18 | 2.78 | 2.99 | 2.50 |
+| needle_in_haystack | 44 | 80.75 | 80.81 | 80.45 |
+
+| Language slice | n | `v1` | `prog` | `rr512` |
+|---|---:|---:|---:|---:|
+| cross_lingual | 13 | 13.16 | 28.13 | 31.98 |
+| en | 81 | 59.79 | 70.32 | 70.29 |
+| non_latin_non_regression | 7 | 54.51 | 63.11 | 63.11 |
+| other | 24 | 51.13 | 57.49 | 57.49 |
+| pt | 43 | 48.36 | 61.90 | 62.19 |
+
+| Query class | n | `v1` | `prog` | `rr512` |
+|---|---:|---:|---:|---:|
+| conceptual | 33 | 49.80 | 55.47 | 57.67 |
+| identifier | 105 | 64.58 | 80.23 | 80.23 |
+| mixed | 1 | 0.00 | 0.00 | 0.00 |
+| navigational | 29 | 9.56 | 10.03 | 9.57 |
+
+### 6.4 Latency (S1.4; T1-emulated, CPU-only, `sdc-s`, 168 queries × 3 repetitions)
+
+| Stage | Arm / cache | Emitted | p50 | p95 | p99 | Filename p95 | Budget (T1, `sdc-m`) | Eligible |
+|---|---|---:|---:|---:|---:|---:|---|---|
+| Instant (S1) | default / cold | 504 | 8.99 ms | **10.99 ms** | 12.39 ms | 8.05 ms | ≤ 30 ms | no: quiet window not verified (`node`, `node_repl`); 504 < 1,000 |
+| Hybrid (S2) | default / cold | 504 | 69.78 ms | **144.10 ms** | 164.53 ms | 38.59 ms | ≤ 120 ms | no: same reasons |
+| Reranked (S6) | `rr512` / cold | 21 | 534.94 ms | **839.37 ms** | 1135.83 ms | 48.67 ms | ≤ 500 ms | no: quiet window; 483/504 skipped (315 ineligible + 168 budget-skipped); n = 21 |
+| Reranked (S6) | `rr512` / warm | 21 | 339.64 ms | **510.99 ms** | 544.42 ms | 8.40 ms | ≤ 500 ms (cold) | no: same reasons (warm cache, indicative only) |
+
+### 6.5 S1.4 observations
+
+- **Rust filename folding and sort-matches-only cut Instant p95 nearly 3×** (from `30.65 ms` to `10.99 ms`; filename stage p95 dropped from `27.62 ms` to `8.05 ms`).
+- **Why `filename_partial` on `sdc-v3` did not move under `Substring`:** folding brings accented names into the candidate pool, but `Substring` still sorts by `modified DESC` and truncates at 40 files, so newer partial matches continue to crowd out the target filename. On `sdc-smoke-v1`, folding changed one `filename_partial` query (`q-sdc-smoke-v1-000030`, `100.00 → 63.09` in `v1`/`prog`) for the same recency-crowding reason, and moved one Portuguese `conceptual` query in `v1` on `sdc-v3` (`q-sdc-v1-000938`, `49.78 → 77.02`).
+- **Rerank re-probe (`d466b205`) unblocks S6 measurement, but T1-emulated budget skips remain high:** `perf-reranked-cold-rr512` now emits 21 Reranked results (vs 0 in S1.3) out of 189 rerank-eligible executions (63 eligible queries × 3 repetitions), with 11 inference samples (rerank stage p50 `392.00 ms`, p95 `492.50 ms`). Under T1-emulated pinning, `eval` of `rr512` on `sdc-v3` scores `62.85` macro / `59.18` weighted (18 queries differ from unpinned `63.12`, Δ `−0.27 [−1.14, +0.56]`).
+- **Raw artifacts:** [`raw-results/s14/`](raw-results/s14/).
