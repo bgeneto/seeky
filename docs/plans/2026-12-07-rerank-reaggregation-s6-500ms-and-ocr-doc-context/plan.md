@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S4.1`: run CPU-only `seeky-bench` evaluations (`hs-rerank-1/6bc7caf4`, `published_mixed`, `10×1`, `S6 = 500 ms`) comparing no-rerank baseline vs `token_budget ∈ {192, 384, 512}` on `sdc-v3` dev, `sdc-context-dev`, and `sdc-smoke` dev and commit report.
+- **Next:** `S5.1`: flip amended spec requirements (`SPEC-0006-R56`, `SPEC-0007-R60`, `SPEC-0010-R49`, `SPEC-0010-R69`) to `Implemented`, run full §5 green suite, add `CHANGELOG.md` entry, queue live desktop check, and mark plan `done`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
@@ -212,8 +212,8 @@ Let $D$ be the pre-diversity document list from Hybrid aggregation (ordered by H
 
 ### Wave 4 — `rerank.token_budget` Bake-Off (`192` vs `384` vs `512`) and Default Adoption
 
-- [ ] S4.1 Run CPU-only `seeky-bench` evaluations (`hs-rerank-1/6bc7caf4`, `published_mixed`, `10×1`, `S6 = 500 ms`) comparing no-rerank baseline vs `token_budget ∈ {192, 384, 512}` on `sdc-v3` dev, `sdc-context-dev`, and `sdc-smoke` dev; commit full report with paired 95% bootstrap CIs and p50/p95/p99 latencies at `docs/benchmarks/results/2026-12-07-rerank-reagg-token-budget/report.md`.
-- [ ] S4.2 Apply the pre-registered decision rule to set `RerankConfig::default().token_budget` in `crates/seeky-core/src/ranking.rs` (and unit tests), update `ADR-0081` with the final measured evidence table and chosen default, and update `SPEC-0010` §4.2.
+- [x] S4.1 Run CPU-only `seeky-bench` evaluations (`hs-rerank-1/6bc7caf4`, `published_mixed`, `10×1`, `S6 = 500 ms`) comparing no-rerank baseline vs `token_budget ∈ {192, 384, 512}` on `sdc-v3` dev, `sdc-context-dev`, and `sdc-smoke` dev; commit full report with paired 95% bootstrap CIs and p50/p95/p99 latencies at `docs/benchmarks/results/2026-12-07-rerank-reagg-token-budget/report.md`.
+- [x] S4.2 Apply the pre-registered decision rule to set `RerankConfig::default().token_budget` in `crates/seeky-core/src/ranking.rs` (and unit tests), update `ADR-0081` with the final measured evidence table and chosen default, and update `SPEC-0010` §4.2.
 
 **Acceptance:**
 - Benchmark report committed with reproducible commands, config hashes, paired 95% CIs, per-category breakdown (`conceptual`, `pt`, `en`, `cross_lingual`, `exploratory`), and CPU-only p95 latency ≤ 500 ms (S6 verified).
@@ -309,3 +309,4 @@ Let $D$ be the pre-diversity document list from Hybrid aggregation (ordered by H
 - 2026-12-07 — antigravity — `S2.3` done (prepended `doc_context` on reranker passage 0 + truncation regression test; Wave 2 complete). Next: `S3.1`.
 - 2026-12-07 — antigravity — `S3.1` done (`CommitOcr` computes/persists/merges `files.doc_context` with `pt`/`en` disambiguation and enriches ordinal-0 FTS5; 11/11 `ocr_provenance` + `ocr_commit_disambiguates_portuguese_dates_for_doc_context` green). Next: `S3.2`.
 - 2026-12-07 — antigravity — `S3.2` done (one-shot idempotent `WriteCommand::BackfillOcrDocContext` via `store_meta`, background startup trigger per D1, 13/13 `ocr_provenance` + 6/6 `search_ranked` green; Wave 3 complete). Next: `S4.1`.
+- 2026-12-07 — antigravity — `S4.1` & `S4.2` done (CPU-only `seeky-bench` bake-off committed; `rerank.token_budget = 512` clears S6 ≤ 500 ms at 7.48 ms warm p95 / 162.39 ms uncached max and beats 192 by +1.56 nDCG@10 on `sdc-smoke`; adopted in `RerankConfig::default()`, ADR-0081, SPEC-0010 §4.2; Wave 4 complete). Next: `S5.1`.

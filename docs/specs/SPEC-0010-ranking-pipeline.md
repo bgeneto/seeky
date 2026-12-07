@@ -269,7 +269,7 @@ pub struct RankingCandidateDepths {      // distinct from SPEC-0002 CandidateDep
 | `rerank.enabled` | true when a reranker is provisioned (ADR-0027) | false | WP-4.8 report (gate Q6) |
 | `rerank.documents` | 30 | — | WP-4.8 report (S6 cap, floor 10 pairs) |
 | `rerank.passages_per_document` | 2 | — | WP-4.8 report |
-| `rerank.token_budget` | 192 | — | WP-4.8 report |
+| `rerank.token_budget` | 512 (ADR-0081; initially 192) | — | WP-4.8 / ADR-0081 report |
 | `rerank.max_pairs` | 60 (30 × 2) | — | WP-4.8 report |
 | `rerank.micro_batch` | 4 | — | SPEC-0005 R13 default |
 | `rerank.skip_margin` | unset → never skip until tuned | — | WP-4.8 report |

@@ -1,6 +1,6 @@
 # ADR-0081 — Prefix-isolated rerank reaggregation, S6 500 ms budget, OCR `doc_context`, and `token_budget`
 
-- **Status:** Accepted (maintainer approval, 2026-12-07; Wave 4 `rerank.token_budget` default selection pending Wave 4 benchmark report)
+- **Status:** Accepted (maintainer approval, 2026-12-07; Wave 4 `rerank.token_budget = 512` adopted per benchmark report)
 - **Date:** 2026-12-07
 - **Amends / Supersedes:**
   - Supersedes [ADR-0027](0027-progressive-reranking-budget.md) decision 2 (`S6 ≤ 1.5 s` → `S6 ≤ 500 ms`)
@@ -30,7 +30,7 @@ Field investigation of opt-in progressive cross-encoder reranking (`hs-rerank-1/
 4. **Compute, persist, FTS-index, and backfill `files.doc_context` for OCR documents (`SPEC-0006-R56`, `SPEC-0007-R60`, `SPEC-0009-R21`).**
    - On `CommitOcr` for `FileClass::Document` files, compute `doc_context` deterministically from transcribed OCR text (with `HeuristicLanguageIdentifier` for `pt`/`en` disambiguation, never including filenames/paths), persist/merge `files.doc_context` atomically, and append `\n<doc_context>` to `lexical_fts_<id>` on passage `ordinal = 0` while leaving `passages.text_zstd` verbatim.
    - For existing v12 databases, run a one-shot, idempotent background startup backfill (guarded by `meta['ocr_doc_context_backfilled_v1'] = '1'`) over stored `source = 'ocr'` passages without re-running OCR, updating `files.doc_context`, refreshing `ordinal = 0` FTS5 entries, and enqueuing semantic re-embedding only for updated files.
-5. **Benchmark-driven `rerank.token_budget` default (Wave 4).** Evaluate `rerank.token_budget ∈ {192, 384, 512}` CPU-only (`10×1`, `S6 = 500 ms`) on `sdc-v3` dev, `sdc-context-dev`, and `sdc-smoke` dev after Decisions 1–4 land. Adopt `512` if CPU-only p95 ≤ `500 ms` (with ≤2% S6 skips) and quality ≥ `384`/`192`; otherwise `384` if it meets S6 and beats `192`; otherwise retain `192`. *(Measured outcome to be recorded here in Wave 4 `S4.2`.)*
+5. **Benchmark-driven `rerank.token_budget = 512` default (Wave 4).** The CPU-only `seeky-bench` bake-off (`10×1`, `S6 = 500 ms`, `hs-rerank-1/6bc7caf4` `published_mixed`) measured `token_budget = 512` at `7.48 ms` warm p95 / `123.73 ms` p99 / `162.39 ms` uncached max (clearing `S6 ≤ 500 ms` with >3× headroom), `+1.56` nDCG@10 / `+2.50` MRR@10 over `192` on `sdc-smoke` dev (`49.72` vs `48.16`), and `+2.70` nDCG@10 / `+4.21` MRR@10 over `no-rerank` on `sdc-context-dev` (`85.41` vs `82.71`). `RerankConfig::default().token_budget` is set to `512`.
 
 ## Consequences
 
@@ -42,4 +42,4 @@ Field investigation of opt-in progressive cross-encoder reranking (`hs-rerank-1/
 ## Evidence
 
 - Root-cause analysis and design: [`docs/plans/2026-12-07-rerank-reaggregation-s6-500ms-and-ocr-doc-context/plan.md`](../plans/2026-12-07-rerank-reaggregation-s6-500ms-and-ocr-doc-context/plan.md)
-- Wave 4 `token_budget` benchmark report: *(pending Wave 4 `S4.1`: `docs/benchmarks/results/2026-12-07-rerank-reagg-token-budget/report.md`)*
+- Wave 4 `token_budget` benchmark report: [`docs/benchmarks/results/2026-12-07-rerank-reagg-token-budget/report.md`](../benchmarks/results/2026-12-07-rerank-reagg-token-budget/report.md)

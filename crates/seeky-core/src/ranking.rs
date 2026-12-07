@@ -438,7 +438,7 @@ impl Default for RerankConfig {
             enabled: false,
             documents: 10,
             passages_per_document: 1,
-            token_budget: 192,
+            token_budget: 512,
             max_pairs: 10,
             micro_batch: 4,
             skip_margin: None,
@@ -1992,7 +1992,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "d65a09106850b0462b9d70a471592375dbf1415308ffe61c302fa6b7aef30db5";
+        "3e59bd157bf5aa3392dd1adc4bd9a9998a9016ac3dfdc6fe1e96210561a04f9c";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -2065,7 +2065,7 @@ mod tests {
         assert!(!config.rerank.enabled);
         assert_eq!(config.rerank.documents, 10);
         assert_eq!(config.rerank.passages_per_document, 1);
-        assert_eq!(config.rerank.token_budget, 192);
+        assert_eq!(config.rerank.token_budget, 512);
         assert_eq!(config.rerank.max_pairs, 10);
         assert_eq!(config.rerank.micro_batch, 4);
         assert_eq!(config.rerank.skip_margin, None);
