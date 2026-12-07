@@ -1,0 +1,111 @@
+# Separate desktop preferences, diagnostics, and about
+
+- **Status:** approved
+- **Owner:** unassigned
+- **Approved:** maintainer, 2026-12-07, approved the three destinations and requested implementation and both spec amendments in chat
+- **Updated:** 2026-12-07
+- **Branch:** plan/2026-12-07-settings-navigation
+- **Records:** SPEC-0014-R36, R42, R45, R47, R103, R104, R106, R112; SPEC-0017-R6, R15
+
+## Current state
+
+- **Next:** S1.1. Write cross-destination and contextual navigation tests, then amend the specifications and build the desktop views.
+- **Work in progress:** none
+- **Verify before continuing:** python tools/plan-status/plan_status.py --check
+- **Notes for the next agent:** Base b5be1e4 includes the combined PDF/EPUB card, the image format card, and the approved PDF OCR, image OCR, source code order.
+
+## Context and goal
+
+Settings places preferences, optional components, legal information, and
+technical work on one scroll surface. A browser review with mocked desktop
+IPC measured about four viewport heights before diagnostics were opened.
+Give each task a predictable destination in the existing Settings workspace.
+
+## Scope and non-scope
+
+- Inside Settings, add a persistent secondary navigation for Preferences,
+  Diagnostics, and About. The top-level bar continues to provide Search,
+  Local Files, and Settings. The top-level Settings and tray action enter
+  Preferences. Keep focus and scroll predictable across transitions.
+- Group controls as Application, Search and indexing, and Performance.
+  Keep PDF OCR, image OCR, and source code in the current keyboard order.
+  Keep the speed test and its headline in Performance. Link to its detailed
+  report in Diagnostics when a result exists.
+- Put copy and open-log actions at the top of Diagnostics. Expand index
+  health, provider details, and engine configuration on demand. Link from
+  Local Files index health to the expanded index details. Keep full paths
+  behind the explicit reveal and reset that reveal on leaving the details.
+- Put version, local privacy statement, and the existing notices disclosure
+  in About. Preserve the established colors, typography, native controls,
+  light/dark tokens, and en/pt catalog policy.
+- UI placement only. Engine algorithms, preferences and persisted values,
+  Tauri commands, event payloads, log format and redaction stay compatible.
+
+## Approach and rejected alternatives
+
+Extend the incumbent desktop workspace with one navigation row and a single
+scroll region. Reuse the session controller and render each destination only
+when selected. Open legal and technical details on explicit action. A
+top-level menu slot per destination would increase competition with Search.
+Keeping a single long page with jump links would still mix unrelated tasks.
+
+ADR-0012 already requires a minimal interface and gates technical internals.
+This plan changes presentation contracts in SPEC-0014 and SPEC-0017. The
+local-first vision, accepted ADR decisions, and shipped preference defaults
+continue to govern the implementation.
+
+## Waves
+
+### Wave 1 — Ship the three destinations
+
+- [ ] S1.1 Amend the specs, implement the workspace, add the contextual shortcuts and verify the four theme and locale combinations.
+
+**Acceptance.** Main or tray entry opens Preferences. Diagnostics and About
+are reachable by keyboard without scrolling for their navigation. Each route
+starts at the top with an announced title. The index and speed shortcuts open
+the expected detail. The support actions remain local and paths stay shortened
+until revealed. The about page exposes notices on request. Check the minimum
+desktop viewport in light and dark and in en and pt using mocked IPC.
+
+**Tests.** Write settings_navigation_keeps_primary_destinations_and_resets_to_preferences,
+folders_index_health_links_to_diagnostic_details, and
+speed_test_uses_compact_result_and_opens_provider_details first. Migrate
+the existing SPEC-0014 disclosure/privacy and SPEC-0017 copy/log tests to
+their destinations without weakening their behavioral assertions. Run the
+hardware-free workspace gates. S/I/R/D/O/V/Q workloads have no code or data
+change. The UI gate checks on-demand commands and localized rendering.
+
+## Affected files and modules
+
+- apps/desktop/src/App.tsx and App.css
+- apps/desktop/src/settings/ desktop views and controller if needed for deferred reads
+- apps/desktop/src/indexing/FoldersView.tsx
+- apps/desktop/src/i18n/locales/{en,pt}.json
+- apps/desktop/tests/unit/ settings, workspace and folder component tests
+- docs/specs/SPEC-0014-desktop-experience.md,
+  docs/specs/SPEC-0017-local-diagnostics-and-logging.md, docs/specs/README.md,
+  docs/plans/maintainer-queue.md and CHANGELOG.md
+
+## Risks and rollback
+
+A link could open the wrong disclosure or leave scroll and keyboard focus at
+the previous page. Test both contextual links with service fixtures. Prevent
+duplicate unnecessary reads on each toggle and keep route state in memory.
+Revert the wave commit to restore the previous presentation and spec wording.
+There is no state migration.
+
+## Open questions
+
+None. Native validation in both themes and locales is a maintainer check.
+
+## Decisions
+
+### D1 — Keep support content inside Settings (2026-12-07)
+
+- By: maintainer and Codex
+- Chosen: Preferences, Diagnostics, and About share the desktop Settings workspace.
+- Revert: revert the navigation wave.
+
+## Log
+
+- 2026-12-07 — Codex — Recorded the approved design and implementation gate.
