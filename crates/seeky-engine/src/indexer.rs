@@ -374,31 +374,252 @@ pub fn format_of(path: &Path) -> Option<DocumentFormat> {
         .map(|(format, _class)| format)
 }
 
-/// Directory names the walker never descends into.
-pub fn is_ignored(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        ".git"
-            | ".hg"
-            | ".svn"
-            | ".idea"
-            | ".vscode"
-            | "node_modules"
+/// Single-segment defense-in-depth exclusion predicate (ADR-0078, SPEC-0007-R61).
+///
+/// Applied strictly to file and directory names **below** a registered root,
+/// never to the root itself or ancestors above it. Matching is ASCII
+/// case-insensitive.
+#[must_use]
+pub fn is_ignored_name(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+
+    // 1. Dot-prefixed files and directories (`.git`, `.github`, `.vscode`,
+    // `.codex`, `.clinerules`, `.pytest_cache`, `.env*`, `.gitignore`,
+    // `.dockerignore`, `.eslintrc.json`, macOS `._*`, etc.).
+    if lower.starts_with('.') {
+        return true;
+    }
+
+    // 2. `.env`, secret, encrypted, vault, and key files (defense-in-depth,
+    // including compound filenames whose final extension is in Appendix A).
+    if lower.ends_with(".env")
+        || lower.contains(".env.")
+        || lower.contains(".sops.")
+        || lower.contains(".vault.")
+        || lower.contains(".enc.")
+        || lower.contains(".encrypted.")
+        || lower.contains(".age.")
+        || lower.contains(".gpg.")
+        || lower.contains(".pgp.")
+    {
+        return true;
+    }
+
+    if matches!(
+        lower.as_str(),
+        "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+            | "credentials.json"
+            | "secrets.yaml"
+            | "secrets.yml"
+            | "secrets.json"
+            | "secrets.toml"
+    ) || (lower.starts_with("service-account") && lower.ends_with(".json"))
+    {
+        return true;
+    }
+
+    // 3. Office/editor temp, lock, backup, and OS metadata files.
+    if lower.starts_with("~$")
+        || lower.ends_with('~')
+        || (lower.starts_with('#') && lower.ends_with('#') && lower.len() > 1)
+    {
+        return true;
+    }
+
+    if matches!(lower.as_str(), "thumbs.db" | "ehthumbs.db" | "desktop.ini") {
+        return true;
+    }
+
+    // 4. Machine-generated lockfiles and minified/bundled assets.
+    if matches!(
+        lower.as_str(),
+        "package-lock.json"
+            | "pnpm-lock.yaml"
+            | "npm-shrinkwrap.json"
+            | "packages.lock.json"
+            | "composer.lock"
+            | "yarn.lock"
+            | "cargo.lock"
+            | "poetry.lock"
+            | "uv.lock"
+            | "gemfile.lock"
+            | "pipfile.lock"
+            | "flake.lock"
+            | "bun.lock"
+    ) || lower.ends_with(".min.js")
+        || lower.ends_with(".min.css")
+        || lower.ends_with(".min.html")
+        || lower.ends_with(".bundle.js")
+        || lower.ends_with(".chunk.js")
+    {
+        return true;
+    }
+
+    // 5. Non-dot dependency, build, output, cache, and OS/NAS folders.
+    if matches!(
+        lower.as_str(),
+        "node_modules"
             | "target"
             | "__pycache__"
-            | ".venv"
             | "venv"
-            | ".tox"
-            | ".next"
-            | ".nuxt"
             | "$recycle.bin"
             | "system volume information"
-    ) || name.starts_with(".cache")
+            | "bower_components"
+            | "jspm_packages"
+            | "site-packages"
+            | "htmlcov"
+            | "pods"
+            | "deriveddata"
+            | "zig-out"
+            | "storybook-static"
+            | "lost+found"
+            | "@eadir"
+            | "#recycle"
+            | "msocache"
+            | "perflogs"
+            | "recovery"
+            | "dist"
+            | "build"
+            | "out"
+            | "coverage"
+            | "vendor"
+            | "bin"
+            | "obj"
+    ) || lower.ends_with(".egg-info")
+        || lower.starts_with("cmake-build-")
+        || lower.starts_with("bazel-")
+    {
+        return true;
+    }
+
+    // 6. Single-extension encrypted/vault/key/cert files, disk images, and
+    // temp/backup extensions (defense-in-depth).
+    if let Some((_, ext)) = lower.rsplit_once('.')
+        && matches!(
+            ext,
+            // Encrypted & vault files
+            "age"
+                | "gpg"
+                | "pgp"
+                | "asc"
+                | "enc"
+                | "encrypted"
+                | "crypt"
+                | "crypted"
+                | "aes"
+                | "sealed"
+                | "sops"
+                | "vault"
+                | "kdbx"
+                | "kdb"
+                | "1pif"
+                | "opvault"
+                | "hc"
+                | "tc"
+                // Keys & certificates
+                | "pem"
+                | "key"
+                | "p12"
+                | "pfx"
+                | "jks"
+                | "keystore"
+                | "ppk"
+                | "der"
+                // Virtual disk images (`.vhd` also retired from Appendix A)
+                | "vhd"
+                | "vhdx"
+                | "vmdk"
+                | "vdi"
+                | "qcow2"
+                | "iso"
+                | "img"
+                | "dmg"
+                // Temp / partial / backup files
+                | "swp"
+                | "swo"
+                | "tmp"
+                | "bak"
+                | "orig"
+                | "part"
+                | "crdownload"
+                | "download"
+        )
+    {
+        return true;
+    }
+
+    false
+}
+
+/// File or directory names the indexer excludes by default (ADR-0078,
+/// SPEC-0007-R61).
+#[must_use]
+pub fn is_ignored(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_ignored_name)
+}
+
+/// Whether filesystem metadata marks an entry as OS-hidden or system
+/// (ADR-0078, SPEC-0007-R61).
+///
+/// - Windows: `FILE_ATTRIBUTE_HIDDEN` (`0x2`) or `FILE_ATTRIBUTE_SYSTEM` (`0x4`).
+/// - macOS: `UF_HIDDEN` (`0x8000`) via `st_flags`.
+/// - Other Unix: dot-prefixed entries are already covered by [`is_ignored_name`].
+#[cfg_attr(not(test), allow(dead_code))]
+#[must_use]
+pub fn is_hidden_metadata(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+        (metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const UF_HIDDEN: u32 = 0x8000;
+        (metadata.st_flags() & UF_HIDDEN) != 0
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = metadata;
+        false
+    }
+}
+
+/// Whether any existing path component strictly **below** `root` carries an OS
+/// hidden or system attribute (ADR-0078, SPEC-0007-R61).
+///
+/// Never inspects `root` itself or ancestors above `root`, and never follows
+/// symlinks. Returns `false` if a component has already vanished.
+#[cfg_attr(not(test), allow(dead_code))]
+#[must_use]
+pub fn is_hidden_under(root: &Path, path: &Path) -> bool {
+    let Some(segments) = relative_segments(root, path) else {
+        return false;
+    };
+    let mut current = root.to_path_buf();
+    for segment in segments {
+        current.push(&segment);
+        let Ok(metadata) = std::fs::symlink_metadata(&current) else {
+            return false;
+        };
+        if metadata.file_type().is_symlink() {
+            return false;
+        }
+        if is_hidden_metadata(&metadata) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Strip a Windows verbatim disk prefix (`//?/C:/...` -> `C:/...`) after
@@ -463,12 +684,12 @@ fn relative_segments(root: &Path, path: &Path) -> Option<Vec<String>> {
     )
 }
 
-/// Whether an absolute path lives under an ignored directory of its root.
+/// Whether an absolute path lives under an ignored directory or has an ignored
+/// filename strictly below `root` (ADR-0078, SPEC-0007-R61).
+#[must_use]
 pub fn is_ignored_under(root: &Path, path: &Path) -> bool {
     if let Some(segments) = relative_segments(root, path) {
-        return segments
-            .iter()
-            .any(|segment| is_ignored(Path::new(segment)));
+        return segments.iter().any(|segment| is_ignored_name(segment));
     }
     path.components()
         .any(|component| is_ignored(Path::new(component.as_os_str())))
@@ -547,6 +768,337 @@ mod tests {
             Path::new("C:/docs/node_modules/a.txt")
         ));
         assert!(!is_ignored_under(root, Path::new("C:/docs/notes/a.txt")));
+    }
+
+    // SPEC-0007-R61 (ADR-0078): any dot-prefixed file or directory is ignored.
+    #[test]
+    fn dotfiles_and_dotfolders_are_ignored() {
+        let root = Path::new("C:/work");
+        for rel in [
+            ".env",
+            ".env.example",
+            ".env.age",
+            ".env.json",
+            ".codex",
+            ".codex/instructions.md",
+            ".gitignore",
+            ".dockerignore",
+            ".clinerules",
+            ".clinerules/rules.md",
+            ".github/workflows/ci.yml",
+            ".vscode/settings.json",
+            ".pytest_cache/README.md",
+            ".claude/settings.json",
+            ".agents/skills/demo.md",
+            ".eslintrc.json",
+            ".prettierrc.yaml",
+            ".mcp.json",
+            "docs/._report.pdf",
+            "sub/.hidden_dir/notes.txt",
+        ] {
+            let full = root.join(rel);
+            assert!(
+                is_ignored_under(root, &full),
+                "expected dot-prefixed path to be ignored: {rel}"
+            );
+        }
+    }
+
+    // SPEC-0007-R61 (ADR-0078): `.env`, secret, encrypted, vault, and key files
+    // are excluded, including compound extensions ending in Appendix A types.
+    #[test]
+    fn env_secret_encrypted_vault_and_key_files_are_ignored() {
+        for name in [
+            "dev.env",
+            "prod.env",
+            "PROD.ENV",
+            "staging.env.local",
+            "prod.env.json",
+            "dev.env.yaml",
+            "app.env.txt",
+            "secrets.age",
+            "backup.AGE",
+            "archive.gpg",
+            "letter.pgp",
+            "key.asc",
+            "payload.enc",
+            "data.encrypted",
+            "blob.crypt",
+            "blob.crypted",
+            "secret.aes",
+            "token.sealed",
+            "config.sops",
+            "secrets.sops.yaml",
+            "prod.sops.json",
+            "db.vault.yml",
+            "vars.vault.json",
+            "notes.age.txt",
+            "payload.enc.json",
+            "backup.gpg.txt",
+            "passwords.kdbx",
+            "legacy.kdb",
+            "vault.1pif",
+            "vault.opvault",
+            "disk.hc",
+            "disk.tc",
+            "server.pem",
+            "private.key",
+            "cert.p12",
+            "cert.pfx",
+            "store.jks",
+            "app.keystore",
+            "ssh.ppk",
+            "cert.der",
+            "id_rsa",
+            "id_ed25519",
+            "id_ecdsa",
+            "id_dsa",
+            "credentials.json",
+            "secrets.yaml",
+            "secrets.yml",
+            "secrets.json",
+            "secrets.toml",
+            "service-account-prod.json",
+        ] {
+            assert!(
+                is_ignored_name(name),
+                "expected secret/encrypted/key file to be ignored: {name}"
+            );
+        }
+    }
+
+    // SPEC-0007-R61 (ADR-0078): disk images, Office/editor temp files,
+    // lockfiles, and minified/bundled assets are excluded.
+    #[test]
+    fn disk_images_temp_files_lockfiles_and_minified_assets_are_ignored() {
+        for name in [
+            "windows.vhd",
+            "WINDOWS.VHD",
+            "vm.vhdx",
+            "disk.vmdk",
+            "disk.vdi",
+            "disk.qcow2",
+            "installer.iso",
+            "sdcard.img",
+            "app.dmg",
+            "~$Report.docx",
+            "~$Budget.xlsx",
+            "notes.swp",
+            "notes.swo",
+            "draft.tmp",
+            "old.bak",
+            "merge.orig",
+            "file.part",
+            "download.crdownload",
+            "file.download",
+            "notes.txt~",
+            "#autosave.md#",
+            "Thumbs.db",
+            "ehthumbs.db",
+            "desktop.ini",
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "npm-shrinkwrap.json",
+            "packages.lock.json",
+            "composer.lock",
+            "yarn.lock",
+            "Cargo.lock",
+            "poetry.lock",
+            "uv.lock",
+            "Gemfile.lock",
+            "Pipfile.lock",
+            "flake.lock",
+            "bun.lock",
+            "app.min.js",
+            "styles.min.css",
+            "index.min.html",
+            "vendor.bundle.js",
+            "main.chunk.js",
+        ] {
+            assert!(
+                is_ignored_name(name),
+                "expected disk image/temp/lockfile/minified file to be ignored: {name}"
+            );
+        }
+    }
+
+    // SPEC-0007-R61 (ADR-0078): non-dot build, dependency, output, cache, and
+    // OS/NAS folders are excluded.
+    #[test]
+    fn build_dependency_and_os_folders_are_ignored() {
+        for folder in [
+            "node_modules",
+            "target",
+            "__pycache__",
+            "venv",
+            "$RECYCLE.BIN",
+            "System Volume Information",
+            "bower_components",
+            "jspm_packages",
+            "site-packages",
+            "pkg.egg-info",
+            "htmlcov",
+            "Pods",
+            "DerivedData",
+            "cmake-build-debug",
+            "bazel-out",
+            "zig-out",
+            "storybook-static",
+            "lost+found",
+            "@eaDir",
+            "#recycle",
+            "MSOCache",
+            "PerfLogs",
+            "Recovery",
+            "dist",
+            "build",
+            "out",
+            "coverage",
+            "vendor",
+            "bin",
+            "obj",
+        ] {
+            assert!(
+                is_ignored_name(folder),
+                "expected folder to be ignored: {folder}"
+            );
+        }
+    }
+
+    // SPEC-0007-R61 (ADR-0078): ordinary documents and source files (including
+    // `.vhdl` and words containing `env`/`age`/`out` without dot boundaries)
+    // remain indexable.
+    #[test]
+    fn normal_documents_and_source_files_are_not_ignored() {
+        for name in [
+            "report.pdf",
+            "contract.docx",
+            "notes.md",
+            "budget.xlsx",
+            "environment.txt",
+            "envelopes.pdf",
+            "package.json",
+            "README.md",
+            "main.rs",
+            "alu.vhdl",
+            "config.yaml",
+            "schema.json",
+            "app.js",
+            "styles.css",
+            "service-notes.json",
+            "storage_report.txt",
+            "outcomes.docx",
+            "building_plan.pdf",
+            "my_secrets_guide.md",
+            "#",
+        ] {
+            assert!(
+                !is_ignored_name(name),
+                "normal file must not be ignored: {name}"
+            );
+        }
+    }
+
+    // SPEC-0007-R61 (ADR-0078): dot-prefixed or ignored ancestors above `root`
+    // (such as `AppData/Local/Temp/.tmp123` or `/home/user/.local/docs`) must
+    // never cause files inside `root` to be ignored.
+    #[test]
+    fn root_ancestors_do_not_trigger_is_ignored_under() {
+        let root = Path::new(r"C:\Users\example\AppData\Local\Temp\.tmp123\build\root");
+        let allowed = root.join("notes").join("report.txt");
+        let ignored = root.join(".github").join("ci.yml");
+        assert!(!is_ignored_under(root, &allowed));
+        assert!(is_ignored_under(root, &ignored));
+    }
+
+    // SPEC-0007-R61 (ADR-0078): OS hidden/system attributes are detected on
+    // Windows (`FILE_ATTRIBUTE_HIDDEN`) and macOS (`UF_HIDDEN`), and never
+    // trigger on ancestors above `root`.
+    #[test]
+    fn os_hidden_attribute_is_detected_on_supported_platforms() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("seeky_hidden_attr_test_{unique}"));
+        let visible_file = root.join("visible.txt");
+        let hidden_file = root.join("secret_note.txt");
+        let hidden_dir = root.join("concealed");
+        let nested_in_hidden = hidden_dir.join("doc.txt");
+        std::fs::create_dir_all(&hidden_dir).expect("create test dirs");
+        std::fs::write(&visible_file, "ordinary visible file").expect("write visible");
+        std::fs::write(&hidden_file, "hidden attribute file").expect("write hidden");
+        std::fs::write(&nested_in_hidden, "file inside hidden dir").expect("write nested");
+
+        assert!(!is_hidden_under(&root, &visible_file));
+
+        #[cfg(windows)]
+        {
+            let status_file = std::process::Command::new("attrib")
+                .arg("+H")
+                .arg(&hidden_file)
+                .status()
+                .expect("run attrib +H on file");
+            assert!(status_file.success());
+            let status_dir = std::process::Command::new("attrib")
+                .arg("+H")
+                .arg(&hidden_dir)
+                .status()
+                .expect("run attrib +H on dir");
+            assert!(status_dir.success());
+
+            assert!(is_hidden_metadata(
+                &std::fs::symlink_metadata(&hidden_file).expect("meta")
+            ));
+            assert!(is_hidden_under(&root, &hidden_file));
+            assert!(is_hidden_under(&root, &nested_in_hidden));
+            assert!(!is_hidden_under(&root, &visible_file));
+
+            // Clear hidden attributes before cleanup.
+            let _ = std::process::Command::new("attrib")
+                .arg("-H")
+                .arg(&hidden_file)
+                .status();
+            let _ = std::process::Command::new("attrib")
+                .arg("-H")
+                .arg(&hidden_dir)
+                .status();
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let status_file = std::process::Command::new("chflags")
+                .arg("hidden")
+                .arg(&hidden_file)
+                .status()
+                .expect("run chflags hidden on file");
+            assert!(status_file.success());
+            let status_dir = std::process::Command::new("chflags")
+                .arg("hidden")
+                .arg(&hidden_dir)
+                .status()
+                .expect("run chflags hidden on dir");
+            assert!(status_dir.success());
+
+            assert!(is_hidden_metadata(
+                &std::fs::symlink_metadata(&hidden_file).expect("meta")
+            ));
+            assert!(is_hidden_under(&root, &hidden_file));
+            assert!(is_hidden_under(&root, &nested_in_hidden));
+            assert!(!is_hidden_under(&root, &visible_file));
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn is_ignored_name_is_ascii_case_insensitive(name in "[A-Za-z0-9._~#-]{1,32}") {
+            let lower = name.to_ascii_lowercase();
+            let upper = name.to_ascii_uppercase();
+            proptest::prop_assert_eq!(is_ignored_name(&name), is_ignored_name(&lower));
+            proptest::prop_assert_eq!(is_ignored_name(&lower), is_ignored_name(&upper));
+        }
     }
 
     struct FakeExtraction;
