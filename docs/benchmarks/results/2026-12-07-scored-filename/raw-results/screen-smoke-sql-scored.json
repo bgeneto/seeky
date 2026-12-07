@@ -1,0 +1,21 @@
+{
+  "backend": "sql-filename",
+  "component_ms": 0.0,
+  "corpus": "sdc-smoke",
+  "depth": 100,
+  "derived_index_bytes": 0,
+  "documents": 180,
+  "max_distance": 0,
+  "passes": 5,
+  "queries": 40,
+  "query_p50_ms": 0.0257,
+  "query_p95_ms": 0.036199999999999996,
+  "query_p99_ms": 0.0591,
+  "run": "smoke-sql-scored.trec",
+  "samples": 200,
+  "schema_version": 1,
+  "slice": "all",
+  "split": "dev",
+  "store_ms": 82.39280000000001,
+  "variant": "sql-scored"
+}

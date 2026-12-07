@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** `S4.2` (quality bake-off: end-to-end `Substring` vs `Scored` on `sdc-v3`, `sdc-smoke-v1`, `sdc-context-dev` in both `prog` and `rr512` arms, plus channel-only `Scored` vs `trigram-filename` via `filename-screen`, decision rule, and report). `S4.1`, `S4.3`, and `S4.4` are done; `Scored` passes the 100k T1-emulated channel S1 gate (`10.43 ms` p95) with the pre-declared snapshot-pinned folded filename table (D11). Outside this plan: the rerank cost-estimate fix (`d466b205`, D9) unblocks `S3.2`; the filename fold fix (`99353f1e` + `8d59c987`, D10) and the flat-vector snapshot cache fix (`6b53d3f3`) are on `main` and merged here; the README index rows for ADR-0083, SPEC-0006 v0.15, and SPEC-0010 v0.7 are proposed in the PR description (§4.6).
-- **Work in progress:** none. `S4.4` committed green; starting `S4.2`.
+- **Next:** `S4.5` (optional arm: absolute `title` signal with `Scored`, adopted only by the tuning-lever rule), then Wave 3 (`S2.1` identifier clause modes). `S4.1`, `S4.3`, `S4.4`, and `S4.2` are done: `FilenameScoring::Scored` passed all three ADR-0083 Decision 5 conditions and is adopted as the Wave 2 winner (D12; default flips at `S5.2`). Outside this plan: the rerank cost-estimate fix (`d466b205`, D9) unblocks `S3.2`; the filename fold fix (`99353f1e` + `8d59c987`, D10) and the flat-vector snapshot cache fix (`6b53d3f3`) are on `main` and merged here; the README index rows for ADR-0083, SPEC-0006 v0.15, and SPEC-0010 v0.7 are proposed in the PR description (§4.6).
+- **Work in progress:** none. `S4.2` committed green with report `docs/benchmarks/results/2026-12-07-scored-filename/report.md`; starting `S4.5`.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
   - `S1.4` (`docs/benchmarks/results/2026-12-07-relevance-funnel-baseline/report.md` §6, raw JSON in `raw-results/s14/`) is now the B0 (`v1`) and `prog` reference for every Wave 2–5 gate (`sdc-v3` dev `prog` 62.77 / weighted 59.12, `v1` 51.80 / weighted 47.49; `sdc-smoke-v1` `prog` 58.71, `v1` 56.17; `sdc-context-dev` `prog` 82.71, `v1` 59.02; T1-emulated cold Instant p95 10.99 ms, Hybrid p95 144.10 ms, Reranked cold p95 839.37 ms with 21/189 eligible emitted).
@@ -206,7 +206,7 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
   - property `filename_scorer_monotonic_in_matched_idf_mass`;
   - `filename_scorer_handles_hostile_and_empty_queries_without_panic`.
 - [x] S4.4 Scale: extend `crates/seeky-store/examples/filename-screen.rs` with `--variant sql-substring|sql-scored` and a synthetic 100k-file mode. Measure the filename channel's p95/p99 at 10k and 100k files, and end-to-end S1 at `sdc-s`, all on T1-emulated CPU. If the channel exceeds 30 ms, apply the pre-declared in-memory folded table and re-measure. Record the result in the plan.
-- [ ] S4.2 Quality:
+- [x] S4.2 Quality:
   - end-to-end `Substring` against `Scored` on the tuning and confirmation sets, in both arms;
   - channel-only `Scored` against `trigram-filename` through `filename-screen`;
   - apply the single decision rule and record a Decisions entry;
@@ -352,6 +352,17 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 
 ## Decisions
 
+### D12 — Adopt `FilenameScoring::Scored` as Wave 2 winner (all three ADR-0083 Decision 5 conditions pass) (2026-12-07)
+
+- By: antigravity (`S4.2`, [report](../../benchmarks/results/2026-12-07-scored-filename/report.md))
+- Evidence (against `S1.4` baseline; decided on `dev` only, ADR-0047):
+  - **(a) End-to-end correctness-fix rule (`prog` primary):** `sdc-v3` dev macro nDCG@10 `62.77 → 63.93` (`+1.16 [+0.31, +2.15]`, weighted `59.12 → 60.23`); `sdc-smoke-v1` `58.71 → 60.96` (`+2.25`); `sdc-context-dev` `82.71 → 82.84` (`+0.13`). Q2 holds across all categories and language slices (worst delta `−0.52` on `cross_language`/`cross_lingual`; `exact_identifier +3.23`, `pt +2.46`, `non_latin +3.04`). Opt-in `rr512`: `63.12 → 64.61` (`+1.49 [+0.58, +2.54]`).
+  - **(b) 100k channel S1 (T1-emulated):** `9.82 ms` p95 (`10.91 ms` p99; budget ≤ 30 ms) with the D11 folded filename table; end-to-end `sdc-s` cold Instant S1 `8.45 ms` p95 (filename `1.09 ms`).
+  - **(c) Channel-only vs `trigram-filename`:** statistical tie on both `sdc-smoke` (`55.73` vs `59.54`, `−3.68 [−9.81, +2.25]`) and `sdc-s` / `sdc-v3` (`15.73` vs `16.93` macro, `16.59` vs `17.70` weighted, `−1.25 [−2.76, +0.22]`), after adding exact-token `files.ext` matching so queries naming extensions without a dot (`em pdf`, `in xlsx`) score them (`mixed_semantic_metadata` jumped `3.10 → 25.73` on `sdc-s`, beating `trigram` `23.92`). `sql-scored` is 3.5× faster than `trigram` (`0.90 ms` vs `3.10 ms` p95 on `sdc-s`) with 0 external disk bytes.
+  - **Honest note on end-to-end `filename_partial`:** channel-only `filename_partial` jumped `0.17 → 71.18` on `sdc-s` (`0.00 → 100.00` on `sdc-smoke`), but end-to-end `prog` moved only `21.56 → 21.74` (`21.14 → 24.83` in `rr512`), below the aspirational ≥ 60 note, because `Navigational` RRF weights are equal (`1:1:1`) and non-reranked emissions order by `best.score` rather than `document.score`. `S4.5` and `S3.4` test surfacing the `title` signal.
+- Chosen: adopt `FilenameScoring::Scored` as the Wave 2 winner (no `trigram-filename` escalation; default flips at `S5.2`).
+- Revert: keep `FilenameScoring::Substring` as the default.
+
 ### D11 — Apply pre-declared in-memory folded filename table for `Scored` after 100k channel scan hit 60.92 ms p95 (2026-12-07)
 
 - By: antigravity (`S4.4`)
@@ -460,3 +471,4 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - 2026-12-07 — antigravity — `S4.1`: added `FilenameScoring { Substring, Scored }` to `seeky-core` (`FilenameQuery::scoring`, `RankingConfig::filename_scoring` with schema-2 serde default & canonical JSON/hash support keeping `DEFAULT_CONFIG_HASH` unchanged while `Substring`), pinned `baseline_config` to `Substring`, wired `FilenameScoring` through `seeky-search` retrieval into `SqlFilenameIndex`, moved `filename_challenger::fold` onto `bm25::fold_into` (`fold_filename_text`), and added all four S4.1 tests (`filename_substring_mode_keeps_the_as_built_order`, `baseline_config_keeps_substring_filename_scoring`, `filename_fold_agrees_with_query_fold_on_latin_fixtures`, `old_ranking_config_without_new_fields_deserializes`). `golden_lexical`, `filename_channel_orders_by_whole_seconds_like_the_poc`, `filename-challenger`, and clippy (`hw-tests` + `filename-challenger`) all pass.
 - 2026-12-07 — antigravity — `S4.3`: implemented `db::filename_files_scored` and `SqlFilenameIndex` dispatch for `FilenameScoring::Scored` (SPEC-0006-R57): single-pass scan over `title`, `rel_path`, `ext`, `modified` (never `files.path`), shared `bm25::fold_into`, token-boundary matching with exact numeric/2-char and prefix ≥3-char alphabetic rules, first-byte bitmask prefilter, single-pass IDF-weighted title + half-weight `rel_path` directory scoring with stem/extension bonuses, `(0, 1]` score normalization, and `modified DESC, title, p.id` tie-breaking. All eight SPEC-0006-R57 unit/property tests and workspace checks pass.
 - 2026-12-07 — antigravity — `S4.4`: extended `filename-screen.rs` with `--variant sql-substring|sql-scored` and `--synthetic-files`. Uncached 100k T1-emulated `sql-scored` hit `60.92 ms` p95 (> 30 ms budget), triggering the pre-declared snapshot-pinned `FoldedFilenameTable` fallback (D11). Re-measured on T1-emulated CPU: 10k `sql-scored` p95 `0.87 ms` (p99 `0.95 ms`), 100k `sql-scored` p95 `10.43 ms` (p99 `11.63 ms`, vs `90.43 ms` `sql-substring`); end-to-end `sdc-s` cold Instant S1 p95 `8.45 ms` (filename p95 `1.09 ms`) and Hybrid S2 p95 `69.56 ms`. Parity and snapshot-isolation/memory-relief tests pass.
+- 2026-12-07 — antigravity — `S4.2`: added exact-token `files.ext` matching to `Scored` (closing `mixed_semantic_metadata` gap vs `trigram`), ran end-to-end `prog-scored` and `rr512-scored` across `sdc-v3`, `sdc-smoke-v1`, and `sdc-context-dev`, and ran channel-only `filename-screen` vs `trigram-filename` on `sdc-smoke` and `sdc-s`. All three ADR-0083 Decision 5 conditions pass (D12): `sdc-v3` `prog` `62.77 → 63.93` (`+1.16 [+0.31, +2.15]`), Q2 holds, 100k p95 `9.82 ms`, channel-only ties `trigram` on both sets (`−3.68 [−9.81, +2.25]` and `−1.25 [−2.76, +0.22]`). Committed report `docs/benchmarks/results/2026-12-07-scored-filename/report.md`.

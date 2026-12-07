@@ -167,7 +167,7 @@ variants:
 
         // The store is the same shared input for every candidate: it fixes the file
         // ids, the metadata the source of truth owns, and the SQL baseline.
-        let (store, store_ms) = if synthetic_files.is_some() {
+        let (store, store_ms) = if synthetic_files.is_some() || documents.len() > 500 {
             open_synthetic_store(&data_dir, &documents)?
         } else {
             open_store(&data_dir, &documents)?

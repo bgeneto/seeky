@@ -1,0 +1,21 @@
+{
+  "backend": "sql-filename",
+  "component_ms": 127.8946,
+  "corpus": "sdc-s",
+  "depth": 100,
+  "derived_index_bytes": 5017185,
+  "documents": 9000,
+  "max_distance": 0,
+  "passes": 3,
+  "queries": 168,
+  "query_p50_ms": 1.3908,
+  "query_p95_ms": 3.0985,
+  "query_p99_ms": 3.5664,
+  "run": "sdcs-trigram.trec",
+  "samples": 504,
+  "schema_version": 1,
+  "slice": "all",
+  "split": "dev",
+  "store_ms": 108.2005,
+  "variant": "trigram"
+}

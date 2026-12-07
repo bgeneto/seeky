@@ -1,0 +1,256 @@
+{
+  "schema_version": 1,
+  "run_id": "20261207231740-perf",
+  "kind": "performance",
+  "generated_at": "2026-12-07T23:17:40Z",
+  "report": {
+    "work_package": "S4.4",
+    "spec": "SPEC-0006",
+    "area": "sdc-s",
+    "title": "perf sdc-s T1-emulated",
+    "hypothesis": "",
+    "gate_ids": []
+  },
+  "tool": {
+    "name": "seeky-bench",
+    "version": "0.7.3",
+    "eval_version": "0.7.3"
+  },
+  "commit": {
+    "sha": "01375ca5b854d4203006ba3bbd728c15d8fe6440",
+    "dirty": true
+  },
+  "environment": {
+    "captured_at": "2026-12-07T23:17:06Z",
+    "cpu": {
+      "features": [
+        "avx2"
+      ],
+      "logical_cores": 20,
+      "model": null,
+      "physical_cores": null,
+      "vendor": null
+    },
+    "devices": {
+      "gpu": null,
+      "npu": null
+    },
+    "emulation": {
+      "logical_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "memory_limit_bytes": 12884901888
+    },
+    "memory_bytes": 68398948352,
+    "os": {
+      "arch": "x86_64",
+      "build": null,
+      "family": "windows",
+      "version": null
+    },
+    "power": null,
+    "process": {
+      "sampling_interval_ms": 50,
+      "scope": "engine_headless"
+    },
+    "quiet_window": {
+      "heavy_processes": [
+        "node"
+      ],
+      "verified": false
+    },
+    "runtime": {
+      "ort_version": null,
+      "rustc": null,
+      "seeky_version": "0.7.3"
+    },
+    "schema_version": 1,
+    "search": {
+      "query_cache": "cold",
+      "stage": "hybrid"
+    },
+    "tier": "T1-emulated"
+  },
+  "dataset": {
+    "id": "sdc-s",
+    "split": "dev",
+    "configuration": "default",
+    "corpus_hash": "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4",
+    "fingerprint": "12a5461b6a57261783999633f37546d61642510dd90f1e2a43341e3909ad1b8c",
+    "judgment_set_id": "dev-queries-only",
+    "judgment_set_hash": "9b0fcdd76a483ab964503a778ed8508c59404735cbb7fe2f52273fe05372378d",
+    "query_count": 168,
+    "query_set_sha256": "cde3773b5c23bae0371ab0ae0cd6486d0a1c90ebb54ffed78f05b83a93b23a4f",
+    "visibility": "public"
+  },
+  "system": {
+    "system_id": "e93aec9b",
+    "config_hash": "e93aec9b7b7be55bd2753a1f4c7815217bbd8d063c8e6737f67192f9042332be",
+    "models": [
+      {
+        "id": "bekko-a8m/c721113d",
+        "task": "embedder",
+        "variant": "text-published_mixed",
+        "sha256": "5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8",
+        "provider": "cpu"
+      }
+    ],
+    "provider": "cpu"
+  },
+  "command": [
+    "seeky-bench",
+    "--corpus",
+    "sdc-s",
+    "--config",
+    "<path>",
+    "--data-dir",
+    "<data-dir>",
+    "--output",
+    "<output>",
+    "--suite",
+    "search",
+    "--stage",
+    "hybrid",
+    "--repetitions",
+    "3",
+    "--query-cache",
+    "cold",
+    "--tier",
+    "T1-emulated",
+    "--cpus",
+    "0-7",
+    "--memory-limit",
+    "12884901888",
+    "--work-package",
+    "S4.4",
+    "--spec",
+    "SPEC-0006",
+    "--queries-file",
+    "bench/qrels/sdc/sdc-v3/queries.dev.jsonl"
+  ],
+  "quality": null,
+  "performance": {
+    "tier": "T1-emulated",
+    "qualifies_for_budget": false,
+    "search": [
+      {
+        "stage": "hybrid",
+        "condition": "warm_idle",
+        "queries": 504,
+        "repetitions": 3,
+        "latency_ms": {
+          "p50": 30.47385,
+          "p95": 69.56086999999995,
+          "p99": 95.319262,
+          "ci95": {
+            "p50": [
+              27.81555,
+              31.653
+            ],
+            "p95": [
+              59.6817,
+              80.829
+            ],
+            "p99": [
+              92.99804799999997,
+              101.9447
+            ]
+          }
+        },
+        "stage_latency_ms": {
+          "dedupe": {
+            "samples": 504,
+            "p50": 0.34614999999999996,
+            "p95": 0.5753349999999996
+          },
+          "dense": {
+            "samples": 504,
+            "p50": 3.0242,
+            "p95": 19.44887
+          },
+          "document": {
+            "samples": 504,
+            "p50": 0.3393,
+            "p95": 1.4485400000000002
+          },
+          "filename": {
+            "samples": 504,
+            "p50": 0.6877500000000001,
+            "p95": 1.2466299999999995
+          },
+          "fuse": {
+            "samples": 504,
+            "p50": 0.04055,
+            "p95": 0.06657
+          },
+          "hydrate": {
+            "samples": 504,
+            "p50": 1.10915,
+            "p95": 1.8754699999999995
+          },
+          "length": {
+            "samples": 504,
+            "p50": 0.0,
+            "p95": 0.0
+          },
+          "lexical": {
+            "samples": 504,
+            "p50": 1.2680500000000001,
+            "p95": 7.3990499999999955
+          },
+          "query_embed": {
+            "samples": 504,
+            "p50": 1.7366000000000001,
+            "p95": 13.577094999999998
+          }
+        }
+      }
+    ],
+    "query_embedding": null,
+    "indexing": null,
+    "time_to_searchable": null,
+    "interference_ratio": null,
+    "resources": null,
+    "startup": null,
+    "distribution": null,
+    "ocr": null,
+    "visual": null,
+    "energy": null,
+    "warnings": [
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "interference_ratio not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: quiet window not verified (exploratory run)",
+      "not budget-eligible: search hybrid warm_idle undersampled (504 executions, 3 repetitions; need 1000 or 30)"
+    ]
+  },
+  "comparisons": [],
+  "gates": [],
+  "decision": {
+    "status": "not_applicable",
+    "text": "Not budget-eligible: 2 reason(s) listed in performance.warnings"
+  },
+  "artifacts": {
+    "run": null,
+    "passage_run": null,
+    "config_snapshot": "config.snapshot.json",
+    "environment": "environment.json",
+    "checksums": "checksums.sha256",
+    "index": null,
+    "exposure": null,
+    "pareto": null
+  }
+}

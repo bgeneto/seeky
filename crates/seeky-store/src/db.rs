@@ -1431,6 +1431,25 @@ fn match_folded_tokens(folded: &str, query: &ParsedScoredQuery) -> u64 {
     mask
 }
 
+/// Bitmask of query terms that exactly equal a file's lowercase extension.
+///
+/// `files.title` stores the stem without the extension, so matching `files.ext`
+/// at exact token boundary lets queries such as `"Acordo em pdf"` or
+/// `"report xlsx"` score matching extensions via the filename's own token
+/// (SPEC-0006-R57).
+fn match_extension_tokens(file_ext: &str, query: &ParsedScoredQuery) -> u64 {
+    if file_ext.is_empty() {
+        return 0;
+    }
+    let mut mask = 0_u64;
+    for (index, term) in query.terms.iter().enumerate() {
+        if term.text.eq_ignore_ascii_case(file_ext) {
+            mask |= 1_u64 << index;
+        }
+    }
+    mask
+}
+
 /// Pure normalized `(0, 1]` score for one matched filename candidate
 /// (SPEC-0006-R57).
 fn compute_scored_filename_score(
@@ -1740,6 +1759,14 @@ impl FoldedFilenameTable {
             dir_masks.push(match_folded_tokens(dir, &parsed));
         }
 
+        // Match each unique interned extension once per query so queries naming
+        // an extension word without a dot (e.g. "report pdf") score it.
+        let mut ext_term_masks: Vec<u64> = Vec::with_capacity(self.exts.len());
+        ext_term_masks.push(0);
+        for ext in self.exts.iter().skip(1) {
+            ext_term_masks.push(match_extension_tokens(ext, &parsed));
+        }
+
         // Resolve the query extension to an interned id once per query.
         let matching_ext_id: Option<u16> = parsed.ext.as_deref().and_then(|qext| {
             self.exts
@@ -1771,11 +1798,12 @@ impl FoldedFilenameTable {
             }
             total_docs = total_docs.saturating_add(1);
             let dir_mask = dir_masks[entry.dir_id as usize];
-            let title_mask = if (entry.token_bloom & query_bloom) == 0 {
+            let raw_title_mask = if (entry.token_bloom & query_bloom) == 0 {
                 0
             } else {
                 match_folded_tokens(entry.folded_title(&self.folded_titles), &parsed)
             };
+            let title_mask = raw_title_mask | ext_term_masks[usize::from(entry.ext_id)];
             let matched_any = title_mask | dir_mask;
             if matched_any == 0 {
                 continue;
@@ -1971,7 +1999,18 @@ pub(crate) fn filename_files_scored(
 
         title_buf.clear();
         crate::bm25::fold_into(raw_title, &mut title_buf);
-        let title_mask = match_folded_tokens(&title_buf, &parsed);
+        let raw_ext = text_column(row, 3)?.trim().trim_start_matches('.');
+        let fallback_ext = if raw_ext.is_empty() {
+            let basename = rel_path
+                .rsplit_once(['/', '\\'])
+                .map_or(rel_path, |(_, base)| base);
+            split_trailing_extension(basename).1
+        } else {
+            None
+        };
+        let file_ext = fallback_ext.as_deref().unwrap_or(raw_ext);
+        let title_mask =
+            match_folded_tokens(&title_buf, &parsed) | match_extension_tokens(file_ext, &parsed);
 
         let dir_part = rel_path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
         let dir_mask = if dir_part.is_empty() {
@@ -1993,16 +2032,6 @@ pub(crate) fn filename_files_scored(
             bits &= bits - 1;
         }
 
-        let raw_ext = text_column(row, 3)?.trim().trim_start_matches('.');
-        let fallback_ext = if raw_ext.is_empty() {
-            let basename = rel_path
-                .rsplit_once(['/', '\\'])
-                .map_or(rel_path, |(_, base)| base);
-            split_trailing_extension(basename).1
-        } else {
-            None
-        };
-        let file_ext = fallback_ext.as_deref().unwrap_or(raw_ext);
         let ext_match = parsed
             .ext
             .as_deref()
@@ -4360,6 +4389,7 @@ mod tests {
         for query in [
             "Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
             "ACORDO MANUTENCAO 31",
+            "Acordo de Fornecimento em pdf",
             "contratos",
             "report",
             "契約書",
