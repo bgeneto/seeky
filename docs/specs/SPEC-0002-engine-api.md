@@ -1899,7 +1899,7 @@ Property tests (besides the examples above):
 | S2 | entry → `Hybrid` update, p95 | `sdc-m`, dev | T1 | ≤ 120 ms | WP-4.3 report (pending) |
 | S3 | entry → `Refined` update, p95 | `sdc-m`, dev | T1 | ≤ 400 ms | WP-4.3 report (pending) |
 | S4 | `cancel()` call → terminal observation (`Finished`), p95 | 1,000 cancellations across stages | T1 | ≤ 5 ms | WP-4.3 report (pending) |
-| S6 | entry → `Reranked` update, p95 | `sdc-m`, dev | T1 | ≤ 1.5 s | WP-4.8/ADR-0027; v2 wires it |
+| S6 | entry → `Reranked` update, p95 | `sdc-m`, dev | T1 | ≤ 500 ms | WP-4.8/ADR-0027, amended by ADR-0081; v2 wires it |
 | S5 | Hybrid p95 under indexing ÷ Hybrid p95 idle | `sdc-m`, dev | T1 | ≤ 1.5 | WP-4.3 report (pending) |
 
 - Budgets are **cumulative from session start**, because the architecture's

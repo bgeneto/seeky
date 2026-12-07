@@ -30,7 +30,7 @@ and maintainer decision H5 (2026-11-27) confirmed [ADR-0019](../adr/0019-single-
 for embedders and OCR (PP-OCRv6 tiny passes O1–O3 with 0.43 GB isolated RSS;
 compact embedders clear K1 on ORT 1.22.0 CPU EP), moved cross-encoder
 reranking to progressive refinement under [ADR-0027](../adr/0027-progressive-reranking-budget.md)
-(provisional budget S6 ≤ 1.5 s p95, depth ≥ 10), recorded that Intel NPU
+(budget S6 ≤ 500 ms p95 per ADR-0081, depth ≥ 10), recorded that Intel NPU
 OpenVINO EP 2025.1 failed parity and crashed on QDQ (K3, keeping `Auto`
 CPU-only until Phase 5 validates an updated stack), and showed that naive
 MinMax static-QDQ quantization collapses transformers. The model manifest, ORT
@@ -1375,7 +1375,7 @@ WP-2.1; model-selection gates run in WP-2.6, WP-3.8, WP-4.8, and Phase 10).
 | S2 (Hybrid p95, including batch-1 query embedding) | `sdc-s` | T1 CPU-only | no regression vs B0 outside CI; target ≤ 120 ms (query embed ≤ 20 ms K1) | B0 (WP-1.7) |
 | S4 (cancellation between reranker micro-batches / indexing batches) | `sdc-s` | T1 CPU-only | ≤ 5 ms | — |
 | S5 (interference ratio under indexing, separate query/index sessions) | `sdc-s` | T1 CPU-only | ≤ 1.5 | B0 |
-| S6 (progressive reranker refinement at default depth ≥ 10, ADR-0027) | `sdc-s` | T1 CPU-only | ≤ 1.5 s p95 (measured in WP-4.8) | WP-0.6 gate report |
+| S6 (progressive reranker refinement at default depth ≥ 10, ADR-0027 / ADR-0081) | `sdc-s` | T1 CPU-only | ≤ 500 ms p95 (measured in WP-4.8 / ADR-0081) | WP-0.6 gate report |
 | I3 (sustained embedding throughput) | `sdc-s` | T1 CPU-only | ≥ 56 passages/s (≤ 30 min for 100k passages) | WP-0.6 gate report |
 | R3, R6 (peak RSS; cold load to semantic-capable) | `sdc-s` / `sdc-m` | T1 CPU-only | R3 ≤ 1.75 GB; R6 ≤ 3 s | B0 |
 | D2 (default runtime + embedder + reranker download) | — | — | ≤ 250 MB (enforced by `seeky-bench bakeoff`) | WP-0.6 gate report |

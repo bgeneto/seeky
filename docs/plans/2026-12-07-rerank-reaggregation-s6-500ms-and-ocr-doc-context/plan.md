@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S1.2`: amend `docs/benchmarks/methodology.md`, `SPEC-0002`, `SPEC-0005`, `SPEC-0006` (R56), `SPEC-0007` (R60), `SPEC-0009` (R21), and `SPEC-0010` (R49, R69, §4.2, §6).
+- **Next:** `S2.1`: tighten `S6_RERANK_BUDGET_MS` from `1_500` to `500` in `crates/seeky-core/src/ranking.rs`, update affected tests, and add `s6_rerank_budget_default_is_500ms`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
@@ -160,7 +160,7 @@ Let $D$ be the pre-diversity document list from Hybrid aggregation (ordered by H
 ### Wave 1 — ADR-0081, Spec Amendments, and Methodology Update
 
 - [x] S1.1 Write `docs/adr/0081-rerank-reaggregation-s6-budget-and-ocr-context.md` (with Wave 4 `token_budget` outcome section clearly marked pending Wave 4 report) and add ADR-0081 to `docs/adr/README.md`.
-- [ ] S1.2 Amend `docs/benchmarks/methodology.md` (§5.1 S6 ≤ 500 ms), `docs/specs/SPEC-0002-engine-api.md` (S6 ≤ 500 ms), `docs/specs/SPEC-0005-model-manifest-and-ort-adapter.md` (S6 ≤ 500 ms), `docs/specs/SPEC-0006-storage-index-backends-and-generations.md` (R56), `docs/specs/SPEC-0007-indexing-pipeline.md` (R60), `docs/specs/SPEC-0009-ocr-asset-pack.md` (R21), and `docs/specs/SPEC-0010-ranking-pipeline.md` (R49, R69, §4.2, §6 S6 ≤ 500 ms, §6.1 test names marked `Open` until implemented).
+- [x] S1.2 Amend `docs/benchmarks/methodology.md` (§5.1 S6 ≤ 500 ms), `docs/specs/SPEC-0002-engine-api.md` (S6 ≤ 500 ms), `docs/specs/SPEC-0005-model-manifest-and-ort-adapter.md` (S6 ≤ 500 ms), `docs/specs/SPEC-0006-storage-index-backends-and-generations.md` (R56), `docs/specs/SPEC-0007-indexing-pipeline.md` (R60), `docs/specs/SPEC-0009-ocr-asset-pack.md` (R21), and `docs/specs/SPEC-0010-ranking-pipeline.md` (R49, R69, §4.2, §6 S6 ≤ 500 ms, §6.1 test names marked `Open` until implemented).
 
 **Acceptance:** ADR-0081 is reviewed and Accepted (maintainer or delegated reviewer per ADR-0029); all spec and methodology amendments agree on S6 ≤ 500 ms, prefix-isolated `Reaggregate`, prepended reranker `doc_context`, and OCR `doc_context`; `python tools/plan-status/plan_status.py --check` passes.
 **Tests:** new §6.1 test names registered in `SPEC-0006`, `SPEC-0007`, and `SPEC-0010` (initially `Open` so `spec_tests.py --check` stays green, then flipped to `Implemented` as Waves 2–3 land).
@@ -303,3 +303,4 @@ Let $D$ be the pre-diversity document list from Hybrid aggregation (ordered by H
 
 - 2026-12-07 — agent:antigravity — plan written (`draft`) following root-cause investigation of rerank score inversion, S6 budget review, and OCR `doc_context` audit.
 - 2026-12-07 — antigravity — plan approved by maintainer (D1=Option A, D2=Option A); `S1.1` done (ADR-0081 + index). Next: `S1.2`.
+- 2026-12-07 — antigravity — `S1.2` done (methodology.md + SPEC-0002/0005/0006/0007/0009/0010 amended; Wave 1 complete). Next: `S2.1`.

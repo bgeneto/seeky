@@ -235,7 +235,7 @@ Search budgets use the `S` prefix; `P1`–`P8` are the product principles in
 | S3 | Refined stage (+ diversity, snippets; reranking is S6), p95 | ≤ 400 ms |
 | S4 | Stale-query cancellation | ≤ 5 ms |
 | S5 | Interference ratio (S2 under indexing ÷ idle) | ≤ 1.5 |
-| S6 | Reranked refinement at the default depth, from query submission, p95 ([ADR-0027](../adr/0027-progressive-reranking-budget.md)) | ≤ 1.5 s |
+| S6 | Reranked refinement at the default depth, from query submission, p95 ([ADR-0027](../adr/0027-progressive-reranking-budget.md), amended by [ADR-0081](../adr/0081-rerank-reaggregation-s6-budget-and-ocr-context.md)) | ≤ 500 ms |
 
 ### 5.2 Indexing
 
