@@ -91,6 +91,7 @@ export const COMMANDS = {
   probeBackend: "probe_backend",
   openDocument: "open_document",
   revealDocument: "reveal_document",
+  copyDocumentFile: "copy_document_file",
   // SPEC-0014 §4.18 / R88: the OS icon for a file type, by extension only.
   getFileTypeIcon: "get_file_type_icon",
   // SPEC-0017 R6, R14, R15: the local log's desktop surface.
@@ -385,6 +386,11 @@ export interface DesktopApi
    */
   revealDocument(documentId: string): Promise<void>;
   /**
+   * Copies an indexed document's file reference to the OS clipboard so the user
+   * can paste the file into the file manager, email, or chat.
+   */
+  copyDocumentFile(documentId: string): Promise<void>;
+  /**
    * The OS default icon for a file type (SPEC-0014-R88, §4.18): PNG bytes, or
    * empty bytes for none. It takes the extension only, never a path.
    */
@@ -515,6 +521,11 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     },
     async revealDocument(documentId) {
       await transport.invoke<void>(COMMANDS.revealDocument, { id: documentId });
+    },
+    async copyDocumentFile(documentId) {
+      await transport.invoke<void>(COMMANDS.copyDocumentFile, {
+        id: documentId,
+      });
     },
     async logUiEvent(level, key) {
       await transport.invoke<void>(COMMANDS.logUiEvent, { level, key });
