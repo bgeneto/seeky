@@ -126,6 +126,20 @@ semicolon_if_nothing_returned = "warn"
 uninlined_format_args = "warn"
 unnested_or_patterns = "warn"
 
+# Developer builds: full CodeView debug info for the whole dependency graph
+# produced ~40 GB of PDBs on Windows (one ~300 MB PDB per test binary, 600+
+# files). Keep file:line backtraces for the workspace crates and skip
+# dependency debug info so it is not duplicated into every harness. Release
+# and profiling profiles are unchanged (SPEC-0001 R8).
+[profile.dev]
+debug = "line-tables-only"
+# The incremental cache reached ~14 GB across the workspace. Uncomment to
+# trade single-crate rebuild speed for a smaller target directory.
+# incremental = false
+
+[profile.dev.package."*"]
+debug = false
+
 # Release values carried over from the PoC (SPEC-0001 R8).
 # See https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
