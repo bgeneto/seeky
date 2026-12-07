@@ -68,6 +68,7 @@ const COMMAND_INVENTORY = new Set([
   "reindex",
   "get_provider_diagnostics",
   "reveal_document",
+  "copy_document_file",
   // SPEC-0014 §4.18 / R88: the shell-owned file-type icon.
   "get_file_type_icon",
   "get_notices",
@@ -133,6 +134,7 @@ const METHOD_BY_COMMAND: Record<
   probe_backend: "probeBackend",
   open_document: "openDocument",
   reveal_document: "revealDocument",
+  copy_document_file: "copyDocumentFile",
   get_file_type_icon: "getFileTypeIcon",
   start_search: "startSearch",
   cancel_search: "cancelSearch",

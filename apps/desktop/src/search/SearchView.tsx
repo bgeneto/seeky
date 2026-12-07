@@ -8,13 +8,22 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { Icon } from "../components/Icon.tsx";
+import {
+  ContextMenu,
+  type ContextMenuEntry,
+} from "../components/ContextMenu.tsx";
+import { Icon, type IconName } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
-import type { I18n } from "../i18n/messages.ts";
+import type { I18n, MessageKey } from "../i18n/messages.ts";
 import { parentPath } from "../lib/paths.ts";
 import type { Root } from "../types.ts";
+import {
+  buildResultMenuEntries,
+  type ResultMenuAction,
+} from "./contextMenu.ts";
 import type { SearchController } from "./controller.ts";
 import { stageKey, type ResultRow } from "./emissions.ts";
 import { FilterBar } from "./FilterBar.tsx";
@@ -44,6 +53,24 @@ const PAGE_KEYS: Record<string, SelectionKey> = {
   PageUp: "pageUp",
 };
 
+const MENU_LABEL_KEYS: Record<ResultMenuAction, MessageKey> = {
+  open: "search.contextMenu.open",
+  reveal: "search.contextMenu.reveal",
+  copyFile: "search.contextMenu.copyFile",
+  copyPath: "search.contextMenu.copyPath",
+  copyFileName: "search.contextMenu.copyFileName",
+  copySnippet: "search.contextMenu.copySnippet",
+};
+
+const MENU_ICONS: Record<ResultMenuAction, IconName> = {
+  open: "externalLink",
+  reveal: "folder",
+  copyFile: "file",
+  copyPath: "copy",
+  copyFileName: "clipboard",
+  copySnippet: "fileText",
+};
+
 type SearchViewProps = {
   controller: SearchController;
   /**
@@ -51,6 +78,8 @@ type SearchViewProps = {
    * travels so the preview renders the snippet aligned to that hit (R50).
    */
   onOpenPreview: (row: ResultRow) => void;
+  /** Dispatches an action chosen from a result row's context menu. */
+  onResultAction?: (action: ResultMenuAction, row: ResultRow) => void;
   /** The roots the folder filter can scope to. */
   roots: readonly Root[];
   idle?: ReactNode;
@@ -90,6 +119,7 @@ function statusText(i18n: I18n, state: SearchState) {
 export function SearchView({
   controller,
   onOpenPreview,
+  onResultAction,
   roots,
   idle,
   toolbarEnd,
@@ -108,6 +138,11 @@ export function SearchView({
 
   const listRef = useRef<HTMLDivElement>(null);
   const retryRef = useRef<HTMLButtonElement>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    row: ResultRow;
+    x: number;
+    y: number;
+  } | null>(null);
 
   useEffect(() => {
     if (selectedIndex >= 0 && document.activeElement === listRef.current) {
@@ -181,14 +216,41 @@ export function SearchView({
   }
 
   function open(rowKey: string, row: ResultRow) {
+    setContextMenu(null);
     listRef.current?.focus();
     controller.select(rowKey);
     controller.recordReveal();
     onOpenPreview(row);
   }
 
+  function openContextMenu(
+    event: ReactMouseEvent<HTMLDivElement>,
+    row: ResultRow,
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+    controller.select(row.key);
+    if (onResultAction !== undefined) {
+      setContextMenu({ row, x: event.clientX, y: event.clientY });
+    }
+  }
+
   const line = statusText(i18n, state);
   const hasQuery = state.draft.trim() !== "";
+  const activeContextMenu = hasQuery && rows.length > 0 ? contextMenu : null;
+  const menuEntries: readonly ContextMenuEntry<ResultMenuAction>[] =
+    activeContextMenu === null
+      ? []
+      : buildResultMenuEntries(activeContextMenu.row).map((entry) =>
+          entry.kind === "separator"
+            ? entry
+            : {
+                kind: "item",
+                id: entry.action,
+                label: t(MENU_LABEL_KEYS[entry.action]),
+                icon: MENU_ICONS[entry.action],
+              },
+        );
 
   return (
     <div className="search-view">
@@ -324,6 +386,7 @@ export function SearchView({
                 aria-selected={selected}
                 className={selected ? "result selected" : "result"}
                 onClick={() => open(row.key, row)}
+                onContextMenu={(event) => openContextMenu(event, row)}
               >
                 <ResultIcon extension={hit.ext} icons={icons} />
                 <div className="result-body">
@@ -364,6 +427,16 @@ export function SearchView({
             );
           })}
         </div>
+      )}
+      {activeContextMenu !== null && onResultAction !== undefined && (
+        <ContextMenu
+          x={activeContextMenu.x}
+          y={activeContextMenu.y}
+          ariaLabel={t("search.contextMenu.label")}
+          entries={menuEntries}
+          onSelect={(action) => onResultAction(action, activeContextMenu.row)}
+          onClose={() => setContextMenu(null)}
+        />
       )}
     </div>
   );

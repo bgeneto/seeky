@@ -10,7 +10,11 @@ export type IconName =
   | "x"
   | "history"
   | "help"
-  | "arrow";
+  | "arrow"
+  | "externalLink"
+  | "copy"
+  | "clipboard"
+  | "fileText";
 
 const PATHS: Record<IconName, string> = {
   search: "M11 19a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm10 2-4.35-4.35",
@@ -26,6 +30,13 @@ const PATHS: Record<IconName, string> = {
   history: "M3 12a9 9 0 1 1 2.64 6.36M3 6v6h6m3-5v5l3 2",
   help: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM9 9a3 3 0 0 1 6 0c0 2-3 2.5-3 4.5m0 3.5h.01",
   arrow: "M5 12h14M12 5l7 7-7 7",
+  externalLink:
+    "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3",
+  copy: "M9 9h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V11a2 2 0 0 1 2-2ZM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
+  clipboard:
+    "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v0a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2Z",
+  fileText:
+    "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6ZM14 2v6h6M8 13h8M8 17h6",
 };
 
 export function Icon({ name }: { name: IconName }) {

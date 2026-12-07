@@ -406,6 +406,7 @@ mod tests {
     #[test]
     fn unsafe_is_confined_to_the_file_icon_module() {
         let allowed = [
+            "file_clipboard/windows.rs",
             "file_icon/windows.rs",
             "file_icon/macos.rs",
             "system_info.rs",
