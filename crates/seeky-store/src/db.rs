@@ -1398,6 +1398,7 @@ struct PassageRow {
     partial: bool,
     partial_reason: Option<PartialReason>,
     locator: Option<String>,
+    doc_context: Option<String>,
 }
 
 /// Fixed `IN`-list sizes of the hydration query.
@@ -1431,7 +1432,8 @@ fn hydration_select(bucket: usize) -> String {
                   WHEN COALESCE(fc.complete, 1) = 0 THEN COALESCE(fc.reason, 'hard_skip')
                   WHEN o.outcome = 'partial_ocred' THEN 'ocr_page_budget'
                 END,
-                p.locator
+                p.locator,
+                CASE WHEN p.ordinal = 0 THEN f.doc_context ELSE NULL END
          FROM passages p
          JOIN files f ON f.id = p.file_id
          LEFT JOIN file_coverage fc ON fc.file_id = f.id
@@ -1470,6 +1472,7 @@ fn passage_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PassageRow> {
         partial: partial_reason.is_some(),
         partial_reason,
         locator: row.get(12)?,
+        doc_context: row.get(13)?,
     })
 }
 
@@ -1522,6 +1525,7 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
             partial: row.partial,
             partial_reason: row.partial_reason,
             locator: row.locator.as_deref().map(parse_locator).transpose()?,
+            doc_context: row.doc_context,
         });
     }
     order_by_input(&mut result, ids, |context| context.chunk_id);

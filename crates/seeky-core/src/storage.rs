@@ -286,6 +286,10 @@ pub struct ChunkContext {
     pub partial_reason: Option<crate::extraction::PartialReason>,
     /// Where the unit sits inside its file, when the extractor recorded it.
     pub locator: Option<Locator>,
+    /// Hidden deterministic document context (`files.doc_context`, ADR-0077)
+    /// hydrated for passage `ordinal = 0` so the cross-encoder reranker can
+    /// score bilingual date context without leaking it into snippets.
+    pub doc_context: Option<String>,
 }
 
 /// Monotonic store commit sequence.

@@ -1540,9 +1540,21 @@ fn run_reranked_stage(
             0,
         );
     } else if refine_allowed && ranking.rerank.enabled {
-        let texts: BTreeMap<i64, &str> = survivors
+        // ADR-0077: append hidden `doc_context` on passage 0 for cross-encoder
+        // scoring while leaving `context.text` verbatim for snippets.
+        let owned_texts: BTreeMap<i64, std::borrow::Cow<'_, str>> = survivors
             .iter()
-            .map(|(context, _)| (context.chunk_id, context.text.as_str()))
+            .map(|(context, _)| {
+                let text = match context.doc_context.as_deref().filter(|ctx| !ctx.is_empty()) {
+                    Some(ctx) => std::borrow::Cow::Owned(format!("{}\n{ctx}", context.text)),
+                    None => std::borrow::Cow::Borrowed(context.text.as_str()),
+                };
+                (context.chunk_id, text)
+            })
+            .collect();
+        let texts: BTreeMap<i64, &str> = owned_texts
+            .iter()
+            .map(|(&id, text)| (id, text.as_ref()))
             .collect();
         // A pass-local cache is the default; the engine shares one instance.
         let owned_cache = rerank::RerankCache::new(ranking.rerank.cache_capacity);
@@ -2903,6 +2915,7 @@ mod tests {
             partial: false,
             partial_reason: None,
             locator: None,
+            doc_context: None,
         }
     }
 

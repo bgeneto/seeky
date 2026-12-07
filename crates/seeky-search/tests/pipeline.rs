@@ -342,6 +342,7 @@ fn context(chunk_id: i64, doc: &str, start: i64, end: i64, ext: &str) -> ChunkCo
         partial: false,
         partial_reason: None,
         locator: None,
+        doc_context: None,
     }
 }
 
@@ -3593,5 +3594,101 @@ fn reranked_emission_reports_its_own_stages_in_telemetry() {
             .iter()
             .all(|timing| timing.items_out.is_some()),
         "each stage reports its output count"
+    );
+}
+
+#[test]
+fn reranker_receives_doc_context_without_leaking_into_snippets() {
+    use std::sync::Mutex;
+
+    struct RecordingReranker {
+        descriptor: ActiveModelDescriptor,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl CrossEncoderReranker for RecordingReranker {
+        fn descriptor(&self) -> &ActiveModelDescriptor {
+            &self.descriptor
+        }
+
+        fn score_pairs(
+            &self,
+            _query: &str,
+            passages: &[&str],
+            _options: RerankOptions,
+            _cancel: &CancelToken,
+        ) -> Result<Vec<f32>, InferError> {
+            let mut guard = self.seen.lock().unwrap();
+            for p in passages {
+                guard.push((*p).to_string());
+            }
+            Ok(passages.iter().map(|_| 0.9).collect())
+        }
+    }
+
+    let mut ctx = context(1, "doc-bill", 0, 52, "txt");
+    ctx.text = "LUZNORTE FATURA Referencia: 03/2026 Consumo 342 kWh".into();
+    ctx.doc_context = Some("2026-03 marco março march 2026".into());
+    let store = FakeStore::new(
+        vec![ctx],
+        vec![(1, -1.0)],
+        vec![],
+        vec![(1, vec![1.0, 0.0, 0.0, 0.0])],
+        true,
+    );
+
+    let reranker = RecordingReranker {
+        descriptor: OrdinalReranker::new().descriptor().clone(),
+        seen: Mutex::new(Vec::new()),
+    };
+
+    let mut config = RankingConfig::default();
+    config.rerank.enabled = true;
+    let lexical = FakeLexical { store: &store };
+    let vector_index = FakeVector { store: &store };
+    let filename = FakeFilename { store: &store };
+    let params = SearchParameters {
+        query: "luznorte march 2026",
+        query_vector: Some(&[1.0, 0.0, 0.0, 0.0]),
+        limit: 5,
+        candidate_depths: CandidateDepths {
+            filename: config.candidate.filename,
+            lexical: config.candidate.lexical,
+            dense: config.candidate.dense,
+        },
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage: FirstStage {
+            lexical: Some(&lexical),
+            vector: Some(&vector_index),
+            filename: Some(&filename),
+        },
+        hydration: &store,
+        dedupe_hydration: Some(&store),
+        telemetry: false,
+    };
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        cache: None,
+        clock: None,
+        per_pair_ms: None,
+        cost_sink: None,
+    };
+    let outcome = seeky_search::search_with_ranking_reranked(&params, &config, None, &wiring)
+        .expect("reranked search");
+    assert!(matches!(outcome.rerank, RerankOutcome::Applied { .. }));
+
+    let seen = reranker.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "reranker scored passage 0");
+    assert!(
+        seen[0].contains("2026-03 marco março march 2026"),
+        "reranker must receive doc_context: {}",
+        seen[0]
+    );
+    assert!(
+        !outcome.hits[0].snippet.contains("2026-03"),
+        "doc_context must never leak into snippet: {}",
+        outcome.hits[0].snippet
     );
 }

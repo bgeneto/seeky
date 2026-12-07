@@ -490,6 +490,7 @@ mod tests {
             partial: false,
             partial_reason: None,
             locator: None,
+            doc_context: None,
         }
     }
 
