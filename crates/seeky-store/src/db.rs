@@ -1184,58 +1184,47 @@ pub(crate) fn bm25_filtered_with(
 /// title, then the ordinal-0 passage id. Files written in the same second keep
 /// the title/id order, so the candidate set and RRF ranks do not shift
 /// (SPEC-0006-R23, the WP-1.8 smoke gate).
+///
+/// A term matches when it is a substring of the folded title or the folded
+/// path. Folding happens here in Rust, never in SQL: SQLite's built-in
+/// `lower()` folds ASCII only, so `PRESTAÇÃO` never matched `prestação`. Both
+/// sides go through the FTS5-equivalent fold (NFC, Unicode lowercase, Latin
+/// diacritics removed), which also makes an NFD path and its NFC spelling the
+/// same bytes (SPEC-0006-R45).
 pub(crate) fn filename_files(
     conn: &Connection,
     query: &str,
     limit: usize,
     files: Option<&FileSet>,
 ) -> Result<Vec<i64>> {
-    let terms: Vec<String> = filename_terms(query);
+    let terms = folded_filename_terms(query);
     if terms.is_empty() || limit == 0 || files.is_some_and(FileSet::is_empty) {
         return Ok(Vec::new());
     }
     let cap = limit.clamp(1, 200);
     let inline_files = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS);
     let post_filter = files.filter(|set| set.len() > MAX_INLINE_FILE_BINDS);
+    // No ORDER BY: SQLite would sort every row before the first match. Rows
+    // are filtered here first, and only the matches are put in the as-built
+    // order below.
     let mut sql = String::from(
-        "SELECT f.id
+        "SELECT f.id, f.title, f.path, f.modified, p.id
          FROM passages p
          JOIN files f ON f.id = p.file_id
-         WHERE p.ordinal = 0 AND (",
+         WHERE p.ordinal = 0",
     );
-    let mut values = Vec::with_capacity(terms.len() * 3);
-    for (index, term) in terms.iter().enumerate() {
-        if index > 0 {
-            sql.push_str(" OR ");
-        }
-        sql.push_str("(instr(lower(f.title), ?) > 0 OR instr(lower(f.path), ?) > 0");
-        values.push(rusqlite::types::Value::Text(term.clone()));
-        values.push(rusqlite::types::Value::Text(term.clone()));
-        // `files.path` keeps the exact OS bytes, so an NFD parent folder can
-        // still be decomposed after the title was normalized to NFC. Match the
-        // path against the canonical decomposition as a second spelling
-        // (SPEC-0006-R45).
-        let decomposed: String = term.nfd().collect();
-        if decomposed.as_str() != term.as_str() {
-            sql.push_str(" OR instr(lower(f.path), ?) > 0");
-            values.push(rusqlite::types::Value::Text(decomposed));
-        }
-        sql.push(')');
-    }
-    sql.push(')');
+    let mut values = Vec::new();
     if !push_file_predicate(inline_files, "f.id", &mut sql, &mut values) {
         return Ok(Vec::new());
-    }
-    sql.push_str(" ORDER BY f.modified DESC, f.title, p.id");
-    if post_filter.is_none() {
-        sql.push_str(" LIMIT ?");
-        values.push(rusqlite::types::Value::Integer(cap as i64));
     }
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
     let mut rows = statement
         .query(rusqlite::params_from_iter(values.iter()))
         .map_err(sqlite_to_store_error)?;
-    let mut hits = Vec::with_capacity(cap);
+    // (modified, title, passage id, file id) of every matching file.
+    let mut matches: Vec<(i64, String, i64, i64)> = Vec::new();
+    let mut title = String::new();
+    let mut path = String::new();
     while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
         let id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
         if let Some(allowed) = post_filter
@@ -1243,12 +1232,59 @@ pub(crate) fn filename_files(
         {
             continue;
         }
-        hits.push(id);
-        if hits.len() == cap {
-            break;
+        let raw_title = text_column(row, 1)?;
+        title.clear();
+        path.clear();
+        crate::bm25::fold_into(raw_title, &mut title);
+        crate::bm25::fold_into(text_column(row, 2)?, &mut path);
+        if !terms
+            .iter()
+            .any(|term| title.contains(term.as_str()) || path.contains(term.as_str()))
+        {
+            continue;
+        }
+        let modified: i64 = row.get(3).map_err(sqlite_to_store_error)?;
+        let passage: i64 = row.get(4).map_err(sqlite_to_store_error)?;
+        matches.push((modified, raw_title.to_owned(), passage, id));
+    }
+    // `modified DESC, title, p.id`: SQLite's BINARY collation compares bytes,
+    // as `str` ordering does.
+    let order = |left: &(i64, String, i64, i64), right: &(i64, String, i64, i64)| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.2.cmp(&right.2))
+    };
+    if matches.len() > cap {
+        matches.select_nth_unstable_by(cap - 1, order);
+        matches.truncate(cap);
+    }
+    matches.sort_unstable_by(order);
+    let hits = matches.into_iter().map(|(_, _, _, id)| id).collect();
+    Ok(hits)
+}
+
+/// A text column as `&str`; a NULL or non-text value reads as empty.
+fn text_column<'row>(row: &'row rusqlite::Row<'_>, index: usize) -> Result<&'row str> {
+    let value = row.get_ref(index).map_err(sqlite_to_store_error)?;
+    Ok(match value {
+        rusqlite::types::ValueRef::Text(bytes) => std::str::from_utf8(bytes).unwrap_or(""),
+        _ => "",
+    })
+}
+
+/// The filename terms of a query, folded like the names they match.
+fn folded_filename_terms(query: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for term in filename_terms(query) {
+        let mut folded = String::with_capacity(term.len());
+        crate::bm25::fold_into(&term, &mut folded);
+        if folded.chars().count() >= 2 && !terms.contains(&folded) {
+            terms.push(folded);
         }
     }
-    Ok(hits)
+    terms
 }
 
 /// The lowercase, deduplicated, at-least-two-character terms of a query.
@@ -2886,6 +2922,136 @@ mod tests {
                 start += step;
             }
             prop_assert_eq!(stitch_document(&rows), source);
+        }
+    }
+
+    /// Microbenchmark (SPEC-0006-R45, S1): the Rust-folded filename scan against
+    /// the as-built `instr(lower(...))` SQL over 100k synthetic files.
+    ///
+    /// ```text
+    /// cargo test -p seeky-store --release --lib -- --ignored filename_fold_scan_latency --nocapture
+    /// ```
+    #[test]
+    #[ignore = "microbenchmark; run explicitly with --ignored --release"]
+    #[allow(clippy::print_stdout)]
+    fn filename_fold_scan_latency() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE files (id INTEGER PRIMARY KEY, title TEXT NOT NULL,
+                                     path TEXT NOT NULL, modified INTEGER NOT NULL);
+                 CREATE TABLE passages (id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL,
+                                        ordinal INTEGER NOT NULL);",
+            )
+            .unwrap();
+        let words = [
+            "Relatório",
+            "PRESTAÇÃO",
+            "contas",
+            "Acordo",
+            "Fornecimento",
+            "manutenção",
+            "predial",
+            "cópia",
+            "idêntica",
+            "invoice",
+            "budget",
+            "annual",
+            "Contrato",
+            "notas",
+            "reunião",
+            "Edital",
+            "licitação",
+            "projeto",
+            "final",
+            "draft",
+        ];
+        let extensions = ["pdf", "docx", "txt", "xlsx", "md"];
+        let files = 100_000_i64;
+        {
+            let transaction = connection.unchecked_transaction().unwrap();
+            let mut file = transaction
+                .prepare("INSERT INTO files VALUES (?1, ?2, ?3, ?4)")
+                .unwrap();
+            let mut passage = transaction
+                .prepare("INSERT INTO passages VALUES (?1, ?1, 0)")
+                .unwrap();
+            for id in 0..files {
+                let index = usize::try_from(id).unwrap();
+                let title = format!(
+                    "{} {} {} {}",
+                    words[index % words.len()],
+                    words[(index / 7) % words.len()],
+                    words[(index / 49) % words.len()],
+                    id
+                );
+                let path = format!(
+                    "C:/Users/someone/Documents/{}/{}/{title}.{}",
+                    words[(index / 3) % words.len()],
+                    index % 97,
+                    extensions[index % extensions.len()]
+                );
+                file.execute(rusqlite::params![id, title, path, id % 5_000])
+                    .unwrap();
+                passage.execute(rusqlite::params![id]).unwrap();
+            }
+            drop(file);
+            drop(passage);
+            transaction.commit().unwrap();
+        }
+        let queries = [
+            "relatório anual",
+            "prestação de contas",
+            "Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
+            "invoice 4711",
+            "zzqx nonexistent",
+            "contrato final",
+        ];
+        let as_built = |query: &str| -> Vec<i64> {
+            let terms = super::filename_terms(query);
+            let mut sql = String::from(
+                "SELECT f.id FROM passages p JOIN files f ON f.id = p.file_id
+                 WHERE p.ordinal = 0 AND (",
+            );
+            let mut values = Vec::new();
+            for (index, term) in terms.iter().enumerate() {
+                if index > 0 {
+                    sql.push_str(" OR ");
+                }
+                sql.push_str("instr(lower(f.title), ?) > 0 OR instr(lower(f.path), ?) > 0");
+                values.push(term.clone());
+                values.push(term.clone());
+            }
+            sql.push_str(") ORDER BY f.modified DESC, f.title, p.id LIMIT 40");
+            let mut statement = connection.prepare(&sql).unwrap();
+            statement
+                .query_map(rusqlite::params_from_iter(values.iter()), |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<i64>>>()
+                .unwrap()
+        };
+        let percentile = |samples: &mut Vec<f64>, q: f64| -> f64 {
+            samples.sort_by(f64::total_cmp);
+            let rank = ((samples.len() as f64 - 1.0) * q).round() as usize;
+            samples[rank]
+        };
+        for (label, folded) in [("as-built instr(lower())", false), ("rust fold", true)] {
+            let mut samples = Vec::new();
+            for _ in 0..10 {
+                for query in queries {
+                    let started = std::time::Instant::now();
+                    let hits = if folded {
+                        super::filename_files(&connection, query, 40, None).unwrap()
+                    } else {
+                        as_built(query)
+                    };
+                    samples.push(started.elapsed().as_secs_f64() * 1_000.0);
+                    std::hint::black_box(hits);
+                }
+            }
+            let p50 = percentile(&mut samples, 0.50);
+            let p95 = percentile(&mut samples, 0.95);
+            println!("{label}: {files} files, p50 {p50:.2} ms, p95 {p95:.2} ms");
         }
     }
 }

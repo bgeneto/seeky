@@ -36,6 +36,7 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- Searching by file or folder name now ignores case and accents beyond ASCII (`SPEC-0006-R45`): `prestação` finds `PRESTAÇÃO DE CONTAS.pdf`, and `relatorio` finds `Relatório Técnico.docx`. Before, SQLite's `lower()` lowercased only ASCII letters, so accented upper-case names never matched.
 - Opt-in reranking no longer switches itself off for the rest of a session after one slow pass (`SPEC-0010-R67`): a pass skipped by the latency budget measured nothing, so a stale cost estimate could skip every later pass; after eight passes without a fresh measurement, one pass now re-measures the reranker.
 - Removing a folder in Local Files now immediately marks its card as removing with a live spinner and hides its Watch/Reindex/Remove controls until deletion finishes, preventing duplicate remove clicks on large folders.
 

@@ -144,9 +144,43 @@ pub(crate) fn prune_high_df_or_query<'a>(
 /// points.
 fn fold_token(token: &str) -> String {
     let mut folded = String::with_capacity(token.len());
+    fold_into(token, &mut folded);
+    folded
+}
+
+/// Append the [`fold_token`] folding of `text` to `folded`.
+///
+/// The filename channel folds every candidate name with one reused buffer, so
+/// the hot loop allocates nothing per file (SPEC-0006-R45).
+pub(crate) fn fold_into(text: &str, folded: &mut String) {
+    // ASCII needs no normalization and has no diacritics: lowercasing is the
+    // whole fold, and it skips the NFC iterator on most file names.
+    if text.is_ascii() {
+        folded.extend(
+            text.bytes()
+                .map(|byte| char::from(byte.to_ascii_lowercase())),
+        );
+        return;
+    }
     // NFC composes a base letter and its combining mark before folding, so
-    // `e` + U+0301 and `é` reach the same branch (SPEC-0006-R45).
-    for character in token.nfc() {
+    // `e` + U+0301 and `é` reach the same branch (SPEC-0006-R45). Text the
+    // quick check proves NFC already skips the composing iterator.
+    if unicode_normalization::is_nfc_quick(text.chars()) == unicode_normalization::IsNormalized::Yes
+    {
+        fold_nfc_chars(text.chars(), folded);
+    } else {
+        fold_nfc_chars(text.nfc(), folded);
+    }
+}
+
+/// Fold characters already in NFC: drop combining marks, lowercase, map Latin
+/// diacritics.
+fn fold_nfc_chars(characters: impl Iterator<Item = char>, folded: &mut String) {
+    for character in characters {
+        if character.is_ascii() {
+            folded.push(character.to_ascii_lowercase());
+            continue;
+        }
         if is_combining_mark(character) {
             continue;
         }
@@ -175,7 +209,6 @@ fn fold_token(token: &str) -> String {
         };
         folded.push(mapped);
     }
-    folded
 }
 
 /// Count one decomposed term's occurrences in a passage.
