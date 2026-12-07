@@ -1252,9 +1252,9 @@ fn rebase_rel_path(old: &str, from: &str, to: &str) -> Option<String> {
 /// Whether the ingress gate takes this path (SPEC-0007-R40).
 fn path_accepted(inner: &Arc<Inner>, rel_path: &RelPath) -> bool {
     match super::ingress::class_of_rel_path(rel_path.as_str()) {
-        None => false,
+        None | Some(super::ingress::FileClass::Image) => false,
         Some(super::ingress::FileClass::Code) => inner.code_indexing.load(Ordering::Acquire),
-        Some(_) => true,
+        Some(super::ingress::FileClass::Document) => true,
     }
 }
 
@@ -1326,7 +1326,9 @@ fn accept_path(
         // Not accepted (SPEC-0007-R40): no job, no file row, no filename entry.
         return Ok(());
     };
-    if class == super::ingress::FileClass::Code && !inner.code_indexing.load(Ordering::Acquire) {
+    if (class == super::ingress::FileClass::Code && !inner.code_indexing.load(Ordering::Acquire))
+        || class == super::ingress::FileClass::Image
+    {
         return Ok(());
     }
     let path = absolute_path(&root.path, rel_path.as_str());
@@ -1468,7 +1470,9 @@ fn walk_root(
             .filter_map(|path| {
                 let rel_path = rel_path_of(&root_path, path);
                 let class = super::ingress::class_of_rel_path(rel_path.as_str())?;
-                if class == super::ingress::FileClass::Code && !code_indexing {
+                if (class == super::ingress::FileClass::Code && !code_indexing)
+                    || class == super::ingress::FileClass::Image
+                {
                     return None;
                 }
                 let metadata = std::fs::metadata(path).ok()?;

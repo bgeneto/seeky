@@ -962,7 +962,9 @@ fn walk_worker(
                     let Some(class) = super::ingress::class_of_rel_path(relative.as_str()) else {
                         continue;
                     };
-                    if class == super::ingress::FileClass::Code && !code_indexing {
+                    if (class == super::ingress::FileClass::Code && !code_indexing)
+                        || class == super::ingress::FileClass::Image
+                    {
                         continue;
                     }
                     let Ok(metadata) = entry.metadata() else {
