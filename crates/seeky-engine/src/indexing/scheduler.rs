@@ -350,6 +350,8 @@ struct Inner {
     /// Live `index.code_indexing` flag (ADR-0024). Shared with reconcile so a
     /// settings change is visible to the next accept and the next walk.
     code_indexing: Arc<AtomicBool>,
+    /// Live `index.image_ocr` flag (ADR-0078). Kept in sync with reconcile.
+    image_ocr: AtomicBool,
     committed_status: Mutex<Option<CommittedStatus>>,
     reconcile: Arc<super::ReconcileCoordinator>,
     /// The idle embedding-cache sweep's cadence (SPEC-0007-R51).
@@ -442,6 +444,7 @@ impl Scheduler {
             stall: Mutex::new(crate::generations::StallMonitor::default()),
             diagnostics: Mutex::new(LaneDiagnostics::default()),
             code_indexing,
+            image_ocr: AtomicBool::new(false),
             committed_status: Mutex::new(None),
             reconcile,
             cache_sweep: Mutex::new(CacheSweepState::default()),
@@ -648,6 +651,18 @@ impl Scheduler {
     #[must_use]
     pub(crate) fn code_indexing(&self) -> bool {
         self.inner.code_indexing.load(Ordering::Acquire)
+    }
+
+    /// Publish the standalone image OCR setting (SPEC-0008-R33, ADR-0078).
+    pub(crate) fn set_image_ocr(&self, enabled: bool) {
+        self.inner.image_ocr.store(enabled, Ordering::Release);
+        self.inner.reconcile.set_image_ocr(enabled);
+    }
+
+    /// The standalone image OCR setting the scheduler is enforcing.
+    #[must_use]
+    pub(crate) fn image_ocr(&self) -> bool {
+        self.inner.image_ocr.load(Ordering::Acquire)
     }
 
     /// Submit one change; the watcher's only call (SPEC-0007 §4.2).
@@ -1252,8 +1267,9 @@ fn rebase_rel_path(old: &str, from: &str, to: &str) -> Option<String> {
 /// Whether the ingress gate takes this path (SPEC-0007-R40).
 fn path_accepted(inner: &Arc<Inner>, rel_path: &RelPath) -> bool {
     match super::ingress::class_of_rel_path(rel_path.as_str()) {
-        None | Some(super::ingress::FileClass::Image) => false,
+        None => false,
         Some(super::ingress::FileClass::Code) => inner.code_indexing.load(Ordering::Acquire),
+        Some(super::ingress::FileClass::Image) => inner.image_ocr.load(Ordering::Acquire),
         Some(super::ingress::FileClass::Document) => true,
     }
 }
@@ -1327,7 +1343,7 @@ fn accept_path(
         return Ok(());
     };
     if (class == super::ingress::FileClass::Code && !inner.code_indexing.load(Ordering::Acquire))
-        || class == super::ingress::FileClass::Image
+        || (class == super::ingress::FileClass::Image && !inner.image_ocr.load(Ordering::Acquire))
     {
         return Ok(());
     }
@@ -1459,6 +1475,7 @@ fn walk_root(
 ) -> Result<(), IndexerError> {
     let root_path = PathBuf::from(&root.path);
     let code_indexing = inner.code_indexing.load(Ordering::Acquire);
+    let image_ocr = inner.image_ocr.load(Ordering::Acquire);
     let files = crate::indexer::scan_root(&root_path);
     tracker.scanned(files.len());
     for paths in files.chunks(128) {
@@ -1471,7 +1488,7 @@ fn walk_root(
                 let rel_path = rel_path_of(&root_path, path);
                 let class = super::ingress::class_of_rel_path(rel_path.as_str())?;
                 if (class == super::ingress::FileClass::Code && !code_indexing)
-                    || class == super::ingress::FileClass::Image
+                    || (class == super::ingress::FileClass::Image && !image_ocr)
                 {
                     return None;
                 }

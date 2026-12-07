@@ -64,9 +64,9 @@ fn flag_setting(enabled: bool) -> &'static str {
     if enabled { "1" } else { "0" }
 }
 
-/// Enqueue source files already under the roots at background priority
-/// (SPEC-0008-R6, SPEC-0007 band 4). Documents are left alone.
-fn enqueue_existing_source_files(state: &Inner) -> Result<()> {
+/// Enqueue files of one opt-in class already under the roots at background
+/// priority (SPEC-0008-R6/R33, SPEC-0007 band 4). Other classes are left alone.
+fn enqueue_existing_class_files(state: &Inner, target: crate::indexing::FileClass) -> Result<()> {
     let roots = state.store.read()?.list_roots()?;
     let now = crate::indexing::now_ms();
     for root in roots {
@@ -83,9 +83,7 @@ fn enqueue_existing_source_files(state: &Inner) -> Result<()> {
             if !rel_path.is_safe_root_relative() {
                 continue;
             }
-            if crate::indexing::class_of_rel_path(rel_path.as_str())
-                != Some(crate::indexing::FileClass::Code)
-            {
+            if crate::indexing::class_of_rel_path(rel_path.as_str()) != Some(target) {
                 continue;
             }
             let Ok(metadata) = std::fs::metadata(&path) else {
@@ -111,6 +109,18 @@ fn enqueue_existing_source_files(state: &Inner) -> Result<()> {
             .wait()?;
     }
     Ok(())
+}
+
+/// Enqueue source files already under the roots at background priority
+/// (SPEC-0008-R6, SPEC-0007 band 4). Documents are left alone.
+fn enqueue_existing_source_files(state: &Inner) -> Result<()> {
+    enqueue_existing_class_files(state, crate::indexing::FileClass::Code)
+}
+
+/// Enqueue standalone image files already under the roots at background
+/// priority (SPEC-0008-R33, ADR-0078). Documents and code are left alone.
+fn enqueue_existing_image_files(state: &Inner) -> Result<()> {
+    enqueue_existing_class_files(state, crate::indexing::FileClass::Image)
 }
 
 /// One source file's background jobs: the fast lane, and the semantic lane
@@ -146,8 +156,8 @@ fn code_jobs(
     jobs
 }
 
-/// Remove every source-file entry. Documents stay (SPEC-0008-R6).
-fn remove_source_entries(state: &Inner) -> Result<()> {
+/// Remove every entry of one opt-in file class. Other classes stay.
+fn remove_class_entries(state: &Inner, target: crate::indexing::FileClass) -> Result<()> {
     let roots = state.store.read()?.list_roots()?;
     for root in roots {
         let root_path = PathBuf::from(&root.path);
@@ -155,9 +165,7 @@ fn remove_source_entries(state: &Inner) -> Result<()> {
         {
             let snapshot = state.store.read()?;
             for file in snapshot.reconcile_files(&root.id)? {
-                if crate::indexing::class_of_rel_path(&file.rel_path)
-                    == Some(crate::indexing::FileClass::Code)
-                {
+                if crate::indexing::class_of_rel_path(&file.rel_path) == Some(target) {
                     rel_paths.push(file.rel_path);
                 }
             }
@@ -167,9 +175,7 @@ fn remove_source_entries(state: &Inner) -> Result<()> {
             if !rel_path.is_safe_root_relative() {
                 continue;
             }
-            if crate::indexing::class_of_rel_path(rel_path.as_str())
-                == Some(crate::indexing::FileClass::Code)
-            {
+            if crate::indexing::class_of_rel_path(rel_path.as_str()) == Some(target) {
                 rel_paths.push(rel_path.as_str().to_owned());
             }
         }
@@ -187,6 +193,16 @@ fn remove_source_entries(state: &Inner) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Remove every source-file entry. Documents stay (SPEC-0008-R6).
+fn remove_source_entries(state: &Inner) -> Result<()> {
+    remove_class_entries(state, crate::indexing::FileClass::Code)
+}
+
+/// Remove every standalone image entry. Documents and code stay (SPEC-0008-R33, ADR-0078).
+fn remove_image_entries(state: &Inner) -> Result<()> {
+    remove_class_entries(state, crate::indexing::FileClass::Image)
 }
 
 fn map_search_error(error: seeky_search::Error) -> EngineError {
@@ -2380,6 +2396,7 @@ impl Engine {
             roots,
             start_paused,
             code_indexing,
+            image_ocr,
             reranking_enabled,
             ocr_enabled,
         ) = {
@@ -2401,6 +2418,10 @@ impl Engine {
             let code_indexing = snapshot
                 .get_setting("index.code_indexing")?
                 .is_some_and(|value| value == "1" || value == "true");
+            // ADR-0078: standalone image OCR is opt-in (off by default).
+            let image_ocr = snapshot
+                .get_setting("index.image_ocr")?
+                .is_some_and(|value| value == "1" || value == "true");
             // WP-4.8 / U5 (D-0177): progressive reranking is opt-in (off by default).
             let reranking_enabled = snapshot
                 .get_setting("search.reranking_enabled")?
@@ -2416,6 +2437,7 @@ impl Engine {
                 roots,
                 start_paused,
                 code_indexing,
+                image_ocr,
                 reranking_enabled,
                 ocr_enabled,
             )
@@ -2629,6 +2651,7 @@ impl Engine {
             Arc::new(crate::extraction::ProcessMemory),
             reconcile,
         ));
+        scheduler.set_image_ocr(image_ocr);
         let control = IndexControl::new(scheduler.clone(), governor, store.clone());
         let inner = Arc::new(Inner {
             store,
@@ -3755,6 +3778,39 @@ impl Engine {
             enqueue_existing_source_files(&self.inner)?;
         } else {
             remove_source_entries(&self.inner)?;
+        }
+        Ok(enabled)
+    }
+
+    /// The standalone image OCR setting (SPEC-0008-R33, ADR-0078). Off by default.
+    #[must_use]
+    pub fn image_ocr(&self) -> bool {
+        self.inner.scheduler.image_ocr()
+    }
+
+    /// Persist `index.image_ocr` and apply it (SPEC-0008-R33, ADR-0078).
+    ///
+    /// Turning it on enqueues existing standalone image files at background
+    /// priority (SPEC-0007 band 4). Turning it off removes their entries and
+    /// leaves documents and source code in place.
+    ///
+    /// # Errors
+    ///
+    /// A typed store or indexing failure.
+    pub fn set_image_ocr(&self, enabled: bool) -> Result<bool> {
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::Settings(vec![(
+                "index.image_ocr".to_owned(),
+                flag_setting(enabled).to_owned(),
+            )]))?
+            .wait()?;
+        self.inner.scheduler.set_image_ocr(enabled);
+        if enabled {
+            enqueue_existing_image_files(&self.inner)?;
+        } else {
+            remove_image_entries(&self.inner)?;
         }
         Ok(enabled)
     }
