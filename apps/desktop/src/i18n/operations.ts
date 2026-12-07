@@ -13,6 +13,8 @@ export const OPERATION_ERROR_KEYS = {
   probeBackend: "errors.settings.probeBackend",
   loadPreview: "errors.preview.load",
   openFile: "errors.preview.open",
+  copyFile: "errors.preview.copyFile",
+  copyText: "errors.preview.copyText",
 } as const satisfies Record<string, MessageKey>;
 
 export type Operation = keyof typeof OPERATION_ERROR_KEYS;

@@ -155,6 +155,8 @@ describe("operation errors and dynamic diagnostics (SPEC-0014 R8)", () => {
       probeBackend: "errors.settings.probeBackend",
       loadPreview: "errors.preview.load",
       openFile: "errors.preview.open",
+      copyFile: "errors.preview.copyFile",
+      copyText: "errors.preview.copyText",
     };
     assert.deepEqual(OPERATION_ERROR_KEYS, expected);
     for (const key of Object.values(expected)) {

@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S2.2`: add `ContextMenu.tsx`, icon paths in `Icon.tsx`, theme-compliant CSS in `App.css`, and `en`/`pt` i18n keys + `operations.ts` error keys.
+- **Next:** `S3.1`: wire row right-click in `SearchView.tsx`, action handlers + toast feedback + non-editable `contextmenu` suppression in `App.tsx`, and add component tests in `apps/desktop/tests/unit/search-context-menu-ui.test.tsx`.
 - **Work in progress:** none
 - **Verify before continuing:** `npm --prefix apps/desktop run test:unit`
 - **Notes for the next agent:** Before branching or committing, note that the local checkout had unrelated uncommitted folder-removal changes in `apps/desktop/src/indexing/*` and `App.tsx`/`App.css`; ensure a clean base or worktree before starting implementation.
@@ -73,14 +73,14 @@ Goal: replace the default WebView context menu on non-editable surfaces with a n
 ### Wave 2 — Pure context menu model, component, styling, and i18n
 
 - [x] S2.1 Add pure module `apps/desktop/src/search/contextMenu.ts` (menu item construction for `ResultRow`, viewport edge clamping, keyboard index movement, and editable/selection target check for default-menu suppression) and unit tests in `apps/desktop/tests/unit/search-context-menu.test.ts`.
-- [~] S2.2 Add `apps/desktop/src/components/ContextMenu.tsx`, required icon glyphs (`copy`, `externalLink`, `fileText`, `clipboard`) in `Icon.tsx`, light/dark styles in `App.css`, and `en`/`pt` catalog keys + operation error keys in `en.json`, `pt.json`, and `operations.ts`. — antigravity, 2026-12-07
+- [x] S2.2 Add `apps/desktop/src/components/ContextMenu.tsx`, required icon glyphs (`copy`, `externalLink`, `fileText`, `clipboard`) in `Icon.tsx`, light/dark styles in `App.css`, and `en`/`pt` catalog keys + operation error keys in `en.json`, `pt.json`, and `operations.ts`.
 
 **Acceptance:** Menu items match the agreed list (omitting `Copy snippet` when snippet is blank), menu coordinates stay inside the viewport, `ArrowUp`/`ArrowDown`/`Home`/`End`/`Enter`/`Escape` behave per WAI-ARIA menu pattern, `en`/`pt` catalogs have parity, and `theme:check` passes.
 **Tests:** `builds_all_menu_items_when_snippet_is_present`, `omits_copy_snippet_when_snippet_is_blank`, `clamps_menu_position_within_viewport`, `moves_active_index_across_enabled_items_with_wrap`, `allows_native_context_menu_on_inputs_and_text_selections_only`.
 
 ### Wave 3 — SearchView & App integration, verification, and docs
 
-- [ ] S3.1 Wire `onContextMenu` on search result rows in `SearchView.tsx` (selecting the right-clicked row and opening `ContextMenu`), connect Open / Show in folder / Copy file / Copy path / Copy file name / Copy snippet handlers with toast confirmations and error handling in `App.tsx`, add global non-editable `contextmenu` suppression, and add component tests in `apps/desktop/tests/unit/search-context-menu-ui.test.tsx`.
+- [~] S3.1 Wire `onContextMenu` on search result rows in `SearchView.tsx` (selecting the right-clicked row and opening `ContextMenu`), connect Open / Show in folder / Copy file / Copy path / Copy file name / Copy snippet handlers with toast confirmations and error handling in `App.tsx`, add global non-editable `contextmenu` suppression, and add component tests in `apps/desktop/tests/unit/search-context-menu-ui.test.tsx`. — antigravity, 2026-12-07
 - [ ] S3.2 Update `CHANGELOG.md` (`Unreleased`), queue the manual two-theme × two-locale + OS paste verification in `docs/plans/maintainer-queue.md`, and run the full green verification suite.
 
 **Acceptance:** Right-clicking any search result row opens Seeky's custom menu instead of the browser menu, selects that row, executes every action with appropriate toast/error feedback, and right-clicking blank app chrome never shows the WebView default menu while inputs and selected preview text keep native copy/paste.
@@ -129,3 +129,4 @@ Compatibility: additive only. No existing Tauri command, event, persisted settin
 - 2026-12-07 — antigravity — completed S1.1 (target-gated OS file clipboard module + tests + clippy clean); claimed S1.2.
 - 2026-12-07 — antigravity — completed S1.2 (`copy_document_file` Tauri command + `FileClipboardActions` seam + `desktop.ts` API + 91 Rust tests + 520 frontend tests); Wave 1 green; claimed S2.1.
 - 2026-12-07 — antigravity — completed S2.1 (`search/contextMenu.ts` pure model + 6 unit tests); claimed S2.2.
+- 2026-12-07 — antigravity — completed S2.2 (`ContextMenu.tsx`, `Icon.tsx` glyphs, light/dark `App.css`, `en`/`pt` catalogs, `operations.ts`); Wave 2 green; claimed S3.1.
