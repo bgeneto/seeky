@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S5.1: expose `get_image_ocr` and `set_image_ocr` Tauri commands in `apps/desktop/src-tauri` and TypeScript wrappers in `apps/desktop/src/api/desktop.ts`.
+- **Next:** S5.2: add the opt-in "Index text in images (OCR)" toggle in Desktop Settings (`apps/desktop/src/settings/`), `en`/`pt` i18n strings, frontend unit tests, `CHANGELOG.md`, and manual desktop check in `docs/plans/maintainer-queue.md`.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-engine --test standalone_image_ocr && python tools/spec-tests/spec_tests.py --check`
-- **Notes for the next agent:** Wave 4 is complete and `SPEC-0008-R33` + `SPEC-0009-R38` are `Implemented`. Only Wave 5 (Tauri commands, Settings UI toggle, i18n, changelog, maintainer queue) remains.
+- **Verify before continuing:** `cd apps/desktop && npm run build && npm run test:unit`
+- **Notes for the next agent:** Tauri commands `get_image_ocr`/`set_image_ocr` and `desktop.ts` wrappers are wired and tested. Flip `SPEC-0014-R99` to `Implemented (ADR-0078)` in S5.2.
 
 ## Context and goal
 
@@ -116,7 +116,7 @@ Seeky already runs local CPU-first PP-OCRv6 transcription on scanned PDF pages (
 
 ### Wave 5 — Desktop Settings UI, i18n, and manual check queue
 
-- [ ] S5.1 Expose `get_image_ocr` and `set_image_ocr` Tauri commands in `apps/desktop/src-tauri` and add typed wrappers in `apps/desktop/src/api/desktop.ts`.
+- [x] S5.1 Expose `get_image_ocr` and `set_image_ocr` Tauri commands in `apps/desktop/src-tauri` and add typed wrappers in `apps/desktop/src/api/desktop.ts`.
 - [ ] S5.2 Add the opt-in image OCR toggle in Desktop Settings (`apps/desktop/src/settings/`), add `en` and `pt` i18n catalog entries, add frontend unit tests, update `CHANGELOG.md`, and add the manual desktop check (both themes × en/pt) to `docs/plans/maintainer-queue.md`.
 
 **Acceptance:** Settings displays the off-by-default image OCR toggle in English and Portuguese across light and dark themes; toggling invokes `set_image_ocr` and updates UI state cleanly; `npm run build`, `npm run format:check`, `npm run theme:check`, `npm run i18n:check`, and `npm run test:unit` all pass.
@@ -181,3 +181,4 @@ Seeky already runs local CPU-first PP-OCRv6 transcription on scanned PDF pages (
 - 2026-12-07 — Antigravity — S3.2: implemented `ImagePages`, `DocumentRasterizers`, and standalone-image relevance filter in `OcrPass`; marked `SPEC-0009-R38` Implemented. Wave 3 complete. Next: S4.1.
 - 2026-12-07 — Antigravity — S4.1: wired `index.image_ocr` (default off) through reconcile, scheduler, and `Engine::image_ocr()`/`set_image_ocr(bool)`. Next: S4.2.
 - 2026-12-07 — Antigravity — S4.2: added end-to-end `standalone_image_ocr` integration tests; marked `SPEC-0008-R33` Implemented. Wave 4 complete. Next: S5.1.
+- 2026-12-07 — Antigravity — S5.1: exposed `get_image_ocr`/`set_image_ocr` Tauri commands and TypeScript API wrappers. Next: S5.2.

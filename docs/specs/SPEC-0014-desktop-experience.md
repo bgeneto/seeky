@@ -997,6 +997,7 @@ provider-selection, or path logic (ADR-0015, SPEC-0002-R46).
 | `benchmark_providers` | v2 **projection** | `ProviderBenchmarkReport`, `Engine::benchmark_providers()` (SPEC-0012-R4, R5) | WP-7.6 / WP-7.12 |
 | `reveal_document` | v2, shell-owned (addendum) | ADR-0006 pattern (§5.10) | WP-7.7 |
 | `get_file_type_icon` | v0.10, shell-owned; takes an extension, never a path; projects no engine type | this spec, §4.18 (R88–R89) | WP-7.13 |
+| `get_image_ocr`, `set_image_ocr` | ADR-0078 | `Engine::image_ocr()` / `Engine::set_image_ocr(bool)` (SPEC-0008-R33) | Settings (R99) |
 
 Two commands are declared by [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §5.1 rather
 than by this spec, and are listed here only so the inventory matches the typed

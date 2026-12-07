@@ -489,6 +489,25 @@ pub(crate) async fn set_code_indexing(
     .await
 }
 
+/// SPEC-0014-R99 (ADR-0078): the engine's `index.image_ocr` value. Off by default.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn get_image_ocr(state: State<'_, Engine>) -> bool {
+    state.image_ocr()
+}
+
+/// SPEC-0014-R99, SPEC-0008-R33 (ADR-0078): persist `index.image_ocr` and enqueue or remove.
+#[tauri::command]
+pub(crate) async fn set_image_ocr(state: State<'_, Engine>, enabled: bool) -> Result<bool, String> {
+    let engine = state.inner().clone();
+    run_settings_change("set_image_ocr", move || {
+        engine
+            .set_image_ocr(enabled)
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
 /// WP-4.8 / U5 (D-0177): the engine's `search.reranking_enabled` value. Off by default.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
