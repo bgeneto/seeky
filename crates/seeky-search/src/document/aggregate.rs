@@ -1120,7 +1120,7 @@ mod tests {
             group("a", vec![candidate(2, "a", 0.5)]),
             group("c", vec![candidate(3, "c", 0.9)]),
         ];
-        order_by_best_passage(&mut documents);
+        order_by_best_passage_scoped(&mut documents, None);
         let order: Vec<&str> = documents
             .iter()
             .map(|document| document.doc_id.as_str())

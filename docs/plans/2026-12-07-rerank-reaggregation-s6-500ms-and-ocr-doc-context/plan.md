@@ -1,7 +1,7 @@
 # Rerank Reaggregation Fix, S6 500 ms Budget, OCR `doc_context`, and `token_budget` Bake-Off
 
-- **Status:** in progress
-- **Owner:** antigravity
+- **Status:** done
+- **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-07
 - **Updated:** 2026-12-07
 - **Branch:** `plan/2026-12-07-rerank-reaggregation-s6-500ms-and-ocr-doc-context`
@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S5.1`: flip amended spec requirements (`SPEC-0006-R56`, `SPEC-0007-R60`, `SPEC-0010-R49`, `SPEC-0010-R69`) to `Implemented`, run full §5 green suite, add `CHANGELOG.md` entry, queue live desktop check, and mark plan `done`.
+- **Next:** none — all waves (`S1.1`–`S5.1`) are complete and verified on `plan/2026-12-07-rerank-reaggregation-s6-500ms-and-ocr-doc-context`. Ready for PR merge.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
@@ -225,7 +225,7 @@ Let $D$ be the pre-diversity document list from Hybrid aggregation (ordered by H
 
 ### Wave 5 — Spec Alignment, Full Verification, and Closeout
 
-- [ ] S5.1 Flip amended spec requirements (`SPEC-0006-R56`, `SPEC-0007-R60`, `SPEC-0009-R21`, `SPEC-0010-R49`, `SPEC-0010-R69`) to `Implemented`, run full §5 green suite (including `cargo clippy --workspace --all-targets -- -D warnings`, `--features hw-tests`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, and desktop checks), add `CHANGELOG.md` entry under `Unreleased`, queue live desktop manual check in `docs/plans/maintainer-queue.md`, and mark this plan `done`.
+- [x] S5.1 Flip amended spec requirements (`SPEC-0006-R56`, `SPEC-0007-R60`, `SPEC-0009-R21`, `SPEC-0010-R49`, `SPEC-0010-R69`) to `Implemented`, run full §5 green suite (including `cargo clippy --workspace --all-targets -- -D warnings`, `--features hw-tests`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, and desktop checks), add `CHANGELOG.md` entry under `Unreleased`, queue live desktop manual check in `docs/plans/maintainer-queue.md`, and mark this plan `done`.
 
 **Acceptance:** Every §5 hardware-free check passes green, all spec-named tests exist and pass, `CHANGELOG.md` and `maintainer-queue.md` are updated (on merge per §4.6), and the plan status is `done`.
 **Tests:** Full workspace test suite + `spec_tests.py --check` + `plan_status.py --check`.
@@ -310,3 +310,4 @@ Let $D$ be the pre-diversity document list from Hybrid aggregation (ordered by H
 - 2026-12-07 — antigravity — `S3.1` done (`CommitOcr` computes/persists/merges `files.doc_context` with `pt`/`en` disambiguation and enriches ordinal-0 FTS5; 11/11 `ocr_provenance` + `ocr_commit_disambiguates_portuguese_dates_for_doc_context` green). Next: `S3.2`.
 - 2026-12-07 — antigravity — `S3.2` done (one-shot idempotent `WriteCommand::BackfillOcrDocContext` via `store_meta`, background startup trigger per D1, 13/13 `ocr_provenance` + 6/6 `search_ranked` green; Wave 3 complete). Next: `S4.1`.
 - 2026-12-07 — antigravity — `S4.1` & `S4.2` done (CPU-only `seeky-bench` bake-off committed; `rerank.token_budget = 512` clears S6 ≤ 500 ms at 7.48 ms warm p95 / 162.39 ms uncached max and beats 192 by +1.56 nDCG@10 on `sdc-smoke`; adopted in `RerankConfig::default()`, ADR-0081, SPEC-0010 §4.2; Wave 4 complete). Next: `S5.1`.
+- 2026-12-07 — antigravity — `S5.1` done (all specs flipped to `Implemented`, full §5 green suite passed, plan closed as `done`).

@@ -1050,7 +1050,7 @@ impl ReadSnapshot {
     /// OCR files with `files.doc_context IS NULL` and their stored OCR texts (ADR-0081).
     pub fn ocr_files_missing_doc_context(
         &self,
-    ) -> Result<Vec<(FileId, String, String, Vec<String>)>> {
+    ) -> Result<Vec<crate::ocr::OcrDocContextBackfillItem>> {
         self.with(crate::ocr::files_missing_doc_context)
     }
 

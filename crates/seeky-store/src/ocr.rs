@@ -508,11 +508,14 @@ pub(crate) fn doc_context_backfill_needed(conn: &Connection) -> Result<bool> {
     Ok(value.as_deref() != Some("1"))
 }
 
+/// One OCR file pending `files.doc_context` backfill: `(file_id, root_id, rel_path, ocr_texts)`.
+pub type OcrDocContextBackfillItem = (seeky_core::FileId, String, String, Vec<String>);
+
 /// OCR-transcribed files with `files.doc_context IS NULL`, together with their
 /// decompressed `source = 'ocr'` passage texts in ordinal order.
 pub(crate) fn files_missing_doc_context(
     conn: &Connection,
-) -> Result<Vec<(seeky_core::FileId, String, String, Vec<String>)>> {
+) -> Result<Vec<OcrDocContextBackfillItem>> {
     let mut statement = conn
         .prepare(
             "SELECT f.id, f.root_id, f.rel_path, p.text_zstd
