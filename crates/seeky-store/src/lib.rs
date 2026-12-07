@@ -663,6 +663,20 @@ impl Store {
                 apply_pragmas(&connection)?;
                 schema_state = schema::SchemaState::Current;
             }
+            schema::SchemaState::Older(version) if version == schema::COMPACT_STORAGE_SCHEMA => {
+                // ADR-0077 / SPEC-0006-R56: forward-migrate v11 -> v12 in place
+                // without quarantining or dropping user index rows.
+                schema::migrate_v11_to_v12(&mut connection)?;
+                apply_pragmas(&connection)?;
+                schema_state = schema::SchemaState::Current;
+                tracing::info!(
+                    target: "seeky::startup",
+                    step = "store.schema_migrated",
+                    from_version = version,
+                    to_version = schema::LATEST_SCHEMA,
+                    "store migrated in place"
+                );
+            }
             schema::SchemaState::Older(version) => {
                 // ADR-0066 decision 1 as amended by the storage plan's D4: no
                 // public release exists below v11 and the index is rebuildable,

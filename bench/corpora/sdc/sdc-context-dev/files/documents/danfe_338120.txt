@@ -1,0 +1,7 @@
+DANFE - DOCUMENTO AUXILIAR DA NOTA FISCAL ELETRONICA
+Emitente: CASA ELETRO MAGAZINES S.A. - CNPJ 00.912.345/0001-88
+NF-e No. 000.338.120   Data Emissao: 04/07/2025
+
+Item 01: Refrigerador Frost Free Duplex Inox 410L 220V
+Qtd: 1 UN   Valor Total dos Produtos: R$ 3.490,00   Frete: R$ 89,00
+Valor Total da Nota: R$ 3.579,00

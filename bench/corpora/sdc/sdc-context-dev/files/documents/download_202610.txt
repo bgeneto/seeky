@@ -1,0 +1,13 @@
+SOLARGRID REGIONAL DISTRIBUICAO - CNPJ 00.303.404/0001-33
+NOTA FISCAL DE CONSUMO ELETRICO - SERIE 004
+Codigo do Cliente: 9081273   Mes/Ano Ref: 10/2026   Vencimento: 18/11/2026
+
+Leitura Anterior 02/10/2026: 29810
+Leitura Atual 01/11/2026: 30205
+Consumo Medido: 395 kWh
+Valor Consumo + Encargos Setoriais: R$ 318,60
+Iluminacao Publica: R$ 26,10
+Valor Total: R$ 344,70
+
+83650000003-2 44700048303-5 90812731026-1 20261118990-4
+Consulte historico de consumo dos ultimos 12 meses no portal do consumidor.

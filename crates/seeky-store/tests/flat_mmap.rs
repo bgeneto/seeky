@@ -382,6 +382,7 @@ fn flat_int8_mmap_rebuild_streams_20k_vectors() -> Result<(), Box<dyn std::error
                 modified_ns: 0,
                 file_key: None,
                 language: Some("en".into()),
+                doc_context: None,
                 content: content.into(),
             },
             passages,

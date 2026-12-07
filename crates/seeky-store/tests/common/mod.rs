@@ -92,6 +92,7 @@ pub fn file_record(root_id: &str, path: &Path, title: &str, content: &str) -> Fi
         modified_ns: 1_700_000_000_000_000_000,
         file_key: None,
         language: None,
+        doc_context: None,
         content: content.to_string(),
     }
 }

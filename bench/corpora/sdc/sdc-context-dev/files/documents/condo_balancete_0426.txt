@@ -1,0 +1,9 @@
+CONDOMINIO PARQUE DAS FLORES - RATEIO 04/2026
+RUBRICA | TOTAL_CONDOMINIO | FRACAO_APTO_402
+Folha de Pagamento Portaria | 18400.00 | 368.00
+Energia Areas Comuns | 3200.00 | 64.00
+Manutencao Elevadores | 2900.00 | 58.00
+Agua e Esgoto Coletivo | 4100.00 | 82.00
+Fundo de Reserva 10% | 2860.00 | 57.20
+Seguro Predial Parcela | 1550.00 | 31.00
+Limpeza e Jardinagem | 6240.00 | 124.80

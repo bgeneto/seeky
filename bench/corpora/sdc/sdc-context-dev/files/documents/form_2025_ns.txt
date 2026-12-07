@@ -1,0 +1,9 @@
+FORM W-2 WAGE AND TAX STATEMENT - TAX YEAR 2025
+Employer: Northstar Labs Inc.   EIN: 00-9182736
+Employee: Daniel Brooks   SSN: XXX-XX-4921
+
+Box 1 Wages, tips, other compensation: $138,400.00
+Box 2 Federal income tax withheld: $24,912.00
+Box 3 Social security wages: $138,400.00   Box 4 SS tax withheld: $8,580.80
+Box 5 Medicare wages: $138,400.00   Box 6 Medicare tax withheld: $2,006.80
+Box 16 State wages (WA): $138,400.00

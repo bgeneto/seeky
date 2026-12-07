@@ -1,0 +1,6 @@
+PREFEITURA MUNICIPAL DE CAMPINAS - NOTA FISCAL DE SERVICOS ELETRONICA (NFS-e)
+Numero: 2025/0008412   Data Emissao: 29/08/2025
+Prestador: CLINICA ODONTO VIDA INTEGRADA LTDA
+Tomador: Gabriel Nogueira Teles
+Discriminacao: Servicos odontologicos - profilaxia e restauracao em resina composta.
+Valor dos Servicos: R$ 620,00   ISS (2%): R$ 12,40

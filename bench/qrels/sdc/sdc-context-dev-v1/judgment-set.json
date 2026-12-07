@@ -1,0 +1,25 @@
+{
+  "compatible_corpus_hashes": [
+    "79eb51bcdc7f59d23d25a98edb19f4d69859d2747437e394fc28f776e60a1093"
+  ],
+  "file_sha256": {
+    "pools.dev.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "qrels.dev.documents.jsonl": "ff9218670cea99f0f8547c51efb7f7e16eaf42ef42eef967a5851f00919f9795",
+    "qrels.dev.passages.jsonl": "b8f9b2b46ed603cecaf605794023059eb6343b5efeff97d7a124b6956588dda6",
+    "queries.dev.jsonl": "b9fef772797be771ac5b25321547d264ff2d095cadbed63bfc7c09dca8249955"
+  },
+  "judgment_set_id": "sdc-context-dev-v1",
+  "query_counts": {
+    "dev": 48,
+    "test": 0
+  },
+  "query_file_sha256": {
+    "dev": "b9fef772797be771ac5b25321547d264ff2d095cadbed63bfc7c09dca8249955"
+  },
+  "schema_version": 1,
+  "split_seed": "sdc-context-dev-v1-split-v1",
+  "state": "frozen",
+  "supersedes": null,
+  "test_exposure": "not-applicable",
+  "test_pool_system_ids": []
+}

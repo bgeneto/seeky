@@ -1,0 +1,11 @@
+COOPERATIVA ATLANTICO DE CREDITO
+COMPROVANTE DE OPERACAO PIX
+Data: 28/08/2025 18:10:04
+Autenticacao: E00000202202508281810C773910FF
+
+Origem: Gabriel Nogueira Teles   Agencia 0001 Conta 12345-6
+Destino: CLINICA ODONTO VIDA INTEGRADA LTDA
+CNPJ: 00.777.888/0001-99
+Valor Transferido: R$ 620,00
+Mensagem: Profilaxia e restauracao molar
+Status: LIQUIDADO

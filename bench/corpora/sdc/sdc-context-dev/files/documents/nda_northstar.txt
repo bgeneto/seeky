@@ -1,0 +1,5 @@
+MUTUAL NON-DISCLOSURE AGREEMENT (NDA)
+Effective Date: 03/01/2025
+Parties: Northstar Labs Inc. and Daniel Brooks Consulting.
+Confidential Information includes source code, benchmark datasets, hardware schematics, and unreleased product roadmaps.
+Obligation Term: Three (3) years from disclosure date.

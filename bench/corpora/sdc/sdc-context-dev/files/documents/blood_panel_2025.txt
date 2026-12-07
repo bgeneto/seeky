@@ -1,0 +1,10 @@
+NORTHWEST CLINICAL LABS - COLLECTION DATE: 11/10/2025
+Patient: Daniel Brooks   Order #: NWL-559102
+
+ANALYTE | VALUE | UNITS | REFERENCE_RANGE
+Fasting Glucose | 94 | mg/dL | 70-99
+Total Cholesterol | 186 | mg/dL | <200
+LDL Cholesterol | 112 | mg/dL | <130
+HDL Cholesterol | 56 | mg/dL | >40
+Triglycerides | 92 | mg/dL | <150
+Vitamin D 25-OH | 38 | ng/mL | 30-100

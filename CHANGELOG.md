@@ -18,6 +18,10 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Added
+
+- Zero-model deterministic document context enrichment (`T1a`, [ADR-0077](docs/adr/0077-document-context-enrichment.md)): bilingual (`pt`/`en`) date normalization with due-date suppression, CSV/pipe table header-cell linearization, and barcode/boilerplate de-noising on passage 0 (`files.doc_context`, schema v12 in-place upgrade from v11), improving administrative/bill/table retrieval without extra models, downloads, or snippet leakage.
+
 ## 0.7.3 — 2026-12-06
 
 ### Added

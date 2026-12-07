@@ -1,0 +1,7 @@
+Department,Line_Item,Q2_Planned_USD,Q2_Actual_USD,Variance_USD
+Engineering,Cloud Compute Cluster,18500,19240,-740
+Engineering,CI Build Runners,4200,3980,220
+Security,Penetration Audit,12000,12000,0
+Operations,Support Tooling,3600,3450,150
+Product,Usability Lab Sessions,5000,4100,900
+Legal,Patent Filing Fees,8500,9100,-600
