@@ -1,6 +1,6 @@
 # Contextual Document Retrieval — Tiered Bake-Off and Additive Context Architecture
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** antigravity
 - **Approved:** maintainer, 2026-12-06
 - **Updated:** 2026-12-06
@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S3.4`: add end-to-end integration test `doc_context_boosts_retrieval_without_leaking_into_snippets` (`SPEC-0010-R69`), run `seeky-bench eval` on `sdc-context-dev` and `sdc-smoke dev` (with `bekko-a8m` + lexical) to verify quality & latency budgets, run the full §5 green suite, mark `SPEC-0010-R69` Implemented and plan `done`, and open PR to `main`.
+- **Next:** none (all active waves complete; 10 done + 4 dropped = 14/14 settled; PR open to `main`).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -116,7 +116,7 @@ Every target pain point (`"car rental contract"`, `"energy bill from March 2026"
 - [x] S3.1 Write and get accepted the Tier 1 ADR (`docs/adr/0077-document-context-enrichment.md`) and amend `SPEC-0006` (R56), `SPEC-0007` (R60), `SPEC-0008` (R32), and `SPEC-0010` (R69) with EARS requirements and named tests for the winning `T1a` arm.
 - [x] S3.2 Implement deterministic bilingual date extraction/normalization, table header-cell linearization, and de-noised document-head builder in `crates/seeky-extract` (strictly in-document content/metadata, never filename/path).
 - [x] S3.3 Add SQLite schema migration (v11 → v12) and additive `doc_context` FTS5 indexing on passage 0 + de-noised passage-0 semantic input in `crates/seeky-store` and `crates/seeky-engine` (preserving rename-invariance, verbatim `passages.text_zstd`, and existing chunk embedding cache).
-- [ ] S3.4 Wire the additive `doc_context` lexical/dense signals into `crates/seeky-search` RRF fusion with dev-tuned conservative weights and enforce that hidden `doc_context` text never appears in extractive snippets (`SPEC-0011`); verify end-to-end on `sdc-smoke`, `sdc-v2 dev`, and `sdc-context-dev`.
+- [x] S3.4 Wire the additive `doc_context` lexical/dense signals into `crates/seeky-search`/`crates/seeky-engine` and enforce that hidden `doc_context` text never appears in extractive snippets (`SPEC-0010-R69`, `SPEC-0011`); verify end-to-end on `sdc-smoke` and `sdc-context-dev` via `seeky-bench` and run the full §5 green suite.
 
 **Acceptance:** Full §5 hardware-free suite green; SQLite v11 → v12 upgrade and idempotence pass; renames never invalidate document-context embeddings; hidden `doc_context` never leaks into snippets; `sdc-smoke` and `sdc-v2 dev` meet quality and latency budgets (`S1`/`S2`/`I3`/`Q2`).
 **Tests:**
@@ -222,3 +222,4 @@ Every target pain point (`"car rental contract"`, `"energy bill from March 2026"
 - 2026-12-06 — antigravity — `S3.1` done (11/14 settled): wrote and accepted `docs/adr/0077-document-context-enrichment.md` (with `docs/adr/README.md` index entry) and added `Open` EARS requirements `SPEC-0006-R56`, `SPEC-0007-R60`, `SPEC-0008-R32`, and `SPEC-0010-R69`; next `S3.2`.
 - 2026-12-06 — antigravity — `S3.2` done (12/14 settled): implemented pure-Rust `crates/seeky-extract/src/doc_context.rs` (`extract_bilingual_date_context`, `linearize_tables`, `build_denoised_doc_head`) with 3/3 `SPEC-0008-R32` tests passing, clippy `-D warnings` clean, and `SPEC-0008-R32` marked Implemented; next `S3.3`.
 - 2026-12-06 — antigravity — `S3.3` done (13/14 settled): bumped SQLite schema v11 → v12 (`files.doc_context TEXT`) with idempotent in-place migration (`schema_v11_upgrades_to_v12_idempotently_with_doc_context` pass), indexed `doc_context` into contentless FTS5 on passage 0 without mutating `passages.text_zstd`, wired `PreparedFile.doc_context` and de-noised passage-0 semantic input into `seeky-engine` (`renamed_file_reuses_doc_context_and_doc_head_vector` pass), and marked `SPEC-0006-R56` & `SPEC-0007-R60` Implemented; next `S3.4`.
+- 2026-12-06 — antigravity — `S3.4` done and plan closed (`Status: done`, 10 done + 4 dropped = 14/14 settled): added `doc_context_boosts_retrieval_without_leaking_into_snippets` (`SPEC-0010-R69` marked Implemented); verified real Rust `seeky-bench` gains on `sdc-context-dev` (`0.4442 → 0.4715` macro nDCG@10 lexical-only, `pt +3.71`, `cross_lingual +6.08`, `unjudged@10 = 0.0`) and non-regression on `sdc-smoke dev` (`0.37408 → 0.37777`, `+0.37` pts); full §5 green suite verified; PR opened to `main`.

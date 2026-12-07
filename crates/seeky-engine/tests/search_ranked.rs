@@ -269,3 +269,84 @@ fn v1_config_snapshot_is_byte_identical() -> TestResult {
     engine.shutdown()?;
     Ok(())
 }
+
+/// SPEC-0010-R69 / ADR-0077: hidden `files.doc_context` indexed on passage 0
+/// boosts bilingual month-name queries against numeric dates (while suppressing
+/// due dates) and never leaks into returned extractive snippets.
+#[test]
+fn doc_context_boosts_retrieval_without_leaking_into_snippets() -> TestResult {
+    let test_dir = TestDir::new("doc-context-snippet-isolation")?;
+    let march_bill = "LUZNORTE DISTRIBUIDORA S.A.\n\
+                      FATURA ELETRONICA - GRUPO B RESIDENCIAL\n\
+                      Instalacao: 77102944   Referencia: 03/2026   Vencimento: 14/04/2026\n\
+                      Consumo Ativo kWh: 342   Total Fatura: R$ 279,29\n";
+    let oct_bill = "SOLARGRID REGIONAL DISTRIBUICAO\n\
+                    NOTA FISCAL DE CONSUMO ELETRICO\n\
+                    Mes/Ano Ref: 10/2026   Vencimento: 18/11/2026\n\
+                    Consumo Medido: 395 kWh   Valor Total: R$ 344,70\n";
+    let (engine, _corpus) = index_corpus(
+        &test_dir,
+        &[
+            ("scan_7419.txt", march_bill),
+            ("download_991.txt", oct_bill),
+        ],
+    )?;
+
+    // Portuguese month-name query matches the 03/2026 bill at rank #1.
+    let pt_res = engine.search_ranked(
+        &eval_request("fatura luznorte março 2026", 5),
+        &eval_options(),
+    )?;
+    assert!(
+        !pt_res.outcome.response.hits.is_empty(),
+        "PT query must match"
+    );
+    assert!(
+        pt_res.outcome.response.hits[0]
+            .path
+            .ends_with("scan_7419.txt"),
+        "expected March 2026 bill first, got {}",
+        pt_res.outcome.response.hits[0].path
+    );
+    // English month-name query also matches the 03/2026 bill at rank #1.
+    let en_res = engine.search_ranked(&eval_request("luznorte march 2026", 5), &eval_options())?;
+    assert!(
+        !en_res.outcome.response.hits.is_empty(),
+        "EN query must match"
+    );
+    assert!(
+        en_res.outcome.response.hits[0]
+            .path
+            .ends_with("scan_7419.txt"),
+        "expected March 2026 bill first for EN query, got {}",
+        en_res.outcome.response.hits[0].path
+    );
+    // Due date (14/04/2026) must NOT pollute April queries.
+    let apr_res = engine.search_ranked(&eval_request("abril", 5), &eval_options())?;
+    assert!(
+        apr_res.outcome.response.hits.is_empty(),
+        "due date 14/04/2026 must not match 'abril'"
+    );
+    // Hidden doc_context string must NEVER leak into user-visible snippets.
+    for hit in pt_res
+        .outcome
+        .response
+        .hits
+        .iter()
+        .chain(en_res.outcome.response.hits.iter())
+    {
+        assert!(
+            !hit.snippet.contains("2026-03"),
+            "hidden doc_context leaked into snippet: {}",
+            hit.snippet
+        );
+        assert!(
+            !hit.snippet.to_lowercase().contains("march"),
+            "hidden EN month leaked into PT bill snippet: {}",
+            hit.snippet
+        );
+    }
+
+    engine.shutdown()?;
+    Ok(())
+}

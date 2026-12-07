@@ -372,6 +372,17 @@ fn parse_csv_line(line: &str) -> Vec<String> {
     fields
 }
 
+fn looks_like_csv_header(headers: &[String]) -> bool {
+    headers.len() >= 3
+        && headers.iter().all(|header| {
+            let trimmed = header.trim();
+            !trimmed.is_empty()
+                && trimmed.chars().count() <= 32
+                && !trimmed.contains(['.', '!', '?'])
+                && trimmed.split_whitespace().count() <= 4
+        })
+}
+
 /// Linearize CSV or pipe-delimited tables into semantic `Header: Value` pairs.
 ///
 /// Leaves non-tabular prose lines unchanged.
@@ -385,11 +396,11 @@ pub fn linearize_tables(text: &str) -> String {
         return text.to_string();
     }
 
-    // Case A: Whole-document CSV (header + >=2 rows with matching >=3 column count).
+    // Case A: Whole-document CSV (concise header + >=2 rows with matching >=3 column count).
     if non_empty.len() >= 3 && non_empty[0].contains(',') && !non_empty[0].contains('|') {
         let headers = parse_csv_line(non_empty[0]);
         let col_count = headers.len();
-        if col_count >= 3 {
+        if looks_like_csv_header(&headers) {
             let sample_end = non_empty.len().min(6);
             let parsed_rows: Vec<Vec<String>> = non_empty[1..sample_end]
                 .iter()
@@ -592,6 +603,12 @@ mod tests {
                     Colesterol LDL | 124 | mg/dL | < 130\n";
         let lin_pipe = linearize_tables(pipe);
         assert!(lin_pipe.contains("EXAME: Colesterol LDL | RESULTADO: 124 | UNIDADE: mg/dL"));
+
+        // Prose paragraphs containing identical comma counts must NOT be misclassified as CSV.
+        let prose = "Paragrafo 0 descreve a renovacao contratual, orcamento anual aprovado, prazos de entrega.\n\
+                     Paragrafo 1 descreve a renovacao contratual, orcamento anual aprovado, prazos de entrega.\n\
+                     Paragrafo 2 descreve a renovacao contratual, orcamento anual aprovado, prazos de entrega.";
+        assert_eq!(linearize_tables(prose), prose);
     }
 
     // SPEC-0008-R32
