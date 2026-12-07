@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S2.1`: tighten `S6_RERANK_BUDGET_MS` from `1_500` to `500` in `crates/seeky-core/src/ranking.rs`, update affected tests, and add `s6_rerank_budget_default_is_500ms`.
+- **Next:** `S2.2`: implement prefix-isolated `Reaggregate`, reranked-only `p_max`/`p_topk` inside multi-passage docs, monotonic affine band stitching ($R > U$), and `document.score` hit collapse on the `Reranked` emission, with regression & property tests.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
@@ -167,7 +167,7 @@ Let $D$ be the pre-diversity document list from Hybrid aggregation (ordered by H
 
 ### Wave 2 — S6 500 ms Enforcement, Prefix-Isolated Reaggregation, and Prepended Reranker `doc_context`
 
-- [ ] S2.1 Tighten `S6_RERANK_BUDGET_MS` from `1_500` to `500` in `crates/seeky-core/src/ranking.rs`, update affected tests in `seeky-core` and `seeky-search`, and add unit test `s6_rerank_budget_default_is_500ms`.
+- [x] S2.1 Tighten `S6_RERANK_BUDGET_MS` from `1_500` to `500` in `crates/seeky-core/src/ranking.rs`, update affected tests in `seeky-core` and `seeky-search`, and add unit test `s6_rerank_budget_default_is_500ms`.
 - [ ] S2.2 Implement prefix-isolated `Reaggregate`, reranked-only `p_max`/`p_topk` inside multi-passage documents, monotonic affine band stitching ($R > U$), and `document.score` hit collapse for the `Reranked` emission in `crates/seeky-search/src/pipeline.rs` and `crates/seeky-search/src/document/aggregate.rs`. Write failing tests first.
 - [ ] S2.3 Prepend `doc_context` (instead of appending) to passage 0 for cross-encoder scoring in `crates/seeky-search/src/pipeline.rs` while leaving `context.text` verbatim for snippets. Write failing tests first.
 
@@ -304,3 +304,4 @@ Let $D$ be the pre-diversity document list from Hybrid aggregation (ordered by H
 - 2026-12-07 — agent:antigravity — plan written (`draft`) following root-cause investigation of rerank score inversion, S6 budget review, and OCR `doc_context` audit.
 - 2026-12-07 — antigravity — plan approved by maintainer (D1=Option A, D2=Option A); `S1.1` done (ADR-0081 + index). Next: `S1.2`.
 - 2026-12-07 — antigravity — `S1.2` done (methodology.md + SPEC-0002/0005/0006/0007/0009/0010 amended; Wave 1 complete). Next: `S2.1`.
+- 2026-12-07 — antigravity — `S2.1` done (`S6_RERANK_BUDGET_MS = 500`, `seeky-core` + `seeky-search` green). Next: `S2.2`.

@@ -30,12 +30,12 @@ pub const RANKING_CONFIG_VERSION: u32 = 2;
 /// instead (SPEC-0010 5.5).
 pub const RERANK_PAIR_FLOOR: usize = 10;
 
-/// Provisional budget of the reranked emission at the default depth, in
-/// milliseconds from query submission (S6; ADR-0027 decision 2).
+/// Budget of the reranked emission at the default depth, in milliseconds from
+/// query submission (S6; ADR-0027 decision 2, amended by ADR-0081).
 ///
 /// The remaining headroom of a pass is this value minus the time already
 /// spent; [`RerankConfig::latency_budget_ms`] overrides it when set.
-pub const S6_RERANK_BUDGET_MS: u64 = 1_500;
+pub const S6_RERANK_BUDGET_MS: u64 = 500;
 
 // ---------------------------------------------------------------------------
 // RankingConfig and its sub-configs (§4.2)
@@ -2071,6 +2071,7 @@ mod tests {
         assert_eq!(config.rerank.skip_margin, None);
         assert_eq!(config.rerank.cache_capacity, 1024);
         assert_eq!(config.rerank.latency_budget_ms, None);
+        assert_eq!(S6_RERANK_BUDGET_MS, 500);
         // R44: the configured depth keeps the ADR-0027 ten-pair floor.
         assert!(config.rerank.max_pairs >= RERANK_PAIR_FLOOR);
         assert!(config.rerank.documents * config.rerank.passages_per_document >= RERANK_PAIR_FLOOR);
@@ -2509,5 +2510,10 @@ mod tests {
                 RankingStage::Diversify
             ]
         );
+    }
+
+    #[test]
+    fn s6_rerank_budget_default_is_500ms() {
+        assert_eq!(S6_RERANK_BUDGET_MS, 500);
     }
 }
