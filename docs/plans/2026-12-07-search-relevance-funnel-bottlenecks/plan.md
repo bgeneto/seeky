@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S1.2` (spec text), then finish `S1.3`. `S1.3` is running: indexes, evals, and T1-emulated perf under `<bench-scratch>/funnel` (`run-baseline.sh`); commit `7fcbee3` only claimed `S1.3` (its `Step:` trailer does not mean done). ADR-0083 is `Proposed`; its README index row is proposed in the PR description.
+- **Next:** finish `S1.3`: the runs are executing (indexes, evals, then T1-emulated perf, under `<bench-scratch>/funnel`, `run-baseline.sh`); then write the baseline report and replace the provisional numbers in Context. Commit `7fcbee3` only claimed `S1.3` (its `Step:` trailer does not mean done). The README index rows for ADR-0083 (`Proposed`), SPEC-0006 v0.14, and SPEC-0010 v0.7 are proposed in the PR description (§4.6).
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
@@ -18,7 +18,7 @@
   - Reranking is opt-in (`RerankConfig::default().enabled = false`, D-0177). The no-rerank arm is the shipped default and the primary endpoint (D7).
   - The v1 API (`Engine::search` / `search_with` → `search_first_stage` → `baseline_config`) shares the `sql-filename` backend and `lexical_query_for` with the progressive path. Every new behavior is a ranking-config mode that `baseline_config` keeps at the as-built value (D4), so the SPEC-0002 goldens and the PoC baseline do not move.
   - SQLite's built-in `lower()` folds ASCII only (rusqlite `bundled`, no ICU): `lower('PRESTAÇÃO') = 'prestaÇÃo'`. Fold in Rust, never in SQL.
-  - New spec rows start as `Specified (ADR-0083)` and flip to `Implemented` in the commit that adds their named tests: `spec_tests.py --check` enforces test names only on `Implemented` rows.
+  - New spec rows start as `Open (ADR-0083)` and flip to `Implemented` in the commit that adds their named tests: `spec_tests.py --check` enforces test names only on `Implemented` rows.
   - Never read or tune on `test` (ADR-0047). The tuning set is `sdc-v3` dev; the confirmation sets are never tuned on (D7).
   - The baseline numbers in Context are provisional (from the `10a2d20` commit message, rerank arm); `S1.3` replaces them with a committed report.
   - `seeky-bench --config` accepts a schema-2 `ranking` object, so every arm is a ranking-config JSON; new config fields need serde defaults so committed bench configs keep loading.
@@ -168,9 +168,9 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 
   Commit `docs/benchmarks/results/<date>-relevance-funnel-baseline/report.md` with its raw results, and replace the provisional numbers in Context.
 - [x] S1.1 Write `docs/adr/0083-relevance-funnel-filename-scoring-and-identifier-clause.md` (status `Proposed`). It contains the §0 protocol, every arm and grid, the adoption rules, Q2, the confirmation sets, T1-emulated labeling, the wave sequencing (D5), the v1 freeze (D4), and the supersession and amendment statements for ADR-0031 decision 2, the ADR-0054 rows, and ADR-0081 (conditional). Propose the `docs/adr/README.md` index row in the PR description (AGENTS.md §4.6).
-- [ ] S1.2 Amend the specs, text only:
-  - *SPEC-0010:* R15 clarified; R42's stale "default remains `rrf`" corrected to `query_class_weighted` (ADR-0054); new R70 (identifier clause modes) with status `Specified (ADR-0083)`.
-  - *SPEC-0006* (`docs/specs/SPEC-0006-storage-index-backends-and-generations.md`): R23 (the default backends keep their order in the `poc` filename mode; the scored mode is governed by R57); R45 (the scored mode folds in Rust); new R57 (scored filename mode) with status `Specified (ADR-0083)`.
+- [x] S1.2 Amend the specs, text only:
+  - *SPEC-0010:* R15 clarified; R42's stale "default remains `rrf`" corrected to `query_class_weighted` (ADR-0054); new R70 (identifier clause modes) with status `Open (ADR-0083)`.
+  - *SPEC-0006* (`docs/specs/SPEC-0006-storage-index-backends-and-generations.md`): R23 (the default backends keep their order in the `poc` filename mode; the scored mode is governed by R57); R45 (the scored mode folds in Rust); new R57 (scored filename mode) with status `Open (ADR-0083)`.
   - Changelog rows and versions in both specs.
   - New test names enter §6.1 only in the commit that adds the test.
 
@@ -415,3 +415,4 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - 2026-12-07 — llm:claude-opus-5-5 — review of the approved plan; findings checked against the code, the bundled SQLite, FTS5, and the real analyzer (class distribution, `lower()`, `max_pairs`, opt-in rerank, the shared v1 backend, `spec_tests` enforcement). Re-drafted per D3–D8: D1 is kept, but in-place becomes a `Scored` mode (D4); D2 is reversed into measured arms (D3); the `Mixed` sweep is dropped (D8). `Status` is back to `draft` for re-approval; no step started.
 - 2026-12-07 — maintainer — re-draft approved; `Status: in progress`, owner llm:claude-opus-5-5; `S1.3` claimed.
 - 2026-12-07 — llm:claude-opus-5-5 — `S1.1`: ADR-0083 written (`Proposed`), file renamed without "mixed" since the `Mixed` sweep is dropped (D8); it fixes the arms, grids, gates, sequencing, and how ADR-0031 §3 applies.
+- 2026-12-07 — llm:claude-opus-5-5 — `S1.2`: SPEC-0010 v0.7 (R15 clarified, R42 default text corrected, new R70 `Open`) and SPEC-0006 v0.14 (R23 scoped to `poc`, R45 fold note, new R57 `Open`); both changelogs also record R69/R56, which ADR-0081 added without a row. New rows use `Open (ADR-0083)`, the specs' lifecycle term, instead of the plan's earlier "Specified".
