@@ -11,8 +11,9 @@ use seeky_core::{
 };
 use seeky_engine::{Engine, EngineError, SearchHistoryId, SearchPoll, SearchSession};
 use seeky_store::{
-    clear_history_test_hooks, fail_next_history_open_for_test, fail_next_history_write_for_test,
-    history_now_ms, history_setting, set_history_clock_for_test, set_history_setting_for_test,
+    clear_history_test_hooks, empty_history_filter_json, fail_next_history_open_for_test,
+    fail_next_history_write_for_test, history_now_ms, history_setting,
+    insert_raw_history_row_for_test, set_history_clock_for_test, set_history_setting_for_test,
 };
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -264,12 +265,17 @@ fn unknown_root_is_still_recorded() {
 
 /// SPEC-0002-R53
 #[test]
-fn repeated_query_appends_a_new_entry() {
+fn repeated_query_replaces_previous_entry() {
     let _hooks = Hooks;
     let (_dir, engine) = open("history-repeat");
     set_history_clock_for_test(Some(10));
     let first = engine
         .record_search("same-query-7f3a9c2e", None)
+        .unwrap()
+        .unwrap();
+    set_history_clock_for_test(Some(15));
+    engine
+        .record_search("other-query-7f3a9c2e", None)
         .unwrap()
         .unwrap();
     set_history_clock_for_test(Some(20));
@@ -280,8 +286,73 @@ fn repeated_query_appends_a_new_entry() {
     assert_ne!(first, second);
     let rows = engine.list_search_history().unwrap();
     assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|row| row.query == "same-query-7f3a9c2e"));
-    assert_ne!(rows[0].recorded_at_ms, rows[1].recorded_at_ms);
+    assert_eq!(rows[0].id, second);
+    assert_eq!(rows[0].query, "same-query-7f3a9c2e");
+    assert_eq!(rows[0].recorded_at_ms, 20);
+    assert_eq!(rows[1].query, "other-query-7f3a9c2e");
+    assert_eq!(rows[1].recorded_at_ms, 15);
+    engine.shutdown().unwrap();
+}
+
+/// SPEC-0002-R53
+#[test]
+fn same_query_with_different_filters_stays_distinct() {
+    let _hooks = Hooks;
+    let (_dir, engine) = open("history-distinct-filters");
+    let pdf = MetadataFilter {
+        extensions: vec!["pdf".to_string()],
+        ..MetadataFilter::default()
+    };
+    let pdf_upper = MetadataFilter {
+        extensions: vec!["PDF".to_string()],
+        ..MetadataFilter::default()
+    };
+    set_history_clock_for_test(Some(10));
+    engine.record_search("same-query-7f3a9c2e", None).unwrap();
+    set_history_clock_for_test(Some(20));
+    let first_pdf = engine
+        .record_search("same-query-7f3a9c2e", Some(&pdf))
+        .unwrap()
+        .unwrap();
+    set_history_clock_for_test(Some(30));
+    let second_pdf = engine
+        .record_search("same-query-7f3a9c2e", Some(&pdf_upper))
+        .unwrap()
+        .unwrap();
+    assert_ne!(first_pdf, second_pdf);
+    let rows = engine.list_search_history().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, second_pdf);
+    assert_eq!(rows[0].filters.extensions, vec!["pdf"]);
+    assert_eq!(rows[0].recorded_at_ms, 30);
+    assert!(rows[1].filters.extensions.is_empty());
+    assert_eq!(rows[1].recorded_at_ms, 10);
+    engine.shutdown().unwrap();
+}
+
+/// SPEC-0002-R53
+#[test]
+fn dedup_on_open_keeps_newest_entry() {
+    let _hooks = Hooks;
+    let (dir, engine) = open("history-open-dedup");
+    let db = db_path(&engine);
+    engine.shutdown().unwrap();
+    for (query, stamp) in [
+        ("legacy-dup-7f3a9c2e", 10_i64),
+        ("legacy-dup-7f3a9c2e", 30_i64),
+        ("other-query-7f3a9c2e", 25_i64),
+        ("legacy-dup-7f3a9c2e", 20_i64),
+    ] {
+        insert_raw_history_row_for_test(&db, query, empty_history_filter_json(), stamp).unwrap();
+    }
+    set_history_clock_for_test(Some(100));
+    let engine = lexical_engine(&dir, Arc::new(NoopEvents)).unwrap();
+    let rows = engine.list_search_history().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].query, "legacy-dup-7f3a9c2e");
+    assert_eq!(rows[0].recorded_at_ms, 30);
+    assert_eq!(rows[1].query, "other-query-7f3a9c2e");
+    assert_eq!(rows[1].recorded_at_ms, 25);
     engine.shutdown().unwrap();
 }
 

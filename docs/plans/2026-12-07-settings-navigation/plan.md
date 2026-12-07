@@ -109,6 +109,14 @@ None. Native validation in both themes and locales is a maintainer check.
 
 ## Decisions
 
+### D2 — Preserve the published history spec version (2026-12-07)
+
+- By: Codex
+- Chosen: Keep the search history amendment at SPEC-0014 v0.23, as published
+  on main. Record Settings navigation as v0.24 and preserve both changelog
+  entries and their acceptance records.
+- Revert: Revert the Settings wave to remove its v0.24 amendment.
+
 ### D1 — Keep support content inside Settings (2026-12-07)
 
 - By: maintainer and Codex
@@ -120,3 +128,5 @@ None. Native validation in both themes and locales is a maintainer check.
 - 2026-12-07 — Codex — Recorded the approved design and implementation gate.
 
 - 2026-12-07 — Codex — Completed S1.1. The Rust workspace tests, both Clippy gates, cargo-deny, formatting, the desktop build, 540 frontend tests, theme and catalog checks, and the spec/plan gates passed. Browser captures confirmed navigation, focus, and layout in both themes and locales. The native check remains queued.
+
+- 2026-12-07 — Codex — Integrated the main branch's history deduplication and reconciled the SPEC-0014 version sequence.

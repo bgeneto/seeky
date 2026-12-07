@@ -67,8 +67,8 @@ pub use history::{
     decode_history_filter, delete_history, delete_history_secure_delete_sample,
     empty_history_filter_json, fail_next_history_open_for_test, fail_next_history_write_for_test,
     history_columns, history_enabled, history_now_ms, history_secure_delete_probe, history_setting,
-    list_history, record_history, set_history_clock_for_test, set_history_enabled,
-    set_history_setting_for_test,
+    insert_raw_history_row_for_test, list_history, record_history, set_history_clock_for_test,
+    set_history_enabled, set_history_setting_for_test,
 };
 pub use index::{
     BackendOpenCounts, ExactF32VectorIndex, IndexBackends, SqlFilenameIndex, SqliteLexicalIndex,

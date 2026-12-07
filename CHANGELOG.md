@@ -27,6 +27,7 @@ lines, the oldest released versions move to
 
 ### Changed
 
+- Search history now deduplicates entries by exact query and canonical filters ([ADR-0080](docs/adr/0080-search-history-deduplication.md), `SPEC-0002-R53`, `SPEC-0014-R74`): repeating or replaying a search refreshes its timestamp and promotes it to the top instead of adding duplicate rows, and existing duplicate rows are cleaned up automatically on startup with secure deletion.
 - Settings groups controls in Preferences and adds Diagnostics and About pages.
   Local Files links directly to index details, and speed tests link to their report.
 - Local Files groups PDF and EPUB and lists supported image formats with their
