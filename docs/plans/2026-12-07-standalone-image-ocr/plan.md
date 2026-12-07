@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S4.2: add end-to-end `seeky-engine` integration tests (`crates/seeky-engine/tests/standalone_image_ocr.rs`) covering default-off gate, tiny-icon skip, irrelevant-text `NoText`, relevant-text OCR indexing & search, and toggling off.
+- **Next:** S5.1: expose `get_image_ocr` and `set_image_ocr` Tauri commands in `apps/desktop/src-tauri` and TypeScript wrappers in `apps/desktop/src/api/desktop.ts`.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-engine --test settings_surfaces`
-- **Notes for the next agent:** `Engine::image_ocr()` and `Engine::set_image_ocr(bool)` are live and mirror `code_indexing`. Flip `SPEC-0008-R33` to `Implemented (ADR-0078)` in S4.2 once all named tests pass.
+- **Verify before continuing:** `cargo test -p seeky-engine --test standalone_image_ocr && python tools/spec-tests/spec_tests.py --check`
+- **Notes for the next agent:** Wave 4 is complete and `SPEC-0008-R33` + `SPEC-0009-R38` are `Implemented`. Only Wave 5 (Tauri commands, Settings UI toggle, i18n, changelog, maintainer queue) remains.
 
 ## Context and goal
 
@@ -109,7 +109,7 @@ Seeky already runs local CPU-first PP-OCRv6 transcription on scanned PDF pages (
 ### Wave 4 — Engine opt-in gate, backfill, and end-to-end tests
 
 - [x] S4.1 Wire `FileClass::Image` and `index.image_ocr` (default `false`) through `ingress.rs`, `reconcile.rs`, `scheduler.rs`, and `Engine::image_ocr()` / `Engine::set_image_ocr(bool)` (enqueuing existing images at band 4 when enabled, removing image entries when disabled).
-- [ ] S4.2 Add end-to-end `seeky-engine` integration tests with a fake `OcrEngine` covering the full lifecycle: ignored while off, tiny icon skipped, textless/noisy photo produces `NoText` with no passages, text-bearing image becomes searchable, and toggling off removes image entries without affecting documents.
+- [x] S4.2 Add end-to-end `seeky-engine` integration tests with a fake `OcrEngine` covering the full lifecycle: ignored while off, tiny icon skipped, textless/noisy photo produces `NoText` with no passages, text-bearing image becomes searchable, and toggling off removes image entries without affecting documents.
 
 **Acceptance:** Default config ignores all image files with zero overhead; enabling `index.image_ocr` indexes text-bearing images and skips tiny/irrelevant ones; disabling removes image entries cleanly; all existing tests and `spec_tests.py --check` pass (mark new spec requirements `Implemented`).
 **Tests:** `image_file_change_is_not_accepted_while_image_ocr_is_off`, `enabling_image_ocr_enqueues_existing_images_and_indexes_text`, `disabling_image_ocr_removes_image_entries_only`, `standalone_image_ocr_end_to_end_filters_small_and_irrelevant`.
@@ -180,3 +180,4 @@ Seeky already runs local CPU-first PP-OCRv6 transcription on scanned PDF pages (
 - 2026-12-07 — Antigravity — S3.1: implemented `is_relevant_image_ocr_text` with unit and property tests. Next: S3.2.
 - 2026-12-07 — Antigravity — S3.2: implemented `ImagePages`, `DocumentRasterizers`, and standalone-image relevance filter in `OcrPass`; marked `SPEC-0009-R38` Implemented. Wave 3 complete. Next: S4.1.
 - 2026-12-07 — Antigravity — S4.1: wired `index.image_ocr` (default off) through reconcile, scheduler, and `Engine::image_ocr()`/`set_image_ocr(bool)`. Next: S4.2.
+- 2026-12-07 — Antigravity — S4.2: added end-to-end `standalone_image_ocr` integration tests; marked `SPEC-0008-R33` Implemented. Wave 4 complete. Next: S5.1.
