@@ -61,6 +61,9 @@ export type SettingsState = {
    */
   codeIndexing: boolean | null;
   codeIndexingError: MessageKey | null;
+  /** R99 (ADR-0078): `index.image_ocr`. `null` until `get_image_ocr` answers. */
+  imageOcr: boolean | null;
+  imageOcrError: MessageKey | null;
   /**
    * The engine's progressive reranking value. `null` until
    * `get_reranking_enabled` returns; off by default (WP-4.8 / U5, D-0177).
@@ -159,6 +162,8 @@ export interface SettingsController {
   copyDiagnostics(write: (text: string) => Promise<void>): Promise<void>;
   /** R63: `set_code_indexing`. The reply replaces the shown value. */
   setCodeIndexing(enabled: boolean): Promise<void>;
+  /** R99 (ADR-0078): `set_image_ocr`. The reply replaces the shown value. */
+  setImageOcr(enabled: boolean): Promise<void>;
   /** WP-4.8 / U5 (D-0177): `set_reranking_enabled`. The reply replaces the shown value. */
   setRerankingEnabled(enabled: boolean): Promise<void>;
   /** WP-3.8 slice 4 (ADR-0049): `set_ocr_enabled`. The reply replaces the shown value. */
@@ -209,6 +214,8 @@ export function initialSettingsState(): SettingsState {
     noticesError: null,
     codeIndexing: null,
     codeIndexingError: null,
+    imageOcr: null,
+    imageOcrError: null,
     rerankingEnabled: null,
     rerankingError: null,
     ocrEnabled: null,
@@ -359,6 +366,23 @@ export function createSettingsController(
           ...state,
           codeIndexing: false,
           codeIndexingError: "errors.settings.codeIndexing",
+        });
+      }
+    }
+  }
+
+  async function readImageOcr() {
+    try {
+      const imageOcr = await api.getImageOcr();
+      if (!stopped) {
+        publish({ ...state, imageOcr, imageOcrError: null });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          imageOcr: false,
+          imageOcrError: "errors.settings.imageOcr",
         });
       }
     }
@@ -636,6 +660,7 @@ export function createSettingsController(
     void refreshCapabilities();
     void readNotices();
     void readCodeIndexing();
+    void readImageOcr();
     void readRerankingEnabled();
     void readOcrEnabled();
     void readDetailedLogging();
@@ -727,6 +752,23 @@ export function createSettingsController(
         publish({
           ...state,
           codeIndexingError: "errors.settings.codeIndexing",
+        });
+      }
+    }
+  }
+
+  async function setImageOcr(enabled: boolean) {
+    if (stopped || state.imageOcr === null) return;
+    try {
+      const imageOcr = await api.setImageOcr(enabled);
+      if (!stopped) {
+        publish({ ...state, imageOcr, imageOcrError: null });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          imageOcrError: "errors.settings.imageOcr",
         });
       }
     }
@@ -1120,6 +1162,7 @@ export function createSettingsController(
     resetGpuOffer,
     setPolicy,
     setCodeIndexing,
+    setImageOcr,
     setRerankingEnabled,
     setOcrEnabled,
     setDetailedLogging,

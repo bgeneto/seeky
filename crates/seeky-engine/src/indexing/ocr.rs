@@ -25,12 +25,13 @@ use super::Clock;
 // lane keep one path (SPEC-0009-R28).
 pub use seeky_core::OcrJobSummary;
 use seeky_core::{
-    CancelToken, GovernorMode, ImageInput, InferError, JobErrorKind, LaneActivity, OcrEngine,
+    CancelToken, GovernorMode, ImageInput, ImageOcrFilterConfig, InferError, JobErrorKind,
+    LaneActivity, OcrEngine,
 };
 use seeky_extract::{
     LanguageDecision, OcrFailure, OcrFileOutcome, OcrPageOutcome, OcrRasterConfig,
     OcrUnavailableReason, PageImage, PageRasterizer, RasterError, decide_language,
-    fold_page_outcomes, scan_candidates,
+    fold_page_outcomes, is_relevant_image_ocr_text, scan_candidates,
 };
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -766,7 +767,7 @@ impl OcrPass {
     /// candidate set it trusts the stored provenance and rasterizes no
     /// committed page (SPEC-0009-R33, ADR-0060 item 4).
     pub fn run(&self, request: OcrPassRequest<'_>) -> OcrOutcome {
-        self.run_trusting(request, true)
+        self.run_trusting(request, true, None)
     }
 
     /// Run one file's pass, revalidating the stored provenance first.
@@ -776,10 +777,26 @@ impl OcrPass {
     /// each page and reuses its stored text only while the page's raster hash
     /// still matches, as before the resume cursor (SPEC-0009-R20, R33).
     pub fn run_revalidating(&self, request: OcrPassRequest<'_>) -> OcrOutcome {
-        self.run_trusting(request, false)
+        self.run_trusting(request, false, None)
     }
 
-    fn run_trusting(&self, request: OcrPassRequest<'_>, trust_stored: bool) -> OcrOutcome {
+    /// Run one standalone image file's OCR pass with the ADR-0078 relevance
+    /// filter (SPEC-0009-R38).
+    pub fn run_with_image_filter(
+        &self,
+        request: OcrPassRequest<'_>,
+        trust_stored: bool,
+        image_filter: Option<&ImageOcrFilterConfig>,
+    ) -> OcrOutcome {
+        self.run_trusting(request, trust_stored, image_filter)
+    }
+
+    fn run_trusting(
+        &self,
+        request: OcrPassRequest<'_>,
+        trust_stored: bool,
+        image_filter: Option<&ImageOcrFilterConfig>,
+    ) -> OcrOutcome {
         // A pause starts no page at all (R22).
         if (self.mode)() == GovernorMode::Paused {
             return OcrOutcome::Deferred {
@@ -1068,13 +1085,20 @@ impl OcrPass {
                 Ok(page_text) => {
                     let text = nfc(&page_text.text);
                     let trimmed = text.trim();
-                    let chars = if trimmed.is_empty() {
-                        0
+                    let accepted = if trimmed.is_empty() {
+                        false
+                    } else if let Some(filter) = image_filter {
+                        is_relevant_image_ocr_text(trimmed, page_text.mean_confidence, filter)
                     } else {
-                        u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
+                        true
                     };
-                    if trimmed.is_empty() {
-                        // No recognised text is never a failure (R13).
+                    let chars = if accepted {
+                        u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
+                    } else {
+                        0
+                    };
+                    if !accepted {
+                        // No recognised or relevant text is never a failure (R13, R38).
                         outcomes.push(OcrPageOutcome::NoText);
                     } else {
                         outcomes.push(OcrPageOutcome::Transcribed { chars });
@@ -1083,11 +1107,12 @@ impl OcrPass {
                             text: text.clone(),
                         });
                     }
+                    let hash_bytes = if accepted { text.as_bytes() } else { b"" };
                     new_pages.push(OcrPageProvenance {
                         page: *page,
                         mean_confidence: page_text.mean_confidence,
                         raster_sha256,
-                        text_sha256: sha256_of(text.as_bytes()),
+                        text_sha256: sha256_of(hash_bytes),
                         characters: chars,
                     });
                 }

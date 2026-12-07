@@ -331,6 +331,7 @@ through the §4.8.1 transport addendum says so.
 | SPEC-0014-R62 | WP-7.6. When the user dismisses the GPU quality-tier offer, the desktop shall persist the dismissal so the offer is not raised again until the user resets it, and when the user accepts the tier after seeing its download size and reindex cost, the desktop shall install it only after that explicit confirmation. | unit `gpu_tier_dismissal_persists_through_the_engine`; unit `gpu_tier_confirmation_shows_size_and_reindex_cost`; unit `gpu_tier_accept_requires_explicit_confirmation` | Open (blocked: no provider-offer setter and no pack-install transport; the tier is post-1.0 per ADR-0025 item 8, §7.4 Q4) |
 | SPEC-0014-R63 | WP-7.6. Settings shall offer an "Index source code" control that is off by default, shows the engine's current value, and turning it on indexes source files in the existing roots while turning it off removes their entries, with the engine performing the work and the desktop adding no file logic. | unit `code_indexing_control_defaults_off`; unit `code_indexing_control_shows_the_engine_value`; unit `code_indexing_toggle_calls_the_engine` | Open (blocked: no engine accessor, and SPEC-0008-R6 is still `Open`, §7.4 Q3) |
 | SPEC-0014-R64 | WP-7.6. When the user confirms installing an optional pack, the desktop shall request the engine's plan first, show the exact remaining bytes and the licence, and start the download only after a second explicit confirmation, with removal offered for an installed pack. | unit `pack_install_requests_a_plan_before_downloading`; unit `pack_install_shows_remaining_bytes_and_licence`; unit `pack_removal_is_offered_for_an_installed_pack` | Open (blocked: no engine or shell transport for `Provisioner::plan`/`apply`/`remove_bundle`, §7.4 Q4) |
+| SPEC-0014-R99 | ADR-0078. Settings shall offer an "Index text in images (OCR)" control (`get_image_ocr` / `set_image_ocr`) that is off by default, shows the engine's current value, and delegates toggling to the engine without desktop file logic. | unit `image_ocr_setting_defaults_off_and_persists_toggle`; unit `settings_renders_image_ocr_toggle_in_en_and_pt` | Implemented (ADR-0078) |
 
 Status legend: `Open` means the requirement is specified and waits for its work
 package. `Open (blocked: …)` means the requirement also waits for a surface that
@@ -996,6 +997,7 @@ provider-selection, or path logic (ADR-0015, SPEC-0002-R46).
 | `benchmark_providers` | v2 **projection** | `ProviderBenchmarkReport`, `Engine::benchmark_providers()` (SPEC-0012-R4, R5) | WP-7.6 / WP-7.12 |
 | `reveal_document` | v2, shell-owned (addendum) | ADR-0006 pattern (§5.10) | WP-7.7 |
 | `get_file_type_icon` | v0.10, shell-owned; takes an extension, never a path; projects no engine type | this spec, §4.18 (R88–R89) | WP-7.13 |
+| `get_image_ocr`, `set_image_ocr` | ADR-0078 | `Engine::image_ocr()` / `Engine::set_image_ocr(bool)` (SPEC-0008-R33) | Settings (R99) |
 
 Two commands are declared by [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §5.1 rather
 than by this spec, and are listed here only so the inventory matches the typed

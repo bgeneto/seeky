@@ -9,13 +9,15 @@
 //! `seeky_core::SUPPORTED_EXTENSIONS`; this module never keeps a second list
 //! (SPEC-0008-R6, §6.3). WP-3.4's engine wiring removed the as-built duplicate.
 
-/// The two file classes of ADR-0024.
+/// The three file classes of ADR-0024 and ADR-0078.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileClass {
     /// Documents and data formats: indexed by default.
     Document,
     /// Programming, scripting, shell, and query-language source: opt-in.
     Code,
+    /// Standalone raster images: opt-in OCR (ADR-0078).
+    Image,
 }
 
 /// The class of one lowercase extension, or `None` when it is not accepted at
@@ -25,6 +27,7 @@ pub fn class_of_ext(ext: &str) -> Option<FileClass> {
     seeky_core::classify_extension(ext).map(|(_format, class)| match class {
         seeky_core::FileClass::Document => FileClass::Document,
         seeky_core::FileClass::Code => FileClass::Code,
+        seeky_core::FileClass::Image => FileClass::Image,
     })
 }
 
@@ -62,7 +65,8 @@ mod tests {
             class_of_rel_path("archive/scan.pdf"),
             Some(FileClass::Document)
         );
-        assert_eq!(class_of_rel_path("image.png"), None);
+        assert_eq!(class_of_rel_path("image.png"), Some(FileClass::Image));
+        assert_eq!(class_of_rel_path("photo.avif"), None);
         assert_eq!(class_of_rel_path("no-extension"), None);
         assert_eq!(class_of_rel_path("script.exe"), None);
     }

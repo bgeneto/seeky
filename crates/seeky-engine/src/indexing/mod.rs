@@ -48,7 +48,8 @@ pub use ocr::{
     RawOcrFileRow, RawOcrPageRow, decode_provenance, outcome_label, page_hashes, write_error_kind,
 };
 pub use ocr_lane::{
-    CeilingPressure, OcrEngineFactory, OcrLane, OcrRasterizers, OcrStep, PdfiumPages,
+    CeilingPressure, DocumentRasterizers, ImagePageRasterizer, ImagePages, OcrEngineFactory,
+    OcrLane, OcrRasterizers, OcrStep, PdfiumPages,
 };
 pub use ocr_store::StoreOcrProvenance;
 pub(crate) use reconcile::ReconcileCoordinator;

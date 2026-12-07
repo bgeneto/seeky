@@ -161,6 +161,8 @@ pub enum DocumentFormat {
     Log,
     /// A source file from the ADR-0024 list.
     CodeText,
+    /// A standalone raster image from the ADR-0078 list.
+    Image,
 }
 
 impl DocumentFormat {
@@ -190,6 +192,7 @@ impl DocumentFormat {
             Self::Rst => "rst",
             Self::Log => "log",
             Self::CodeText => "code",
+            Self::Image => "image",
         }
     }
 
@@ -211,7 +214,7 @@ impl DocumentFormat {
     }
 }
 
-/// Whether a file is indexed by default or only with the ADR-0024 opt-in.
+/// Whether a file is indexed by default or only with an opt-in setting.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileClass {
@@ -219,6 +222,8 @@ pub enum FileClass {
     Document,
     /// Indexed only while `index.code_indexing` is on (ADR-0024).
     Code,
+    /// Indexed only while `index.image_ocr` is on (ADR-0078).
+    Image,
 }
 
 /// One extension of the authoritative Appendix A table.
@@ -1128,6 +1133,41 @@ pub const SUPPORTED_EXTENSIONS: &[ExtensionEntry] = &[
         format: DocumentFormat::CodeText,
         class: FileClass::Code,
     },
+    ExtensionEntry {
+        extension: "png",
+        format: DocumentFormat::Image,
+        class: FileClass::Image,
+    },
+    ExtensionEntry {
+        extension: "jpg",
+        format: DocumentFormat::Image,
+        class: FileClass::Image,
+    },
+    ExtensionEntry {
+        extension: "jpeg",
+        format: DocumentFormat::Image,
+        class: FileClass::Image,
+    },
+    ExtensionEntry {
+        extension: "webp",
+        format: DocumentFormat::Image,
+        class: FileClass::Image,
+    },
+    ExtensionEntry {
+        extension: "tif",
+        format: DocumentFormat::Image,
+        class: FileClass::Image,
+    },
+    ExtensionEntry {
+        extension: "tiff",
+        format: DocumentFormat::Image,
+        class: FileClass::Image,
+    },
+    ExtensionEntry {
+        extension: "bmp",
+        format: DocumentFormat::Image,
+        class: FileClass::Image,
+    },
 ];
 
 /// Classify a file extension (without a dot, any case) with Appendix A.
@@ -1470,6 +1510,7 @@ impl ExtractLimits {
             | DocumentFormat::Odt => 134_217_728,
             DocumentFormat::Epub => 134_217_728,
             DocumentFormat::Eml | DocumentFormat::Mbox => 268_435_456,
+            DocumentFormat::Image => ImageOcrFilterConfig::DEFAULT_MAX_BYTES,
             _ => 33_554_432,
         };
         // PDFium keeps page resources alive while a document is open; the
@@ -1498,6 +1539,61 @@ impl ExtractLimits {
 impl Default for ExtractLimits {
     fn default() -> Self {
         Self::for_format(DocumentFormat::PlainText)
+    }
+}
+
+/// Pre-OCR and post-OCR filter thresholds for standalone image files (ADR-0078).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImageOcrFilterConfig {
+    /// `ocr.image.min_bytes`: skip encoded files smaller than this before OCR.
+    pub min_bytes: u64,
+    /// `ocr.image.max_bytes`: refuse encoded files larger than this.
+    pub max_bytes: u64,
+    /// `ocr.image.min_side_px`: skip images whose width or height is smaller.
+    pub min_side_px: u32,
+    /// `ocr.max_pixels_per_page`: refuse images with more decoded pixels.
+    pub max_pixels: u32,
+    /// `ocr.image.min_alnum_chars`: minimum Unicode alphanumeric characters.
+    pub min_alnum_chars: u32,
+    /// `ocr.image.min_words`: minimum words with ≥ 2 alphanumeric chars (`3` = `> 2`).
+    pub min_words: u32,
+    /// Minimum alphanumeric fraction among non-whitespace characters.
+    pub min_alnum_ratio: f32,
+    /// `ocr.image.min_confidence`: minimum mean OCR confidence when reported.
+    pub min_confidence: f32,
+}
+
+impl ImageOcrFilterConfig {
+    /// Provisional minimum encoded size (4 KiB) to skip icons/favicons.
+    pub const DEFAULT_MIN_BYTES: u64 = 4_096;
+    /// Provisional maximum encoded size (64 MiB), aligned with `ImageDecodeCaps`.
+    pub const DEFAULT_MAX_BYTES: u64 = 67_108_864;
+    /// Provisional minimum width/height in pixels.
+    pub const DEFAULT_MIN_SIDE_PX: u32 = 128;
+    /// Provisional maximum pixel count (`ocr.max_pixels_per_page`).
+    pub const DEFAULT_MAX_PIXELS: u32 = 16_777_216;
+    /// Provisional minimum Unicode alphanumeric characters (ADR-0078 D2).
+    pub const DEFAULT_MIN_ALNUM_CHARS: u32 = 12;
+    /// Provisional minimum words with ≥ 2 alnum chars (`> 2` words, ADR-0078 D2).
+    pub const DEFAULT_MIN_WORDS: u32 = 3;
+    /// Provisional minimum alphanumeric ratio among non-whitespace chars.
+    pub const DEFAULT_MIN_ALNUM_RATIO: f32 = 0.5;
+    /// Provisional minimum mean OCR confidence when reported.
+    pub const DEFAULT_MIN_CONFIDENCE: f32 = 0.45;
+}
+
+impl Default for ImageOcrFilterConfig {
+    fn default() -> Self {
+        Self {
+            min_bytes: Self::DEFAULT_MIN_BYTES,
+            max_bytes: Self::DEFAULT_MAX_BYTES,
+            min_side_px: Self::DEFAULT_MIN_SIDE_PX,
+            max_pixels: Self::DEFAULT_MAX_PIXELS,
+            min_alnum_chars: Self::DEFAULT_MIN_ALNUM_CHARS,
+            min_words: Self::DEFAULT_MIN_WORDS,
+            min_alnum_ratio: Self::DEFAULT_MIN_ALNUM_RATIO,
+            min_confidence: Self::DEFAULT_MIN_CONFIDENCE,
+        }
     }
 }
 
@@ -1920,13 +2016,34 @@ mod tests {
         }
     }
 
-    // SPEC-0008-R6, SPEC-0007-R40: binaries, archives, and media are outside
+    // SPEC-0008-R33 (ADR-0078): standalone image extensions classify as opt-in Image.
+    #[test]
+    fn image_extensions_classify_as_opt_in_image() {
+        for extension in ["png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp"] {
+            assert_eq!(
+                classify_extension(extension),
+                Some((DocumentFormat::Image, FileClass::Image)),
+                "extension {extension}"
+            );
+            assert_eq!(
+                classify_extension(&extension.to_ascii_uppercase()),
+                Some((DocumentFormat::Image, FileClass::Image)),
+                "uppercase extension {extension}"
+            );
+        }
+        // AVIF and HEIC/HEIF are postponed per ADR-0078.
+        for postponed in ["avif", "heic", "heif", "gif", "ico"] {
+            assert_eq!(classify_extension(postponed), None, "extension {postponed}");
+        }
+    }
+
+    // SPEC-0008-R6, SPEC-0007-R40: binaries, archives, and unsupported media are outside
     // Appendix A, so they are never enqueued.
     #[test]
     fn binaries_archives_and_media_are_never_classified() {
         for extension in [
             "exe", "dll", "so", "dylib", "sys", "msi", "bin", "zip", "7z", "rar", "gz", "tar",
-            "png", "jpg", "gif", "mp3", "mp4", "mkv", "db", "sqlite", "env",
+            "gif", "avif", "heic", "mp3", "mp4", "mkv", "db", "sqlite", "env",
         ] {
             assert_eq!(classify_extension(extension), None, "extension {extension}");
         }

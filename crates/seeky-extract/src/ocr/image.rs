@@ -1,11 +1,12 @@
-//! Bounded PNG, JPEG, and WebP decoding for OCR (SPEC-0009-R17).
+//! Bounded PNG, JPEG, WebP, TIFF, and BMP decoding for OCR (SPEC-0009-R17, R38).
 //!
 //! An image file is a single-page document whose page number is 1. Decoding
 //! refuses anything past the configured pixel and byte caps with a typed
 //! error and does not panic on malformed bytes. Channel normalization stays
 //! with the OCR session: the buffer returned here is RGB8.
 
-use std::io::Cursor;
+use std::io::{BufReader, Cursor, Read};
+use std::path::Path;
 
 /// Configured decode caps (SPEC-0009-R17, §4.5).
 ///
@@ -80,6 +81,66 @@ enum SupportedFormat {
     Png,
     Jpeg,
     Webp,
+    Tiff,
+    Bmp,
+}
+
+/// Inspect one image file's header dimensions without allocating the pixel
+/// buffer (SPEC-0008-R33, ADR-0078).
+///
+/// Refuses oversized files, unrecognized/unsupported containers, and bombs.
+pub fn probe_image_dimensions(
+    path: &Path,
+    caps: &ImageDecodeCaps,
+) -> Result<(u32, u32), ImageDecodeError> {
+    let metadata = std::fs::metadata(path).map_err(|_| ImageDecodeError::DecodeFailed)?;
+    let len = metadata.len();
+    if len == 0 {
+        return Err(ImageDecodeError::DecodeFailed);
+    }
+    if len > caps.max_bytes || caps.max_pixels == 0 {
+        return Err(ImageDecodeError::ImageTooLarge);
+    }
+    let mut file = std::fs::File::open(path).map_err(|_| ImageDecodeError::DecodeFailed)?;
+    let mut header = [0u8; 32];
+    let read = file
+        .read(&mut header)
+        .map_err(|_| ImageDecodeError::DecodeFailed)?;
+    let header = &header[..read];
+    let Some(format) = sniff_supported(header) else {
+        return Err(if sniff_unsupported(header) {
+            ImageDecodeError::UnsupportedImage
+        } else {
+            ImageDecodeError::DecodeFailed
+        });
+    };
+    if let Some((width, height)) = declared_size(format, header) {
+        if width == 0 || height == 0 {
+            return Err(ImageDecodeError::DecodeFailed);
+        }
+        if exceeds_pixel_cap(width, height, caps.max_pixels) {
+            return Err(ImageDecodeError::ImageTooLarge);
+        }
+        return Ok((width, height));
+    }
+    let file = std::fs::File::open(path).map_err(|_| ImageDecodeError::DecodeFailed)?;
+    let mut reader = image::ImageReader::with_format(BufReader::new(file), to_image_format(format));
+    let mut limits = image::Limits::default();
+    let side = caps.max_pixels.max(1);
+    limits.max_image_width = Some(side);
+    limits.max_image_height = Some(side);
+    limits.max_alloc = Some(u64::from(caps.max_pixels).saturating_mul(4));
+    reader.limits(limits);
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|error| map_decode_error(&error))?;
+    if width == 0 || height == 0 {
+        return Err(ImageDecodeError::DecodeFailed);
+    }
+    if exceeds_pixel_cap(width, height, caps.max_pixels) {
+        return Err(ImageDecodeError::ImageTooLarge);
+    }
+    Ok((width, height))
 }
 
 /// Decode one image file into a single page numbered 1.
@@ -150,15 +211,20 @@ fn sniff_supported(bytes: &[u8]) -> Option<SupportedFormat> {
     if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
         return Some(SupportedFormat::Jpeg);
     }
+    if bytes.starts_with(b"II*\x00") || bytes.starts_with(b"MM\x00*") {
+        return Some(SupportedFormat::Tiff);
+    }
+    if bytes.starts_with(b"BM") {
+        return Some(SupportedFormat::Bmp);
+    }
     None
 }
 
 fn sniff_unsupported(bytes: &[u8]) -> bool {
     bytes.starts_with(b"GIF87a")
         || bytes.starts_with(b"GIF89a")
-        || bytes.starts_with(b"BM")
-        || bytes.starts_with(b"II*\x00")
-        || bytes.starts_with(b"MM\x00*")
+        || (bytes.len() >= 12 && &bytes[4..8] == b"ftyp")
+        || bytes.starts_with(&[0x00, 0x00, 0x01, 0x00])
 }
 
 /// PNG stores its pixel size in IHDR, before the decoder allocates.
@@ -179,16 +245,22 @@ fn read_u32_be(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_be_bytes(buf))
 }
 
+const fn to_image_format(format: SupportedFormat) -> image::ImageFormat {
+    match format {
+        SupportedFormat::Png => image::ImageFormat::Png,
+        SupportedFormat::Jpeg => image::ImageFormat::Jpeg,
+        SupportedFormat::Webp => image::ImageFormat::WebP,
+        SupportedFormat::Tiff => image::ImageFormat::Tiff,
+        SupportedFormat::Bmp => image::ImageFormat::Bmp,
+    }
+}
+
 fn decode_rgb(
     bytes: &[u8],
     format: SupportedFormat,
     caps: &ImageDecodeCaps,
 ) -> Result<(u32, u32, Vec<u8>), ImageDecodeError> {
-    let image_format = match format {
-        SupportedFormat::Png => image::ImageFormat::Png,
-        SupportedFormat::Jpeg => image::ImageFormat::Jpeg,
-        SupportedFormat::Webp => image::ImageFormat::WebP,
-    };
+    let image_format = to_image_format(format);
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image_format);
     let mut limits = image::Limits::default();
     let side = caps.max_pixels.max(1);
@@ -283,13 +355,28 @@ mod tests {
         );
     }
 
+    // SPEC-0009-R38 (ADR-0078): TIFF and BMP decode as page 1 of a one-page document.
+    #[test]
+    fn tiff_and_bmp_decode_as_page_one() {
+        let caps = ImageDecodeCaps::provisional();
+        for format in [image::ImageFormat::Tiff, image::ImageFormat::Bmp] {
+            let bytes = encode(4, 3, format);
+            let document = decode_image_file(&bytes, &caps).expect("decode");
+            assert_eq!(document.page, 1, "{format:?}");
+            assert_eq!(document.page_count, 1, "{format:?}");
+            assert_eq!((document.width, document.height), (4, 3), "{format:?}");
+            assert_eq!(document.rgb.len(), 36, "{format:?}");
+        }
+    }
+
     // SPEC-0009-R17: a container this decoder does not accept is typed.
     #[test]
     fn unsupported_image_format_is_typed() {
         let caps = ImageDecodeCaps::provisional();
         for bytes in [
             b"GIF89a\x01\x00".as_slice(),
-            b"BM\x00\x00\x00\x00".as_slice(),
+            b"\x00\x00\x00\x1cftypavif".as_slice(),
+            b"\x00\x00\x00\x18ftypheic".as_slice(),
         ] {
             assert_eq!(
                 decode_image_file(bytes, &caps),
