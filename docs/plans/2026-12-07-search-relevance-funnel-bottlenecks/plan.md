@@ -1,15 +1,15 @@
 # Search Relevance Funnel Bottlenecks — Identifier, Cross-Language, and Filename Scoring
 
-- **Status:** draft
+- **Status:** in progress
 - **Owner:** llm:claude-opus-5-5
-- **Approved:**
+- **Approved:** maintainer, 2026-12-07 (re-draft D3–D8)
 - **Updated:** 2026-12-07
 - **Branch:** `plan/search-relevance-funnel-bottlenecks`
 - **Records:** `ADR-0083` (proposed; supersedes `ADR-0031` decision 2 for the progressive default's filename ordering; supersedes the `ADR-0054` Identifier and Conceptual class-weight rows only if a sweep is adopted; amends `ADR-0081` only if the rerank depth or the non-reranked emission order is adopted), `SPEC-0006` (R23, R45 amended; new R57), `SPEC-0010` (R15 clarified, R42 stale default text corrected; new R70; R24, R25, R44, R49 only if the matching optional arm is adopted)
 
 ## Current state
 
-- **Next:** Re-approval. This re-draft (D3–D8) changes scope, step order, gates, and public contracts after the 2026-12-07 review, so it goes back through review (AGENTS.md §4.3 step 5) before any step is claimed. Once approved: claim `S1.3` (baseline re-measurement) on this branch.
+- **Next:** `S1.3` (baseline re-measurement) is claimed; `S1.1` (ADR-0083) and `S1.2` (spec text) are docs-only and may land while the `S1.3` runs execute.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
@@ -161,7 +161,7 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 
 ### Wave 1 — Baseline, ADR-0083, and spec amendments (pre-registration)
 
-- [ ] S1.3 Re-measure the baseline at the current `main` HEAD:
+- [~] S1.3 Re-measure the baseline at the current `main` HEAD:
   - the no-rerank and rerank-512 arms on `sdc-v3` dev, `sdc-smoke-v1` dev, `sdc-context-dev`, and mMARCO pt-en / en-pt dev if `seeky-bench eval` already runs them;
   - results per category and per language slice, with a per-query class column (added to `seeky-bench eval` output if absent) and the index's real document and passage counts;
   - T1-emulated S1 at `sdc-s`, and uncached S6 at depth 10 with the budget-cut share.
@@ -413,3 +413,4 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - 2026-12-07 — agent — draft plan written from `sdc-v3` `dev` recall-funnel and per-query failure audit (`10a2d20` baseline).
 - 2026-12-07 — maintainer — plan approved (`Status: approved`) with D1 (Option A first) and D2 (single identifier-only FTS5 clause); branch `plan/search-relevance-funnel-bottlenecks` created, implementation not yet started.
 - 2026-12-07 — llm:claude-opus-5-5 — review of the approved plan; findings checked against the code, the bundled SQLite, FTS5, and the real analyzer (class distribution, `lower()`, `max_pairs`, opt-in rerank, the shared v1 backend, `spec_tests` enforcement). Re-drafted per D3–D8: D1 is kept, but in-place becomes a `Scored` mode (D4); D2 is reversed into measured arms (D3); the `Mixed` sweep is dropped (D8). `Status` is back to `draft` for re-approval; no step started.
+- 2026-12-07 — maintainer — re-draft approved; `Status: in progress`, owner llm:claude-opus-5-5; `S1.3` claimed.
