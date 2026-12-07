@@ -101,6 +101,8 @@ pub struct RetrievalRequest<'a> {
     /// Length configuration of the pass (WP-4.6): the dense bucket calibration
     /// and its gate (R35).
     pub length: &'a LengthConfig,
+    /// Scoring mode forwarded to the filename backend (SPEC-0006-R23, R57).
+    pub filename_scoring: seeky_core::FilenameScoring,
     /// Unit restriction derived from the request filter.
     pub unit_filter: seeky_core::UnitFilter<'a>,
 }
@@ -130,6 +132,7 @@ pub fn retrieve(
     let length = request.length;
     let lexical_depth = request.depths.lexical;
     let filename_depth = request.depths.filename;
+    let filename_scoring = request.filename_scoring;
     let both_enabled = lexical_depth > 0
         && lexical_index.is_some()
         && filename_depth > 0
@@ -144,7 +147,15 @@ pub fn retrieve(
                 })
             });
             let filename_thread = scope.spawn(|| {
-                timed(|| filename::search(filename_index, analysis, filename_depth, unit_filter))
+                timed(|| {
+                    filename::search(
+                        filename_index,
+                        analysis,
+                        filename_depth,
+                        filename_scoring,
+                        unit_filter,
+                    )
+                })
             });
             (join(lexical_thread), join(filename_thread))
         })
@@ -155,7 +166,15 @@ pub fn retrieve(
             timed(|| {
                 lexical::retrieve(lexical_index, analysis, lexical_depth, unit_filter, length)
             }),
-            timed(|| filename::search(filename_index, analysis, filename_depth, unit_filter)),
+            timed(|| {
+                filename::search(
+                    filename_index,
+                    analysis,
+                    filename_depth,
+                    filename_scoring,
+                    unit_filter,
+                )
+            }),
         )
     };
     // The lexical failure keeps its v1 precedence over a filename one.
@@ -512,6 +531,7 @@ mod tests {
             },
             hydration: &hydration,
             length: &length,
+            filename_scoring: seeky_core::FilenameScoring::Substring,
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");
@@ -591,6 +611,7 @@ mod tests {
             },
             hydration: &hydration,
             length: &length,
+            filename_scoring: seeky_core::FilenameScoring::Substring,
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");
@@ -789,6 +810,7 @@ mod tests {
             Some(&reference_filename),
             &analysis,
             depths.filename,
+            seeky_core::FilenameScoring::Substring,
             UnitFilter::All,
         )
         .expect("reference filename");
@@ -816,6 +838,7 @@ mod tests {
             },
             hydration: &hydration,
             length: &length,
+            filename_scoring: seeky_core::FilenameScoring::Substring,
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");

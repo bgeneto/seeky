@@ -51,6 +51,16 @@ pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
     PassageRecord, PassageView, UnitKind,
 };
+
+/// Fold a filename or filename query term with the store's shared R45 fold
+/// (NFC, Unicode lowercase, Latin diacritics stripped, non-Latin scripts
+/// unchanged).
+#[must_use]
+pub fn fold_filename_text(text: &str) -> String {
+    let mut folded = String::with_capacity(text.len());
+    bm25::fold_into(text, &mut folded);
+    folded
+}
 #[cfg(feature = "filename-challenger")]
 pub use filename_challenger::{
     DEFAULT_MAX_DISTANCE, FilenameDocument, FstFilenameBuilder, FstFilenameIndex,

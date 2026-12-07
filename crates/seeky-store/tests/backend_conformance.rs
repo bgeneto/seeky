@@ -137,9 +137,7 @@ mod backend_conformance {
         let snapshot = store.read()?;
         let index = snapshot.filename()?.expect("filename backend");
         assert_eq!(index.descriptor().kind, IndexKind::Filename);
-        let query = FilenameQuery {
-            text: "alpha".into(),
-        };
+        let query = FilenameQuery::substring("alpha");
         let hits = index.search(&query, UnitFilter::All, 20)?;
         assert_contract(&hits, 20);
         assert_eq!(hits.len(), 6);
@@ -226,9 +224,7 @@ mod backend_conformance {
         );
 
         let filename = snapshot.filename()?.expect("filename");
-        let filename_query = FilenameQuery {
-            text: "alpha".into(),
-        };
+        let filename_query = FilenameQuery::substring("alpha");
         let pushed = filename.search(&filename_query, UnitFilter::Files(&allowed), 2)?;
         assert_eq!(pushed.len(), 2);
         assert_eq!(pushed[0].unit, files[4], "poc order, no post-filter");
@@ -276,9 +272,7 @@ mod backend_conformance {
         let lexical_query = LexicalQuery {
             text: "\"alpha\"*".into(),
         };
-        let filename_query = FilenameQuery {
-            text: "alpha".into(),
-        };
+        let filename_query = FilenameQuery::substring("alpha");
         let values = [1.0_f32, 0.25, 0.0, 0.0];
         let vector_query = QueryVector {
             space_key: &vector.space().space_key,
@@ -464,13 +458,83 @@ fn zero_depth_returns_no_hits() -> Result<(), Box<dyn std::error::Error>> {
             .is_empty()
     );
     let filename = snapshot.filename()?.expect("filename");
-    let filename_query = FilenameQuery {
-        text: "alpha".into(),
-    };
+    let filename_query = FilenameQuery::substring("alpha");
     assert!(
         filename
             .search(&filename_query, UnitFilter::All, 0)?
             .is_empty()
     );
+    Ok(())
+}
+
+#[test]
+fn filename_substring_mode_keeps_the_as_built_order() -> Result<(), Box<dyn std::error::Error>> {
+    // SPEC-0006-R23 / ADR-0083: `FilenameScoring::Substring` runs the as-built
+    // matcher: R45-folded substring match ordered by `modified DESC, title, id`,
+    // even when an older file matches more query terms than a newer file.
+    let dir = TestDir::new()?;
+    let store = common::open(&dir)?;
+    store.ensure_text_generation(common::semantic_recipe(4))?;
+    let root = common::add_root(&store, dir.path())?;
+    for (rel, title, modified) in [
+        ("a.txt", "relatorio manutencao 31", 1_700_000_001_i64),
+        ("b.txt", "outro relatorio", 1_700_000_002_i64),
+        ("c.txt", "cópia 131", 1_700_000_003_i64),
+        ("d.txt", "PRESTAÇÃO", 1_700_000_004_i64),
+    ] {
+        let mut file = common::file_record(&root, &dir.join(rel), title, "body");
+        file.modified = modified;
+        file.modified_ns = modified * 1_000_000_000;
+        let passages = common::passages("body");
+        store
+            .writer()
+            .submit(WriteCommand::CommitFile {
+                file,
+                passages,
+                jobs_done: Vec::new(),
+            })?
+            .wait()?;
+    }
+
+    let snapshot = store.read()?;
+    let filename = snapshot.filename()?.expect("filename backend");
+
+    // Newer partial/substring match (`cópia 131` matches `31`) ranks ahead of
+    // older full-coverage match (`relatorio manutencao 31`), preserving the
+    // as-built `modified DESC, title, id` order.
+    let hits = filename.search(
+        &FilenameQuery::substring("relatorio manutencao 31"),
+        UnitFilter::All,
+        10,
+    )?;
+    let titles: Vec<String> = hits
+        .iter()
+        .map(|hit| {
+            snapshot
+                .hydrate_files(&[hit.unit])
+                .expect("hydrate")
+                .units
+                .into_iter()
+                .next()
+                .expect("file")
+                .title
+        })
+        .collect();
+    assert_eq!(
+        titles,
+        vec!["cópia 131", "outro relatorio", "relatorio manutencao 31"]
+    );
+
+    // SPEC-0006-R45: `Substring` still folds Unicode case and diacritics in Rust.
+    let folded = filename.search(&FilenameQuery::substring("prestacao"), UnitFilter::All, 10)?;
+    assert_eq!(folded.len(), 1);
+    let title = snapshot
+        .hydrate_files(&[folded[0].unit])?
+        .units
+        .into_iter()
+        .next()
+        .expect("file")
+        .title;
+    assert_eq!(title, "PRESTAÇÃO");
     Ok(())
 }

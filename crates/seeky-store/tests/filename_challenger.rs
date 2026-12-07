@@ -150,13 +150,7 @@ fn ids(
     limit: usize,
 ) -> Result<Vec<FileId>, Box<dyn std::error::Error>> {
     Ok(index
-        .search(
-            &FilenameQuery {
-                text: query.to_string(),
-            },
-            UnitFilter::All,
-            limit,
-        )?
+        .search(&FilenameQuery::substring(query), UnitFilter::All, limit)?
         .into_iter()
         .map(|hit| hit.unit)
         .collect())
@@ -278,13 +272,7 @@ fn coverage(dir: &TestDir, store: &Store) -> TestResult {
 /// R21: every challenger returns sorted, bounded, finite, deterministic hits.
 fn assert_contract(index: &dyn FilenameIndex, query: &str, limit: usize) {
     let hits = index
-        .search(
-            &FilenameQuery {
-                text: query.to_string(),
-            },
-            UnitFilter::All,
-            limit,
-        )
+        .search(&FilenameQuery::substring(query), UnitFilter::All, limit)
         .expect("search");
     assert!(hits.len() <= limit, "{hits:?} exceeds {limit}");
     for hit in &hits {
@@ -302,13 +290,7 @@ fn assert_contract(index: &dyn FilenameIndex, query: &str, limit: usize) {
         );
     }
     let again = index
-        .search(
-            &FilenameQuery {
-                text: query.to_string(),
-            },
-            UnitFilter::All,
-            limit,
-        )
+        .search(&FilenameQuery::substring(query), UnitFilter::All, limit)
         .expect("search");
     assert_eq!(hits, again, "identical input must agree");
 }
@@ -422,17 +404,12 @@ fn every_filename_challenger_pushes_down_top_k_of_allowed_units() -> TestResult 
     let files = documents_of(&harness.store)?;
     let allowed = FileSet::new(vec![files[4].file, files[5].file]);
     for backend in &harness.backends {
-        let unfiltered = backend.index.search(
-            &FilenameQuery {
-                text: "alpha".into(),
-            },
-            UnitFilter::All,
-            20,
-        )?;
+        let unfiltered =
+            backend
+                .index
+                .search(&FilenameQuery::substring("alpha"), UnitFilter::All, 20)?;
         let pushed = backend.index.search(
-            &FilenameQuery {
-                text: "alpha".into(),
-            },
+            &FilenameQuery::substring("alpha"),
             UnitFilter::Files(&allowed),
             2,
         )?;
@@ -452,9 +429,7 @@ fn every_filename_challenger_pushes_down_top_k_of_allowed_units() -> TestResult 
             backend
                 .index
                 .search(
-                    &FilenameQuery {
-                        text: "alpha".into(),
-                    },
+                    &FilenameQuery::substring("alpha"),
                     UnitFilter::Files(&empty),
                     5,
                 )?

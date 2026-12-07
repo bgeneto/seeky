@@ -240,9 +240,7 @@ variants:
             let unavailable = || IndexError::Unavailable {
                 kind: IndexKind::Filename,
             };
-            let query = FilenameQuery {
-                text: text.to_string(),
-            };
+            let query = FilenameQuery::substring(text);
             let hits = if let Some(index) = &self.index {
                 index.search(&query, UnitFilter::All, self.depth)?
             } else {

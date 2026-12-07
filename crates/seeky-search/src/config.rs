@@ -4,7 +4,7 @@
 //! derives a config from the v1 inputs so the as-built pipeline keeps its
 //! behavior (SPEC-0010-R1).
 
-use seeky_core::{CandidateDepths, ClassWeights, FusionKind, RankingConfig};
+use seeky_core::{CandidateDepths, ClassWeights, FilenameScoring, FusionKind, RankingConfig};
 
 /// The as-built v1 pipeline as a [`RankingConfig`].
 ///
@@ -26,6 +26,7 @@ pub fn baseline_config(depths: CandidateDepths) -> RankingConfig {
     config.dedupe.enabled = false;
     config.rerank.enabled = false;
     config.diversity.enabled = false;
+    config.filename_scoring = FilenameScoring::Substring;
     config
 }
 
@@ -52,5 +53,18 @@ mod tests {
         assert!(!config.diversity.enabled);
         assert!(config.snippets.enabled);
         config.validate().expect("the baseline config is valid");
+    }
+
+    #[test]
+    fn baseline_config_keeps_substring_filename_scoring() {
+        // SPEC-0010-R1: the frozen v1 path keeps the as-built `Substring`
+        // filename scoring mode so the SPEC-0002 goldens and B0 do not move.
+        let config = baseline_config(CandidateDepths {
+            filename: 40,
+            lexical: 200,
+            dense: 200,
+        });
+        assert_eq!(config.filename_scoring, FilenameScoring::Substring);
+        config.validate().expect("baseline config is valid");
     }
 }

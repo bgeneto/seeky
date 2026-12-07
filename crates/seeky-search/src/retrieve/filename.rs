@@ -2,7 +2,8 @@
 
 use crate::RankingError;
 use seeky_core::{
-    FileId, FilenameIndex, FilenameQuery, Hydration, PassageId, QueryAnalysis, Scored, UnitFilter,
+    FileId, FilenameIndex, FilenameQuery, FilenameScoring, Hydration, PassageId, QueryAnalysis,
+    Scored, UnitFilter,
 };
 
 /// Run the filename index only, keeping the backend's order and score.
@@ -17,6 +18,7 @@ pub fn search(
     index: Option<&dyn FilenameIndex>,
     analysis: &QueryAnalysis,
     depth: usize,
+    scoring: FilenameScoring,
     unit_filter: UnitFilter<'_>,
 ) -> Result<Vec<Scored<FileId>>, RankingError> {
     if depth == 0 {
@@ -30,6 +32,7 @@ pub fn search(
         .search(
             &FilenameQuery {
                 text: analysis.normalized.clone(),
+                scoring,
             },
             unit_filter,
             depth,

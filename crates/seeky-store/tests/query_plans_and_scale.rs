@@ -67,13 +67,7 @@ fn large_file_set_exceeding_sqlite_variable_limit_does_not_fail_search() -> Test
     let filename = snapshot
         .filename()?
         .expect("filename")
-        .search(
-            &FilenameQuery {
-                text: "target".into(),
-            },
-            filter,
-            10,
-        )
+        .search(&FilenameQuery::substring("target"), filter, 10)
         .expect("filename search with >32766 allowed files must succeed");
     assert_eq!(filename.len(), 1);
 

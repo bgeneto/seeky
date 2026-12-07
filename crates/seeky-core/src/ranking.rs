@@ -11,7 +11,7 @@
 //! it for the run record (SPEC-0010-R4). A field added, removed, or retyped
 //! bumps [`RANKING_CONFIG_VERSION`]; a value change never does (§4.2).
 
-use crate::{DocId, PassageId, RetrieverKind, SearchOutcome, SnippetEngineKind};
+use crate::{DocId, FilenameScoring, PassageId, RetrieverKind, SearchOutcome, SnippetEngineKind};
 use serde::{Deserialize, Serialize};
 
 /// Shape version of [`RankingConfig`] at SPEC-0010 v0.2 (R4).
@@ -70,6 +70,9 @@ pub struct RankingConfig {
     pub snippets: SnippetConfig,
     /// Query analysis, filters, and class rules (WP-4.2).
     pub query: QueryConfig,
+    /// Scoring mode of the `sql-filename` backend (SPEC-0006-R23, R57; ADR-0083).
+    #[serde(default, skip_serializing_if = "FilenameScoring::is_substring")]
+    pub filename_scoring: FilenameScoring,
 }
 
 impl Default for RankingConfig {
@@ -85,6 +88,7 @@ impl Default for RankingConfig {
             diversity: DiversityConfig::default(),
             snippets: SnippetConfig::default(),
             query: QueryConfig::default(),
+            filename_scoring: FilenameScoring::Substring,
         }
     }
 }
@@ -953,7 +957,7 @@ impl RankingConfig {
     /// `null` so this function never panics.
     #[must_use]
     pub fn canonical_json(&self) -> String {
-        object(vec![
+        let mut fields = vec![
             ("candidate", self.candidate.canonical()),
             ("dedupe", self.dedupe.canonical()),
             ("diversity", self.diversity.canonical()),
@@ -964,7 +968,11 @@ impl RankingConfig {
             ("rerank", self.rerank.canonical()),
             ("snippets", self.snippets.canonical()),
             ("version", integer(self.version)),
-        ])
+        ];
+        if !self.filename_scoring.is_substring() {
+            fields.push(("filename_scoring", enum_name(self.filename_scoring)));
+        }
+        object(fields)
     }
 
     /// Lowercase SHA-256 of the UTF-8 canonical JSON (R4).
@@ -1254,6 +1262,15 @@ fn boolean(value: bool) -> String {
 /// serializer's configuration.
 trait WireName {
     fn wire(self) -> &'static str;
+}
+
+impl WireName for FilenameScoring {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Substring => "substring",
+            Self::Scored => "scored",
+        }
+    }
 }
 
 impl WireName for FusionKind {
@@ -2437,6 +2454,7 @@ mod tests {
             |c| c.snippets.engine = SnippetEngineKind::BiEncoder,
             |c| c.snippets.window_max_chars = 300,
             |c| c.snippets.highlight_folded = false,
+            |c| c.filename_scoring = FilenameScoring::Scored,
         ];
         let mut seen = std::collections::HashSet::new();
         seen.insert(base.config_hash());
@@ -2510,6 +2528,32 @@ mod tests {
                 RankingStage::Diversify
             ]
         );
+    }
+
+    #[test]
+    fn old_ranking_config_without_new_fields_deserializes() {
+        // ADR-0083: committed schema-2 ranking configs predate `filename_scoring`
+        // and must continue to load with the as-built `Substring` mode and hash.
+        let legacy_json = RankingConfig::default().canonical_json();
+        assert!(
+            !legacy_json.contains("filename_scoring"),
+            "default canonical JSON keeps schema-2 compatibility until S5.2 adoption"
+        );
+        let parsed: RankingConfig =
+            serde_json::from_str(&legacy_json).expect("legacy schema-2 config deserializes");
+        assert_eq!(parsed.filename_scoring, FilenameScoring::Substring);
+        parsed.validate().expect("legacy config is valid");
+        assert_eq!(parsed.config_hash(), DEFAULT_CONFIG_HASH);
+
+        // Explicit `scored` mode round-trips and changes the config hash.
+        let mut scored = parsed;
+        scored.filename_scoring = FilenameScoring::Scored;
+        let scored_json = serde_json::to_string(&scored).expect("scored config serializes");
+        assert!(scored_json.contains("\"filename_scoring\":\"scored\""));
+        let reparsed: RankingConfig =
+            serde_json::from_str(&scored_json).expect("scored config deserializes");
+        assert_eq!(reparsed.filename_scoring, FilenameScoring::Scored);
+        assert_ne!(reparsed.config_hash(), DEFAULT_CONFIG_HASH);
     }
 
     #[test]

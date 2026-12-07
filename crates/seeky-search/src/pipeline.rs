@@ -363,6 +363,7 @@ fn run_layered(
             first_stage: params.first_stage,
             hydration: params.hydration,
             length: &ranking.length,
+            filename_scoring: ranking.filename_scoring,
             unit_filter,
         },
         cancel,

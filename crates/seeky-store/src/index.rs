@@ -19,8 +19,8 @@ use crate::{LexicalAnalyzer, Result, StoreError};
 use rusqlite::Connection;
 use seeky_core::{
     BackendDescriptor, Bm25Parameters, BooleanExpr, ChannelId, FileId, FileSet, FilenameIndex,
-    FilenameQuery, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric, Modality, PassageId,
-    QueryVector, Scored, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    FilenameQuery, FilenameScoring, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric,
+    Modality, PassageId, QueryVector, Scored, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use std::cmp::{Ordering as Rank, Reverse};
 use std::collections::BinaryHeap;
@@ -395,29 +395,38 @@ impl FilenameIndex for SqlFilenameIndex {
         if files.is_some_and(FileSet::is_empty) {
             return Ok(Vec::new());
         }
-        let ids = self
-            .connection
-            .with(|connection| db::filename_files(connection, &query.text, limit, files))
-            .map_err(|error| index_error(self.descriptor.backend, IndexKind::Filename, error))?;
-        let mut hits: Vec<Scored<FileId>> = Vec::with_capacity(ids.len());
-        for id in ids {
-            let file = FileId(id);
-            if hits.iter().any(|hit| hit.unit == file) {
-                continue;
+        match query.scoring {
+            FilenameScoring::Substring | FilenameScoring::Scored => {
+                // `FilenameScoring::Substring` is the as-built matcher
+                // (SPEC-0006-R23); `FilenameScoring::Scored` lands in S4.3
+                // (SPEC-0006-R57).
+                let ids = self
+                    .connection
+                    .with(|connection| db::filename_files(connection, &query.text, limit, files))
+                    .map_err(|error| {
+                        index_error(self.descriptor.backend, IndexKind::Filename, error)
+                    })?;
+                let mut hits: Vec<Scored<FileId>> = Vec::with_capacity(ids.len());
+                for id in ids {
+                    let file = FileId(id);
+                    if hits.iter().any(|hit| hit.unit == file) {
+                        continue;
+                    }
+                    hits.push(Scored {
+                        unit: file,
+                        score: 1.0 / (hits.len() as f32 + 1.0),
+                    });
+                }
+                hits.sort_by(|left, right| {
+                    right
+                        .score
+                        .total_cmp(&left.score)
+                        .then_with(|| left.unit.cmp(&right.unit))
+                });
+                hits.truncate(limit);
+                Ok(hits)
             }
-            hits.push(Scored {
-                unit: file,
-                score: 1.0 / (hits.len() as f32 + 1.0),
-            });
         }
-        hits.sort_by(|left, right| {
-            right
-                .score
-                .total_cmp(&left.score)
-                .then_with(|| left.unit.cmp(&right.unit))
-        });
-        hits.truncate(limit);
-        Ok(hits)
     }
 }
 
