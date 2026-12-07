@@ -3682,14 +3682,93 @@ fn reranker_receives_doc_context_without_leaking_into_snippets() {
     let seen = reranker.seen.lock().unwrap();
     assert_eq!(seen.len(), 1, "reranker scored passage 0");
     assert!(
-        seen[0].contains("2026-03 marco março march 2026"),
-        "reranker must receive doc_context: {}",
+        seen[0].starts_with("2026-03 marco março march 2026\n"),
+        "reranker must receive prepended doc_context: {}",
         seen[0]
     );
     assert!(
         !outcome.hits[0].snippet.contains("2026-03"),
         "doc_context must never leak into snippet: {}",
         outcome.hits[0].snippet
+    );
+}
+
+#[test]
+fn reranker_prepends_doc_context_before_truncation_budget() {
+    // SPEC-0010-R69 / ADR-0081: on a long passage (e.g. an OCR page exceeding
+    // token_budget), prepended doc_context must sit inside the leading window
+    // seen by a truncating cross-encoder while never leaking into snippets.
+    struct TruncatingRecordingReranker {
+        descriptor: ActiveModelDescriptor,
+        seen_prefix: Mutex<Vec<String>>,
+    }
+    impl CrossEncoderReranker for TruncatingRecordingReranker {
+        fn descriptor(&self) -> &ActiveModelDescriptor {
+            &self.descriptor
+        }
+        fn score_pairs(
+            &self,
+            _query: &str,
+            passages: &[&str],
+            options: RerankOptions,
+            _cancel: &CancelToken,
+        ) -> std::result::Result<Vec<f32>, InferError> {
+            let mut guard = self.seen_prefix.lock().unwrap();
+            for p in passages {
+                let truncated: String = p
+                    .split_whitespace()
+                    .take(options.max_pair_tokens)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                guard.push(truncated);
+            }
+            Ok(passages.iter().map(|_| 1.0).collect())
+        }
+    }
+
+    let long_body = format!("DANFE ENERGIA {}", "header_token ".repeat(400));
+    let mut ctx = context(1, "doc-ocr-bill", 0, long_body.len() as i64, "pdf");
+    ctx.text = long_body;
+    ctx.doc_context = Some("2026-10 outubro october 2026".into());
+    let store = FakeStore::new(
+        vec![ctx],
+        vec![(1, -1.0)],
+        vec![],
+        vec![(1, vec![1.0, 0.0, 0.0, 0.0])],
+        true,
+    );
+    let reranker = TruncatingRecordingReranker {
+        descriptor: OrdinalReranker::new().descriptor,
+        seen_prefix: Mutex::new(Vec::new()),
+    };
+    let mut config = RankingConfig::default();
+    config.rerank.enabled = true;
+    config.rerank.token_budget = 64;
+    let outcome = run_ranking_reranked(
+        &store,
+        "energia outubro 2026",
+        Some(&[1.0, 0.0, 0.0, 0.0]),
+        5,
+        &config,
+        &RerankWiring {
+            reranker: Some(&reranker),
+            cache: None,
+            per_pair_ms: None,
+            clock: None,
+            cost_sink: None,
+        },
+    )
+    .expect("reranked");
+    let seen = reranker.seen_prefix.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(
+        seen[0].starts_with("2026-10 outubro october 2026"),
+        "prepended doc_context must survive truncation: {}",
+        seen[0]
+    );
+    assert!(
+        !outcome.hits[0].snippet.contains("2026-10"),
+        "doc_context must never leak into snippet"
     );
 }
 
