@@ -52,6 +52,11 @@ import { PreviewPane } from "./preview/PreviewPane.tsx";
 import { browserStorage, createPreferenceStore } from "./preferences";
 import type { ResultRow } from "./search/emissions.ts";
 import { createSearchController } from "./search/controller.ts";
+import {
+  copyTextForAction,
+  isNativeContextMenuTarget,
+  type ResultMenuAction,
+} from "./search/contextMenu.ts";
 import { createFileIconStore } from "./search/fileIcons.ts";
 import type { LiveInputKind } from "./search/liveSubmit.ts";
 import { SearchView } from "./search/SearchView.tsx";
@@ -436,6 +441,19 @@ function App({ api }: { api: DesktopApi }) {
     return () => settingsController.stop();
   }, [settingsController]);
 
+  // Suppress the WebView's default browser context menu on non-editable UI
+  // chrome while keeping native Cut/Copy/Paste on inputs and text selections.
+  useEffect(() => {
+    function handleContextMenu(event: MouseEvent) {
+      const selection = window.getSelection()?.toString() ?? "";
+      if (!isNativeContextMenuTarget(event.target, selection)) {
+        event.preventDefault();
+      }
+    }
+    document.addEventListener("contextmenu", handleContextMenu);
+    return () => document.removeEventListener("contextmenu", handleContextMenu);
+  }, []);
+
   async function addFolder(): Promise<boolean> {
     try {
       const picked = await api.pickFolder(t("folders.dialog.addTitle"));
@@ -529,6 +547,51 @@ function App({ api }: { api: DesktopApi }) {
       await api.revealDocument(preview.hit.doc_id);
     } catch {
       setError(OPERATION_ERROR_KEYS.openFile);
+    }
+  }
+
+  async function handleResultAction(action: ResultMenuAction, row: ResultRow) {
+    switch (action) {
+      case "open":
+        try {
+          await api.openDocument(row.hit.doc_id);
+        } catch {
+          setError(OPERATION_ERROR_KEYS.openFile);
+        }
+        return;
+      case "reveal":
+        try {
+          await api.revealDocument(row.hit.doc_id);
+        } catch {
+          setError(OPERATION_ERROR_KEYS.openFile);
+        }
+        return;
+      case "copyFile":
+        try {
+          await api.copyDocumentFile(row.hit.doc_id);
+          showToast({ key: "search.contextMenu.copiedFile" });
+        } catch {
+          setError(OPERATION_ERROR_KEYS.copyFile);
+        }
+        return;
+      case "copyPath":
+      case "copyFileName":
+      case "copySnippet": {
+        const text = copyTextForAction(action, row.hit);
+        const toastKey: MessageKey =
+          action === "copyPath"
+            ? "search.contextMenu.copiedPath"
+            : action === "copyFileName"
+              ? "search.contextMenu.copiedFileName"
+              : "search.contextMenu.copiedSnippet";
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast({ key: toastKey });
+        } catch {
+          setError(OPERATION_ERROR_KEYS.copyText);
+        }
+        return;
+      }
     }
   }
 
@@ -770,6 +833,9 @@ function App({ api }: { api: DesktopApi }) {
               <SearchView
                 controller={searchController}
                 onOpenPreview={openPreview}
+                onResultAction={(action, row) =>
+                  void handleResultAction(action, row)
+                }
                 roots={status?.roots ?? []}
                 icons={fileIcons}
                 toolbarEnd={
