@@ -10,6 +10,7 @@ mod guard;
 mod image;
 mod pdfium;
 mod raster;
+mod relevance;
 
 use seeky_core::ExtractError;
 
@@ -26,6 +27,7 @@ pub use raster::{
     OcrRasterConfig, PageImage, PageRasterizer, RasterAttempt, RasterError, RasterRequest,
     pixels_for_points, rasterize_candidates,
 };
+pub use relevance::is_relevant_image_ocr_text;
 
 /// One-based page numbers whose extractable text is below the threshold.
 ///

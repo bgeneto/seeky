@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S3.1: implement `is_relevant_image_ocr_text` in `crates/seeky-extract/src/ocr/relevance.rs` with unit and property tests (`≥ 12` alnum chars AND `> 2` words, `≥ 50%` alnum ratio, `≥ 0.45` confidence).
+- **Next:** S3.2: implement `ImagePages` and composite `DocumentRasterizers` in `crates/seeky-engine/src/indexing/ocr_lane.rs` and apply `is_relevant_image_ocr_text` in `OcrPass` for standalone images.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-extract`
-- **Notes for the next agent:** Wave 2 is complete. `ImageExtractor` skips `< 4 KiB` or `< 128 px` images as `ExtractError::Empty` and hands eligible images to OCR as `ExtractError::ImageOnly`.
+- **Verify before continuing:** `cargo test -p seeky-extract ocr::relevance`
+- **Notes for the next agent:** `is_relevant_image_ocr_text` enforces `≥ 12` alnum chars AND `> 2` words (`min_words = 3`), `≥ 50%` alnum ratio, and `≥ 0.45` confidence when reported.
 
 ## Context and goal
 
@@ -100,7 +100,7 @@ Seeky already runs local CPU-first PP-OCRv6 transcription on scanned PDF pages (
 
 ### Wave 3 — Post-OCR relevance filter and image rasterizer
 
-- [ ] S3.1 Implement the standalone-image OCR relevance filter (`is_relevant_image_ocr_text`) in `crates/seeky-extract/src/ocr/` with unit and property tests covering short bills/receipts (`≥ 12` alnum chars and `> 2` words) vs. 1–2 word photo noise, punctuation gibberish, and low-confidence artifacts.
+- [x] S3.1 Implement the standalone-image OCR relevance filter (`is_relevant_image_ocr_text`) in `crates/seeky-extract/src/ocr/` with unit and property tests covering short bills/receipts (`≥ 12` alnum chars and `> 2` words) vs. 1–2 word photo noise, punctuation gibberish, and low-confidence artifacts.
 - [ ] S3.2 Implement `ImagePages` and composite `DocumentRasterizers` (`PdfiumPages` + `ImagePages`) in `crates/seeky-engine/src/indexing/ocr_lane.rs`, and apply the relevance filter in `OcrPass` for standalone image files (mapping rejected text to `OcrPageOutcome::NoText`).
 
 **Acceptance:** `DocumentRasterizers` rasterizes PDFs via PDFium and standalone images via `decode_image_bounded` (even when PDFium is absent); standalone image OCR outputs that fail the relevance filter resolve to `OcrPageOutcome::NoText` with zero passages and persisted provenance; PDF OCR behavior is unchanged.
@@ -177,3 +177,4 @@ Seeky already runs local CPU-first PP-OCRv6 transcription on scanned PDF pages (
 - 2026-12-07 — Antigravity — S2.1: added `FileClass::Image`, `DocumentFormat::Image`, 7 image extensions, `ImageOcrFilterConfig`, and minimal `ImageExtractor` stub. Next: S2.2.
 - 2026-12-07 — Antigravity — S2.2: enabled `tiff` and `bmp` on `image`, added `tiff` to `half` wrappers in `deny.toml`, extended `ocr::image` for TIFF/BMP decoding and header dimension probing. Next: S2.3.
 - 2026-12-07 — Antigravity — S2.3: implemented `ImageExtractor` pre-OCR size/dimension/header filter with unit tests. Wave 2 complete. Next: S3.1.
+- 2026-12-07 — Antigravity — S3.1: implemented `is_relevant_image_ocr_text` with unit and property tests. Next: S3.2.
