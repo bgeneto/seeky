@@ -100,3 +100,4 @@ Template: [`_template.md`](_template.md).
 | [0077](0077-document-context-enrichment.md) | Zero-model deterministic document context enrichment (`T1a`: bilingual date normalization, table linearization, de-noised passage-0 head, schema v12) | Accepted (maintainer `/goal` directive + Wave 2 bake-off, 2026-12-06) |
 | [0075](0075-code-semantic-distillation.md) | Structured 5-family code extraction and semantic distillation for `FileClass::Code` (amends SPEC-0008 v0.16) | Accepted (maintainer directive, 2026-12-06) |
 | [0076](0076-global-shortcut-and-autostart.md) | Global shortcut activation (`Alt+Space` default, configurable in Settings) and opt-in start-at-login in the system tray (`--autostart`) | Accepted (maintainer directive, 2026-12-06) |
+| [0078](0078-opt-in-standalone-image-ocr.md) | Opt-in standalone image OCR (PNG, JPEG, WebP, TIFF, BMP) with size and relevance filters | Accepted (maintainer directive, 2026-12-07) |
