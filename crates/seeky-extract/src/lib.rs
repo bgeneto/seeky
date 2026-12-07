@@ -54,6 +54,7 @@ macro_rules! error {
 mod blocks;
 pub mod chunking;
 mod detect;
+mod doc_context;
 mod formats;
 pub mod language;
 mod normalize;
@@ -75,6 +76,10 @@ pub use chunking::{
     chunk_with_plan, embedding_input, estimate_tokens, heading_path_text, heading_path_texts,
 };
 pub use detect::detect as detect_format;
+pub use doc_context::{
+    DEFAULT_DOC_HEAD_MAX_CHARS, build_denoised_doc_head, extract_bilingual_date_context,
+    extract_primary_year_months, linearize_tables,
+};
 pub use extract::{extract, supported_ext};
 pub use formats::code::{distill_code_embedding_input, distill_code_passages, split_identifiers};
 pub use language::HeuristicLanguageIdentifier;
