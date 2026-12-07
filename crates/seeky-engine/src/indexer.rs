@@ -91,7 +91,13 @@ pub fn scan_root(root_path: &Path) -> Vec<PathBuf> {
         .follow_links(false)
         .follow_root_links(false)
         .into_iter()
-        .filter_entry(|entry| entry.depth() == 0 || !is_ignored(entry.path()))
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || (!is_ignored(entry.path())
+                    && !entry
+                        .metadata()
+                        .is_ok_and(|metadata| is_hidden_metadata(&metadata)))
+        })
     {
         let Ok(entry) = entry else {
             continue;
@@ -575,7 +581,6 @@ pub fn is_ignored(path: &Path) -> bool {
 /// - Windows: `FILE_ATTRIBUTE_HIDDEN` (`0x2`) or `FILE_ATTRIBUTE_SYSTEM` (`0x4`).
 /// - macOS: `UF_HIDDEN` (`0x8000`) via `st_flags`.
 /// - Other Unix: dot-prefixed entries are already covered by [`is_ignored_name`].
-#[cfg_attr(not(test), allow(dead_code))]
 #[must_use]
 pub fn is_hidden_metadata(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
@@ -603,7 +608,6 @@ pub fn is_hidden_metadata(metadata: &std::fs::Metadata) -> bool {
 ///
 /// Never inspects `root` itself or ancestors above `root`, and never follows
 /// symlinks. Returns `false` if a component has already vanished.
-#[cfg_attr(not(test), allow(dead_code))]
 #[must_use]
 pub fn is_hidden_under(root: &Path, path: &Path) -> bool {
     let Some(segments) = relative_segments(root, path) else {
