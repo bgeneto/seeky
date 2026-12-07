@@ -1256,16 +1256,7 @@ impl Store {
             }
         }
         let index_dir = config.data_dir.join("index");
-        if let Ok(entries) = std::fs::read_dir(index_dir.join("components")) {
-            for entry in entries.flatten() {
-                crate::flat_vector::invalidate_snapshot_cache(&entry.path());
-            }
-        }
-        for dir in crate::flat_vector::cached_snapshot_directories() {
-            if dir.starts_with(&index_dir) {
-                crate::flat_vector::invalidate_snapshot_cache(&dir);
-            }
-        }
+        crate::flat_vector::invalidate_snapshot_cache_under(&index_dir);
         if index_dir.exists() {
             std::fs::remove_dir_all(&index_dir)
                 .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
@@ -1307,7 +1298,7 @@ impl Store {
         {
             history::checkpoint_truncate(&connection);
         }
-        crate::flat_vector::clear_snapshot_cache();
+        crate::flat_vector::invalidate_snapshot_cache_under(&self.inner.data_dir.join("index"));
         // SPEC-0002-R55 requires a post-shutdown byte scan of the database. An
         // 8 KiB page can keep a pre-delete row image in a page split, which
         // `secure_delete` alone does not rewrite. Rebuilding only the small
