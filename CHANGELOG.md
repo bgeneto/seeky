@@ -27,6 +27,7 @@ lines, the oldest released versions move to
 
 ### Changed
 
+- Developer `cargo` builds keep line tables for workspace crates but no debug info for dependencies, so the Windows PDBs no longer duplicate the whole dependency graph into every test binary (`target/debug` PDBs dropped from ~40 GB to a few GB). Release and profiling profiles are unchanged.
 - Search history now deduplicates entries by exact query and canonical filters ([ADR-0080](docs/adr/0080-search-history-deduplication.md), `SPEC-0002-R53`, `SPEC-0014-R74`): repeating or replaying a search refreshes its timestamp and promotes it to the top instead of adding duplicate rows, and existing duplicate rows are cleaned up automatically on startup with secure deletion.
 - Settings groups controls in Preferences and adds Diagnostics and About pages.
   Local Files links directly to index details, and speed tests link to their report.
