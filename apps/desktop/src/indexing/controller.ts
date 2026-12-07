@@ -51,6 +51,8 @@ export type IndexingState = {
   progress: IndexProgress | null;
   /** `"all"` or a root id while a reindex call is in flight. */
   pendingScope: string | null;
+  /** Root ids whose `remove_root` command is currently in flight. */
+  removingRootIds: readonly string[];
   notice: IndexingNotice | null;
   error: MessageKey | null;
 };
@@ -102,6 +104,7 @@ function indexingActive(state: IndexingState): boolean {
     state.firstRun.busy ||
     state.repairing ||
     state.pendingScope !== null ||
+    state.removingRootIds.length > 0 ||
     (status !== undefined &&
       (status.reconcile !== "idle" ||
         status.lanes.some(
@@ -125,6 +128,7 @@ function initialState(): IndexingState {
     repairOutcome: null,
     progress: null,
     pendingScope: null,
+    removingRootIds: [],
     notice: null,
     error: null,
   };
@@ -546,6 +550,12 @@ export function createIndexingController(
   }
 
   async function removeRoot(root: Root): Promise<void> {
+    if (state.removingRootIds.includes(root.id)) return;
+    publish({
+      ...state,
+      removingRootIds: [...state.removingRootIds, root.id],
+      error: null,
+    });
     try {
       await api.removeRoot(root.id);
       setStateNotice({
@@ -555,10 +565,18 @@ export function createIndexingController(
       await refresh();
     } catch {
       publish({ ...state, error: OPERATION_ERROR_KEYS.removeFolder });
+    } finally {
+      // Clear after `refresh()` so the row never flashes back to its normal
+      // interactive controls before disappearing from the list.
+      publish({
+        ...state,
+        removingRootIds: state.removingRootIds.filter((id) => id !== root.id),
+      });
     }
   }
 
   async function setWatching(root: Root): Promise<void> {
+    if (state.removingRootIds.includes(root.id)) return;
     try {
       // The reply decides the row and the notice, never the request (R31).
       const updated = await api.setRootWatching(root.id, !root.watch_enabled);
@@ -584,6 +602,7 @@ export function createIndexingController(
 
   async function reindex(scope: string): Promise<void> {
     if (state.pendingScope !== null) return;
+    if (scope !== "all" && state.removingRootIds.includes(scope)) return;
     publish({
       ...state,
       pendingScope: scope,

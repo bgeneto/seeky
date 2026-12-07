@@ -25,21 +25,27 @@ const CATALOGS = { en, pt } as unknown as Record<
   Record<string, string>
 >;
 
-function renderFolders(removed: string[], locale: CatalogLocale = "en") {
+function renderFolders(
+  removed: string[],
+  locale: CatalogLocale = "en",
+  removingRootIds: readonly string[] = [],
+  roots = [
+    sampleRoot({
+      id: "root-1",
+      path: "C:\\Users\\example\\Projects",
+      documents: 624,
+    }),
+  ],
+) {
   const view = foldersView({
-    roots: [
-      sampleRoot({
-        id: "root-1",
-        path: "C:\\Users\\example\\Projects",
-        documents: 624,
-      }),
-    ],
+    roots,
     coverage: [],
     index: sampleIndexStatus(),
     health: sampleHealth(),
     capabilities: sampleCapabilities(),
     provisioning: { assets: [], failure: null },
     pendingScope: null,
+    removingRootIds,
   });
   return renderLocalized(
     createElement(FoldersScreen, {
@@ -124,5 +130,60 @@ describe("folder removal asks for confirmation", () => {
     const dialog = screen.getByRole("dialog");
     assert.match(dialog.textContent ?? "", /Remover Projects\?/);
     assert.match(dialog.textContent ?? "", /Cancelar/);
+  });
+
+  test("removing_row_shows_spinner_status_and_hides_actions", () => {
+    const roots = [
+      sampleRoot({
+        id: "root-1",
+        path: "C:\\Users\\example\\Projects",
+        documents: 5440,
+      }),
+      sampleRoot({
+        id: "root-2",
+        path: "C:\\Users\\example\\Notes",
+        documents: 120,
+      }),
+    ];
+    const { container } = renderFolders([], "en", ["root-1"], roots);
+    const cards = container.querySelectorAll(".root-card");
+    assert.equal(cards.length, 2);
+
+    const removingCard = cards[0];
+    assert.ok(removingCard.classList.contains("removing"));
+    assert.equal(removingCard.getAttribute("aria-busy"), "true");
+    assert.ok(removingCard.querySelector(".spinner"));
+    assert.match(
+      removingCard.textContent ?? "",
+      new RegExp(en["folders.root.action.removing"]),
+    );
+    assert.match(
+      removingCard.textContent ?? "",
+      new RegExp(en["folders.root.status.removing"]),
+    );
+    assert.equal(
+      removingCard.querySelectorAll("button").length,
+      0,
+      "removing row has no clickable watch, reindex, or remove buttons",
+    );
+
+    const siblingCard = cards[1];
+    assert.equal(siblingCard.classList.contains("removing"), false);
+    assert.equal(siblingCard.getAttribute("aria-busy"), null);
+    assert.equal(
+      siblingCard.querySelectorAll("button").length,
+      3,
+      "other folders remain interactive",
+    );
+  });
+
+  test("removing_status_is_localized_in_portuguese_and_disables_reindex_all", () => {
+    renderFolders([], "pt", ["root-1"]);
+    const status = screen.getByRole("status");
+    assert.equal(status.textContent, pt["folders.root.action.removing"]);
+    const reindexAll = screen.getByRole("button", {
+      name: pt["folders.reindex.all"],
+    }) as HTMLButtonElement;
+    assert.equal(reindexAll.disabled, true);
   });
 });

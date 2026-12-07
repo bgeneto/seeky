@@ -199,6 +199,7 @@ function App({ api }: { api: DesktopApi }) {
         repairing: indexing.repairing,
         repairOutcome: indexing.repairOutcome,
         pendingScope: indexing.pendingScope,
+        removingRootIds: indexing.removingRootIds,
         progress: indexing.progress,
       }),
     [indexing],

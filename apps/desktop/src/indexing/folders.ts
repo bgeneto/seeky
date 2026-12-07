@@ -50,6 +50,8 @@ export type FolderRowView = {
   indexActionKey: MessageKey;
   /** A reindex for this root is in flight. */
   reindexing: boolean;
+  /** `remove_root` for this root is in flight. */
+  removing: boolean;
   coverage: CoverageView;
 };
 
@@ -86,6 +88,8 @@ export type FoldersViewInput = {
   repairing?: boolean;
   repairOutcome?: RepairOutcome | null;
   pendingScope: string | null;
+  /** Root ids currently being removed from the index. */
+  removingRootIds?: readonly string[];
   progress?: IndexProgress | null;
 };
 
@@ -97,6 +101,8 @@ export function foldersView(input: FoldersViewInput): FoldersView {
       coverageByRoot.set(entry.root_id, entry);
     }
   }
+
+  const removingSet = new Set(input.removingRootIds ?? []);
 
   const rows = input.roots.map((root): FolderRowView => {
     const path = cleanPath(root.path);
@@ -118,6 +124,7 @@ export function foldersView(input: FoldersViewInput): FoldersView {
           ? "folders.root.action.reindex"
           : "folders.root.action.index",
       reindexing: isReindexPending(input.pendingScope, root.id),
+      removing: removingSet.has(root.id),
       coverage: coverageView(
         coverageByRoot.get(root.id) ?? null,
         root.documents,

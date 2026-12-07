@@ -29,6 +29,10 @@ lines, the oldest released versions move to
 
 - Upgraded non-breaking Rust workspace dependencies (Tauri `2.13.0` stack, `tauri-plugin-dialog 2.9.0`, `pdfium-render 0.9.7`, `ureq 3.6.0`, `zip 9.9.0`, `blake3 1.8.9`), matching desktop npm packages (`@tauri-apps/* 2.13.0`/`2.9.0`, `vite 8.4.1`, `prettier 3.10.2`), and the pinned PDFium native library (`chromium/8179` → `chromium/8193` / `PDFium 160.0.8193.0`) across all 5 targets ([plan](docs/plans/2026-12-07-non-breaking-dependency-and-pdfium-upgrades/plan.md)).
 
+### Fixed
+
+- Removing a folder in Local Files now immediately marks its card as removing with a live spinner and hides its Watch/Reindex/Remove controls until deletion finishes, preventing duplicate remove clicks on large folders.
+
 ## 0.7.3 — 2026-12-06
 
 ### Added

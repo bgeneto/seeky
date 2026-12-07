@@ -131,4 +131,65 @@ describe("folders roots (SPEC-0014-R31)", () => {
     assert.equal(controller.getState().error, "errors.folders.add");
     controller.stop();
   });
+
+  test("remove_root_tracks_in_flight_state_and_blocks_duplicate_calls", async () => {
+    const fake = fakeIndexingApi();
+    let finishRemove: (() => void) | null = null;
+    const api = {
+      ...fake.api,
+      removeRoot(id: string) {
+        return new Promise<void>((resolve) => {
+          finishRemove = () => {
+            void fake.api.removeRoot(id).then(resolve);
+          };
+        });
+      },
+    };
+    const controller = createIndexingController(api);
+    await controller.start();
+    const root = controller.getState().roots[0];
+
+    const first = controller.removeRoot(root);
+    assert.deepEqual(controller.getState().removingRootIds, [root.id]);
+
+    // Duplicate remove, watch toggle, and per-root reindex are ignored while in flight.
+    await controller.removeRoot(root);
+    await controller.setWatching(root);
+    await controller.reindex(root.id);
+    assert.equal(fake.lastCall("set_root_watching"), undefined);
+    assert.equal(fake.lastCall("reindex"), undefined);
+
+    assert.ok(finishRemove);
+    (finishRemove as () => void)();
+    await first;
+
+    assert.deepEqual(controller.getState().removingRootIds, []);
+    assert.equal(controller.getState().roots.length, 0);
+    assert.equal(controller.getState().notice?.key, "folders.notice.removed");
+    assert.equal(
+      fake.calls.filter((call) => call.command === "remove_root").length,
+      1,
+    );
+    controller.stop();
+  });
+
+  test("remove_root_failure_clears_removing_state_and_reports_error", async () => {
+    const fake = fakeIndexingApi();
+    const api = {
+      ...fake.api,
+      async removeRoot() {
+        throw new Error("sqlite busy");
+      },
+    };
+    const controller = createIndexingController(api);
+    await controller.start();
+    const root = controller.getState().roots[0];
+
+    await controller.removeRoot(root);
+
+    assert.deepEqual(controller.getState().removingRootIds, []);
+    assert.equal(controller.getState().error, "errors.folders.remove");
+    assert.equal(controller.getState().roots.length, 1);
+    controller.stop();
+  });
 });

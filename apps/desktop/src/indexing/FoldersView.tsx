@@ -200,7 +200,7 @@ export function FoldersView({
   const removingRow =
     removing === null
       ? null
-      : (view.rows.find((row) => row.id === removing) ?? null);
+      : (view.rows.find((row) => row.id === removing && !row.removing) ?? null);
   const governor = view.governor;
   const indexIssue = view.health.hasRecordedError || view.health.errors > 0;
   // One download figure for the whole first-run set (no row per file).
@@ -223,7 +223,11 @@ export function FoldersView({
           <button
             className="secondary"
             onClick={onReindexAll}
-            disabled={busy || view.rows.length === 0}
+            disabled={
+              busy ||
+              view.rows.length === 0 ||
+              view.rows.every((row) => row.removing)
+            }
           >
             {busy ? t("folders.reindex.pending") : t("folders.reindex.all")}
           </button>
@@ -243,7 +247,11 @@ export function FoldersView({
           </div>
         )}
         {view.rows.map((row) => (
-          <div className="root-card" key={row.id}>
+          <div
+            className={`root-card ${row.removing ? "removing" : ""}`}
+            key={row.id}
+            aria-busy={row.removing || undefined}
+          >
             <div className="root-icon">
               <Icon name="folder" />
             </div>
@@ -257,40 +265,55 @@ export function FoldersView({
                   count: row.documents,
                 })}{" "}
                 ·{" "}
-                {row.documents > 0
-                  ? t("folders.root.status.indexed")
-                  : t("folders.root.status.readyToIndex")}
+                {row.removing
+                  ? t("folders.root.status.removing")
+                  : row.documents > 0
+                    ? t("folders.root.status.indexed")
+                    : t("folders.root.status.readyToIndex")}
               </div>
               <CoverageBlock coverage={row.coverage} />
             </div>
             <div className="root-actions">
-              <button
-                className={`watch-button ${row.watching ? "on" : ""}`}
-                onClick={() => onToggleWatch(row.id)}
-                aria-pressed={row.watching}
-                title={t(row.watchActionKey)}
-              >
-                <span className="watch-dot" />
-                {t(row.watchStateKey)}
-              </button>
-              <button
-                className="secondary"
-                onClick={() => onReindexRoot(row.id)}
-                disabled={busy}
-              >
-                {t(row.indexActionKey)}
-              </button>
-              <button
-                className="icon-button"
-                onClick={(event) => {
-                  removeTrigger.current = event.currentTarget;
-                  setRemoving(row.id);
-                }}
-                aria-label={t("folders.root.action.remove")}
-                title={t("folders.root.action.remove")}
-              >
-                <Icon name="x" />
-              </button>
+              {row.removing ? (
+                <span
+                  className="root-removing-status"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span className="spinner danger" aria-hidden="true" />
+                  <span>{t("folders.root.action.removing")}</span>
+                </span>
+              ) : (
+                <>
+                  <button
+                    className={`watch-button ${row.watching ? "on" : ""}`}
+                    onClick={() => onToggleWatch(row.id)}
+                    aria-pressed={row.watching}
+                    title={t(row.watchActionKey)}
+                  >
+                    <span className="watch-dot" />
+                    {t(row.watchStateKey)}
+                  </button>
+                  <button
+                    className="secondary"
+                    onClick={() => onReindexRoot(row.id)}
+                    disabled={busy}
+                  >
+                    {t(row.indexActionKey)}
+                  </button>
+                  <button
+                    className="icon-button"
+                    onClick={(event) => {
+                      removeTrigger.current = event.currentTarget;
+                      setRemoving(row.id);
+                    }}
+                    aria-label={t("folders.root.action.remove")}
+                    title={t("folders.root.action.remove")}
+                  >
+                    <Icon name="x" />
+                  </button>
+                </>
+              )}
             </div>
           </div>
         ))}
