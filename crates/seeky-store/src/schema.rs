@@ -16,8 +16,11 @@ use std::path::Path;
 /// `user_version` at which the compact storage format exists (ADR-0066).
 pub(crate) const COMPACT_STORAGE_SCHEMA: u32 = 11;
 
+/// `user_version` at which `files.doc_context` exists (ADR-0077, SPEC-0006-R56).
+pub(crate) const DOC_CONTEXT_SCHEMA: u32 = 12;
+
 /// Newest schema version this build writes.
-pub(crate) const LATEST_SCHEMA: u32 = COMPACT_STORAGE_SCHEMA;
+pub(crate) const LATEST_SCHEMA: u32 = DOC_CONTEXT_SCHEMA;
 
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
@@ -80,6 +83,7 @@ CREATE TABLE files (
   content_hash BLOB,
   simhash INTEGER,
   language TEXT,
+  doc_context TEXT,
   status TEXT NOT NULL DEFAULT 'indexed',
   indexed_at INTEGER NOT NULL,
   UNIQUE (root_id, rel_path)
@@ -356,6 +360,39 @@ pub(crate) fn inspect_schema(conn: &Connection) -> Result<SchemaState> {
     }
 }
 
+/// Forward-migrate a v11 store to v12 in place, adding `files.doc_context`
+/// idempotently (ADR-0077, SPEC-0006-R56).
+pub(crate) fn migrate_v11_to_v12(conn: &mut Connection) -> Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(sqlite_to_store_error)?;
+    let applied = (|| -> Result<()> {
+        let mut statement = conn
+            .prepare("PRAGMA table_info(files)")
+            .map_err(sqlite_to_store_error)?;
+        let has_column = statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+            .iter()
+            .any(|name| name == "doc_context");
+        drop(statement);
+        if !has_column {
+            conn.execute_batch("ALTER TABLE files ADD COLUMN doc_context TEXT;")
+                .map_err(sqlite_to_store_error)?;
+        }
+        set_user_version(conn, DOC_CONTEXT_SCHEMA)?;
+        Ok(())
+    })();
+    match applied {
+        Ok(()) => conn.execute_batch("COMMIT").map_err(sqlite_to_store_error),
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
 /// Create the newest schema in one transaction.
 pub(crate) fn create_latest_schema(
     conn: &mut Connection,
@@ -550,23 +587,37 @@ pub(crate) fn rebuild_lexical_instance(
         .map_err(sqlite_to_store_error)?;
     let mut statement = conn
         .prepare(
-            "SELECT id, text_zstd FROM passages
-             WHERE (?1 IS NULL OR chunking_id = ?1) ORDER BY id",
+            "SELECT p.id, p.ordinal, p.text_zstd, f.doc_context
+             FROM passages p
+             JOIN files f ON f.id = p.file_id
+             WHERE (?1 IS NULL OR p.chunking_id = ?1) ORDER BY p.id",
         )
         .map_err(sqlite_to_store_error)?;
     let rows = statement
         .query_map(params![chunking_id], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
         })
         .map_err(sqlite_to_store_error)?;
     let mut insert = conn
         .prepare_cached(&format!("INSERT INTO {table}(rowid, text) VALUES (?1, ?2)"))
         .map_err(sqlite_to_store_error)?;
     for row in rows {
-        let (id, compressed) = row.map_err(sqlite_to_store_error)?;
+        let (id, ordinal, compressed, doc_context) = row.map_err(sqlite_to_store_error)?;
         let text = crate::codec::decompress_passage(&compressed)?;
+        let indexed = match doc_context
+            .as_deref()
+            .filter(|ctx| ordinal == 0 && !ctx.is_empty())
+        {
+            Some(ctx) => format!("{text}\n{ctx}"),
+            None => text,
+        };
         insert
-            .execute(params![id, text])
+            .execute(params![id, indexed])
             .map_err(sqlite_to_store_error)?;
     }
     Ok(())
@@ -801,9 +852,63 @@ mod tests {
     }
 
     #[test]
-    fn latest_schema_is_v11() {
-        assert_eq!(LATEST_SCHEMA, 11);
-        assert_eq!(COMPACT_STORAGE_SCHEMA, LATEST_SCHEMA);
+    fn latest_schema_is_v12() {
+        assert_eq!(LATEST_SCHEMA, 12);
+        assert_eq!(DOC_CONTEXT_SCHEMA, LATEST_SCHEMA);
+    }
+
+    // SPEC-0006-R56
+    #[test]
+    fn schema_v11_upgrades_to_v12_idempotently_with_doc_context() {
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        {
+            // Build a realistic v11 database (all bootstrap rows & FTS5 table present,
+            // `files.doc_context` absent, `user_version = 11`).
+            let mut conn = Connection::open(data_dir.join("seeky.db")).unwrap();
+            create_latest_schema(&mut conn, &crate::BackendDefaults::default()).unwrap();
+            conn.execute_batch("ALTER TABLE files DROP COLUMN doc_context;")
+                .unwrap();
+            set_user_version(&conn, COMPACT_STORAGE_SCHEMA).unwrap();
+            conn.execute(
+                "INSERT INTO roots(id, path, created_at) VALUES ('r1', '/tmp/r1', 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO files(doc_id, root_id, rel_path, path, title, ext, size, modified, indexed_at)
+                 VALUES ('d1', 'r1', 'bill.txt', '/tmp/r1/bill.txt', 'bill', 'txt', 10, 1, 1)",
+                [],
+            )
+            .unwrap();
+            // Idempotence check on direct migration helper too.
+            migrate_v11_to_v12(&mut conn).unwrap();
+            migrate_v11_to_v12(&mut conn).unwrap();
+            // Reset user_version back to 11 (column already exists) to verify Store::open_with idempotence.
+            set_user_version(&conn, COMPACT_STORAGE_SCHEMA).unwrap();
+        }
+
+        let store = crate::Store::open(
+            crate::StoreConfig::new(&data_dir),
+            std::sync::Arc::new(PlentyDisk) as std::sync::Arc<dyn crate::DiskSpace>,
+        )
+        .unwrap();
+        drop(store);
+
+        let conn = Connection::open(data_dir.join("seeky.db")).unwrap();
+        assert_eq!(read_user_version(&conn).unwrap(), DOC_CONTEXT_SCHEMA);
+        let kept: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM files WHERE doc_id = 'd1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            kept, 1,
+            "existing v11 file rows must survive v11 -> v12 upgrade"
+        );
     }
 
     /// A probe with unbounded free space, so no disk gate interferes.

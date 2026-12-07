@@ -1037,6 +1037,11 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::passages_for_file(connection, file.0))
     }
 
+    /// Hidden deterministic document context of `file` (`files.doc_context`, ADR-0077).
+    pub fn file_doc_context(&self, file: FileId) -> Result<Option<String>> {
+        self.with(|connection| crate::db::file_doc_context(connection, file.0))
+    }
+
     /// Passage ids for `file` that already have a vector entry in `generation`.
     ///
     /// Used by the semantic lane to avoid re-reading `embedding_cache` and

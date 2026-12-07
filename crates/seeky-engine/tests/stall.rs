@@ -183,6 +183,7 @@ fn commit_keyword_only(
                 modified_ns: 0,
                 file_key: None,
                 language: Some("en".into()),
+                doc_context: None,
                 content,
             },
             passages,

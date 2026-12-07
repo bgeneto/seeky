@@ -123,6 +123,7 @@ fn seeded(name: &str) -> (TestDir, Store, i64) {
                 modified_ns: 1_700_000_000_000_000_000,
                 file_key: None,
                 language: Some("en".into()),
+                doc_context: None,
                 content: "typed line".into(),
             },
             passages: vec![PassageRecord {

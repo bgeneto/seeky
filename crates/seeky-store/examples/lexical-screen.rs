@@ -499,6 +499,7 @@ fn index_store(
                     modified_ns: 1_700_000_000_000_000_000 + position as i64,
                     file_key: None,
                     language: None,
+                    doc_context: None,
                     content: String::new(),
                 },
                 passages: records,

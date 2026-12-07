@@ -666,7 +666,7 @@ impl FileLaneExecutor {
         let ocr_partial = ocr
             .as_ref()
             .is_some_and(|summary| summary.pages_deferred > 0);
-        let (generation, space_key, passages, already_indexed) = {
+        let (generation, space_key, passages, already_indexed, doc_context) = {
             let snapshot = match self.store.read() {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
@@ -756,7 +756,14 @@ impl FileLaneExecutor {
                     ));
                 }
             };
-            (generation, space_key, passages, already_indexed)
+            let doc_context = snapshot.file_doc_context(file).ok().flatten();
+            (
+                generation,
+                space_key,
+                passages,
+                already_indexed,
+                doc_context,
+            )
         };
         if passages.is_empty() {
             if ocr_partial {
@@ -779,7 +786,7 @@ impl FileLaneExecutor {
                 JobExecution::uncommitted(JobOutcome::Skipped { reason }).with_ocr(ocr),
             );
         }
-        let inputs = semantic_inputs(job.rel_path.as_str(), &passages);
+        let inputs = semantic_inputs(job.rel_path.as_str(), &passages, doc_context.as_deref());
         // Skip passages that already have a vector entry in this generation so
         // resumed multi-pass files do not re-read `embedding_cache` or rewrite
         // `vector_entries` in O(N^2). A distilled code passage with no signal is
@@ -1145,7 +1152,12 @@ impl FileLaneExecutor {
                 continue;
             }
             let total_passages = passages.len();
-            let inputs = semantic_inputs(candidate.rel_path.as_str(), &passages);
+            let doc_context = snapshot.file_doc_context(file).ok().flatten();
+            let inputs = semantic_inputs(
+                candidate.rel_path.as_str(),
+                &passages,
+                doc_context.as_deref(),
+            );
             let mut pairs = Vec::with_capacity(total_passages);
             for (passage, input) in passages.into_iter().zip(inputs) {
                 if let Some(input) = input {
@@ -1512,15 +1524,38 @@ pub fn embedding_input(heading_path: Option<&str>, text: &str) -> String {
 /// distilled passage at all falls back to passage 0 with identifier splitting so
 /// it remains semantically reachable. The file name, folder, and extension
 /// never enter an input (SPEC-0008-R18).
-fn semantic_inputs(rel_path: &str, passages: &[FilePassage]) -> Vec<Option<String>> {
+fn semantic_inputs(
+    rel_path: &str,
+    passages: &[FilePassage],
+    doc_context: Option<&str>,
+) -> Vec<Option<String>> {
     if super::ingress::class_of_rel_path(rel_path) != Some(super::ingress::FileClass::Code) {
         return passages
             .iter()
-            .map(|passage| {
-                Some(embedding_input(
-                    passage.heading_path.as_deref(),
-                    &passage.text,
-                ))
+            .enumerate()
+            .map(|(index, passage)| {
+                if index == 0 {
+                    let head = seeky_extract::build_denoised_doc_head(
+                        &passage.text,
+                        seeky_extract::DEFAULT_DOC_HEAD_MAX_CHARS,
+                    );
+                    let base = if head.is_empty() {
+                        passage.text.as_str()
+                    } else {
+                        head.as_str()
+                    };
+                    let mut input = embedding_input(passage.heading_path.as_deref(), base);
+                    if let Some(ctx) = doc_context.filter(|ctx| !ctx.is_empty()) {
+                        input.push('\n');
+                        input.push_str(ctx);
+                    }
+                    Some(input)
+                } else {
+                    Some(embedding_input(
+                        passage.heading_path.as_deref(),
+                        &passage.text,
+                    ))
+                }
             })
             .collect();
     }
@@ -1570,6 +1605,7 @@ pub fn file_record_of(root_id: &str, prepared: &crate::indexer::PreparedFile) ->
         modified_ns: prepared.modified_ns,
         file_key: prepared.file_key.clone(),
         language: prepared.language.clone(),
+        doc_context: prepared.doc_context.clone(),
         content: prepared.content.clone(),
     }
 }
@@ -3207,7 +3243,7 @@ mod tests {
             heading_path: Some("# Contract Terms".into()),
             token_len: None,
         };
-        let inputs = semantic_inputs("renewal.txt", &[passage]);
+        let inputs = semantic_inputs("renewal.txt", &[passage], None);
         assert_eq!(
             inputs,
             vec![Some(embedding_input(
@@ -3219,5 +3255,47 @@ mod tests {
             inputs[0].as_deref(),
             Some("# Contract Terms\nRenewal terms for the annual contract.")
         );
+    }
+
+    // SPEC-0007-R60
+    #[test]
+    fn renamed_file_reuses_doc_context_and_doc_head_vector() {
+        let bill_text = "LUZNORTE DISTRIBUIDORA S.A.\n\
+                         Referencia: 03/2026   Vencimento: 14/04/2026\n\
+                         Consumo Ativo kWh: 342\n\
+                         83610000002 79290048202 77102944032 02604140001\n";
+        let doc_ctx = seeky_extract::extract_bilingual_date_context(bill_text, Some("pt-BR"));
+        assert!(
+            doc_ctx
+                .as_deref()
+                .is_some_and(|c| c.contains("março") && c.contains("march"))
+        );
+
+        let passage = FilePassage {
+            id: 1,
+            text: bill_text.into(),
+            heading_path: None,
+            token_len: None,
+        };
+        let before_rename = semantic_inputs(
+            "scan_001.txt",
+            std::slice::from_ref(&passage),
+            doc_ctx.as_deref(),
+        );
+        let after_rename = semantic_inputs(
+            "renamed_folder/conta_luz_2026.txt",
+            &[passage],
+            doc_ctx.as_deref(),
+        );
+
+        // Rename invariance: exact same embedding preimage (and thus same blake3 cache key),
+        // with barcodes stripped and bilingual dates appended, and zero filename leakage.
+        assert_eq!(before_rename, after_rename);
+        let preimage = before_rename[0].as_deref().expect("passage-0 preimage");
+        assert!(preimage.contains("LUZNORTE"));
+        assert!(preimage.contains("março"));
+        assert!(!preimage.contains("83610000002"));
+        assert!(!preimage.contains("scan_001"));
+        assert!(!preimage.contains("conta_luz_2026"));
     }
 }

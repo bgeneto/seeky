@@ -324,6 +324,7 @@ variants:
                 modified_ns: document.modified * 1_000_000_000,
                 file_key: None,
                 language: None,
+                doc_context: None,
                 content: String::new(),
             };
             let passage = PassageRecord {

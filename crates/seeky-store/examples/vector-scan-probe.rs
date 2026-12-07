@@ -286,6 +286,7 @@ mod probe {
                         modified_ns: 1_700_000_000_000_000_000,
                         file_key: None,
                         language: None,
+                        doc_context: None,
                         content: String::new(),
                     },
                     passages: vec![PassageRecord {

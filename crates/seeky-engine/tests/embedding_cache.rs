@@ -781,6 +781,7 @@ fn seed_semantic_job(
                 modified_ns: duration.as_nanos().min(i64::MAX as u128) as i64,
                 file_key: None,
                 language: Some("pt".into()),
+                doc_context: None,
                 content: content.to_string(),
             },
             passages,

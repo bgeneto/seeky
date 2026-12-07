@@ -33,6 +33,9 @@ pub struct PreparedFile {
     /// BCP-47 language tag when the extractor or identifier produced one
     /// (SPEC-0008-R14, SPEC-0007-R16).
     pub language: Option<String>,
+    /// Hidden deterministic document context (bilingual normalized dates,
+    /// ADR-0077, SPEC-0007-R60). `None` for `FileClass::Code`.
+    pub doc_context: Option<String>,
     /// Extracted document text.
     pub content: String,
     /// Chunks as `(text, start, end)`.
@@ -259,6 +262,16 @@ pub fn prepare_file(
             let guess = seeky_extract::HeuristicLanguageIdentifier::new().identify(&document.text);
             (!guess.unknown).then_some(guess.tag)
         });
+    prepared.doc_context = if crate::indexing::class_of_rel_path(
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(""),
+    ) == Some(crate::indexing::FileClass::Code)
+    {
+        None
+    } else {
+        seeky_extract::extract_bilingual_date_context(&content, prepared.language.as_deref())
+    };
     prepared.content = content;
     prepared.chunks = chunks;
     prepared.chunk_headings = chunk_headings;
@@ -325,6 +338,7 @@ pub fn file_row(path: &Path, metadata: &std::fs::Metadata) -> PreparedFile {
         modified_ns,
         file_key,
         language: None,
+        doc_context: None,
         content: String::new(),
         chunks: Vec::new(),
         chunk_headings: Vec::new(),

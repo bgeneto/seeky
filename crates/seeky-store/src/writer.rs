@@ -1906,8 +1906,8 @@ fn commit_file(
     conn.execute(
         "INSERT INTO files(
            doc_id, root_id, rel_path, path, title, ext, file_class, size, modified,
-           modified_ns, file_key, content_hash, simhash, language, status, indexed_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'indexed', ?14)",
+           modified_ns, file_key, content_hash, simhash, language, doc_context, status, indexed_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'indexed', ?15)",
         params![
             doc_id,
             file.root_id,
@@ -1922,6 +1922,7 @@ fn commit_file(
             blake3::hash(file.content.as_bytes()).as_bytes().as_slice(),
             document_simhash(&file.content) as i64,
             file.language,
+            file.doc_context,
             db::now_secs()
         ],
     )
@@ -1998,10 +1999,18 @@ fn commit_file(
                 ])
                 .map_err(sqlite_to_store_error)?;
         }
+        let fts_text = match file
+            .doc_context
+            .as_deref()
+            .filter(|ctx| passage.ordinal == 0 && !ctx.is_empty())
+        {
+            Some(ctx) => std::borrow::Cow::Owned(format!("{}\n{ctx}", passage.text)),
+            None => std::borrow::Cow::Borrowed(passage.text.as_str()),
+        };
         for (instance, sql) in &lexical_insert_sql {
             let mut insert_fts = conn.prepare_cached(sql).map_err(sqlite_to_store_error)?;
             insert_fts
-                .execute(params![passage_id, passage.text])
+                .execute(params![passage_id, fts_text.as_ref()])
                 .map_err(sqlite_to_store_error)?;
             touched_vectors.insert(*instance);
         }
@@ -2718,6 +2727,7 @@ mod tests {
                 modified_ns: 0,
                 file_key: None,
                 language: None,
+                doc_context: None,
                 content: String::new(),
             },
             passages: records,

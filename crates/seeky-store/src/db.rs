@@ -59,6 +59,10 @@ pub struct FileRecord {
     /// BCP-47 language tag the extractor or identifier produced, when known
     /// (SPEC-0008-R14, SPEC-0007-R16).
     pub language: Option<String>,
+    /// Hidden deterministic document context (bilingual normalized dates,
+    /// ADR-0077, SPEC-0006-R56). Indexed into contentless FTS5 on passage 0
+    /// and never surfaced in snippets.
+    pub doc_context: Option<String>,
     /// Document text (the `file_contents` view).
     pub content: String,
 }
@@ -1978,6 +1982,18 @@ pub struct FilePassage {
     /// Versioned token estimate, when the fast lane computed one
     /// (SPEC-0007-R16).
     pub token_len: Option<u32>,
+}
+
+/// Hidden deterministic document context (`files.doc_context`, ADR-0077).
+pub(crate) fn file_doc_context(conn: &Connection, file_id: i64) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT doc_context FROM files WHERE id = ?1",
+        params![file_id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .map_err(sqlite_to_store_error)
+    .map(Option::flatten)
 }
 
 /// The passages of one file in ordinal order.
