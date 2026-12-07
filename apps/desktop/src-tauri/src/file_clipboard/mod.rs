@@ -20,7 +20,6 @@ mod windows;
 const DROPFILES_HEADER_BYTES: usize = 20;
 
 /// Copies a single local file reference to the OS clipboard.
-#[allow(dead_code)]
 pub(crate) fn copy_file_to_clipboard(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {

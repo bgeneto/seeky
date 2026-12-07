@@ -788,6 +788,7 @@ pub fn run() {
             projections::config_snapshot,
             projections::get_provider_diagnostics,
             projections::reveal_document,
+            projections::copy_document_file,
             projections::get_notices,
             projections::get_code_indexing,
             projections::set_code_indexing,

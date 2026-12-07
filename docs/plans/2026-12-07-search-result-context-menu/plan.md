@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** `S1.2`: add `copy_document_file` command in `projections.rs` / `lib.rs` behind `FileClipboardActions` and add `COMMANDS.copyDocumentFile` / `api.copyDocumentFile` in `apps/desktop/src/api/desktop.ts`.
+- **Next:** `S2.1`: add pure `apps/desktop/src/search/contextMenu.ts` and unit tests in `apps/desktop/tests/unit/search-context-menu.test.ts`.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-desktop file_clipboard`
+- **Verify before continuing:** `cargo test -p seeky-desktop` and `npm --prefix apps/desktop run test:unit`
 - **Notes for the next agent:** Before branching or committing, note that the local checkout had unrelated uncommitted folder-removal changes in `apps/desktop/src/indexing/*` and `App.tsx`/`App.css`; ensure a clean base or worktree before starting implementation.
 
 ## Context and goal
@@ -65,14 +65,14 @@ Goal: replace the default WebView context menu on non-editable surfaces with a n
 ### Wave 1 — Shell `copy_document_file` command and OS file clipboard
 
 - [x] S1.1 Add target-gated `apps/desktop/src-tauri/src/file_clipboard/` (`mod.rs`, `windows.rs`, `macos.rs`, `linux.rs`) and Cargo features for `windows`/`objc2-foundation`/`objc2-app-kit` with hardware-free unit tests for `CF_HDROP` buffer encoding and `file://` URI encoding.
-- [~] S1.2 Add `copy_document_file` command in `apps/desktop/src-tauri/src/projections.rs` (wired in `lib.rs`) behind a `FileClipboardActions` trait with unit tests for unknown IDs, stale paths, and valid resolution; add `COMMANDS.copyDocumentFile` and `api.copyDocumentFile` in `apps/desktop/src/api/desktop.ts`. — antigravity, 2026-12-07
+- [x] S1.2 Add `copy_document_file` command in `apps/desktop/src-tauri/src/projections.rs` (wired in `lib.rs`) behind a `FileClipboardActions` trait with unit tests for unknown IDs, stale paths, and valid resolution; add `COMMANDS.copyDocumentFile` and `api.copyDocumentFile` in `apps/desktop/src/api/desktop.ts`.
 
 **Acceptance:** `copy_document_file` rejects unknown or missing files before touching the OS clipboard, passes the normalized path to the clipboard adapter for valid documents, compiles cleanly on Windows/macOS/Linux targets, and adds zero new crates.
 **Tests:** `dropfiles_buffer_encodes_utf16_path_with_double_null`, `file_uri_percent_encodes_spaces_and_non_ascii`, `copy_document_file_passes_normalized_path_to_clipboard`, `copy_document_file_rejects_an_unknown_id_before_any_os_call`, `copy_document_file_rejects_a_stale_path_before_any_os_call`.
 
 ### Wave 2 — Pure context menu model, component, styling, and i18n
 
-- [ ] S2.1 Add pure module `apps/desktop/src/search/contextMenu.ts` (menu item construction for `ResultRow`, viewport edge clamping, keyboard index movement, and editable/selection target check for default-menu suppression) and unit tests in `apps/desktop/tests/unit/search-context-menu.test.ts`.
+- [~] S2.1 Add pure module `apps/desktop/src/search/contextMenu.ts` (menu item construction for `ResultRow`, viewport edge clamping, keyboard index movement, and editable/selection target check for default-menu suppression) and unit tests in `apps/desktop/tests/unit/search-context-menu.test.ts`. — antigravity, 2026-12-07
 - [ ] S2.2 Add `apps/desktop/src/components/ContextMenu.tsx`, required icon glyphs (`copy`, `externalLink`, `fileText`, `clipboard`) in `Icon.tsx`, light/dark styles in `App.css`, and `en`/`pt` catalog keys + operation error keys in `en.json`, `pt.json`, and `operations.ts`.
 
 **Acceptance:** Menu items match the agreed list (omitting `Copy snippet` when snippet is blank), menu coordinates stay inside the viewport, `ArrowUp`/`ArrowDown`/`Home`/`End`/`Enter`/`Escape` behave per WAI-ARIA menu pattern, `en`/`pt` catalogs have parity, and `theme:check` passes.
@@ -127,3 +127,4 @@ Compatibility: additive only. No existing Tauri command, event, persisted settin
 - 2026-12-07 — agent — draft plan written for maintainer approval.
 - 2026-12-07 — antigravity — plan approved by maintainer; created worktree `T:/seeky-worktrees/search-result-context-menu` on `plan/2026-12-07-search-result-context-menu` and claimed S1.1.
 - 2026-12-07 — antigravity — completed S1.1 (target-gated OS file clipboard module + tests + clippy clean); claimed S1.2.
+- 2026-12-07 — antigravity — completed S1.2 (`copy_document_file` Tauri command + `FileClipboardActions` seam + `desktop.ts` API + 91 Rust tests + 520 frontend tests); Wave 1 green; claimed S2.1.
