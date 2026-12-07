@@ -500,23 +500,66 @@ struct CachedSnapshot {
     snapshot: Arc<FlatSnapshot>,
 }
 
-/// Process-wide snapshot cache state, serialized with an invalidation epoch so
-/// an `open` that started before an invalidation cannot re-insert stale mmaps
-/// after the invalidation has completed.
+/// Process-wide snapshot cache state, serialized with per-directory and
+/// prefix invalidation epochs so an `open` that started before an invalidation
+/// cannot re-insert stale mmaps for that directory, while invalidating one
+/// directory or shutting down one store never interferes with unrelated ones.
 #[derive(Default)]
 struct SnapshotCache {
-    epoch: u64,
+    next_epoch: u64,
+    clear_epoch: u64,
+    dir_epochs: HashMap<PathBuf, u64>,
+    prefix_epochs: HashMap<PathBuf, u64>,
     entries: HashMap<PathBuf, CachedSnapshot>,
 }
 
 impl SnapshotCache {
-    fn invalidate(&mut self, directory: &Path) {
-        self.epoch = self.epoch.wrapping_add(1);
-        self.entries.remove(directory);
+    fn bump_epoch(&mut self) -> u64 {
+        self.next_epoch = self.next_epoch.saturating_add(1);
+        self.next_epoch
     }
 
+    fn epoch_for(&self, directory: &Path) -> u64 {
+        let mut epoch = self.clear_epoch;
+        if let Some(&dir_epoch) = self.dir_epochs.get(directory) {
+            epoch = epoch.max(dir_epoch);
+        }
+        for (prefix, &prefix_epoch) in &self.prefix_epochs {
+            if directory.starts_with(prefix) {
+                epoch = epoch.max(prefix_epoch);
+            }
+        }
+        epoch
+    }
+
+    fn invalidate(&mut self, directory: &Path) {
+        let epoch = self.bump_epoch();
+        self.entries.remove(directory);
+        if self.dir_epochs.len() >= 256 && !self.dir_epochs.contains_key(directory) {
+            self.clear_epoch = epoch;
+            self.dir_epochs.clear();
+        } else {
+            self.dir_epochs.insert(directory.to_path_buf(), epoch);
+        }
+    }
+
+    fn invalidate_under(&mut self, prefix: &Path) {
+        let epoch = self.bump_epoch();
+        self.entries.retain(|dir, _| !dir.starts_with(prefix));
+        if self.prefix_epochs.len() >= 64 && !self.prefix_epochs.contains_key(prefix) {
+            self.clear_epoch = epoch;
+            self.prefix_epochs.clear();
+        } else {
+            self.prefix_epochs.insert(prefix.to_path_buf(), epoch);
+        }
+    }
+
+    #[cfg(test)]
     fn clear(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
+        let epoch = self.bump_epoch();
+        self.clear_epoch = epoch;
+        self.dir_epochs.clear();
+        self.prefix_epochs.clear();
         self.entries.clear();
     }
 
@@ -527,7 +570,7 @@ impl SnapshotCache {
         snapshot: &Arc<FlatSnapshot>,
         observed_epoch: u64,
     ) -> bool {
-        if self.epoch != observed_epoch {
+        if self.epoch_for(directory) != observed_epoch {
             return false;
         }
         if self.entries.len() >= 64 {
@@ -553,14 +596,17 @@ fn snapshot_cache() -> &'static Mutex<SnapshotCache> {
     CACHE.get_or_init(|| Mutex::new(SnapshotCache::default()))
 }
 
-/// Capture the current invalidation epoch before reading a manifest or mapping
-/// segments outside the cache lock.
-fn snapshot_cache_epoch() -> Option<u64> {
-    snapshot_cache().lock().ok().map(|cache| cache.epoch)
+/// Capture the current invalidation epoch for `directory` before reading a
+/// manifest or mapping segments outside the cache lock.
+fn snapshot_cache_epoch(directory: &Path) -> Option<u64> {
+    snapshot_cache()
+        .lock()
+        .ok()
+        .map(|cache| cache.epoch_for(directory))
 }
 
-/// Insert a freshly built snapshot only if no invalidation occurred since
-/// `observed_epoch` was captured.
+/// Insert a freshly built snapshot only if no invalidation covering `directory`
+/// occurred since `observed_epoch` was captured.
 fn insert_cached_snapshot(
     directory: &Path,
     fingerprint: [u8; 32],
@@ -580,14 +626,15 @@ pub(crate) fn invalidate_snapshot_cache(directory: &Path) {
     }
 }
 
-/// Drop every cached mapping when a store shuts down.
+/// Drop every cached mapping under `prefix` when a store shuts down or
+/// quarantines its index directory.
 ///
-/// Live read snapshots hold their own `Arc`; this only releases mappings the
-/// process would otherwise keep for the lifetime of the static cache (which
-/// matters on Windows, where an open mapping blocks deletion).
-pub(crate) fn clear_snapshot_cache() {
+/// Live read snapshots hold their own `Arc`; this releases mappings owned by
+/// that store (which matters on Windows, where an open mapping blocks deletion)
+/// without evicting unrelated stores in the same process.
+pub(crate) fn invalidate_snapshot_cache_under(prefix: &Path) {
     if let Ok(mut cache) = snapshot_cache().lock() {
-        cache.clear();
+        cache.invalidate_under(prefix);
     }
 }
 
@@ -630,7 +677,7 @@ impl FlatInt8MmapIndex {
         descriptor: BackendDescriptor,
         connection: SharedConnection,
     ) -> std::result::Result<Self, IndexError> {
-        let observed_epoch = snapshot_cache_epoch();
+        let observed_epoch = snapshot_cache_epoch(directory);
         let (manifest, fingerprint) =
             read_manifest_with_fingerprint(directory).map_err(|_| IndexError::Corrupt {
                 kind: IndexKind::Vector,
@@ -2773,29 +2820,41 @@ mod tests {
             tombstones: Vec::new(),
         });
 
-        // Isolated cache state: invalidation and clear both advance the epoch
-        // and reject any in-flight insert whose epoch was captured beforehand.
+        // Isolated cache state: invalidation, prefix invalidation, and clear
+        // all advance the epoch for the affected directory and reject any
+        // in-flight insert whose epoch was captured beforehand.
         let mut local = SnapshotCache::default();
-        let epoch_before = local.epoch;
+        let epoch_before = local.epoch_for(directory.path());
         local.invalidate(directory.path());
-        assert_ne!(local.epoch, epoch_before);
+        assert_ne!(local.epoch_for(directory.path()), epoch_before);
         assert!(
             !local.insert_if_current(directory.path(), fingerprint, &snapshot, epoch_before),
             "stale insert captured before invalidation must be rejected"
         );
         assert!(!local.entries.contains_key(directory.path()));
 
-        let current_epoch = local.epoch;
+        let current_epoch = local.epoch_for(directory.path());
         assert!(
             local.insert_if_current(directory.path(), fingerprint, &snapshot, current_epoch),
             "insert with current epoch must succeed"
         );
         assert!(local.entries.contains_key(directory.path()));
 
-        local.clear();
-        assert_ne!(local.epoch, current_epoch);
+        let parent = directory.path().parent().unwrap_or(directory.path());
+        local.invalidate_under(parent);
+        assert_ne!(local.epoch_for(directory.path()), current_epoch);
         assert!(
             !local.insert_if_current(directory.path(), fingerprint, &snapshot, current_epoch),
+            "stale insert captured before ancestor invalidation must be rejected"
+        );
+        assert!(!local.entries.contains_key(directory.path()));
+
+        let after_prefix = local.epoch_for(directory.path());
+        assert!(local.insert_if_current(directory.path(), fingerprint, &snapshot, after_prefix));
+        local.clear();
+        assert_ne!(local.epoch_for(directory.path()), after_prefix);
+        assert!(
+            !local.insert_if_current(directory.path(), fingerprint, &snapshot, after_prefix),
             "stale insert captured before clear must be rejected"
         );
         assert!(!local.entries.contains_key(directory.path()));
@@ -2803,7 +2862,7 @@ mod tests {
         // Process-wide cache: capture epoch as `FlatInt8MmapIndex::open` does,
         // run `invalidate_snapshot_cache` while the open is in flight, and
         // verify the stale snapshot is rejected and not retained.
-        let observed_epoch = snapshot_cache_epoch().expect("snapshot cache lock");
+        let observed_epoch = snapshot_cache_epoch(directory.path()).expect("snapshot cache lock");
         invalidate_snapshot_cache(directory.path());
         assert!(
             !insert_cached_snapshot(directory.path(), fingerprint, &snapshot, observed_epoch),
@@ -2812,6 +2871,36 @@ mod tests {
         assert!(
             !cached_snapshot_directories().contains(&directory.path().to_path_buf()),
             "rejected stale entry must not be retained in snapshot_cache()"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unrelated_directory_invalidation_keeps_cached_snapshot() -> Result<()> {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let snapshot = Arc::new(FlatSnapshot {
+            segments: Vec::new(),
+            tombstones: Vec::new(),
+        });
+        let fingerprint = [7_u8; 32];
+
+        let mut local = SnapshotCache::default();
+        let epoch_a = local.epoch_for(dir_a.path());
+        // Invalidating an unrelated directory or store prefix must not poison
+        // an in-flight open or evict an already-cached entry for `dir_a`.
+        local.invalidate(dir_b.path());
+        local.invalidate_under(dir_b.path());
+        assert_eq!(local.epoch_for(dir_a.path()), epoch_a);
+        assert!(
+            local.insert_if_current(dir_a.path(), fingerprint, &snapshot, epoch_a),
+            "in-flight open for dir_a succeeds after dir_b invalidation"
+        );
+        local.invalidate(dir_b.path());
+        local.invalidate_under(dir_b.path());
+        assert!(
+            local.entries.contains_key(dir_a.path()),
+            "cached snapshot for dir_a survives unrelated invalidations"
         );
         Ok(())
     }
