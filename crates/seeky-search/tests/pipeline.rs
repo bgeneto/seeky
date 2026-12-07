@@ -3692,3 +3692,340 @@ fn reranker_receives_doc_context_without_leaking_into_snippets() {
         outcome.hits[0].snippet
     );
 }
+
+#[test]
+fn reranked_negative_logits_never_sink_below_unreranked_tail() {
+    // SPEC-0010-R49 / ADR-0081: when a cross-encoder scores the top-10 prefix
+    // with signed negative logits while tail documents (#11..#16) retain
+    // positive stage-1 RRF scores, every reranked document must remain
+    // strictly above every unreranked tail document.
+    struct AllNegativeReranker {
+        descriptor: ActiveModelDescriptor,
+    }
+    impl CrossEncoderReranker for AllNegativeReranker {
+        fn descriptor(&self) -> &ActiveModelDescriptor {
+            &self.descriptor
+        }
+        fn score_pairs(
+            &self,
+            _query: &str,
+            passages: &[&str],
+            _options: RerankOptions,
+            _cancel: &CancelToken,
+        ) -> std::result::Result<Vec<f32>, InferError> {
+            Ok(passages
+                .iter()
+                .map(|text| if text.contains("doc-00") { -1.5 } else { -6.0 })
+                .collect())
+        }
+    }
+
+    let mut chunks = Vec::new();
+    let mut lexical = Vec::new();
+    let mut dense = Vec::new();
+    for i in 0..16_i64 {
+        let mut ctx = context(i + 1, &format!("doc-{i:02}"), 0, 40, "pdf");
+        ctx.text = format!("chunk text for doc-{i:02}");
+        chunks.push(ctx);
+        lexical.push((i + 1, (20 - i) as f64));
+        dense.push((i + 1, vec![1.0 - (i as f32 * 0.02), 0.1, 0.0, 0.0]));
+    }
+    let store = FakeStore::new(chunks, lexical, vec![(1, 1)], dense, true);
+    let mut config = RankingConfig::default();
+    config.rerank.enabled = true;
+    config.rerank.documents = 10;
+    config.rerank.passages_per_document = 1;
+    config.rerank.max_pairs = 10;
+    let reranker = AllNegativeReranker {
+        descriptor: OrdinalReranker::new().descriptor,
+    };
+    let outcome = run_ranking_reranked(
+        &store,
+        "chunk",
+        Some(&[1.0, 0.1, 0.0, 0.0]),
+        16,
+        &config,
+        &RerankWiring {
+            reranker: Some(&reranker),
+            cache: None,
+            per_pair_ms: None,
+            clock: None,
+            cost_sink: None,
+        },
+    )
+    .expect("reranked");
+    assert!(outcome.rerank.is_applied());
+    assert_eq!(outcome.hits.len(), 16);
+    assert_eq!(
+        outcome.hits[0].doc_id, "doc-00",
+        "highest reranked doc (-1.5) must lead even with a negative logit"
+    );
+    let top10_ids: std::collections::HashSet<&str> = outcome.hits[..10]
+        .iter()
+        .map(|h| h.doc_id.as_str())
+        .collect();
+    for i in 0..10 {
+        let expected = format!("doc-{i:02}");
+        assert!(
+            top10_ids.contains(expected.as_str()),
+            "reranked doc {expected} must stay in top 10, got {:?}",
+            outcome
+                .hits
+                .iter()
+                .map(|h| (&h.doc_id, h.score))
+                .collect::<Vec<_>>()
+        );
+    }
+    assert!(
+        outcome.hits[9].score > outcome.hits[10].score,
+        "lowest reranked hit ({}) must strictly exceed highest unreranked tail hit ({})",
+        outcome.hits[9].score,
+        outcome.hits[10].score
+    );
+}
+
+#[test]
+fn reranked_multi_passage_doc_ignores_unscored_sibling_rrf_in_reaggregate() {
+    // SPEC-0010-R49 / ADR-0081: inside a multi-passage reranked document,
+    // `p_max` and `p_topk` must read only scored passages so an unscored
+    // sibling chunk's positive RRF score never overrides a negative logit.
+    struct SelectiveReranker {
+        descriptor: ActiveModelDescriptor,
+    }
+    impl CrossEncoderReranker for SelectiveReranker {
+        fn descriptor(&self) -> &ActiveModelDescriptor {
+            &self.descriptor
+        }
+        fn score_pairs(
+            &self,
+            _query: &str,
+            passages: &[&str],
+            _options: RerankOptions,
+            _cancel: &CancelToken,
+        ) -> std::result::Result<Vec<f32>, InferError> {
+            Ok(passages
+                .iter()
+                .map(|text| {
+                    if text.contains("single-doc") {
+                        -1.0
+                    } else {
+                        -8.0
+                    }
+                })
+                .collect())
+        }
+    }
+
+    let mut c1 = context(1, "multi-doc", 0, 30, "pdf");
+    c1.text = "chunk multi-doc passage 0".into();
+    let mut c2 = context(2, "multi-doc", 30, 60, "pdf");
+    c2.text = "chunk multi-doc passage 1".into();
+    let mut c3 = context(3, "single-doc", 0, 30, "pdf");
+    c3.text = "chunk single-doc passage 0".into();
+    let store = FakeStore::new(
+        vec![c1, c2, c3],
+        vec![(1, 3.0), (2, 2.5), (3, 2.0)],
+        vec![],
+        vec![(1, dense_vec(3)), (2, dense_vec(2)), (3, dense_vec(2))],
+        true,
+    );
+    let mut config = RankingConfig::default();
+    config.rerank.enabled = true;
+    config.rerank.passages_per_document = 1;
+    let reranker = SelectiveReranker {
+        descriptor: OrdinalReranker::new().descriptor,
+    };
+    let outcome = run_ranking_reranked(
+        &store,
+        "chunk",
+        Some(&dense_vec(3)),
+        10,
+        &config,
+        &RerankWiring {
+            reranker: Some(&reranker),
+            cache: None,
+            per_pair_ms: None,
+            clock: None,
+            cost_sink: None,
+        },
+    )
+    .expect("reranked");
+    assert_eq!(
+        outcome.hits[0].doc_id, "single-doc",
+        "single-doc (-1.0) must beat multi-doc (-8.0) instead of multi-doc being rescued by unscored sibling RRF"
+    );
+}
+
+#[test]
+fn reranked_hit_collapse_preserves_reaggregate_document_score_order() {
+    // SPEC-0010-R49 / ADR-0081: `collapse_to_document_hits` on the Reranked
+    // emission must emit `document.score` rather than raw passage `best.score`
+    // so document-level signals (`title`, `coverage`, `consensus`) are honored.
+    struct CloseLogitReranker {
+        descriptor: ActiveModelDescriptor,
+    }
+    impl CrossEncoderReranker for CloseLogitReranker {
+        fn descriptor(&self) -> &ActiveModelDescriptor {
+            &self.descriptor
+        }
+        fn score_pairs(
+            &self,
+            _query: &str,
+            passages: &[&str],
+            _options: RerankOptions,
+            _cancel: &CancelToken,
+        ) -> std::result::Result<Vec<f32>, InferError> {
+            // Give doc-a slightly lower logit than doc-b, but doc-a has title +
+            // full consensus + full coverage while doc-b has no title match.
+            Ok(passages
+                .iter()
+                .map(|text| {
+                    if text.contains("doc-a") {
+                        0.49
+                    } else if text.contains("doc-b") {
+                        0.50
+                    } else {
+                        -2.0
+                    }
+                })
+                .collect())
+        }
+    }
+
+    let mut ca = context(1, "doc-a", 0, 30, "pdf");
+    ca.text = "alpha beta doc-a".into();
+    let mut cb = context(2, "doc-b", 0, 30, "pdf");
+    cb.text = "alpha doc-b".into();
+    let mut cc = context(3, "doc-c", 0, 30, "pdf");
+    cc.text = "alpha doc-c".into();
+    let store = FakeStore::new(
+        vec![ca, cb, cc],
+        vec![(1, 3.0), (2, 2.0), (3, 1.0)],
+        vec![(1, 1)],
+        vec![(1, dense_vec(3)), (2, dense_vec(2)), (3, dense_vec(1))],
+        true,
+    );
+    let mut config = RankingConfig::default();
+    config.rerank.enabled = true;
+    let reranker = CloseLogitReranker {
+        descriptor: OrdinalReranker::new().descriptor,
+    };
+    let outcome = run_ranking_reranked(
+        &store,
+        "alpha beta",
+        Some(&dense_vec(3)),
+        10,
+        &config,
+        &RerankWiring {
+            reranker: Some(&reranker),
+            cache: None,
+            per_pair_ms: None,
+            clock: None,
+            cost_sink: None,
+        },
+    )
+    .expect("reranked");
+    let expected_doc_order: Vec<&str> = outcome
+        .documents
+        .iter()
+        .map(|d| d.doc_id.as_str())
+        .collect();
+    let hit_doc_order: Vec<&str> = outcome.hits.iter().map(|h| h.doc_id.as_str()).collect();
+    assert_eq!(
+        hit_doc_order, expected_doc_order,
+        "reranked hits must preserve Reaggregate document.score ordering"
+    );
+    assert_eq!(
+        outcome.hits[0].doc_id, "doc-a",
+        "doc-a's title + coverage + consensus signals must win over a 0.01 raw logit gap"
+    );
+}
+
+#[test]
+fn reranked_prefix_strictly_outranks_unreranked_tail_property() {
+    // SPEC-0010-R49 / ADR-0081 property: across varied signed logit ranges
+    // (all-negative, mixed, all-positive, tied) and tail sizes, every reranked
+    // document strictly outranks every unreranked tail document and all hit
+    // scores remain finite and in (0, 1].
+    struct TableReranker {
+        descriptor: ActiveModelDescriptor,
+        logits: Vec<f32>,
+    }
+    impl CrossEncoderReranker for TableReranker {
+        fn descriptor(&self) -> &ActiveModelDescriptor {
+            &self.descriptor
+        }
+        fn score_pairs(
+            &self,
+            _query: &str,
+            passages: &[&str],
+            _options: RerankOptions,
+            _cancel: &CancelToken,
+        ) -> std::result::Result<Vec<f32>, InferError> {
+            Ok(passages
+                .iter()
+                .enumerate()
+                .map(|(i, _)| self.logits[i % self.logits.len()])
+                .collect())
+        }
+    }
+
+    let logit_cases: &[&[f32]] = &[
+        &[-10.0, -9.0, -8.0, -7.0, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0],
+        &[-5.0, -5.0, -5.0, -5.0, -5.0, -5.0, -5.0, -5.0, -5.0, -5.0],
+        &[-8.0, 0.0, 4.5, -0.1, -12.0, 9.2, -3.3, 0.01, -0.01, 2.0],
+        &[
+            0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.007, 0.008, 0.009, 0.010,
+        ],
+    ];
+    for (case_idx, logits) in logit_cases.iter().enumerate() {
+        let mut chunks = Vec::new();
+        let mut lexical = Vec::new();
+        let mut dense = Vec::new();
+        for i in 0..18_i64 {
+            let mut ctx = context(i + 1, &format!("d-{i:02}"), 0, 30, "txt");
+            ctx.text = format!("query term doc {i:02}");
+            chunks.push(ctx);
+            lexical.push((i + 1, (30 - i) as f64));
+            dense.push((i + 1, vec![1.0 - (i as f32 * 0.01), 0.1, 0.0, 0.0]));
+        }
+        let store = FakeStore::new(chunks, lexical, vec![], dense, true);
+        let mut config = RankingConfig::default();
+        config.rerank.enabled = true;
+        config.rerank.documents = 10;
+        config.rerank.max_pairs = 10;
+        let reranker = TableReranker {
+            descriptor: OrdinalReranker::new().descriptor,
+            logits: logits.to_vec(),
+        };
+        let outcome = run_ranking_reranked(
+            &store,
+            "query term",
+            Some(&[1.0, 0.1, 0.0, 0.0]),
+            18,
+            &config,
+            &RerankWiring {
+                reranker: Some(&reranker),
+                cache: None,
+                per_pair_ms: None,
+                clock: None,
+                cost_sink: None,
+            },
+        )
+        .expect("reranked");
+        assert_eq!(outcome.hits.len(), 18, "case {case_idx}");
+        for hit in &outcome.hits {
+            assert!(
+                hit.score.is_finite() && hit.score > 0.0 && hit.score <= 1.0,
+                "case {case_idx}: hit score out of (0, 1]: {}",
+                hit.score
+            );
+        }
+        assert!(
+            outcome.hits[9].score > outcome.hits[10].score,
+            "case {case_idx}: boundary violated ({} <= {})",
+            outcome.hits[9].score,
+            outcome.hits[10].score
+        );
+    }
+}

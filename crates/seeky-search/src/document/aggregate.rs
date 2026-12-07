@@ -22,7 +22,7 @@ use seeky_core::{
     DocumentConfig, DocumentSignals, DocumentWeights, LengthConfig, PassageId, RankingTag,
     RetrieverKind,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// One named document signal of §5.4.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -174,6 +174,12 @@ pub struct AggregateInput<'a> {
     /// Passage evidence by passage ID; a candidate without an entry covers no
     /// term and contributes no tokens.
     pub evidence: &'a BTreeMap<i64, PassageEvidence<'a>>,
+    /// When `Some` (post-rerank `Reaggregate`, ADR-0081 / SPEC-0010-R49),
+    /// `p_max` and `p_topk` read exclusively from candidates whose passage ID
+    /// is in this set, preventing unscored sibling RRF scores from mixing with
+    /// cross-encoder logits. Document-level signals (`coverage`, `title`,
+    /// `consensus`, `length_prior`) still see all capped passages.
+    pub scored_passages: Option<&'a HashSet<i64>>,
 }
 
 /// What the document layer did in one pass (WP-4.4, WP-4.6).
@@ -345,18 +351,18 @@ pub fn order_documents(documents: &mut [DocumentGroup]) {
     });
 }
 
-/// The document-layer-disabled ordering: score by best fused passage (R12).
+/// The document-layer-disabled ordering: score by best fused (or reranked)
+/// passage (R12, ADR-0081).
 ///
-/// This is the as-built v1 view of a document list and the fail-open behavior
-/// when the layer is disabled; it keeps the exact ordering the pipeline had
-/// before the weighted aggregation existed.
-pub fn order_by_best_passage(documents: &mut [DocumentGroup]) {
+/// When `scored_passages` is `Some`, passage-score selection is restricted to
+/// scored passages so unscored sibling RRF scores never override a reranked
+/// logit.
+pub fn order_by_best_passage_scoped(
+    documents: &mut [DocumentGroup],
+    scored_passages: Option<&HashSet<i64>>,
+) {
     for document in documents.iter_mut() {
-        document.score = document
-            .candidates
-            .iter()
-            .map(|candidate| candidate.score)
-            .fold(f64::MIN, f64::max);
+        document.score = best_passage_score(document, scored_passages);
     }
     order_documents(documents);
 }
@@ -379,12 +385,12 @@ fn raw_signals(
     ranking_bits: &BTreeMap<i64, u64>,
 ) -> RawSignals {
     let p_max = if mask.is_enabled(DocumentSignal::PMax) {
-        best_passage_score(document)
+        best_passage_score(document, input.scored_passages)
     } else {
         0.0
     };
     let p_topk = if mask.is_enabled(DocumentSignal::PTopk) {
-        top_k_mean(document, input.config.topk_k)
+        top_k_mean(document, input.config.topk_k, input.scored_passages)
     } else {
         0.0
     };
@@ -427,8 +433,21 @@ fn raw_signals(
     }
 }
 
-/// Best fused passage score of the document.
-fn best_passage_score(document: &DocumentGroup) -> f64 {
+/// Best fused (or reranked) passage score of the document.
+fn best_passage_score(document: &DocumentGroup, scored_passages: Option<&HashSet<i64>>) -> f64 {
+    if let Some(scored) = scored_passages {
+        let mut best = f64::NEG_INFINITY;
+        let mut found = false;
+        for candidate in &document.candidates {
+            if scored.contains(&candidate.passage.0) {
+                best = best.max(candidate.score);
+                found = true;
+            }
+        }
+        if found {
+            return best;
+        }
+    }
     document
         .candidates
         .iter()
@@ -436,17 +455,36 @@ fn best_passage_score(document: &DocumentGroup) -> f64 {
         .fold(f64::MIN, f64::max)
 }
 
-/// Mean of the best `k` fused passage scores (§5.4).
-fn top_k_mean(document: &DocumentGroup, k: usize) -> f64 {
-    let k = k.min(document.candidates.len());
+/// Mean of the best `k` fused (or reranked) passage scores (§5.4).
+fn top_k_mean(document: &DocumentGroup, k: usize, scored_passages: Option<&HashSet<i64>>) -> f64 {
+    let mut scores: Vec<f64> = match scored_passages {
+        Some(scored) => {
+            let filtered: Vec<f64> = document
+                .candidates
+                .iter()
+                .filter(|candidate| scored.contains(&candidate.passage.0))
+                .map(|candidate| candidate.score)
+                .collect();
+            if filtered.is_empty() {
+                document
+                    .candidates
+                    .iter()
+                    .map(|candidate| candidate.score)
+                    .collect()
+            } else {
+                filtered
+            }
+        }
+        None => document
+            .candidates
+            .iter()
+            .map(|candidate| candidate.score)
+            .collect(),
+    };
+    let k = k.min(scores.len());
     if k == 0 {
         return 0.0;
     }
-    let mut scores: Vec<f64> = document
-        .candidates
-        .iter()
-        .map(|candidate| candidate.score)
-        .collect();
     scores.sort_by(|left, right| right.total_cmp(left));
     scores.truncate(k);
     scores.iter().sum::<f64>() / k as f64
@@ -645,6 +683,7 @@ mod tests {
                 content_terms: &fixture.terms,
                 rankings: &fixture.rankings,
                 evidence: &fixture.evidence,
+                scored_passages: None,
             },
         );
         documents
