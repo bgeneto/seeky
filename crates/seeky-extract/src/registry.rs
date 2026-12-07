@@ -70,7 +70,7 @@ impl InProcessExtraction {
             Box::new(MailExtractor {
                 format: DocumentFormat::Eml,
             }),
-            Box::new(ImageExtractor),
+            Box::new(ImageExtractor::new()),
         ];
         extractors.extend(extra);
         Self {
