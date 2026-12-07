@@ -20,10 +20,13 @@ use super::ocr::{
     OcrRunConfig, OcrWrite, RasterPages,
 };
 use seeky_core::{
-    CancelToken, GovernorMode, OcrEngine, OcrFailure, OcrFileOutcome, OcrJobSummary,
-    OcrUnavailableReason,
+    CancelToken, GovernorMode, ImageOcrFilterConfig, OcrEngine, OcrFailure, OcrFileOutcome,
+    OcrJobSummary, OcrUnavailableReason,
 };
-use seeky_extract::{PageRasterizer, PdfiumRasterizer};
+use seeky_extract::{
+    ImageDecodeCaps, ImageDecodeError, PageImage, PageRasterizer, PdfiumRasterizer, RasterError,
+    RasterRequest, decode_image_file,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -88,6 +91,114 @@ impl OcrRasterizers for PdfiumPages {
         let rasterizer = PdfiumRasterizer::new(library, path.to_path_buf());
         let count = rasterizer.page_count().ok()?;
         Some((Arc::new(rasterizer) as Arc<dyn PageRasterizer>, count))
+    }
+}
+
+/// Whether `path` has a supported standalone image extension (SPEC-0008 Appendix A, ADR-0078).
+#[must_use]
+pub(crate) fn is_supported_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(seeky_core::classify_extension)
+        .is_some_and(|(_, class)| class == seeky_core::FileClass::Image)
+}
+
+/// One-page rasterizer for standalone image files (SPEC-0009-R17, R38).
+pub struct ImagePageRasterizer {
+    path: PathBuf,
+}
+
+impl ImagePageRasterizer {
+    /// Bind to a single image file on disk.
+    #[must_use]
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl PageRasterizer for ImagePageRasterizer {
+    fn page_count(&self) -> Result<u32, RasterError> {
+        Ok(1)
+    }
+
+    fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
+        if page != 1 {
+            return Err(RasterError::Render);
+        }
+        let metadata = std::fs::metadata(&self.path).map_err(|_| RasterError::Render)?;
+        if metadata.len() > ImageDecodeCaps::PROVISIONAL_MAX_BYTES {
+            return Err(RasterError::TooLarge);
+        }
+        let bytes = std::fs::read(&self.path).map_err(|_| RasterError::Render)?;
+        let caps = ImageDecodeCaps {
+            max_pixels: request.max_pixels,
+            max_bytes: ImageDecodeCaps::PROVISIONAL_MAX_BYTES,
+        };
+        let doc = decode_image_file(&bytes, &caps).map_err(|err| match err {
+            ImageDecodeError::ImageTooLarge => RasterError::TooLarge,
+            ImageDecodeError::UnsupportedImage | ImageDecodeError::DecodeFailed => {
+                RasterError::Render
+            }
+        })?;
+        PageImage::new(
+            1,
+            doc.width,
+            doc.height,
+            doc.rgb,
+            request.dpi,
+            request.preprocessing_version,
+        )
+    }
+}
+
+/// Standalone image rasterizer source, independent of PDFium (SPEC-0009-R38).
+pub struct ImagePages;
+
+impl OcrRasterizers for ImagePages {
+    fn supports_path(&self, path: &Path) -> bool {
+        is_supported_image_path(path)
+    }
+
+    fn rasterizer(&self, path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+        if !self.supports_path(path) {
+            return None;
+        }
+        Some((
+            Arc::new(ImagePageRasterizer::new(path.to_path_buf())) as Arc<dyn PageRasterizer>,
+            1,
+        ))
+    }
+}
+
+/// Composite production rasterizer: PDFium for `.pdf` and `ImagePages` for
+/// standalone images (SPEC-0009-R16, R17, R38, ADR-0078).
+pub struct DocumentRasterizers {
+    pdfium: PdfiumPages,
+    images: ImagePages,
+}
+
+impl DocumentRasterizers {
+    /// Bind PDFium (optional) alongside standalone image decoding.
+    #[must_use]
+    pub fn new(library: Option<PathBuf>) -> Self {
+        Self {
+            pdfium: PdfiumPages::new(library),
+            images: ImagePages,
+        }
+    }
+}
+
+impl OcrRasterizers for DocumentRasterizers {
+    fn supports_path(&self, path: &Path) -> bool {
+        self.pdfium.supports_path(path) || self.images.supports_path(path)
+    }
+
+    fn rasterizer(&self, path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+        if self.pdfium.supports_path(path) {
+            self.pdfium.rasterizer(path)
+        } else {
+            self.images.rasterizer(path)
+        }
     }
 }
 
@@ -423,11 +534,11 @@ impl OcrLane {
         };
         // A pass that only resumes trusts the stored provenance and rasterizes
         // no committed page; a change revalidates it against the rasters (R33).
-        let outcome = if content_changed {
-            self.pass.run_revalidating(request)
-        } else {
-            self.pass.run(request)
-        };
+        // Standalone images additionally apply the ADR-0078 relevance filter (R38).
+        let image_filter = is_supported_image_path(path).then(ImageOcrFilterConfig::default);
+        let outcome =
+            self.pass
+                .run_with_image_filter(request, !content_changed, image_filter.as_ref());
         match outcome {
             OcrOutcome::Deferred { .. } => OcrStep::Deferred,
             OcrOutcome::Finished(finished) if finished.store_failed => OcrStep::StoreFailed,
@@ -1354,5 +1465,190 @@ mod tests {
                 reason: OcrFailure::Render
             })
         );
+    }
+
+    // SPEC-0009-R38 (ADR-0078): DocumentRasterizers decodes standalone images
+    // even when PDFium is absent (library = None).
+    #[test]
+    fn image_pages_rasterizes_without_pdfium() {
+        let dir = std::env::temp_dir().join(format!("seeky-img-raster-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let img_path = dir.join("bill.bmp");
+        // Write a tiny valid 4x4 24-bit BMP without needing image crate in seeky-engine dev-deps:
+        // Build a minimal valid 2x2 uncompressed 24-bit BMP (70 bytes).
+        let mut bmp = Vec::with_capacity(70);
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&70u32.to_le_bytes()); // file size
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // reserved
+        bmp.extend_from_slice(&54u32.to_le_bytes()); // pixel offset
+        bmp.extend_from_slice(&40u32.to_le_bytes()); // DIB header size
+        bmp.extend_from_slice(&2i32.to_le_bytes()); // width = 2
+        bmp.extend_from_slice(&2i32.to_le_bytes()); // height = 2
+        bmp.extend_from_slice(&1u16.to_le_bytes()); // planes
+        bmp.extend_from_slice(&24u16.to_le_bytes()); // bpp
+        bmp.extend_from_slice(&[0u8; 24]); // compression..important colors
+        // 2 rows of 2 RGB pixels (6 bytes + 2 bytes padding each = 16 bytes)
+        bmp.extend_from_slice(&[10, 20, 30, 40, 50, 60, 0, 0]);
+        bmp.extend_from_slice(&[70, 80, 90, 100, 110, 120, 0, 0]);
+        std::fs::write(&img_path, &bmp).expect("write bmp");
+
+        let rasterizers = DocumentRasterizers::new(None);
+        assert!(!rasterizers.supports_path(Path::new("doc.pdf")));
+        assert!(rasterizers.supports_path(&img_path));
+        assert!(rasterizers.supports_path(Path::new("scan.TIFF")));
+        assert!(!rasterizers.supports_path(Path::new("photo.avif")));
+
+        let (rasterizer, count) = rasterizers
+            .rasterizer(&img_path)
+            .expect("image rasterizer without pdfium");
+        assert_eq!(count, 1);
+        let request = RasterRequest {
+            dpi: 300,
+            max_pixels: 16_777_216,
+            preprocessing_version: 1,
+            recipe: None,
+        };
+        let page = rasterizer.render(1, &request).expect("render page 1");
+        assert_eq!(page.page, 1);
+        assert_eq!((page.width, page.height), (2, 2));
+        assert_eq!(page.rgb.len(), 12);
+        let _ = std::fs::remove_file(&img_path);
+    }
+
+    // SPEC-0009-R38 (ADR-0078 D2): irrelevant / short OCR text on a standalone
+    // image resolves to NoText, persists zero passages, records provenance, and
+    // is not retried on a second pass.
+    #[test]
+    fn standalone_image_irrelevant_ocr_writes_no_passages_and_is_not_retried() {
+        struct NoisyPhotoEngine {
+            identity: OcrCapabilityIdentity,
+            calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+
+        impl OcrEngine for NoisyPhotoEngine {
+            fn identity(&self) -> &OcrCapabilityIdentity {
+                &self.identity
+            }
+
+            fn recognize_page_detailed(
+                &self,
+                _image: ImageInput<'_>,
+                _cancel: &CancelToken,
+            ) -> Result<OcrPageText, InferError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                // Only 2 words — fails the `> 2` words rule (ADR-0078 D2).
+                Ok(OcrPageText {
+                    text: "EXIT SIGN".to_string(),
+                    mean_confidence: Some(0.92),
+                    lines: Vec::new(),
+                    stage_timings: None,
+                })
+            }
+        }
+
+        struct StatefulStore {
+            file_row: Mutex<Option<RawOcrFileRow>>,
+            page_rows: Mutex<Vec<RawOcrPageRow>>,
+            passages: Mutex<Vec<super::super::ocr::OcrPassage>>,
+        }
+
+        impl OcrProvenanceStore for StatefulStore {
+            fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
+                self.file_row.lock().expect("file_row").clone()
+            }
+
+            fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
+                self.page_rows.lock().expect("page_rows").clone()
+            }
+
+            fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
+                *self.file_row.lock().expect("file_row") = Some(RawOcrFileRow {
+                    engine_id: write.file.engine_id,
+                    engine_revision: write.file.engine_revision,
+                    preprocessing_version: i64::from(write.file.preprocessing_version),
+                    outcome: "ocred".to_string(),
+                    pages_total: i64::from(write.file.pages_total),
+                    pages_ocred: i64::from(write.file.pages_ocred),
+                });
+                let pages = write
+                    .pages
+                    .into_iter()
+                    .map(|p| RawOcrPageRow {
+                        page: i64::from(p.page),
+                        mean_confidence: p.mean_confidence,
+                        raster_sha256: p.raster_sha256.to_vec(),
+                        text_sha256: p.text_sha256.to_vec(),
+                        characters: i64::from(p.characters),
+                        stored_text: None,
+                    })
+                    .collect();
+                *self.page_rows.lock().expect("page_rows") = pages;
+                self.passages
+                    .lock()
+                    .expect("passages")
+                    .extend(write.passages);
+                Ok(())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("seeky-img-noisy-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let img_path = dir.join("vacation.bmp");
+        let mut bmp = Vec::with_capacity(70);
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&70u32.to_le_bytes());
+        bmp.extend_from_slice(&0u32.to_le_bytes());
+        bmp.extend_from_slice(&54u32.to_le_bytes());
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&2i32.to_le_bytes());
+        bmp.extend_from_slice(&2i32.to_le_bytes());
+        bmp.extend_from_slice(&1u16.to_le_bytes());
+        bmp.extend_from_slice(&24u16.to_le_bytes());
+        bmp.extend_from_slice(&[0u8; 24]);
+        bmp.extend_from_slice(&[1, 2, 3, 4, 5, 6, 0, 0]);
+        bmp.extend_from_slice(&[7, 8, 9, 10, 11, 12, 0, 0]);
+        std::fs::write(&img_path, &bmp).expect("write bmp");
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let lane = OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::new(DocumentRasterizers::new(None)),
+            Arc::new(SystemClock),
+            Arc::new(NoMemoryPressure),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        );
+        lane.install(Arc::new(NoisyPhotoEngine {
+            identity: OcrCapabilityIdentity::Asset {
+                asset_id: "ppocrv6-test".to_string(),
+                revision: "r1".to_string(),
+            },
+            calls: Arc::clone(&calls),
+        }));
+
+        let store = StatefulStore {
+            file_row: Mutex::new(None),
+            page_rows: Mutex::new(Vec::new()),
+            passages: Mutex::new(Vec::new()),
+        };
+
+        // Pass 1: OCR runs, relevance filter rejects "EXIT SIGN" -> NoText, 0 passages.
+        let step1 = lane.step(7, &img_path, &store, &CancelToken::new(), false);
+        assert!(matches!(
+            step1,
+            OcrStep::Ran(OcrJobSummary {
+                outcome: OcrFileOutcome::Ocred { pages: 0 },
+                ..
+            })
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(store.passages.lock().expect("passages").is_empty());
+        assert!(store.file_row.lock().expect("file_row").is_some());
+
+        // Pass 2 (resumed / unchanged): provenance is reused, OCR engine is NOT called again.
+        let step2 = lane.step(7, &img_path, &store, &CancelToken::new(), false);
+        assert!(matches!(step2, OcrStep::Ran(_)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_file(&img_path);
     }
 }

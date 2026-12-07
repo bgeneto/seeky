@@ -2527,7 +2527,9 @@ impl Engine {
             };
             Arc::new(crate::indexing::OcrLane::production(
                 config,
-                Arc::new(crate::indexing::PdfiumPages::new(config_pdfium.clone())),
+                Arc::new(crate::indexing::DocumentRasterizers::new(
+                    config_pdfium.clone(),
+                )),
                 Arc::new(crate::indexing::SystemClock),
                 Arc::new(crate::indexing::CeilingPressure::dynamic(
                     Arc::new(crate::extraction::ProcessMemory),
