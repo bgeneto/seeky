@@ -1,7 +1,7 @@
 # Search Relevance Funnel Bottlenecks — Identifier, Cross-Language, and Filename Scoring
 
 - **Status:** in progress
-- **Owner:** llm:claude-opus-5-5
+- **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-07 (re-draft D3–D8)
 - **Updated:** 2026-12-07
 - **Branch:** `plan/search-relevance-funnel-bottlenecks`
@@ -10,9 +10,13 @@
 ## Current state
 
 - **Next:** `S1.4` (re-measure the B0 baseline on `main` after the filename fold fix, D10), then `S4.1` (filename mode plumbing, Wave 2). Wave 1 is otherwise done. Outside this plan: the rerank cost-estimate fix (`d466b20`, D9) unblocks `S3.2`; the filename fold fix (`99353f1`, D10) is on `main` and merged here; the README index rows for ADR-0083, SPEC-0006 v0.15, and SPEC-0010 v0.7 are proposed in the PR description (§4.6).
-- **Work in progress:** none
+- **Work in progress:** none. Handed off on 2026-12-07 with Wave 1 done except `S1.4`.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
+  - Merge `main` into this branch first: it has `8d59c987` (the filename scan SQL is the `FILENAME_SCAN_SQL` constant in `crates/seeky-store/src/db.rs`; `filename_files` filters in Rust, then sorts only the matches).
+  - `S1.4` re-runs the `S1.3` arms with the same configs and pinning (`tools/seeky-bench/scripts/run-t1-emulated.ps1`, without changing the power plan; the quiet-window check may fail because of unrelated host processes, so say so in the report). Every arm's config carries an explicit `ranking` object (D9).
+  - Known flaky test, outside this plan: `flat_vector::tests::repeated_opens_reuse_the_same_mapped_snapshot` (`crates/seeky-store/src/flat_vector.rs`) fails in about one of four `cargo test -p seeky-store` runs, probably because parallel tests share the process-wide mmap snapshot cache. Do not rerun until green; fix or quarantine it in its own commit (AGENTS.md §6 Tests).
+  - On this machine the `seeky-desktop` crate can hit rustc ICEs; `CARGO_INCREMENTAL=0` and `-j 6` with `--exclude seeky-desktop` gives a clean workspace run. CI covers the desktop crate.
   - Execution order is the wave order below. Step ids keep the values first written (D6), so Wave 2 holds `S4.x`, Wave 3 holds `S2.x`, and Wave 4 holds `S3.x`.
   - `RerankConfig.max_pairs` (10) caps `select_pairs` (`crates/seeky-search/src/rerank.rs:53`, SPEC-0010-R44): a depth sweep moves `documents` and `max_pairs` together, or it is a no-op.
   - Reranking is opt-in (`RerankConfig::default().enabled = false`, D-0177). The no-rerank arm is the shipped default and the primary endpoint (D7).
@@ -442,3 +446,4 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - 2026-12-07 — llm:claude-opus-5-5 — `S1.2`: SPEC-0010 v0.7 (R15 clarified, R42 default text corrected, new R70 `Open`) and SPEC-0006 v0.14 (R23 scoped to `poc`, R45 fold note, new R57 `Open`); both changelogs also record R69/R56, which ADR-0081 added without a row. New rows use `Open (ADR-0083)`, the specs' lifecycle term, instead of the plan's earlier "Specified".
 - 2026-12-07 — llm:claude-opus-5-5 — `S1.3`: baseline report committed (three arms × three sets, per category, language, and class; T1-emulated S1/S2, not budget-eligible). `prog` 62.77, `rr512` 63.12 (tie), v1 51.64 on `sdc-v3` dev. Findings recorded in D9; `query-classes` example added to `seeky-search` for the class column instead of changing the `seeky-bench` results format. Wave 1 done.
 - 2026-12-07 — llm:claude-opus-5-5 — D10: the maintainer rejected keeping SQLite's ASCII-only `lower()` in the as-built filename mode. The fold landed on `main` for every path (`99353f1`, SPEC-0006 v0.14 R45) and was merged here. The mode was renamed `Poc` → `Substring` in this plan, ADR-0083, and SPEC-0006 (now v0.15: R23 amended, new R57). `S1.4` was added to re-measure the baseline.
+- 2026-12-07 — llm:claude-opus-5-5 — handed off at `S1.4`, `Owner: unassigned`. Direct fixes on `main` since `S1.3`: `d466b20` (rerank cost re-probe, D9), `99353f1` (Rust filename fold, D10), and `8d59c987` (filename scan plan test and the pinned challenger test).
