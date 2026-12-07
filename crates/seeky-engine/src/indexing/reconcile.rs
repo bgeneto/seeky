@@ -956,8 +956,14 @@ fn walk_worker(
                     let Ok(file_type) = entry.file_type() else {
                         continue;
                     };
+                    if crate::indexer::is_ignored(&path) {
+                        continue;
+                    }
                     if file_type.is_dir() {
-                        if !crate::indexer::is_ignored(&path) {
+                        if !entry
+                            .metadata()
+                            .is_ok_and(|metadata| crate::indexer::is_hidden_metadata(&metadata))
+                        {
                             let Ok(mut state) = queue.lock() else {
                                 return;
                             };
@@ -982,6 +988,9 @@ fn walk_worker(
                     let Ok(metadata) = entry.metadata() else {
                         continue;
                     };
+                    if crate::indexer::is_hidden_metadata(&metadata) {
+                        continue;
+                    }
                     local.push(ObservedFile {
                         path: path.to_string_lossy().to_string(),
                         rel_path: relative.as_str().to_string(),

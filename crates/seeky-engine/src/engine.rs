@@ -6723,7 +6723,9 @@ fn rename_event(root_path: &Path, from: &Path, to: &Path) -> RenameMapping {
     let from_rel = indexer::relative_rel_path(root_path, from);
     let to_rel = indexer::relative_rel_path(root_path, to);
     let from_ok = from_rel.is_safe_root_relative() && !indexer::is_ignored_under(root_path, from);
-    let to_ok = to_rel.is_safe_root_relative() && !indexer::is_ignored_under(root_path, to);
+    let to_ok = to_rel.is_safe_root_relative()
+        && !indexer::is_ignored_under(root_path, to)
+        && !indexer::is_hidden_under(root_path, to);
     match (from_ok, to_ok) {
         (true, true) => {
             let mut path = root_path.to_path_buf();
@@ -6918,6 +6920,9 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
                 }
                 let mut path = root_path.to_path_buf();
                 path.extend(rel_path.as_str().split('/'));
+                if indexer::is_hidden_under(root_path, &path) {
+                    continue;
+                }
                 if indexer::local_metadata(root_path, &path).is_ok_and(|metadata| metadata.is_dir())
                 {
                     if scan_dir {

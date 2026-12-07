@@ -9,14 +9,14 @@
 //! `seeky_core::SUPPORTED_EXTENSIONS`; this module never keeps a second list
 //! (SPEC-0008-R6, §6.3). WP-3.4's engine wiring removed the as-built duplicate.
 
-/// The three file classes of ADR-0024 and ADR-0078.
+/// The three file classes of ADR-0024 and ADR-0079.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileClass {
     /// Documents and data formats: indexed by default.
     Document,
     /// Programming, scripting, shell, and query-language source: opt-in.
     Code,
-    /// Standalone raster images: opt-in OCR (ADR-0078).
+    /// Standalone raster images: opt-in OCR (ADR-0079).
     Image,
 }
 
@@ -32,8 +32,16 @@ pub fn class_of_ext(ext: &str) -> Option<FileClass> {
 }
 
 /// The class of one root-relative path.
+///
+/// Rejects any path containing an excluded segment (ADR-0079, SPEC-0007-R61)
+/// before consulting Appendix A, so dotfiles, `.env` variants, encrypted/vault
+/// files, lockfiles, temp files, and excluded folders are never accepted even
+/// when their final extension is supported.
 #[must_use]
 pub fn class_of_rel_path(rel_path: &str) -> Option<FileClass> {
+    if rel_path.split('/').any(crate::indexer::is_ignored_name) {
+        return None;
+    }
     let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
     let ext = name
         .rsplit_once('.')
@@ -85,5 +93,54 @@ mod tests {
             Some(FileClass::Code)
         );
         assert_eq!(class_of_rel_path("README.md"), Some(FileClass::Document));
+    }
+
+    // SPEC-0007-R61 (ADR-0079): defense-in-depth ingress rejects ignored
+    // segments, dotfiles (including dot-only names like `.json`), `.env`
+    // variants, compound encrypted files, lockfiles, Office temp files, and
+    // excluded folders even when the final extension is supported.
+    #[test]
+    fn ingress_rejects_ignored_segments_and_dot_only_names() {
+        for rel in [
+            ".json",
+            ".txt",
+            ".yaml",
+            ".env",
+            ".env.example",
+            ".env.age",
+            ".env.json",
+            "dev.env",
+            "prod.env",
+            "prod.env.json",
+            "staging.env.yaml",
+            "secrets.sops.yaml",
+            "db.vault.yml",
+            "notes.age.txt",
+            "payload.enc.json",
+            ".github/workflows/ci.yml",
+            ".vscode/settings.json",
+            ".codex/instructions.md",
+            ".clinerules/rules.md",
+            ".pytest_cache/README.md",
+            "dist/bundle.js",
+            "build/output.txt",
+            "vendor/lib.rs",
+            "docs/~$Report.docx",
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "assets/app.min.js",
+            "images/disk.vhd",
+        ] {
+            assert_eq!(
+                class_of_rel_path(rel),
+                None,
+                "ingress must reject excluded path: {rel}"
+            );
+        }
+        assert_eq!(class_of_rel_path("rtl/alu.vhdl"), Some(FileClass::Code));
+        assert_eq!(
+            class_of_rel_path("docs/report.pdf"),
+            Some(FileClass::Document)
+        );
     }
 }

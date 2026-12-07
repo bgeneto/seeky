@@ -1064,11 +1064,6 @@ pub const SUPPORTED_EXTENSIONS: &[ExtensionEntry] = &[
         class: FileClass::Code,
     },
     ExtensionEntry {
-        extension: "vhd",
-        format: DocumentFormat::CodeText,
-        class: FileClass::Code,
-    },
-    ExtensionEntry {
         extension: "vhdl",
         format: DocumentFormat::CodeText,
         class: FileClass::Code,
@@ -2000,8 +1995,8 @@ mod tests {
             "hh", "hxx", "m", "mm", "cu", "cuh", "zig", "groovy", "proto", "v", "sv", "glsl",
             "hlsl", "wgsl", "fish", "ksh", "awk", "psd1", "ex", "exs", "nim", "cr", "cmake", "mk",
             "tf", "hcl", "nix", "graphql", "gql", "tcl", "f08", "f18", "hs", "ada", "adb", "ads",
-            "vhd", "vhdl", "elm", "pas", "dpr", "s", "erl", "hrl", "clj", "cljs", "cljc", "lisp",
-            "scm", "el",
+            "vhdl", "elm", "pas", "dpr", "s", "erl", "hrl", "clj", "cljs", "cljc", "lisp", "scm",
+            "el",
         ] {
             assert_eq!(
                 classify_extension(extension),
@@ -2014,6 +2009,18 @@ mod tests {
                 "uppercase extension {extension}"
             );
         }
+    }
+
+    // SPEC-0008 Appendix A v0.18 (ADR-0079): `.vhd` is retired due to Windows
+    // Virtual Hard Disk collisions; `.vhdl` remains supported.
+    #[test]
+    fn appendix_a_excludes_vhd_and_keeps_vhdl() {
+        assert_eq!(classify_extension("vhd"), None);
+        assert_eq!(classify_extension("VHD"), None);
+        assert_eq!(
+            classify_extension("vhdl"),
+            Some((DocumentFormat::CodeText, FileClass::Code))
+        );
     }
 
     // SPEC-0008-R33 (ADR-0078): standalone image extensions classify as opt-in Image.
