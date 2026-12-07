@@ -17,7 +17,7 @@ authors = ["Seeky contributors"]
 # heavy dependencies are fixed in SPEC-0001 section 4.4.
 [workspace.dependencies]
 anyhow = "1.0.105"
-blake3 = "1.8.8"
+blake3 = "1.8.9"
 calamine = "0.39.0"
 # Ed25519 detached signatures for the asset manifest (SPEC-0013-R2/R5).
 # BSD-3-Clause, ADR-0022 allowed; verification is in seeky-provision, signing
@@ -33,7 +33,7 @@ fst = { version = "0.4.7", features = ["levenshtein"] }
 # version the rest of the tree already carries, so no duplicate enters the lock.
 fs4 = { version = "0.13.1", default-features = false, features = ["sync"] }
 half = "2.7.1"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "tiff", "bmp"] }
 # Read-only memory maps of external vector components (ADR-0067). MIT OR
 # Apache-2.0 (ADR-0022 allowed); wrapped and audited in seeky-store only.
 memmap2 = "0.9.12"
@@ -45,7 +45,7 @@ openvino-sys = { version = "0.11.2", features = ["runtime-linking"] }
 # bindings load the newer runtime. The EP-plugin API (api-22) is what registers
 # the native WebGPU execution provider (SPEC-0012 R39+).
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray", "std", "half", "api-31"] }
-pdfium-render = { version = "0.9.6", default-features = false, features = ["pdfium_7881", "image_latest", "thread_safe"] }
+pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_7881", "image_latest", "thread_safe"] }
 # Randomized property tests for session/ranking invariants (AGENTS §6). MIT
 # (ADR-0022 allowed); dev-dependency only, never in a shipped artifact.
 proptest = "1.12.0"
@@ -65,7 +65,7 @@ tantivy = { version = "0.27.0", default-features = false, features = [
 ] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-build = { version = "2", features = [] }
-tauri-plugin-dialog = "2.8.4"
+tauri-plugin-dialog = "2.9.0"
 tauri-plugin-opener = "2"
 # Official Tauri v2 desktop plugins (Apache-2.0 OR MIT, ADR-0022 allowed),
 # exposed only through narrow Rust shell commands (ADR-0006, ADR-0076).
@@ -95,9 +95,9 @@ usearch = "2.26.6"
 # Framework / OpenSSL): `native-tls-no-default` deliberately omits ureq's
 # `native-tls`, whose extra feature bundles `webpki-root-certs`
 # (CDLA-Permissive-2.0, not allowed by ADR-0022).
-ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default"] }
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default"] }
 walkdir = "2.5.1"
-zip = "9.8.2"
+zip = "9.9.0"
 # Bounded passage-text compression (ADR-0066). MIT (ADR-0022 allowed); a
 # direct dependency of seeky-store only.
 zstd = "0.14.5"

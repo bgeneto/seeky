@@ -91,6 +91,7 @@ export const COMMANDS = {
   probeBackend: "probe_backend",
   openDocument: "open_document",
   revealDocument: "reveal_document",
+  copyDocumentFile: "copy_document_file",
   // SPEC-0014 §4.18 / R88: the OS icon for a file type, by extension only.
   getFileTypeIcon: "get_file_type_icon",
   // SPEC-0017 R6, R14, R15: the local log's desktop surface.
@@ -107,6 +108,8 @@ export const COMMANDS = {
   getNotices: "get_notices",
   getCodeIndexing: "get_code_indexing",
   setCodeIndexing: "set_code_indexing",
+  getImageOcr: "get_image_ocr",
+  setImageOcr: "set_image_ocr",
   getRerankingEnabled: "get_reranking_enabled",
   setRerankingEnabled: "set_reranking_enabled",
   getOcrEnabled: "get_ocr_enabled",
@@ -290,6 +293,10 @@ export interface SettingsApi {
   getCodeIndexing(): Promise<boolean>;
   /** R63: persist the setting. The reply is the engine's value. */
   setCodeIndexing(enabled: boolean): Promise<boolean>;
+  /** R99 (ADR-0078): the engine's `index.image_ocr` value. Off by default. */
+  getImageOcr(): Promise<boolean>;
+  /** R99 (ADR-0078): persist `index.image_ocr`. The reply is the engine's value. */
+  setImageOcr(enabled: boolean): Promise<boolean>;
   /** WP-4.8 / U5 (D-0177): the engine's `search.reranking_enabled` value. Off by default. */
   getRerankingEnabled(): Promise<boolean>;
   /** WP-4.8 / U5 (D-0177): persist the opt-in reranking setting. */
@@ -378,6 +385,11 @@ export interface DesktopApi
    * document in the system file manager, never opens it.
    */
   revealDocument(documentId: string): Promise<void>;
+  /**
+   * Copies an indexed document's file reference to the OS clipboard so the user
+   * can paste the file into the file manager, email, or chat.
+   */
+  copyDocumentFile(documentId: string): Promise<void>;
   /**
    * The OS default icon for a file type (SPEC-0014-R88, §4.18): PNG bytes, or
    * empty bytes for none. It takes the extension only, never a path.
@@ -510,6 +522,11 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     async revealDocument(documentId) {
       await transport.invoke<void>(COMMANDS.revealDocument, { id: documentId });
     },
+    async copyDocumentFile(documentId) {
+      await transport.invoke<void>(COMMANDS.copyDocumentFile, {
+        id: documentId,
+      });
+    },
     async logUiEvent(level, key) {
       await transport.invoke<void>(COMMANDS.logUiEvent, { level, key });
     },
@@ -613,6 +630,19 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       });
       if (typeof value !== "boolean") {
         throw new Error("set_code_indexing returned no value");
+      }
+      return value;
+    },
+    async getImageOcr() {
+      const value = await transport.invoke<unknown>(COMMANDS.getImageOcr);
+      return value === true;
+    },
+    async setImageOcr(enabled) {
+      const value = await transport.invoke<unknown>(COMMANDS.setImageOcr, {
+        enabled,
+      });
+      if (typeof value !== "boolean") {
+        throw new Error("set_image_ocr returned no value");
       }
       return value;
     },

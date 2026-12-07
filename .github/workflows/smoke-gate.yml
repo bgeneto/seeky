@@ -54,10 +54,10 @@ env:
   SMOKE_SET: bench/qrels/sdc/sdc-smoke-v1/judgment-set.json
   CI_CONFIG: tools/seeky-bench/configs/ci-smoke-lexical.json
   # Pinned bblanchon/pdfium-binaries Linux x64 release (Apache-2.0).
-  PDFIUM_TAG: chromium/8179
+  PDFIUM_TAG: chromium/8193
   PDFIUM_ARCHIVE: pdfium-linux-x64.tgz
-  PDFIUM_URL: https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8179/pdfium-linux-x64.tgz
-  PDFIUM_SHA256: b4766a6bf2856efbcc6c3cc7d6ae9022bdc6bb36ddc1acdd92d1f1873f773f4b
+  PDFIUM_URL: https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8193/pdfium-linux-x64.tgz
+  PDFIUM_SHA256: 36c4e0662cd8189e43a67632dc39ed895ff80d68d51213058f17cc2d186845d3
 
 jobs:
   smoke-gate:

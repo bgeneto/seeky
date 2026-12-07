@@ -210,6 +210,38 @@ fn reveal_document_with(
     actions.reveal(&openable_path(&path))
 }
 
+/// The one OS clipboard action `copy_document_file` may take.
+pub(crate) trait FileClipboardActions {
+    /// Copy a single resolved local file reference to the OS clipboard.
+    fn copy_file(&self, path: &Path) -> Result<(), String>;
+}
+
+/// The real file-clipboard action, backed by `crate::file_clipboard`.
+pub(crate) struct SystemFileClipboard;
+
+impl FileClipboardActions for SystemFileClipboard {
+    fn copy_file(&self, path: &Path) -> Result<(), String> {
+        crate::file_clipboard::copy_file_to_clipboard(path)
+    }
+}
+
+/// Resolve one document id and copy its file reference to the OS clipboard.
+///
+/// An unknown id, an id with no indexed path, and a path that no longer exists
+/// are all rejected before any OS clipboard call.
+fn copy_document_file_with(
+    actions: &impl FileClipboardActions,
+    engine: &Engine,
+    id: &str,
+) -> Result<(), String> {
+    let path = engine
+        .document_path(&id.to_owned())
+        .map_err(|error| error.to_string())?;
+    let path = resolve_document_path(path)?;
+    ensure_document_exists(&path)?;
+    actions.copy_file(&openable_path(&path))
+}
+
 /// The versioned envelope of one provider event (§4.8.2).
 ///
 /// The channel's payload is `ProviderDiagnostics`, so one event rides as a
@@ -484,6 +516,25 @@ pub(crate) async fn set_code_indexing(
     run_settings_change("set_code_indexing", move || {
         engine
             .set_code_indexing(enabled)
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+/// SPEC-0014-R99 (ADR-0078): the engine's `index.image_ocr` value. Off by default.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn get_image_ocr(state: State<'_, Engine>) -> bool {
+    state.image_ocr()
+}
+
+/// SPEC-0014-R99, SPEC-0008-R33 (ADR-0078): persist `index.image_ocr` and enqueue or remove.
+#[tauri::command]
+pub(crate) async fn set_image_ocr(state: State<'_, Engine>, enabled: bool) -> Result<bool, String> {
+    let engine = state.inner().clone();
+    run_settings_change("set_image_ocr", move || {
+        engine
+            .set_image_ocr(enabled)
             .map_err(|error| error.to_string())
     })
     .await
@@ -808,6 +859,16 @@ pub(crate) async fn reveal_document(state: State<'_, Engine>, id: String) -> Res
     let engine = state.inner().clone();
     crate::run_blocking("reveal_document", move || {
         reveal_document_with(&OpenerActions, &engine, &id)
+    })
+    .await
+}
+
+/// Copy an indexed document's file reference to the OS clipboard.
+#[tauri::command]
+pub(crate) async fn copy_document_file(state: State<'_, Engine>, id: String) -> Result<(), String> {
+    let engine = state.inner().clone();
+    crate::run_blocking("copy_document_file", move || {
+        copy_document_file_with(&SystemFileClipboard, &engine, &id)
     })
     .await
 }
@@ -1267,6 +1328,57 @@ mod tests {
         std::fs::remove_file(scratch.join("corpus").join("note.txt")).expect("remove the file");
         assert!(reveal_document_with(&actions, &engine, &id).is_err());
         assert!(actions.revealed.borrow().is_empty());
+        engine.shutdown().expect("shutdown");
+    }
+
+    #[derive(Default)]
+    struct RecordingClipboard {
+        copied: std::cell::RefCell<Vec<std::path::PathBuf>>,
+    }
+
+    impl FileClipboardActions for RecordingClipboard {
+        fn copy_file(&self, path: &Path) -> Result<(), String> {
+            self.copied.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn copy_document_file_passes_normalized_path_to_clipboard() {
+        let scratch = Scratch::new("copy-file");
+        let engine = engine_with_corpus(&scratch);
+        let clipboard = RecordingClipboard::default();
+        let id = only_document_id(&engine);
+
+        copy_document_file_with(&clipboard, &engine, &id).expect("copy file");
+        let copied = clipboard.copied.borrow();
+        assert_eq!(copied.len(), 1);
+        assert!(copied[0].ends_with("note.txt"));
+        assert!(!copied[0].to_string_lossy().starts_with(r"\\?\"));
+        engine.shutdown().expect("shutdown");
+    }
+
+    #[test]
+    fn copy_document_file_rejects_an_unknown_id_before_any_os_call() {
+        let scratch = Scratch::new("copy-file-unknown");
+        let engine = engine_with_corpus(&scratch);
+        let clipboard = RecordingClipboard::default();
+
+        assert!(copy_document_file_with(&clipboard, &engine, "no-such-document").is_err());
+        assert!(clipboard.copied.borrow().is_empty());
+        engine.shutdown().expect("shutdown");
+    }
+
+    #[test]
+    fn copy_document_file_rejects_a_stale_path_before_any_os_call() {
+        let scratch = Scratch::new("copy-file-stale");
+        let engine = engine_with_corpus(&scratch);
+        let clipboard = RecordingClipboard::default();
+        let id = only_document_id(&engine);
+
+        std::fs::remove_file(scratch.join("corpus").join("note.txt")).expect("remove the file");
+        assert!(copy_document_file_with(&clipboard, &engine, &id).is_err());
+        assert!(clipboard.copied.borrow().is_empty());
         engine.shutdown().expect("shutdown");
     }
 

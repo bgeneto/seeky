@@ -165,6 +165,9 @@ fn fuzz_targets_cover_every_format_family() {
     let mut seen: Vec<String> = Vec::new();
     for target in &targets {
         if target.name == IMAGE_DECODER_TARGET {
+            // ADR-0078: `DocumentFormat::Image` is fuzzed via raw image bytes
+            // by `ocr_image_decode_never_panics`.
+            seen.push("Image".to_string());
             continue;
         }
         for format in &target.formats {

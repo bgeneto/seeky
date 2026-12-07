@@ -38,6 +38,7 @@ import {
   workloadKey,
 } from "./diagnostics.ts";
 import { codeIndexingView } from "./codeIndexing.ts";
+import { imageOcrView } from "./imageOcr.ts";
 import { noticesAreEmpty, noticesText } from "./notices.ts";
 import { packEntries } from "./packs.ts";
 import {
@@ -203,6 +204,7 @@ export function SettingsView({
   const policies = policyOptions(status?.available_backends);
   const selected = selectedPolicy(status?.backend);
   const codeIndexing = codeIndexingView(state.codeIndexing);
+  const imageOcr = imageOcrView(state.imageOcr, state.ocrEnabled);
   const reranking = rerankingView(state.rerankingEnabled);
   const shortcutDefault =
     state.globalShortcut?.default_shortcut ?? DEFAULT_GLOBAL_SHORTCUT;
@@ -720,6 +722,40 @@ export function SettingsView({
         {state.ocrError !== null && (
           <p className="diagnostics-error" role="alert">
             {t(state.ocrError)}
+          </p>
+        )}
+        {/* R99 (ADR-0078): opt-in standalone image OCR (PNG, JPEG, WebP, TIFF, BMP). */}
+        <div className="setting-row">
+          <div className="setting-row-text">
+            <div id="image-ocr-label" className="setting-row-label">
+              {t(imageOcr.label)}
+            </div>
+            {!imageOcr.value && (
+              <p className="muted">{t("settings.indexing.imageOcr.default")}</p>
+            )}
+            <p>{t(imageOcr.effect)}</p>
+            <p className="muted">{t(imageOcr.note)}</p>
+            {imageOcr.ocrDisabledHint !== null && (
+              <p className="muted">{t(imageOcr.ocrDisabledHint)}</p>
+            )}
+          </div>
+          <Switch
+            checked={imageOcr.value}
+            labelledBy="image-ocr-label"
+            stateLabel={t(
+              imageOcr.value
+                ? "settings.indexing.imageOcr.on"
+                : "settings.indexing.imageOcr.off",
+            )}
+            disabled={imageOcr.pending}
+            onToggle={() => {
+              void controller.setImageOcr(!imageOcr.value);
+            }}
+          />
+        </div>
+        {state.imageOcrError !== null && (
+          <p className="diagnostics-error" role="alert">
+            {t(state.imageOcrError)}
           </p>
         )}
       </div>

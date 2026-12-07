@@ -9,13 +9,15 @@
 //! `seeky_core::SUPPORTED_EXTENSIONS`; this module never keeps a second list
 //! (SPEC-0008-R6, §6.3). WP-3.4's engine wiring removed the as-built duplicate.
 
-/// The two file classes of ADR-0024.
+/// The three file classes of ADR-0024 and ADR-0079.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileClass {
     /// Documents and data formats: indexed by default.
     Document,
     /// Programming, scripting, shell, and query-language source: opt-in.
     Code,
+    /// Standalone raster images: opt-in OCR (ADR-0079).
+    Image,
 }
 
 /// The class of one lowercase extension, or `None` when it is not accepted at
@@ -25,12 +27,13 @@ pub fn class_of_ext(ext: &str) -> Option<FileClass> {
     seeky_core::classify_extension(ext).map(|(_format, class)| match class {
         seeky_core::FileClass::Document => FileClass::Document,
         seeky_core::FileClass::Code => FileClass::Code,
+        seeky_core::FileClass::Image => FileClass::Image,
     })
 }
 
 /// The class of one root-relative path.
 ///
-/// Rejects any path containing an excluded segment (ADR-0078, SPEC-0007-R61)
+/// Rejects any path containing an excluded segment (ADR-0079, SPEC-0007-R61)
 /// before consulting Appendix A, so dotfiles, `.env` variants, encrypted/vault
 /// files, lockfiles, temp files, and excluded folders are never accepted even
 /// when their final extension is supported.
@@ -70,7 +73,8 @@ mod tests {
             class_of_rel_path("archive/scan.pdf"),
             Some(FileClass::Document)
         );
-        assert_eq!(class_of_rel_path("image.png"), None);
+        assert_eq!(class_of_rel_path("image.png"), Some(FileClass::Image));
+        assert_eq!(class_of_rel_path("photo.avif"), None);
         assert_eq!(class_of_rel_path("no-extension"), None);
         assert_eq!(class_of_rel_path("script.exe"), None);
     }
@@ -91,7 +95,7 @@ mod tests {
         assert_eq!(class_of_rel_path("README.md"), Some(FileClass::Document));
     }
 
-    // SPEC-0007-R61 (ADR-0078): defense-in-depth ingress rejects ignored
+    // SPEC-0007-R61 (ADR-0079): defense-in-depth ingress rejects ignored
     // segments, dotfiles (including dot-only names like `.json`), `.env`
     // variants, compound encrypted files, lockfiles, Office temp files, and
     // excluded folders even when the final extension is supported.

@@ -17,6 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 mod autostart;
 mod diagnostics;
+mod file_clipboard;
 mod file_icon;
 mod first_run;
 mod log_commands;
@@ -787,9 +788,12 @@ pub fn run() {
             projections::config_snapshot,
             projections::get_provider_diagnostics,
             projections::reveal_document,
+            projections::copy_document_file,
             projections::get_notices,
             projections::get_code_indexing,
             projections::set_code_indexing,
+            projections::get_image_ocr,
+            projections::set_image_ocr,
             projections::get_reranking_enabled,
             projections::set_reranking_enabled,
             projections::get_ocr_enabled,
@@ -1003,6 +1007,8 @@ mod tests {
             "get_notices",
             "get_code_indexing",
             "set_code_indexing",
+            "get_image_ocr",
+            "set_image_ocr",
             "get_reranking_enabled",
             "set_reranking_enabled",
             "get_ocr_enabled",

@@ -111,7 +111,9 @@ deny = [
     # Native OpenVINO was deleted in WP-2.1 (SPEC-0005-R6, decision log D-0004);
     # WP-5.2 re-adds a wrapper only if it compares a native IR path.
     { crate = "tokenizers", wrappers = ["seeky-infer"] },
-    { crate = "half", wrappers = ["seeky-infer", "ort"] },
+    # half is direct in seeky-infer, transitive through ort, and transitive
+    # through `tiff` (image crate's TIFF decoder in seeky-extract, ADR-0078).
+    { crate = "half", wrappers = ["seeky-infer", "ort", "tiff"] },
     # memmap2 is direct in seeky-store and transitive through the optional
     # tantivy lexical challenger, which also lives in that crate.
     { crate = "memmap2", wrappers = ["seeky-store", "tantivy"] },

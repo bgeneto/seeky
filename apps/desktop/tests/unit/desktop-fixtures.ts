@@ -92,6 +92,7 @@ export type FakeTransportOptions = {
   indexView?: IndexStatusView;
   /** The `get_code_indexing` reply. Omitted means off (R63). */
   codeIndexing?: boolean;
+  imageOcr?: boolean;
   /** The `get_reranking_enabled` reply. Omitted means off (WP-4.8 / U5, D-0177). */
   rerankingEnabled?: boolean;
   /** The `get_ocr_enabled` reply. Omitted means on (WP-3.8 slice 4, ADR-0049). */
@@ -205,6 +206,13 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
         return (replies.get(command) ?? options.codeIndexing ?? false) as T;
       }
       if (command === "set_code_indexing") {
+        if (replies.has(command)) return replies.get(command) as T;
+        return (args?.enabled === true) as T;
+      }
+      if (command === "get_image_ocr") {
+        return (replies.get(command) ?? options.imageOcr ?? false) as T;
+      }
+      if (command === "set_image_ocr") {
         if (replies.has(command)) return replies.get(command) as T;
         return (args?.enabled === true) as T;
       }

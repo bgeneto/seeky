@@ -89,7 +89,8 @@ pub use ocr::{
     OcrClock, OcrFailure, OcrFileOutcome, OcrGuard, OcrMemoryGauge, OcrPageOutcome,
     OcrRasterConfig, OcrStop, OcrUnavailableReason, PageImage, PageRasterizer, PdfiumRasterizer,
     RasterAttempt, RasterError, RasterRequest, decide_language, decode_image_bounded,
-    decode_image_file, fold_page_outcomes, no_text_error, pixels_for_points, rasterize_candidates,
-    run_bounded_raster, scan_candidates,
+    decode_image_file, fold_page_outcomes, is_relevant_image_ocr_text, no_text_error,
+    pixels_for_points, probe_image_dimensions, rasterize_candidates, run_bounded_raster,
+    scan_candidates,
 };
 pub use registry::{InProcessExtraction, no_text_reason};

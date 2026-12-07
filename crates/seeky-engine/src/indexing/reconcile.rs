@@ -214,6 +214,8 @@ pub(crate) struct ReconcileCoordinator {
     config: ReconcileConfig,
     /// Shared with the scheduler so a settings change applies to the next walk.
     code_indexing: Arc<AtomicBool>,
+    /// Live `index.image_ocr` flag (ADR-0078).
+    image_ocr: AtomicBool,
     run_lock: Mutex<()>,
     state: Mutex<RunState>,
     done: Condvar,
@@ -242,6 +244,7 @@ impl ReconcileCoordinator {
             clock,
             config,
             code_indexing,
+            image_ocr: AtomicBool::new(false),
             run_lock: Mutex::new(()),
             state: Mutex::new(RunState::default()),
             done: Condvar::new(),
@@ -250,6 +253,11 @@ impl ReconcileCoordinator {
             walked: Mutex::new(HashSet::new()),
             finished_runs: AtomicU64::new(0),
         })
+    }
+
+    /// Update the live `index.image_ocr` setting (ADR-0078).
+    pub(crate) fn set_image_ocr(&self, enabled: bool) {
+        self.image_ocr.store(enabled, Ordering::Release);
     }
 
     /// Runs finished in this process.
@@ -472,6 +480,7 @@ impl ReconcileCoordinator {
                 &root_path,
                 self.config.parallelism,
                 self.code_indexing.load(Ordering::Acquire),
+                self.image_ocr.load(Ordering::Acquire),
                 &cancel,
                 &self.scanned,
                 &self.pause,
@@ -833,6 +842,7 @@ fn walk_root(
     root_path: &Path,
     parallelism: usize,
     code_indexing: bool,
+    image_ocr: bool,
     cancel: &AtomicBool,
     scanned: &AtomicU64,
     pause: &PauseGate,
@@ -874,6 +884,7 @@ fn walk_root(
                     scanned_count,
                     cancel,
                     code_indexing,
+                    image_ocr,
                     pause,
                 );
             });
@@ -903,6 +914,7 @@ fn walk_worker(
     scanned_count: &Mutex<u64>,
     cancel: &AtomicBool,
     code_indexing: bool,
+    image_ocr: bool,
     pause: &PauseGate,
 ) {
     loop {
@@ -968,7 +980,9 @@ fn walk_worker(
                     let Some(class) = super::ingress::class_of_rel_path(relative.as_str()) else {
                         continue;
                     };
-                    if class == super::ingress::FileClass::Code && !code_indexing {
+                    if (class == super::ingress::FileClass::Code && !code_indexing)
+                        || (class == super::ingress::FileClass::Image && !image_ocr)
+                    {
                         continue;
                     }
                     let Ok(metadata) = entry.metadata() else {

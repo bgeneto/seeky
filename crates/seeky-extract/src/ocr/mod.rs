@@ -10,6 +10,7 @@ mod guard;
 mod image;
 mod pdfium;
 mod raster;
+mod relevance;
 
 use seeky_core::ExtractError;
 
@@ -18,12 +19,15 @@ pub use guard::{
     OcrMemoryGauge, OcrPageOutcome, OcrStop, OcrUnavailableReason, decide_language,
     decode_image_bounded, fold_page_outcomes, run_bounded_raster,
 };
-pub use image::{ImageDecodeCaps, ImageDecodeError, ImageDocument, decode_image_file};
+pub use image::{
+    ImageDecodeCaps, ImageDecodeError, ImageDocument, decode_image_file, probe_image_dimensions,
+};
 pub use pdfium::PdfiumRasterizer;
 pub use raster::{
     OcrRasterConfig, PageImage, PageRasterizer, RasterAttempt, RasterError, RasterRequest,
     pixels_for_points, rasterize_candidates,
 };
+pub use relevance::is_relevant_image_ocr_text;
 
 /// One-based page numbers whose extractable text is below the threshold.
 ///

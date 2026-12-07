@@ -4,8 +4,9 @@
 use crate::blocks::Builder;
 use crate::detect;
 use crate::formats::{
-    CodeExtractor, DocxExtractor, EpubExtractor, HtmlExtractor, MailExtractor, MarkdownExtractor,
-    OdtExtractor, PdfExtractor, PptxExtractor, RtfExtractor, SheetExtractor, TextExtractor,
+    CodeExtractor, DocxExtractor, EpubExtractor, HtmlExtractor, ImageExtractor, MailExtractor,
+    MarkdownExtractor, OdtExtractor, PdfExtractor, PptxExtractor, RtfExtractor, SheetExtractor,
+    TextExtractor,
 };
 use crate::language::HeuristicLanguageIdentifier;
 use crate::normalize;
@@ -69,6 +70,7 @@ impl InProcessExtraction {
             Box::new(MailExtractor {
                 format: DocumentFormat::Eml,
             }),
+            Box::new(ImageExtractor::new()),
         ];
         extractors.extend(extra);
         Self {

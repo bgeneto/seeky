@@ -5,7 +5,7 @@
 - **Approved:** maintainer, 2026-12-07
 - **Updated:** 2026-12-07
 - **Branch:** `plan/2026-12-07-indexing-exclusions-and-hidden-files`
-- **Records:** ADR-0078, SPEC-0007 (R61, R40/R52 alignment), SPEC-0008 (Appendix A v0.18: remove `vhd`)
+- **Records:** ADR-0079, SPEC-0007 (R61, R40/R52 alignment), SPEC-0008 (Appendix A v0.18: remove `vhd`)
 
 ## Current state
 
@@ -36,7 +36,7 @@ This leaves five concrete gaps:
 ## Scope and non-scope
 
 - **In scope:**
-  - ADR-0078 documenting the default exclusion policy, defense-in-depth layers, and the `.vhd` Appendix A removal.
+  - ADR-0079 documenting the default exclusion policy, defense-in-depth layers, and the `.vhd` Appendix A removal.
   - SPEC-0007 amendment (new requirement `SPEC-0007-R61` for default path/file/hidden exclusions, plus alignment notes on `R40` and `R52`).
   - SPEC-0008 Appendix A amendment (v0.17: remove `vhd` from `Code`, keep `vhdl`).
   - Single authoritative exclusion module/helpers in `crates/seeky-engine/src/indexer.rs` (name-based rules + OS hidden/system metadata checks) shared by `scan_root`, `reconcile.rs`, `engine.rs` (watcher + rename), `ingress.rs`, and `prepare_file`.
@@ -102,10 +102,10 @@ This leaves five concrete gaps:
 
 ### Wave 1 — ADR and Spec Amendments
 
-- [x] S1.1 Write `docs/adr/0078-default-indexing-exclusions-and-hidden-files.md` and update `docs/adr/README.md`.
+- [x] S1.1 Write `docs/adr/0079-default-indexing-exclusions-and-hidden-files.md` and update `docs/adr/README.md`.
 - [x] S1.2 Amend `docs/specs/SPEC-0007-indexing-pipeline.md` (add `SPEC-0007-R61`, align `R40`/`R52` notes, update §6.1 test table and changelog) and `docs/specs/SPEC-0008-document-extraction.md` (Appendix A v0.18: remove `vhd`, keep `vhdl`).
 
-**Acceptance:** ADR-0078 is Accepted (maintainer or delegated review per ADR-0029), `SPEC-0007` and `SPEC-0008` are updated cleanly, and `python tools/plan-status/plan_status.py --check` passes.
+**Acceptance:** ADR-0079 is Accepted (maintainer or delegated review per ADR-0029), `SPEC-0007` and `SPEC-0008` are updated cleanly, and `python tools/plan-status/plan_status.py --check` passes.
 **Tests:** spec-test names declared in `SPEC-0007` §6.1 for `R61` (marked `Open` until Wave 2–3 land, then flipped to `Implemented` and checked by `python tools/spec-tests/spec_tests.py --check`).
 
 ### Wave 2 — Core Exclusion Policy and `.vhd` Removal
@@ -143,7 +143,7 @@ This leaves five concrete gaps:
 
 ## Affected files and modules
 
-- `docs/adr/0078-default-indexing-exclusions-and-hidden-files.md` (new)
+- `docs/adr/0079-default-indexing-exclusions-and-hidden-files.md` (new)
 - `docs/adr/README.md` (index update — shared file, land on merge if parallel)
 - `docs/specs/SPEC-0007-indexing-pipeline.md` (amendment: R61, §6.1, changelog)
 - `docs/specs/SPEC-0008-document-extraction.md` (amendment: Appendix A v0.17)
@@ -163,8 +163,8 @@ This leaves five concrete gaps:
 ## Risks and rollback
 
 - **Risk 1 — False positives on user-named folders (`dist`, `build`, `out`, `coverage`, `vendor`, `bin`, `obj`) or files (`credentials.json`, `secrets.yaml`):** A user who keeps personal documents in a folder literally named `vendor/` or `build/` will not see those files indexed.
-  - *Mitigation:* Explicitly requested by maintainer and documented in ADR-0078; future per-root allow/ignore configuration can override defaults if needed.
-  - *Rollback:* Remove the specific name from the static match table in `indexer.rs` and revert/amend ADR-0078; next reconcile automatically re-indexes the folder.
+  - *Mitigation:* Explicitly requested by maintainer and documented in ADR-0079; future per-root allow/ignore configuration can override defaults if needed.
+  - *Rollback:* Remove the specific name from the static match table in `indexer.rs` and revert/amend ADR-0079; next reconcile automatically re-indexes the folder.
 - **Risk 2 — Existing workspace tests using a newly excluded name inside a test root:** E.g., a test creating `root/build/doc.txt` or `root/.tmp/a.txt`.
   - *Mitigation:* Run full `cargo test --workspace` in S3.1 and rename any accidental fixture path in tests without weakening assertions.
 - **Risk 3 — `TempDir` or user-chosen root has a hidden/dot ancestor:** E.g., `C:\Users\...\AppData\Local\Temp\.tmp123` (`AppData` has `FILE_ATTRIBUTE_HIDDEN` on Windows, `.tmp123` starts with `.`).
@@ -185,12 +185,12 @@ This leaves five concrete gaps:
 - By: maintainer
 - Options: (A) Conservative exclusion list omitting `dist`/`build`/`out`/`coverage`/`vendor`/`bin`/`obj`; (B) Comprehensive defense-in-depth exclusion list including all dot-prefixed entries, OS hidden/system attributes, `.env`/secret/encrypted/vault/key patterns, `.vhd` removal + disk images, Office/editor temp files, lockfiles, minified bundles, and the trade-off build/output/vendor folders.
 - Chosen: (B), defense-in-depth always, including `dist`, `build`, `out`, `coverage`, `vendor`, `bin`, `obj`.
-- Revert: Narrow the match list in `indexer.rs` and amend ADR-0078.
+- Revert: Narrow the match list in `indexer.rs` and amend ADR-0079.
 
 ## Log
 
 - 2026-12-07 — agent — draft plan written (`docs/plans/2026-12-07-indexing-exclusions-and-hidden-files/plan.md`).
-- 2026-12-07 — antigravity — plan approved by maintainer; S1.1 done: wrote `docs/adr/0078-default-indexing-exclusions-and-hidden-files.md` and updated `docs/adr/README.md`. Next: S1.2 (SPEC-0007 and SPEC-0008 amendments).
+- 2026-12-07 — antigravity — plan approved by maintainer; S1.1 done: wrote `docs/adr/0079-default-indexing-exclusions-and-hidden-files.md` and updated `docs/adr/README.md`. Next: S1.2 (SPEC-0007 and SPEC-0008 amendments).
 - 2026-12-07 — antigravity — S1.2 done: amended `SPEC-0007` (v0.21, added `SPEC-0007-R61` Open) and `SPEC-0008` (v0.18, removed `vhd` from Appendix A). Wave 1 complete. Next: S2.1.
 - 2026-12-07 — antigravity — S2.1 done: removed `vhd` from `SUPPORTED_EXTENSIONS` (`seeky-core`) and `CodeFamily::DashSqlPascal` (`seeky-extract`), added `appendix_a_excludes_vhd_and_keeps_vhdl`. Next: S2.2.
 - 2026-12-07 — antigravity — S2.2 done: implemented `is_ignored_name`, `is_ignored`, `is_hidden_metadata`, and `is_hidden_under` in `seeky-engine/src/indexer.rs` with unit and property tests. Next: S2.3.

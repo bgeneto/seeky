@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.18 removes `vhd` from Appendix A `Code` extensions (keeping `vhdl`) to eliminate Windows Virtual Hard Disk collisions (ADR-0078). v0.17 marks `R31` Implemented with its six named tests (Wave 3). v0.16 adds structured 5-family code extraction, expanded opt-in `Code` extensions (Appendix A/B), and `R31` code semantic distillation (ADR-0075, Open until Wave 3). v0.15 keeps the PoC `1200/200` window deployed until the chunking bake-off and smoke gate authorize the switch (ADR-0069); `structure-384-48` remains implemented and selectable, and `passages.heading_path` persists it when that profile is used. v0.14 selected `structure-384-48` as the target and recorded the heading path (ADR-0068); R25-R30 are Implemented. v0.13 moves R29's per-reason health breakdown into Settings › Advanced diagnostics (SPEC-0014-R36 v0.17, D-0220). v0.12 completes R29's health half for not-indexed files and makes OCR completion clear a stale partial row (D-0217) |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.18 removes `vhd` from Appendix A `Code` extensions (keeping `vhdl`) to eliminate Windows Virtual Hard Disk collisions (ADR-0079). v0.17 marks `R31` Implemented with its six named tests (Wave 3). v0.16 adds structured 5-family code extraction, expanded opt-in `Code` extensions (Appendix A/B), and `R31` code semantic distillation (ADR-0075, Open until Wave 3). v0.15 keeps the PoC `1200/200` window deployed until the chunking bake-off and smoke gate authorize the switch (ADR-0069); `structure-384-48` remains implemented and selectable, and `passages.heading_path` persists it when that profile is used. v0.14 selected `structure-384-48` as the target and recorded the heading path (ADR-0068); R25-R30 are Implemented. v0.13 moves R29's per-reason health breakdown into Settings › Advanced diagnostics (SPEC-0014-R36 v0.17, D-0220). v0.12 completes R29's health half for not-indexed files and makes OCR completion clear a stale partial row (D-0217) |
 | Version | 0.18 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.4, WP-3.5, WP-3.9, WP-3.10 |
@@ -111,6 +111,8 @@ their acceptance is a config change, never a spec edit.
 | SPEC-0008-R31 | For `FileClass::Code`, the extractor shall preserve 100% of non-whitespace source text with `Line` locators (so lexical search, snippets, and preview remain complete) while classifying comments/docstrings as `Paragraph`, top-level/member declarations as `Heading`, and bodies as `Code`; in the semantic lane, the engine shall embed only passages carrying distilled semantic signal (in-document heading path, comments/docstrings, and declarations with identifier splitting, never the file name or path), skip pure-body passages without marking the file partial, and fall back to embedding passage 0 with identifier splitting when an entire code file yields no distilled passages. | unit `code_distillation_extracts_comments_declarations_and_splits_identifiers`; integration `code_distillation_skips_pure_body_passages_and_keeps_fts_searchable`; integration `uncommented_short_code_file_falls_back_to_first_passage_embedding`; property `code_embedding_input_never_contains_filename_or_path`; integration `code_semantic_backfill_marks_file_complete_when_body_passages_are_skipped`; unit `document_embedding_input_is_unchanged_by_code_distillation` | Implemented (Wave 3) |
 | | **Zero-model document context enrichment (ADR-0077)** | | |
 | SPEC-0008-R32 | For `FileClass::Document`, `seeky-extract` shall provide deterministic, zero-model document context helpers: locale-aware bilingual (`pt`/`en`) date normalization that suppresses secondary/due/expiration dates, CSV and pipe-delimited table header-cell linearization, and a bounded de-noised document-head builder that strips barcode runs, long numeric/transaction keys, and legal boilerplate without ever accepting or emitting file names, folder paths, or extensions (ADR-0077, R18). | unit `bilingual_date_normalizer_expands_numeric_dates_without_false_matches`; unit `table_linearizer_pairs_column_headers_with_row_cells`; unit `doc_head_builder_strips_barcodes_and_excludes_filename_or_path` | Implemented (ADR-0077) |
+| | **Opt-in standalone image OCR (ADR-0078)** | | |
+| SPEC-0008-R33 | Appendix A shall include `FileClass::Image` (`DocumentFormat::Image`) for `png`, `jpg`, `jpeg`, `webp`, `tif`, `tiff`, and `bmp`, gated by `index.image_ocr` (default `false`); while off, image files shall not be enqueued, extracted, or indexed; while on, `ImageExtractor` shall skip files below `ocr.image.min_bytes` (default 4,096) or below `ocr.image.min_side_px` (default 128 px) as `ExtractError::Empty` without scheduling OCR, refuse oversized files as `TooLarge` and malformed files as `Corrupt`, and hand eligible images to OCR as `ExtractError::ImageOnly`. | unit `image_extensions_classify_as_opt_in_image`; unit `too_small_image_is_skipped_before_ocr`; unit `oversized_image_returns_too_large`; unit `malformed_image_returns_corrupt_without_panic`; unit `eligible_image_returns_image_only`; integration `image_file_change_is_not_accepted_while_image_ocr_is_off` | Implemented (ADR-0078) |
 
 Status: `Open` → `Implemented` (code and its test merged; the WP is named, for
 example `Implemented (WP-3.4)`) → `Verified` (benchmark gate passed; report
@@ -862,7 +864,7 @@ were confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
-| 0.18 | 2026-12-07 | **ADR-0078 accepted (plan `2026-12-07-indexing-exclusions-and-hidden-files`, step S1.2).** Removes `vhd` from Appendix A's opt-in `Code` extensions to avoid colliding with Windows Virtual Hard Disk images; `vhdl` remains supported for VHDL source files. |
+| 0.18 | 2026-12-07 | **ADR-0079 accepted (plan `2026-12-07-indexing-exclusions-and-hidden-files`, step S1.2).** Removes `vhd` from Appendix A's opt-in `Code` extensions to avoid colliding with Windows Virtual Hard Disk images; `vhdl` remains supported for VHDL source files. |
 | 0.17 | 2026-12-06 | **R31 implemented (plan `2026-12-06-code-extraction-and-semantic-distillation`, Wave 3).** Deterministic `distill_code_embedding_input` and `split_identifiers` in `seeky-extract`; the semantic lane embeds only comments/docstrings, declarations, and the in-document heading path, skips pure-body passages without marking the file partial, applies the passage-0 fallback for an uncommented file, and the backfill/coverage queries treat a completed code file as complete. `FileClass::Document` inputs and vectors are unchanged. |
 | 0.16 | 2026-12-06 | **ADR-0075 accepted (plan `2026-12-06-code-extraction-and-semantic-distillation`).** Expands Appendix A's opt-in `Code` extension list with common languages fitting the five lightweight lexical families (including `.m` with a first-line Objective-C vs MATLAB/Octave heuristic and `.mm`); updates Appendix B's `CodeText` row to emit `Heading{level}`, `Paragraph`, and `Code` blocks; adds `SPEC-0008-R31` (Open until Wave 3) for deterministic code semantic distillation with passage-0 fallback. `FileClass::Document` is unchanged. |
 | 0.15 | 2026-12-05 | **ADR-0069 accepted (plan `2026-12-05-sota-vector-and-storage-engine`).** The deployed default stays the PoC `poc-v1` 1,200/200 character window; `structure-384-48` remains implemented and selectable through `SEEKY_CHUNK_PROFILE`, with `passages.heading_path` persisted when that profile is used. The WP-1.8 smoke gate measured a 2.33-point nDCG@10 drop (concentrated in `filename_partial`) when the structure default was switched before S5.2, so the switch returns to the benchmark gate. §4.5 and Q6 follow. |
@@ -918,6 +920,7 @@ authoritative list; adding an entry is a spec change.
 | Document | `geojson` `json5` `jsonc` `jsonld` | `Json` |
 | Document | `ndjson` | `Jsonl` |
 | Code | `c` `h` `cpp` `hpp` `cc` `cxx` `hh` `hxx` `cs` `java` `kt` `go` `rs` `py` `pyw` `js` `jsx` `mjs` `cjs` `ts` `tsx` `rb` `php` `pl` `lua` `r` `jl` `swift` `scala` `dart` `sh` `bash` `zsh` `fish` `ksh` `awk` `ps1` `psm1` `psd1` `bat` `cmd` `vbs` `sql` `f` `for` `f77` `f90` `f95` `f03` `f08` `f18` `asm` `s` `m` `mm` `cu` `cuh` `zig` `groovy` `proto` `v` `sv` `glsl` `hlsl` `wgsl` `ex` `exs` `nim` `cr` `cmake` `mk` `tf` `hcl` `nix` `graphql` `gql` `tcl` `hs` `ada` `adb` `ads` `vhdl` `elm` `pas` `dpr` `erl` `hrl` `clj` `cljs` `cljc` `lisp` `scm` `el` | `CodeText` |
+| Image | `png` `jpg` `jpeg` `webp` `tif` `tiff` `bmp` | `Image` |
 
 Notes:
 
@@ -928,8 +931,8 @@ Notes:
   `Malformed` rules of §5 apply unchanged; markup is indexed as text until a
   format gets its own extractor. The list is extensive on purpose: there is no
   user-defined extension list.
-- Deliberately absent: executables, libraries, archives, images, audio,
-  video, and databases (never text); `env` and other secret-carrying config
+- Deliberately absent: executables, libraries, archives, audio,
+  video, databases, and unsupported image formats (`avif`, `heic`, `heif`, `gif`, `ico`); `env` and other secret-carrying config
   files; `ini`/`cfg`/`conf`/`properties` (application settings, not
   documents); `ipynb` and `svg` (embedded base64 or drawing data would flood
   the lexical index; they need their own extractors).
@@ -941,7 +944,7 @@ Notes:
   parsers are not selected yet). Adding them is an additive spec change.
 - A file with an extension outside this table is never enqueued (SPEC-0007-R40);
   deleting the entry is how a type is retired. `vhd` was retired in v0.18
-  (ADR-0078) because it collides with Windows Virtual Hard Disk images; `vhdl`
+  (ADR-0079) because it collides with Windows Virtual Hard Disk images; `vhdl`
   remains supported.
 
 ## Appendix B — Per-format blocks and locators (normative)
@@ -961,6 +964,7 @@ Notes:
 | `Epub` | as `Html`, per spine item | `Line` | atomic | nav/NCX excluded; heading stack per spine item |
 | `Eml` | `MessageHeader`, then body blocks as `Html`/`PlainText` | `Line` | atomic | attachments never opened |
 | `Mbox` | per message: `MessageHeader`, then body blocks | `Line` | per message: a malformed record is counted, the file continues | `From ` record split |
+| `Image` | OCR passages only (page 1) | `Page` | atomic | only when `index.image_ocr` is on (ADR-0078, R33); fast lane skips below `min_bytes`/`min_side_px` as `Empty`, hands eligible images to OCR as `ImageOnly` |
 | `CodeText` | `Heading{level}` (declarations), `Paragraph` (comments/docstrings), `Code` (bodies) | `Line` | atomic | only when `index.code_indexing` is on; 5 lexical families (`.m` uses first-line Objective-C vs MATLAB/Octave heuristic); semantic lane distills comments + declarations (ADR-0075, R31) |
 | `Json`, `Jsonl`, `Xml`, `Yaml`, `Toml` | `Code`, `Paragraph` | `Line` | atomic | text view; no schema interpretation |
 

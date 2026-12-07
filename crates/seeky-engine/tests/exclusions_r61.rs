@@ -1,4 +1,4 @@
-//! End-to-end integration tests for ADR-0078 / SPEC-0007-R61 default indexing
+//! End-to-end integration tests for ADR-0079 / SPEC-0007-R61 default indexing
 //! exclusions across initial scan, startup reconcile, and live watcher events.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -81,7 +81,7 @@ fn set_hidden(path: &Path, hidden: bool) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
-// SPEC-0007-R61 (ADR-0078): initial scan and startup reconcile exclude
+// SPEC-0007-R61 (ADR-0079): initial scan and startup reconcile exclude
 // dotfiles/dotfolders, `.env` variants, encrypted/vault/key files, lockfiles,
 // Office temp files, disk images (`.vhd`), and build/output/dependency dirs,
 // while indexing ordinary documents and `.vhdl` code files.
@@ -101,7 +101,7 @@ fn scan_and_reconcile_exclude_dotfiles_env_encrypted_lockfiles_and_build_dirs() 
         "-- Arithmetic logic unit allowedvhdlneedle\nentity alu is\nend entity alu;\n",
     )?;
 
-    // Excluded files across every ADR-0078 category (using unique needles).
+    // Excluded files across every ADR-0079 category (using unique needles).
     let excluded = [
         ".env",
         ".env.example",
@@ -198,7 +198,7 @@ fn scan_and_reconcile_exclude_dotfiles_env_encrypted_lockfiles_and_build_dirs() 
     Ok(())
 }
 
-// SPEC-0007-R61 (ADR-0078): previously indexed files under paths that are now
+// SPEC-0007-R61 (ADR-0079): previously indexed files under paths that are now
 // excluded are pruned automatically on the next startup reconcile.
 #[test]
 fn reconcile_prunes_previously_indexed_files_under_newly_excluded_paths() -> common::TestResult {
@@ -223,7 +223,7 @@ fn reconcile_prunes_previously_indexed_files_under_newly_excluded_paths() -> com
     let (root_id, root_path) = only_root(&engine)?;
     engine.shutdown()?;
 
-    // Simulate a pre-ADR-0078 store that already had rows for `.github/workflows/ci.yml`
+    // Simulate a pre-ADR-0079 store that already had rows for `.github/workflows/ci.yml`
     // and `dev.env.json` on disk.
     let cfg = config(&test_dir);
     let store = Store::open(
@@ -310,7 +310,7 @@ fn reconcile_prunes_previously_indexed_files_under_newly_excluded_paths() -> com
     Ok(())
 }
 
-// SPEC-0007-R61, SPEC-0007-R52 (ADR-0078): watcher ignores creates/modifies
+// SPEC-0007-R61, SPEC-0007-R52 (ADR-0079): watcher ignores creates/modifies
 // under excluded or hidden paths and removes the indexed row when a file is
 // renamed into an excluded or hidden destination.
 #[test]
@@ -419,7 +419,7 @@ fn watcher_ignores_excluded_and_hidden_paths_and_removes_on_rename_into_excluded
     Ok(())
 }
 
-// SPEC-0007-R61 (ADR-0078): initial scan and startup reconcile skip OS-hidden
+// SPEC-0007-R61 (ADR-0079): initial scan and startup reconcile skip OS-hidden
 // files and folders (Windows `FILE_ATTRIBUTE_HIDDEN`, macOS `UF_HIDDEN`, Linux
 // dot-prefix).
 #[test]

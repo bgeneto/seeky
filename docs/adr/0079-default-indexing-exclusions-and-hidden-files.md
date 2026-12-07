@@ -1,4 +1,4 @@
-# ADR-0078 — Default indexing exclusions, hidden files, and `.vhd` removal
+# ADR-0079 — Default indexing exclusions, hidden files, and `.vhd` removal
 
 - **Status:** Accepted (maintainer directive, 2026-12-07)
 - **Date:** 2026-12-07

@@ -383,7 +383,7 @@ pub fn format_of(path: &Path) -> Option<DocumentFormat> {
         .map(|(format, _class)| format)
 }
 
-/// Single-segment defense-in-depth exclusion predicate (ADR-0078, SPEC-0007-R61).
+/// Single-segment defense-in-depth exclusion predicate (ADR-0079, SPEC-0007-R61).
 ///
 /// Applied strictly to file and directory names **below** a registered root,
 /// never to the root itself or ancestors above it. Matching is ASCII
@@ -566,7 +566,7 @@ pub fn is_ignored_name(name: &str) -> bool {
     false
 }
 
-/// File or directory names the indexer excludes by default (ADR-0078,
+/// File or directory names the indexer excludes by default (ADR-0079,
 /// SPEC-0007-R61).
 #[must_use]
 pub fn is_ignored(path: &Path) -> bool {
@@ -576,7 +576,7 @@ pub fn is_ignored(path: &Path) -> bool {
 }
 
 /// Whether filesystem metadata marks an entry as OS-hidden or system
-/// (ADR-0078, SPEC-0007-R61).
+/// (ADR-0079, SPEC-0007-R61).
 ///
 /// - Windows: `FILE_ATTRIBUTE_HIDDEN` (`0x2`) or `FILE_ATTRIBUTE_SYSTEM` (`0x4`).
 /// - macOS: `UF_HIDDEN` (`0x8000`) via `st_flags`.
@@ -604,7 +604,7 @@ pub fn is_hidden_metadata(metadata: &std::fs::Metadata) -> bool {
 }
 
 /// Whether any existing path component strictly **below** `root` carries an OS
-/// hidden or system attribute (ADR-0078, SPEC-0007-R61).
+/// hidden or system attribute (ADR-0079, SPEC-0007-R61).
 ///
 /// Never inspects `root` itself or ancestors above `root`, and never follows
 /// symlinks. Returns `false` if a component has already vanished.
@@ -692,7 +692,7 @@ fn relative_segments(root: &Path, path: &Path) -> Option<Vec<String>> {
 }
 
 /// Whether an absolute path lives under an ignored directory or has an ignored
-/// filename strictly below `root` (ADR-0078, SPEC-0007-R61).
+/// filename strictly below `root` (ADR-0079, SPEC-0007-R61).
 #[must_use]
 pub fn is_ignored_under(root: &Path, path: &Path) -> bool {
     if let Some(segments) = relative_segments(root, path) {
@@ -777,7 +777,7 @@ mod tests {
         assert!(!is_ignored_under(root, Path::new("C:/docs/notes/a.txt")));
     }
 
-    // SPEC-0007-R61 (ADR-0078): any dot-prefixed file or directory is ignored.
+    // SPEC-0007-R61 (ADR-0079): any dot-prefixed file or directory is ignored.
     #[test]
     fn dotfiles_and_dotfolders_are_ignored() {
         let root = Path::new("C:/work");
@@ -811,7 +811,7 @@ mod tests {
         }
     }
 
-    // SPEC-0007-R61 (ADR-0078): `.env`, secret, encrypted, vault, and key files
+    // SPEC-0007-R61 (ADR-0079): `.env`, secret, encrypted, vault, and key files
     // are excluded, including compound extensions ending in Appendix A types.
     #[test]
     fn env_secret_encrypted_vault_and_key_files_are_ignored() {
@@ -874,7 +874,7 @@ mod tests {
         }
     }
 
-    // SPEC-0007-R61 (ADR-0078): disk images, Office/editor temp files,
+    // SPEC-0007-R61 (ADR-0079): disk images, Office/editor temp files,
     // lockfiles, and minified/bundled assets are excluded.
     #[test]
     fn disk_images_temp_files_lockfiles_and_minified_assets_are_ignored() {
@@ -929,7 +929,7 @@ mod tests {
         }
     }
 
-    // SPEC-0007-R61 (ADR-0078): non-dot build, dependency, output, cache, and
+    // SPEC-0007-R61 (ADR-0079): non-dot build, dependency, output, cache, and
     // OS/NAS folders are excluded.
     #[test]
     fn build_dependency_and_os_folders_are_ignored() {
@@ -972,7 +972,7 @@ mod tests {
         }
     }
 
-    // SPEC-0007-R61 (ADR-0078): ordinary documents and source files (including
+    // SPEC-0007-R61 (ADR-0079): ordinary documents and source files (including
     // `.vhdl` and words containing `env`/`age`/`out` without dot boundaries)
     // remain indexable.
     #[test]
@@ -1006,7 +1006,7 @@ mod tests {
         }
     }
 
-    // SPEC-0007-R61 (ADR-0078): dot-prefixed or ignored ancestors above `root`
+    // SPEC-0007-R61 (ADR-0079): dot-prefixed or ignored ancestors above `root`
     // (such as `AppData/Local/Temp/.tmp123` or `/home/user/.local/docs`) must
     // never cause files inside `root` to be ignored.
     #[test]
@@ -1018,7 +1018,7 @@ mod tests {
         assert!(is_ignored_under(root, &ignored));
     }
 
-    // SPEC-0007-R61 (ADR-0078): OS hidden/system attributes are detected on
+    // SPEC-0007-R61 (ADR-0079): OS hidden/system attributes are detected on
     // Windows (`FILE_ATTRIBUTE_HIDDEN`) and macOS (`UF_HIDDEN`), and never
     // trigger on ancestors above `root`.
     #[test]

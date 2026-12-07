@@ -3,6 +3,7 @@
 pub(crate) mod code;
 pub(crate) mod epub;
 pub(crate) mod html;
+pub(crate) mod image;
 pub(crate) mod mail;
 pub(crate) mod markdown;
 pub(crate) mod office;
@@ -14,6 +15,7 @@ pub(crate) mod text;
 pub(crate) use code::CodeExtractor;
 pub(crate) use epub::EpubExtractor;
 pub(crate) use html::HtmlExtractor;
+pub(crate) use image::ImageExtractor;
 pub(crate) use mail::MailExtractor;
 pub(crate) use markdown::MarkdownExtractor;
 pub(crate) use office::{DocxExtractor, OdtExtractor, PptxExtractor};
