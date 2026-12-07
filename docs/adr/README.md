@@ -67,7 +67,7 @@ Template: [`_template.md`](_template.md).
 | [0042](0042-pinned-asset-manifest-on-github-releases.md) | Pinned asset manifest, assets on GitHub Releases | Accepted (maintainer decision, 2026-11-30; amended by 0053) |
 | [0043](0043-default-text-embedding-model.md) | Default text embedding model (provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
 | [0044](0044-structured-extraction-default.md) | Structured extraction is the engine's default | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
-| [0045](0045-local-search-history.md) | Local search history is a required UI feature | Accepted (maintainer decision, 2026-11-30) |
+| [0045](0045-local-search-history.md) | Local search history is a required UI feature | Accepted (maintainer decision, 2026-11-30; decision 4 superseded by [0080](0080-search-history-deduplication.md)) |
 | [0046](0046-bm25-parameters-with-the-query.md) | BM25 k1/b travel with the lexical query | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0047](0047-release-1-0-decides-on-dev.md) | Release 1.0 decides on `dev`; the SDC `test` split stays sealed | Accepted (maintainer decision, 2026-11-30) |
 | [0048](0048-1-0-default-stack-confirmed-on-dev.md) | The 1.0 default retrieval stack is confirmed on dev | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) — the dense-vector default is superseded by [0067](0067-mmap-int8-flat-vector-backend.md); the chunking target is [0068](0068-structure-aware-chunking-default.md), with the deployed switch deferred by [0069](0069-defer-structure-chunking-default.md) |
@@ -102,3 +102,4 @@ Template: [`_template.md`](_template.md).
 | [0076](0076-global-shortcut-and-autostart.md) | Global shortcut activation (`Alt+Space` default, configurable in Settings) and opt-in start-at-login in the system tray (`--autostart`) | Accepted (maintainer directive, 2026-12-06) |
 | [0078](0078-opt-in-standalone-image-ocr.md) | Opt-in standalone image OCR (PNG, JPEG, WebP, TIFF, BMP) with size and relevance filters | Accepted (maintainer directive, 2026-12-07) |
 | [0079](0079-default-indexing-exclusions-and-hidden-files.md) | Default indexing exclusions (dotfiles/dotfolders, OS hidden/system attributes, `.env`/encrypted/vault/key files, disk images, temp/lockfiles, build/output folders) and `.vhd` removal from Appendix A | Accepted (maintainer directive, 2026-12-07) |
+| [0080](0080-search-history-deduplication.md) | Deduplicate local search history by exact query and canonical filters (supersedes 0045 decision 4) | Accepted (maintainer directive, 2026-12-07) |

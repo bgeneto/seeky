@@ -497,7 +497,9 @@ fn dispatch_record(
     )
     .map_err(sqlite_to_store_error)?;
     let id = conn.last_insert_rowid();
-    let mut deleted = overwrite_and_delete(conn, &aged_ids(conn, now_ms)?)?;
+    let mut deleted =
+        overwrite_and_delete(conn, &duplicate_ids_for(conn, query, filters_json, id)?)?;
+    deleted += overwrite_and_delete(conn, &aged_ids(conn, now_ms)?)?;
     deleted += overwrite_and_delete(conn, &cap_ids(conn, Some(id))?)?;
     let remaining = count_rows(conn)?;
     Ok(HistoryEffect {
@@ -600,6 +602,7 @@ fn dispatch_retain(conn: &Connection, now_ms: i64) -> Result<HistoryEffect> {
         }
         Gate::On | Gate::Unknown => {
             deleted += overwrite_and_delete(conn, &malformed_ids(conn)?)?;
+            deleted += overwrite_and_delete(conn, &all_duplicate_ids(conn)?)?;
             deleted += overwrite_and_delete(conn, &aged_ids(conn, now_ms)?)?;
             deleted += overwrite_and_delete(conn, &cap_ids(conn, None)?)?;
         }
@@ -633,6 +636,50 @@ fn count_rows(conn: &Connection) -> Result<u64> {
 
 fn all_ids(conn: &Connection) -> Result<Vec<i64>> {
     collect_ids(conn, "SELECT id FROM search_history ORDER BY id ASC", [])
+}
+
+fn duplicate_ids_for(
+    conn: &Connection,
+    query: &str,
+    filters_json: &str,
+    keep_id: i64,
+) -> Result<Vec<i64>> {
+    collect_ids(
+        conn,
+        "SELECT id FROM search_history
+         WHERE query = ?1 AND filters_json = ?2 AND id != ?3
+         ORDER BY id ASC",
+        params![query, filters_json, keep_id],
+    )
+}
+
+fn all_duplicate_ids(conn: &Connection) -> Result<Vec<i64>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT id, query, filters_json
+             FROM search_history
+             ORDER BY recorded_at_ms DESC, id DESC",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut duplicates = Vec::new();
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(sqlite_to_store_error)?;
+    for row in rows {
+        let (id, query, filters_json) = row.map_err(sqlite_to_store_error)?;
+        if !seen.insert((query, filters_json)) {
+            duplicates.push(id);
+        }
+    }
+    duplicates.sort_unstable();
+    Ok(duplicates)
 }
 
 fn aged_ids(conn: &Connection, now_ms: i64) -> Result<Vec<i64>> {
@@ -1055,6 +1102,24 @@ fn history_gate(db_path: &Path) -> Result<Gate> {
 pub fn set_history_enabled(db_path: &Path, enabled: bool) -> Result<()> {
     let fail = FAIL_WRITE.with(|cell| cell.replace(false));
     submit(db_path, HistoryRequest::SetEnabled { enabled, fail })?;
+    Ok(())
+}
+
+/// Insert a raw row into `search_history` bypassing deduplication and
+/// retention, so tests can seed pre-ADR-0080 duplicate rows before reopen.
+#[doc(hidden)]
+pub fn insert_raw_history_row_for_test(
+    db_path: &Path,
+    query: &str,
+    filters_json: &str,
+    recorded_at_ms: i64,
+) -> Result<()> {
+    let conn = Connection::open(db_path).map_err(sqlite_to_store_error)?;
+    conn.execute(
+        "INSERT INTO search_history(query, filters_json, recorded_at_ms) VALUES (?1, ?2, ?3)",
+        params![query, filters_json, recorded_at_ms],
+    )
+    .map_err(sqlite_to_store_error)?;
     Ok(())
 }
 
@@ -1688,7 +1753,11 @@ mod tests {
         let conn = rusqlite::Connection::open(db).unwrap();
         let tx = conn.unchecked_transaction().unwrap();
         for index in 0..count {
-            let query = if index == 0 { oldest_query } else { "seed-row" };
+            let query = if index == 0 {
+                oldest_query.to_string()
+            } else {
+                format!("seed-row-{index}")
+            };
             tx.execute(
                 "INSERT INTO search_history(query, filters_json, recorded_at_ms) VALUES (?1, ?2, ?3)",
                 params![query, empty_history_filter_json(), now],
@@ -1764,6 +1833,41 @@ mod tests {
         assert!(rows.len() as u64 <= SEARCH_HISTORY_MAX_ENTRIES);
         let cutoff = now - age_ms();
         assert!(rows.iter().all(|row| row.recorded_at_ms >= cutoff));
+        let mut seen = std::collections::HashSet::new();
+        assert!(
+            rows.iter()
+                .all(|row| seen.insert((row.query.as_str(), row.filters_json.as_str()))),
+            "history must not contain duplicate (query, filters_json) pairs"
+        );
+    }
+
+    // SPEC-0002-R53, R55
+    #[test]
+    fn dedup_replaced_row_is_absent_from_the_store_files() {
+        let _hooks = Hooks;
+        let now = 2_000_000_000_000_i64;
+        let needle = "dedup-sentinel-7f3a9c2e1b";
+        let (dir, store, db) = fresh();
+        let first = record_history(&db, needle, empty_history_filter_json(), now - 100)
+            .unwrap()
+            .id
+            .unwrap();
+        let second = record_history(&db, needle, empty_history_filter_json(), now - 50).unwrap();
+        assert_eq!(second.deleted, 1);
+        assert_eq!(second.remaining, 1);
+        let second_id = second.id.unwrap();
+        assert_ne!(first, second_id);
+        let third = record_history(&db, needle, empty_history_filter_json(), now).unwrap();
+        assert_eq!(third.deleted, 1);
+        assert_eq!(third.remaining, 1);
+        let third_id = third.id.unwrap();
+        assert_ne!(second_id, third_id);
+        // Deleting the single surviving row must leave zero copies of the
+        // sentinel anywhere in the database or WAL files (proving the earlier
+        // replaced rows were securely overwritten and deleted via R55).
+        delete_history(&db, third_id).unwrap();
+        store.shutdown().unwrap();
+        absent(dir.path(), needle);
     }
 
     // SPEC-0002-R54, R55

@@ -1,6 +1,6 @@
 # ADR-0045 — Local search history is a required UI feature
 
-- **Status:** Accepted (maintainer decision, 2026-11-30)
+- **Status:** Accepted (maintainer decision, 2026-11-30; decision 4 superseded by [ADR-0080](0080-search-history-deduplication.md))
 - **Date:** 2026-11-30
 - **Related:** [vision](../product/vision.md) §4, §5.2, §5.3;
   [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) §2.1;
