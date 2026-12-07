@@ -269,6 +269,10 @@ impl ClassWeights {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Document layer configuration (§5.4; behavior lands in WP-4.4).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DocumentConfig {
@@ -280,6 +284,11 @@ pub struct DocumentConfig {
     pub topk_k: usize,
     /// Signal weights; `length` ships at zero until the WP-4.6 report (R38).
     pub weights: DocumentWeights,
+    /// When `true`, the `title` signal uses the absolute normalized filename
+    /// score clamped to `[0, 1]` instead of min-max normalizing over the
+    /// surfaced documents (ADR-0083 S4.5; default `false`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub absolute_title_signal: bool,
 }
 
 impl Default for DocumentConfig {
@@ -289,6 +298,7 @@ impl Default for DocumentConfig {
             passages_per_document: 8,
             topk_k: 3,
             weights: DocumentWeights::default(),
+            absolute_title_signal: false,
         }
     }
 }
@@ -1050,12 +1060,15 @@ impl ClassWeights {
 
 impl DocumentConfig {
     fn canonical(&self) -> String {
-        object(vec![
-            ("enabled", boolean(self.enabled)),
-            ("passages_per_document", integer(self.passages_per_document)),
-            ("topk_k", integer(self.topk_k)),
-            ("weights", self.weights.canonical()),
-        ])
+        let mut fields = Vec::with_capacity(5);
+        if self.absolute_title_signal {
+            fields.push(("absolute_title_signal", boolean(true)));
+        }
+        fields.push(("enabled", boolean(self.enabled)));
+        fields.push(("passages_per_document", integer(self.passages_per_document)));
+        fields.push(("topk_k", integer(self.topk_k)));
+        fields.push(("weights", self.weights.canonical()));
+        object(fields)
     }
 }
 

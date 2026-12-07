@@ -265,8 +265,8 @@ pub fn aggregate(
     } else {
         vec![0.0; count]
     };
-    // `title` normalizes only over the documents a filename hit surfaced.
-    let title = title_signal(&raw, mask);
+    // `title` normalizes over the surfaced documents unless `absolute_title_signal` is enabled.
+    let title = title_signal(&raw, mask, input.config.absolute_title_signal);
 
     for (index, document) in documents.iter_mut().enumerate() {
         let values = raw[index];
@@ -564,10 +564,27 @@ fn length_prior(document: &DocumentGroup, input: &AggregateInput<'_>) -> f64 {
     length::length_prior(tokens, input.length)
 }
 
-/// Min-max normalized `title` values; documents without a filename hit stay 0.
-fn title_signal(raw: &[RawSignals], mask: SignalMask) -> Vec<f64> {
+/// Normalized `title` values; documents without a filename hit stay 0.
+///
+/// By default (`absolute == false`), values are min-max normalized over the
+/// surfaced documents (SPEC-0010-R25). When `absolute == true` (ADR-0083 S4.5),
+/// the raw normalized filename score is clamped to `[0, 1]` directly so a lone
+/// weak filename hit does not inflate to `1.0`.
+fn title_signal(raw: &[RawSignals], mask: SignalMask, absolute: bool) -> Vec<f64> {
     let mut title = vec![0.0; raw.len()];
     if !mask.is_enabled(DocumentSignal::Title) {
+        return title;
+    }
+    if absolute {
+        for (slot, signals) in title.iter_mut().zip(raw.iter()) {
+            if let Some(score) = signals.title {
+                *slot = if score.is_finite() {
+                    score.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+            }
+        }
         return title;
     }
     let surfaced: Vec<usize> = raw
@@ -990,6 +1007,74 @@ mod tests {
         assert!(close(f64::from(title("a")), 0.0));
         assert!(close(f64::from(title("c")), 1.0));
         assert!(close(f64::from(title("b")), 0.0));
+    }
+
+    #[test]
+    fn title_signal_uses_absolute_filename_score_when_enabled() {
+        // ADR-0083 S4.5: absolute_title_signal keeps the normalized filename
+        // score in [0, 1] directly instead of min-max inflating a lone weak hit.
+        let mut single_evidence = BTreeMap::new();
+        single_evidence.insert(1, self::passage("alpha", Some(0.35)));
+        single_evidence.insert(2, self::passage("alpha", None));
+        let single = Fixture {
+            documents: vec![
+                group("a", vec![candidate(1, "a", 1.0)]),
+                group("b", vec![candidate(2, "b", 1.0)]),
+            ],
+            terms: vec!["alpha".to_string()],
+            rankings: vec![ranking(RetrieverKind::Filename, &[1])],
+            evidence: single_evidence,
+        };
+        let mut config = DocumentConfig {
+            weights: DocumentWeights {
+                p_max: 0.0,
+                p_topk: 0.0,
+                coverage: 0.0,
+                title: 1.0,
+                consensus: 0.0,
+                length: 0.0,
+            },
+            ..DocumentConfig::default()
+        };
+        let minmax_single = run(&single, &config);
+        let title_of = |rows: &[(String, DocumentSignals, f64)], doc: &str| {
+            rows.iter()
+                .find(|(id, _, _)| id == doc)
+                .map(|(_, signals, _)| signals.title)
+                .expect("document")
+        };
+        // Under default min-max, a single surfaced hit inflates to 1.0.
+        assert!(close(f64::from(title_of(&minmax_single, "a")), 1.0));
+        assert!(close(f64::from(title_of(&minmax_single, "b")), 0.0));
+
+        // Under absolute_title_signal, it keeps its absolute 0.35 score.
+        config.absolute_title_signal = true;
+        let abs_single = run(&single, &config);
+        assert!(close(f64::from(title_of(&abs_single, "a")), 0.35));
+        assert!(close(f64::from(title_of(&abs_single, "b")), 0.0));
+
+        // Multiple hits keep their own clamped scores rather than remapping to {0, 1}.
+        let mut multi_evidence = BTreeMap::new();
+        multi_evidence.insert(1, self::passage("alpha", Some(0.25)));
+        multi_evidence.insert(2, self::passage("alpha", Some(0.80)));
+        multi_evidence.insert(3, self::passage("alpha", Some(1.40)));
+        multi_evidence.insert(4, self::passage("alpha", None));
+        let multi = Fixture {
+            documents: vec![
+                group("a", vec![candidate(1, "a", 1.0)]),
+                group("b", vec![candidate(2, "b", 1.0)]),
+                group("c", vec![candidate(3, "c", 1.0)]),
+                group("d", vec![candidate(4, "d", 1.0)]),
+            ],
+            terms: vec!["alpha".to_string()],
+            rankings: vec![ranking(RetrieverKind::Filename, &[1, 2, 3])],
+            evidence: multi_evidence,
+        };
+        let abs_multi = run(&multi, &config);
+        assert!(close(f64::from(title_of(&abs_multi, "a")), 0.25));
+        assert!(close(f64::from(title_of(&abs_multi, "b")), 0.80));
+        assert!(close(f64::from(title_of(&abs_multi, "c")), 1.0));
+        assert!(close(f64::from(title_of(&abs_multi, "d")), 0.0));
     }
 
     #[test]

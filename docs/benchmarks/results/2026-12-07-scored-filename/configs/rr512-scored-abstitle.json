@@ -1,0 +1,7 @@
+{
+  "backend": "cpu",
+  "ranking": "rr512-scored-abstitle.ranking.json",
+  "semantic": true,
+  "schema_version": 1,
+  "name": "funnel-rerank-512-scored-filename-abstitle"
+}

@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** `S4.5` (optional arm: absolute `title` signal with `Scored`, adopted only by the tuning-lever rule), then Wave 3 (`S2.1` identifier clause modes). `S4.1`, `S4.3`, `S4.4`, and `S4.2` are done: `FilenameScoring::Scored` passed all three ADR-0083 Decision 5 conditions and is adopted as the Wave 2 winner (D12; default flips at `S5.2`). Outside this plan: the rerank cost-estimate fix (`d466b205`, D9) unblocks `S3.2`; the filename fold fix (`99353f1e` + `8d59c987`, D10) and the flat-vector snapshot cache fix (`6b53d3f3`) are on `main` and merged here; the README index rows for ADR-0083, SPEC-0006 v0.15, and SPEC-0010 v0.7 are proposed in the PR description (§4.6).
-- **Work in progress:** none. `S4.2` committed green with report `docs/benchmarks/results/2026-12-07-scored-filename/report.md`; starting `S4.5`.
+- **Next:** Wave 3 — `S2.1` (`IdentifierContext { Required, Dropped, Scored }` modes + high-DF pruning of the optional context group). Wave 2 is complete (`S4.1`, `S4.3`, `S4.4`, `S4.2`, `S4.5`): `FilenameScoring::Scored` passed all three ADR-0083 Decision 5 conditions and is adopted as the Wave 2 winner (D12; default flips at `S5.2`), while optional arm `S4.5` (absolute `title` signal) is not adopted (D13; exact no-op in `prog`, negative tie in `rr512`). Outside this plan: the rerank cost-estimate fix (`d466b205`, D9) unblocks `S3.2`; the filename fold fix (`99353f1e` + `8d59c987`, D10) and the flat-vector snapshot cache fix (`6b53d3f3`) are on `main` and merged here; the README index rows for ADR-0083, SPEC-0006 v0.15, and SPEC-0010 v0.7 are proposed in the PR description (§4.6).
+- **Work in progress:** none. `S4.5` committed green (not adopted, D13); Wave 2 complete; starting Wave 3 (`S2.1`).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
   - `S1.4` (`docs/benchmarks/results/2026-12-07-relevance-funnel-baseline/report.md` §6, raw JSON in `raw-results/s14/`) is now the B0 (`v1`) and `prog` reference for every Wave 2–5 gate (`sdc-v3` dev `prog` 62.77 / weighted 59.12, `v1` 51.80 / weighted 47.49; `sdc-smoke-v1` `prog` 58.71, `v1` 56.17; `sdc-context-dev` `prog` 82.71, `v1` 59.02; T1-emulated cold Instant p95 10.99 ms, Hybrid p95 144.10 ms, Reranked cold p95 839.37 ms with 21/189 eligible emitted).
@@ -213,7 +213,7 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
   - commit `docs/benchmarks/results/<date>-scored-filename/report.md`.
 
   If `Scored` misses, keep `Substring` as the default and record the `trigram-filename` follow-up plan.
-- [ ] S4.5 Optional arm: absolute `title` signal with `Scored`, adopted only by the tuning-lever rule. If adopted, amend SPEC-0010-R25 and add test `title_signal_uses_absolute_filename_score_when_enabled`.
+- [x] S4.5 Optional arm: absolute `title` signal with `Scored`, adopted only by the tuning-lever rule. If adopted, amend SPEC-0010-R25 and add test `title_signal_uses_absolute_filename_score_when_enabled`. (Not adopted, D13; SPEC-0010-R25 unchanged.)
 
 **Acceptance:**
 - `Substring` keeps the as-built order (goldens and the v1 path unchanged).
@@ -352,6 +352,15 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 
 ## Decisions
 
+### D13 — Do not adopt optional arm `S4.5` (absolute `title` signal) (2026-12-07)
+
+- By: antigravity (`S4.5`, [report §7](../../benchmarks/results/2026-12-07-scored-filename/report.md#7-optional-arm-s45--absolute-title-signal-not-adopted-d13))
+- Evidence (on top of `prog-scored` / `rr512-scored`; decided on `dev` only, ADR-0047):
+  - `prog-scored-abstitle` (primary): exact no-op across all three sets (`0/168` on `sdc-v3`, `0/40` on `sdc-smoke-v1`, `0/48` on `sdc-context-dev`; `+0.00 [+0.00, +0.00]`).
+  - `rr512-scored-abstitle` (opt-in): `sdc-v3` `64.61 → 64.59` (`−0.03 [−0.10, +0.02]`, `4/168` changed, `filename_partial 24.83 → 24.38`), `sdc-smoke-v1` `61.07 → 60.91` (`−0.16 [−0.67, +0.43]`), `sdc-context-dev` `87.83 → 88.10` (`+0.27 [+0.00, +0.82]`).
+- Chosen: do not adopt (fails tuning-lever rule: `prog` CI lower bound is not > 0). Keep `DocumentConfig::absolute_title_signal = false` (default min-max, `baseline_config` pinned `false`, SPEC-0010-R25 unchanged).
+- Revert: set `document.absolute_title_signal = true` if a future non-reranked ordering arm makes absolute title scoring beneficial.
+
 ### D12 — Adopt `FilenameScoring::Scored` as Wave 2 winner (all three ADR-0083 Decision 5 conditions pass) (2026-12-07)
 
 - By: antigravity (`S4.2`, [report](../../benchmarks/results/2026-12-07-scored-filename/report.md))
@@ -472,3 +481,4 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - 2026-12-07 — antigravity — `S4.3`: implemented `db::filename_files_scored` and `SqlFilenameIndex` dispatch for `FilenameScoring::Scored` (SPEC-0006-R57): single-pass scan over `title`, `rel_path`, `ext`, `modified` (never `files.path`), shared `bm25::fold_into`, token-boundary matching with exact numeric/2-char and prefix ≥3-char alphabetic rules, first-byte bitmask prefilter, single-pass IDF-weighted title + half-weight `rel_path` directory scoring with stem/extension bonuses, `(0, 1]` score normalization, and `modified DESC, title, p.id` tie-breaking. All eight SPEC-0006-R57 unit/property tests and workspace checks pass.
 - 2026-12-07 — antigravity — `S4.4`: extended `filename-screen.rs` with `--variant sql-substring|sql-scored` and `--synthetic-files`. Uncached 100k T1-emulated `sql-scored` hit `60.92 ms` p95 (> 30 ms budget), triggering the pre-declared snapshot-pinned `FoldedFilenameTable` fallback (D11). Re-measured on T1-emulated CPU: 10k `sql-scored` p95 `0.87 ms` (p99 `0.95 ms`), 100k `sql-scored` p95 `10.43 ms` (p99 `11.63 ms`, vs `90.43 ms` `sql-substring`); end-to-end `sdc-s` cold Instant S1 p95 `8.45 ms` (filename p95 `1.09 ms`) and Hybrid S2 p95 `69.56 ms`. Parity and snapshot-isolation/memory-relief tests pass.
 - 2026-12-07 — antigravity — `S4.2`: added exact-token `files.ext` matching to `Scored` (closing `mixed_semantic_metadata` gap vs `trigram`), ran end-to-end `prog-scored` and `rr512-scored` across `sdc-v3`, `sdc-smoke-v1`, and `sdc-context-dev`, and ran channel-only `filename-screen` vs `trigram-filename` on `sdc-smoke` and `sdc-s`. All three ADR-0083 Decision 5 conditions pass (D12): `sdc-v3` `prog` `62.77 → 63.93` (`+1.16 [+0.31, +2.15]`), Q2 holds, 100k p95 `9.82 ms`, channel-only ties `trigram` on both sets (`−3.68 [−9.81, +2.25]` and `−1.25 [−2.76, +0.22]`). Committed report `docs/benchmarks/results/2026-12-07-scored-filename/report.md`.
+- 2026-12-07 — antigravity — `S4.5`: implemented `DocumentConfig::absolute_title_signal` (default `false`, `baseline_config` `false`) with unit test `title_signal_uses_absolute_filename_score_when_enabled`, and benchmarked `prog-scored-abstitle` and `rr512-scored-abstitle` across all three sets. Result: exact no-op in `prog` (`0` queries changed across all sets, `+0.00 [+0.00, +0.00]`) and slight negative tie in `rr512` (`−0.03 [−0.10, +0.02]` on `sdc-v3`, `−0.16` on `sdc-smoke-v1`). Not adopted (D13); SPEC-0010-R25 unchanged. Wave 2 complete.

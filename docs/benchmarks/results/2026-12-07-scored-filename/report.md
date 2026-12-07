@@ -107,7 +107,22 @@ Root cause: `filename_partial` queries in `sdc-s` name specific byte/text copies
 - **No escalation to `trigram-filename`** is needed.
 - **Next:** `S4.5` (optional arm: absolute `title` signal), then Wave 3 (`S2.x`) on top of `Scored`.
 
-## 7. Reproduction
+## 7. Optional arm S4.5 — absolute `title` signal (not adopted, D13)
+
+`DocumentConfig::absolute_title_signal` (default `false`, `baseline_config` pinned `false`) replaces min-max normalization of `title` over surfaced documents with the clamped normalized filename score `(0, 1]` directly. Measured on top of `prog-scored` and `rr512-scored` (decided on `dev` only; no held-out `test` confirmation, ADR-0047):
+
+| Set | Arm | Macro nDCG@10 vs `S4.2` | Paired 95% CI | Weighted nDCG@10 | MRR@10 | Changed queries |
+|---|---|---:|---|---:|---:|---:|
+| `sdc-v3` dev (168) | **`prog-scored-abstitle` (primary)** | `63.93 → 63.93` | `+0.00 [+0.00, +0.00]` | `60.23 → 60.23` (`+0.00`) | `69.57 → 69.57` | `0 / 168` |
+| | `rr512-scored-abstitle` (opt-in) | `64.61 → 64.59` | `−0.03 [−0.10, +0.02]` | `61.27 → 61.25` (`−0.01`) | `71.63 → 71.62` | `4 / 168` |
+| `sdc-smoke-v1` dev (40) | **`prog-scored-abstitle`** | `60.96 → 60.96` | `+0.00 [+0.00, +0.00]` | — | `72.50 → 72.50` | `0 / 40` |
+| | `rr512-scored-abstitle` | `61.07 → 60.91` | `−0.16 [−0.67, +0.43]` | — | `71.18 → 72.43` | `6 / 40` |
+| `sdc-context-dev` (48) | **`prog-scored-abstitle`** | `82.84 → 82.84` | `+0.00 [+0.00, +0.00]` | — | `78.78 → 78.78` | `0 / 48` |
+| | `rr512-scored-abstitle` | `87.83 → 88.10` | `+0.27 [+0.00, +0.82]` | — | `85.19 → 85.54` | `1 / 48` |
+
+**Decision (D13): do not adopt.** Under the ADR-0083 tuning-lever rule, adoption requires a `prog` CI lower bound > 0 on `sdc-v3` dev and point estimate ≥ 0 on both confirmation sets. Because non-reranked Hybrid emissions order by `best.score` (and no dedupe canonical tie flipped), `prog-scored-abstitle` is an exact no-op (`0` changed queries across all three sets), and `rr512-scored-abstitle` is a slight negative tie (`−0.03 [−0.10, +0.02]` on `sdc-v3`, `−0.16` on `sdc-smoke-v1`). `DocumentConfig::absolute_title_signal` remains `false` by default and SPEC-0010-R25 is unchanged.
+
+## 8. Reproduction
 
 - Configs: [`configs/`](configs/). Raw `seeky-bench` and `filename-screen` JSON/summary outputs: [`raw-results/`](raw-results/).
 - Indexes and full output directories stayed in local scratch and are not committed.
