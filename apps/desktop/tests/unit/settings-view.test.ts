@@ -21,6 +21,10 @@ import {
   codeIndexingView,
 } from "../../src/settings/codeIndexing.ts";
 import {
+  IMAGE_OCR_DEFAULT,
+  imageOcrView,
+} from "../../src/settings/imageOcr.ts";
+import {
   RERANKING_DEFAULT,
   rerankingView,
 } from "../../src/settings/reranking.ts";
@@ -726,10 +730,11 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
         "autostart-label",
         "code-indexing-label",
         "ocr-enabled-label",
+        "image-ocr-label",
         "reranking-label",
         "search-history-label",
       ],
-      "only start-at-login, source-code indexing, OCR, progressive reranking, and search history switches exist",
+      "only start-at-login, source-code indexing, OCR, standalone image OCR, progressive reranking, and search history switches exist",
     );
     const controls = [
       ...screen.getAllByRole("button"),
@@ -1021,5 +1026,56 @@ describe("code indexing and identifiers (SPEC-0014 R48, R63)", () => {
         ?.args,
       { enabled: true },
     );
+  });
+});
+
+describe("standalone image OCR toggle (SPEC-0014-R99, ADR-0078)", () => {
+  afterEach(resetDom);
+
+  test("image_ocr_setting_defaults_off_and_persists_toggle", async () => {
+    const { fake } = await mountSettings("en");
+    const view = imageOcrView(false, true);
+    assert.equal(view.value, IMAGE_OCR_DEFAULT);
+    assert.equal(view.value, false);
+    assert.equal(view.ocrDisabledHint, null);
+
+    const control = screen.getByRole("switch", {
+      name: "Index text in images (OCR)",
+    });
+    assert.equal(control.getAttribute("aria-checked"), "false");
+    assert.equal(control.textContent, "Off");
+    assert.equal(fake.commands().includes("get_image_ocr"), true);
+    assert.equal(fake.commands().includes("set_image_ocr"), false);
+
+    fake.setReply("set_image_ocr", true);
+    await userEvent.setup().click(control);
+    await settle();
+    assert.deepEqual(
+      fake.invocations.find((call) => call.command === "set_image_ocr")?.args,
+      { enabled: true },
+    );
+    assert.equal(control.getAttribute("aria-checked"), "true");
+    assert.equal(control.textContent, "On");
+  });
+
+  test("settings_renders_image_ocr_toggle_in_en_and_pt", async () => {
+    await mountSettings("en", { imageOcr: true, ocrEnabled: false });
+    assert.ok(
+      screen.getByRole("switch", { name: "Index text in images (OCR)" }),
+    );
+    assert.ok(
+      screen.getByText(
+        /Enable OCR above so newly queued images can be transcribed/,
+      ),
+    );
+    resetDom();
+
+    await mountSettings("pt", { imageOcr: false });
+    const ptControl = screen.getByRole("switch", {
+      name: "Indexar texto em imagens (OCR)",
+    });
+    assert.equal(ptControl.getAttribute("aria-checked"), "false");
+    assert.equal(ptControl.textContent, "Desativado");
+    assert.ok(screen.getByText("Desativado por padrão."));
   });
 });

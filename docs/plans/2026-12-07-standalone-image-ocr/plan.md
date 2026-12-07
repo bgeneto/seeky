@@ -1,6 +1,6 @@
 # Opt-in standalone image OCR (PNG, JPEG, WebP, TIFF, BMP)
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** antigravity
 - **Approved:** maintainer, 2026-12-07
 - **Updated:** 2026-12-07
@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S5.2: add the opt-in "Index text in images (OCR)" toggle in Desktop Settings (`apps/desktop/src/settings/`), `en`/`pt` i18n strings, frontend unit tests, `CHANGELOG.md`, and manual desktop check in `docs/plans/maintainer-queue.md`.
+- **Next:** none — all 5 waves (11/11 steps) completed and verified green. Manual desktop theme × locale check queued in `docs/plans/maintainer-queue.md`.
 - **Work in progress:** none
-- **Verify before continuing:** `cd apps/desktop && npm run build && npm run test:unit`
-- **Notes for the next agent:** Tauri commands `get_image_ocr`/`set_image_ocr` and `desktop.ts` wrappers are wired and tested. Flip `SPEC-0014-R99` to `Implemented (ADR-0078)` in S5.2.
+- **Verify before continuing:** `cargo test --workspace && cd apps/desktop && npm run build && npm run test:unit && npm run i18n:check && npm run theme:check`
+- **Notes for the next agent:** All ADR-0078 requirements (`SPEC-0008-R33`, `SPEC-0009-R38`, `SPEC-0014-R99`) are `Implemented`. AVIF/HEIC and multi-page TIFF remain intentionally out of scope for v1.
 
 ## Context and goal
 
@@ -117,7 +117,7 @@ Seeky already runs local CPU-first PP-OCRv6 transcription on scanned PDF pages (
 ### Wave 5 — Desktop Settings UI, i18n, and manual check queue
 
 - [x] S5.1 Expose `get_image_ocr` and `set_image_ocr` Tauri commands in `apps/desktop/src-tauri` and add typed wrappers in `apps/desktop/src/api/desktop.ts`.
-- [ ] S5.2 Add the opt-in image OCR toggle in Desktop Settings (`apps/desktop/src/settings/`), add `en` and `pt` i18n catalog entries, add frontend unit tests, update `CHANGELOG.md`, and add the manual desktop check (both themes × en/pt) to `docs/plans/maintainer-queue.md`.
+- [x] S5.2 Add the opt-in image OCR toggle in Desktop Settings (`apps/desktop/src/settings/`), add `en` and `pt` i18n catalog entries, add frontend unit tests, update `CHANGELOG.md`, and add the manual desktop check (both themes × en/pt) to `docs/plans/maintainer-queue.md`.
 
 **Acceptance:** Settings displays the off-by-default image OCR toggle in English and Portuguese across light and dark themes; toggling invokes `set_image_ocr` and updates UI state cleanly; `npm run build`, `npm run format:check`, `npm run theme:check`, `npm run i18n:check`, and `npm run test:unit` all pass.
 **Tests:** `image_ocr_setting_defaults_off_and_persists_toggle`, `settings_renders_image_ocr_toggle_in_en_and_pt`, `npm run i18n:check`, `npm run theme:check`.
@@ -182,3 +182,4 @@ Seeky already runs local CPU-first PP-OCRv6 transcription on scanned PDF pages (
 - 2026-12-07 — Antigravity — S4.1: wired `index.image_ocr` (default off) through reconcile, scheduler, and `Engine::image_ocr()`/`set_image_ocr(bool)`. Next: S4.2.
 - 2026-12-07 — Antigravity — S4.2: added end-to-end `standalone_image_ocr` integration tests; marked `SPEC-0008-R33` Implemented. Wave 4 complete. Next: S5.1.
 - 2026-12-07 — Antigravity — S5.1: exposed `get_image_ocr`/`set_image_ocr` Tauri commands and TypeScript API wrappers. Next: S5.2.
+- 2026-12-07 — Antigravity — S5.2: added Settings UI toggle, en/pt i18n strings, unit tests, `CHANGELOG.md` entry, and manual check in `maintainer-queue.md`; marked `SPEC-0014-R99` Implemented and plan `done`.

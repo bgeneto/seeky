@@ -194,6 +194,7 @@ const PURE_MODULES = [
   "settings/diagnostics.ts",
   "settings/packs.ts",
   "settings/codeIndexing.ts",
+  "settings/imageOcr.ts",
   "settings/reranking.ts",
   "settings/shortcut.ts",
   "settings/notices.ts",
