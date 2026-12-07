@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S3.1` — download and hash-verify all 5 `bblanchon/pdfium-binaries` `chromium/8193` archives and extracted libraries, update `tools/seeky-pdfium/pins.json` and `.github/workflows/smoke-gate.yml`, and verify `fetch_pdfium.py --host --check` and unit tests.
+- **Next:** `S3.2` — update `CHANGELOG.md` (`Unreleased`), run the full green verification suite, and close the plan.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** ONNX Runtime (`1.32.0`), WebGPU EP (`0.6.0`), and `ort` (`2.0.0-rc.15`) are already at their latest releases. Keep major/breaking upgrades (`rust-toolchain` `1.100.1`, `typescript` `7.x`, `calamine` `0.40`, `fs4` `1.1`, `sha2` `0.11`, `windows` `0.101`) out of this plan. Note: `serde_json 1.0.157` already landed on `origin/main` in `1ac9d2b`.
@@ -58,7 +58,7 @@ Goal: upgrade all non-breaking Rust crates, desktop npm packages, and the pinned
 
 ### Wave 3 — PDFium `chromium/8193` pin update, verification, and docs
 
-- [ ] S3.1 Download and hash-verify all 5 `bblanchon/pdfium-binaries` `chromium/8193` archives and extracted libraries, update `tools/seeky-pdfium/pins.json` and `.github/workflows/smoke-gate.yml`, and verify `python tools/seeky-pdfium/fetch_pdfium.py --host --check` and `tools/seeky-pdfium` unit tests.
+- [x] S3.1 Download and hash-verify all 5 `bblanchon/pdfium-binaries` `chromium/8193` archives and extracted libraries, update `tools/seeky-pdfium/pins.json` and `.github/workflows/smoke-gate.yml`, and verify `python tools/seeky-pdfium/fetch_pdfium.py --host --check` and `tools/seeky-pdfium` unit tests.
 - [ ] S3.2 Update `CHANGELOG.md` (`Unreleased`), run the full green verification suite, and close the plan.
 
 **Acceptance:** All 5 target archive and extracted library SHA-256 digests and byte sizes in `pins.json` match upstream `chromium/8193`, `fetch_pdfium.py --host --check` passes on Windows, `smoke-gate.yml` matches the `linux-x64` digest, and the full green suite passes.
@@ -93,3 +93,4 @@ Compatibility: no public contract, persisted format, Tauri command, or schema ch
 - 2026-12-07 — antigravity — approved by maintainer; started Wave 1 (`S1.1`) in isolated worktree `T:/seeky-worktrees/non-breaking-dependency-and-pdfium-upgrades`.
 - 2026-12-07 — antigravity — completed `S1.1`: `cargo update` upgraded 91 crates (`tauri 2.13.0`, `tauri-plugin-dialog 2.9.0`, `pdfium-render 0.9.7`, `ureq 3.6.0`, `zip 9.9.0`, `blake3 1.8.9`, etc.), aligned explicit versions in `Cargo.toml`, and verified `cargo fmt --all --check`, `cargo deny check`, `cargo clippy` (with and without `hw-tests`), `cargo test --workspace`, `plan_status.py --check`, and `spec_tests.py --check` all green.
 - 2026-12-07 — antigravity — completed `S2.1`: upgraded desktop npm packages (`@tauri-apps/api 2.13.0`, `@tauri-apps/cli 2.13.0`, `@tauri-apps/plugin-dialog 2.9.0`, `vite 8.4.1`, `@vitejs/plugin-react 6.3.1`, `prettier 3.10.2`, `@testing-library/user-event 14.6.14`), and verified `format:check`, `theme:check`, `i18n:check`, `build`, and `test:unit` (530/530 passed).
+- 2026-12-07 — antigravity — completed `S3.1`: downloaded and hash-verified all 5 `bblanchon/pdfium-binaries` `chromium/8193` (`PDFium 160.0.8193.0`) targets, updated `tools/seeky-pdfium/pins.json` and `.github/workflows/smoke-gate.yml`, and verified `fetch_pdfium.py --host --check`.
