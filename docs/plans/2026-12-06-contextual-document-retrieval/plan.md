@@ -5,11 +5,11 @@
 - **Approved:** maintainer, 2026-12-06
 - **Updated:** 2026-12-06
 - **Branch:** `plan/2026-12-06-contextual-document-retrieval`
-- **Records:** Wave 3 adds a Tier 1 ADR (`ADR-00XX`) and amends `SPEC-0006`, `SPEC-0007`, `SPEC-0008`, `SPEC-0010` (Wave 4 dropped per `D2`/`D3`; `vision.md` and `ADR-0021` remain untouched).
+- **Records:** Wave 3 adds [ADR-0077](../../adr/0077-document-context-enrichment.md) and amends `SPEC-0006` (R56), `SPEC-0007` (R60), `SPEC-0008` (R32), `SPEC-0010` (R69) (Wave 4 dropped per `D2`/`D3`; `vision.md` and `ADR-0021` remain untouched).
 
 ## Current state
 
-- **Next:** `S3.1`: write and get accepted the Tier 1 ADR (`docs/adr/00XX-document-context-enrichment.md`) and amend `SPEC-0006`, `SPEC-0007`, `SPEC-0008`, and `SPEC-0010` for the winning `T1a` design (deterministic bilingual date normalization with due-date suppression, table header-cell linearization, de-noised document head, additive `doc_context` FTS5 column + 1 doc-level `bekko-a8m` vector).
+- **Next:** `S3.2`: implement `crates/seeky-extract/src/doc_context.rs` (locale-aware bilingual date normalizer with due-date suppression, CSV/pipe table header-cell linearizer, filename-free de-noised document-head builder) with unit tests, and mark `SPEC-0008-R32` Implemented.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -113,7 +113,7 @@ Every target pain point (`"car rental contract"`, `"energy bill from March 2026"
 
 ### Wave 3 — Production Tier 1 Implementation (Zero-Model Default)
 
-- [ ] S3.1 Write and get accepted the Tier 1 ADR (`docs/adr/00XX-document-context-enrichment.md`) and amend `SPEC-0006`, `SPEC-0007`, `SPEC-0008`, and `SPEC-0010` with EARS requirements and named tests for the winning Tier 1 arm (`T1a` or `T1b`).
+- [x] S3.1 Write and get accepted the Tier 1 ADR (`docs/adr/0077-document-context-enrichment.md`) and amend `SPEC-0006` (R56), `SPEC-0007` (R60), `SPEC-0008` (R32), and `SPEC-0010` (R69) with EARS requirements and named tests for the winning `T1a` arm.
 - [ ] S3.2 Implement deterministic bilingual date extraction/normalization, table header-cell linearization, and de-noised document-head builder in `crates/seeky-extract` (strictly in-document content/metadata, never filename/path).
 - [ ] S3.3 Add SQLite schema migration (v11 → v12) and additive `doc_context` FTS5 column + document-level dense vector storage/cache in `crates/seeky-store` and `crates/seeky-engine` (preserving rename-invariance and existing chunk embedding cache; if `T1b` won, include pre-embedded `bekko-a8m` archetype matching).
 - [ ] S3.4 Wire the additive `doc_context` lexical/dense signals into `crates/seeky-search` RRF fusion with dev-tuned conservative weights and enforce that hidden `doc_context` text never appears in extractive snippets (`SPEC-0011`); verify end-to-end on `sdc-smoke`, `sdc-v2 dev`, and `sdc-context-dev`.
@@ -219,3 +219,4 @@ Every target pain point (`"car rental contract"`, `"energy bill from March 2026"
 - 2026-12-06 — antigravity — `S2.1` done (4/14): implemented offline Tier 1 enrichment (`tools/context-bakeoff/tier1.py`: locale-aware bilingual date normalizer with secondary/due-date suppression, CSV/pipe table linearizer, barcode-stripping de-noised doc head, and `T1b` zero-shot prototype taxonomy matcher) and SQLite FTS5 + RRF + paired-bootstrap evaluation harness (`tools/context-bakeoff/harness.py`), verified by 12/12 unit tests (`tools/context-bakeoff/tests/test_tier1.py` + `test_corpus.py`, `t1a_extract_ms_per_doc = 0.051 ms`); next `S2.2`.
 - 2026-12-06 — antigravity — `S2.2` done (5/14): recorded Decision `D2` dropping Tier 4 tiny-SLM arm per maintainer direction (preserving `vision.md` P6 / `ADR-0021` untouched); implemented Tier 3 non-generative learned-sparse arm (`tools/context-bakeoff/tier3.py`: `splade_pool_logits`, top-K pruning, `SparseInvertedIndex`, `OnnxSparseDocumentEncoder`, `TransformersSparseDocumentEncoder`, `DeterministicSparseMockEncoder`) and integrated `T3` into `tools/context-bakeoff/harness.py`, verified by 16/16 unit tests (`test_tier3.py`, 0 warnings); next `S2.3`.
 - 2026-12-06 — antigravity — `S2.3` done (Wave 2 complete; 6 done + 4 dropped = 10/14 settled): ran real paired bake-off with `bekko-a8m@c721113d` ONNX CPU + `opensearch-neural-sparse-encoding-multilingual-v1@1e0f096c2b51` on `sdc-context-dev` and `sdc-smoke dev`; committed report `docs/benchmarks/results/2026-12-06-contextual-retrieval-bakeoff/report.md` and Decision `D3`: `T1a` wins decisively (+10.68 nDCG@10 `[+3.18, +18.34]`, `pt +22.47`, 0.0% neg FP, 0 MB download, +2.44 on `sdc-smoke dev`); `T1b` rejected; Wave 4 (`S4.1`–`S4.4`) dropped as `T3` tied `T1a` (`+1.42 [-2.57, +4.97]`) at 222.6 ms/doc CPU; next `S3.1`.
+- 2026-12-06 — antigravity — `S3.1` done (11/14 settled): wrote and accepted `docs/adr/0077-document-context-enrichment.md` (with `docs/adr/README.md` index entry) and added `Open` EARS requirements `SPEC-0006-R56`, `SPEC-0007-R60`, `SPEC-0008-R32`, and `SPEC-0010-R69`; next `S3.2`.
