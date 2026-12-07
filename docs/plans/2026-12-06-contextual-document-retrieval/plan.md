@@ -5,11 +5,11 @@
 - **Approved:** maintainer, 2026-12-06
 - **Updated:** 2026-12-06
 - **Branch:** `plan/2026-12-06-contextual-document-retrieval`
-- **Records:** conditional — Wave 3 adds a Tier 1 ADR and amends `SPEC-0006`, `SPEC-0007`, `SPEC-0008`, `SPEC-0010`; Wave 4 (only if Wave 2 passes its gate) adds either a learned-sparse ADR (Tier 3) or a maintainer-approved narrow amendment to `vision.md` P6 / `ADR-0021` (Tier 4), plus amendments to `SPEC-0005`, `SPEC-0007`, `SPEC-0013`, `SPEC-0014`.
+- **Records:** conditional — Wave 3 adds a Tier 1 ADR and amends `SPEC-0006`, `SPEC-0007`, `SPEC-0008`, `SPEC-0010`; Wave 4 (only if Wave 2 passes its gate) adds a Tier 3 learned-sparse ADR (no `vision.md` / `ADR-0021` change) and amends `SPEC-0005`, `SPEC-0007`, `SPEC-0013`, `SPEC-0014`.
 
 ## Current state
 
-- **Next:** `S2.2`: build offline Tier 3 (`T3`: `T1a` + `opensearch-neural-sparse-encoding-multilingual-v1`) and Tier 4 (`T4`: `T1a` + `Qwen2.5-0.5B-Instruct` / `Qwen3-0.6B` greedy ≤ 32-token structured context card + source-entity hallucination verifier) arms in `tools/context-bakeoff/` with unit tests.
+- **Next:** `S2.3`: execute the paired bake-off across `B0`, `T1a`, `T1b`, and `T3` with real `bekko-a8m` (and `opensearch-neural-sparse-encoding-multilingual-v1` for `T3`) on `sdc-context-dev` and `sdc-v2 dev`, commit `docs/benchmarks/results/<YYYY-MM-DD>-contextual-retrieval-bakeoff/report.md`, and record the tier decision in **Decisions**.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -101,8 +101,8 @@ Every target pain point (`"car rental contract"`, `"energy bill from March 2026"
 ### Wave 2 — Offline Tier 1 vs. Tier 3 vs. Tier 4 Bake-Off (Decision Gate)
 
 - [x] S2.1 Build offline Tier 1 arms (`T1a`: deterministic bilingual date normalization + table header-cell linearization + de-noised document head + 1 doc-level `bekko-a8m` vector fused via RRF; `T1b`: `T1a` + zero-shot `bekko-a8m` multilingual prototype taxonomy matching) in `tools/context-bakeoff/` with unit tests covering date edge cases (`DD/MM/YYYY` vs `MM/DD/YYYY`), table linearization, and prototype thresholding.
-- [ ] S2.2 Build offline Tier 3 (`T3`: `T1a` + top permissive multilingual learned-sparse candidate, if any passes `S1.1`) and Tier 4 (`T4`: `T1a` + top 1–2 Apache-2.0/MIT 0.5B–1B INT4 ONNX SLMs with deterministic greedy ≤ 32-token structured context card + source-entity verification) arms in `tools/context-bakeoff/`.
-- [ ] S2.3 Execute the paired bake-off across `B0`, `T1a`, `T1b`, `T3`, and `T4` on both `sdc-context-dev` and `sdc-v2 dev` (never touching `test`), measuring macro & per-slice nDCG@10, Recall@10, 95% paired bootstrap CIs, false-positive rate on hard-negative queries, CPU ms/file, WebGPU ms/file, peak RAM, and pack download MB; commit `docs/benchmarks/results/<YYYY-MM-DD>-contextual-retrieval-bakeoff/report.md` and record the tier decision in **Decisions**.
+- [x] S2.2 Build offline Tier 3 (`T3`: `T1a` + `opensearch-neural-sparse-encoding-multilingual-v1`, inference-free query side + single-pass document sparse encoder + weighted sparse inverted index fused via RRF) arm in `tools/context-bakeoff/` with unit tests (Tier 4 dropped per D2).
+- [ ] S2.3 Execute the paired bake-off across `B0`, `T1a`, `T1b`, and `T3` on both `sdc-context-dev` and `sdc-v2 dev` (never touching `test`), measuring macro & per-slice nDCG@10, Recall@10, 95% paired bootstrap CIs, false-positive rate on hard-negative queries, CPU ms/file, WebGPU ms/file, peak RAM, and pack download MB; commit `docs/benchmarks/results/<YYYY-MM-DD>-contextual-retrieval-bakeoff/report.md` and record the tier decision in **Decisions**.
 
 **Acceptance:** Committed, unedited benchmark report with 95% paired CIs and hardware cost table. Explicit go/no-go gates evaluated:
 - **Tier 1 gate (to enter Wave 3):** statistically significant positive nDCG@10 lift on `sdc-context-dev`, zero `sdc-v2 dev` Q2 slice regression > 1.0 nDCG@10, ≤ 10% CPU indexing slowdown, false-positive increase ≤ 2% on negative queries.
@@ -189,6 +189,13 @@ Every target pain point (`"car rental contract"`, `"energy bill from March 2026"
 
 ## Decisions
 
+### D2 — Drop Tier 4 tiny-SLM arm; focus strictly on Tier 1 and Tier 3 (2026-12-06)
+
+- By: maintainer (with antigravity)
+- Options: A — Benchmark and potentially ship an opt-in Tier 4 tiny-SLM contextualizer pack (requiring a narrow `vision.md` P6 / `ADR-0021` amendment); B — Drop Tier 4 completely and evaluate only Tier 1 (zero-model deterministic/structural + doc-level `bekko-a8m` vector + optional zero-shot prototypes) and Tier 3 (non-generative multilingual learned sparse).
+- Chosen: B, because the implementation effort and additional CPU embedding/generation time of an autoregressive SLM are not justified for Seeky's laptop CPU targets (P1/P4), and keeping the stack strictly non-generative preserves `vision.md` P6 and `ADR-0021` untouched.
+- Revert: Open a new plan and maintainer-approved P6 / `ADR-0021` amendment if future hardware/models change the CPU trade-off.
+
 ### D1 — Benchmark Tier 1 and Tier 3 before committing to Tier 4 (2026-12-06)
 
 - By: maintainer (with antigravity)
@@ -203,3 +210,4 @@ Every target pain point (`"car rental contract"`, `"energy bill from March 2026"
 - 2026-12-06 — antigravity — `S1.2` done: generated synthetic redistributable `sdc-context-dev` corpus (72 docs, 151 passages, `corpus_hash=ef9893451e26`) and `sdc-context-dev-v1` dev judgment set (48 positive queries across `pt`/`en`/`cross_lingual` + 18 hard-negative distractor queries) via `tools/context-bakeoff/generate_corpus.py`, verified by `tools/context-bakeoff/tests/test_corpus.py` (3/3 pass); next `S1.3`.
 - 2026-12-06 — antigravity — `S1.3` done (Wave 1 complete, 3/14): independent ADR-0026 audit (`llm:gemini-flash@2026-12-06-s1-3-audit`) verified 0 doc-level and 0 negative-query issues and caught a passage-evidence mismatch on `q-ctx-016` (fixed with explicit long-doc evidence passages); upgraded qrels to exhaustive 72-doc judgments per query (3,456 doc qrels, `unjudged_rate_10 = 0.0`); wired `sdc-context-dev` into `tools/seeky-bench/src/corpus.rs` and verified `seeky-bench` B0 lexical baseline (`macro nDCG@10 = 0.4442`, `pt = 0.2631`, `en = 0.7917`, `cross_lingual = 0.2779`, `success@1 = 0.3333`); next `S2.1`.
 - 2026-12-06 — antigravity — `S2.1` done (4/14): implemented offline Tier 1 enrichment (`tools/context-bakeoff/tier1.py`: locale-aware bilingual date normalizer with secondary/due-date suppression, CSV/pipe table linearizer, barcode-stripping de-noised doc head, and `T1b` zero-shot prototype taxonomy matcher) and SQLite FTS5 + RRF + paired-bootstrap evaluation harness (`tools/context-bakeoff/harness.py`), verified by 12/12 unit tests (`tools/context-bakeoff/tests/test_tier1.py` + `test_corpus.py`, `t1a_extract_ms_per_doc = 0.051 ms`); next `S2.2`.
+- 2026-12-06 — antigravity — `S2.2` done (5/14): recorded Decision `D2` dropping Tier 4 tiny-SLM arm per maintainer direction (preserving `vision.md` P6 / `ADR-0021` untouched); implemented Tier 3 non-generative learned-sparse arm (`tools/context-bakeoff/tier3.py`: `splade_pool_logits`, top-K pruning, `SparseInvertedIndex`, `OnnxSparseDocumentEncoder`, `TransformersSparseDocumentEncoder`, `DeterministicSparseMockEncoder`) and integrated `T3` into `tools/context-bakeoff/harness.py`, verified by 16/16 unit tests (`test_tier3.py`, 0 warnings); next `S2.3`.

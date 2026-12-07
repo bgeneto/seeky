@@ -28,6 +28,7 @@ from tier1 import (
     enrich_document_t1a,
     enrich_documents_t1b,
 )
+from tier3 import SparseDocumentEncoder, SparseInvertedIndex
 
 TOKEN_RE = re.compile(r"[0-9A-Za-zÀ-ÖØ-öø-ÿ]+")
 
@@ -198,9 +199,11 @@ class OfflineRetrievalIndex:
         embedder: TextEmbedder | None = None,
         doc_context_map: dict[str, str] | None = None,
         doc_head_map: dict[str, str] | None = None,
+        sparse_index: SparseInvertedIndex | None = None,
     ) -> None:
         self.doc_ids = [row["_id"] for row in corpus_rows]
         self.doc_context_map = doc_context_map or {}
+        self.sparse_index = sparse_index
         self.conn = sqlite3.connect(":memory:")
         self.conn.execute(
             "CREATE VIRTUAL TABLE docs_fts USING fts5("
@@ -230,6 +233,9 @@ class OfflineRetrievalIndex:
                 ]
                 self.head_vecs = embedder.embed_passages(head_texts)
 
+    def close(self) -> None:
+        self.conn.close()
+
     def _fts_rank(self, column: str, query: str, limit: int = 100) -> list[str]:
         expr = fts5_or_query(query)
         if not expr:
@@ -249,14 +255,17 @@ class OfflineRetrievalIndex:
         self,
         query: str,
         q_vec: np.ndarray | None = None,
+        q_sparse: dict[str, float] | None = None,
         use_dense: bool = False,
         use_doc_context_lex: bool = False,
         use_doc_head_dense: bool = False,
+        use_sparse: bool = False,
         w_body_lex: float = 1.0,
         w_fname: float = 0.4,
         w_body_dense: float = 1.0,
         w_ctx_lex: float = 0.65,
         w_head_dense: float = 0.75,
+        w_sparse: float = 0.85,
     ) -> list[tuple[str, float]]:
         channels: list[tuple[float, Sequence[str]]] = [
             (w_body_lex, self._fts_rank("body", query)),
@@ -268,6 +277,8 @@ class OfflineRetrievalIndex:
             channels.append((w_body_dense, self._dense_rank(self.body_vecs, q_vec)))
         if use_doc_head_dense and q_vec is not None and self.head_vecs is not None:
             channels.append((w_head_dense, self._dense_rank(self.head_vecs, q_vec)))
+        if use_sparse and q_sparse is not None and self.sparse_index is not None:
+            channels.append((w_sparse, self.sparse_index.search(q_sparse)))
         return rrf_fuse(channels)
 
     def doc_context_pollutes_distractor(self, query: str, watch_distractors: Sequence[str]) -> bool:
@@ -316,13 +327,14 @@ def load_sdc_context_dev(repo_root: Path) -> tuple[list[dict[str, Any]], list[di
     return corpus, queries, qrels, neg_queries
 
 
-def evaluate_tier1_arms(
+def evaluate_bakeoff_arms(
     repo_root: Path,
     embedder: TextEmbedder,
+    sparse_encoder: SparseDocumentEncoder | None = None,
     min_proto_sim: float = 0.58,
     min_proto_margin: float = 0.03,
 ) -> dict[str, Any]:
-    """Run B0-lex, B0-hybrid, T1a, and T1b on `sdc-context-dev` and return metrics."""
+    """Run B0-lex, B0-hybrid, T1a, T1b, and optional T3 on `sdc-context-dev`."""
     corpus, queries, qrels, neg_queries = load_sdc_context_dev(repo_root)
 
     t0 = time.perf_counter()
@@ -355,14 +367,44 @@ def evaluate_tier1_arms(
     idx_t1a = OfflineRetrievalIndex(corpus, embedder=embedder, doc_context_map=t1a_ctx_map, doc_head_map=head_map)
     idx_t1b = OfflineRetrievalIndex(corpus, embedder=embedder, doc_context_map=t1b_ctx_map, doc_head_map=head_map)
 
-    arm_specs = [
-        ("B0_lex", idx_b0, dict(use_dense=False, use_doc_context_lex=False, use_doc_head_dense=False)),
-        ("B0_hybrid", idx_b0, dict(use_dense=True, use_doc_context_lex=False, use_doc_head_dense=False)),
-        ("T1a", idx_t1a, dict(use_dense=True, use_doc_context_lex=True, use_doc_head_dense=True)),
-        ("T1b", idx_t1b, dict(use_dense=True, use_doc_context_lex=True, use_doc_head_dense=True)),
+    arm_specs: list[tuple[str, OfflineRetrievalIndex, dict[str, Any]]] = [
+        ("B0_lex", idx_b0, dict(use_dense=False, use_doc_context_lex=False, use_doc_head_dense=False, use_sparse=False)),
+        ("B0_hybrid", idx_b0, dict(use_dense=True, use_doc_context_lex=False, use_doc_head_dense=False, use_sparse=False)),
+        ("T1a", idx_t1a, dict(use_dense=True, use_doc_context_lex=True, use_doc_head_dense=True, use_sparse=False)),
+        ("T1b", idx_t1b, dict(use_dense=True, use_doc_context_lex=True, use_doc_head_dense=True, use_sparse=False)),
     ]
 
-    results: dict[str, Any] = {"t1a_extract_ms_per_doc": round(t1a_ms_per_doc, 3), "arms": {}}
+    t3_ms_per_doc: float | None = None
+    t3_stats: dict[str, float] | None = None
+    q_sparse_list: list[dict[str, float] | None] = [None] * len(queries)
+    if sparse_encoder is not None:
+        ts0 = time.perf_counter()
+        sparse_inputs = [
+            f"{item.denoised_head}\n{item.date_context}".strip()
+            for item in t1a_list
+        ]
+        doc_sparse_vecs = sparse_encoder.encode_documents(sparse_inputs)
+        t3_ms_per_doc = ((time.perf_counter() - ts0) * 1000.0) / max(1, len(corpus))
+        sparse_idx = SparseInvertedIndex([item.doc_id for item in t1a_list], doc_sparse_vecs)
+        t3_stats = sparse_idx.stats()
+        q_sparse_list = [sparse_encoder.encode_query(q["text"]) for q in queries]
+        idx_t3 = OfflineRetrievalIndex(
+            corpus,
+            embedder=embedder,
+            doc_context_map=t1a_ctx_map,
+            doc_head_map=head_map,
+            sparse_index=sparse_idx,
+        )
+        arm_specs.append(
+            ("T3", idx_t3, dict(use_dense=True, use_doc_context_lex=True, use_doc_head_dense=True, use_sparse=True))
+        )
+
+    results: dict[str, Any] = {
+        "t1a_extract_ms_per_doc": round(t1a_ms_per_doc, 3),
+        "t3_encode_ms_per_doc": round(t3_ms_per_doc, 3) if t3_ms_per_doc is not None else None,
+        "t3_sparse_stats": t3_stats,
+        "arms": {},
+    }
     per_arm_ndcg: dict[str, list[float]] = {}
 
     for arm_name, index, kwargs in arm_specs:
@@ -372,8 +414,8 @@ def evaluate_tier1_arms(
         r10s: list[float] = []
         by_slice: dict[str, list[float]] = {}
 
-        for q, qv in zip(queries, q_vecs):
-            ranked = [did for did, _ in index.search(q["text"], q_vec=qv, **kwargs)]
+        for q, qv, qs in zip(queries, q_vecs, q_sparse_list):
+            ranked = [did for did, _ in index.search(q["text"], q_vec=qv, q_sparse=qs, **kwargs)]
             qm = score_query(ranked, qrels[q["_id"]])
             ndcgs.append(qm.ndcg_10)
             mrrs.append(qm.mrr_10)
@@ -381,11 +423,13 @@ def evaluate_tier1_arms(
             r10s.append(qm.recall_10)
             by_slice.setdefault(q["language_slice"], []).append(qm.ndcg_10)
 
-        # Hard-negative watch-distractor false-positive audit:
-        # measures genuine context pollution (>= 2 non-year content tokens matching in doc_context).
         neg_ctx_fp = 0
         for nq in neg_queries:
-            if index.doc_context_pollutes_distractor(nq["text"], nq["watch_distractors"]):
+            polluted = index.doc_context_pollutes_distractor(nq["text"], nq["watch_distractors"])
+            if not polluted and kwargs.get("use_sparse") and sparse_encoder is not None and index.sparse_index is not None:
+                nq_sparse = sparse_encoder.encode_query(nq["text"])
+                polluted = index.sparse_index.sparse_pollutes_distractor(nq_sparse, nq["watch_distractors"])
+            if polluted:
                 neg_ctx_fp += 1
 
         per_arm_ndcg[arm_name] = ndcgs
@@ -399,13 +443,40 @@ def evaluate_tier1_arms(
             "neg_doc_context_rate": round(neg_ctx_fp / max(1, len(neg_queries)), 4),
         }
 
-    # Paired bootstrap deltas vs B0_hybrid
+    # Paired bootstrap deltas vs B0_hybrid and (for T3) vs T1a
     base = per_arm_ndcg["B0_hybrid"]
-    for arm_name in ("T1a", "T1b"):
+    for arm_name in ("T1a", "T1b", "T3"):
+        if arm_name not in per_arm_ndcg:
+            continue
         mean_d, lo, hi = paired_bootstrap_ci(base, per_arm_ndcg[arm_name])
         results["arms"][arm_name]["delta_vs_B0_hybrid_ndcg_10"] = {
             "mean": round(mean_d, 4),
             "ci95_low": round(lo, 4),
             "ci95_high": round(hi, 4),
         }
+    if "T3" in per_arm_ndcg:
+        mean_d, lo, hi = paired_bootstrap_ci(per_arm_ndcg["T1a"], per_arm_ndcg["T3"])
+        results["arms"]["T3"]["delta_vs_T1a_ndcg_10"] = {
+            "mean": round(mean_d, 4),
+            "ci95_low": round(lo, 4),
+            "ci95_high": round(hi, 4),
+        }
+    for _, idx, _ in arm_specs:
+        idx.close()
     return results
+
+
+def evaluate_tier1_arms(
+    repo_root: Path,
+    embedder: TextEmbedder,
+    min_proto_sim: float = 0.58,
+    min_proto_margin: float = 0.03,
+) -> dict[str, Any]:
+    """Backwards-compatible helper running B0 + T1a + T1b."""
+    return evaluate_bakeoff_arms(
+        repo_root,
+        embedder=embedder,
+        sparse_encoder=None,
+        min_proto_sim=min_proto_sim,
+        min_proto_margin=min_proto_margin,
+    )
