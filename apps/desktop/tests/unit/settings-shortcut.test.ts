@@ -161,7 +161,7 @@ describe("global shortcut (SPEC-0014 R108, R109)", () => {
 
     // Navigate away to Settings first.
     fireEvent.click(view.getByRole("button", { name: /^settings$/i }));
-    await view.findByRole("heading", { name: /^settings$/i });
+    await view.findByRole("heading", { name: /^preferences$/i });
 
     // Emit the global shortcut event from the shell.
     fake.emit("shortcut-focus-search", undefined);

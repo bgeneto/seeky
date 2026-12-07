@@ -28,6 +28,8 @@ lines, the oldest released versions move to
 ### Changed
 
 - Search history now deduplicates entries by exact query and canonical filters ([ADR-0080](docs/adr/0080-search-history-deduplication.md), `SPEC-0002-R53`, `SPEC-0014-R74`): repeating or replaying a search refreshes its timestamp and promotes it to the top instead of adding duplicate rows, and existing duplicate rows are cleaned up automatically on startup with secure deletion.
+- Settings groups controls in Preferences and adds Diagnostics and About pages.
+  Local Files links directly to index details, and speed tests link to their report.
 - Local Files groups PDF and EPUB and lists supported image formats with their
   OCR requirement. Settings lists PDF OCR and image OCR before source code indexing.
 - Upgraded non-breaking Rust workspace dependencies (Tauri `2.13.0` stack, `tauri-plugin-dialog 2.9.0`, `pdfium-render 0.9.7`, `ureq 3.6.0`, `zip 9.9.0`, `blake3 1.8.9`), matching desktop npm packages (`@tauri-apps/* 2.13.0`/`2.9.0`, `vite 8.4.1`, `prettier 3.10.2`), and the pinned PDFium native library (`chromium/8179` → `chromium/8193` / `PDFium 160.0.8193.0`) across all 5 targets ([plan](docs/plans/2026-12-07-non-breaking-dependency-and-pdfium-upgrades/plan.md)).

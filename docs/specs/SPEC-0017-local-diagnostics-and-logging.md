@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (maintainer direction, 2026-12-03, ADR-0029) |
-| Version | 0.2 |
+| Status | Accepted (maintainer direction, 2026-12-03, ADR-0029). v0.4 Settings navigation accepted by the maintainer on 2026-12-07. |
+| Version | 0.4 |
 | Owner | maintainer |
 | Phase / work packages | Phase 8 — WP-8.6 |
 | Crates touched | `apps/desktop/src-tauri` (subscriber, file writer, panic hook, commands); `seeky-engine` (startup record, periodic summaries, stall warnings — events only, no subscriber); `seeky-core` (record types); frontend (Settings diagnostics actions, en/pt) |
@@ -30,7 +30,7 @@ and warns when it stalls. Nothing is ever sent anywhere (P3).
 - **In:** shell subscriber and rotating file writer; redaction; level
   control; startup record; panic capture; periodic indexing and search
   performance summaries; stall warnings; stable-key UI error logging;
-  "Open logs folder" and "Copy diagnostics" in Settings.
+  "Open logs folder" and "Copy diagnostics" in Settings › Diagnostics.
 - **Out:** any upload, telemetry, or crash reporting service (P3, never);
   native crash dumps from foreign code (ONNX Runtime, PDFium) — left to the
   OS (§7 Q2); a log viewer inside the app; an opt-in to unredacted paths
@@ -45,7 +45,7 @@ and warns when it stalls. Nothing is ever sent anywhere (P3).
 | SPEC-0017-R3 | The shell shall rotate log files daily and at 10 MiB, keep at most 7 days, and keep the log directory at or below 50 MiB total, deleting the oldest files first. | unit `rotation_by_size_and_day`; unit `total_cap_deletes_oldest_first` | Implemented (WP-8.6) |
 | SPEC-0017-R4 | No log line shall contain document text, passage text, OCR output, query text, search-history entries, snippet text, a file name, a relative or absolute user path, the data-directory path, a user name, or a host name. | integration `full_session_log_contains_no_sentinels` (sentinel corpus: index, search, OCR-less PDF, rename, failing file; every line scanned) | Implemented (WP-8.6) |
 | SPEC-0017-R5 | The file writer shall redact, as defense in depth, any absolute path or path under a registered root that reaches it, replacing it with `<path:XXXXXXXX>` (first 8 hex of a BLAKE3 keyed hash with a per-install random key stored in the data directory), keeping only the extension; the same path maps to the same token within one install. | unit `paths_are_replaced_by_stable_keyed_tokens`; unit `windows_unc_and_posix_paths_are_all_caught` | Implemented (WP-8.6) |
-| SPEC-0017-R6 | The default level shall be `info` for Seeky crates and `warn` for dependencies; `SEEKY_LOG` (a `target=level` directive list, §4.2) shall override it, and a Settings switch "Detailed logging" shall set `debug` for Seeky crates for the current run only. | unit `default_and_env_filter_levels`; unit `detailed_logging_switch_raises_seeky_to_debug_for_the_run`; component test for the switch | Implemented (WP-8.6) |
+| SPEC-0017-R6 | The default level shall be `info` for Seeky crates and `warn` for dependencies; `SEEKY_LOG` (a `target=level` directive list, §4.2) shall override it, and the "Detailed logging" switch in Settings › Diagnostics shall set `debug` for Seeky crates for the current run only. | unit `default_and_env_filter_levels`; unit `detailed_logging_switch_raises_seeky_to_debug_for_the_run`; component `logs_block_renders_switch_and_actions_en`, `logs_block_renders_switch_and_actions_pt` | Implemented (WP-8.6) |
 | SPEC-0017-R7 | When the engine opens, it shall emit one `startup` event at `info` with exactly the §4.3 fields. | unit `startup_record_has_exactly_the_documented_fields` | Open (partial, WP-8.6: 25 §4.3 fields; `quality_tier` and `ui_locale` are still omitted, D-0204, D-0208. `fc1636c1` supplies basic hardware before runtime provisioning and renders unavailable adapter probes as `unknown`.) |
 | SPEC-0017-R8 | When a model loads, a provider is chosen or refused, the governor mode or power state changes, or a generation is begun, promoted, or collected, the engine shall emit one `info` event naming the change with public identifiers only (model id, revision, variant, provider, refusal reason, generation id). | unit per transition, `transition_events_are_emitted_once` | Implemented (WP-8.6) |
 | SPEC-0017-R9 | When any thread panics, the shell's panic hook shall write the panic message (redacted per R5), source location, and thread name synchronously to `crash-<UTC timestamp>.log` in the log directory and emit an `error` event, then call the previous hook. | integration `panic_writes_a_crash_file_before_unwinding` (child process) | Implemented (WP-8.6) |
@@ -54,7 +54,7 @@ and warns when it stalls. Nothing is ever sent anywhere (P3).
 | SPEC-0017-R12 | If the active generation has passages without vectors and no semantic job is pending, in flight, or in backoff for them while the governor is not paused, then the engine shall emit one `warn` `index.stall` event naming the generation and the count of files concerned, and shall not repeat it until the count changes. | integration `unembedded_backlog_without_jobs_warns_once` (seeds the F2 state with the backfill disabled by a test hook) | Implemented (WP-8.6) |
 | SPEC-0017-R13 | If a registered root has never completed a walk 5 min after it was added and indexing is not paused, then the engine shall emit one `warn` `index.root_unscanned` event with the root's token (R5). | unit with a fake clock | Implemented (WP-8.6) |
 | SPEC-0017-R14 | The shell shall offer a command `log_ui_event(level, key)` that accepts only a known stable error key (the en catalog's `errors.*` and `folders.notice.*` keys) and writes it; any other key is rejected and nothing is written. | unit `ui_event_accepts_only_catalog_keys` | Implemented (WP-8.6) |
-| SPEC-0017-R15 | Settings shall offer "Open logs folder" (reveal only, SPEC-0014-R52 rules) and "Copy diagnostics", which copies to the clipboard the latest startup record, the latest summaries, and the last 200 `warn`/`error` lines, all already redacted; both strings in en and pt. | component tests with mocked IPC; manual check both themes | Implemented (WP-8.6; component tests in `apps/desktop/tests/unit/settings-logs.test.ts`, unit `diagnostics_text_carries_the_latest_records_and_last_warnings`; the manual both-theme check is owed) |
+| SPEC-0017-R15 | Settings › Diagnostics shall expose at the top of the page "Open logs folder" (reveal only, SPEC-0014-R52 rules) and "Copy diagnostics", which copies to the clipboard the latest startup record, the latest summaries, and the last 200 `warn`/`error` lines, all already redacted; both strings in en and pt. | component `logs_block_renders_switch_and_actions_en`, `logs_block_renders_switch_and_actions_pt`, `open_logs_folder_failure_shows_an_alert`; manual check both themes | Implemented (WP-8.6; component tests in `apps/desktop/tests/unit/settings-logs.test.ts`, unit `diagnostics_text_carries_the_latest_records_and_last_warnings`; the manual both-theme check is owed) |
 | SPEC-0017-R16 | No Seeky code shall send a log, crash file, or diagnostics text over the network. | inspection (§6.3) | Implemented (WP-8.6; inspected 2026-12-03: the only network code is `seeky-provision`'s GET-only download transport, which sends no body; the UI makes no network call; logs leave only through "Copy diagnostics" to the local clipboard) |
 
 ## 4. Interfaces
@@ -121,6 +121,10 @@ Write first: R1, R4, R5, R9, R12 (the field-bug guards), then the rest as
 listed in §3. The R4 sentinel test runs a full hardware-free session through
 the real subscriber and file writer into a temporary directory.
 
+The desktop component tests open Settings › Diagnostics in both locales and
+exercise the session logging switch and log actions with mocked IPC. The
+actions are reachable without expanding a technical section.
+
 ### 6.2 Benchmark gates
 
 | Gate | Dataset/split | Tier | Threshold | Baseline report |
@@ -155,3 +159,4 @@ sentinel test over every event and R5's writer-side redaction.
 | 0.2 | 2026-12-03 | Status and §4.4 only: R7 adds `git_commit`, `os_version`, `ram_total_mb`, `ram_available_mb`, `ort_version`, `store_schema_version`, and `data_dir_free_mb` (leaving only `quality_tier` and `ui_locale` open, D-0208); §4.4 notes `fs4` and `windows-version` from the lock |
 | 0.3 | 2026-12-05 | **ADR-0071 (plan `2026-12-05-memory-footprint-and-pressure-liveness`, S1.2):** adds redacted `memory_pressure.entered`, `memory_pressure.relief`, and `memory_pressure.resumed` structured diagnostic events (counts, MB, stage, and reason only — zero paths or document content). |
 | 0.2 | 2026-12-03 | R7 evidence only: `fc1636c1` reads basic hardware before ONNX Runtime provisioning and records unavailable adapter probes as `unknown`; the requirement stays open. |
+| 0.4 | 2026-12-07 | R6 and R15 locate the session logging switch and local log actions on Settings › Diagnostics. The actions use the existing redaction and clipboard contract. |

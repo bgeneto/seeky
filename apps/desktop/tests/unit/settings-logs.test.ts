@@ -54,7 +54,7 @@ async function mountSettings(locale: "en" | "pt", detailed = false) {
   const strings = locale === "en" ? en : pt;
   await userEvent.click(
     screen.getByRole("button", {
-      name: new RegExp(strings["settings.diagnostics.title"]),
+      name: strings["settings.navigation.diagnostics"],
     }),
   );
   await settle();

@@ -125,7 +125,7 @@ async function mountSettings(
     locale,
   );
   await settle();
-  return { view, controller };
+  return { view, controller, fake };
 }
 
 describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", () => {
@@ -134,7 +134,7 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
   });
 
   // SPEC-0014-R103
-  test("speed_test_summary_shows_models_selected_targets_and_disabled_components", async () => {
+  test("speed_test_uses_compact_result_and_opens_provider_details", async () => {
     const report: ProviderBenchmarkReport = {
       winner: "web_gpu",
       weighted_speedup: 3.4,
@@ -165,13 +165,29 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
     };
 
     const user = userEvent.setup();
-    await mountSettings("en", { benchmarkReport: report });
+    const { fake } = await mountSettings("en", { benchmarkReport: report });
 
     const button = screen.getByRole("button", {
       name: en["settings.benchmark.action"],
     });
     await user.click(button);
     await settle();
+
+    assert.ok(screen.getByText(/GPU tested: NVIDIA GeForce RTX 3090/));
+    assert.equal(screen.queryByText("Query embedding: CPU"), null);
+    await user.click(screen.getByRole("button", { name: "View test results" }));
+    assert.equal(
+      document.activeElement,
+      screen.getByRole("heading", { name: "Diagnostics" }),
+    );
+    assert.equal(
+      screen
+        .getByRole("button", { name: "Providers and devices" })
+        .getAttribute("aria-expanded"),
+      "true",
+    );
+
+    assert.equal(fake.commands().includes("config_snapshot"), false);
 
     assert.ok(
       screen.getByText(/GPU tested: NVIDIA GeForce RTX 3090 \(GPU #0\)/),
@@ -207,7 +223,12 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
     });
 
     await user.click(
-      screen.getByRole("button", { name: /Advanced diagnostics/i }),
+      screen.getByRole("button", {
+        name: en["settings.navigation.diagnostics"],
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: en["settings.navigation.providers"] }),
     );
     await settle();
 
@@ -265,7 +286,12 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
     });
 
     await user.click(
-      screen.getByRole("button", { name: /Advanced diagnostics/i }),
+      screen.getByRole("button", {
+        name: en["settings.navigation.diagnostics"],
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: en["settings.navigation.providers"] }),
     );
     await settle();
 

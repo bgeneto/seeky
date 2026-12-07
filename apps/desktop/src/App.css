@@ -3070,3 +3070,119 @@ body.resizing {
     scroll-behavior: auto !important;
   }
 }
+
+/* Settings shares the workspace scroller, with its destinations always in view. */
+.settings-area {
+  padding-top: 0;
+  scroll-padding-top: 60px;
+}
+
+.settings-navigation {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+
+.settings-navigation .nav-item[aria-current="page"] {
+  border-color: var(--color-borderStrong);
+  background: var(--color-panelRaised);
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.settings-page-heading h2 {
+  width: fit-content;
+  margin: 20px 0 14px;
+  font-size: 26px;
+  letter-spacing: -0.025em;
+}
+
+.settings-preference-group {
+  margin: 0 0 22px;
+}
+
+.settings-preference-group > h3,
+.settings-disclosure h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.settings-preference-group > p {
+  max-width: 65ch;
+}
+
+.settings-preference-group > .setting-card {
+  margin-top: 8px;
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  border-radius: 0;
+  background: transparent;
+}
+
+.settings-preference-group .setting-row {
+  padding-block: 8px;
+}
+
+.settings-preference-group .panel-heading {
+  margin: 0 0 6px;
+}
+
+.settings-preference-group .preference-row:first-of-type {
+  margin-top: 0;
+}
+
+.settings-benchmark-link {
+  margin-top: 8px;
+}
+
+.settings-version {
+  font-weight: 600;
+}
+
+.settings-support .logs-actions {
+  flex-wrap: wrap;
+}
+
+.settings-disclosure {
+  margin-top: 10px;
+  padding: 0;
+}
+
+.settings-disclosure .diagnostics-toggle {
+  min-height: 46px;
+  padding: 10px 16px;
+  border-radius: 12px;
+}
+
+.settings-disclosure .diagnostics-toggle:focus-visible {
+  outline-offset: -3px;
+}
+
+.settings-disclosure .diagnostics-toggle::after {
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 4px;
+  border-right: 1.5px solid var(--color-muted);
+  border-bottom: 1.5px solid var(--color-muted);
+  content: "";
+  transform: rotate(45deg);
+}
+
+.settings-disclosure .diagnostics-toggle[aria-expanded="true"]::after {
+  transform: rotate(225deg);
+}
+
+.settings-disclosure .diagnostics-body {
+  margin: 0 16px 16px;
+}
+
+.settings-benchmark-result {
+  margin-bottom: 16px;
+}

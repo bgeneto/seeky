@@ -105,19 +105,36 @@ async function mountSettings(
   return { fake, controller, chosen, status, view };
 }
 
-function disclosure(): HTMLElement {
-  const element = document.querySelector<HTMLButtonElement>(
-    'button[aria-controls="settings-diagnostics"]',
-  );
-  assert.ok(element, "the diagnostics disclosure exists");
-  return element;
+async function selectPage(name: string): Promise<void> {
+  await userEvent.setup().click(screen.getByRole("button", { name }));
 }
 
-async function openDisclosure(): Promise<HTMLElement> {
-  const toggle = disclosure();
-  await userEvent.setup().click(toggle);
+function disclosure(
+  catalog: typeof en | typeof pt,
+  section: "index" | "providers" | "configuration",
+): HTMLElement {
+  const key =
+    section === "index"
+      ? "settings.index.title"
+      : section === "providers"
+        ? "settings.navigation.providers"
+        : "settings.navigation.configuration";
+  return screen.getByRole("button", { name: catalog[key] });
+}
+
+async function openDisclosure(
+  section: "index" | "providers" | "configuration" = "providers",
+  catalog: typeof en | typeof pt = en,
+): Promise<void> {
+  if (
+    !screen.queryByRole("heading", {
+      name: catalog["settings.navigation.diagnostics"],
+    })
+  ) {
+    await selectPage(catalog["settings.navigation.diagnostics"]);
+  }
+  await userEvent.setup().click(disclosure(catalog, section));
   await settle();
-  return toggle;
 }
 
 function healthWithReasons(): HealthView {
@@ -202,18 +219,23 @@ describe("settings disclosure (SPEC-0014 R42)", () => {
 
   test("advanced_diagnostics_are_behind_a_disclosure", async () => {
     const { fake } = await mountSettings();
-    const toggle = disclosure();
-    assert.equal(toggle.getAttribute("aria-expanded"), "false");
     assert.equal(document.getElementById("settings-diagnostics"), null);
+    await selectPage(en["settings.navigation.diagnostics"]);
+    const toggle = disclosure(en, "configuration");
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(
+      document.getElementById("settings-diagnostics-configuration"),
+      null,
+    );
     assert.equal(
       fake.commands().includes("config_snapshot"),
       false,
       "nothing is read before the disclosure opens",
     );
 
-    await openDisclosure();
+    await openDisclosure("configuration");
     assert.equal(toggle.getAttribute("aria-expanded"), "true");
-    assert.ok(document.getElementById("settings-diagnostics"));
+    assert.ok(document.getElementById("settings-diagnostics-configuration"));
     assert.deepEqual(
       fake.commands().filter((name) => name === "config_snapshot"),
       ["config_snapshot"],
@@ -233,14 +255,14 @@ describe("settings disclosure (SPEC-0014 R42)", () => {
     );
     assert.equal(screen.queryByText("Model paths"), null);
 
-    await openDisclosure();
+    await openDisclosure("configuration");
     assert.ok(screen.getAllByText("fake-embedder").length > 0);
     assert.ok(screen.getByText("Model paths"));
   });
 
   test("diagnostic_paths_are_truncated_by_default", async () => {
     await mountSettings("en", { status: settingsStatus() });
-    await openDisclosure();
+    await openDisclosure("configuration");
     const full = "/home/ana/.local/share/seeky/models";
     assert.equal(screen.queryByText(full), null);
     assert.ok(screen.getByText("models"), "the last segment is shown");
@@ -249,6 +271,14 @@ describe("settings disclosure (SPEC-0014 R42)", () => {
     await userEvent.setup().click(reveal);
     assert.ok(screen.getByText(full));
     assert.equal(screen.queryByText("models"), null);
+    await selectPage(en["settings.about.title"]);
+    await openDisclosure("configuration");
+    assert.equal(
+      screen.queryByText(full),
+      null,
+      "leaving Diagnostics hides the revealed path",
+    );
+    assert.ok(screen.getByText("models"));
   });
 });
 
@@ -266,7 +296,7 @@ describe("index health diagnostics (SPEC-0014 R36)", () => {
       null,
       "nothing is shown before the disclosure opens",
     );
-    await openDisclosure();
+    await openDisclosure("index");
     assert.ok(screen.getByText("Index health details"));
     assert.ok(
       screen.getByText(/Why some files were partially indexed or not indexed/),
@@ -286,7 +316,7 @@ describe("index health diagnostics (SPEC-0014 R36)", () => {
 
     resetDom();
     await mountSettings("pt", {}, health);
-    await openDisclosure();
+    await openDisclosure("index", pt);
     assert.ok(screen.getByText("Detalhes da saúde do índice"));
     const portuguese: [string, string][] = [
       ["Parcialmente indexados", "3 arquivos"],
@@ -304,7 +334,7 @@ describe("index health diagnostics (SPEC-0014 R36)", () => {
 
   test("health_reason_section_is_absent_without_reasons", async () => {
     await mountSettings("en", {}, defaultHealthView());
-    await openDisclosure();
+    await openDisclosure("index");
     assert.equal(screen.queryByText("Index health details"), null);
   });
 });
@@ -426,7 +456,7 @@ describe("provider policy and diagnostics (SPEC-0014 R43)", () => {
     await mountSettings("pt", {
       providerDiagnostics: diagnostics([measuredQuery]),
     });
-    await openDisclosure();
+    await openDisclosure("providers", pt);
     assert.ok(screen.getByText("Medido"));
     assert.ok(screen.getByText("p50 1,2 ms · p95 2,4 ms"));
     assert.ok(screen.getByText("12 µJ por item"));
@@ -702,21 +732,25 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
 
   test("privacy_statement_is_localized_and_static", async () => {
     await mountSettings("en");
+    await selectPage(en["settings.about.title"]);
     assert.ok(screen.getByText(en["settings.privacy.body"]));
 
     resetDom();
     await mountSettings("pt");
+    await selectPage(pt["settings.about.title"]);
     assert.ok(screen.getByText(pt["settings.privacy.body"]));
   });
 
   test("about_section_shows_app_version_in_both_locales", async () => {
     await mountSettings("en");
-    assert.ok(screen.getByText("About"));
+    await selectPage(en["settings.about.title"]);
+    assert.ok(screen.getByRole("heading", { name: "About" }));
     assert.ok(screen.getByText(/^Seeky \d+\.\d+\.\d+/));
 
     resetDom();
     await mountSettings("pt");
-    assert.ok(screen.getByText("Sobre"));
+    await selectPage(pt["settings.about.title"]);
+    assert.ok(screen.getByRole("heading", { name: "Sobre" }));
     assert.ok(screen.getByText(/^Seeky \d+\.\d+\.\d+/));
   });
 
@@ -755,6 +789,7 @@ describe("third-party notices (SPEC-0014 R45)", () => {
 
   test("notices_view_renders_the_deterministic_document", async () => {
     const { fake } = await mountSettings("en", { notices: NOTICES });
+    await selectPage(en["settings.about.title"]);
     assert.ok(screen.getByText("Third-party notices"));
     const toggle = document.querySelector<HTMLButtonElement>(
       'button[aria-controls="settings-notices"]',
@@ -784,6 +819,7 @@ describe("third-party notices (SPEC-0014 R45)", () => {
 
   test("notices_view_adds_no_paths_or_timestamps", async () => {
     await mountSettings("en", { notices: NOTICES });
+    await selectPage(en["settings.about.title"]);
     await openNotices();
     const text = noticesDocument();
     assert.equal(text, noticesText(NOTICES));
@@ -796,11 +832,13 @@ describe("third-party notices (SPEC-0014 R45)", () => {
 
   test("notices_identifiers_are_not_translated", async () => {
     await mountSettings("en", { notices: NOTICES });
+    await selectPage(en["settings.about.title"]);
     await openNotices();
     const english = noticesDocument();
     assert.ok(screen.getByText("Third-party notices"));
     resetDom();
     await mountSettings("pt", { notices: NOTICES });
+    await selectPage(pt["settings.about.title"]);
     await openNotices();
     const portuguese = noticesDocument();
     assert.equal(english, portuguese);
@@ -931,28 +969,30 @@ describe("code indexing and identifiers (SPEC-0014 R48, R63)", () => {
       configSnapshot: defaultConfigSnapshot(),
     };
     await mountSettings("en", options);
-    await openDisclosure();
+    await openDisclosure("configuration");
     assert.ok(screen.getAllByText("fake-embedder").length > 0);
-    assert.ok(screen.getAllByText("cpu/native/0").length > 0);
     assert.ok(screen.getAllByText("Model").length > 0);
+    await openDisclosure("providers");
+    assert.ok(screen.getAllByText("cpu/native/0").length > 0);
 
     resetDom();
     await mountSettings("pt", options);
-    await openDisclosure();
+    await openDisclosure("configuration", pt);
     assert.ok(
       screen.getAllByText("fake-embedder").length > 0,
       "the model identifier is the same string in both locales",
     );
-    assert.ok(screen.getAllByText("cpu/native/0").length > 0);
     assert.ok(screen.getAllByText("Modelo").length > 0);
+    await openDisclosure("providers", pt);
+    assert.ok(screen.getAllByText("cpu/native/0").length > 0);
   });
 
   test("settings_view_renders_in_both_locales", async () => {
     await mountSettings("en");
-    assert.ok(screen.getByText("Settings"));
+    assert.ok(screen.getByRole("heading", { name: "Preferences" }));
     resetDom();
     await mountSettings("pt");
-    assert.ok(screen.getByText("Configurações"));
+    assert.ok(screen.getByRole("heading", { name: "Preferências" }));
   });
 
   test("reranking_control_defaults_off_and_toggles_through_engine", async () => {

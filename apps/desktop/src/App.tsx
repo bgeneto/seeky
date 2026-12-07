@@ -91,6 +91,21 @@ function App({ api }: { api: DesktopApi }) {
   const theme = useTheme();
   const { t } = i18n;
   const [view, setView] = useState<View>("search");
+  const [settingsEntry, setSettingsEntry] = useState<{
+    destination: "preferences" | "index";
+    revision: number;
+  }>({ destination: "preferences", revision: 0 });
+  const openSettings = useCallback(
+    (destination: "preferences" | "index" = "preferences") => {
+      setSettingsEntry((entry) => ({
+        destination,
+        revision: entry.revision + 1,
+      }));
+      setView("settings");
+    },
+    [],
+  );
+
   const [focusSearchTick, setFocusSearchTick] = useState(0);
   const [queryFocused, setQueryFocused] = useState(false);
   const queryRef = useRef<HTMLInputElement>(null);
@@ -317,7 +332,7 @@ function App({ api }: { api: DesktopApi }) {
     let unlisten: (() => void) | null = null;
     void api
       .onTrayOpenSettings(() => {
-        if (active) setView("settings");
+        if (active) openSettings();
       })
       .then((off) => {
         if (active) {
@@ -330,7 +345,7 @@ function App({ api }: { api: DesktopApi }) {
       active = false;
       unlisten?.();
     };
-  }, [api]);
+  }, [api, openSettings]);
 
   // SPEC-0014-R108 / ADR-0076: pressing the global shortcut always switches to
   // Search and focuses the query input.
@@ -687,7 +702,7 @@ function App({ api }: { api: DesktopApi }) {
           <button
             className={view === "settings" ? "nav-item active" : "nav-item"}
             aria-current={view === "settings" ? "page" : undefined}
-            onClick={() => setView("settings")}
+            onClick={() => openSettings()}
           >
             <Icon name="sliders" />
             {t("nav.settings")}
@@ -827,7 +842,11 @@ function App({ api }: { api: DesktopApi }) {
         >
           <section
             className={
-              view === "search" ? "results-area search-area" : "results-area"
+              view === "search"
+                ? "results-area search-area"
+                : view === "settings"
+                  ? "results-area settings-area"
+                  : "results-area"
             }
           >
             {view === "search" && (
@@ -903,6 +922,7 @@ function App({ api }: { api: DesktopApi }) {
             {view === "files" && (
               <FoldersView
                 view={folders}
+                onIndexDiagnostics={() => openSettings("index")}
                 busy={indexing.pendingScope !== null}
                 onAdd={() => void addFolder()}
                 onRemove={removeRoot}
@@ -932,6 +952,8 @@ function App({ api }: { api: DesktopApi }) {
 
             {view === "settings" && (
               <SettingsView
+                key={settingsEntry.revision}
+                initialDestination={settingsEntry.destination}
                 controller={settingsController}
                 status={status}
                 health={folders.health}

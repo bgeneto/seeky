@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import { renderApp, resetApp, settle } from "../support/app.tsx";
@@ -34,6 +35,87 @@ test("local_files_groups_pdf_with_epub_and_describes_opt_in_image_ocr", async ()
     assert.match(description ?? "", /PNG, JPEG, WebP, TIFF,? (?:and |e )BMP/);
     assert.match(description ?? "", /OCR.+(?:Settings|Configurações)/);
   }
+});
+
+// SPEC-0014-R112: the two new destinations belong to the Settings workspace.
+test("settings_navigation_keeps_primary_destinations_and_resets_to_preferences", async () => {
+  const { fake } = renderApp("en");
+  await settle();
+  const workspace = screen.getByRole("navigation", { name: "Workspace" });
+  const entries = within(workspace).getAllByRole("button");
+  assert.deepEqual(
+    entries.map((button) => button.textContent),
+    ["Search", "Local Files", "Settings"],
+  );
+
+  fireEvent.click(entries[2]);
+  const preferences = screen.getByRole("heading", { name: "Preferences" });
+  assert.equal(document.activeElement, preferences);
+  const navigation = screen.getByRole("navigation", { name: "Settings pages" });
+  const copy = en["settings.logs.copy"];
+  assert.equal(screen.queryByRole("button", { name: copy }), null);
+  assert.equal(fake.commands().includes("config_snapshot"), false);
+
+  const diagnostics = within(navigation).getByRole("button", {
+    name: "Diagnostics",
+  });
+  fireEvent.click(diagnostics);
+  assert.equal(diagnostics.getAttribute("aria-current"), "page");
+  assert.equal(
+    document.activeElement,
+    screen.getByRole("heading", { name: "Diagnostics" }),
+  );
+  assert.ok(screen.getByRole("button", { name: copy }));
+  assert.equal(fake.commands().includes("config_snapshot"), false);
+
+  fireEvent.click(within(navigation).getByRole("button", { name: "About" }));
+  assert.ok(screen.getByText(en["settings.privacy.body"]));
+  assert.equal(screen.queryByRole("button", { name: copy }), null);
+  assert.equal(document.getElementById("settings-notices"), null);
+
+  act(() => fake.emit("tray-open-settings", undefined));
+  await settle();
+  assert.equal(
+    document.activeElement,
+    screen.getByRole("heading", { name: "Preferences" }),
+  );
+
+  const user = userEvent.setup();
+  await user.tab({ shift: true });
+  assert.equal(
+    document.activeElement,
+    screen.getByRole("button", { name: "About" }),
+  );
+  await user.keyboard("{Enter}");
+  assert.equal(
+    document.activeElement,
+    screen.getByRole("heading", { name: "About" }),
+  );
+  fireEvent.click(entries[2]);
+  assert.equal(
+    document.activeElement,
+    screen.getByRole("heading", { name: "Preferences" }),
+  );
+});
+
+// SPEC-0014-R36, R112: Local Files links directly to the technical index view.
+test("folders_index_health_links_to_diagnostic_details", async () => {
+  renderApp("pt");
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: pt["nav.folders"] }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Ver detalhes do índice" }),
+  );
+  assert.equal(
+    document.activeElement,
+    screen.getByRole("heading", { name: "Diagnósticos" }),
+  );
+  assert.equal(
+    screen
+      .getByRole("button", { name: "Índice" })
+      .getAttribute("aria-expanded"),
+    "true",
+  );
 });
 
 // SPEC-0014-R58, R72: browse and reopen history without entering a query.

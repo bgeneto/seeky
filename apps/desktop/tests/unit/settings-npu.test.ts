@@ -67,11 +67,15 @@ async function mountSettings(
 }
 
 async function openDisclosure(): Promise<void> {
-  const toggle = document.querySelector<HTMLButtonElement>(
-    'button[aria-controls="settings-diagnostics"]',
+  const user = userEvent.setup();
+  await user.click(
+    screen.getByRole("button", { name: en["settings.navigation.diagnostics"] }),
   );
-  assert.ok(toggle, "the diagnostics disclosure exists");
-  await userEvent.setup().click(toggle);
+  await user.click(
+    screen.getByRole("button", {
+      name: en["settings.navigation.configuration"],
+    }),
+  );
   await settle();
 }
 
