@@ -130,7 +130,7 @@ pub(crate) fn resolve_code_family(extension: &str, sample: &str) -> CodeFamily {
             brace_dash: false,
             lua_block: true,
         },
-        "sql" | "ada" | "adb" | "ads" | "vhd" | "vhdl" => CodeFamily::DashSqlPascal {
+        "sql" | "ada" | "adb" | "ads" | "vhdl" => CodeFamily::DashSqlPascal {
             pascal: false,
             brace_dash: false,
             lua_block: false,

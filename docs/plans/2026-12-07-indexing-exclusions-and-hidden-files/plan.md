@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S2.1: remove `vhd` from `SUPPORTED_EXTENSIONS` in `crates/seeky-core/src/extraction.rs` (keeping `vhdl`) and `CodeFamily::DashSqlPascal` in `crates/seeky-extract/src/formats/code.rs`, updating the Appendix A unit test.
-- **Work in progress:** none. Wave 1 (ADR-0078, SPEC-0007 v0.21, SPEC-0008 v0.18) is complete.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
+- **Next:** S2.2: implement the complete name-based exclusion predicate (`is_ignored_name` / `is_ignored`) and platform OS hidden/system attribute helpers (`is_hidden_metadata`, `is_hidden_under`) in `crates/seeky-engine/src/indexer.rs` with unit and property tests.
+- **Work in progress:** none.
+- **Verify before continuing:** `cargo test -p seeky-core -p seeky-extract`
 - **Notes for the next agent:**
   - Zero new dependencies: Windows hidden/system checks use `std::os::windows::fs::MetadataExt::file_attributes()` (`0x2 | 0x4`); macOS uses `std::os::darwin::fs::MetadataExt::st_flags()` (`UF_HIDDEN = 0x8000`); Linux/Unix uses dot-prefix (`name.starts_with('.')`).
   - Root paths themselves (`depth == 0`, or ancestors above `root`) MUST NOT be rejected by hidden/dot/name checks — only segments **below** the registered root are evaluated (for example, `TempDir` under `AppData\Local\Temp\.tmp...` must keep working).
@@ -110,7 +110,7 @@ This leaves five concrete gaps:
 
 ### Wave 2 — Core Exclusion Policy and `.vhd` Removal
 
-- [ ] S2.1 Remove `vhd` from `SUPPORTED_EXTENSIONS` in `crates/seeky-core/src/extraction.rs` (keeping `vhdl`), update `crates/seeky-extract/src/formats/code.rs` and the Appendix A unit test.
+- [x] S2.1 Remove `vhd` from `SUPPORTED_EXTENSIONS` in `crates/seeky-core/src/extraction.rs` (keeping `vhdl`), update `crates/seeky-extract/src/formats/code.rs` and the Appendix A unit test.
 - [ ] S2.2 Implement the complete name-based exclusion predicate (`is_ignored_name` / `is_ignored`) and platform OS hidden/system attribute helpers (`is_hidden_metadata`, `is_hidden_under`) in `crates/seeky-engine/src/indexer.rs`, with exhaustive unit tests and a proptest for case-insensitivity and root-ancestor immunity.
 - [ ] S2.3 Add defense-in-depth segment checking to `crates/seeky-engine/src/indexing/ingress.rs` (`class_of_rel_path`) and `prepare_file` (`crates/seeky-engine/src/indexer.rs`), with unit tests for dotfiles, `.env` variants, compound encrypted files, lockfiles, and Office temp files.
 
@@ -192,3 +192,4 @@ This leaves five concrete gaps:
 - 2026-12-07 — agent — draft plan written (`docs/plans/2026-12-07-indexing-exclusions-and-hidden-files/plan.md`).
 - 2026-12-07 — antigravity — plan approved by maintainer; S1.1 done: wrote `docs/adr/0078-default-indexing-exclusions-and-hidden-files.md` and updated `docs/adr/README.md`. Next: S1.2 (SPEC-0007 and SPEC-0008 amendments).
 - 2026-12-07 — antigravity — S1.2 done: amended `SPEC-0007` (v0.21, added `SPEC-0007-R61` Open) and `SPEC-0008` (v0.18, removed `vhd` from Appendix A). Wave 1 complete. Next: S2.1.
+- 2026-12-07 — antigravity — S2.1 done: removed `vhd` from `SUPPORTED_EXTENSIONS` (`seeky-core`) and `CodeFamily::DashSqlPascal` (`seeky-extract`), added `appendix_a_excludes_vhd_and_keeps_vhdl`. Next: S2.2.
