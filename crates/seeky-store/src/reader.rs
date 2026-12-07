@@ -1042,6 +1042,18 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::file_doc_context(connection, file.0))
     }
 
+    /// Whether the one-shot existing-DB OCR `doc_context` backfill is pending (ADR-0081).
+    pub fn ocr_doc_context_backfill_needed(&self) -> Result<bool> {
+        self.with(crate::ocr::doc_context_backfill_needed)
+    }
+
+    /// OCR files with `files.doc_context IS NULL` and their stored OCR texts (ADR-0081).
+    pub fn ocr_files_missing_doc_context(
+        &self,
+    ) -> Result<Vec<crate::ocr::OcrDocContextBackfillItem>> {
+        self.with(crate::ocr::files_missing_doc_context)
+    }
+
     /// Passage ids for `file` that already have a vector entry in `generation`.
     ///
     /// Used by the semantic lane to avoid re-reading `embedding_cache` and

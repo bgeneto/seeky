@@ -387,6 +387,9 @@ pub struct OcrWrite {
     pub passages: Vec<OcrPassage>,
     /// Pages whose previously committed OCR passages this write replaces.
     pub replaced_pages: Vec<u32>,
+    /// Deterministic bilingual date context computed from transcribed OCR text
+    /// (ADR-0081, SPEC-0007-R60).
+    pub doc_context: Option<String>,
 }
 
 /// One OCR passage: the verbatim page text that becomes a retrieval unit.
@@ -1164,12 +1167,14 @@ impl OcrPass {
                 pages_total: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
                 pages_ocred: file_outcome.transcribed_pages(),
             };
+            let doc_context = ocr_doc_context(&passages);
             let write = OcrWrite {
                 file_id: request.file_id,
                 file,
                 pages: new_pages,
                 passages,
                 replaced_pages,
+                doc_context,
             };
             if request.store.commit_ocr(write).is_ok() {
                 written = true;
@@ -1343,6 +1348,49 @@ fn decode_outcome(label: &str, pages_ocred: i64) -> Option<OcrFileOutcome> {
 #[must_use]
 pub const fn write_error_kind(_error: OcrWriteError) -> JobErrorKind {
     JobErrorKind::Store
+}
+
+/// Compute deterministic bilingual date context from transcribed OCR passages
+/// (ADR-0081, SPEC-0007-R60), detecting language so Portuguese OCR documents
+/// disambiguate `DD/MM/YYYY` accurately.
+pub fn ocr_doc_context(passages: &[OcrPassage]) -> Option<String> {
+    if passages.is_empty() {
+        return None;
+    }
+    let mut combined = String::new();
+    for (idx, passage) in passages.iter().enumerate() {
+        if idx > 0 {
+            combined.push('\n');
+        }
+        combined.push_str(&passage.text);
+    }
+    use seeky_core::LanguageIdentifier;
+    let guess = seeky_extract::HeuristicLanguageIdentifier::new().identify(&combined);
+    let lang = (!guess.unknown).then_some(guess.tag.as_str());
+    seeky_extract::extract_bilingual_date_context(&combined, lang)
+}
+
+#[cfg(test)]
+mod doc_context_tests {
+    use super::*;
+
+    // SPEC-0007-R60 / ADR-0081: Portuguese OCR text disambiguates DD/MM/YYYY.
+    #[test]
+    fn ocr_commit_disambiguates_portuguese_dates_for_doc_context() {
+        let passages = vec![OcrPassage {
+            page: 1,
+            text: "NOTA FISCAL DE ENERGIA ELÉTRICA DISTRIBUIÇÃO BRASÍLIA\nData de emissão: 05/10/2026\nReferência: 10/2026\nVencimento: 09/11/2026".to_string(),
+        }];
+        let ctx = ocr_doc_context(&passages).expect("Portuguese OCR bill must yield doc_context");
+        assert!(
+            ctx.contains("2026-10 outubro october 2026"),
+            "expected October 2026 (DD/MM), got: {ctx}"
+        );
+        assert!(
+            !ctx.contains("2026-05"),
+            "05/10/2026 must be parsed as October 5 (pt), not May 10 (en): {ctx}"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -102,6 +102,9 @@ pub enum WriteCommand {
     /// R20). Replaces the changed pages' prior OCR text and touches no other
     /// file, generation, channel, or instance row (R21).
     CommitOcr(crate::OcrCommit),
+    /// One-shot idempotent backfill of `files.doc_context` and ordinal-0 FTS5
+    /// for existing OCR-transcribed files (ADR-0081, SPEC-0006-R56).
+    BackfillOcrDocContext(Vec<(i64, String)>),
     /// Delete one file and every derived unit.
     DeleteFile(FileId),
     /// Finish every job and delete every file row for one root-relative path in
@@ -993,6 +996,17 @@ fn apply_one(
                 .collect();
             delta.recount = true;
             crate::ocr::commit(conn, commit, &lexical, &live, touched_vectors, outbox)
+        }
+        WriteCommand::BackfillOcrDocContext(updates) => {
+            let live = live_instances(conn)?;
+            let lexical: Vec<i64> = live
+                .iter()
+                .filter(|instance| {
+                    instance.kind == IndexKind::Lexical && instance.location == "sqlite"
+                })
+                .map(|instance| instance.id)
+                .collect();
+            crate::ocr::backfill_doc_context(conn, updates, &lexical, touched_vectors)
         }
         WriteCommand::DeleteFile(id) => {
             delete_file(conn, id.0, touched, touched_vectors, outbox, delta)

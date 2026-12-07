@@ -246,6 +246,7 @@ fn replacing_ocr_text_deletes_the_old_passage_vectors() -> TestResult {
             text: text.to_string(),
         }],
         replaced_pages: Vec::new(),
+        doc_context: None,
     };
     store
         .writer()

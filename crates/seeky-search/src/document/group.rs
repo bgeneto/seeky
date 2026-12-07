@@ -219,7 +219,7 @@ mod tests {
             ],
             &config,
         );
-        super::super::aggregate::order_by_best_passage(&mut grouping.documents);
+        super::super::aggregate::order_by_best_passage_scoped(&mut grouping.documents, None);
         let order: Vec<&str> = grouping
             .documents
             .iter()

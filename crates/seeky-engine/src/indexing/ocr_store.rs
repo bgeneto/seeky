@@ -92,6 +92,7 @@ impl OcrProvenanceStore for StoreOcrProvenance {
                 })
                 .collect(),
             replaced_pages: write.replaced_pages,
+            doc_context: write.doc_context,
         };
         self.store
             .writer()

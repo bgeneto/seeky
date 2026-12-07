@@ -19,7 +19,7 @@ pub mod length;
 
 pub use aggregate::{
     AggregateInput, DocumentLayerReport, DocumentSignal, PassageEvidence, RankingEvidence,
-    SignalMask, aggregate, order_by_best_passage,
+    SignalMask, aggregate, order_by_best_passage_scoped,
 };
 pub use dedupe::{
     CollapseOutcome, CollapseReason, CollapseReport, DedupeOutcome, DuplicateCluster,

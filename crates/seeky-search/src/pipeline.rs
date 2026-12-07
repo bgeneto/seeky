@@ -15,7 +15,7 @@ use crate::document::length as length_rule;
 use crate::document::{
     AggregateInput, Candidate, DocumentLayerReport, PassageEvidence, RankingEvidence,
     ScoredDocument, aggregate, collapse_documents, dedupe_passages, down_weight_boilerplate, group,
-    order_by_best_passage,
+    order_by_best_passage_scoped,
 };
 use crate::fuse;
 use crate::outcome::{self, HitSources, RankingOutcome, SearchResult};
@@ -1540,13 +1540,15 @@ fn run_reranked_stage(
             0,
         );
     } else if refine_allowed && ranking.rerank.enabled {
-        // ADR-0077: append hidden `doc_context` on passage 0 for cross-encoder
-        // scoring while leaving `context.text` verbatim for snippets.
+        // ADR-0077 / ADR-0081: prepend hidden `doc_context` on passage 0 for
+        // cross-encoder scoring so `token_budget` truncation never strips date
+        // context on long passages or OCR pages, while leaving `context.text`
+        // verbatim for snippets.
         let owned_texts: BTreeMap<i64, std::borrow::Cow<'_, str>> = survivors
             .iter()
             .map(|(context, _)| {
                 let text = match context.doc_context.as_deref().filter(|ctx| !ctx.is_empty()) {
-                    Some(ctx) => std::borrow::Cow::Owned(format!("{}\n{ctx}", context.text)),
+                    Some(ctx) => std::borrow::Cow::Owned(format!("{ctx}\n{}", context.text)),
                     None => std::borrow::Cow::Borrowed(context.text.as_str()),
                 };
                 (context.chunk_id, text)
@@ -1620,22 +1622,34 @@ fn run_reranked_stage(
                 }
             }
             // Reaggregate: the same aggregation contract and the same disabled
-            // signals, over the reranked passage evidence (R49). There is no
-            // second Document stage.
-            let mut reaggregation = crate::document::Grouping {
-                documents: pre_diversity.unwrap_or_default(),
-                dropped_by_cap,
-            };
-            for grouped in &mut reaggregation.documents {
+            // signals, strictly over the reranked document prefix `R` so raw
+            // cross-encoder logits are never compared against positive stage-1
+            // RRF scores of unreranked tail documents `U` or unscored sibling
+            // passages (ADR-0081, SPEC-0010-R49). There is no second Document
+            // stage.
+            let (mut reranked_docs, mut unreranked_docs): (Vec<_>, Vec<_>) = pre_diversity
+                .unwrap_or_default()
+                .into_iter()
+                .partition(|grouped| {
+                    grouped
+                        .candidates
+                        .iter()
+                        .any(|candidate| scores.contains_key(&candidate.passage.0))
+                });
+            for grouped in &mut reranked_docs {
                 for candidate in &mut grouped.candidates {
                     if let Some(value) = scores.get(&candidate.passage.0) {
                         candidate.score = f64::from(*value);
                     }
                 }
             }
+            let mut reaggregation = crate::document::Grouping {
+                documents: reranked_docs,
+                dropped_by_cap,
+            };
             retrieve::poll(cancel)?;
             let started = Instant::now();
-            let refreshed = aggregate_documents(
+            let refreshed = aggregate_documents_scoped(
                 &mut reaggregation,
                 &ranking.document,
                 &ranking.length,
@@ -1643,7 +1657,12 @@ fn run_reranked_stage(
                 &retrieval.rankings,
                 &survivors,
                 &depths,
+                reranked_passages.as_ref(),
             );
+            if !reaggregation.documents.is_empty() && !unreranked_docs.is_empty() {
+                stitch_reranked_and_tail_scores(&mut reaggregation.documents, &mut unreranked_docs);
+            }
+            reaggregation.documents.extend(unreranked_docs);
             let reaggregate_ns = retrieve::elapsed_ns(started);
             record_event(
                 &mut events,
@@ -2171,7 +2190,17 @@ fn collapse_to_document_hits(
             continue;
         };
         if let Some((context, _)) = by_passage.get(&best.passage.0) {
-            selected.push((context.clone(), best.score));
+            // ADR-0081 / SPEC-0010-R49: on the Reranked emission, emit the
+            // reaggregated `document.score` (prefix-isolated, band-stitched)
+            // instead of raw passage `best.score` so cross-encoder logits are
+            // never compared against unreranked tail RRF scores and document
+            // signals (`coverage`, `title`, `consensus`, `p_topk`) are honored.
+            let hit_score = if reranked_passages.is_some() {
+                document.score
+            } else {
+                best.score
+            };
+            selected.push((context.clone(), hit_score));
         }
     }
     selected.sort_by(|left, right| {
@@ -2661,8 +2690,24 @@ fn aggregate_documents(
     survivors: &[(ChunkContext, f64)],
     depths: &RankingCandidateDepths,
 ) -> Option<DocumentLayerReport> {
+    aggregate_documents_scoped(
+        grouping, config, length, analysis, rankings, survivors, depths, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn aggregate_documents_scoped(
+    grouping: &mut crate::document::Grouping,
+    config: &seeky_core::DocumentConfig,
+    length: &seeky_core::LengthConfig,
+    analysis: &QueryAnalysis,
+    rankings: &[retrieve::FusionRanking],
+    survivors: &[(ChunkContext, f64)],
+    depths: &RankingCandidateDepths,
+    scored_passages: Option<&HashSet<i64>>,
+) -> Option<DocumentLayerReport> {
     if !config.enabled {
-        order_by_best_passage(&mut grouping.documents);
+        order_by_best_passage_scoped(&mut grouping.documents, scored_passages);
         return None;
     }
     let content_terms: Vec<String> =
@@ -2725,8 +2770,52 @@ fn aggregate_documents(
             content_terms: &content_terms,
             rankings: &enabled_rankings,
             evidence: &evidence,
+            scored_passages,
         },
     ))
+}
+
+/// Stitch reaggregated reranked documents `R` strictly above unreranked tail
+/// documents `U` via monotonic affine band mapping (ADR-0081, SPEC-0010-R49).
+///
+/// Maps `R` into `[0.25, 1.0]` and `U` into `[0.01, 0.249]`, preserving exact
+/// internal order and relative score ratios of both groups while keeping all
+/// scores strictly positive and separated by at least `0.001` (matching
+/// `outcome::build_hits` 3-decimal rounding).
+fn stitch_reranked_and_tail_scores(
+    reranked: &mut [crate::document::DocumentGroup],
+    tail: &mut [crate::document::DocumentGroup],
+) {
+    const RERANK_FLOOR: f64 = 0.25;
+    const RERANK_CEIL: f64 = 1.0;
+    const TAIL_FLOOR: f64 = 0.01;
+    const TAIL_CEIL: f64 = 0.249;
+
+    affine_map_scores(reranked, RERANK_FLOOR, RERANK_CEIL, RERANK_CEIL);
+    affine_map_scores(tail, TAIL_FLOOR, TAIL_CEIL, TAIL_CEIL);
+}
+
+fn affine_map_scores(
+    documents: &mut [crate::document::DocumentGroup],
+    floor: f64,
+    ceil: f64,
+    equal_value: f64,
+) {
+    let mut min = f64::INFINITY;
+    let mut max = f64::NEG_INFINITY;
+    for document in documents.iter() {
+        min = min.min(document.score);
+        max = max.max(document.score);
+    }
+    let span = max - min;
+    let target_span = ceil - floor;
+    for document in documents.iter_mut() {
+        document.score = if span > 0.0 && span.is_finite() {
+            floor + target_span * ((document.score - min) / span)
+        } else {
+            equal_value
+        };
+    }
 }
 
 /// Whether a first-stage ranking was enabled in this pass (R3, R25).

@@ -30,12 +30,12 @@ pub const RANKING_CONFIG_VERSION: u32 = 2;
 /// instead (SPEC-0010 5.5).
 pub const RERANK_PAIR_FLOOR: usize = 10;
 
-/// Provisional budget of the reranked emission at the default depth, in
-/// milliseconds from query submission (S6; ADR-0027 decision 2).
+/// Budget of the reranked emission at the default depth, in milliseconds from
+/// query submission (S6; ADR-0027 decision 2, amended by ADR-0081).
 ///
 /// The remaining headroom of a pass is this value minus the time already
 /// spent; [`RerankConfig::latency_budget_ms`] overrides it when set.
-pub const S6_RERANK_BUDGET_MS: u64 = 1_500;
+pub const S6_RERANK_BUDGET_MS: u64 = 500;
 
 // ---------------------------------------------------------------------------
 // RankingConfig and its sub-configs (§4.2)
@@ -438,7 +438,7 @@ impl Default for RerankConfig {
             enabled: false,
             documents: 10,
             passages_per_document: 1,
-            token_budget: 192,
+            token_budget: 512,
             max_pairs: 10,
             micro_batch: 4,
             skip_margin: None,
@@ -1992,7 +1992,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "d65a09106850b0462b9d70a471592375dbf1415308ffe61c302fa6b7aef30db5";
+        "3e59bd157bf5aa3392dd1adc4bd9a9998a9016ac3dfdc6fe1e96210561a04f9c";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -2065,12 +2065,13 @@ mod tests {
         assert!(!config.rerank.enabled);
         assert_eq!(config.rerank.documents, 10);
         assert_eq!(config.rerank.passages_per_document, 1);
-        assert_eq!(config.rerank.token_budget, 192);
+        assert_eq!(config.rerank.token_budget, 512);
         assert_eq!(config.rerank.max_pairs, 10);
         assert_eq!(config.rerank.micro_batch, 4);
         assert_eq!(config.rerank.skip_margin, None);
         assert_eq!(config.rerank.cache_capacity, 1024);
         assert_eq!(config.rerank.latency_budget_ms, None);
+        assert_eq!(S6_RERANK_BUDGET_MS, 500);
         // R44: the configured depth keeps the ADR-0027 ten-pair floor.
         assert!(config.rerank.max_pairs >= RERANK_PAIR_FLOOR);
         assert!(config.rerank.documents * config.rerank.passages_per_document >= RERANK_PAIR_FLOOR);
@@ -2509,5 +2510,10 @@ mod tests {
                 RankingStage::Diversify
             ]
         );
+    }
+
+    #[test]
+    fn s6_rerank_budget_default_is_500ms() {
+        assert_eq!(S6_RERANK_BUDGET_MS, 500);
     }
 }
