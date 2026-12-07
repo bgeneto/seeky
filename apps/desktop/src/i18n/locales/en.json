@@ -599,6 +599,8 @@
   "settings.indexing.code.disable.body": "The code entries Seeky already indexed are removed from the search index. Your files on disk are not touched, and the entries are rebuilt if you turn this back on.",
   "settings.indexing.code.disable.cancel": "Keep indexing",
   "settings.indexing.code.disable.confirm": "Turn off and remove",
+  "settings.search.limit.label": "Maximum results per search",
+  "settings.search.limit.hint": "Applies to your next searches.",
   "settings.search.title": "Search options",
   "settings.search.reranking.label": "Progressive reranking",
   "settings.search.reranking.on": "On",

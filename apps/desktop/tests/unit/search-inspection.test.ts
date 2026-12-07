@@ -117,8 +117,13 @@ describe("search privacy (SPEC-0014 R30)", () => {
     }
     assert.deepEqual(
       [...keys].sort(),
-      ["seeky.ui.locale.v1", "seeky.ui.previewWidth.v1", "seeky.ui.theme.v1"],
-      "only the v1 §4.2 preference keys are stored",
+      [
+        "seeky.ui.locale.v1",
+        "seeky.ui.previewWidth.v1",
+        "seeky.ui.searchLimit.v1",
+        "seeky.ui.theme.v1",
+      ],
+      "only the §4.2 preference keys are stored",
     );
     for (const { file, text } of [
       ...(await sources(join(srcDir, "search"))),
@@ -127,7 +132,7 @@ describe("search privacy (SPEC-0014 R30)", () => {
       assert.equal(
         /localStorage|sessionStorage/.test(text),
         false,
-        `${file}: the search path keeps no state across restarts`,
+        `${file}: the search path does not access browser storage directly`,
       );
     }
   });

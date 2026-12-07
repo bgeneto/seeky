@@ -57,6 +57,8 @@ async function mountSettings(
       onPreference: () => undefined,
       themePreference: "system",
       onThemePreference: () => undefined,
+      searchLimit: 24,
+      onSearchLimitChange: () => undefined,
       probing: null,
       onChoosePolicy: () => undefined,
     }),

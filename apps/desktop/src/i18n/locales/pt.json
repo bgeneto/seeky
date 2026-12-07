@@ -599,6 +599,8 @@
   "settings.indexing.code.disable.body": "As entradas de código que o Seeky já indexou são removidas do índice de busca. Seus arquivos no disco não são alterados, e as entradas são recriadas se você reativar esta opção.",
   "settings.indexing.code.disable.cancel": "Continuar indexando",
   "settings.indexing.code.disable.confirm": "Desligar e remover",
+  "settings.search.limit.label": "Máximo de resultados por busca",
+  "settings.search.limit.hint": "Aplica-se às próximas buscas.",
   "settings.search.title": "Opções de busca",
   "settings.search.reranking.label": "Reordenação progressiva (reranking)",
   "settings.search.reranking.on": "Ligado",

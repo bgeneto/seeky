@@ -15,6 +15,7 @@ import type { MessageKey } from "../i18n/messages.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { Switch } from "../components/Switch.tsx";
+import { MAX_SEARCH_LIMIT, MIN_SEARCH_LIMIT } from "../search/resultLimit.ts";
 import type { ThemePreference } from "../theme/theme.ts";
 import { THEME_PREFERENCES } from "../theme/theme.ts";
 import type { HealthView } from "../indexing/status.ts";
@@ -63,6 +64,8 @@ export type SettingsViewProps = {
   onPreference(preference: LocalePreference): void;
   themePreference: ThemePreference;
   onThemePreference(preference: ThemePreference): void;
+  searchLimit: number;
+  onSearchLimitChange(limit: number): void;
   /** The policy the app is probing, or `null` (R43). */
   probing: string | null;
   /** The app calls `probe_backend`, so a new session uses the policy. */
@@ -180,6 +183,8 @@ function PreferencesView({
   onPreference,
   themePreference,
   onThemePreference,
+  searchLimit,
+  onSearchLimitChange,
   probing,
   onChoosePolicy,
   state,
@@ -550,6 +555,41 @@ function PreferencesView({
         {/* WP-4.8 / U5 (D-0177): opt-in progressive reranking (10x1). Off by default. */}
         <div className="setting-card">
           <h4 className="panel-heading">{t("settings.search.title")}</h4>
+          {/* SPEC-0014-R113: the cap applies when a new search starts. */}
+          <div className="setting-row">
+            <div className="setting-row-text">
+              <label
+                htmlFor="search-result-limit"
+                className="setting-row-label"
+              >
+                {t("settings.search.limit.label")}
+              </label>
+              <p id="search-result-limit-hint">
+                {t("settings.search.limit.hint")}
+              </p>
+            </div>
+            <div className="setting-range">
+              <input
+                id="search-result-limit"
+                type="range"
+                min={MIN_SEARCH_LIMIT}
+                max={MAX_SEARCH_LIMIT}
+                step={1}
+                value={searchLimit}
+                aria-describedby="search-result-limit-hint"
+                onChange={(event) =>
+                  onSearchLimitChange(event.currentTarget.valueAsNumber)
+                }
+              />
+              <output htmlFor="search-result-limit" aria-hidden="true">
+                {i18n.number(searchLimit)}
+              </output>
+              <span className="setting-range-bounds" aria-hidden="true">
+                <span>{i18n.number(MIN_SEARCH_LIMIT)}</span>
+                <span>{i18n.number(MAX_SEARCH_LIMIT)}</span>
+              </span>
+            </div>
+          </div>
           <div className="setting-row">
             <div className="setting-row-text">
               <div id="reranking-label" className="setting-row-label">

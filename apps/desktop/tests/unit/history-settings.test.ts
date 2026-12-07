@@ -42,6 +42,8 @@ async function mountSettings(options: { searchHistoryEnabled?: boolean } = {}) {
       onPreference: () => undefined,
       themePreference: "system",
       onThemePreference: () => undefined,
+      searchLimit: 24,
+      onSearchLimitChange: () => undefined,
       probing: null,
       onChoosePolicy: () => undefined,
     }),

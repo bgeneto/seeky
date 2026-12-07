@@ -1,5 +1,5 @@
-// Local UI preferences (SPEC-0014 §4.2): only small enums, in webview
-// localStorage, with an in-memory fallback when storage is unavailable.
+// Local UI preferences (SPEC-0014 §4.2), with an in-memory fallback when
+// webview localStorage is unavailable.
 
 export interface StorageLike {
   getItem(key: string): string | null;
