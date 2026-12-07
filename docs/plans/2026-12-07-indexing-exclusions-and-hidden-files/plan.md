@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S1.2: amend `docs/specs/SPEC-0007-indexing-pipeline.md` (add `SPEC-0007-R61`, §6.1 rows, changelog) and `docs/specs/SPEC-0008-document-extraction.md` (Appendix A v0.18: remove `vhd`, keep `vhdl`).
-- **Work in progress:** none.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
+- **Next:** S2.1: remove `vhd` from `SUPPORTED_EXTENSIONS` in `crates/seeky-core/src/extraction.rs` (keeping `vhdl`) and `CodeFamily::DashSqlPascal` in `crates/seeky-extract/src/formats/code.rs`, updating the Appendix A unit test.
+- **Work in progress:** none. Wave 1 (ADR-0078, SPEC-0007 v0.21, SPEC-0008 v0.18) is complete.
+- **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
   - Zero new dependencies: Windows hidden/system checks use `std::os::windows::fs::MetadataExt::file_attributes()` (`0x2 | 0x4`); macOS uses `std::os::darwin::fs::MetadataExt::st_flags()` (`UF_HIDDEN = 0x8000`); Linux/Unix uses dot-prefix (`name.starts_with('.')`).
   - Root paths themselves (`depth == 0`, or ancestors above `root`) MUST NOT be rejected by hidden/dot/name checks — only segments **below** the registered root are evaluated (for example, `TempDir` under `AppData\Local\Temp\.tmp...` must keep working).
@@ -103,7 +103,7 @@ This leaves five concrete gaps:
 ### Wave 1 — ADR and Spec Amendments
 
 - [x] S1.1 Write `docs/adr/0078-default-indexing-exclusions-and-hidden-files.md` and update `docs/adr/README.md`.
-- [ ] S1.2 Amend `docs/specs/SPEC-0007-indexing-pipeline.md` (add `SPEC-0007-R61`, align `R40`/`R52` notes, update §6.1 test table and changelog) and `docs/specs/SPEC-0008-document-extraction.md` (Appendix A v0.18: remove `vhd`, keep `vhdl`).
+- [x] S1.2 Amend `docs/specs/SPEC-0007-indexing-pipeline.md` (add `SPEC-0007-R61`, align `R40`/`R52` notes, update §6.1 test table and changelog) and `docs/specs/SPEC-0008-document-extraction.md` (Appendix A v0.18: remove `vhd`, keep `vhdl`).
 
 **Acceptance:** ADR-0078 is Accepted (maintainer or delegated review per ADR-0029), `SPEC-0007` and `SPEC-0008` are updated cleanly, and `python tools/plan-status/plan_status.py --check` passes.
 **Tests:** spec-test names declared in `SPEC-0007` §6.1 for `R61` (marked `Open` until Wave 2–3 land, then flipped to `Implemented` and checked by `python tools/spec-tests/spec_tests.py --check`).
@@ -191,3 +191,4 @@ This leaves five concrete gaps:
 
 - 2026-12-07 — agent — draft plan written (`docs/plans/2026-12-07-indexing-exclusions-and-hidden-files/plan.md`).
 - 2026-12-07 — antigravity — plan approved by maintainer; S1.1 done: wrote `docs/adr/0078-default-indexing-exclusions-and-hidden-files.md` and updated `docs/adr/README.md`. Next: S1.2 (SPEC-0007 and SPEC-0008 amendments).
+- 2026-12-07 — antigravity — S1.2 done: amended `SPEC-0007` (v0.21, added `SPEC-0007-R61` Open) and `SPEC-0008` (v0.18, removed `vhd` from Appendix A). Wave 1 complete. Next: S2.1.

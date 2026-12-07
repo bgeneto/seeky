@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.17 marks `R31` Implemented with its six named tests (Wave 3). v0.16 adds structured 5-family code extraction, expanded opt-in `Code` extensions (Appendix A/B), and `R31` code semantic distillation (ADR-0075, Open until Wave 3). v0.15 keeps the PoC `1200/200` window deployed until the chunking bake-off and smoke gate authorize the switch (ADR-0069); `structure-384-48` remains implemented and selectable, and `passages.heading_path` persists it when that profile is used. v0.14 selected `structure-384-48` as the target and recorded the heading path (ADR-0068); R25-R30 are Implemented. v0.13 moves R29's per-reason health breakdown into Settings › Advanced diagnostics (SPEC-0014-R36 v0.17, D-0220). v0.12 completes R29's health half for not-indexed files and makes OCR completion clear a stale partial row (D-0217) |
-| Version | 0.16 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.18 removes `vhd` from Appendix A `Code` extensions (keeping `vhdl`) to eliminate Windows Virtual Hard Disk collisions (ADR-0078). v0.17 marks `R31` Implemented with its six named tests (Wave 3). v0.16 adds structured 5-family code extraction, expanded opt-in `Code` extensions (Appendix A/B), and `R31` code semantic distillation (ADR-0075, Open until Wave 3). v0.15 keeps the PoC `1200/200` window deployed until the chunking bake-off and smoke gate authorize the switch (ADR-0069); `structure-384-48` remains implemented and selectable, and `passages.heading_path` persists it when that profile is used. v0.14 selected `structure-384-48` as the target and recorded the heading path (ADR-0068); R25-R30 are Implemented. v0.13 moves R29's per-reason health breakdown into Settings › Advanced diagnostics (SPEC-0014-R36 v0.17, D-0220). v0.12 completes R29's health half for not-indexed files and makes OCR completion clear a stale partial row (D-0217) |
+| Version | 0.18 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.4, WP-3.5, WP-3.9, WP-3.10 |
 | Crates touched | `seeky-extract` (extractors, normalization, language ID, chunker, OCR adapter contract), `seeky-core` (block, locator, chunk and error types), `seeky-store` (the `file_coverage` projection), `seeky-engine` (file classes, the code-indexing setting, pipeline integration), `seeky-desktop` (the partial label). **Not** `seeky-infer`: OCR transcription is WP-3.8/SPEC-0009's, and this spec only defines the value that wiring records. |
@@ -862,6 +862,7 @@ were confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.18 | 2026-12-07 | **ADR-0078 accepted (plan `2026-12-07-indexing-exclusions-and-hidden-files`, step S1.2).** Removes `vhd` from Appendix A's opt-in `Code` extensions to avoid colliding with Windows Virtual Hard Disk images; `vhdl` remains supported for VHDL source files. |
 | 0.17 | 2026-12-06 | **R31 implemented (plan `2026-12-06-code-extraction-and-semantic-distillation`, Wave 3).** Deterministic `distill_code_embedding_input` and `split_identifiers` in `seeky-extract`; the semantic lane embeds only comments/docstrings, declarations, and the in-document heading path, skips pure-body passages without marking the file partial, applies the passage-0 fallback for an uncommented file, and the backfill/coverage queries treat a completed code file as complete. `FileClass::Document` inputs and vectors are unchanged. |
 | 0.16 | 2026-12-06 | **ADR-0075 accepted (plan `2026-12-06-code-extraction-and-semantic-distillation`).** Expands Appendix A's opt-in `Code` extension list with common languages fitting the five lightweight lexical families (including `.m` with a first-line Objective-C vs MATLAB/Octave heuristic and `.mm`); updates Appendix B's `CodeText` row to emit `Heading{level}`, `Paragraph`, and `Code` blocks; adds `SPEC-0008-R31` (Open until Wave 3) for deterministic code semantic distillation with passage-0 fallback. `FileClass::Document` is unchanged. |
 | 0.15 | 2026-12-05 | **ADR-0069 accepted (plan `2026-12-05-sota-vector-and-storage-engine`).** The deployed default stays the PoC `poc-v1` 1,200/200 character window; `structure-384-48` remains implemented and selectable through `SEEKY_CHUNK_PROFILE`, with `passages.heading_path` persisted when that profile is used. The WP-1.8 smoke gate measured a 2.33-point nDCG@10 drop (concentrated in `filename_partial`) when the structure default was switched before S5.2, so the switch returns to the benchmark gate. §4.5 and Q6 follow. |
@@ -916,7 +917,7 @@ authoritative list; adding an entry is a spec change.
 | Document | `rss` `atom` `opml` `xlf` `xliff` `dita` `ditamap` `dbk` `fb2` | `Xml` |
 | Document | `geojson` `json5` `jsonc` `jsonld` | `Json` |
 | Document | `ndjson` | `Jsonl` |
-| Code | `c` `h` `cpp` `hpp` `cc` `cxx` `hh` `hxx` `cs` `java` `kt` `go` `rs` `py` `pyw` `js` `jsx` `mjs` `cjs` `ts` `tsx` `rb` `php` `pl` `lua` `r` `jl` `swift` `scala` `dart` `sh` `bash` `zsh` `fish` `ksh` `awk` `ps1` `psm1` `psd1` `bat` `cmd` `vbs` `sql` `f` `for` `f77` `f90` `f95` `f03` `f08` `f18` `asm` `s` `m` `mm` `cu` `cuh` `zig` `groovy` `proto` `v` `sv` `glsl` `hlsl` `wgsl` `ex` `exs` `nim` `cr` `cmake` `mk` `tf` `hcl` `nix` `graphql` `gql` `tcl` `hs` `ada` `adb` `ads` `vhd` `vhdl` `elm` `pas` `dpr` `erl` `hrl` `clj` `cljs` `cljc` `lisp` `scm` `el` | `CodeText` |
+| Code | `c` `h` `cpp` `hpp` `cc` `cxx` `hh` `hxx` `cs` `java` `kt` `go` `rs` `py` `pyw` `js` `jsx` `mjs` `cjs` `ts` `tsx` `rb` `php` `pl` `lua` `r` `jl` `swift` `scala` `dart` `sh` `bash` `zsh` `fish` `ksh` `awk` `ps1` `psm1` `psd1` `bat` `cmd` `vbs` `sql` `f` `for` `f77` `f90` `f95` `f03` `f08` `f18` `asm` `s` `m` `mm` `cu` `cuh` `zig` `groovy` `proto` `v` `sv` `glsl` `hlsl` `wgsl` `ex` `exs` `nim` `cr` `cmake` `mk` `tf` `hcl` `nix` `graphql` `gql` `tcl` `hs` `ada` `adb` `ads` `vhdl` `elm` `pas` `dpr` `erl` `hrl` `clj` `cljs` `cljc` `lisp` `scm` `el` | `CodeText` |
 
 Notes:
 
@@ -939,7 +940,9 @@ Notes:
 - `ods` and `odp` are out of v1 scope for the same reason (structure-aware ODF
   parsers are not selected yet). Adding them is an additive spec change.
 - A file with an extension outside this table is never enqueued (SPEC-0007-R40);
-  deleting the entry is how a type is retired.
+  deleting the entry is how a type is retired. `vhd` was retired in v0.18
+  (ADR-0078) because it collides with Windows Virtual Hard Disk images; `vhdl`
+  remains supported.
 
 ## Appendix B — Per-format blocks and locators (normative)
 
