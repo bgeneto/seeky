@@ -110,6 +110,8 @@ describe("global shortcut (SPEC-0014 R108, R109)", () => {
         onPreference: () => {},
         themePreference: "system",
         onThemePreference: () => {},
+        searchLimit: 24,
+        onSearchLimitChange: () => undefined,
         probing: null,
         onChoosePolicy: () => {},
       }),

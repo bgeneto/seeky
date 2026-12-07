@@ -2278,6 +2278,36 @@ body.resizing {
   line-height: 1.55;
 }
 
+.setting-range {
+  display: grid;
+  width: min(100%, 224px);
+  grid-template-columns: minmax(0, 1fr) 3ch;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 4px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.setting-range input {
+  width: 100%;
+  min-height: 28px;
+  margin: 0;
+  accent-color: var(--color-accent);
+}
+
+.setting-range output {
+  justify-self: end;
+}
+
+.setting-range-bounds {
+  grid-column: 1;
+  display: flex;
+  justify-content: space-between;
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
 /* The on/off switch: a pill track with a sliding thumb. */
 .switch {
   flex: none;

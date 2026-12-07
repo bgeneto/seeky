@@ -85,8 +85,9 @@ import {
   type SearchState,
 } from "./store.ts";
 
-/** Default hit limit of an interactive session (SPEC-0002 §10.4.6, 1..=50). */
-export const DEFAULT_SEARCH_LIMIT = 24;
+import { DEFAULT_SEARCH_LIMIT } from "./resultLimit.ts";
+
+export { DEFAULT_SEARCH_LIMIT } from "./resultLimit.ts";
 
 export type SearchControllerOptions = {
   limit?: number;

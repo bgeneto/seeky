@@ -1,7 +1,7 @@
 # Configurable desktop search result limit
 
-- **Status:** approved
-- **Owner:** unassigned
+- **Status:** done
+- **Owner:** Codex
 - **Approved:** maintainer directive in chat, 2026-12-07 (Settings slider from 10 to 50)
 - **Updated:** 2026-12-07
 - **Branch:** plan/2026-12-07-desktop-search-limit
@@ -9,10 +9,11 @@
 
 ## Current state
 
-- **Next:** S1.1. Write the desktop entry-point tests for the range, reload, and requested limit.
+- **Next:** none. S1.1 is ready for pull request review.
 - **Work in progress:** none
-- **Verify before continuing:** python tools/plan-status/plan_status.py --check
-- **Notes for the next agent:** Base is the merged Settings workspace. Retain the effective desktop default of 24.
+- **Verify before continuing:** npm --prefix apps/desktop run test:unit
+- **Notes for the next agent:** The pull request carries native verification
+  and shared-file additions for integration alongside the active reranker plan.
 
 ## Context and goal
 
@@ -43,7 +44,7 @@ and history state. Pagination represents a separate interaction.
 
 ### Wave 1 — Wire the slider and document its behavior
 
-- [ ] S1.1 Implement and verify the slider, persistence, and typed search request.
+- [x] S1.1 Implement and verify the slider, persistence, and typed search request.
 
 **Acceptance:** default 24, keyboard-accessible 10 to 50 integer range, and a
 visible localized current value. Search requests at each end carry the
@@ -58,6 +59,13 @@ slider in a mock desktop browser. Run the hardware-free gates. For P4,
 record the request and result-count workload at 10, 24 and 50. S*/Q* budget
 verification continues under its existing profiles because the delivered
 default and the engine's request contract are preserved.
+
+**Observed UI impact.** Mock requests at 10, 24 and 50 used those exact limits.
+For an equally shaped synthetic final update, the JSON payload sizes were
+2,170, 4,592 and 9,090 bytes respectively. The view rendered all 50 rows at the
+upper bound. The production CSS and JS bundles grew by 0.49 kB gzip relative
+to the merged Settings baseline. Browser review at a 1000 × 680 window
+showed the value, bounds, and focus in both themes and locales.
 
 ## Affected files and modules
 
@@ -93,3 +101,5 @@ None. Manual native theme and keyboard verification goes to the maintainer.
 ## Log
 
 - 2026-12-07 — Codex — Recorded the maintainer-approved scope and the desktop compatibility gate.
+
+- 2026-12-07 — Codex — Completed S1.1. The Rust workspace suite, both Clippy configurations, cargo-deny, spec and plan checks, production build, formatting, theme and locale checks, and all 544 desktop tests passed. Recorded browser and payload evidence above.

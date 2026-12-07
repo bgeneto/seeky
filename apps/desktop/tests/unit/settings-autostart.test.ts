@@ -32,6 +32,8 @@ describe("start at login (SPEC-0014 R110)", () => {
         onPreference: () => {},
         themePreference: "system",
         onThemePreference: () => {},
+        searchLimit: 24,
+        onSearchLimitChange: () => undefined,
         probing: null,
         onChoosePolicy: () => {},
       }),

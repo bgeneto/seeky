@@ -2,12 +2,12 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged; v0.10 file-type badge and OS icon addendum R87–R92 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.11 readable provider diagnostics addendum R93–R97 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.12 scoped refusals addendum R98–R100 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.13 R32 amendment Accepted (maintainer direction, 2026-12-03, ADR-0029, D-0205); v0.14 R35 amendment Accepted (maintainer direction, 2026-12-03, ADR-0029, D-0211); v0.15 R32/R36 amendment Accepted (maintainer direction, 2026-12-03, ADR-0029, D-0217); v0.16 R35 amendment Accepted (maintainer direction, 2026-12-03, ADR-0029, D-0218); v0.17 R36 amendment Accepted (maintainer direction, 2026-12-04, ADR-0029, D-0220); v0.18 status bar and lane activity (R101–R102) Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029); v0.21 adds R105-R107 per [ADR-0073](../adr/0073-first-run-webgpu-and-onboarding-calibration.md) decisions 5-10 (the onboarding `calibrate` step between download and folder, Advanced Diagnostics that re-reads routing on every action that can change it and on expansion, and a same-query live-search upgrade that waits for `Refined` and never regresses to `Instant`) with plan `2026-12-06-performance-auto-storage-and-bench-hardening`, all `Implemented`); v0.24 Settings destinations accepted (maintainer direction, 2026-12-07, ADR-0029) |
-| Version | 0.24 (Settings destinations, R112). Prior revisions are recorded in §8. |
+| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged; v0.10 file-type badge and OS icon addendum R87–R92 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.11 readable provider diagnostics addendum R93–R97 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.12 scoped refusals addendum R98–R100 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.13 R32 amendment Accepted (maintainer direction, 2026-12-03, ADR-0029, D-0205); v0.14 R35 amendment Accepted (maintainer direction, 2026-12-03, ADR-0029, D-0211); v0.15 R32/R36 amendment Accepted (maintainer direction, 2026-12-03, ADR-0029, D-0217); v0.16 R35 amendment Accepted (maintainer direction, 2026-12-03, ADR-0029, D-0218); v0.17 R36 amendment Accepted (maintainer direction, 2026-12-04, ADR-0029, D-0220); v0.18 status bar and lane activity (R101–R102) Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029); v0.21 adds R105-R107 per [ADR-0073](../adr/0073-first-run-webgpu-and-onboarding-calibration.md) decisions 5-10 (the onboarding `calibrate` step between download and folder, Advanced Diagnostics that re-reads routing on every action that can change it and on expansion, and a same-query live-search upgrade that waits for `Refined` and never regresses to `Instant`) with plan `2026-12-06-performance-auto-storage-and-bench-hardening`, all `Implemented`); v0.24 Settings destinations accepted (maintainer direction, 2026-12-07, ADR-0029); v0.25 desktop search result limit accepted (maintainer direction, 2026-12-07, ADR-0082) |
+| Version | 0.25 (desktop search result limit, R113). Prior revisions are recorded in §8. |
 | Owner | Maintainer (v0.7 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md); v0.5/v0.6 drafts written the same way) |
 | Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.12 (WebGPU pack in Settings); WP-7.13 (file-type badge and OS icons); WP-7.14 (readable provider diagnostics); WP-5.12 desktop half (scoped refusals) |
 | Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file). v0.6 adds six shell commands that project SPEC-0002 §11 and does not implement storage. v0.10 adds one shell-owned command, `get_file_type_icon`, that calls the OS file-type icon service by extension only. No engine crate is edited by this spec; v0.12 consumes SPEC-0012 v0.9's schema-2 diagnostics. |
-| Governing docs | [vision](../product/vision.md) §2 P1–P8, §4, §5.2–§5.3, §6; [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0029](../adr/0029-autonomous-agent-operation.md); [ADR-0045](../adr/0045-local-search-history.md); [ADR-0080](../adr/0080-search-history-deduplication.md); [ADR-0053](../adr/0053-webgpu-replaces-cuda.md); [architecture overview](../architecture/overview.md) §3, §6; [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4, §5.4, §9.4.3–§9.4.5, §10 (v2), §11 (search history); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.4–§4.5; [SPEC-0011](SPEC-0011-snippet-engine.md) §4.1, §5.5; [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) v0.6 §4.2–§4.3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) v0.8 §4.3–§4.5; [SPEC-0008](SPEC-0008-document-extraction.md) §4 (locators, code-indexing setting) |
+| Governing docs | [vision](../product/vision.md) §2 P1–P8, §4, §5.2–§5.3, §6; [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0029](../adr/0029-autonomous-agent-operation.md); [ADR-0045](../adr/0045-local-search-history.md); [ADR-0080](../adr/0080-search-history-deduplication.md); [ADR-0082](../adr/0082-desktop-search-result-limit.md); [ADR-0053](../adr/0053-webgpu-replaces-cuda.md); [architecture overview](../architecture/overview.md) §3, §6; [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4, §5.4, §9.4.3–§9.4.5, §10 (v2), §11 (search history); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.4–§4.5; [SPEC-0011](SPEC-0011-snippet-engine.md) §4.1, §5.5; [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) v0.6 §4.2–§4.3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) v0.8 §4.3–§4.5; [SPEC-0008](SPEC-0008-document-extraction.md) §4 (locators, code-indexing setting) |
 | Benchmark gates | None locked and none claimed. No retrieval, indexing, inference, provisioning, or asset-size behavior changes. v2 records UI-side timings as diagnostics for its own report (§6.2); it claims no S*/I*/R*/D*/O*/V*/Q* row |
 
 > **Accepted (v0.7, maintainer direction, 2026-11-30, ADR-0029).** Written to
@@ -497,6 +497,12 @@ webview capability permission.
 |---|---|---|---|
 | SPEC-0014-R112 | The main navigation shall expose Search, Local Files, and Settings. Settings shall use a visible secondary navigation for Preferences, Diagnostics, and About in en and pt. Opening Settings from the main navigation or tray shall open Preferences. Changing the page shall identify the active destination and restart its scroll at the top with focus on its title. Preferences shall group controls under Application, Search and indexing, and Performance. Diagnostics shall expose the redacted support actions from SPEC-0017-R6/R15 and gate detailed tables behind explicit navigation and disclosure. About shall present the app version, privacy statement, and Third-party notices disclosure. | unit `settings_navigation_keeps_primary_destinations_and_resets_to_preferences`; unit `folders_index_health_links_to_diagnostic_details`; unit `about_section_shows_app_version_in_both_locales` | Implemented (v0.24) |
 
+### 3.12 Desktop search result limit (v0.25)
+
+| ID | Requirement | Acceptance test | Status |
+|---|---|---|---|
+| SPEC-0014-R113 | Settings › Preferences › Search and indexing shall expose a native keyboard-operable range with a visible current maximum in en and pt. Its permitted values are integers 10 through 50 inclusive, in steps of one. The desktop shall save the value locally as a decimal integer using the preference store in §4.2 and use 24 if the saved value is missing or invalid. Changing the value shall update the preference without starting a search. Every subsequent desktop search session shall send the selected value as its existing `start_search` limit. The engine may return fewer matches. | unit `desktop_search_limit_defaults_to_24`; unit `desktop_search_limit_is_saved_and_applied_to_new_searches`; unit `desktop_search_limit_recovers_from_invalid_storage`; unit `desktop_search_limit_is_localized_in_portuguese` | Implemented (ADR-0082) |
+
 ## 4. Interfaces
 
 ### 4.1 Catalog files, keys, and messages
@@ -597,11 +603,12 @@ The persisted webview keys and values are:
 | `seeky.ui.locale.v1` | `system`, `en`, `pt` | `system` |
 | `seeky.ui.theme.v1` | `system`, `light`, `dark` | `system` |
 | `seeky.ui.previewWidth.v1` | Integer CSS pixels (R17) | `420`; clamped to §5.5 at use |
+| `seeky.ui.searchLimit.v1` | Decimal integer from 10 to 50 (R113) | `24` |
 
-Only these enums are stored, in webview `localStorage`; no locale/theme IPC
-payload, engine database migration, account, telemetry, or remote preference is
-introduced. Storage reads/writes are wrapped so denied or unavailable storage
-falls back to in-memory preferences for the session.
+The desktop stores these view preferences in webview `localStorage`. The
+preference store keeps its current value in memory for the session when storage
+is unavailable. Search sends the result limit using the existing session
+request. Locale and theme are local to the shell.
 
 The catalog locale and the formatting locale are deliberately separate:
 
@@ -2524,6 +2531,7 @@ license note in that PR. A PR that needs anything else stops and reports (§4.8)
 | `folders_index_health_links_to_diagnostic_details`, `health_reasons_are_localized_in_diagnostics` | UI, mocked IPC | R36, R112 |
 | `speed_test_uses_compact_result_and_opens_provider_details`, `advanced_diagnostics_renders_all_four_roles_and_multi_gpu_list` | UI, mocked IPC | R103, R104 |
 | `advanced_diagnostics_are_behind_a_disclosure`, `diagnostic_paths_are_truncated_by_default` | UI, mocked IPC | R42 |
+| `desktop_search_limit_defaults_to_24` + `desktop_search_limit_is_saved_and_applied_to_new_searches` + `desktop_search_limit_recovers_from_invalid_storage` + `desktop_search_limit_is_localized_in_portuguese` | UI, mocked IPC | R113 |
 
 ### 6.2 Benchmark gates
 
@@ -2585,7 +2593,7 @@ v2 adds:
   component (R54).
 - `tauri.conf.json` sets a strict CSP (R57) and the capability file still lists
   only the v1 §4.5 permissions (R18, R52).
-- No `localStorage` key beyond v1 §4.2's three; no `fetch`, `XMLHttpRequest`,
+- View preferences use the local store described in §4.2. No `fetch`, `XMLHttpRequest`,
   `WebSocket`, or `sendBeacon` call exists in `apps/desktop/src` (R30, P3).
 - `npm run i18n:check`, `npm run theme:check`, `npm run test:unit`,
   `npm run build`, and `npm run format:check` pass from `apps/desktop`; the
@@ -2791,6 +2799,7 @@ Nothing here blocks acceptance; each row picks the conservative option.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.25 | 2026-12-07 | R113 and ADR-0082 add the desktop limit slider from 10 through 50, with the existing default of 24 and a local preference. |
 | 0.24 | 2026-12-07 | Settings opens to Preferences and adds Diagnostics and About destinations (R112). Index and speed results link to their diagnostics groups. R36, R42, R45, R47, R103, R104, and R106 specify the new locations. |
 | 0.23 | 2026-12-07 | **Accepted (maintainer directive, 2026-12-07), plan `2026-12-07-search-history-dedup`, [ADR-0080](../adr/0080-search-history-deduplication.md).** Amends R74 and §5.14 so replaying a history entry still calls `record_search` on admission while the engine deduplicates `(query, canonical filters)` and promotes the refreshed entry to the top (SPEC-0002 R53). Desktop IPC, commit triggers (R75), and plain one-row-per-entry rendering (R72) are unchanged. |
 | 0.22 | 2026-12-06 | **Accepted (maintainer directive, 2026-12-06), plan `2026-12-06-global-shortcut-and-autostart`, [ADR-0076](../adr/0076-global-shortcut-and-autostart.md).** Adds §3.10 and R108–R111: configurable global shortcut activation (default `Alt+Space`, always show-and-focus search, atomic `shell-settings.json`, rollback on failure, Wayland guidance) and opt-in start-at-login (`--autostart` launching minimized in the system tray on Windows and Linux) via five narrow shell commands (`get_global_shortcut`, `set_global_shortcut`, `get_autostart`, `set_autostart`, `get_started_hidden`) and `shortcut-focus-search`. Additive; R1–R107, `capabilities/default.json`, CSP, and `seeky-engine` are unchanged. |

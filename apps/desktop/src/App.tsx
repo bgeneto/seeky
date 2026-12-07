@@ -60,6 +60,7 @@ import {
 import { createFileIconStore } from "./search/fileIcons.ts";
 import type { LiveInputKind } from "./search/liveSubmit.ts";
 import { SearchView } from "./search/SearchView.tsx";
+import { parseSearchLimit, SEARCH_LIMIT_KEY } from "./search/resultLimit.ts";
 import { isSearching } from "./search/store.ts";
 import { useSearchState } from "./search/useSearchState.ts";
 import { createSettingsController } from "./settings/controller.ts";
@@ -171,10 +172,29 @@ function App({ api }: { api: DesktopApi }) {
   );
   const [rerankBusy, setRerankBusy] = useState(false);
 
+  // R113: keep the limit available to the existing controller on each request.
+  const searchLimitStore = useMemo(
+    () => createPreferenceStore(browserStorage),
+    [],
+  );
+  const [searchLimit, setSearchLimit] = useState(() =>
+    parseSearchLimit(searchLimitStore.read(SEARCH_LIMIT_KEY)),
+  );
+  const searchLimitRef = useRef(searchLimit);
+
+  function changeSearchLimit(limit: number) {
+    searchLimitRef.current = limit;
+    setSearchLimit(limit);
+    searchLimitStore.write(SEARCH_LIMIT_KEY, String(limit));
+  }
+
   // The search view runs over the injected typed client (SPEC-0014-R18-R30).
   const searchController = useMemo(
     () =>
       createSearchController(api, {
+        get limit() {
+          return searchLimitRef.current;
+        },
         isRerankEnabled: () =>
           settingsController.getState().rerankingEnabled === true,
       }),
@@ -961,6 +981,8 @@ function App({ api }: { api: DesktopApi }) {
                 onPreference={setPreference}
                 themePreference={theme.preference}
                 onThemePreference={theme.setPreference}
+                searchLimit={searchLimit}
+                onSearchLimitChange={changeSearchLimit}
                 probing={probing}
                 onChoosePolicy={(policy) => chooseBackend(policy)}
                 onRefreshStatus={() => void indexingController.refresh()}
