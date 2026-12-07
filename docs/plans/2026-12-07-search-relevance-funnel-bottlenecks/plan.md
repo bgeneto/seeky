@@ -1,183 +1,398 @@
-# Search Relevance Funnel Bottlenecks — Identifier, Cross-Language/Mixed, and Filename Scoring
+# Search Relevance Funnel Bottlenecks — Identifier, Cross-Language, and Filename Scoring
 
-- **Status:** approved
-- **Owner:** unassigned
-- **Approved:** maintainer, 2026-12-07
+- **Status:** draft
+- **Owner:** llm:claude-opus-5-5
+- **Approved:**
 - **Updated:** 2026-12-07
 - **Branch:** `plan/search-relevance-funnel-bottlenecks`
-- **Records:** `ADR-0083` (proposed; supersedes `ADR-0054` class-weight table, amends `ADR-0081` if `rerank.documents` changes, updates `ADR-0031` filename default path), `SPEC-0006` (R23), `SPEC-0010` (R15, R42, R43, R49, §5.2)
+- **Records:** `ADR-0083` (proposed; supersedes `ADR-0031` decision 2 for the progressive default's filename ordering; supersedes the `ADR-0054` Identifier and Conceptual class-weight rows only if a sweep is adopted; amends `ADR-0081` only if the rerank depth or the non-reranked emission order is adopted), `SPEC-0006` (R23, R45 amended; new R57), `SPEC-0010` (R15 clarified, R42 stale default text corrected; new R70; R24, R25, R44, R49 only if the matching optional arm is adopted)
 
 ## Current state
 
-- **Next:** Ready to start: claim `S1.1` on branch `plan/search-relevance-funnel-bottlenecks` and author `docs/adr/0083-relevance-funnel-identifier-mixed-and-filename-scoring.md`.
+- **Next:** Re-approval. This re-draft (D3–D8) changes scope, step order, gates, and public contracts after the 2026-12-07 review, so it goes back through review (AGENTS.md §4.3 step 5) before any step is claimed. Once approved: claim `S1.3` (baseline re-measurement) on this branch.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-search -p seeky-store && python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
+- **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
-  - Never tune on or evaluate against the sealed `test` split (`ADR-0047`); all sweeps use `sdc-v3` `dev` (168 queries, 8,950 docs / 8,344 chunks), `sdc-smoke-v1` `dev` (40 queries), and `sdc-context-dev`.
-  - Baseline on `main` (`10a2d20`) with `hs-rerank-1` (`10×1`, `token_budget = 512`, `10:1` post-rerank `Reaggregate`, `S6 = 500 ms`): overall `sdc-v3` dev nDCG@10 = `54.87`, MRR@10 = `61.34` (`exact_identifier = 76.53`, `filename_partial = 21.15`, `cross_language = 35.07`, `conceptual = 49.89`, `exploratory = 58.68`, `known_item = 72.95`, `needle_in_haystack = 57.61`).
-  - Any change to `RankingConfig::default()` updates `DEFAULT_CONFIG_HASH` in `crates/seeky-core/src/ranking.rs` and requires `smoke-rebaseline: ADR-0083` in the PR body plus the `smoke-rebaseline` label (`.github/workflows/smoke-gate.yml`).
+  - Execution order is the wave order below. Step ids keep the values first written (D6), so Wave 2 holds `S4.x`, Wave 3 holds `S2.x`, and Wave 4 holds `S3.x`.
+  - `RerankConfig.max_pairs` (10) caps `select_pairs` (`crates/seeky-search/src/rerank.rs:53`, SPEC-0010-R44): a depth sweep moves `documents` and `max_pairs` together, or it is a no-op.
+  - Reranking is opt-in (`RerankConfig::default().enabled = false`, D-0177). The no-rerank arm is the shipped default and the primary endpoint (D7).
+  - The v1 API (`Engine::search` / `search_with` → `search_first_stage` → `baseline_config`) shares the `sql-filename` backend and `lexical_query_for` with the progressive path. Every new behavior is a ranking-config mode that `baseline_config` keeps at the as-built value (D4), so the SPEC-0002 goldens and the PoC baseline do not move.
+  - SQLite's built-in `lower()` folds ASCII only (rusqlite `bundled`, no ICU): `lower('PRESTAÇÃO') = 'prestaÇÃo'`. Fold in Rust, never in SQL.
+  - New spec rows start as `Specified (ADR-0083)` and flip to `Implemented` in the commit that adds their named tests: `spec_tests.py --check` enforces test names only on `Implemented` rows.
+  - Never read or tune on `test` (ADR-0047). The tuning set is `sdc-v3` dev; the confirmation sets are never tuned on (D7).
+  - The baseline numbers in Context are provisional (from the `10a2d20` commit message, rerank arm); `S1.3` replaces them with a committed report.
+  - `seeky-bench --config` accepts a schema-2 `ranking` object, so every arm is a ranking-config JSON; new config fields need serde defaults so committed bench configs keep loading.
 
 ## Context and goal
 
-Following the `ADR-0081` rerank reaggregation fix and commit `10a2d20` (parentheses plain-group fix + `Refined`-aligned rerank candidate selection), a Staff Search Relevance recall-funnel and per-query failure audit on `sdc-v3` `dev` (168 default-configuration queries, 8,950 documents) identified **three structural retrieval and ranking bottlenecks** that account for the majority of remaining preventable relevance loss:
+After ADR-0081 and commit `10a2d20`, a recall-funnel and per-query audit of `sdc-v3` dev (168 default-configuration queries; `code_search` excluded) found three bottlenecks. A review of the first draft on 2026-12-07 corrected several of its premises. Every fact below was checked against the code, the bundled SQLite, or the real analyzer (`seeky_search::analyze` with the default `QueryConfig`).
 
-1. **`exact_identifier` (`nDCG@10 = 76.53`, `Hit@1 = 62.9%` vs `Hit@10 = 85.7%`, 13/35 queries not Hit@1):**
-   - **Bug A — Hard `AND` on optional context words (`crates/seeky-search/src/query/mod.rs:273-275`):** `lexical_query_for` joins non-identifier context terms (`optional`) with the required identifier group using `({optional}) AND ({exact})`. Queries such as `numéro <UUID>`, `Nummer <UUID>`, or `αριθμός <UUID>` return **0 FTS5 hits** whenever the document uses a different label (e.g., `"ID:"` or `"UUID:"`), even though `"<UUID>"` alone matches the single ground-truth document uniquely (4/13 misses are total misses from this bug).
-   - **Bug B — `Identifier` RRF weight inversion (`ADR-0054`, `crates/seeky-core/src/ranking.rs`):** `QueryClass::Identifier` uses `dense = 1.0, lexical = 1.0, filename = 0.1` (`k = 60`). Any document at `dense #1 + filename #1` accumulates `1.1 / 61 = 0.01803`, strictly outranking the **only** exact lexical identifier match (`1.0 / 61 = 0.01639`) whenever the exact match falls outside dense top-K. This caused 8/13 `exact_identifier` misses (e.g., `CT-2020-*` and `CT-2019-*` codes pushed to rank #2–#3 behind a generic contract matching the year).
+**Provisional baseline** (`10a2d20`, rerank-512 arm, taken from the commit message; no report was committed): nDCG@10 `54.87`, MRR@10 `61.34`; `exact_identifier 76.53`, `filename_partial 21.15`, `cross_language 35.07`, `conceptual 49.89`, `exploratory 58.68`, `known_item 72.95`, `needle_in_haystack 57.61`. No-rerank arm before `10a2d20`: overall `53.39`, `cross_language 30.09` (`docs/benchmarks/results/2026-12-07-rerank-reagg-token-budget/report.md` §5). `S1.3` re-measures both arms.
 
-2. **`cross_language` & `Mixed` stuck in ranks #11–#20 (`nDCG@10 = 35.07`, `Hit@10 = 61.5%` → `Hit@20 = 84.6%` → `Hit@50 = 92.3%`):**
-   - Short 2–3 term topical and cross-lingual queries (e.g., `"contract terms confidentiality"`, `"indoor air quality study"`) fall below `conceptual_min_terms = 4` (`crates/seeky-search/src/query/classify.rs:120`) into `QueryClass::Mixed`, which has equal weights `dense = 1.0, lexical = 1.0, filename = 1.0`. Because `lexical + filename` (`2.0`) outvotes single-channel `dense` (`1.0`), cross-lingual dense matches land at ranks #11–#20.
-   - `RerankConfig::default().documents = 10` never evaluates ranks #11–#20, even though CPU-only `hs-rerank-1` at `10×1, token_budget = 512` measured `7.48 ms` warm p95 / `123.73 ms` p99 / `162.39 ms` uncached max — leaving ~338 ms of headroom under `S6 = 500 ms` (`ADR-0081`).
+**Query classes of the default-configuration dev queries** (real analyzer):
 
-3. **`filename_partial` (`nDCG@10 = 21.15`, 7/11 queries not Hit@1, 3 total misses):**
-   - As documented in `ADR-0031`, the as-built `sql-filename` backend (`crates/seeky-store/src/db.rs:1187-1252`) executes an ASCII-only `instr(lower(f.title), term) OR instr(lower(f.path), term)` `OR`-disjunction over all 2+ char terms and orders results purely by `f.modified DESC, f.title, p.id`.
-   - Any file sharing a single common word (`contrato`, `acordo`, `service`) with a newer or lexicographically earlier `modified` timestamp crowds out the exact filename match before the `cap` limit, and diacritics (`cópia`, `idêntica`, `prestação`) are not folded.
+| Set | Mixed | Identifier | Conceptual | Navigational |
+|---|---:|---:|---:|---:|
+| `sdc-v3` dev (168) | 1 | 105 | 33 | 29 |
+| `sdc-smoke-v1` dev (40) | 0 | 5 | 25 | 10 |
+| `sdc-context-dev` (48) | 0 | 1 | 47 | 0 |
 
-**Goal:** Eliminate all three bottlenecks with principled, zero-new-dependency, hardware-free-tested fixes backed by a CPU-only `seeky-bench` bake-off on `sdc-v3` `dev` and `sdc-smoke-v1` `dev`, achieving statistically significant gains on `exact_identifier`, `cross_language`, `filename_partial`, and overall weighted nDCG@10 / MRR@10 while keeping `S1` (Instant) and `S6 <= 500 ms` (Rerank) budgets green on CPU.
+### 1. `exact_identifier` (35 queries; Hit@1 22/35, Hit@10 30/35)
+
+- **Bug A — context words are a hard `AND` filter** (`crates/seeky-search/src/query/mod.rs:273-275`): `({optional}) AND ({exact})` returns no lexical hit when the document labels the identifier with a different word. Seven dev queries carry a non-English label (`αριθμός` ×2, `Nummer` ×2, `número` ×2, `numéro` ×1).
+- **Bug B — Identifier RRF weights** (`dense 1.0, lexical 1.0, filename 0.1`, ADR-0054): a passage at dense #1 and filename #1 scores `1.1/61` and outranks a lexical-only exact match at `1.0/61` when the exact match is outside the dense top 200. This arithmetic decides what the user sees: the Identifier class stops at Hybrid and never reranks, and the Hybrid emission orders documents by their best fused passage score (`crates/seeky-search/src/pipeline.rs:2229-2245`), not by the document-layer score.
+- **Short identifiers lose their prefix:** `E-3123` analyzes to the single key `3123`, because `lexical_keys` drops one-character segments. Four dev queries (`E-3123`, `E-1139`, `E-1241`, `E-2805`).
+- **Blast radius:** the Identifier class is 105 of 168 queries, and 77 of them carry context words (`exact_identifier` 7, `known_item` 39, `needle_in_haystack` 31). Any change to the identifier clause or the Identifier weights moves `known_item` and `needle` as much as `exact_identifier`.
+
+### 2. `cross_language` (13 queries; rerank arm Hit@10 8/13 → Hit@20 11/13 → Hit@50 12/13)
+
+- The first draft attributed the loss to the `Mixed` class. In fact 12 of the 13 queries are `Conceptual` (`dense 3.0, lexical 1.0, filename 0.1`); only "contract terms confidentiality" is `Mixed`. Across the three dev sets, 1 of 256 default-configuration queries is `Mixed`, so the `Mixed` row and `conceptual_min_terms` cannot be measured with the current data.
+- **Default path (no rerank):** the visible order is the best fused passage score, so the lever is the Conceptual row's lexical weight. A same-language noise passage at lexical #1 and dense #20 (`1/61 + 3/80 = 0.0539`) outranks a cross-lingual passage at dense #1 (`3/61 = 0.0492`).
+- **Opt-in rerank path:** relevant documents at fused ranks 11–20 are never scored. `select_pairs` takes `rerank.documents` (10) documents and truncates at `rerank.max_pairs` (10), and SPEC-0010-R44 forbids exceeding `max_pairs`.
+
+### 3. `filename_partial` (11 queries; each query is a file's own name, e.g. `Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf`)
+
+The `sql-filename` backend (`crates/seeky-store/src/db.rs:1187-1252`):
+
+- matches `instr(lower(f.title), term) OR instr(lower(f.path), term)` for every term of two or more characters. This is substring matching, not token matching: `31` matches `131`, `231`, and `310`, and `de` or `ao` match almost every name;
+- uses SQLite's ASCII-only `lower()`, so an upper-case accented name never matches (`lower('PRESTAÇÃO') = 'prestaÇÃo'`), and it does not fold diacritics (`relatorio` misses `Relatório`);
+- matches the absolute path, so `users`, `documents`, the user's name, and the benchmark checkout path match every file. The golden harness depends on a synthetic `Documents` component (`crates/seeky-engine/tests/common/mod.rs:341`), and ADR-0031 records the resulting cross-machine drift (D-0006). `files.rel_path` already holds the root-relative path;
+- orders by `modified DESC, title, p.id` and keeps 40 files, so the named file is crowded out by newer files that share one common term.
+
+The same backend serves the frozen v1 API (`Engine::search` → `search_first_stage` → `baseline_config`, `crates/seeky-search/src/pipeline.rs:106`). SPEC-0010-R1 and SPEC-0006-R23 pin that path and its goldens.
+
+**Goal:** fix the three bottlenecks with no new dependency and no schema migration, decided by pre-registered gates on `sdc-v3` dev and confirmed on held-out sets. Done means: the progressive default improves overall weighted nDCG@10 in the no-rerank arm, with Q2 holding; `S1 ≤ 30 ms` p95 holds on T1-emulated CPU with the filename channel at 100k files; and the v1 path, its goldens, and the PoC baseline are unchanged.
 
 ## Scope and non-scope
 
 - **In scope:**
-  - Fixing `lexical_query_for` so non-identifier context words around an identifier are never a hard `AND` filter (`crates/seeky-search/src/query/mod.rs`).
-  - Re-tuning `QueryClass::Identifier` and `QueryClass::Mixed` fusion weights (and evaluating `conceptual_min_terms` `3` vs `4`) via `seeky-bench` on `dev` splits (`crates/seeky-core/src/ranking.rs`).
-  - Benchmarking `RerankConfig.documents ∈ {10, 15, 20}` at `token_budget = 512` on CPU against `S6 <= 500 ms` and adopting the winning depth only if quality improves outside the 95% CI without breaching `S6`.
-  - Replacing recency-only `sql-filename` ranking with a diacritic-folding, token-coverage and title-weighted filename scorer (keeping the PoC `modified DESC, title, p.id` deterministic tie-break), benchmarked head-to-head against `trigram-filename` (`crates/seeky-store/src/filename_challenger.rs`) on `sdc-s` (8,950 docs).
-  - Authoring `ADR-0083`, amending `SPEC-0006` and `SPEC-0010`, updating `DEFAULT_CONFIG_HASH`, committing the benchmark report, and handling the WP-1.8 `smoke-rebaseline` PR.
+  - A `Scored` mode of `sql-filename`. It folds Unicode case and Latin diacritics in Rust with one shared fold function, matches at token boundaries (numeric tokens exactly), weights term coverage by IDF, ranks the title above the root-relative path, adds full-stem and extension bonuses, and keeps the PoC tie-break. A ranking-config mode selects it, and `baseline_config` keeps `Poc`.
+  - Identifier lexical clause modes in which context words never filter. Measured arms: identifier only (`Dropped`), and identifier `AND` (context `OR` identifier) (`Scored`). Identifiers with one-character segments become an FTS5 phrase. `baseline_config` keeps the as-built clause.
+  - The Identifier class weights, swept after the scored filename lands.
+  - The Conceptual row's lexical weight, which is the cross-language lever in the default path.
+  - Opt-in rerank depth, with `(documents, max_pairs)` moved together.
+  - Two pre-registered optional arms: an absolute (not min-max) `title` signal with the scored filename, and non-reranked emissions ordered by `document.score` with the post-rerank `p_max 10 : title 1` weights.
+  - ADR-0083, the SPEC-0006 and SPEC-0010 amendments and new rows, benchmark reports, `DEFAULT_CONFIG_HASH`, and the smoke re-baseline PR.
+  - The measurement tooling this needs: a per-query class column in `seeky-bench eval` output (if absent), and a scored variant plus a synthetic 100k-file scale mode in the `filename-screen` example.
 - **Not in scope:**
-  - Evaluating on or tuning against the sealed `test` split (`ADR-0047`).
-  - Adding new third-party dependencies, ML models, or generative/query-expansion features (`P6`, `ADR-0021`, `ADR-0022`).
-  - Changing the frozen v1 `search_with` path (`baseline_config`) or its golden tests.
-  - Visual/OCR pipeline changes or UI/Tauri command changes.
-  - Fixing `mixed_semantic_metadata` synthetic `mtime` normalization in local scratch corpora (test-fixture artifact, not an engine bug).
+  - `Mixed` weights and `conceptual_min_terms` (`S3.1` dropped, D8). They cannot be measured on the current dev sets (1 of 256 queries). Follow-up plan: judged short (2–3 word) queries (ADR-0026), then a stopword-insensitive class threshold (for example excluding the ADR-0070 high-DF set through `QueryEnvironment`, so Portuguese queries stop reaching `Conceptual` more easily than English ones, P5).
+  - Promoting `trigram-filename` (an external component under ADR-0031 §3). That is a follow-up plan, opened only if `Scored` misses its gate (`S4.2`).
+  - The sealed `test` split (ADR-0047); new dependencies, models, or datasets; generative features (P6, ADR-0021); UI or Tauri changes; OCR changes.
+  - Any change to the v1 API, `baseline_config`, or the SPEC-0002 goldens (D4).
+  - Turning reranking on by default (Q6 is unchanged).
+  - The `mixed_semantic_metadata` synthetic `mtime` artifact in local scratch corpora.
 
 ## Approach and rejected alternatives
 
-### 1. `exact_identifier` — Identifier-only required clause + lexical-dominant `Identifier` fusion
+### 0. Common evaluation protocol (pre-registered in ADR-0083 at `S1.1`, D7)
 
-- **Design:**
-  - In `crates/seeky-search/src/query/mod.rs` (`lexical_query_for`), when `identifier_groups` is non-empty, emit **only** the required identifier group(s) (or `(exact)` with optional context terms expressed without rejecting identifier-only matches; in FTS5, `exact` alone guarantees 100% recall of the identifier, while BM25 + dense + document-layer coverage naturally reward documents that also contain the context terms).
-  - In `FusionConfig` (`QueryClass::Identifier`), elevate `lexical` weight above `dense + filename` (sweep `lexical ∈ {2.0, 3.0, 4.0}`, `dense = 1.0`, `filename ∈ {0.1, 0.25, 0.5}`) so an exact lexical identifier match (`>= 2.0 / 61`) cannot be beaten by `dense #1 + filename #1` (`<= 1.5 / 61`).
-- **Rejected alternative:** Making identifier matching a hard post-filter over all channels. Rejected because identifiers that appear only in a filename or scanned/OCR-noisy text would be dropped even when dense or filename channels find them.
-- **Rejected alternative:** Changing `quote_and` to a strict FTS5 phrase (`"ct 2020 01951"`). Rejected as primary fix because `CT-2020-01951` already matched uniquely with `"ct" AND "2020" AND "01951"`, and strict adjacency can hurt identifiers formatted with minor punctuation variations; keep as optional diagnostic check only if collisions appear.
-- **Binding records changed:** `SPEC-0010` R15 (clarify optional context terms never filter out exact identifier matches), `ADR-0054` (superseded class-weight table via `ADR-0083`).
+- **Tuning set:** `sdc-v3` dev (168 queries).
+- **Confirmation sets**, never tuned on (ADR-0047 §5): `sdc-smoke-v1` dev (40), `sdc-context-dev` (48), and mMARCO pt-en / en-pt dev when `seeky-bench eval` can already run them (`S1.3` records whether it can; no new wiring in this plan).
+- **Primary endpoint:** overall weighted nDCG@10 in the no-rerank arm, which is the shipped default. MRR@10 and the rerank-512 arm are reported alongside. Rerank-depth knobs use the rerank-512 arm as primary.
+- **Statistics:** the methodology's paired 95% bootstrap CI. A difference inside the CI is a tie, and a tie keeps the current default.
+- **Adoption rules:**
+  - *Correctness fixes* (identifier clause modes, filename folding and token matching): adopt when Q2 holds on the tuning set and the overall point estimate is ≥ 0 on every set.
+  - *Tuning levers* (weights, rerank depth, optional arms): adopt only when the overall CI lower bound is > 0 on the tuning set, Q2 holds on the tuning set, and the overall point estimate is ≥ 0 on each confirmation set.
+  - Ties among arms go to the arm closest to the current default.
+- **Q2 as written** (methodology §5.5): no category or language slice of the tuning set regresses by more than 2.0 nDCG@10 against the current default. Category deltas on the confirmation sets (n = 5 per category in `sdc-smoke-v1`) are reported but not gated.
+- **Small categories:** `exact_identifier` has 35 queries, `cross_language` 13, and `filename_partial` 11. Their gains are reported as point estimates with CIs and are never called significant unless the CI excludes 0.
+- **Latency:**
+  - Runs use the T1-emulated profile (methodology §4), CPU-only, and are labeled as such.
+  - S1 p95/p99 is measured end to end at `sdc-s`, and for the filename channel alone on a 100k-file synthetic table (S1 is defined at `sdc-m` scale).
+  - S6 is measured from query submission with the query cache and the rerank score cache cold. The report includes the share of queries whose pairs the S6 remainder cut (`reduced_by_budget > 0`) or skipped (`SkipReason::Budget`).
+  - Warm-cache figures are reported but never decide.
+  - Physical-T1 confirmation is Open question 1.
+- **Disclosure:** every report and ADR-0083 state "decided on `dev` only; no held-out `test` confirmation (ADR-0047)".
+- **Sequencing (D5):** the scored filename lands first. It changes the filename ranking that enters RRF for every class, and the `title` signal (post-rerank `Reaggregate`, dedupe canonical choice). The Identifier and Conceptual sweeps then run on top of it.
 
-### 2. `cross_language` & `Mixed` — Dense-tilted `Mixed` weights + CPU-budgeted rerank depth
+### 1. Scored filename mode (Wave 2)
 
-- **Design:**
-  - Sweep `QueryClass::Mixed` weights (`dense ∈ {1.5, 2.0, 2.5, 3.0}`, `lexical = 1.0`, `filename ∈ {0.1, 0.25, 0.5, 1.0}`) and `conceptual_min_terms ∈ {3, 4}` on `sdc-v3` `dev` and `sdc-smoke-v1` `dev`, with pre-registered guardrails: no statistically significant regression on `known_item`, `filename_partial`, or `exact_identifier`.
-  - Sweep `RerankConfig.documents ∈ {10, 15, 20}` (`passages_per_doc = 1`, `token_budget = 512`) on CPU-only `hs-rerank-1`. Because `10×1` sits at `7.48 ms` warm p95 / `162.39 ms` uncached max, `15×1` (~240 ms max) and `20×1` (~325 ms max) remain well under `S6 = 500 ms` while bringing `cross_language` ranks #11–#20 into cross-encoder scoring.
-  - **Pre-registered adoption rule:** Adopt `documents > 10` only if (a) `S6` p95 <= 500 ms and uncached max <= 500 ms on CPU, and (b) overall weighted nDCG@10 improves with non-negative CI on `sdc-v3` dev and no regression > 0.5 pts on `sdc-smoke-v1` dev.
-- **Rejected alternative:** Increasing `passages_per_doc` from 1 to 2. Rejected because doubling passages per document doubles inference cost without expanding document recall beyond rank #10 (where `cross_language` is actually stuck).
-- **Binding records changed:** `ADR-0054` (`Mixed` weights), `ADR-0081` / `SPEC-0010` R49 (only if `documents` default changes from `10`), via `ADR-0083`.
+- **Plumbing (D4):** a new `FilenameScoring { Poc, Scored }` travels to the backend in `FilenameQuery` (a `seeky-core` trait input, so a public contract) from a new ranking-config field. `baseline_config` sets `Poc`. `Poc` runs the byte-identical as-built SQL, so the goldens, the B0 baseline, and the v1 path do not move. The challenger backends ignore the field.
+- **`Scored`:**
+  - *Candidates:* one pass over `files` that reads `(id, title, rel_path, modified, ordinal-0 passage)`, with the existing `FileSet` pushdown. There is no `instr` prefilter, because `instr` cannot fold.
+  - *Fold:* NFC, then Unicode lowercase, then strip Latin diacritics. One function is shared with `filename_challenger::fold` (moved or re-exported, not copied) and must agree with the query-side fold. Non-Latin scripts pass through unchanged (P5).
+  - *Tokens:* the title and every directory segment of `rel_path` are split on non-alphanumerics. A numeric query term matches a name token only when they are equal. An alphabetic term of three or more characters matches equal or prefix tokens. A two-character term matches whole tokens only.
+  - *Score:* the IDF mass of the matched query terms divided by the IDF mass of all query terms. This is computed for the title and, at half weight, for the `rel_path` directory segments. Bonuses apply when the folded query stem equals the folded title stem, and when the query's trailing extension equals the file's. IDF comes from the same pass.
+  - *Order:* score descending, then the PoC `modified DESC, title, p.id`. Depth and clamp are unchanged (40, at most 200). The emitted score is normalized to `(0, 1]`.
+- **Optional arm (`S4.5`):** the `title` signal uses the absolute normalized filename score instead of min-max over the surfaced documents. Under min-max, a single surfaced document gets `1.0` whatever its match quality. This needs a SPEC-0010-R25 amendment, only if adopted.
+- **Scale:** one pass is O(files) per query; the as-built `instr` scan is already O(files). It is measured at 100k files on T1-emulated CPU (`S4.4`).
+  - Pre-declared fallback if the filename channel's p95 exceeds 30 ms: an in-memory folded name table cached per snapshot (no schema change), then re-measured.
+  - If it is still over budget, keep `Poc` as the default and open the `trigram-filename` follow-up plan.
+- **Comparison with `trigram-filename`:** channel-only, through `filename-screen`. The challenger is not wired into `IndexBackends` or `seeky-bench` (ADR-0031 §5), and wiring it would be an external-component adoption. The end-to-end comparison is `Poc` against `Scored`.
+- **One decision rule** (it replaces the draft's inconsistent "≥ 85% of the gap" and "> 5 points behind" pair). Adopt `Scored` when all three hold:
+  - (a) the correctness-fix adoption rule holds end to end;
+  - (b) the filename channel alone stays at p95 ≤ 30 ms at 100k files on T1-emulated CPU;
+  - (c) on the screen's dev queries, its channel-only nDCG@10 is not below `trigram-filename` with a paired CI that excludes 0.
+- **Rejected:**
+  - Changing the as-built query in place. It moves the v1 path, the goldens, and B0, which violates SPEC-0010-R1 and SPEC-0006-R23.
+  - A persisted folded column. It is a schema migration.
+  - `fst-filename` (ADR-0031).
+- **Records:** SPEC-0006-R23 amended (the default backends keep their order in the `poc` mode; the scored mode is governed by R57). SPEC-0006-R45 amended (the scored mode folds in Rust; `poc` keeps SQLite `lower()`). New SPEC-0006-R57. ADR-0083 supersedes ADR-0031 decision 2 for the progressive default.
 
-### 3. `filename_partial` — Diacritic-folding, coverage-scored filename retrieval
+### 2. Identifier clause and Identifier weights (Wave 3)
 
-- **Design:**
-  - **Primary candidate (Option A — Scored `sql-filename`):** Upgrade `filename_files` in `crates/seeky-store/src/db.rs` (and `crates/seeky-store/src/index.rs`) to compute a deterministic match-quality score in Rust/SQLite with **zero new dependencies and zero external index files**:
-    - Fold case and Latin diacritics (sharing the same `fold()` semantics as `filename_challenger.rs`, NFC-normalized, P5-safe no-op for non-Latin scripts).
-    - Compute per-candidate score combining: (1) distinct matched query-term coverage (`matched_terms / total_terms`), (2) title-match weight > path-match weight (`title` weighted 2× `path`), (3) exact-stem / full-title substring bonus, and (4) extension match bonus when query ends with a known extension.
-    - Keep the exact PoC tie-break (`modified DESC, title ASC, p.id ASC`) whenever scores are equal (`SPEC-0006-R23` deterministic ordering).
-    - Emit the normalized positive finite `f32` score through `FilenameIndex::search` instead of a flat constant or rank-only placeholder.
-  - **Head-to-head benchmark vs Option B (`trigram-filename`):** Run `seeky-bench` comparing Option A against the existing `trigram-filename` challenger (`ADR-0031` §4) on `sdc-s` (8,950 docs) for `filename_partial` nDCG@10, overall nDCG@10, S1 p95/p99 latency, and RSS.
-  - **Decision rule:** Adopt Option A if it closes >= 85% of the quality gap to `trigram-filename` while meeting `S1 <= 30 ms` p95 at 8,950 docs (avoids external-component schema/outbox/rebuild complexity and extra disk footprint); escalate to Option B (`trigram-filename` + `FileChange.modified` amendment per `ADR-0031` §3) only if Option A fails `S1` latency or trails `trigram-filename` by > 5 nDCG@10 points on `filename_partial`.
-- **Rejected alternative:** Adopting `fst-filename` (`ADR-0031` already rejected it for 29× higher latency and unmaintained `utf8-ranges` transitive dependency).
-- **Binding records changed:** `ADR-0031` (superseded/amended by `ADR-0083` for scored default filename retrieval) and `SPEC-0006` R23 (scored ordering with PoC tie-break).
+- **Clause modes:** a new `IdentifierContext { Required, Dropped, Scored }` in `QueryConfig`; `Required` is the as-built clause, and `baseline_config` keeps it.
+  - `Dropped` (the old D2): the `MATCH` holds only the identifier group(s).
+  - `Scored` (D3): `({exact}) AND ({optional} OR {exact})`. Checked on FTS5 with `unicode61 remove_diacritics 2` and 200 rows: `Dropped` returns both identifier-bearing rows with identical `bm25` (−12.76 and −12.76), so the context word no longer ranks anything. `Scored` returns the same two rows and ranks the context-bearing one first (−21.49 against −17.13). The optional group is pruned with the ADR-0070 high-DF set before composition, because an `AND` expression is not eligible for whole-query pruning.
+  - In both new modes, an identifier with one-character alphanumeric segments becomes an FTS5 phrase of all its segments (`E-3123` → `"e 3123"`). Longer identifiers keep the `AND` of exact tokens; the first draft's rejection of phrases stands for them.
+  - The custom-BM25 path (R34) falls back to stock `bm25()` for these expressions, as it does today for the as-built `AND` form.
+- **Weights, after Wave 2:** `lexical ∈ {2, 3, 4}`, `dense 1.0`, `filename ∈ {0.1, 0.25, 0.5}`.
+  - Invariant: an exact lexical match at lexical rank `r ≤ 3` outranks any passage surfaced only by dense and filename, that is `w_l / (60 + r) > (1 + w_f) / 61`.
+  - Ties among arms go to the smallest lexical weight that satisfies the invariant.
+- **Rejected:**
+  - A hard post-filter on identifier matches. It drops identifiers found only in a filename or in OCR-noisy text.
+  - A two-query fallback. It costs an extra FTS5 round trip (D2).
+- **Records:** SPEC-0010-R15 clarified: context words never filter, and the lexical/filename emphasis is realized by the clause and the weight table (the current text says "emphasize filename" while the weight is 0.1). New SPEC-0010-R70 (clause modes). The ADR-0054 Identifier row is superseded only if a sweep is adopted.
+
+### 3. Cross-language and opt-in rerank depth (Wave 4)
+
+- **Conceptual row:** `lexical ∈ {0.5, 0.75, 1.0}` (current `1.0`), with `dense 3.0` and `filename 0.1`. Watch `needle` (13 Conceptual queries in `sdc-v3`), `conceptual`, `exploratory`, and the `sdc-context-dev` `known_item` queries (28 Conceptual).
+- **Rerank depth** (rerank-512 arm): `(documents, max_pairs) ∈ {(10, 10), (15, 15), (20, 20)}`, `passages_per_document 1`, `token_budget 512`, `micro_batch 4`. Adoption needs the tuning-lever rule, S6 p95 ≤ 500 ms uncached on T1-emulated CPU, and a budget-cut share ≤ 5%.
+- **Rejected:** `passages_per_document = 2`. It doubles inference cost without reaching fused ranks 11–20.
+- **Records:** the ADR-0054 Conceptual row and the ADR-0081 / SPEC-0010-R44 / R49 depth defaults change only if adopted.
+
+### 4. Optional arm: non-reranked emissions ordered by document score (Wave 4)
+
+- Today the Hybrid and Refined emissions emit `best.score` and ignore `document.score` (`crates/seeky-search/src/pipeline.rs:2229`); ADR-0081 kept that.
+- The arm orders non-reranked emissions by `document.score` with the post-rerank weights (`p_max 10 : title 1`, the others 0), behind a config switch that defaults to the as-built order (`baseline_config` keeps it off). A scored filename can then break ties among near-identical copies, and Hybrid → Reranked use one formula.
+- It is adopted only by the tuning-lever rule. If adopted, ADR-0083 amends ADR-0081's "non-reranked emissions unchanged" and SPEC-0010-R24/R49 are reworded.
 
 ## Waves
 
-### Wave 1 — ADR-0083 & Spec Amendments
+### Wave 1 — Baseline, ADR-0083, and spec amendments (pre-registration)
 
-- [ ] S1.1 Write `docs/adr/0083-relevance-funnel-identifier-mixed-and-filename-scoring.md` (status `Proposed`, with pre-registered sweep grids and adoption gates) and add it to `docs/adr/README.md`.
-- [ ] S1.2 Amend `docs/specs/SPEC-0010-ranking-pipeline.md` (R15 identifier optional-context contract, R42/R43 class-weighted fusion table notes, §6.1 named tests) and `docs/specs/SPEC-0006-storage-and-indexes.md` (R23 scored filename ordering with PoC tie-break, §6.1 named tests).
+- [ ] S1.3 Re-measure the baseline at the current `main` HEAD:
+  - the no-rerank and rerank-512 arms on `sdc-v3` dev, `sdc-smoke-v1` dev, `sdc-context-dev`, and mMARCO pt-en / en-pt dev if `seeky-bench eval` already runs them;
+  - results per category and per language slice, with a per-query class column (added to `seeky-bench eval` output if absent) and the index's real document and passage counts;
+  - T1-emulated S1 at `sdc-s`, and uncached S6 at depth 10 with the budget-cut share.
 
-**Acceptance:** `ADR-0083` is cleanly linked from `docs/adr/README.md`; all pre-registered sweep grids and adoption gates are documented before any default changes; `python tools/spec-tests/spec_tests.py --check` passes.
-**Tests:** `python tools/spec-tests/spec_tests.py --check`, `python tools/plan-status/plan_status.py --check`.
+  Commit `docs/benchmarks/results/<date>-relevance-funnel-baseline/report.md` with its raw results, and replace the provisional numbers in Context.
+- [ ] S1.1 Write `docs/adr/0083-relevance-funnel-identifier-mixed-and-filename-scoring.md` (status `Proposed`). It contains the §0 protocol, every arm and grid, the adoption rules, Q2, the confirmation sets, T1-emulated labeling, the wave sequencing (D5), the v1 freeze (D4), and the supersession and amendment statements for ADR-0031 decision 2, the ADR-0054 rows, and ADR-0081 (conditional). Propose the `docs/adr/README.md` index row in the PR description (AGENTS.md §4.6).
+- [ ] S1.2 Amend the specs, text only:
+  - *SPEC-0010:* R15 clarified; R42's stale "default remains `rrf`" corrected to `query_class_weighted` (ADR-0054); new R70 (identifier clause modes) with status `Specified (ADR-0083)`.
+  - *SPEC-0006* (`docs/specs/SPEC-0006-storage-index-backends-and-generations.md`): R23 (the default backends keep their order in the `poc` filename mode; the scored mode is governed by R57); R45 (the scored mode folds in Rust); new R57 (scored filename mode) with status `Specified (ADR-0083)`.
+  - Changelog rows and versions in both specs.
+  - New test names enter §6.1 only in the commit that adds the test.
 
-### Wave 2 — Bottleneck #3: `exact_identifier` Lexical Fix & Class Weighting
+**Acceptance:** the baseline report is committed with both arms and the class column; ADR-0083 is `Proposed` with every gate written before any default changes; `plan_status.py --check` and `spec_tests.py --check` pass.
+**Tests:** `python tools/spec-tests/spec_tests.py --check`, `python tools/plan-status/plan_status.py --check`, and `cargo test -p seeky-bench` if the class column is added.
 
-- [ ] S2.1 Fix `lexical_query_for` in `crates/seeky-search/src/query/mod.rs` so non-identifier context words around an identifier never act as a hard `AND` filter; add failing unit and integration tests first.
-- [ ] S2.2 Benchmark `QueryClass::Identifier` fusion weights (`lexical ∈ {2.0, 3.0, 4.0}`, `dense = 1.0`, `filename ∈ {0.1, 0.25, 0.5}`) on `sdc-v3` `dev` and `sdc-smoke-v1` `dev`; record winning weight and unit-test that exact lexical identifier hits outrank `dense #1 + filename #1` noise.
+### Wave 2 — Scored filename retrieval behind a ranking-config mode (`S4.x`; runs before the fusion sweeps, D5)
 
-**Acceptance:** `numéro <UUID>`, `Nummer <UUID>`, and `αριθμός <UUID>` return the exact matching document at rank #1; `CT-2020-*` / `CT-2019-*` exact lexical hits outrank non-matching dense+filename candidates; `exact_identifier` `Hit@1` and `nDCG@10` improve on `sdc-v3` `dev` with zero regression on other categories.
-**Tests:**
-- `identifier_query_with_unmatched_context_word_keeps_exact_identifier_match` (`crates/seeky-search/src/query/mod.rs`, `SPEC-0010-R15`)
-- `identifier_lexical_match_outranks_dense_plus_filename_noise` (`crates/seeky-search/tests/identifier_fusion.rs`, `SPEC-0010-R15`, `SPEC-0010-R42`)
-- `cargo test -p seeky-search`
+- [ ] S4.1 Plumbing and fold:
+  - `FilenameScoring` in `seeky-core`: the `FilenameQuery` field, a ranking-config field with a serde default, `baseline_config` → `Poc`, and the config hash;
+  - one shared fold function;
+  - `Poc` stays byte-identical.
 
-### Wave 3 — Bottleneck #1: `cross_language` & `Mixed` Recall + Rerank Depth
+  Tests first:
+  - `filename_poc_mode_is_byte_identical_to_the_as_built_order` (`crates/seeky-store`, SPEC-0006-R23);
+  - `baseline_config_keeps_poc_filename_scoring` (`crates/seeky-search/src/config.rs`, SPEC-0010-R1);
+  - `filename_fold_matches_uppercase_accented_and_nfd_names` (`PRESTAÇÃO`/`prestação`, `Relatório`/`relatorio`, NFD; SPEC-0006-R45, R57);
+  - `filename_fold_agrees_with_query_fold_on_latin_fixtures`;
+  - `old_ranking_config_without_new_fields_deserializes`.
 
-- [ ] S3.1 Benchmark `QueryClass::Mixed` weights (`dense ∈ {1.5, 2.0, 2.5, 3.0}`, `lexical = 1.0`, `filename ∈ {0.1, 0.25, 0.5, 1.0}`) and `conceptual_min_terms ∈ {3, 4}` on `sdc-v3` `dev` and `sdc-smoke-v1` `dev`; verify guardrails on `known_item` and `filename_partial`.
-- [ ] S3.2 Benchmark `RerankConfig.documents ∈ {10, 15, 20}` (`passages_per_doc = 1`, `token_budget = 512`, CPU-only `hs-rerank-1`) on `sdc-v3` `dev`, `sdc-smoke-v1` `dev`, and `sdc-context-dev`, measuring quality + warm p95 / p99 / uncached max latency against `S6 <= 500 ms`.
+  `golden_lexical` and `filename_channel_orders_by_whole_seconds_like_the_poc` stay green unchanged.
+- [ ] S4.3 Implement the `Scored` scorer per Approach §1. Tests first, all SPEC-0006-R57:
+  - `filename_scorer_ranks_higher_term_coverage_above_newer_partial_match`;
+  - `filename_scorer_numeric_terms_match_whole_tokens_only` (`31` against `131`, `231`, `310`);
+  - `filename_scorer_ignores_root_and_user_path_components`;
+  - `filename_scorer_folds_latin_diacritics_and_handles_punctuation` (`—`, `()`, `.ext`);
+  - `filename_scorer_preserves_poc_tiebreak_for_equal_scores`;
+  - `filename_scorer_keeps_non_latin_names_unfolded`;
+  - property `filename_scorer_monotonic_in_matched_idf_mass`;
+  - `filename_scorer_handles_hostile_and_empty_queries_without_panic`.
+- [ ] S4.4 Scale: extend `crates/seeky-store/examples/filename-screen.rs` with `--variant sql-poc|sql-scored` and a synthetic 100k-file mode. Measure the filename channel's p95/p99 at 10k and 100k files, and end-to-end S1 at `sdc-s`, all on T1-emulated CPU. If the channel exceeds 30 ms, apply the pre-declared in-memory folded table and re-measure. Record the result in the plan.
+- [ ] S4.2 Quality:
+  - end-to-end `Poc` against `Scored` on the tuning and confirmation sets, in both arms;
+  - channel-only `Scored` against `trigram-filename` through `filename-screen`;
+  - apply the single decision rule and record a Decisions entry;
+  - commit `docs/benchmarks/results/<date>-scored-filename/report.md`.
 
-**Acceptance:** `cross_language` `nDCG@10` and `Hit@10` improve substantially over the `35.07` baseline on `sdc-v3` `dev` without regressing `known_item` or `exact_identifier`, and CPU rerank latency stays strictly `<= 500 ms` (`S6`).
-**Tests:**
-- `mixed_class_fusion_promotes_dense_over_single_channel_noise` (`crates/seeky-search/src/fuse/mod.rs`, `SPEC-0010-R42`)
-- `rerank_depth_respects_configured_document_limit_and_band_order` (`crates/seeky-search/tests/pipeline.rs`, `SPEC-0010-R49`)
-- `seeky-bench eval` on `sdc-v3` `dev` and `sdc-smoke-v1` `dev` (hardware-backed CPU run).
+  If `Scored` misses, keep `Poc` as the default and record the `trigram-filename` follow-up plan.
+- [ ] S4.5 Optional arm: absolute `title` signal with `Scored`, adopted only by the tuning-lever rule. If adopted, amend SPEC-0010-R25 and add test `title_signal_uses_absolute_filename_score_when_enabled`.
 
-### Wave 4 — Bottleneck #2: Scored Filename Retrieval (`filename_partial`)
+**Acceptance:**
+- `Poc` is byte-identical (goldens and the v1 path unchanged).
+- `Scored` passes every named test.
+- `filename_partial` improves over the `S1.3` baseline in both arms (target nDCG@10 ≥ 60, reported with its CI).
+- Q2 holds.
+- The filename channel meets S1 on T1-emulated CPU at 100k files, or the fallback or escalation is recorded.
 
-- [ ] S4.1 Implement Option A (diacritic-folding, token-coverage + title-weighted scored `sql-filename` with PoC tie-break) in `crates/seeky-store/src/db.rs` and `crates/seeky-store/src/index.rs`, with unit, property, and malformed-input tests written first.
-- [ ] S4.2 Run head-to-head `seeky-bench` comparison on `sdc-s` (8,950 docs, `sdc-v3` `dev`) and `sdc-smoke-v1` `dev`: baseline `sql-filename` vs Option A (scored `sql-filename`) vs Option B (`trigram-filename`), checking `filename_partial` nDCG@10, overall nDCG@10, S1 latency (p95/p99), and RSS. Record decision in `Decisions` (and only if Option A misses the gate, add follow-up step `S4.3` to promote `trigram-filename`).
+**Tests:** the named tests above, `cargo test -p seeky-store -p seeky-search -p seeky-engine`, and `cargo clippy --workspace --all-targets --features hw-tests -- -D warnings` (the challengers share the trait change).
 
-**Acceptance:** `filename_partial` nDCG@10 improves dramatically over `21.15` on `sdc-v3` `dev` (target `>= 60.0`) and improves on `sdc-smoke-v1` `dev`; diacritics (`relatorio` -> `Relatório`, `copia` -> `cópia`) and punctuation (`—`, `()`) match cleanly; equal-score ties preserve the PoC `modified DESC, title ASC, p.id ASC` order; Instant `S1` p95 stays within budget (`<= 30 ms`).
-**Tests:**
-- `filename_scorer_ranks_higher_term_coverage_above_newer_partial_match` (`crates/seeky-store/src/db.rs`, `SPEC-0006-R23`)
-- `filename_scorer_folds_latin_diacritics_and_handles_punctuation` (`crates/seeky-store/src/db.rs`, `SPEC-0006-R23`, `SPEC-0006-R45`)
-- `filename_scorer_preserves_poc_tiebreak_for_equal_scores` (`crates/seeky-store/src/db.rs`, `SPEC-0006-R23`)
-- `filename_scorer_monotonic_in_matched_term_count_property` (property test in `crates/seeky-store/src/db.rs`)
-- `filename_scorer_handles_hostile_and_empty_queries_without_panic` (`crates/seeky-store/src/db.rs`)
+### Wave 3 — Identifier clause and Identifier weights (`S2.x`)
 
-### Wave 5 — Combined Bake-Off, Default Adoption, Smoke Re-Baseline & Closeout
+- [ ] S2.1 Implement the `IdentifierContext` modes (`Required` as-built, `Dropped`, `Scored`), including high-DF pruning of the optional group; `baseline_config` keeps `Required`. Tests first:
+  - `identifier_query_with_unmatched_context_word_keeps_exact_identifier_match` (`crates/seeky-search/src/query/mod.rs`, SPEC-0010-R15, R70);
+  - `baseline_config_keeps_required_identifier_context`;
+  - on the real FTS5 through the progressive engine path with an explicit `RankingConfig` (`crates/seeky-engine/tests/identifier_clause.rs`, SPEC-0010-R70): `dropped_identifier_context_keeps_recall_for_foreign_label` and `scored_identifier_context_keeps_recall_and_ranks_context_bearing_document_first`.
 
-- [ ] S5.1 Run combined end-to-end CPU-only `seeky-bench` evaluation (`baseline 10a2d20` vs `Wave 2` vs `Wave 2+3` vs `Wave 2+3+4` both `no-rerank` and `rerank-512`) on `sdc-v3` `dev`, `sdc-smoke-v1` `dev`, and `sdc-context-dev`, with 95% paired bootstrap CIs and latency reports; commit `docs/benchmarks/results/2026-12-07-relevance-funnel-bakeoff/report.md`.
-- [ ] S5.2 Adopt winning defaults in `crates/seeky-core/src/ranking.rs` (update `DEFAULT_CONFIG_HASH`), finalize `ADR-0083` (`Status: Accepted` via ADR-0029 review), update `CHANGELOG.md` under `Unreleased`, and run the full `AGENTS.md` §5 green suite.
-- [ ] S5.3 Open PR from `plan/search-relevance-funnel-bottlenecks` with `smoke-rebaseline: ADR-0083` in the PR body and the `smoke-rebaseline` label; mark plan `Status: done` once merged.
+  The existing `identifier_query_keeps_context_terms_optional` and `two_identifiers_are_alternatives_not_a_conjunction` keep asserting the `Required` mode; new cases cover the new modes, and nothing is weakened.
+- [ ] S2.3 Short-identifier phrase in the new modes. Tests first: `short_identifier_segments_form_an_fts5_phrase` (unit) and `single_letter_identifier_phrase_matches_only_the_adjacent_code` (real FTS5: `E-3123` against a document holding `e` and `3123` apart).
+- [ ] S2.4 Benchmark `Required` against `Dropped` and `Scored` (each with the short-identifier phrase) on the tuning and confirmation sets, with the no-rerank arm primary and `known_item` and `needle` as named guardrails. Record a Decisions entry and the report.
+- [ ] S2.2 Identifier weight sweep on top of the Wave 2 and `S2.4` winners (grid and invariant per Approach §2). Test first: `identifier_lexical_match_outranks_dense_plus_filename_noise`, run end to end through `search_with_ranking_in` with a fake `VectorIndex` added to `crates/seeky-search/tests/identifier_fusion.rs` (SPEC-0010-R15, R42). Record the result.
 
-**Acceptance:** Combined winner beats `10a2d20` baseline on `sdc-v3` `dev` overall weighted nDCG@10 and MRR@10 outside the 95% CI, improves all three target categories (`exact_identifier`, `cross_language`, `filename_partial`) with zero statistically significant regressions on any language slice or category, satisfies `S1 <= 30 ms` and `S6 <= 500 ms` on CPU, and passes all §5 checks + CI.
-**Tests:** Full `AGENTS.md` §5 suite (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy --workspace --all-targets --features hw-tests -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, `apps/desktop` build/format/theme/i18n/unit checks) + `docs/benchmarks/results/2026-12-07-relevance-funnel-bakeoff/report.md`.
+**Acceptance:**
+- The seven foreign-label queries reach the exact document in the lexical channel.
+- `exact_identifier` Hit@1 improves (point estimate with CI).
+- Q2 holds, including `known_item` and `needle`.
+- The v1 path is unchanged.
+
+**Tests:** the named tests above, and `cargo test -p seeky-search -p seeky-store -p seeky-engine`.
+
+### Wave 4 — Cross-language, opt-in rerank depth, and the ordering arm (`S3.x`)
+
+- [-] S3.1 Benchmark `QueryClass::Mixed` weights and `conceptual_min_terms` — dropped: 1 of 256 dev queries is `Mixed` (D8).
+- [ ] S3.3 Sweep the Conceptual row (`lexical ∈ {0.5, 0.75, 1.0}`, `dense 3.0`, `filename 0.1`), with the no-rerank arm primary. Test first: `conceptual_class_fusion_promotes_dense_over_single_lexical_noise` (`crates/seeky-search/src/fuse.rs`, SPEC-0010-R42). Record the result.
+- [ ] S3.2 Rerank depth `(documents, max_pairs) ∈ {(10, 10), (15, 15), (20, 20)}` on the rerank-512 arm, with uncached T1-emulated latency and the budget-cut share. Tests first:
+  - `rerank_depth_moves_documents_and_max_pairs_together` (`crates/seeky-search/src/rerank.rs`: `20×1` selects 20 pairs only when `max_pairs ≥ 20`; SPEC-0010-R44);
+  - `rerank_depth_respects_configured_document_limit_and_band_order` (`crates/seeky-search/tests/pipeline.rs`, SPEC-0010-R49).
+
+  Record the result.
+- [ ] S3.4 Optional arm: non-reranked emissions ordered by `document.score` (`p_max 10 : title 1`), behind a switch that defaults to off. Test first: `non_reranked_emission_orders_by_document_score_when_enabled`; the existing order tests stay green with the switch off. Adopt only by the tuning-lever rule.
+
+**Acceptance:**
+- In the no-rerank arm, `cross_language` improves (point estimate with CI), or the tie is recorded.
+- The rerank-arm `cross_language` result is reported.
+- At the adopted depth, S6 p95 ≤ 500 ms uncached on T1-emulated CPU, with a budget-cut share ≤ 5%.
+- Q2 holds.
+
+**Tests:** the named tests above, and the `seeky-bench eval` runs on the tuning and confirmation sets.
+
+### Wave 5 — Combined confirmation, default adoption, and closeout
+
+- [ ] S5.1 Run the pre-declared final configuration from Waves 2–4 once, with no further tuning:
+  - the `S1.3` baseline against the final configuration, in both arms;
+  - on the tuning and confirmation sets, with 95% paired bootstrap CIs;
+  - T1-emulated S1 and uncached S6.
+
+  Commit `docs/benchmarks/results/<date>-relevance-funnel-bakeoff/report.md` with the ADR-0047 statement.
+- [ ] S5.2 Adopt the winning defaults:
+  - in `crates/seeky-core/src/ranking.rs`, and update `DEFAULT_CONFIG_HASH`;
+  - switch tests that relied on the old defaults to explicit configs;
+  - flip SPEC-0006-R57 and SPEC-0010-R70 (and any adopted optional rows) to `Implemented`, with their §6.1 test names;
+  - take ADR-0083 to `Accepted` (maintainer, or an ADR-0029 delegated reviewer);
+  - draft the `CHANGELOG.md` `Unreleased` entry;
+  - run the full AGENTS.md §5 suite.
+- [ ] S5.3 Open the PR from `plan/search-relevance-funnel-bottlenecks`:
+  - the body carries `smoke-rebaseline: ADR-0083`, and the PR has the `smoke-rebaseline` label (the smoke gate runs the engine's default `RankingConfig`);
+  - propose the `CHANGELOG.md`, ADR-index, and `maintainer-queue.md` edits in the body (§4.6);
+  - set `Status: done` once it is merged.
+
+**Acceptance:**
+- In the no-rerank arm, the final configuration beats the `S1.3` baseline on overall weighted nDCG@10 with a CI lower bound > 0 on the tuning set, and its point estimate is ≥ 0 on each confirmation set.
+- Q2 holds.
+- S1 and S6 hold on T1-emulated CPU.
+- The v1 path and the goldens are unchanged.
+- Every §5 check and CI pass.
+
+**Tests:** the full AGENTS.md §5 suite (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy --workspace --all-targets --features hw-tests -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, and the `apps/desktop` build, format, theme, i18n, and unit checks), plus the S5.1 report.
 
 ## Affected files and modules
 
-- **Engine / Core:**
-  - `crates/seeky-core/src/ranking.rs` — `FusionConfig::default()`, `RerankConfig::default()`, `QueryClassRules::default()`, `DEFAULT_CONFIG_HASH` (public contract: persisted ranking config hash & schema defaults).
-  - `crates/seeky-search/src/query/mod.rs` — `lexical_query_for` identifier clause construction.
-  - `crates/seeky-search/src/fuse/mod.rs` — unit tests for class-weighted fusion.
-  - `crates/seeky-search/tests/identifier_fusion.rs` — identifier regression tests.
-  - `crates/seeky-search/tests/pipeline.rs` — rerank depth tests.
-  - `crates/seeky-store/src/db.rs` and `crates/seeky-store/src/index.rs` — scored `sql-filename` retrieval and tests.
-- **Docs & Benchmarks:**
-  - `docs/adr/0083-relevance-funnel-identifier-mixed-and-filename-scoring.md` and `docs/adr/README.md`
-  - `docs/specs/SPEC-0006-storage-and-indexes.md` and `docs/specs/SPEC-0010-ranking-pipeline.md`
-  - `docs/benchmarks/results/2026-12-07-relevance-funnel-bakeoff/report.md`
-  - `CHANGELOG.md`
-- **Public contracts & compatibility (`AGENTS.md` §4.2):**
-  - No Tauri command, IPC payload, SQLite schema migration, or persisted settings key changes. Existing user `settings.json` files continue to load unchanged.
-  - `DEFAULT_CONFIG_HASH` changes when `RankingConfig::default()` updates; no user index rebuild is required because all changes are query-time retrieval/fusion/rerank behavior.
-  - WP-1.8 Smoke Gate requires an explicit `smoke-rebaseline: ADR-0083` PR body line and `smoke-rebaseline` label.
+- **`seeky-core`:**
+  - `src/ranking.rs`: the `FilenameScoring` and `IdentifierContext` fields, the Identifier and Conceptual rows, `RerankConfig.documents` and `max_pairs`, the optional ordering switch, and `DEFAULT_CONFIG_HASH`.
+  - `src/storage.rs`: `FilenameQuery`.
+- **`seeky-search`:**
+  - `src/config.rs` (`baseline_config` modes);
+  - `src/query/mod.rs` (clause modes, short-identifier phrase);
+  - `src/retrieve/filename.rs` (passes the mode);
+  - `src/fuse.rs` and `src/rerank.rs` (tests);
+  - `src/pipeline.rs` (optional ordering arm);
+  - `tests/identifier_fusion.rs` (fake `VectorIndex`) and `tests/pipeline.rs`.
+- **`seeky-store`:**
+  - `src/db.rs` (the `Poc` SQL unchanged, plus the scored path);
+  - `src/index.rs` (`SqlFilenameIndex`);
+  - `src/filename_challenger.rs` (shared fold);
+  - `src/bm25.rs` and `src/high_df.rs` (optional-group pruning helper);
+  - tests;
+  - `examples/filename-screen.rs`.
+- **`seeky-engine`:** `tests/identifier_clause.rs` (new). `tests/golden_*.rs` must stay green unchanged; no `src` change is expected.
+- **`tools/seeky-bench`:** the per-query class column in `eval` output, if absent.
+- **Docs:** ADR-0083; SPEC-0006 and SPEC-0010; the benchmark reports; this plan. `CHANGELOG.md`, `docs/adr/README.md`, and `docs/plans/maintainer-queue.md` are changed through the PR description (§4.6).
+- **Public contracts and compatibility (AGENTS.md §4.2):**
+  - `FilenameQuery` (a `seeky-core` trait input) gains a field. Every `FilenameIndex` implementation and caller is updated in `S4.1`; the challengers ignore it.
+  - `RankingConfig` gains fields with serde defaults, so an old serialized config and the committed `seeky-bench` configs still load (tested).
+  - `DEFAULT_CONFIG_HASH` changes at `S5.2`.
+  - Unchanged: persisted settings keys, Tauri commands, IPC payloads, and the SQLite schema. There is no index rebuild: filename scoring and the lexical clause are query-time, and `files.rel_path` already exists.
+  - The v1 API (`Engine::search` / `search_with`) is unchanged: `baseline_config` keeps `Poc`, `Required`, and the as-built weights.
+  - The WP-1.8 smoke gate is re-baselined at `S5.3`.
 
 ## Risks and rollback
 
-- **Risk 1 — Scored `sql-filename` scan latency at 10k+ files:** Scoring candidate rows in Rust/SQLite could exceed `S1 <= 30 ms` if SQL fetches too many rows on common 2-char terms.
-  - *Mitigation:* Filter in SQL first (still using the existing `OR` predicate or a fast pre-filter) and benchmark `S1` p95/p99 on 8,950 docs (`sdc-s`); if `S1` approaches 30 ms, cap/optimize SQL scoring or escalate to `trigram-filename` (`S4.3`).
-  - *Rollback:* Revert `filename_files` in `crates/seeky-store/src/db.rs` to the recency-ordered SQL query; no schema or on-disk format changes to unwind.
-- **Risk 2 — Raising `Mixed.dense` or lowering `conceptual_min_terms` hurts `known_item` / `filename_partial`:** Short 2–3 word queries that are actually filenames without extensions could lose lexical/filename signal.
-  - *Mitigation:* Pre-registered guardrail on `known_item` and `filename_partial` across both `sdc-v3` `dev` and `sdc-smoke-v1` `dev`, and Wave 4's scored filename channel gives higher-precision filename hits so smaller filename weights still win when a filename truly matches.
-  - *Rollback:* Restore `ADR-0054` `FusionConfig::default()` weights in `crates/seeky-core/src/ranking.rs`.
-- **Risk 3 — Raising `rerank.documents` to 15 or 20 breaches `S6 = 500 ms` on slower CPUs (T1):**
-  - *Mitigation:* Keep `documents = 10` unless 15/20 stays comfortably below 500 ms with margin (e.g., uncached max <= 350 ms on T2 CPU) and yields a clear CI-positive gain.
-  - *Rollback:* Restore `RerankConfig::default().documents = 10`.
-- **Risk 4 — Overfitting to `sdc-v3` `dev`:**
-  - *Mitigation:* Every lever is grounded in a structural bug/mechanism (not per-query tuning), uses small coarse grids, and must hold on **both** `sdc-v3` `dev` (168 queries) and the independent `sdc-smoke-v1` `dev` (40 queries) without ever touching `test`.
+- **The scored filename scan exceeds S1 at 100k files.**
+  - *Mitigation:* measured in `S4.4`, with the pre-declared in-memory folded table; then the `trigram-filename` follow-up plan.
+  - *Rollback:* default back to `Poc`. It is a config value, and there is no data to unwind.
+- **A clause mode regresses `known_item` or `needle`** (77 context-bearing identifier queries).
+  - *Mitigation:* mode-gated arms, named Q2 guardrails, and the `Scored` arm, which keeps context in BM25.
+  - *Rollback:* `Required`.
+- **A lower Conceptual lexical weight hurts same-language `needle` or `conceptual` queries.**
+  - *Mitigation:* Q2 and the confirmation sets.
+  - *Rollback:* restore the ADR-0054 row.
+- **A deeper rerank breaches S6 on slower CPUs.**
+  - *Mitigation:* the uncached T1-emulated measurement and the ≤ 5% budget-cut gate.
+  - *Rollback:* `documents = max_pairs = 10`.
+- **Overfitting to `sdc-v3` dev.**
+  - *Mitigation:* held-out confirmation sets that are never tuned on, small grids, levers tied to a diagnosed mechanism, and the ADR-0047 disclosure.
+- **The fold functions diverge** (`normalize::fold`, `filename_challenger::fold`, `bm25::fold_token`).
+  - *Mitigation:* one shared filename fold, and `filename_fold_agrees_with_query_fold_on_latin_fixtures`.
+- **The `FilenameQuery` change breaks feature-gated code.**
+  - *Mitigation:* clippy and tests with `--features hw-tests` and `filename-challenger` in `S4.1`.
 
 ## Open questions
 
 | # | Question | Options | Recommendation | Blocks |
 |---|---|---|---|---|
-
-*(All open questions resolved at approval: see D1 and D2 below.)*
+| 1 | ADR-0031 §3(a) asked for Stage B on a physical T1 before a scored filename index is adopted. May ADR-0083 adopt defaults on labeled T1-emulated S1/S6 evidence, with physical-T1 confirmation queued in `maintainer-queue.md`? | A: T1-emulated now, physical T1 queued; B: wait for a physical T1 run | A: methodology §4 allows labeled T1-emulated runs until a T1 device exists, and ADR-0081 adopted its S6 default on T2 | `S5.2` adoption only |
 
 ## Decisions
+
+### D8 — Drop the `Mixed` sweep; move rerank `documents` and `max_pairs` together (2026-12-07)
+
+- By: llm:claude-opus-5-5 (review of the approved draft)
+- Options: A: keep `S3.1` and `S3.2` as approved; B: drop `S3.1` and fix `S3.2`
+- Chosen: B. The real analyzer puts 1 of 256 default-configuration dev queries in `Mixed` and 12 of 13 `cross_language` queries in `Conceptual`, so `S3.1` cannot produce benchmark evidence (P7). `select_pairs` truncates at `max_pairs = 10` (SPEC-0010-R44), so `documents ∈ {15, 20}` alone selects the same 10 pairs. The cross-language lever in the default path is the Conceptual row (`S3.3`).
+- Revert: restore `S3.1` once a judged `Mixed` query set exists (follow-up plan).
+
+### D7 — Evaluation protocol: no-rerank primary, Q2 as written, held-out confirmation, T1-emulated (2026-12-07)
+
+- By: llm:claude-opus-5-5
+- Options: A: the approved draft's gates (rerank-arm baseline, "statistically significant regression", "≤ 0.5 pt on smoke", tuning and confirming on the same sets, latency from warm caches on T2 at 200 documents); B: the §0 protocol
+- Chosen: B.
+  - Reranking is opt-in (D-0177), so the no-rerank arm is what users get.
+  - Methodology §5.5 locks Q2 at 2.0 points per category or slice. "Significant regression" lets a 10-point drop through at n = 11–13, and 0.5 points is noise at n = 40.
+  - ADR-0047 §5 requires predeclared candidates and no tuning during confirmation.
+  - S1 is defined at T1, `sdc-m` scale, and S6 is defined from query submission. The 7.48 ms figure was a warm-cache p95 on `sdc-smoke` on T2, and the S6-remainder truncation makes "≤ 500 ms" self-fulfilling unless the budget-cut share is reported.
+- Revert: a new Decisions entry, before any sweep runs.
+
+### D6 — Step ids keep their first-written values; waves are reordered (2026-12-07)
+
+- By: llm:claude-opus-5-5
+- Options: A: renumber every step to match the new wave order; B: keep the ids (plan template rule) and number the waves by execution order
+- Chosen: B. The template says step ids never change once written. No step was claimed or committed, so either option is safe for trailers, and B follows the rule. Wave 2 holds `S4.x`, Wave 3 holds `S2.x`, and Wave 4 holds `S3.x`; new steps take new ids (`S1.3`, `S2.3`, `S2.4`, `S3.3`, `S3.4`, `S4.3`, `S4.4`, `S4.5`).
+- Revert: none needed.
+
+### D5 — The scored filename lands before the fusion sweeps (2026-12-07)
+
+- By: llm:claude-opus-5-5
+- Options: A: Identifier and Mixed sweeps first, filename last (approved order); B: filename first
+- Chosen: B. The filename ranking enters RRF for every class, and the filename score feeds the `title` signal (post-rerank `Reaggregate`, dedupe canonical choice). Weights tuned against the recency-ordered matcher would be stale the moment Wave 2 lands.
+- Revert: re-run the sweeps in the approved order.
+
+### D4 — Freeze the v1 path with ranking-config modes (2026-12-07)
+
+- By: llm:claude-opus-5-5
+- Conflict: the approved plan changed `filename_files` in place while declaring the v1 path and its goldens out of scope. But `Engine::search` → `search_first_stage` → `baseline_config` uses the same `sql-filename` backend and `lexical_query_for`, and SPEC-0010-R1 and SPEC-0006-R23 pin that path. By precedence (AGENTS.md §3), the specs win.
+- Options: A: change the shared code in place, amend R1 and R23, and re-capture the goldens; B: new behavior behind `FilenameScoring` and `IdentifierContext` modes, with `baseline_config` keeping the as-built values
+- Chosen: B. It is reversible, keeps the PoC/B0 reference for Q1, and keeps the goldens. The cost is one additive field on `FilenameQuery` (a public contract, stated under Affected files).
+- Revert: remove the modes and change the shared code in place under a spec amendment.
+
+### D3 — Reverse D2: measure `Dropped` against `Scored` instead of fixing on the identifier-only clause (2026-12-07)
+
+- By: llm:claude-opus-5-5
+- Options: A: D2 as decided (identifier-only `MATCH`); B: two single-query arms, `Dropped` (D2) and `Scored` = `({exact}) AND ({optional} OR {exact})`, decided by `S2.4`
+- Chosen: B. D2's rationale held that BM25 still rewards context terms, but an identifier-only `MATCH` removes them from the expression. On FTS5, `Dropped` scores a context-bearing and a context-free row identically (−12.76 and −12.76), while `Scored` keeps the same recall and ranks the context-bearing row first (−21.49 against −17.13). Both arms keep D2's goals: no extra FTS5 query, and full identifier recall. The change affects 77 queries, not only `exact_identifier`.
+- Revert: adopt `Dropped`, which is D2.
 
 ### D2 — Identifier-only required FTS5 clause for context-bearing identifier queries (2026-12-07)
 
@@ -197,3 +412,4 @@ Following the `ADR-0081` rerank reaggregation fix and commit `10a2d20` (parenthe
 
 - 2026-12-07 — agent — draft plan written from `sdc-v3` `dev` recall-funnel and per-query failure audit (`10a2d20` baseline).
 - 2026-12-07 — maintainer — plan approved (`Status: approved`) with D1 (Option A first) and D2 (single identifier-only FTS5 clause); branch `plan/search-relevance-funnel-bottlenecks` created, implementation not yet started.
+- 2026-12-07 — llm:claude-opus-5-5 — review of the approved plan; findings checked against the code, the bundled SQLite, FTS5, and the real analyzer (class distribution, `lower()`, `max_pairs`, opt-in rerank, the shared v1 backend, `spec_tests` enforcement). Re-drafted per D3–D8: D1 is kept, but in-place becomes a `Scored` mode (D4); D2 is reversed into measured arms (D3); the `Mixed` sweep is dropped (D8). `Status` is back to `draft` for re-approval; no step started.
