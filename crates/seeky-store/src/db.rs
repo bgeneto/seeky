@@ -1472,6 +1472,7 @@ fn compute_scored_filename_score(
     normalized as f32
 }
 
+#[cfg(test)]
 struct ScoredCandidate {
     file_id: i64,
     passage_id: i64,
@@ -1518,6 +1519,399 @@ fn strip_folded_extension<'a>(folded_title: &'a str, ext: &str) -> &'a str {
     }
 }
 
+/// 64-bit Bloom bit for a folded token's first two UTF-8 bytes.
+///
+/// Every query term has at least two characters (hence at least two UTF-8
+/// bytes), and both exact and prefix matches share the first two bytes, so a
+/// candidate whose title bloom has zero overlap with the query bloom can be
+/// rejected in two instructions with zero false negatives.
+#[inline]
+fn prefix2_bloom_bit(token: &str) -> u64 {
+    let bytes = token.as_bytes();
+    if bytes.len() < 2 {
+        return 0;
+    }
+    let hash = (u32::from(bytes[0]).wrapping_mul(31) ^ u32::from(bytes[1]).wrapping_mul(17)) & 63;
+    1_u64 << hash
+}
+
+fn title_token_bloom(folded_title: &str) -> u64 {
+    let mut bloom = 0_u64;
+    for token in folded_title.split(|character: char| !character.is_alphanumeric()) {
+        if token.len() >= 2 {
+            bloom |= prefix2_bloom_bit(token);
+        }
+    }
+    bloom
+}
+
+#[derive(Clone, Copy)]
+struct FoldedFileEntry {
+    file_id: i64,
+    passage_id: i64,
+    modified: i64,
+    token_bloom: u64,
+    folded_title_start: u32,
+    folded_title_len: u32,
+    raw_title_start: u32,
+    raw_title_len: u32,
+    dir_id: u32,
+    ext_id: u16,
+}
+
+impl FoldedFileEntry {
+    #[inline]
+    fn folded_title<'a>(&self, arena: &'a str) -> &'a str {
+        let start = self.folded_title_start as usize;
+        let end = start + self.folded_title_len as usize;
+        &arena[start..end]
+    }
+
+    #[inline]
+    fn raw_title<'a>(&self, arena: &'a str) -> &'a str {
+        let start = self.raw_title_start as usize;
+        let end = start + self.raw_title_len as usize;
+        &arena[start..end]
+    }
+}
+
+/// Snapshot-pinned in-memory folded filename table for `FilenameScoring::Scored`
+/// (ADR-0083 Decision 5 fallback for the 30 ms S1 budget at 100k files).
+///
+/// Built lazily from one pass over `FILENAME_SCORED_SCAN_SQL` on the reader's
+/// own SQLite transaction, keyed by `commit_seq` so every snapshot observes
+/// only its committed state (SPEC-0006-R21), and cleared on memory pressure
+/// and shutdown.
+pub(crate) struct FoldedFilenameTable {
+    commit_seq: u64,
+    entries: Vec<FoldedFileEntry>,
+    folded_titles: String,
+    raw_titles: String,
+    /// Interned folded `rel_path` directory segments (`dirs[0] == ""`).
+    dirs: Vec<String>,
+    /// Interned lowercase ASCII file extensions (`exts[0] == ""`).
+    exts: Vec<String>,
+}
+
+impl FoldedFilenameTable {
+    /// Load every file's folded title, interned directory, and extension from
+    /// one pass over the reader's pinned SQLite transaction.
+    pub(crate) fn load(conn: &Connection, commit_seq: u64) -> Result<Self> {
+        let mut statement = conn
+            .prepare(FILENAME_SCORED_SCAN_SQL)
+            .map_err(sqlite_to_store_error)?;
+        let mut rows = statement.query([]).map_err(sqlite_to_store_error)?;
+
+        let mut entries: Vec<FoldedFileEntry> = Vec::new();
+        let mut folded_titles = String::new();
+        let mut raw_titles = String::new();
+        let mut dirs: Vec<String> = vec![String::new()];
+        let mut dir_index: std::collections::HashMap<String, u32> =
+            std::collections::HashMap::new();
+        let mut exts: Vec<String> = vec![String::new()];
+        let mut ext_index: std::collections::HashMap<String, u16> =
+            std::collections::HashMap::new();
+        let mut dir_buf = String::new();
+
+        while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+            let file_id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
+            let raw_title = text_column(row, 1)?;
+            let rel_path = text_column(row, 2)?;
+            let raw_ext = text_column(row, 3)?.trim().trim_start_matches('.');
+            let modified: i64 = row.get(4).map_err(sqlite_to_store_error)?;
+            let passage_id: i64 = row.get(5).map_err(sqlite_to_store_error)?;
+
+            let folded_start = folded_titles.len();
+            crate::bm25::fold_into(raw_title, &mut folded_titles);
+            let folded_len = folded_titles.len() - folded_start;
+            let token_bloom = title_token_bloom(&folded_titles[folded_start..]);
+
+            let raw_start = raw_titles.len();
+            raw_titles.push_str(raw_title);
+            let raw_len = raw_titles.len() - raw_start;
+
+            let dir_part = rel_path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
+            let dir_id = if dir_part.is_empty() {
+                0
+            } else {
+                dir_buf.clear();
+                crate::bm25::fold_into(dir_part, &mut dir_buf);
+                if let Some(&existing) = dir_index.get(dir_buf.as_str()) {
+                    existing
+                } else if let Ok(next_id) = u32::try_from(dirs.len()) {
+                    let owned = dir_buf.clone();
+                    dir_index.insert(owned.clone(), next_id);
+                    dirs.push(owned);
+                    next_id
+                } else {
+                    0
+                }
+            };
+
+            let fallback_ext = if raw_ext.is_empty() {
+                let basename = rel_path
+                    .rsplit_once(['/', '\\'])
+                    .map_or(rel_path, |(_, base)| base);
+                split_trailing_extension(basename).1
+            } else {
+                None
+            };
+            let file_ext = fallback_ext.as_deref().unwrap_or(raw_ext);
+            let ext_id = if file_ext.is_empty() {
+                0
+            } else {
+                let lower = file_ext.to_ascii_lowercase();
+                if let Some(&existing) = ext_index.get(lower.as_str()) {
+                    existing
+                } else if let Ok(next_id) = u16::try_from(exts.len()) {
+                    ext_index.insert(lower.clone(), next_id);
+                    exts.push(lower);
+                    next_id
+                } else {
+                    0
+                }
+            };
+
+            let Ok(folded_title_start) = u32::try_from(folded_start) else {
+                break;
+            };
+            let Ok(folded_title_len) = u32::try_from(folded_len) else {
+                continue;
+            };
+            let Ok(raw_title_start) = u32::try_from(raw_start) else {
+                break;
+            };
+            let Ok(raw_title_len) = u32::try_from(raw_len) else {
+                continue;
+            };
+
+            entries.push(FoldedFileEntry {
+                file_id,
+                passage_id,
+                modified,
+                token_bloom,
+                folded_title_start,
+                folded_title_len,
+                raw_title_start,
+                raw_title_len,
+                dir_id,
+                ext_id,
+            });
+        }
+
+        Ok(Self {
+            commit_seq,
+            entries,
+            folded_titles,
+            raw_titles,
+            dirs,
+            exts,
+        })
+    }
+
+    /// Run `FilenameScoring::Scored` entirely in memory against this snapshot.
+    pub(crate) fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        files: Option<&FileSet>,
+    ) -> Vec<(i64, f32)> {
+        if limit == 0 || files.is_some_and(FileSet::is_empty) || self.entries.is_empty() {
+            return Vec::new();
+        }
+        let Some(parsed) = parse_scored_query(query) else {
+            return Vec::new();
+        };
+        let cap = limit.clamp(1, 200);
+        let all_bits = if parsed.terms.len() == 64 {
+            u64::MAX
+        } else {
+            (1_u64 << parsed.terms.len()) - 1
+        };
+        let query_bloom = parsed
+            .terms
+            .iter()
+            .fold(0_u64, |acc, term| acc | prefix2_bloom_bit(&term.text));
+
+        // Match each unique interned directory string once per query.
+        let mut dir_masks: Vec<u64> = Vec::with_capacity(self.dirs.len());
+        dir_masks.push(0);
+        for dir in self.dirs.iter().skip(1) {
+            dir_masks.push(match_folded_tokens(dir, &parsed));
+        }
+
+        // Resolve the query extension to an interned id once per query.
+        let matching_ext_id: Option<u16> = parsed.ext.as_deref().and_then(|qext| {
+            self.exts
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find(|(_, ext)| ext.as_str() == qext)
+                .and_then(|(index, _)| u16::try_from(index).ok())
+        });
+
+        struct IndexedCandidate {
+            entry_idx: usize,
+            title_mask: u64,
+            dir_mask: u64,
+            exact_stem: bool,
+            ext_match: bool,
+            score: f32,
+        }
+
+        let mut total_docs = 0_u64;
+        let mut df = [0_u64; MAX_SCORED_FILENAME_TERMS];
+        let mut candidates: Vec<IndexedCandidate> = Vec::new();
+
+        for (entry_idx, entry) in self.entries.iter().enumerate() {
+            if let Some(allowed) = files
+                && !allowed.contains(FileId(entry.file_id))
+            {
+                continue;
+            }
+            total_docs = total_docs.saturating_add(1);
+            let dir_mask = dir_masks[entry.dir_id as usize];
+            let title_mask = if (entry.token_bloom & query_bloom) == 0 {
+                0
+            } else {
+                match_folded_tokens(entry.folded_title(&self.folded_titles), &parsed)
+            };
+            let matched_any = title_mask | dir_mask;
+            if matched_any == 0 {
+                continue;
+            }
+            let mut bits = matched_any;
+            while bits != 0 {
+                let index = bits.trailing_zeros() as usize;
+                df[index] = df[index].saturating_add(1);
+                bits &= bits - 1;
+            }
+            let ext_match = matching_ext_id.is_some_and(|id| id == entry.ext_id);
+            let exact_stem = if title_mask == all_bits && !parsed.folded_stem_basename.is_empty() {
+                let title_trimmed = entry.folded_title(&self.folded_titles).trim();
+                let file_ext = self.exts[usize::from(entry.ext_id)].as_str();
+                let title_stem = match parsed.ext.as_deref() {
+                    Some(qext) => strip_folded_extension(title_trimmed, qext),
+                    None => strip_folded_extension(title_trimmed, file_ext),
+                };
+                stem_tokens_equal(title_stem, &parsed.folded_stem_basename)
+            } else {
+                false
+            };
+            candidates.push(IndexedCandidate {
+                entry_idx,
+                title_mask,
+                dir_mask,
+                exact_stem,
+                ext_match,
+                score: 0.0,
+            });
+        }
+
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+
+        let doc_count = total_docs as f64;
+        let term_count = parsed.terms.len();
+        let mut idf = [0.0_f64; MAX_SCORED_FILENAME_TERMS];
+        let mut total_idf = 0.0_f64;
+        for index in 0..term_count {
+            let value = ((doc_count + 1.0) / (df[index] as f64 + 1.0)).ln() + 1.0;
+            idf[index] = value;
+            total_idf += value;
+        }
+
+        let has_query_ext = parsed.ext.is_some();
+        for candidate in &mut candidates {
+            candidate.score = compute_scored_filename_score(
+                candidate.title_mask,
+                candidate.dir_mask,
+                candidate.exact_stem,
+                candidate.ext_match,
+                &idf[..term_count],
+                total_idf,
+                has_query_ext,
+            );
+        }
+
+        let order = |left: &IndexedCandidate, right: &IndexedCandidate| {
+            let left_entry = &self.entries[left.entry_idx];
+            let right_entry = &self.entries[right.entry_idx];
+            right
+                .score
+                .total_cmp(&left.score)
+                .then_with(|| right_entry.modified.cmp(&left_entry.modified))
+                .then_with(|| {
+                    left_entry
+                        .raw_title(&self.raw_titles)
+                        .cmp(right_entry.raw_title(&self.raw_titles))
+                })
+                .then_with(|| left_entry.passage_id.cmp(&right_entry.passage_id))
+        };
+        if candidates.len() > cap {
+            candidates.select_nth_unstable_by(cap - 1, order);
+            candidates.truncate(cap);
+        }
+        candidates.sort_unstable_by(order);
+
+        let mut hits = Vec::with_capacity(candidates.len());
+        for candidate in candidates {
+            let file_id = self.entries[candidate.entry_idx].file_id;
+            if hits
+                .iter()
+                .any(|(seen_id, _): &(i64, f32)| *seen_id == file_id)
+            {
+                continue;
+            }
+            hits.push((file_id, candidate.score));
+        }
+        hits
+    }
+}
+
+/// Per-store cache holding the latest [`FoldedFilenameTable`], keyed by
+/// SQLite `commit_seq` so older snapshots never observe newer writes.
+#[derive(Clone, Default)]
+pub(crate) struct FoldedFilenameCache {
+    inner: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<FoldedFilenameTable>>>>,
+}
+
+impl FoldedFilenameCache {
+    pub(crate) fn get_or_load(
+        &self,
+        commit_seq: u64,
+        load: impl FnOnce() -> Result<FoldedFilenameTable>,
+    ) -> Result<std::sync::Arc<FoldedFilenameTable>> {
+        if let Ok(guard) = self.inner.read()
+            && let Some(table) = guard.as_ref()
+            && table.commit_seq == commit_seq
+        {
+            return Ok(std::sync::Arc::clone(table));
+        }
+        let built = std::sync::Arc::new(load()?);
+        if let Ok(mut guard) = self.inner.write()
+            && guard
+                .as_ref()
+                .is_none_or(|existing| existing.commit_seq < commit_seq)
+        {
+            *guard = Some(std::sync::Arc::clone(&built));
+        }
+        Ok(built)
+    }
+
+    pub(crate) fn clear(&self) {
+        if let Ok(mut guard) = self.inner.write() {
+            *guard = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_populated(&self) -> bool {
+        self.inner.read().is_ok_and(|guard| guard.is_some())
+    }
+}
+
 /// Scored filename/path retrieval (`FilenameScoring::Scored`, SPEC-0006-R57).
 ///
 /// Reads `(id, title, rel_path, ext, modified, ordinal-0 passage)` in one pass
@@ -1525,6 +1919,7 @@ fn strip_folded_extension<'a>(folded_title: &'a str, ext: &str) -> &'a str {
 /// `bm25::fold_into`, matches at token boundaries, computes IDF from the same
 /// pass, ranks title above `rel_path` directory segments with stem and
 /// extension bonuses, and breaks score ties by `modified DESC, title, p.id`.
+#[cfg(test)]
 pub(crate) fn filename_files_scored(
     conn: &Connection,
     query: &str,
@@ -3900,5 +4295,84 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn folded_filename_table_matches_direct_sql_scan() {
+        // ADR-0083 Decision 5: the in-memory folded filename table must return
+        // identical file IDs, order, and scores as the direct SQLite scan.
+        let conn = seed_scored_db(&[
+            (
+                1,
+                "Acordo de Fornecimento — manutenção predial (cópia idêntica 31)",
+                "contratos/2025/Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
+                "/Users/alice/Documents/contratos/2025/file1.pdf",
+                "pdf",
+                100,
+            ),
+            (
+                2,
+                "Acordo de Fornecimento — manutenção predial (cópia idêntica 31)",
+                "contratos/2025/Acordo de Fornecimento — manutenção predial (cópia idêntica 31).docx",
+                "/Users/alice/Documents/contratos/2025/file2.docx",
+                "docx",
+                900,
+            ),
+            (
+                3,
+                "Acordo de Fornecimento — manutenção predial (cópia idêntica 131)",
+                "arquivo/Acordo de Fornecimento — manutenção predial (cópia idêntica 131).pdf",
+                "/Users/alice/Documents/arquivo/file3.pdf",
+                "pdf",
+                950,
+            ),
+            (
+                4,
+                "契約書 2026",
+                "legal/契約書 2026.pdf",
+                "/Users/alice/Documents/legal/file4.pdf",
+                "pdf",
+                200,
+            ),
+            (
+                5,
+                "report alpha",
+                "finance/report alpha.txt",
+                "/Users/alice/Documents/finance/file5.txt",
+                "txt",
+                300,
+            ),
+            (
+                6,
+                "report beta",
+                "finance/report beta.txt",
+                "/Users/alice/Documents/finance/file6.txt",
+                "txt",
+                300,
+            ),
+        ]);
+        let table = super::FoldedFilenameTable::load(&conn, 42).unwrap();
+        let subset = seeky_core::FileSet::new(vec![
+            seeky_core::FileId(1),
+            seeky_core::FileId(3),
+            seeky_core::FileId(5),
+        ]);
+        for query in [
+            "Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
+            "ACORDO MANUTENCAO 31",
+            "contratos",
+            "report",
+            "契約書",
+            "users alice",
+            "",
+        ] {
+            let direct = super::filename_files_scored(&conn, query, 40, None).unwrap();
+            let cached = table.search(query, 40, None);
+            assert_eq!(cached, direct, "unfiltered mismatch for {query:?}");
+
+            let direct_sub = super::filename_files_scored(&conn, query, 40, Some(&subset)).unwrap();
+            let cached_sub = table.search(query, 40, Some(&subset));
+            assert_eq!(cached_sub, direct_sub, "filtered mismatch for {query:?}");
+        }
     }
 }

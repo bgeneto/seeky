@@ -234,6 +234,7 @@ pub struct ReadSnapshot {
 }
 
 impl ReadSnapshot {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         connection: Connection,
         pool: std::sync::Arc<ReaderPool>,
@@ -241,6 +242,8 @@ impl ReadSnapshot {
         index_dir: &std::path::Path,
         counts: Option<std::sync::Arc<BackendOpenCounts>>,
         high_df: &crate::high_df::HighDfCache,
+        commit_seq: u64,
+        folded_filenames: &db::FoldedFilenameCache,
     ) -> Self {
         let connection = SharedConnection::new(connection);
         let indexes = GenerationIndexes::open(
@@ -249,6 +252,8 @@ impl ReadSnapshot {
             lease.channel(&ChannelId::text()),
             counts,
             high_df,
+            commit_seq,
+            folded_filenames,
         );
         Self {
             connection,

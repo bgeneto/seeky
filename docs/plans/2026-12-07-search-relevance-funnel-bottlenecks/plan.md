@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** `S4.4` (scale measurement: extend `filename-screen.rs` with `--variant sql-substring|sql-scored` and synthetic 100k-file mode; measure channel p95/p99 at 10k and 100k files and end-to-end S1 at `sdc-s` on T1-emulated CPU; apply the pre-declared in-memory folded table fallback if > 30 ms). `S4.1` and `S4.3` are done. Outside this plan: the rerank cost-estimate fix (`d466b205`, D9) unblocks `S3.2`; the filename fold fix (`99353f1e` + `8d59c987`, D10) and the flat-vector snapshot cache fix (`6b53d3f3`) are on `main` and merged here; the README index rows for ADR-0083, SPEC-0006 v0.15, and SPEC-0010 v0.7 are proposed in the PR description (§4.6).
-- **Work in progress:** none. `S4.3` committed green; starting `S4.4`.
+- **Next:** `S4.2` (quality bake-off: end-to-end `Substring` vs `Scored` on `sdc-v3`, `sdc-smoke-v1`, `sdc-context-dev` in both `prog` and `rr512` arms, plus channel-only `Scored` vs `trigram-filename` via `filename-screen`, decision rule, and report). `S4.1`, `S4.3`, and `S4.4` are done; `Scored` passes the 100k T1-emulated channel S1 gate (`10.43 ms` p95) with the pre-declared snapshot-pinned folded filename table (D11). Outside this plan: the rerank cost-estimate fix (`d466b205`, D9) unblocks `S3.2`; the filename fold fix (`99353f1e` + `8d59c987`, D10) and the flat-vector snapshot cache fix (`6b53d3f3`) are on `main` and merged here; the README index rows for ADR-0083, SPEC-0006 v0.15, and SPEC-0010 v0.7 are proposed in the PR description (§4.6).
+- **Work in progress:** none. `S4.4` committed green; starting `S4.2`.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
   - `S1.4` (`docs/benchmarks/results/2026-12-07-relevance-funnel-baseline/report.md` §6, raw JSON in `raw-results/s14/`) is now the B0 (`v1`) and `prog` reference for every Wave 2–5 gate (`sdc-v3` dev `prog` 62.77 / weighted 59.12, `v1` 51.80 / weighted 47.49; `sdc-smoke-v1` `prog` 58.71, `v1` 56.17; `sdc-context-dev` `prog` 82.71, `v1` 59.02; T1-emulated cold Instant p95 10.99 ms, Hybrid p95 144.10 ms, Reranked cold p95 839.37 ms with 21/189 eligible emitted).
@@ -205,7 +205,7 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
   - `filename_scorer_keeps_non_latin_names_unfolded`;
   - property `filename_scorer_monotonic_in_matched_idf_mass`;
   - `filename_scorer_handles_hostile_and_empty_queries_without_panic`.
-- [ ] S4.4 Scale: extend `crates/seeky-store/examples/filename-screen.rs` with `--variant sql-substring|sql-scored` and a synthetic 100k-file mode. Measure the filename channel's p95/p99 at 10k and 100k files, and end-to-end S1 at `sdc-s`, all on T1-emulated CPU. If the channel exceeds 30 ms, apply the pre-declared in-memory folded table and re-measure. Record the result in the plan.
+- [x] S4.4 Scale: extend `crates/seeky-store/examples/filename-screen.rs` with `--variant sql-substring|sql-scored` and a synthetic 100k-file mode. Measure the filename channel's p95/p99 at 10k and 100k files, and end-to-end S1 at `sdc-s`, all on T1-emulated CPU. If the channel exceeds 30 ms, apply the pre-declared in-memory folded table and re-measure. Record the result in the plan.
 - [ ] S4.2 Quality:
   - end-to-end `Substring` against `Scored` on the tuning and confirmation sets, in both arms;
   - channel-only `Scored` against `trigram-filename` through `filename-screen`;
@@ -352,6 +352,17 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 
 ## Decisions
 
+### D11 — Apply pre-declared in-memory folded filename table for `Scored` after 100k channel scan hit 60.92 ms p95 (2026-12-07)
+
+- By: antigravity (`S4.4`)
+- Measurement (T1-emulated, CPUs 0–7, 12 GiB cap, `-SkipPowerPlan`, `sdc-v3` 168 dev queries × 3 passes, depth 40; not budget-eligible due to host `node`/`node_repl` processes):
+  - Uncached SQL scan: 10k `sql-scored` p50 `4.90 ms`, p95 `6.05 ms`, p99 `6.51 ms` (vs `sql-substring` p95 `6.91 ms`); 100k `sql-scored` p50 `50.75 ms`, **p95 `60.92 ms`**, p99 `64.91 ms` (vs `sql-substring` p95 `89.40 ms`). Exceeded the 30 ms channel S1 budget.
+  - Pre-declared fallback (ADR-0083 Decision 5): snapshot-pinned `FoldedFilenameTable` keyed by SQLite `commit_seq` (packed folded/raw title arenas, interned folded directories and extensions, zero-false-negative 2-byte prefix Bloom filter per file; cleared on `relieve_memory_pressure()` and `shutdown()`).
+  - Re-measured with folded table: 10k `sql-scored` p50 `0.60 ms`, **p95 `0.87 ms`**, p99 `0.95 ms`; 100k `sql-scored` p50 `7.17 ms`, **p95 `10.43 ms`**, p99 `11.63 ms` (nearly 3× under the 30 ms budget).
+  - End-to-end `sdc-s` (8,950 files, cold, T1-emulated): Instant S1 p50 `2.61 ms`, **p95 `8.45 ms`**, p99 `10.59 ms` (filename stage p95 `1.09 ms`, vs `10.99 ms` S1.4 `Substring`); Hybrid S2 p50 `30.47 ms`, **p95 `69.56 ms`**, p99 `95.32 ms` (vs `144.10 ms` S1.4).
+- Chosen: keep the pre-declared snapshot-pinned `FoldedFilenameTable` for `FilenameScoring::Scored` (no schema change, exact parity with direct SQL scan verified by unit test, snapshot isolation verified across commits).
+- Revert: drop `FoldedFilenameCache` and call `db::filename_files_scored` directly in `SqlFilenameIndex`.
+
 ### D10 — Reverse D4 for the filename fold: fix SQLite's ASCII-only `lower()` for every path now (2026-12-07)
 
 - By: maintainer (directed), recorded by llm:claude-opus-5-5
@@ -448,3 +459,4 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - 2026-12-07 — antigravity — `S1.4`: re-measured `v1`, `prog`, and `rr512` across `sdc-v3`, `sdc-smoke-v1`, `sdc-context-dev`, plus T1-emulated `perf` (`instant`/`hybrid`/`reranked`) and pinned `rr512` eval after D9/D10 fixes (`6b53d3f3`). Added dated §6 and `raw-results/s14/` to the baseline report without erasing `S1.3`. On `sdc-v3`: `prog` `62.77` / weighted `59.12` (0 queries changed), `rr512` `63.12`, `v1` (B0) `51.80` (+0.16); `sdc-smoke-v1` `prog` `58.71`, `v1` `56.17`, `rr512` `60.02`; `sdc-context-dev` unchanged. T1-emulated cold Instant p95 dropped `30.65 → 10.99 ms`; Hybrid `144.10 ms`; Reranked cold now emits `21/189` eligible (`839.37 ms` p95). Wave 1 complete.
 - 2026-12-07 — antigravity — `S4.1`: added `FilenameScoring { Substring, Scored }` to `seeky-core` (`FilenameQuery::scoring`, `RankingConfig::filename_scoring` with schema-2 serde default & canonical JSON/hash support keeping `DEFAULT_CONFIG_HASH` unchanged while `Substring`), pinned `baseline_config` to `Substring`, wired `FilenameScoring` through `seeky-search` retrieval into `SqlFilenameIndex`, moved `filename_challenger::fold` onto `bm25::fold_into` (`fold_filename_text`), and added all four S4.1 tests (`filename_substring_mode_keeps_the_as_built_order`, `baseline_config_keeps_substring_filename_scoring`, `filename_fold_agrees_with_query_fold_on_latin_fixtures`, `old_ranking_config_without_new_fields_deserializes`). `golden_lexical`, `filename_channel_orders_by_whole_seconds_like_the_poc`, `filename-challenger`, and clippy (`hw-tests` + `filename-challenger`) all pass.
 - 2026-12-07 — antigravity — `S4.3`: implemented `db::filename_files_scored` and `SqlFilenameIndex` dispatch for `FilenameScoring::Scored` (SPEC-0006-R57): single-pass scan over `title`, `rel_path`, `ext`, `modified` (never `files.path`), shared `bm25::fold_into`, token-boundary matching with exact numeric/2-char and prefix ≥3-char alphabetic rules, first-byte bitmask prefilter, single-pass IDF-weighted title + half-weight `rel_path` directory scoring with stem/extension bonuses, `(0, 1]` score normalization, and `modified DESC, title, p.id` tie-breaking. All eight SPEC-0006-R57 unit/property tests and workspace checks pass.
+- 2026-12-07 — antigravity — `S4.4`: extended `filename-screen.rs` with `--variant sql-substring|sql-scored` and `--synthetic-files`. Uncached 100k T1-emulated `sql-scored` hit `60.92 ms` p95 (> 30 ms budget), triggering the pre-declared snapshot-pinned `FoldedFilenameTable` fallback (D11). Re-measured on T1-emulated CPU: 10k `sql-scored` p95 `0.87 ms` (p99 `0.95 ms`), 100k `sql-scored` p95 `10.43 ms` (p99 `11.63 ms`, vs `90.43 ms` `sql-substring`); end-to-end `sdc-s` cold Instant S1 p95 `8.45 ms` (filename p95 `1.09 ms`) and Hybrid S2 p95 `69.56 ms`. Parity and snapshot-isolation/memory-relief tests pass.

@@ -527,6 +527,9 @@ pub(crate) struct StoreInner {
     pub(crate) backend_counts: Option<Arc<index::BackendOpenCounts>>,
     /// Corpus-adaptive high-DF term sets (ADR-0070, SPEC-0006-R44).
     pub(crate) high_df: high_df::HighDfCache,
+    /// Snapshot-pinned folded filename table for `FilenameScoring::Scored`
+    /// (ADR-0083 Decision 5).
+    pub(crate) folded_filenames: db::FoldedFilenameCache,
     pub(crate) hooks: TestHooks,
     /// Set when a history deletion must truncate the WAL on writer exit.
     pub(crate) history_deleted: Arc<AtomicBool>,
@@ -845,6 +848,7 @@ impl Store {
             external: hooks.external.clone(),
             backend_counts,
             high_df,
+            folded_filenames: db::FoldedFilenameCache::default(),
             hooks,
             history_deleted: Arc::new(AtomicBool::new(history_deleted_on_open)),
         });
@@ -910,9 +914,18 @@ impl Store {
     /// A typed connection or transaction failure.
     pub fn read_leased(&self, lease: &Arc<GenerationLease>) -> Result<ReadSnapshot> {
         let connection = self.inner.readers.acquire()?;
-        connection
-            .execute_batch("BEGIN DEFERRED")
-            .map_err(error::sqlite_to_store_error)?;
+        if let Err(error) = connection.execute_batch("BEGIN DEFERRED") {
+            self.inner.readers.release(connection);
+            return Err(error::sqlite_to_store_error(error));
+        }
+        let commit_seq = match crate::schema::read_commit_seq(&connection) {
+            Ok(seq) => seq,
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK");
+                self.inner.readers.release(connection);
+                return Err(error);
+            }
+        };
         Ok(ReadSnapshot::new(
             connection,
             self.inner.readers.clone(),
@@ -920,6 +933,8 @@ impl Store {
             &self.inner.index_dir,
             self.inner.backend_counts.clone(),
             &self.inner.high_df,
+            commit_seq,
+            &self.inner.folded_filenames,
         ))
     }
 
@@ -972,6 +987,8 @@ impl Store {
                         &self.inner.index_dir,
                         self.inner.backend_counts.clone(),
                         &self.inner.high_df,
+                        committed,
+                        &self.inner.folded_filenames,
                     ));
                 }
                 Ok(_) => {
@@ -1308,6 +1325,7 @@ impl Store {
         {
             history::checkpoint_truncate(&connection);
         }
+        self.inner.folded_filenames.clear();
         crate::flat_vector::invalidate_snapshot_cache_under(&self.inner.data_dir.join("index"));
         // SPEC-0002-R55 requires a post-shutdown byte scan of the database. An
         // 8 KiB page can keep a pre-delete row image in a page split, which
@@ -1331,6 +1349,7 @@ impl Store {
     /// Leaves `READER_MMAP_BYTES` (1 GiB, ADR-0066) untouched for subsequent
     /// search queries and never blocks concurrent readers.
     pub fn relieve_memory_pressure(&self) {
+        self.inner.folded_filenames.clear();
         self.inner.readers.close_idle();
         if let Ok(pending) = self.writer().submit(WriteCommand::ShrinkMemory) {
             let _ = pending.wait();
@@ -1630,5 +1649,138 @@ mod memory_relief_tests {
         assert_eq!(before_seq, after_seq);
         let _ = store.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folded_filename_cache_respects_snapshot_isolation_and_memory_relief() {
+        // SPEC-0006-R21 / ADR-0083 Decision 5: a snapshot pinned before a write
+        // never observes the newer file, a newer snapshot does, and
+        // `relieve_memory_pressure` drops the cached folded filename table.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(
+            StoreConfig::new(dir.path().join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.path())),
+        )
+        .expect("open store");
+        let defaults = BackendDefaults::default();
+        store
+            .ensure_text_generation(GenerationRecipe {
+                format: GenerationRecipe::FORMAT,
+                channel: seeky_core::ChannelId::text(),
+                space: None,
+                chunking_key: Some(TEXT_CHUNKING_KEY.to_string()),
+                lexical: Some(BackendChoice {
+                    backend: "fts5".to_string(),
+                    backend_version: 1,
+                    config: DEFAULT_ANALYZER_CONFIG.to_string(),
+                }),
+                filename: Some(defaults.filename),
+                vectors: Vec::new(),
+            })
+            .expect("generation");
+        let root_path = dir.path().join("corpus");
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().to_string(),
+            })
+            .expect("add root")
+            .wait()
+            .expect("wait root");
+        let root_id = store
+            .read()
+            .expect("read")
+            .get_root_by_path(&root_path.to_string_lossy())
+            .expect("get root")
+            .expect("root")
+            .id;
+
+        let commit = |rel: &str, title: &str| {
+            let file = FileRecord {
+                root_id: root_id.clone(),
+                path: root_path.join(rel),
+                title: title.to_string(),
+                ext: "pdf".to_string(),
+                size: 4,
+                modified: 1_700_000_000,
+                modified_ns: 1_700_000_000_000_000_000,
+                file_key: None,
+                language: None,
+                doc_context: None,
+                content: String::new(),
+            };
+            let passage = PassageRecord {
+                ordinal: 0,
+                text: "body".to_string(),
+                page: None,
+                start: 0,
+                end: 4,
+                token_len: None,
+                locator: None,
+                heading_path: None,
+            };
+            store
+                .writer()
+                .submit(WriteCommand::CommitFile {
+                    file,
+                    passages: vec![passage],
+                    jobs_done: Vec::new(),
+                })
+                .expect("submit")
+                .wait()
+                .expect("wait");
+        };
+
+        commit("first.pdf", "alpha report");
+        let old_snap = store.read().expect("old snap");
+        let old_hits = old_snap
+            .filename()
+            .expect("filename")
+            .expect("ready")
+            .search(
+                &seeky_core::FilenameQuery::scored("report"),
+                seeky_core::UnitFilter::All,
+                10,
+            )
+            .expect("old search");
+        assert_eq!(old_hits.len(), 1);
+        assert!(store.inner.folded_filenames.is_populated());
+
+        commit("second.pdf", "beta report");
+        let new_snap = store.read().expect("new snap");
+        let new_hits = new_snap
+            .filename()
+            .expect("filename")
+            .expect("ready")
+            .search(
+                &seeky_core::FilenameQuery::scored("report"),
+                seeky_core::UnitFilter::All,
+                10,
+            )
+            .expect("new search");
+        assert_eq!(new_hits.len(), 2);
+
+        // Old snapshot still sees only its committed state (1 file), even after
+        // the cache holds the newer commit_seq.
+        let old_hits_again = old_snap
+            .filename()
+            .expect("filename")
+            .expect("ready")
+            .search(
+                &seeky_core::FilenameQuery::scored("report"),
+                seeky_core::UnitFilter::All,
+                10,
+            )
+            .expect("old search again");
+        assert_eq!(old_hits_again.len(), 1);
+
+        drop(old_snap);
+        drop(new_snap);
+        store.relieve_memory_pressure();
+        assert!(
+            !store.inner.folded_filenames.is_populated(),
+            "memory relief must drop the cached folded filename table"
+        );
+        let _ = store.shutdown();
     }
 }
