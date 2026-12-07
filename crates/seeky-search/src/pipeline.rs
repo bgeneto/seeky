@@ -1562,6 +1562,13 @@ fn run_reranked_stage(
         let owned_cache = rerank::RerankCache::new(ranking.rerank.cache_capacity);
         let cache = wiring.cache.unwrap_or(&owned_cache);
         let clock: &dyn rerank::RerankTime = wiring.clock.unwrap_or(&pass_clock);
+        // Select pairs from the top Hybrid-RRF documents (matching the exact
+        // top-K ordering surfaced by the Refined emission) rather than the
+        // lexical-heavy 1:1:1:1:1 `aggregate_documents` order, which otherwise
+        // starves `cross_language` and `exploratory` queries of their top
+        // dense candidates before the cross-encoder ever sees them.
+        let mut rerank_pool = pre_diversity.clone().unwrap_or_else(|| diverse.clone());
+        crate::document::order_by_best_passage_scoped(&mut rerank_pool, None);
         retrieve::poll(cancel)?;
         let report = rerank::run(
             &rerank::RerankRequest {
@@ -1570,9 +1577,7 @@ fn run_reranked_stage(
                 // Boolean operators and excluded terms removed.
                 query: &analysis.semantic_text,
                 class: analysis.class,
-                // R44/§5.5: pairs are selected from the Hybrid aggregation, not
-                // from the MMR reordering.
-                documents: pre_diversity.as_ref().unwrap_or(&diverse),
+                documents: &rerank_pool,
                 texts: &texts,
                 length: &ranking.length,
                 per_pair_ms: wiring.per_pair_ms,

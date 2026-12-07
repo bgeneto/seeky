@@ -363,10 +363,15 @@ struct Parser<'a> {
     positive_phrases: Vec<String>,
 }
 
-/// One parsed item: either a strict Boolean constraint or an unconstrained plain word.
+/// One parsed item: either a strict Boolean constraint, an unconstrained plain
+/// word, or a parenthesized group of plain words (which only becomes strict if
+/// combined with an outer `AND` / `OR` operator, so filenames and prose like
+/// `invoice (1).pdf` or `Client (CT-123)` never trigger strict body-only
+/// Boolean filtering).
 enum ParsedItem {
     Strict(BooleanExpr),
     Plain(String),
+    PlainGroup(BooleanExpr),
 }
 
 impl<'a> Parser<'a> {
@@ -398,7 +403,7 @@ impl<'a> Parser<'a> {
         while self.pos < self.tokens.len() {
             match self.parse_or() {
                 Some(ParsedItem::Strict(expr)) => constraints.push(expr),
-                Some(ParsedItem::Plain(_)) => {}
+                Some(ParsedItem::Plain(_) | ParsedItem::PlainGroup(_)) => {}
                 None => {
                     // Advance past any unexpected token (e.g. dangling operator).
                     if let Some(tok) = self.next() {
@@ -463,6 +468,7 @@ impl<'a> Parser<'a> {
             Token::LParen => {
                 self.next(); // consume '('
                 let mut inner = Vec::new();
+                let mut inner_has_strict = false;
                 while let Some(tok) = self.peek() {
                     if matches!(tok, Token::RParen) {
                         self.next();
@@ -470,6 +476,9 @@ impl<'a> Parser<'a> {
                     }
                     match self.parse_or() {
                         Some(item) => {
+                            if matches!(item, ParsedItem::Strict(_)) {
+                                inner_has_strict = true;
+                            }
                             if let Some(expr) = item_to_expr(&item) {
                                 inner.push(expr);
                             }
@@ -487,9 +496,11 @@ impl<'a> Parser<'a> {
                 }
                 if inner.is_empty() {
                     None
-                } else {
+                } else if inner_has_strict {
                     self.has_operator = true;
                     Some(ParsedItem::Strict(flatten_and(inner)))
+                } else {
+                    Some(ParsedItem::PlainGroup(flatten_and(inner)))
                 }
             }
             Token::Plus(atom) => {
@@ -537,7 +548,7 @@ impl<'a> Parser<'a> {
 
 fn item_to_expr(item: &ParsedItem) -> Option<BooleanExpr> {
     match item {
-        ParsedItem::Strict(expr) => Some(expr.clone()),
+        ParsedItem::Strict(expr) | ParsedItem::PlainGroup(expr) => Some(expr.clone()),
         ParsedItem::Plain(word) => atom_to_expr(&Atom::Word(word.clone())),
     }
 }
@@ -703,6 +714,27 @@ mod tests {
             parse("(alpha OR beta) AND gamma").semantic_text.as_deref(),
             Some("alpha beta gamma")
         );
+        // Plain parenthetical text (filenames like `invoice (1).pdf` or prose
+        // like `Client (CT-2019-01157)`) must NOT trigger a strict Boolean
+        // predicate unless combined with an explicit Boolean operator.
+        for plain in [
+            "Supply Agreement — solar energy (cópia idêntica 257).xlsx",
+            "Maintenance Contract Amendment — Client Alpha (CT-2019-01157)",
+            "invoice (1).pdf",
+            "São Paulo (SP)",
+        ] {
+            let parsed = parse(plain);
+            assert!(
+                parsed.expr.is_none(),
+                "plain parenthetical query must not become strict Boolean: {plain}"
+            );
+            assert!(!parsed.has_operator, "{plain}");
+        }
+        // Parenthesized plain words combined with an outer Boolean operator
+        // STILL form a strict Boolean expression.
+        let grouped_or = parse("(alpha beta) OR gamma");
+        assert!(grouped_or.has_operator);
+        assert!(grouped_or.expr.is_some());
         // Excluded phrase is not in positive_phrases.
         assert!(
             parse("physics -\"quantum mechanics\"")
