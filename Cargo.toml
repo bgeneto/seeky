@@ -33,7 +33,7 @@ fst = { version = "0.4.7", features = ["levenshtein"] }
 # version the rest of the tree already carries, so no duplicate enters the lock.
 fs4 = { version = "0.13.1", default-features = false, features = ["sync"] }
 half = "2.7.1"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "tiff", "bmp"] }
 # Read-only memory maps of external vector components (ADR-0067). MIT OR
 # Apache-2.0 (ADR-0022 allowed); wrapped and audited in seeky-store only.
 memmap2 = "0.9.12"

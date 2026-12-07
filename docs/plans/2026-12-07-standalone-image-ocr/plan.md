@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S2.2: enable `tiff` and `bmp` features on `image` in `Cargo.toml` (verify `cargo deny check`) and extend `seeky-extract::ocr::image` for TIFF/BMP decoding and header dimension inspection.
+- **Next:** S2.3: implement `ImageExtractor` pre-OCR size/dimension/header checks in `crates/seeky-extract/src/formats/image.rs`.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-core -p seeky-extract`
-- **Notes for the next agent:** S2.1 landed `FileClass::Image`, `DocumentFormat::Image`, `ImageOcrFilterConfig`, and a minimal `ImageExtractor` stub; S2.3 replaces the stub with the full size/dimension/header pre-filter.
+- **Verify before continuing:** `cargo test -p seeky-extract ocr::image && cargo deny check bans licenses sources`
+- **Notes for the next agent:** `tiff` and `bmp` are enabled on `image` in `Cargo.toml`, `half` wrapper updated in `deny.toml` for `tiff`, and `probe_image_dimensions` is ready for `ImageExtractor`.
 
 ## Context and goal
 
@@ -92,7 +92,7 @@ Seeky already runs local CPU-first PP-OCRv6 transcription on scanned PDF pages (
 ### Wave 2 — Core types, TIFF/BMP decoding, and pre-OCR filter
 
 - [x] S2.1 Add `FileClass::Image`, `DocumentFormat::Image`, image extensions (`png`, `jpg`, `jpeg`, `webp`, `tif`, `tiff`, `bmp`), and `ocr.image.*` config defaults to `seeky-core`.
-- [ ] S2.2 Enable `tiff` and `bmp` features on `image` in workspace `Cargo.toml` (verify `cargo deny check`), extend `crates/seeky-extract/src/ocr/image.rs` to decode TIFF and BMP and inspect header dimensions without full allocation.
+- [x] S2.2 Enable `tiff` and `bmp` features on `image` in workspace `Cargo.toml` (verify `cargo deny check`), extend `crates/seeky-extract/src/ocr/image.rs` to decode TIFF and BMP and inspect header dimensions without full allocation.
 - [ ] S2.3 Implement `ImageExtractor` in `crates/seeky-extract/src/formats/image.rs` and register it in `InProcessExtraction`: skips too-small files (`< min_bytes` or `< min_side_px`) as `ExtractError::Empty`, oversized as `TooLarge`, malformed as `Corrupt`, and eligible images as `ImageOnly`.
 
 **Acceptance:** `classify_extension` maps all 7 image extensions to `(DocumentFormat::Image, FileClass::Image)`; `decode_image_file` decodes PNG, JPEG, WebP, TIFF, and BMP and rejects bombs/malformed bytes without panicking; `ImageExtractor` skips tiny icons without decoding full pixel buffers and routes valid document-sized images to `ImageOnly`; `cargo deny check` passes.
@@ -175,3 +175,4 @@ Seeky already runs local CPU-first PP-OCRv6 transcription on scanned PDF pages (
 - 2026-12-07 — Antigravity — S1.1: approved by maintainer; wrote ADR-0078 and registered in `docs/adr/README.md`. Next: S1.2.
 - 2026-12-07 — Antigravity — S1.2: amended SPEC-0007, SPEC-0008, SPEC-0009, SPEC-0014 for ADR-0078. Wave 1 complete. Next: S2.1.
 - 2026-12-07 — Antigravity — S2.1: added `FileClass::Image`, `DocumentFormat::Image`, 7 image extensions, `ImageOcrFilterConfig`, and minimal `ImageExtractor` stub. Next: S2.2.
+- 2026-12-07 — Antigravity — S2.2: enabled `tiff` and `bmp` on `image`, added `tiff` to `half` wrappers in `deny.toml`, extended `ocr::image` for TIFF/BMP decoding and header dimension probing. Next: S2.3.

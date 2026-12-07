@@ -18,7 +18,9 @@ pub use guard::{
     OcrMemoryGauge, OcrPageOutcome, OcrStop, OcrUnavailableReason, decide_language,
     decode_image_bounded, fold_page_outcomes, run_bounded_raster,
 };
-pub use image::{ImageDecodeCaps, ImageDecodeError, ImageDocument, decode_image_file};
+pub use image::{
+    ImageDecodeCaps, ImageDecodeError, ImageDocument, decode_image_file, probe_image_dimensions,
+};
 pub use pdfium::PdfiumRasterizer;
 pub use raster::{
     OcrRasterConfig, PageImage, PageRasterizer, RasterAttempt, RasterError, RasterRequest,
