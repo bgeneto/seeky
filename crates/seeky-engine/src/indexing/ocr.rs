@@ -1353,7 +1353,7 @@ pub const fn write_error_kind(_error: OcrWriteError) -> JobErrorKind {
 /// Compute deterministic bilingual date context from transcribed OCR passages
 /// (ADR-0081, SPEC-0007-R60), detecting language so Portuguese OCR documents
 /// disambiguate `DD/MM/YYYY` accurately.
-pub(crate) fn ocr_doc_context(passages: &[OcrPassage]) -> Option<String> {
+pub fn ocr_doc_context(passages: &[OcrPassage]) -> Option<String> {
     if passages.is_empty() {
         return None;
     }

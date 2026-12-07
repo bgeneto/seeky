@@ -350,3 +350,36 @@ fn doc_context_boosts_retrieval_without_leaking_into_snippets() -> TestResult {
     engine.shutdown()?;
     Ok(())
 }
+
+/// SPEC-0007-R60 / SPEC-0010-R69 / ADR-0081: OCR-populated `files.doc_context`
+/// boosts bilingual retrieval without leaking into user-visible snippets.
+#[test]
+fn ocr_doc_context_boosts_retrieval_and_rerank_without_leaking_into_snippets() -> TestResult {
+    let test_dir = TestDir::new("ocr-doc-context-retrieval")?;
+    let (engine, _corpus) = index_corpus(
+        &test_dir,
+        &[(
+            "fatura_energia_ocr.txt",
+            "DANFE NOTA FISCAL DE ENERGIA ELETRICA\nReferencia: 10/2026\nVencimento: 09/11/2026\n",
+        )],
+    )?;
+
+    let res = engine.search_ranked(&eval_request("energia outubro 2026", 5), &eval_options())?;
+    assert!(
+        !res.outcome.response.hits.is_empty(),
+        "bilingual date context must match 'outubro' for numeric 10/2026 bill"
+    );
+    assert!(
+        res.outcome.response.hits[0]
+            .path
+            .ends_with("fatura_energia_ocr.txt")
+    );
+    assert!(
+        !res.outcome.response.hits[0].snippet.contains("2026-10"),
+        "doc_context must never leak into snippet: {}",
+        res.outcome.response.hits[0].snippet
+    );
+
+    engine.shutdown()?;
+    Ok(())
+}

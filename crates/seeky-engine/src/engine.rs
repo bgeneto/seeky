@@ -2800,12 +2800,69 @@ impl Engine {
                 .scheduler
                 .start_reconcile(crate::indexing::ReconcileScope::All);
         }
+        // ADR-0081 / D1: one-shot background backfill of `files.doc_context`
+        // for existing OCR-transcribed documents (without re-OCR), preserving
+        // the R5 cold-start budget.
+        let backfill_store = engine.inner.store.clone();
+        let _ = std::thread::Builder::new()
+            .name("seeky-ocr-doc-context-backfill".into())
+            .spawn(move || {
+                Self::run_ocr_doc_context_backfill(&backfill_store);
+            });
         tracing::info!(
             target: "seeky::startup",
             step = "engine.open_total",
             total_ms = open_started.elapsed().as_millis() as u64,
         );
         Ok(engine)
+    }
+
+    /// One-shot background backfill of `files.doc_context` and ordinal-0 FTS5 for
+    /// existing v12 databases with OCR-transcribed files (ADR-0081, SPEC-0006-R56).
+    fn run_ocr_doc_context_backfill(store: &Store) {
+        let files = {
+            let Ok(snapshot) = store.read() else {
+                return;
+            };
+            if !snapshot.ocr_doc_context_backfill_needed().unwrap_or(false) {
+                return;
+            }
+            match snapshot.ocr_files_missing_doc_context() {
+                Ok(files) => files,
+                Err(_) => return,
+            }
+        };
+        let mut updates: Vec<(i64, String)> = Vec::new();
+        for (file_id, _root_id, rel_path, texts) in files {
+            if crate::indexing::class_of_rel_path(&rel_path)
+                == Some(crate::indexing::FileClass::Code)
+            {
+                continue;
+            }
+            let passages: Vec<crate::indexing::OcrPassage> = texts
+                .into_iter()
+                .enumerate()
+                .map(|(idx, text)| crate::indexing::OcrPassage {
+                    page: u32::try_from(idx + 1).unwrap_or(u32::MAX),
+                    text,
+                })
+                .collect();
+            if let Some(ctx) = crate::indexing::ocr_doc_context(&passages) {
+                updates.push((file_id.0, ctx));
+            }
+        }
+        let updated = updates.len();
+        if let Ok(pending) = store
+            .writer()
+            .submit(WriteCommand::BackfillOcrDocContext(updates))
+        {
+            let _ = pending.wait();
+            tracing::info!(
+                target: "seeky::startup",
+                step = "ocr_doc_context_backfill",
+                updated,
+            );
+        }
     }
 
     pub fn status(&self) -> Result<EngineStatus> {

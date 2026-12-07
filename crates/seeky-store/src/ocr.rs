@@ -491,6 +491,93 @@ fn active_text_chunking(conn: &Connection) -> Result<i64> {
     ))
 }
 
+/// Meta key marking that the one-shot existing-DB OCR `doc_context` backfill
+/// has completed (ADR-0081, SPEC-0006-R56).
+pub const OCR_DOC_CONTEXT_BACKFILL_META_KEY: &str = "ocr_doc_context_backfilled_v1";
+
+/// Whether the one-shot OCR `doc_context` backfill still needs to run.
+pub(crate) fn doc_context_backfill_needed(conn: &Connection) -> Result<bool> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM store_meta WHERE key = ?1",
+            params![OCR_DOC_CONTEXT_BACKFILL_META_KEY],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    Ok(value.as_deref() != Some("1"))
+}
+
+/// OCR-transcribed files with `files.doc_context IS NULL`, together with their
+/// decompressed `source = 'ocr'` passage texts in ordinal order.
+pub(crate) fn files_missing_doc_context(
+    conn: &Connection,
+) -> Result<Vec<(seeky_core::FileId, String, String, Vec<String>)>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT f.id, f.root_id, f.rel_path, p.text_zstd
+             FROM files f
+             JOIN passages p ON p.file_id = f.id
+             WHERE f.doc_context IS NULL AND p.source = 'ocr'
+             ORDER BY f.id, p.ordinal",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+            ))
+        })
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    let mut grouped: Vec<(seeky_core::FileId, String, String, Vec<String>)> = Vec::new();
+    for (file_id, root_id, rel_path, compressed) in rows {
+        let text = crate::codec::decompress_passage(&compressed)?;
+        if let Some(last) = grouped.last_mut()
+            && last.0.0 == file_id
+        {
+            last.3.push(text);
+        } else {
+            grouped.push((seeky_core::FileId(file_id), root_id, rel_path, vec![text]));
+        }
+    }
+    Ok(grouped)
+}
+
+/// Apply one-shot OCR `doc_context` backfill updates, refresh ordinal-0 FTS5
+/// entries, and record the idempotent completion marker in `meta` (ADR-0081).
+pub(crate) fn backfill_doc_context(
+    conn: &Connection,
+    updates: &[(i64, String)],
+    lexical: &[i64],
+    touched: &mut BTreeSet<i64>,
+) -> Result<()> {
+    for (file_id, ctx) in updates {
+        if ctx.is_empty() {
+            continue;
+        }
+        let changed = conn
+            .execute(
+                "UPDATE files SET doc_context = ?2 WHERE id = ?1 AND doc_context IS NULL",
+                params![file_id, ctx],
+            )
+            .map_err(sqlite_to_store_error)?;
+        if changed > 0 {
+            refresh_ordinal_zero_fts(conn, *file_id, ctx, lexical, touched)?;
+        }
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO store_meta(key, value) VALUES (?1, '1')",
+        params![OCR_DOC_CONTEXT_BACKFILL_META_KEY],
+    )
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
 /// Merge two optional semicolon-separated `files.doc_context` strings,
 /// preserving order and deduplicating identical entries (ADR-0081).
 pub(crate) fn merge_doc_context(existing: Option<&str>, incoming: Option<&str>) -> Option<String> {
