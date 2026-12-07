@@ -1267,6 +1267,432 @@ pub(crate) fn filename_files(
     Ok(hits)
 }
 
+/// The filename scan for `FilenameScoring::Scored` (SPEC-0006-R57): reads only
+/// `title`, root-relative `rel_path`, `ext`, and `modified` — never `files.path`
+/// — so root and user home components never match.
+const FILENAME_SCORED_SCAN_SQL: &str = "SELECT f.id, f.title, f.rel_path, f.ext, f.modified, p.id
+     FROM passages p
+     JOIN files f ON f.id = p.file_id
+     WHERE p.ordinal = 0";
+
+/// Maximum unique query terms tracked in the bitmask scorer.
+const MAX_SCORED_FILENAME_TERMS: usize = 64;
+/// Weight of directory-segment IDF coverage relative to title IDF coverage.
+const SCORED_DIR_WEIGHT: f64 = 0.5;
+/// Bonus when the folded query stem equals the folded title stem.
+const SCORED_STEM_BONUS: f64 = 0.25;
+/// Bonus when the query's trailing extension matches the file's extension.
+const SCORED_EXT_BONUS: f64 = 0.15;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScoredTermMatch {
+    /// Numeric term, two-character term, or mixed alphanumeric token: equal token only.
+    Exact,
+    /// Alphabetic term of three or more characters: equal or prefix token.
+    Prefix,
+}
+
+#[derive(Debug)]
+struct ScoredQueryTerm {
+    text: String,
+    kind: ScoredTermMatch,
+}
+
+#[derive(Debug)]
+struct ParsedScoredQuery {
+    terms: Vec<ScoredQueryTerm>,
+    /// Bitmask of query terms grouped by their first UTF-8 byte for O(1) token rejection.
+    by_first_byte: [u64; 256],
+    /// Folded basename of the query stem (for exact-stem bonus comparison).
+    folded_stem_basename: String,
+    /// Lowercase ASCII trailing extension (without leading dot), when present.
+    ext: Option<String>,
+}
+
+/// Split a trailing `.ext` from `trimmed` when `ext` looks like a file extension
+/// (1..=8 ASCII alphanumerics with at least one ASCII letter, preceded by a
+/// non-separator, non-whitespace stem character).
+fn split_trailing_extension(trimmed: &str) -> (&str, Option<String>) {
+    let Some((stem, ext)) = trimmed.rsplit_once('.') else {
+        return (trimmed, None);
+    };
+    if stem.is_empty()
+        || ext.is_empty()
+        || ext.len() > 8
+        || !ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        || !ext.bytes().any(|b| b.is_ascii_alphabetic())
+    {
+        return (trimmed, None);
+    }
+    let Some(before_dot) = stem.chars().next_back() else {
+        return (trimmed, None);
+    };
+    if before_dot.is_whitespace() || before_dot == '/' || before_dot == '\\' || before_dot == '.' {
+        return (trimmed, None);
+    }
+    (stem, Some(ext.to_ascii_lowercase()))
+}
+
+fn collect_scored_terms(folded: &str) -> Vec<ScoredQueryTerm> {
+    let mut terms: Vec<ScoredQueryTerm> = Vec::new();
+    for token in folded.split(|character: char| !character.is_alphanumeric()) {
+        if token.is_empty() || token.chars().count() < 2 {
+            continue;
+        }
+        if terms.iter().any(|seen| seen.text == token) {
+            continue;
+        }
+        let kind = if token.chars().count() >= 3 && token.chars().all(char::is_alphabetic) {
+            ScoredTermMatch::Prefix
+        } else {
+            ScoredTermMatch::Exact
+        };
+        terms.push(ScoredQueryTerm {
+            text: token.to_owned(),
+            kind,
+        });
+        if terms.len() == MAX_SCORED_FILENAME_TERMS {
+            break;
+        }
+    }
+    terms
+}
+
+fn parse_scored_query(query: &str) -> Option<ParsedScoredQuery> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (stem_raw, mut ext) = split_trailing_extension(trimmed);
+    let mut folded_stem = String::with_capacity(stem_raw.len());
+    crate::bm25::fold_into(stem_raw, &mut folded_stem);
+    let mut terms = collect_scored_terms(&folded_stem);
+    if terms.is_empty() && ext.is_some() {
+        // Query had only a single-char stem before `.ext` (e.g. "a.pdf"):
+        // fall back to folding the full query so the extension token can match.
+        folded_stem.clear();
+        crate::bm25::fold_into(trimmed, &mut folded_stem);
+        terms = collect_scored_terms(&folded_stem);
+        ext = None;
+    }
+    if terms.is_empty() {
+        return None;
+    }
+    let mut by_first_byte = [0_u64; 256];
+    for (index, term) in terms.iter().enumerate() {
+        if let Some(&first) = term.text.as_bytes().first() {
+            by_first_byte[usize::from(first)] |= 1_u64 << index;
+        }
+    }
+    let folded_stem_basename = folded_stem
+        .rsplit_once(['/', '\\'])
+        .map_or(folded_stem.as_str(), |(_, base)| base)
+        .trim()
+        .to_owned();
+    Some(ParsedScoredQuery {
+        terms,
+        by_first_byte,
+        folded_stem_basename,
+        ext,
+    })
+}
+
+/// Bitmask of query terms matched by tokens of already-folded `text`.
+fn match_folded_tokens(folded: &str, query: &ParsedScoredQuery) -> u64 {
+    let mut mask = 0_u64;
+    let all_bits = if query.terms.len() == 64 {
+        u64::MAX
+    } else {
+        (1_u64 << query.terms.len()) - 1
+    };
+    for token in folded.split(|character: char| !character.is_alphanumeric()) {
+        let Some(&first) = token.as_bytes().first() else {
+            continue;
+        };
+        let mut candidates = query.by_first_byte[usize::from(first)] & !mask;
+        while candidates != 0 {
+            let index = candidates.trailing_zeros() as usize;
+            candidates &= candidates - 1;
+            let term = &query.terms[index];
+            let matched = match term.kind {
+                ScoredTermMatch::Exact => token == term.text,
+                ScoredTermMatch::Prefix => {
+                    token.len() >= term.text.len() && token.starts_with(term.text.as_str())
+                }
+            };
+            if matched {
+                mask |= 1_u64 << index;
+                if mask == all_bits {
+                    return mask;
+                }
+            }
+        }
+    }
+    mask
+}
+
+/// Pure normalized `(0, 1]` score for one matched filename candidate
+/// (SPEC-0006-R57).
+fn compute_scored_filename_score(
+    title_mask: u64,
+    dir_mask: u64,
+    exact_stem: bool,
+    ext_match: bool,
+    idf: &[f64],
+    total_idf: f64,
+    has_query_ext: bool,
+) -> f32 {
+    debug_assert!(total_idf > 0.0);
+    let mut title_mass = 0.0_f64;
+    let mut bits = title_mask;
+    while bits != 0 {
+        let index = bits.trailing_zeros() as usize;
+        title_mass += idf[index];
+        bits &= bits - 1;
+    }
+    let mut dir_mass = 0.0_f64;
+    let mut bits = dir_mask;
+    while bits != 0 {
+        let index = bits.trailing_zeros() as usize;
+        dir_mass += idf[index];
+        bits &= bits - 1;
+    }
+    let mut raw = (title_mass / total_idf) + SCORED_DIR_WEIGHT * (dir_mass / total_idf);
+    if exact_stem {
+        raw += SCORED_STEM_BONUS;
+    }
+    if ext_match {
+        raw += SCORED_EXT_BONUS;
+    }
+    let max_raw = 1.0
+        + SCORED_DIR_WEIGHT
+        + SCORED_STEM_BONUS
+        + if has_query_ext { SCORED_EXT_BONUS } else { 0.0 };
+    let normalized = (raw / max_raw).clamp(f64::from(f32::MIN_POSITIVE), 1.0);
+    normalized as f32
+}
+
+struct ScoredCandidate {
+    file_id: i64,
+    passage_id: i64,
+    modified: i64,
+    title: String,
+    title_mask: u64,
+    dir_mask: u64,
+    exact_stem: bool,
+    ext_match: bool,
+    score: f32,
+}
+
+/// Whether two already-folded stems have the exact same alphanumeric token
+/// sequence (ignoring punctuation such as `—`, `()`, `_`, or `-`).
+fn stem_tokens_equal(left: &str, right: &str) -> bool {
+    let mut a = left
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|piece| !piece.is_empty());
+    let mut b = right
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|piece| !piece.is_empty());
+    let mut matched_any = false;
+    loop {
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) if x == y => matched_any = true,
+            (None, None) => return matched_any,
+            _ => return false,
+        }
+    }
+}
+
+fn strip_folded_extension<'a>(folded_title: &'a str, ext: &str) -> &'a str {
+    if ext.is_empty() {
+        return folded_title;
+    }
+    let needed = ext.len() + 1;
+    if folded_title.len() > needed
+        && folded_title.as_bytes()[folded_title.len() - needed] == b'.'
+        && folded_title[folded_title.len() - ext.len()..].eq_ignore_ascii_case(ext)
+    {
+        &folded_title[..folded_title.len() - needed]
+    } else {
+        folded_title
+    }
+}
+
+/// Scored filename/path retrieval (`FilenameScoring::Scored`, SPEC-0006-R57).
+///
+/// Reads `(id, title, rel_path, ext, modified, ordinal-0 passage)` in one pass
+/// with the existing `FileSet` pushdown and no SQL prefilter, folds with
+/// `bm25::fold_into`, matches at token boundaries, computes IDF from the same
+/// pass, ranks title above `rel_path` directory segments with stem and
+/// extension bonuses, and breaks score ties by `modified DESC, title, p.id`.
+pub(crate) fn filename_files_scored(
+    conn: &Connection,
+    query: &str,
+    limit: usize,
+    files: Option<&FileSet>,
+) -> Result<Vec<(i64, f32)>> {
+    if limit == 0 || files.is_some_and(FileSet::is_empty) {
+        return Ok(Vec::new());
+    }
+    let Some(parsed) = parse_scored_query(query) else {
+        return Ok(Vec::new());
+    };
+    let cap = limit.clamp(1, 200);
+    let inline_files = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS);
+    let post_filter = files.filter(|set| set.len() > MAX_INLINE_FILE_BINDS);
+
+    let mut sql = String::from(FILENAME_SCORED_SCAN_SQL);
+    let mut values = Vec::new();
+    if !push_file_predicate(inline_files, "f.id", &mut sql, &mut values) {
+        return Ok(Vec::new());
+    }
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(values.iter()))
+        .map_err(sqlite_to_store_error)?;
+
+    let all_bits = if parsed.terms.len() == 64 {
+        u64::MAX
+    } else {
+        (1_u64 << parsed.terms.len()) - 1
+    };
+
+    let mut total_docs = 0_u64;
+    let mut df = [0_u64; MAX_SCORED_FILENAME_TERMS];
+    let mut candidates: Vec<ScoredCandidate> = Vec::new();
+    let mut title_buf = String::new();
+    let mut dir_buf = String::new();
+
+    while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+        let id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
+        if let Some(allowed) = post_filter
+            && !allowed.contains(FileId(id))
+        {
+            continue;
+        }
+        total_docs = total_docs.saturating_add(1);
+        let raw_title = text_column(row, 1)?;
+        let rel_path = text_column(row, 2)?;
+
+        title_buf.clear();
+        crate::bm25::fold_into(raw_title, &mut title_buf);
+        let title_mask = match_folded_tokens(&title_buf, &parsed);
+
+        let dir_part = rel_path.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
+        let dir_mask = if dir_part.is_empty() {
+            0
+        } else {
+            dir_buf.clear();
+            crate::bm25::fold_into(dir_part, &mut dir_buf);
+            match_folded_tokens(&dir_buf, &parsed)
+        };
+
+        let matched_any = title_mask | dir_mask;
+        if matched_any == 0 {
+            continue;
+        }
+        let mut bits = matched_any;
+        while bits != 0 {
+            let index = bits.trailing_zeros() as usize;
+            df[index] = df[index].saturating_add(1);
+            bits &= bits - 1;
+        }
+
+        let raw_ext = text_column(row, 3)?.trim().trim_start_matches('.');
+        let fallback_ext = if raw_ext.is_empty() {
+            let basename = rel_path
+                .rsplit_once(['/', '\\'])
+                .map_or(rel_path, |(_, base)| base);
+            split_trailing_extension(basename).1
+        } else {
+            None
+        };
+        let file_ext = fallback_ext.as_deref().unwrap_or(raw_ext);
+        let ext_match = parsed
+            .ext
+            .as_deref()
+            .is_some_and(|qext| !file_ext.is_empty() && file_ext.eq_ignore_ascii_case(qext));
+
+        let exact_stem = if title_mask == all_bits && !parsed.folded_stem_basename.is_empty() {
+            let title_trimmed = title_buf.trim();
+            let title_stem = match parsed.ext.as_deref() {
+                Some(qext) => strip_folded_extension(title_trimmed, qext),
+                None => strip_folded_extension(title_trimmed, file_ext),
+            };
+            stem_tokens_equal(title_stem, &parsed.folded_stem_basename)
+        } else {
+            false
+        };
+
+        let modified: i64 = row.get(4).map_err(sqlite_to_store_error)?;
+        let passage_id: i64 = row.get(5).map_err(sqlite_to_store_error)?;
+        candidates.push(ScoredCandidate {
+            file_id: id,
+            passage_id,
+            modified,
+            title: raw_title.to_owned(),
+            title_mask,
+            dir_mask,
+            exact_stem,
+            ext_match,
+            score: 0.0,
+        });
+    }
+
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let doc_count = total_docs as f64;
+    let term_count = parsed.terms.len();
+    let mut idf = [0.0_f64; MAX_SCORED_FILENAME_TERMS];
+    let mut total_idf = 0.0_f64;
+    for index in 0..term_count {
+        let value = ((doc_count + 1.0) / (df[index] as f64 + 1.0)).ln() + 1.0;
+        idf[index] = value;
+        total_idf += value;
+    }
+
+    let has_query_ext = parsed.ext.is_some();
+    for candidate in &mut candidates {
+        candidate.score = compute_scored_filename_score(
+            candidate.title_mask,
+            candidate.dir_mask,
+            candidate.exact_stem,
+            candidate.ext_match,
+            &idf[..term_count],
+            total_idf,
+            has_query_ext,
+        );
+    }
+
+    let order = |left: &ScoredCandidate, right: &ScoredCandidate| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| right.modified.cmp(&left.modified))
+            .then_with(|| left.title.cmp(&right.title))
+            .then_with(|| left.passage_id.cmp(&right.passage_id))
+    };
+    if candidates.len() > cap {
+        candidates.select_nth_unstable_by(cap - 1, order);
+        candidates.truncate(cap);
+    }
+    candidates.sort_unstable_by(order);
+
+    let mut hits = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        if hits
+            .iter()
+            .any(|(seen_id, _): &(i64, f32)| *seen_id == candidate.file_id)
+        {
+            continue;
+        }
+        hits.push((candidate.file_id, candidate.score));
+    }
+    Ok(hits)
+}
+
 /// A text column as `&str`; a NULL or non-text value reads as empty.
 fn text_column<'row>(row: &'row rusqlite::Row<'_>, index: usize) -> Result<&'row str> {
     let value = row.get_ref(index).map_err(sqlite_to_store_error)?;
@@ -3093,5 +3519,386 @@ mod tests {
             let p95 = percentile(&mut samples, 0.95);
             println!("{label}: {files} files, p50 {p50:.2} ms, p95 {p95:.2} ms");
         }
+    }
+
+    fn seed_scored_db(rows: &[(i64, &str, &str, &str, &str, i64)]) -> Connection {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE files (
+                     id INTEGER PRIMARY KEY,
+                     title TEXT NOT NULL,
+                     rel_path TEXT NOT NULL,
+                     path TEXT NOT NULL,
+                     ext TEXT NOT NULL,
+                     modified INTEGER NOT NULL
+                 );
+                 CREATE TABLE passages (
+                     id INTEGER PRIMARY KEY,
+                     file_id INTEGER NOT NULL,
+                     ordinal INTEGER NOT NULL
+                 );",
+            )
+            .unwrap();
+        for &(id, title, rel_path, path, ext, modified) in rows {
+            connection
+                .execute(
+                    "INSERT INTO files (id, title, rel_path, path, ext, modified)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![id, title, rel_path, path, ext, modified],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO passages (id, file_id, ordinal) VALUES (?1, ?1, 0)",
+                    rusqlite::params![id],
+                )
+                .unwrap();
+        }
+        connection
+    }
+
+    #[test]
+    fn filename_scorer_ranks_higher_term_coverage_above_newer_partial_match() {
+        // SPEC-0006-R57: higher IDF-weighted term coverage beats recency.
+        let conn = seed_scored_db(&[
+            (
+                1,
+                "relatorio manutencao predial",
+                "contratos/relatorio manutencao predial.pdf",
+                "C:/Users/alice/Documents/contratos/relatorio manutencao predial.pdf",
+                "pdf",
+                100,
+            ),
+            (
+                2,
+                "relatorio",
+                "outros/relatorio.pdf",
+                "C:/Users/alice/Documents/outros/relatorio.pdf",
+                "pdf",
+                900,
+            ),
+            (
+                3,
+                "notas diversas",
+                "relatorio/manutencao/notas diversas.txt",
+                "C:/Users/alice/Documents/relatorio/manutencao/notas diversas.txt",
+                "txt",
+                950,
+            ),
+        ]);
+        let hits =
+            super::filename_files_scored(&conn, "relatorio manutencao predial", 10, None).unwrap();
+        assert_eq!(hits.len(), 3);
+        assert_eq!(
+            hits[0].0, 1,
+            "full title match must outrank newer partial match"
+        );
+        for &(_, score) in &hits {
+            assert!(score.is_finite() && score > 0.0 && score <= 1.0);
+        }
+        assert!(hits[0].1 > hits[1].1);
+    }
+
+    #[test]
+    fn filename_scorer_numeric_terms_match_whole_tokens_only() {
+        // SPEC-0006-R57: numeric term `31` must not match `131`, `231`, or `310`.
+        let conn = seed_scored_db(&[
+            (1, "copia 31", "copia 31.pdf", "/r/copia 31.pdf", "pdf", 100),
+            (
+                2,
+                "copia 131",
+                "copia 131.pdf",
+                "/r/copia 131.pdf",
+                "pdf",
+                200,
+            ),
+            (
+                3,
+                "copia 231",
+                "copia 231.pdf",
+                "/r/copia 231.pdf",
+                "pdf",
+                300,
+            ),
+            (
+                4,
+                "copia 310",
+                "copia 310.pdf",
+                "/r/copia 310.pdf",
+                "pdf",
+                400,
+            ),
+        ]);
+        let hits = super::filename_files_scored(&conn, "31", 10, None).unwrap();
+        let ids: Vec<i64> = hits.into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, vec![1]);
+    }
+
+    #[test]
+    fn filename_scorer_ignores_root_and_user_path_components() {
+        // SPEC-0006-R57: absolute path components outside `rel_path` never match.
+        let conn = seed_scored_db(&[(
+            1,
+            "quarterly budget",
+            "finance/2026/quarterly budget.xlsx",
+            "C:/Users/alice/Documents/SecretRoot/finance/2026/quarterly budget.xlsx",
+            "xlsx",
+            500,
+        )]);
+        for forbidden in ["users", "alice", "documents", "secretroot"] {
+            let hits = super::filename_files_scored(&conn, forbidden, 10, None).unwrap();
+            assert!(
+                hits.is_empty(),
+                "root/user component {forbidden:?} must not match"
+            );
+        }
+        let dir_hits = super::filename_files_scored(&conn, "finance", 10, None).unwrap();
+        assert_eq!(dir_hits.len(), 1);
+        assert_eq!(dir_hits[0].0, 1);
+    }
+
+    #[test]
+    fn filename_scorer_folds_latin_diacritics_and_handles_punctuation() {
+        // SPEC-0006-R57: R45 fold, punctuation (`—`, `()`), stem & extension bonuses.
+        let conn = seed_scored_db(&[
+            (
+                1,
+                "Acordo de Fornecimento — manutenção predial (cópia idêntica 31)",
+                "contratos/Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
+                "/r/contratos/Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
+                "pdf",
+                100,
+            ),
+            (
+                2,
+                "Acordo de Fornecimento — manutenção predial (cópia idêntica 31)",
+                "contratos/Acordo de Fornecimento — manutenção predial (cópia idêntica 31).docx",
+                "/r/contratos/Acordo de Fornecimento — manutenção predial (cópia idêntica 31).docx",
+                "docx",
+                900,
+            ),
+            (
+                3,
+                "Acordo de Fornecimento — manutenção predial (cópia idêntica 131)",
+                "contratos/Acordo de Fornecimento — manutenção predial (cópia idêntica 131).pdf",
+                "/r/contratos/Acordo de Fornecimento — manutenção predial (cópia idêntica 131).pdf",
+                "pdf",
+                950,
+            ),
+        ]);
+        for query in [
+            "Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
+            "ACORDO DE FORNECIMENTO MANUTENCAO PREDIAL COPIA IDENTICA 31.PDF",
+        ] {
+            let hits = super::filename_files_scored(&conn, query, 10, None).unwrap();
+            assert_eq!(hits.len(), 3, "query {query:?}");
+            assert_eq!(
+                hits[0].0, 1,
+                "exact stem + .pdf must rank first for {query:?}"
+            );
+            assert_eq!(
+                hits[1].0, 2,
+                "exact stem + wrong ext ranks second for {query:?}"
+            );
+            assert_eq!(hits[2].0, 3, "131 missing 31 ranks third for {query:?}");
+        }
+    }
+
+    #[test]
+    fn filename_scorer_preserves_as_built_tiebreak_for_equal_scores() {
+        // SPEC-0006-R57: equal scores break by `modified DESC, title ASC, p.id ASC`.
+        let conn = seed_scored_db(&[
+            (1, "report beta", "report beta.txt", "/r/1.txt", "txt", 100),
+            (
+                2,
+                "report gamma",
+                "report gamma.txt",
+                "/r/2.txt",
+                "txt",
+                200,
+            ),
+            (
+                3,
+                "report alpha",
+                "report alpha.txt",
+                "/r/3.txt",
+                "txt",
+                200,
+            ),
+            (
+                4,
+                "report alpha",
+                "report alpha.txt",
+                "/r/4.txt",
+                "txt",
+                200,
+            ),
+        ]);
+        let hits = super::filename_files_scored(&conn, "report", 10, None).unwrap();
+        let ids: Vec<i64> = hits.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, vec![3, 4, 2, 1]);
+        for pair in hits.windows(2) {
+            assert_eq!(pair[0].1, pair[1].1);
+        }
+    }
+
+    #[test]
+    fn filename_scorer_keeps_non_latin_names_unfolded() {
+        // SPEC-0006-R57 / P5: non-Latin scripts keep their characters unfolded
+        // (no Latin diacritic stripping or corruption).
+        let conn = seed_scored_db(&[
+            (
+                1,
+                "契約書 2026",
+                "docs/契約書 2026.pdf",
+                "/r/1.pdf",
+                "pdf",
+                100,
+            ),
+            (
+                2,
+                "документ отчёт",
+                "docs/документ отчёт.txt",
+                "/r/2.txt",
+                "txt",
+                200,
+            ),
+            (
+                3,
+                "αριθμός αναφορά",
+                "docs/αριθμός αναφορά.pdf",
+                "/r/3.pdf",
+                "pdf",
+                300,
+            ),
+            (
+                4,
+                "تقرير سنوي",
+                "docs/تقرير سنوي.pdf",
+                "/r/4.pdf",
+                "pdf",
+                400,
+            ),
+        ]);
+        assert_eq!(
+            super::filename_files_scored(&conn, "契約書", 10, None).unwrap()[0].0,
+            1
+        );
+        assert_eq!(
+            super::filename_files_scored(&conn, "ДОКУМЕНТ", 10, None).unwrap()[0].0,
+            2
+        );
+        // Greek tonos stays unfolded: `αριθμός` matches `αριθμός` and does not
+        // spuriously fold to `αριθμος`.
+        assert_eq!(
+            super::filename_files_scored(&conn, "αριθμός", 10, None).unwrap()[0].0,
+            3
+        );
+        assert!(
+            super::filename_files_scored(&conn, "αριθμος", 10, None)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            super::filename_files_scored(&conn, "تقرير", 10, None).unwrap()[0].0,
+            4
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn filename_scorer_monotonic_in_matched_idf_mass(
+            idfs in proptest::collection::vec(1.0_f64..20.0_f64, 2..=12),
+            base_mask_raw in 1_u64..4096_u64,
+            extra_bit in 0_usize..12_usize,
+            dir_mask_raw in 0_u64..4096_u64,
+            exact_stem in proptest::bool::ANY,
+            ext_match in proptest::bool::ANY,
+            has_query_ext in proptest::bool::ANY,
+        ) {
+            // SPEC-0006-R57: adding matched IDF mass never lowers the score,
+            // and every emitted score is finite and in (0, 1].
+            let k = idfs.len();
+            let valid_bits = (1_u64 << k) - 1;
+            let mask_a = (base_mask_raw & valid_bits).max(1);
+            let add_bit = 1_u64 << (extra_bit % k);
+            let mask_b = mask_a | add_bit;
+            let dir_mask = dir_mask_raw & valid_bits;
+            let total_idf: f64 = idfs.iter().sum();
+
+            let score_a = super::compute_scored_filename_score(
+                mask_a,
+                dir_mask,
+                exact_stem,
+                ext_match && has_query_ext,
+                &idfs,
+                total_idf,
+                has_query_ext,
+            );
+            let score_b = super::compute_scored_filename_score(
+                mask_b,
+                dir_mask,
+                exact_stem,
+                ext_match && has_query_ext,
+                &idfs,
+                total_idf,
+                has_query_ext,
+            );
+
+            prop_assert!(score_a.is_finite() && score_a > 0.0 && score_a <= 1.0);
+            prop_assert!(score_b.is_finite() && score_b > 0.0 && score_b <= 1.0);
+            prop_assert!(score_b >= score_a);
+            if mask_b != mask_a {
+                prop_assert!(score_b > score_a);
+            }
+        }
+    }
+
+    #[test]
+    fn filename_scorer_handles_hostile_and_empty_queries_without_panic() {
+        // SPEC-0006-R57: empty, punctuation-only, single-char, combining-mark,
+        // NUL-bearing, and oversized queries never panic and return finite scores.
+        let conn = seed_scored_db(&[
+            (
+                1,
+                "report 2026",
+                "docs/report 2026.pdf",
+                "/r/1.pdf",
+                "pdf",
+                100,
+            ),
+            (2, "a", "a.pdf", "/r/2.pdf", "pdf", 200),
+        ]);
+        let huge = (0..300)
+            .map(|i| format!("term{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let hostile = [
+            "",
+            "   \t\n  ",
+            "—()[]{}.,;:/\\|!@#$%^&*+=?",
+            "a b c 1 2 3",
+            ".pdf",
+            "..",
+            "...",
+            "\0\0\0",
+            "\u{0301}\u{0302}\u{0308}",
+            "🔥📄🚀",
+            "a.pdf",
+            "report\0 2026.pdf",
+            huge.as_str(),
+        ];
+        for query in hostile {
+            let hits = super::filename_files_scored(&conn, query, 40, None).unwrap();
+            for &(_, score) in &hits {
+                assert!(score.is_finite() && score > 0.0 && score <= 1.0);
+            }
+        }
+        assert!(
+            super::filename_files_scored(&conn, "report", 0, None)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

@@ -396,10 +396,7 @@ impl FilenameIndex for SqlFilenameIndex {
             return Ok(Vec::new());
         }
         match query.scoring {
-            FilenameScoring::Substring | FilenameScoring::Scored => {
-                // `FilenameScoring::Substring` is the as-built matcher
-                // (SPEC-0006-R23); `FilenameScoring::Scored` lands in S4.3
-                // (SPEC-0006-R57).
+            FilenameScoring::Substring => {
                 let ids = self
                     .connection
                     .with(|connection| db::filename_files(connection, &query.text, limit, files))
@@ -425,6 +422,27 @@ impl FilenameIndex for SqlFilenameIndex {
                 });
                 hits.truncate(limit);
                 Ok(hits)
+            }
+            FilenameScoring::Scored => {
+                // SPEC-0006-R57: `db::filename_files_scored` already returns
+                // deduplicated, clamped hits ordered by `score DESC, modified
+                // DESC, title ASC, p.id ASC` with scores in `(0, 1]`.
+                let scored = self
+                    .connection
+                    .with(|connection| {
+                        db::filename_files_scored(connection, &query.text, limit, files)
+                    })
+                    .map_err(|error| {
+                        index_error(self.descriptor.backend, IndexKind::Filename, error)
+                    })?;
+                Ok(scored
+                    .into_iter()
+                    .take(limit)
+                    .map(|(id, score)| Scored {
+                        unit: FileId(id),
+                        score,
+                    })
+                    .collect())
             }
         }
     }
