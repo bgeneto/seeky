@@ -1649,9 +1649,35 @@ fn run_reranked_stage(
             };
             retrieve::poll(cancel)?;
             let started = Instant::now();
+            // ADR-0081 (Wave 4 sdc-v3 sweep): during post-rerank Reaggregate,
+            // weight the cross-encoder score (`p_max`) 10:1 over filename
+            // `title` (respecting disabled signals), zeroing lexical
+            // `coverage`/`consensus` and redundant `p_topk` so `cross_language`,
+            // `conceptual`, and `exploratory` queries are never overruled by
+            // lexical-only signals while keeping `title` as a ~9% filename
+            // tie-breaker.
+            let rerank_doc_config = seeky_core::DocumentConfig {
+                weights: seeky_core::DocumentWeights {
+                    p_max: if ranking.document.weights.p_max > 0.0 {
+                        10.0
+                    } else {
+                        0.0
+                    },
+                    p_topk: 0.0,
+                    coverage: 0.0,
+                    title: if ranking.document.weights.title > 0.0 {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    consensus: 0.0,
+                    length: ranking.document.weights.length,
+                },
+                ..ranking.document.clone()
+            };
             let refreshed = aggregate_documents_scoped(
                 &mut reaggregation,
-                &ranking.document,
+                &rerank_doc_config,
                 &ranking.length,
                 &analysis,
                 &retrieval.rankings,

@@ -4108,3 +4108,73 @@ fn reranked_prefix_strictly_outranks_unreranked_tail_property() {
         );
     }
 }
+
+#[test]
+fn reranked_cross_language_hit_is_not_overruled_by_lexical_coverage_or_consensus() {
+    // SPEC-0010-R49 / ADR-0081 (Wave 4 sdc-v3 sweep): a cross-language document
+    // with zero literal term overlap (coverage=0, title=0, dense-only consensus)
+    // that wins decisively in the cross-encoder must outrank a lexical+title
+    // false positive in Reaggregate.
+    struct CrossLangReranker {
+        descriptor: ActiveModelDescriptor,
+    }
+    impl CrossEncoderReranker for CrossLangReranker {
+        fn descriptor(&self) -> &ActiveModelDescriptor {
+            &self.descriptor
+        }
+        fn score_pairs(
+            &self,
+            _query: &str,
+            passages: &[&str],
+            _options: RerankOptions,
+            _cancel: &CancelToken,
+        ) -> std::result::Result<Vec<f32>, InferError> {
+            Ok(passages
+                .iter()
+                .map(|text| {
+                    if text.contains("recibo imposto") {
+                        6.0
+                    } else {
+                        -2.0
+                    }
+                })
+                .collect())
+        }
+    }
+
+    let mut false_pos = context(1, "doc-en-false-pos", 0, 30, "pdf");
+    false_pos.text = "tax receipt template unrelated".into();
+    let mut pt_match = context(2, "doc-pt-true-match", 0, 30, "pdf");
+    pt_match.text = "recibo imposto renda declarado".into();
+    let store = FakeStore::new(
+        vec![false_pos, pt_match],
+        vec![(1, 5.0)],
+        vec![(1, 1)],
+        vec![(1, dense_vec(2)), (2, dense_vec(3))],
+        true,
+    );
+    let mut config = RankingConfig::default();
+    config.rerank.enabled = true;
+    let reranker = CrossLangReranker {
+        descriptor: OrdinalReranker::new().descriptor,
+    };
+    let outcome = run_ranking_reranked(
+        &store,
+        "tax receipt",
+        Some(&dense_vec(3)),
+        5,
+        &config,
+        &RerankWiring {
+            reranker: Some(&reranker),
+            cache: None,
+            per_pair_ms: None,
+            clock: None,
+            cost_sink: None,
+        },
+    )
+    .expect("reranked");
+    assert_eq!(
+        outcome.hits[0].doc_id, "doc-pt-true-match",
+        "cross-encoder winner (+6.0) must beat lexical+title false positive (-2.0)"
+    );
+}

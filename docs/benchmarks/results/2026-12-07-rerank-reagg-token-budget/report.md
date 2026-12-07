@@ -61,3 +61,25 @@ All three arms clear the tightened **S6 ≤ 500 ms** budget with >3× headroom e
 By the pre-registered selection rule of ADR-0081:
 - **`rerank.token_budget = 512`** is adopted as `RerankConfig::default().token_budget` (replacing `192`).
 - It matches `384` on standard ~375-token chunks, beats `192` by `+1.56` nDCG@10 / `+2.50` MRR@10 on `sdc-smoke`, stays well under `S6 ≤ 500 ms` CPU-only, and covers full passages plus prepended `doc_context` and longer single-page OCR documents.
+
+## 5. Follow-up: `sdc-v3` dev (168 queries, 8,344 chunks) `Reaggregate` Weight Sweep
+
+Re-evaluating the fixed `ADR-0081` pipeline on `sdc-s` / `sdc-v3` dev (168 queries) confirmed that prefix-isolated `Reaggregate` completely eliminated the U5 `conceptual` regression (`−9.52` → `+0.58`), while exposing that equal `1:1:1:1:1` document weights (`coverage + title + consensus = 3.0` vs cross-encoder `p_max + p_topk = 2.0`) penalized `cross_language` (`30.09 → 12.99`) and `exploratory` (`55.02 → 46.37`) where relevant documents lack literal query-term overlap.
+
+Sweeping post-rerank `Reaggregate` weights (`hs-rerank-1/6bc7caf4`, `10×1`, `token_budget = 512`, `S6 = 500 ms`, CPU-only):
+
+| Arm (`p_max:p_topk:cov:title:cons`) | `sdc-v3` nDCG@10 | Delta vs `no-rerank` | Paired 95% CI | `v3` MRR@10 | `conceptual` | `cross_language` | `exploratory` | `needle` | `sdc-context-dev` |
+|---|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| `no-rerank` (ADR-0054) | 53.39 | — | — | 58.02 | 45.24 | 30.09 | 55.02 | 57.98 | 82.71 |
+| `default-2-all1` (`1:1:1:1:1`) | 52.38 | −1.00 | [−2.50, +0.26] | 56.72 | 45.82 | 12.99 | 46.37 | 59.55 | 85.41 |
+| `ce-4-all1` (`4:0:1:1:1`) | 53.20 | −0.19 | [−1.25, +0.76] | 58.79 | 48.13 | 21.93 | 49.70 | **59.71** | **91.43** |
+| `ce-10-all1` (`10:0:1:1:1`) | 53.74 | +0.35 | [−0.26, +0.98] | 59.20 | **50.97** | 31.60 | 55.12 | 58.41 | 88.87 |
+| `ce-20-all1` (`20:0:1:1:1`) | 53.74 | +0.35 | [−0.20, +0.94] | **59.43** | 49.69 | 32.27 | 57.94 | 58.08 | 88.87 |
+| `ce-10-t1-c1` (`10:0:0:1:1`) | 53.64 | +0.25 | [−0.29, +0.82] | 59.30 | 49.69 | 32.32 | 57.46 | 57.76 | 88.87 |
+| `ce-pure` (`1:0:0:0:0`) | 53.83 | +0.44 | [−0.16, +1.12] | 59.32 | 49.89 | 35.02 | **58.68** | 57.61 | 88.87 |
+| **`ce-10-title1` (`10:0:0:1:0`)** | **53.84** | **+0.45** | **[−0.15, +1.13]** | **59.33** | **49.89 (+4.65)** | **35.07 (+4.98)** | **58.68 (+3.66)** | 57.61 | **88.87 (+6.16)** |
+
+### Outcome
+
+- **Adopted `10:1` (`p_max = 10.0`, `title = 1.0`, `p_topk = coverage = consensus = 0.0`) exclusively inside post-rerank `Reaggregate`** (respecting disabled signals in `ranking.document.weights` and leaving non-reranked `Hybrid`/`Refined` completely unchanged).
+- Recovers all semantic categories simultaneously: **`conceptual` `+4.65`** (`+14.17` vs pre-fix U5), **`cross_language` `+4.98`** (`+22.08` vs `1:1:1:1:1`), **`exploratory` `+3.66`** (`+12.31` vs `1:1:1:1:1`), and **`sdc-context-dev` `+6.16`** (`88.87` vs `82.71`), while preserving `title` (~9% weight) as a filename tie-breaker for queries whose target filename carries terms unseen by the cross-encoder.
