@@ -5,19 +5,20 @@
 - **Approved:** maintainer, 2026-12-07 (re-draft D3–D8)
 - **Updated:** 2026-12-07
 - **Branch:** `plan/search-relevance-funnel-bottlenecks`
-- **Records:** `ADR-0083` (proposed; supersedes `ADR-0031` decision 2 for the progressive default's filename ordering; supersedes the `ADR-0054` Identifier and Conceptual class-weight rows only if a sweep is adopted; amends `ADR-0081` only if the rerank depth or the non-reranked emission order is adopted), `SPEC-0006` (R23, R45 amended; new R57), `SPEC-0010` (R15 clarified, R42 stale default text corrected; new R70; R24, R25, R44, R49 only if the matching optional arm is adopted)
+- **Records:** `ADR-0083` (proposed; supersedes `ADR-0031` decision 2 for the progressive default's filename ordering; supersedes the `ADR-0054` Identifier and Conceptual class-weight rows only if a sweep is adopted; amends `ADR-0081` only if the rerank depth or the non-reranked emission order is adopted), `SPEC-0006` (R23 amended; new R57; R45 was amended on `main` by the direct fix `99353f1`, D10), `SPEC-0010` (R15 clarified, R42 stale default text corrected; new R70; R24, R25, R44, R49 only if the matching optional arm is adopted)
 
 ## Current state
 
-- **Next:** `S4.1` (filename plumbing and fold, Wave 2). Wave 1 is done. Outside this plan: the rerank cost-estimate fix (D9) unblocks `S3.2`, and the README index rows for ADR-0083, SPEC-0006 v0.14, and SPEC-0010 v0.7 are proposed in the PR description (§4.6).
+- **Next:** `S1.4` (re-measure the B0 baseline on `main` after the filename fold fix, D10), then `S4.1` (filename mode plumbing, Wave 2). Wave 1 is otherwise done. Outside this plan: the rerank cost-estimate fix (`d466b20`, D9) unblocks `S3.2`; the filename fold fix (`99353f1`, D10) is on `main` and merged here; the README index rows for ADR-0083, SPEC-0006 v0.15, and SPEC-0010 v0.7 are proposed in the PR description (§4.6).
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
   - Execution order is the wave order below. Step ids keep the values first written (D6), so Wave 2 holds `S4.x`, Wave 3 holds `S2.x`, and Wave 4 holds `S3.x`.
   - `RerankConfig.max_pairs` (10) caps `select_pairs` (`crates/seeky-search/src/rerank.rs:53`, SPEC-0010-R44): a depth sweep moves `documents` and `max_pairs` together, or it is a no-op.
   - Reranking is opt-in (`RerankConfig::default().enabled = false`, D-0177). The no-rerank arm is the shipped default and the primary endpoint (D7).
-  - The v1 API (`Engine::search` / `search_with` → `search_first_stage` → `baseline_config`) shares the `sql-filename` backend and `lexical_query_for` with the progressive path. Every new behavior is a ranking-config mode that `baseline_config` keeps at the as-built value (D4), so the SPEC-0002 goldens and the PoC baseline do not move.
-  - SQLite's built-in `lower()` folds ASCII only (rusqlite `bundled`, no ICU): `lower('PRESTAÇÃO') = 'prestaÇÃo'`. Fold in Rust, never in SQL.
+  - The v1 API (`Engine::search` / `search_with` → `search_first_stage` → `baseline_config`) shares the `sql-filename` backend and `lexical_query_for` with the progressive path. Every new behavior is a ranking-config mode that `baseline_config` keeps at the as-built value (D4), so the SPEC-0002 goldens and the B0 baseline do not move.
+  - SQLite's built-in `lower()` folds ASCII only (rusqlite `bundled`, no ICU). Since `99353f1` (D10) every filename match folds in Rust with `bm25::fold_into`; never fold in SQL.
+  - The as-built filename mode is `Substring` (it was `Poc` in earlier drafts, D10): folded substring match, newest first.
   - New spec rows start as `Open (ADR-0083)` and flip to `Implemented` in the commit that adds their named tests: `spec_tests.py --check` enforces test names only on `Implemented` rows.
   - Never read or tune on `test` (ADR-0047). The tuning set is `sdc-v3` dev; the confirmation sets are never tuned on (D7).
   - The baseline is the committed `S1.3` report (`docs/benchmarks/results/2026-12-07-relevance-funnel-baseline/report.md`): `prog` (the shipped progressive default, explicit `ranking`, rerank off) is the primary arm for every comparison.
@@ -63,12 +64,12 @@ The `sql-filename` backend (`crates/seeky-store/src/db.rs:1187-1252`):
 
 The same backend serves the frozen v1 API (`Engine::search` → `search_first_stage` → `baseline_config`, `crates/seeky-search/src/pipeline.rs:106`). SPEC-0010-R1 and SPEC-0006-R23 pin that path and its goldens.
 
-**Goal:** fix the three bottlenecks with no new dependency and no schema migration, decided by pre-registered gates on `sdc-v3` dev and confirmed on held-out sets. Done means: the progressive default improves overall weighted nDCG@10 in the no-rerank arm, with Q2 holding; `S1 ≤ 30 ms` p95 holds on T1-emulated CPU with the filename channel at 100k files; and the v1 path, its goldens, and the PoC baseline are unchanged.
+**Goal:** fix the three bottlenecks with no new dependency and no schema migration, decided by pre-registered gates on `sdc-v3` dev and confirmed on held-out sets. Done means: the progressive default improves overall weighted nDCG@10 in the no-rerank arm, with Q2 holding; `S1 ≤ 30 ms` p95 holds on T1-emulated CPU with the filename channel at 100k files; and the v1 path, its goldens, and the B0 baseline (re-measured after D10) are unchanged.
 
 ## Scope and non-scope
 
 - **In scope:**
-  - A `Scored` mode of `sql-filename`. It folds Unicode case and Latin diacritics in Rust with one shared fold function, matches at token boundaries (numeric tokens exactly), weights term coverage by IDF, ranks the title above the root-relative path, adds full-stem and extension bonuses, and keeps the PoC tie-break. A ranking-config mode selects it, and `baseline_config` keeps `Poc`.
+  - A `Scored` mode of `sql-filename`. It reuses the shared Rust fold (every mode folds since D10), matches at token boundaries (numeric tokens exactly), weights term coverage by IDF, ranks the title above the root-relative path, adds full-stem and extension bonuses, and keeps the as-built tie-break. A ranking-config mode selects it, and `baseline_config` keeps `Substring`.
   - Identifier lexical clause modes in which context words never filter. Measured arms: identifier only (`Dropped`), and identifier `AND` (context `OR` identifier) (`Scored`). Identifiers with one-character segments become an FTS5 phrase. `baseline_config` keeps the as-built clause.
   - The Identifier class weights, swept after the scored filename lands.
   - The Conceptual row's lexical weight, which is the cross-language lever in the default path.
@@ -109,27 +110,27 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 
 ### 1. Scored filename mode (Wave 2)
 
-- **Plumbing (D4):** a new `FilenameScoring { Poc, Scored }` travels to the backend in `FilenameQuery` (a `seeky-core` trait input, so a public contract) from a new ranking-config field. `baseline_config` sets `Poc`. `Poc` runs the byte-identical as-built SQL, so the goldens, the B0 baseline, and the v1 path do not move. The challenger backends ignore the field.
+- **Plumbing (D4):** a new `FilenameScoring { Substring, Scored }` travels to the backend in `FilenameQuery` (a `seeky-core` trait input, so a public contract) from a new ranking-config field. `baseline_config` sets `Substring`. `Substring` runs the as-built matcher unchanged (Rust-folded since D10), so the goldens, the B0 baseline, and the v1 path do not move. The challenger backends ignore the field.
 - **`Scored`:**
-  - *Candidates:* one pass over `files` that reads `(id, title, rel_path, modified, ordinal-0 passage)`, with the existing `FileSet` pushdown. There is no `instr` prefilter, because `instr` cannot fold.
-  - *Fold:* NFC, then Unicode lowercase, then strip Latin diacritics. One function is shared with `filename_challenger::fold` (moved or re-exported, not copied) and must agree with the query-side fold. Non-Latin scripts pass through unchanged (P5).
+  - *Candidates:* one pass over `files` that reads `(id, title, rel_path, modified, ordinal-0 passage)`, with the existing `FileSet` pushdown. There is no SQL prefilter, as in the as-built matcher since D10.
+  - *Fold:* NFC, then Unicode lowercase, then strip Latin diacritics. It is `bm25::fold_into`, which the as-built matcher already uses (D10); `filename_challenger::fold` is moved onto it or re-exports it, not copied. Non-Latin scripts pass through unchanged (P5).
   - *Tokens:* the title and every directory segment of `rel_path` are split on non-alphanumerics. A numeric query term matches a name token only when they are equal. An alphabetic term of three or more characters matches equal or prefix tokens. A two-character term matches whole tokens only.
   - *Score:* the IDF mass of the matched query terms divided by the IDF mass of all query terms. This is computed for the title and, at half weight, for the `rel_path` directory segments. Bonuses apply when the folded query stem equals the folded title stem, and when the query's trailing extension equals the file's. IDF comes from the same pass.
-  - *Order:* score descending, then the PoC `modified DESC, title, p.id`. Depth and clamp are unchanged (40, at most 200). The emitted score is normalized to `(0, 1]`.
+  - *Order:* score descending, then the as-built `modified DESC, title, p.id`. Depth and clamp are unchanged (40, at most 200). The emitted score is normalized to `(0, 1]`.
 - **Optional arm (`S4.5`):** the `title` signal uses the absolute normalized filename score instead of min-max over the surfaced documents. Under min-max, a single surfaced document gets `1.0` whatever its match quality. This needs a SPEC-0010-R25 amendment, only if adopted.
 - **Scale:** one pass is O(files) per query; the as-built `instr` scan is already O(files). It is measured at 100k files on T1-emulated CPU (`S4.4`).
   - Pre-declared fallback if the filename channel's p95 exceeds 30 ms: an in-memory folded name table cached per snapshot (no schema change), then re-measured.
-  - If it is still over budget, keep `Poc` as the default and open the `trigram-filename` follow-up plan.
-- **Comparison with `trigram-filename`:** channel-only, through `filename-screen`. The challenger is not wired into `IndexBackends` or `seeky-bench` (ADR-0031 §5), and wiring it would be an external-component adoption. The end-to-end comparison is `Poc` against `Scored`.
+  - If it is still over budget, keep `Substring` as the default and open the `trigram-filename` follow-up plan.
+- **Comparison with `trigram-filename`:** channel-only, through `filename-screen`. The challenger is not wired into `IndexBackends` or `seeky-bench` (ADR-0031 §5), and wiring it would be an external-component adoption. The end-to-end comparison is `Substring` against `Scored`.
 - **One decision rule** (it replaces the draft's inconsistent "≥ 85% of the gap" and "> 5 points behind" pair). Adopt `Scored` when all three hold:
   - (a) the correctness-fix adoption rule holds end to end;
   - (b) the filename channel alone stays at p95 ≤ 30 ms at 100k files on T1-emulated CPU;
   - (c) on the screen's dev queries, its channel-only nDCG@10 is not below `trigram-filename` with a paired CI that excludes 0.
 - **Rejected:**
-  - Changing the as-built query in place. It moves the v1 path, the goldens, and B0, which violates SPEC-0010-R1 and SPEC-0006-R23.
+  - Changing the as-built ranking in place (token/IDF scoring for the v1 path). It moves the v1 order, the goldens, and B0, which violates SPEC-0010-R1 and SPEC-0006-R23. The Unicode fold is different: it is a correctness fix, and it was changed in place for every path (D10).
   - A persisted folded column. It is a schema migration.
   - `fst-filename` (ADR-0031).
-- **Records:** SPEC-0006-R23 amended (the default backends keep their order in the `poc` mode; the scored mode is governed by R57). SPEC-0006-R45 amended (the scored mode folds in Rust; `poc` keeps SQLite `lower()`). New SPEC-0006-R57. ADR-0083 supersedes ADR-0031 decision 2 for the progressive default.
+- **Records:** SPEC-0006-R23 amended (the default backends keep their order in the `substring` mode; the scored mode is governed by R57). SPEC-0006-R45 was amended on `main` (v0.14, D10): every mode folds in Rust. New SPEC-0006-R57. ADR-0083 supersedes ADR-0031 decision 2 for the progressive default.
 
 ### 2. Identifier clause and Identifier weights (Wave 3)
 
@@ -172,9 +173,10 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - [x] S1.1 Write `docs/adr/0083-relevance-funnel-filename-scoring-and-identifier-clause.md` (status `Proposed`). It contains the §0 protocol, every arm and grid, the adoption rules, Q2, the confirmation sets, T1-emulated labeling, the wave sequencing (D5), the v1 freeze (D4), and the supersession and amendment statements for ADR-0031 decision 2, the ADR-0054 rows, and ADR-0081 (conditional). Propose the `docs/adr/README.md` index row in the PR description (AGENTS.md §4.6).
 - [x] S1.2 Amend the specs, text only:
   - *SPEC-0010:* R15 clarified; R42's stale "default remains `rrf`" corrected to `query_class_weighted` (ADR-0054); new R70 (identifier clause modes) with status `Open (ADR-0083)`.
-  - *SPEC-0006* (`docs/specs/SPEC-0006-storage-index-backends-and-generations.md`): R23 (the default backends keep their order in the `poc` filename mode; the scored mode is governed by R57); R45 (the scored mode folds in Rust); new R57 (scored filename mode) with status `Open (ADR-0083)`.
+  - *SPEC-0006* (`docs/specs/SPEC-0006-storage-index-backends-and-generations.md`): R23 (the default backends keep their order in the `substring` filename mode; the scored mode is governed by R57); new R57 (scored filename mode) with status `Open (ADR-0083)`.
   - Changelog rows and versions in both specs.
   - New test names enter §6.1 only in the commit that adds the test.
+- [ ] S1.4 Re-measure the baseline after the filename fold fix (`99353f1`, D10). The fix changes the filename channel for accented and upper-case names in every arm, so the `S1.3` numbers no longer describe `main`. Re-run the `S1.3` arms (`v1`, `prog`, `rr512`) on the same sets with the same configs, add the results to the baseline report as a dated section next to the `S1.3` numbers (which stay), and make the new numbers the B0 and `prog` reference for every later gate.
 
 **Acceptance:** the baseline report is committed with both arms and the class column; ADR-0083 is `Proposed` with every gate written before any default changes; `plan_status.py --check` and `spec_tests.py --check` pass.
 **Tests:** `python tools/spec-tests/spec_tests.py --check`, `python tools/plan-status/plan_status.py --check`, and `cargo test -p seeky-bench` if the class column is added.
@@ -182,14 +184,13 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 ### Wave 2 — Scored filename retrieval behind a ranking-config mode (`S4.x`; runs before the fusion sweeps, D5)
 
 - [ ] S4.1 Plumbing and fold:
-  - `FilenameScoring` in `seeky-core`: the `FilenameQuery` field, a ranking-config field with a serde default, `baseline_config` → `Poc`, and the config hash;
-  - one shared fold function;
-  - `Poc` stays byte-identical.
+  - `FilenameScoring` in `seeky-core`: the `FilenameQuery` field, a ranking-config field with a serde default, `baseline_config` → `Substring`, and the config hash;
+  - the challenger fold moved onto `bm25::fold_into`;
+  - `Substring` keeps the as-built order.
 
   Tests first:
-  - `filename_poc_mode_is_byte_identical_to_the_as_built_order` (`crates/seeky-store`, SPEC-0006-R23);
-  - `baseline_config_keeps_poc_filename_scoring` (`crates/seeky-search/src/config.rs`, SPEC-0010-R1);
-  - `filename_fold_matches_uppercase_accented_and_nfd_names` (`PRESTAÇÃO`/`prestação`, `Relatório`/`relatorio`, NFD; SPEC-0006-R45, R57);
+  - `filename_substring_mode_keeps_the_as_built_order` (`crates/seeky-store`, SPEC-0006-R23);
+  - `baseline_config_keeps_substring_filename_scoring` (`crates/seeky-search/src/config.rs`, SPEC-0010-R1);
   - `filename_fold_agrees_with_query_fold_on_latin_fixtures`;
   - `old_ranking_config_without_new_fields_deserializes`.
 
@@ -199,22 +200,22 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
   - `filename_scorer_numeric_terms_match_whole_tokens_only` (`31` against `131`, `231`, `310`);
   - `filename_scorer_ignores_root_and_user_path_components`;
   - `filename_scorer_folds_latin_diacritics_and_handles_punctuation` (`—`, `()`, `.ext`);
-  - `filename_scorer_preserves_poc_tiebreak_for_equal_scores`;
+  - `filename_scorer_preserves_as_built_tiebreak_for_equal_scores`;
   - `filename_scorer_keeps_non_latin_names_unfolded`;
   - property `filename_scorer_monotonic_in_matched_idf_mass`;
   - `filename_scorer_handles_hostile_and_empty_queries_without_panic`.
-- [ ] S4.4 Scale: extend `crates/seeky-store/examples/filename-screen.rs` with `--variant sql-poc|sql-scored` and a synthetic 100k-file mode. Measure the filename channel's p95/p99 at 10k and 100k files, and end-to-end S1 at `sdc-s`, all on T1-emulated CPU. If the channel exceeds 30 ms, apply the pre-declared in-memory folded table and re-measure. Record the result in the plan.
+- [ ] S4.4 Scale: extend `crates/seeky-store/examples/filename-screen.rs` with `--variant sql-substring|sql-scored` and a synthetic 100k-file mode. Measure the filename channel's p95/p99 at 10k and 100k files, and end-to-end S1 at `sdc-s`, all on T1-emulated CPU. If the channel exceeds 30 ms, apply the pre-declared in-memory folded table and re-measure. Record the result in the plan.
 - [ ] S4.2 Quality:
-  - end-to-end `Poc` against `Scored` on the tuning and confirmation sets, in both arms;
+  - end-to-end `Substring` against `Scored` on the tuning and confirmation sets, in both arms;
   - channel-only `Scored` against `trigram-filename` through `filename-screen`;
   - apply the single decision rule and record a Decisions entry;
   - commit `docs/benchmarks/results/<date>-scored-filename/report.md`.
 
-  If `Scored` misses, keep `Poc` as the default and record the `trigram-filename` follow-up plan.
+  If `Scored` misses, keep `Substring` as the default and record the `trigram-filename` follow-up plan.
 - [ ] S4.5 Optional arm: absolute `title` signal with `Scored`, adopted only by the tuning-lever rule. If adopted, amend SPEC-0010-R25 and add test `title_signal_uses_absolute_filename_score_when_enabled`.
 
 **Acceptance:**
-- `Poc` is byte-identical (goldens and the v1 path unchanged).
+- `Substring` keeps the as-built order (goldens and the v1 path unchanged).
 - `Scored` passes every named test.
 - `filename_partial` improves over the `S1.3` baseline in both arms (target nDCG@10 ≥ 60, reported with its CI).
 - Q2 holds.
@@ -304,7 +305,7 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
   - `tests/identifier_fusion.rs` (fake `VectorIndex`) and `tests/pipeline.rs`.
   - `examples/query-classes.rs` (per-query class for benchmark breakdowns, `S1.3`).
 - **`seeky-store`:**
-  - `src/db.rs` (the `Poc` SQL unchanged, plus the scored path);
+  - `src/db.rs` (the `Substring` matcher unchanged, plus the scored path);
   - `src/index.rs` (`SqlFilenameIndex`);
   - `src/filename_challenger.rs` (shared fold);
   - `src/bm25.rs` and `src/high_df.rs` (optional-group pruning helper);
@@ -318,14 +319,14 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
   - `RankingConfig` gains fields with serde defaults, so an old serialized config and the committed `seeky-bench` configs still load (tested).
   - `DEFAULT_CONFIG_HASH` changes at `S5.2`.
   - Unchanged: persisted settings keys, Tauri commands, IPC payloads, and the SQLite schema. There is no index rebuild: filename scoring and the lexical clause are query-time, and `files.rel_path` already exists.
-  - The v1 API (`Engine::search` / `search_with`) is unchanged: `baseline_config` keeps `Poc`, `Required`, and the as-built weights.
+  - The v1 API (`Engine::search` / `search_with`) is unchanged: `baseline_config` keeps `Substring`, `Required`, and the as-built weights.
   - The WP-1.8 smoke gate is re-baselined at `S5.3`.
 
 ## Risks and rollback
 
 - **The scored filename scan exceeds S1 at 100k files.**
   - *Mitigation:* measured in `S4.4`, with the pre-declared in-memory folded table; then the `trigram-filename` follow-up plan.
-  - *Rollback:* default back to `Poc`. It is a config value, and there is no data to unwind.
+  - *Rollback:* default back to `Substring`. It is a config value, and there is no data to unwind.
 - **A clause mode regresses `known_item` or `needle`** (77 context-bearing identifier queries).
   - *Mitigation:* mode-gated arms, named Q2 guardrails, and the `Scored` arm, which keeps context in BM25.
   - *Rollback:* `Required`.
@@ -349,6 +350,14 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 | 1 | ADR-0031 §3(a) asked for Stage B on a physical T1 before a scored filename index is adopted. May ADR-0083 adopt defaults on labeled T1-emulated S1/S6 evidence, with physical-T1 confirmation queued in `maintainer-queue.md`? | A: T1-emulated now, physical T1 queued; B: wait for a physical T1 run | A: methodology §4 allows labeled T1-emulated runs until a T1 device exists, and ADR-0081 adopted its S6 default on T2 | `S5.2` adoption only |
 
 ## Decisions
+
+### D10 — Reverse D4 for the filename fold: fix SQLite's ASCII-only `lower()` for every path now (2026-12-07)
+
+- By: maintainer (directed), recorded by llm:claude-opus-5-5
+- Conflict: D4 kept the as-built filename matcher byte-identical, and the first S1.2 text called it the `poc` mode and recorded that it still folded with SQLite's ASCII-only `lower()`. So `PRESTAÇÃO` would keep missing `prestação` in the v1 path, and in the progressive default until `Scored` was adopted. That is a correctness bug in a shipped product, not a ranking choice to benchmark, and "PoC" is a wrong name for the matcher of published releases.
+- Options: A: keep D4 for the fold and fix it only through `Scored`; B: fix the fold in place for every mode as a direct fix on `main`, and keep only the ranking change (token boundaries, IDF coverage, title over path) behind the `Scored` mode
+- Chosen: B. Landed on `main` as `99353f1` with the regression test `filename_match_folds_unicode_case_and_diacritics` and SPEC-0006 v0.14 (R45: every filename match folds in Rust). The goldens were unchanged. Filtering in Rust before sorting made the 100k-file filename scan faster than the old SQL (p95 55.4 ms against 129.2 ms in the commit's microbenchmark). The as-built mode is renamed `Substring`, this plan's SPEC-0006 amendment moves to v0.15 and no longer touches R45, and new step `S1.4` re-measures B0 and `prog`, because the `S1.3` numbers predate the fix.
+- Revert: none; reverting the fix would reintroduce the bug.
 
 ### D9 — Baseline findings: explicit `ranking` in every arm; `S3.2` waits for the rerank cost-estimate fix (2026-12-07)
 
@@ -399,7 +408,7 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - By: llm:claude-opus-5-5
 - Conflict: the approved plan changed `filename_files` in place while declaring the v1 path and its goldens out of scope. But `Engine::search` → `search_first_stage` → `baseline_config` uses the same `sql-filename` backend and `lexical_query_for`, and SPEC-0010-R1 and SPEC-0006-R23 pin that path. By precedence (AGENTS.md §3), the specs win.
 - Options: A: change the shared code in place, amend R1 and R23, and re-capture the goldens; B: new behavior behind `FilenameScoring` and `IdentifierContext` modes, with `baseline_config` keeping the as-built values
-- Chosen: B. It is reversible, keeps the PoC/B0 reference for Q1, and keeps the goldens. The cost is one additive field on `FilenameQuery` (a public contract, stated under Affected files).
+- Chosen: B. It is reversible, keeps the B0 reference for Q1, and keeps the goldens. The cost is one additive field on `FilenameQuery` (a public contract, stated under Affected files).
 - Revert: remove the modes and change the shared code in place under a spec amendment.
 
 ### D3 — Reverse D2: measure `Dropped` against `Scored` instead of fixing on the identifier-only clause (2026-12-07)
@@ -432,3 +441,4 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - 2026-12-07 — llm:claude-opus-5-5 — `S1.1`: ADR-0083 written (`Proposed`), file renamed without "mixed" since the `Mixed` sweep is dropped (D8); it fixes the arms, grids, gates, sequencing, and how ADR-0031 §3 applies.
 - 2026-12-07 — llm:claude-opus-5-5 — `S1.2`: SPEC-0010 v0.7 (R15 clarified, R42 default text corrected, new R70 `Open`) and SPEC-0006 v0.14 (R23 scoped to `poc`, R45 fold note, new R57 `Open`); both changelogs also record R69/R56, which ADR-0081 added without a row. New rows use `Open (ADR-0083)`, the specs' lifecycle term, instead of the plan's earlier "Specified".
 - 2026-12-07 — llm:claude-opus-5-5 — `S1.3`: baseline report committed (three arms × three sets, per category, language, and class; T1-emulated S1/S2, not budget-eligible). `prog` 62.77, `rr512` 63.12 (tie), v1 51.64 on `sdc-v3` dev. Findings recorded in D9; `query-classes` example added to `seeky-search` for the class column instead of changing the `seeky-bench` results format. Wave 1 done.
+- 2026-12-07 — llm:claude-opus-5-5 — D10: the maintainer rejected keeping SQLite's ASCII-only `lower()` in the as-built filename mode. The fold landed on `main` for every path (`99353f1`, SPEC-0006 v0.14 R45) and was merged here. The mode was renamed `Poc` → `Substring` in this plan, ADR-0083, and SPEC-0006 (now v0.15: R23 amended, new R57). `S1.4` was added to re-measure the baseline.

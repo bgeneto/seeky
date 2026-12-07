@@ -12,9 +12,9 @@
 
 A recall-funnel and per-query audit of `sdc-v3` `dev` after ADR-0081 found three bottlenecks. Each was then checked against the code, the bundled SQLite, FTS5, and the real query analyzer.
 
-1. **Filename channel.** The default `sql-filename` backend matches `instr(lower(title), term) OR instr(lower(path), term)` and orders by `modified DESC`:
+1. **Filename channel.** The default `sql-filename` backend matched `instr(lower(title), term) OR instr(lower(path), term)` and orders by `modified DESC`:
    - substring matches (`31` matches `131`);
-   - SQLite's built-in `lower()` folds ASCII only (`lower('PRESTAÇÃO') = 'prestaÇÃo'`) and does not strip diacritics;
+   - SQLite's built-in `lower()` folds ASCII only (`lower('PRESTAÇÃO') = 'prestaÇÃo'`) and does not strip diacritics. This bug was fixed for every path on `main` (`99353f1`, SPEC-0006-R45 v0.14): the matcher now folds both sides in Rust. It is not part of this decision;
    - the absolute path makes the user's home and checkout components match every file;
    - the recency sort crowds the named file out of the 40-file window.
 
@@ -29,20 +29,20 @@ Principles served: P4 (each change is measured for latency), P5 (Unicode-correct
 ## Decision
 
 1. **New behavior is a ranking-config mode; the v1 path keeps the as-built values.**
-   - `FilenameScoring { Poc, Scored }` travels to the filename backend in `FilenameQuery`.
+   - `FilenameScoring { Substring, Scored }` travels to the filename backend in `FilenameQuery`.
    - `IdentifierContext { Required, Dropped, Scored }` lives in the query configuration.
    - An optional switch orders non-reranked emissions by `document.score`.
 
-   `baseline_config` pins `Poc`, `Required`, the ADR-0054 weights, and the as-built emission order, so the v1 API, the SPEC-0002 goldens, and the B0 baseline do not move. New `RankingConfig` fields carry serde defaults equal to the as-built behavior, so existing serialized configs load unchanged.
+   `baseline_config` pins `Substring`, `Required`, the ADR-0054 weights, and the as-built emission order, so the v1 API, the SPEC-0002 goldens, and the B0 baseline do not move. New `RankingConfig` fields carry serde defaults equal to the as-built behavior, so existing serialized configs load unchanged.
 2. **The `Scored` filename mode** (SPEC-0006-R57) works as follows:
    - it reads `(id, title, rel_path, modified, ordinal-0 passage)` in one pass, with the existing `FileSet` pushdown;
-   - it folds in Rust: NFC, Unicode lowercase, then Latin diacritic stripping, with one fold function shared with the filename challengers, and non-Latin scripts unchanged. It never uses SQLite `lower()`;
+   - it folds with the SPEC-0006-R45 fold that `Substring` already uses (NFC, Unicode lowercase, Latin diacritic stripping, non-Latin scripts unchanged), shared with the filename challengers;
    - it tokenizes on non-alphanumerics. Numeric terms match only equal tokens, alphabetic terms of three or more characters match equal or prefix tokens, and two-character terms match whole tokens only;
    - it scores by the IDF-weighted share of query terms matched in the title, plus half that share for the `rel_path` directory segments, with bonuses for an equal folded stem and an equal extension;
-   - it orders by score, then the PoC tie-break `modified DESC, title, id`, with an unchanged depth (40, clamped to 200);
+   - it orders by score, then the as-built tie-break `modified DESC, title, id`, with an unchanged depth (40, clamped to 200);
    - the absolute path, and therefore the root and user components, never contributes.
 
-   `Poc` runs the as-built SQL byte for byte.
+   `Substring` runs the as-built matcher (folded substring match, newest first) unchanged.
 3. **The identifier clause modes** (SPEC-0010-R70):
    - `Required` is the as-built `({context}) AND ({identifier})`.
    - `Dropped` keeps only the identifier group(s) in the `MATCH`.
@@ -62,7 +62,7 @@ Principles served: P4 (each change is measured for latency), P5 (Unicode-correct
 
    | Arm | Values | Gate |
    |---|---|---|
-   | Filename mode | `Poc`, `Scored` | correctness fix, plus the filename channel at p95 ≤ 30 ms at 100k files, plus a channel-only nDCG@10 not below `trigram-filename` with a paired CI that excludes 0 |
+   | Filename mode | `Substring`, `Scored` | correctness fix (ranking: coverage over recency), plus the filename channel at p95 ≤ 30 ms at 100k files, plus a channel-only nDCG@10 not below `trigram-filename` with a paired CI that excludes 0 |
    | Filename scan fallback | in-memory folded name table cached per snapshot | used only if `Scored` misses the 30 ms channel budget |
    | Absolute `title` signal | min-max (as-built), absolute normalized filename score | tuning lever |
    | Identifier clause | `Required`, `Dropped`, `Scored` | correctness fix; `known_item` and `needle_in_haystack` are named Q2 guardrails |
@@ -91,7 +91,7 @@ Principles served: P4 (each change is measured for latency), P5 (Unicode-correct
 - `DEFAULT_CONFIG_HASH` changes when defaults are adopted, and the smoke gate is re-baselined in the same PR.
 - There is no schema migration and no index rebuild: filename scoring and the lexical clause are query-time, and `files.rel_path` already exists.
 - Forbidden:
-  - folding filenames with SQLite `lower()` in the `Scored` mode;
+  - folding filenames with SQLite `lower()` in any mode;
   - matching the absolute path in the `Scored` mode;
   - changing `baseline_config` modes in this work;
   - trying an arm or a grid value not listed in Decision 5 without amending this ADR first;
