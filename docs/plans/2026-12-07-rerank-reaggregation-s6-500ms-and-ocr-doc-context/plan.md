@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S3.1`: extend `OcrWrite` / `OcrCommit` (`seeky-engine` + `seeky-store`) to compute and persist `files.doc_context` on OCR commit and enrich `lexical_fts_<id>` on passage `ordinal = 0`.
+- **Next:** `S3.2`: implement one-shot, idempotent `WriteCommand::BackfillOcrDocContext` (guarded by `meta['ocr_doc_context_backfilled_v1']`) and background startup invocation in `seeky-engine`, with backfill & end-to-end tests.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
@@ -192,7 +192,7 @@ Let $D$ be the pre-diversity document list from Hybrid aggregation (ordered by H
 
 ### Wave 3 — OCR `doc_context` Enrichment and One-Shot Existing-DB Backfill
 
-- [ ] S3.1 Extend `OcrWrite` / `OcrCommit` (`seeky-engine` + `seeky-store`) to compute `doc_context` (with `HeuristicLanguageIdentifier` for `pt`/`en` disambiguation, `FileClass::Document` only, never including filenames/paths), persist `files.doc_context` atomically in `ocr::commit` (merging cleanly for mixed text+OCR PDFs), and enrich passage `ordinal = 0` in `lexical_fts_<id>` while keeping `passages.text_zstd` verbatim. Write failing tests first.
+- [x] S3.1 Extend `OcrWrite` / `OcrCommit` (`seeky-engine` + `seeky-store`) to compute `doc_context` (with `HeuristicLanguageIdentifier` for `pt`/`en` disambiguation, `FileClass::Document` only, never including filenames/paths), persist `files.doc_context` atomically in `ocr::commit` (merging cleanly for mixed text+OCR PDFs), and enrich passage `ordinal = 0` in `lexical_fts_<id>` while keeping `passages.text_zstd` verbatim. Write failing tests first.
 - [ ] S3.2 Implement one-shot, idempotent `WriteCommand::BackfillOcrDocContext` (guarded by `meta` key `ocr_doc_context_backfilled_v1`) in `crates/seeky-store/` and invoke it at startup in `crates/seeky-engine/` to backfill `files.doc_context`, refresh `ordinal = 0` FTS5 entries, and enqueue semantic passage-0 re-embedding for updated OCR files — without re-running OCR. Write failing tests first.
 
 **Acceptance:**
@@ -307,3 +307,4 @@ Let $D$ be the pre-diversity document list from Hybrid aggregation (ordered by H
 - 2026-12-07 — antigravity — `S2.1` done (`S6_RERANK_BUDGET_MS = 500`, `seeky-core` + `seeky-search` green). Next: `S2.2`.
 - 2026-12-07 — antigravity — `S2.2` done (prefix-isolated `Reaggregate`, reranked-only `p_max`/`p_topk`, affine band stitching, `document.score` hit collapse on `Reranked`, 48/48 pipeline tests green). Next: `S2.3`.
 - 2026-12-07 — antigravity — `S2.3` done (prepended `doc_context` on reranker passage 0 + truncation regression test; Wave 2 complete). Next: `S3.1`.
+- 2026-12-07 — antigravity — `S3.1` done (`CommitOcr` computes/persists/merges `files.doc_context` with `pt`/`en` disambiguation and enriches ordinal-0 FTS5; 11/11 `ocr_provenance` + `ocr_commit_disambiguates_portuguese_dates_for_doc_context` green). Next: `S3.2`.

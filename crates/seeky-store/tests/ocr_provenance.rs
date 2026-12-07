@@ -326,6 +326,7 @@ fn ocr_commit(
         pages,
         passages,
         replaced_pages: Vec::new(),
+        doc_context: None,
     }
 }
 
@@ -744,4 +745,117 @@ fn renamed_ocr_file_keeps_ocr_rows() {
         .unwrap();
     assert!(file.is_some());
     assert_eq!(pages.len(), 1);
+}
+
+// SPEC-0006-R56 / ADR-0081: CommitOcr persists files.doc_context and indexes it
+// into FTS5 on passage ordinal 0 while leaving passages.text_zstd verbatim.
+#[test]
+fn ocr_commit_populates_doc_context_and_fts_without_mutating_passage_text() {
+    let test_dir = TestDir::new().unwrap();
+    let store = seeded(&test_dir);
+    let file_id = seeded_file_id(&test_dir);
+    // Remove the seeded extracted passage so the first OCR passage becomes ordinal 0.
+    let conn = raw(&test_dir);
+    conn.execute("DELETE FROM passages WHERE file_id = ?1", [file_id])
+        .unwrap();
+    drop(conn);
+
+    let mut commit = ocr_commit(
+        file_id,
+        vec![page_record(1, 32, 1)],
+        vec![OcrPassageRecord {
+            page: 1,
+            text: "DANFE ENERGIA REF 10/2026".to_string(),
+        }],
+    );
+    commit.doc_context = Some("2026-10 outubro october 2026".to_string());
+    commit_ocr(&store, commit);
+
+    use seeky_core::Hydration;
+    let snapshot = store.read().unwrap();
+    assert_eq!(
+        snapshot
+            .file_doc_context(FileId(file_id))
+            .unwrap()
+            .as_deref(),
+        Some("2026-10 outubro october 2026")
+    );
+    let lexical = snapshot
+        .lexical()
+        .unwrap()
+        .unwrap()
+        .search(
+            &seeky_core::LexicalQuery {
+                text: "outubro".to_string(),
+            },
+            seeky_core::UnitFilter::All,
+            10,
+        )
+        .unwrap();
+    assert!(
+        !lexical.is_empty(),
+        "FTS5 on ordinal 0 must match bilingual doc_context term 'outubro'"
+    );
+    let hydrated = snapshot.hydrate(&[lexical[0].unit]).unwrap();
+    assert_eq!(
+        hydrated[0].text, "DANFE ENERGIA REF 10/2026",
+        "passages.text_zstd must stay verbatim without doc_context"
+    );
+    assert_eq!(
+        hydrated[0].doc_context.as_deref(),
+        Some("2026-10 outubro october 2026")
+    );
+}
+
+// SPEC-0006-R56 / ADR-0081: mixed text+OCR file merges new OCR doc_context
+// entries without duplicating existing ones and refreshes ordinal 0 FTS5.
+#[test]
+fn ocr_commit_merges_doc_context_on_mixed_text_and_ocr_file() {
+    let test_dir = TestDir::new().unwrap();
+    let store = seeded(&test_dir);
+    let file_id = seeded_file_id(&test_dir);
+    let conn = raw(&test_dir);
+    conn.execute(
+        "UPDATE files SET doc_context = ?2 WHERE id = ?1",
+        rusqlite::params![file_id, "2026-09 setembro september 2026"],
+    )
+    .unwrap();
+    drop(conn);
+
+    let mut commit = ocr_commit(
+        file_id,
+        vec![page_record(2, 24, 2)],
+        vec![OcrPassageRecord {
+            page: 2,
+            text: "ANEXO FATURA 10/2026".to_string(),
+        }],
+    );
+    commit.doc_context =
+        Some("2026-09 setembro september 2026 ; 2026-10 outubro october 2026".to_string());
+    commit_ocr(&store, commit);
+
+    let snapshot = store.read().unwrap();
+    assert_eq!(
+        snapshot
+            .file_doc_context(FileId(file_id))
+            .unwrap()
+            .as_deref(),
+        Some("2026-09 setembro september 2026 ; 2026-10 outubro october 2026")
+    );
+    let lexical = snapshot
+        .lexical()
+        .unwrap()
+        .unwrap()
+        .search(
+            &seeky_core::LexicalQuery {
+                text: "outubro".to_string(),
+            },
+            seeky_core::UnitFilter::All,
+            10,
+        )
+        .unwrap();
+    assert!(
+        !lexical.is_empty(),
+        "existing ordinal 0 FTS5 row must be refreshed with merged doc_context"
+    );
 }

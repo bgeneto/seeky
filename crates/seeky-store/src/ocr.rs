@@ -67,6 +67,9 @@ pub struct OcrCommit {
     pub passages: Vec<OcrPassageRecord>,
     /// Pages whose previously committed OCR passages this commit replaces.
     pub replaced_pages: Vec<u32>,
+    /// Deterministic bilingual date context extracted from OCR text (ADR-0081,
+    /// SPEC-0006-R56). `None` when no primary dates were found.
+    pub doc_context: Option<String>,
 }
 
 /// A stored file-level row, exactly as the table returns it.
@@ -247,16 +250,28 @@ pub(crate) fn commit(
 ) -> Result<()> {
     // The file must exist: an OCR row for a vanished file would be a dangling
     // record, and the write arrives from a lane that read the file earlier.
-    let exists: Option<i64> = conn
+    let existing_doc_context: Option<Option<String>> = conn
         .query_row(
-            "SELECT id FROM files WHERE id = ?1",
+            "SELECT doc_context FROM files WHERE id = ?1",
             params![commit.file_id],
             |row| row.get(0),
         )
         .optional()
         .map_err(sqlite_to_store_error)?;
-    if exists.is_none() {
+    let Some(existing_doc_context) = existing_doc_context else {
         return Err(crate::StoreError::NotFound(seeky_core::EntityKind::File));
+    };
+    let effective_doc_context = merge_doc_context(
+        existing_doc_context.as_deref(),
+        commit.doc_context.as_deref(),
+    );
+    let doc_context_changed = effective_doc_context != existing_doc_context;
+    if doc_context_changed {
+        conn.execute(
+            "UPDATE files SET doc_context = ?2 WHERE id = ?1",
+            params![commit.file_id, effective_doc_context.as_deref()],
+        )
+        .map_err(sqlite_to_store_error)?;
     }
     let chunking_id = active_text_chunking(conn)?;
 
@@ -309,8 +324,12 @@ pub(crate) fn commit(
         .map_err(sqlite_to_store_error)?;
     // Fresh ids, never one a replaced passage had (see `allocate_passage_ids`).
     let first_id = db::allocate_passage_ids(conn, commit.passages.len())?;
+    let mut inserted_ordinal_zero = false;
     for (passage_id, passage) in (first_id..).zip(commit.passages.iter()) {
         ordinal += 1;
+        if ordinal == 0 {
+            inserted_ordinal_zero = true;
+        }
         let characters = i64::from(u32::try_from(passage.text.chars().count()).unwrap_or(u32::MAX));
         let text_zstd = crate::codec::compress_passage(&passage.text)?;
         conn.execute(
@@ -330,15 +349,28 @@ pub(crate) fn commit(
             ],
         )
         .map_err(sqlite_to_store_error)?;
+        let fts_text: std::borrow::Cow<'_, str> = if ordinal == 0
+            && let Some(ctx) = effective_doc_context.as_deref().filter(|c| !c.is_empty())
+        {
+            std::borrow::Cow::Owned(format!("{}\n{ctx}", passage.text))
+        } else {
+            std::borrow::Cow::Borrowed(passage.text.as_str())
+        };
         for instance in lexical {
             let table = db::lexical_table_name(*instance);
             conn.execute(
                 &format!("INSERT INTO {table}(rowid, text) VALUES (?1, ?2)"),
-                params![passage_id, passage.text],
+                params![passage_id, fts_text.as_ref()],
             )
             .map_err(sqlite_to_store_error)?;
             touched.insert(*instance);
         }
+    }
+    if doc_context_changed
+        && !inserted_ordinal_zero
+        && let Some(ctx) = effective_doc_context.as_deref().filter(|c| !c.is_empty())
+    {
+        refresh_ordinal_zero_fts(conn, commit.file_id, ctx, lexical, touched)?;
     }
 
     // 3. The provenance rows: the file row is replaced, each page row is
@@ -457,4 +489,61 @@ fn active_text_chunking(conn: &Connection) -> Result<i64> {
     id.ok_or(crate::StoreError::GenerationConflict(
         crate::GenerationConflict::NoActive(seeky_core::ChannelId::text()),
     ))
+}
+
+/// Merge two optional semicolon-separated `files.doc_context` strings,
+/// preserving order and deduplicating identical entries (ADR-0081).
+pub(crate) fn merge_doc_context(existing: Option<&str>, incoming: Option<&str>) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for source in [existing, incoming].into_iter().flatten() {
+        for segment in source.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            if !parts.contains(&segment) {
+                parts.push(segment);
+            }
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" ; "))
+    }
+}
+
+/// Re-index an existing `ordinal = 0` passage in every live FTS5 table with
+/// `\n<doc_context>` appended, leaving `passages.text_zstd` verbatim.
+pub(crate) fn refresh_ordinal_zero_fts(
+    conn: &Connection,
+    file_id: i64,
+    doc_context: &str,
+    lexical: &[i64],
+    touched: &mut BTreeSet<i64>,
+) -> Result<()> {
+    let row: Option<(i64, Vec<u8>)> = conn
+        .query_row(
+            "SELECT id, text_zstd FROM passages WHERE file_id = ?1 AND ordinal = 0 LIMIT 1",
+            params![file_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    let Some((passage_id, text_zstd)) = row else {
+        return Ok(());
+    };
+    let text = crate::codec::decompress_passage(&text_zstd)?;
+    let enriched = format!("{text}\n{doc_context}");
+    for instance in lexical {
+        let table = db::lexical_table_name(*instance);
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE rowid = ?1"),
+            params![passage_id],
+        )
+        .map_err(sqlite_to_store_error)?;
+        conn.execute(
+            &format!("INSERT INTO {table}(rowid, text) VALUES (?1, ?2)"),
+            params![passage_id, enriched],
+        )
+        .map_err(sqlite_to_store_error)?;
+        touched.insert(*instance);
+    }
+    Ok(())
 }

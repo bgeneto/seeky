@@ -580,6 +580,7 @@ impl OcrLane {
             pages: Vec::new(),
             passages: Vec::new(),
             replaced_pages: Vec::new(),
+            doc_context: None,
         };
         if store.commit_ocr(write).is_err() {
             return OcrStep::StoreFailed;
