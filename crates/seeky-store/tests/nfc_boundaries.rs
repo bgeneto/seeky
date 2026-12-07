@@ -97,3 +97,56 @@ fn nfd_filename_matches_nfc_query_and_preserves_os_path() -> TestResult {
     store.shutdown()?;
     Ok(())
 }
+
+#[test]
+fn filename_match_folds_unicode_case_and_diacritics() -> TestResult {
+    // SPEC-0006-R45: SQLite's built-in `lower()` folds ASCII only, so
+    // `lower('PRESTAÇÃO')` is `prestaÇÃo` and an upper-case accented name
+    // never matched a lower-case query. The filename channel folds case and
+    // Latin diacritics in Rust on both sides, like FTS5 `remove_diacritics 2`.
+    let dir = TestDir::new()?;
+    let store = common::open(&dir)?;
+    let root_path = dir.join("corpus");
+    let nfd_folder = "CONTRATAC\u{327}O\u{303}ES";
+    std::fs::create_dir_all(root_path.join(nfd_folder))?;
+    let root = common::add_root(&store, &root_path)?;
+    let upper = root_path.join("PRESTAÇÃO DE CONTAS.txt");
+    common::write_file(&store, &root, &upper, "PRESTAÇÃO DE CONTAS", "Saldo final.")?;
+    let accented = root_path.join("Relatório Técnico.txt");
+    common::write_file(&store, &root, &accented, "Relatório Técnico", "Resumo.")?;
+    let nested = root_path.join(nfd_folder).join("edital.txt");
+    common::write_file(&store, &root, &nested, "edital", "Edital de licitação.")?;
+    let ascii = root_path.join("notes.txt");
+    common::write_file(&store, &root, &ascii, "notes", "Unrelated.")?;
+
+    let snapshot = store.read()?;
+    let id_of = |rel: &str| -> Result<i64, Box<dyn std::error::Error>> {
+        Ok(snapshot
+            .file_id_by_rel_path(&root, rel)?
+            .ok_or("missing file row")?
+            .0)
+    };
+    let upper_id = id_of("PRESTAÇÃO DE CONTAS.txt")?;
+    let accented_id = id_of("Relatório Técnico.txt")?;
+    let nested_id = id_of(&format!("{nfd_folder}/edital.txt"))?;
+
+    for query in ["prestação", "PRESTAÇÃO", "prestacao", "Prestação"] {
+        let hits = common::filename_file_ids(&snapshot, query, 10)?;
+        assert_eq!(hits, vec![upper_id], "{query} finds the upper-case name");
+    }
+    for query in ["relatório", "RELATÓRIO", "relatorio", "tecnico"] {
+        let hits = common::filename_file_ids(&snapshot, query, 10)?;
+        assert_eq!(hits, vec![accented_id], "{query} finds the accented name");
+    }
+    for query in ["contratações", "contratacoes", "CONTRATAÇÕES"] {
+        let hits = common::filename_file_ids(&snapshot, query, 10)?;
+        assert_eq!(
+            hits,
+            vec![nested_id],
+            "{query} finds the NFD upper-case folder"
+        );
+    }
+
+    store.shutdown()?;
+    Ok(())
+}

@@ -44,7 +44,7 @@ use seeky_store::{
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -1660,11 +1660,25 @@ fn register_reranker_pack(state: &Inner) {
 /// alpha-weighted moving average of what the reranker actually charged per pair,
 /// sampled once per pass that ran inference, so batching follows measured cost
 /// instead of the configured micro-batch alone.
+///
+/// A pass the budget skips before inference measures nothing, so on its own
+/// the estimate could only rise: one slow pass (a cold model, a contended or
+/// small CPU) would keep every later pass skipped for the life of the process.
+/// [`Self::for_pass`] therefore drops the prediction for one pass after
+/// [`RERANK_COST_PROBE_AFTER`] passes without a sample; that probe pass is
+/// bounded by the stage's elapsed-time checks like any pass without an
+/// estimate, and its measured cost corrects the estimate.
 #[derive(Debug, Default)]
 struct RerankCostEstimate {
     /// The rolling estimate; `None` until a pass measured one.
     per_pair_ms: Mutex<Option<f64>>,
+    /// Passes handed the estimate since the last sample.
+    unsampled_passes: AtomicU32,
 }
+
+/// Passes that may predict with an unrefreshed estimate before one pass
+/// probes without a prediction (SPEC-0010-R67).
+const RERANK_COST_PROBE_AFTER: u32 = 8;
 
 impl RerankCostEstimate {
     /// Weight of the newest sample in the rolling average.
@@ -1679,6 +1693,21 @@ impl RerankCostEstimate {
             .filter(|estimate| estimate.is_finite() && *estimate >= 0.0)
     }
 
+    /// The estimate one pass predicts with.
+    ///
+    /// `None` before the first sample, and for one probe pass after
+    /// [`RERANK_COST_PROBE_AFTER`] passes without a new sample, so a budget
+    /// skip cannot freeze a stale estimate.
+    fn for_pass(&self) -> Option<f64> {
+        let estimate = self.get()?;
+        let passes = self.unsampled_passes.fetch_add(1, Ordering::Relaxed) + 1;
+        if passes > RERANK_COST_PROBE_AFTER {
+            self.unsampled_passes.store(0, Ordering::Relaxed);
+            return None;
+        }
+        Some(estimate)
+    }
+
     /// Fold one measured per-pair cost into the rolling estimate.
     ///
     /// A non-finite or negative measurement is not a cost and never poisons the
@@ -1687,6 +1716,7 @@ impl RerankCostEstimate {
         if !per_pair_ms.is_finite() || per_pair_ms < 0.0 {
             return;
         }
+        self.unsampled_passes.store(0, Ordering::Relaxed);
         if let Ok(mut slot) = self.per_pair_ms.lock() {
             *slot = Some(match *slot {
                 None => per_pair_ms,
@@ -1697,6 +1727,7 @@ impl RerankCostEstimate {
 
     /// Forget the estimate: a different model charges a different cost.
     fn reset(&self) {
+        self.unsampled_passes.store(0, Ordering::Relaxed);
         if let Ok(mut slot) = self.per_pair_ms.lock() {
             *slot = None;
         }
@@ -5044,7 +5075,7 @@ impl Engine {
             let wiring = RerankWiring {
                 reranker: reranker.as_deref(),
                 cache: Some(&self.inner.rerank_cache),
-                per_pair_ms: self.inner.rerank_cost.get(),
+                per_pair_ms: self.inner.rerank_cost.for_pass(),
                 clock: rerank_clock.as_deref(),
                 cost_sink: Some(&cost_sink),
             };
@@ -6218,7 +6249,7 @@ fn run_session_pass(
     let wiring = RerankWiring {
         reranker: reranker.as_deref(),
         cache: Some(&inner.rerank_cache),
-        per_pair_ms: inner.rerank_cost.get(),
+        per_pair_ms: inner.rerank_cost.for_pass(),
         clock: rerank_clock.as_deref(),
         cost_sink: Some(&cost_sink),
     };
@@ -6309,7 +6340,7 @@ fn run_rerank_only_pass(
     let wiring = RerankWiring {
         reranker: Some(reranker.as_ref()),
         cache: Some(&inner.rerank_cache),
-        per_pair_ms: inner.rerank_cost.get(),
+        per_pair_ms: inner.rerank_cost.for_pass(),
         clock: rerank_clock.as_deref(),
         cost_sink: Some(&cost_sink),
     };
@@ -8699,6 +8730,171 @@ mod tests {
         // has a different cost.
         release_idle_reranker(&engine.inner);
         assert_eq!(engine.inner.rerank_cost.get(), None);
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn rerank_cost_estimate_reprobes_after_unsampled_passes() {
+        // SPEC-0010-R67: a budget skip runs no inference, so it can never lower
+        // the estimate. After `RERANK_COST_PROBE_AFTER` passes without a sample,
+        // one pass runs without a prediction so the cost is measured again.
+        let estimate = RerankCostEstimate::default();
+        assert_eq!(estimate.for_pass(), None, "no estimate before a sample");
+        estimate.record(20_000.0);
+        for pass in 0..RERANK_COST_PROBE_AFTER {
+            assert_eq!(estimate.for_pass(), Some(20_000.0), "pass {pass} predicts");
+        }
+        assert_eq!(estimate.for_pass(), None, "the next pass probes");
+        assert_eq!(estimate.get(), Some(20_000.0), "probing keeps the estimate");
+        assert_eq!(estimate.for_pass(), Some(20_000.0), "the count restarts");
+        estimate.record(1.0);
+        for _ in 0..RERANK_COST_PROBE_AFTER {
+            assert!(estimate.for_pass().is_some(), "a sample restarts the count");
+        }
+        estimate.reset();
+        assert_eq!(estimate.for_pass(), None, "a reset forgets the estimate");
+    }
+
+    #[test]
+    fn budget_skip_does_not_lock_reranking_off() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+
+        /// A cross-encoder that always answers 0.5 and never touches a model.
+        struct FixedReranker {
+            descriptor: seeky_core::ActiveModelDescriptor,
+        }
+        impl FixedReranker {
+            fn new() -> Self {
+                Self {
+                    descriptor: seeky_core::ActiveModelDescriptor {
+                        role: seeky_core::ModelRole::Rerank,
+                        id: "rerank/test/v1".into(),
+                        revision: "r1".into(),
+                        component: "text".into(),
+                        modality: seeky_core::Modality::Text,
+                        variant_id: "fp32-cpu".into(),
+                        precision: seeky_core::Precision::Fp32,
+                        provider: ProviderKind::Cpu,
+                        dimension: None,
+                        space_id: None,
+                        parity_group: None,
+                        tokenizer_revision: Some("tok-v1".into()),
+                        preprocessing: "tok-v1/192/right/1/in_graph/true".into(),
+                        sha256: "a".repeat(64),
+                    },
+                }
+            }
+        }
+        impl seeky_core::CrossEncoderReranker for FixedReranker {
+            fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+                &self.descriptor
+            }
+            fn score_pairs(
+                &self,
+                _query: &str,
+                passages: &[&str],
+                _options: seeky_core::RerankOptions,
+                _cancel: &seeky_core::CancelToken,
+            ) -> std::result::Result<Vec<f32>, seeky_core::InferError> {
+                Ok(vec![0.5; passages.len()])
+            }
+        }
+
+        /// One millisecond per read (or `step`), starting at zero.
+        struct StepClock {
+            now: std::sync::Mutex<u64>,
+            step: u64,
+        }
+        impl seeky_search::RerankTime for StepClock {
+            fn now_ms(&self) -> u64 {
+                let mut now = self.now.lock().expect("step clock");
+                let value = *now;
+                *now = now.saturating_add(self.step);
+                value
+            }
+        }
+
+        let directory =
+            std::env::temp_dir().join(format!("seeky-rerank-reprobe-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("scratch dir");
+        let root = directory.join("corpus");
+        std::fs::create_dir_all(&root).expect("corpus dir");
+        std::fs::write(
+            root.join("a.txt"),
+            "The needle and the haystack share one passage so the reranker scores it.              A second sentence keeps the chunker from dropping the document, and the              third gives the pair enough text to be a real cross-encoder input.",
+        )
+        .expect("corpus file");
+        let engine = Engine::open_lexical_for_test(
+            EngineConfig {
+                data_dir: directory.join("data"),
+                resource_dir: None,
+            },
+            Arc::new(NoopEvents),
+        )
+        .expect("engine");
+        engine.index_path(&root).expect("index");
+        let mut ranking = engine.ranking_config();
+        // SPEC-0010-R44 keeps the ten-pair floor for an enabled stage; the
+        // corpus holds one document, so the pass sends one pair per call.
+        ranking.rerank.enabled = true;
+        ranking.rerank.documents = 10;
+        ranking.rerank.passages_per_document = 1;
+        ranking.rerank.max_pairs = 10;
+        ranking.rerank.micro_batch = 1;
+        ranking.rerank.latency_budget_ms = Some(10_000);
+        ranking.rerank.skip_margin = None;
+        engine.set_ranking_config(ranking).expect("ranking config");
+        engine.set_reranker_for_test(Some(Arc::new(FixedReranker::new())));
+        engine.set_rerank_clock_for_test(Some(Arc::new(StepClock {
+            now: std::sync::Mutex::new(0),
+            step: 1,
+        })));
+        // One slow pass left an estimate far above the budget: 20 s per pair
+        // against a 10 s budget, so the ten-pair floor check skips the stage
+        // before any inference, and a skipped pass records nothing.
+        engine.inner.rerank_cost.record(20_000.0);
+        let queries = [
+            "needle", "haystack", "passage", "reranker", "sentence", "document", "chunker", "pair",
+            "text",
+        ];
+        assert!(queries.len() > RERANK_COST_PROBE_AFTER as usize);
+        for query in &queries[..RERANK_COST_PROBE_AFTER as usize] {
+            engine
+                .search_ranked(
+                    &SearchRequest {
+                        query: (*query).into(),
+                        limit: Some(5),
+                    },
+                    &SearchOptions::default(),
+                )
+                .expect("a skipped pass still answers");
+            assert_eq!(
+                engine.inner.rerank_cost.get(),
+                Some(20_000.0),
+                "a budget skip measures nothing"
+            );
+        }
+        // The probe pass runs inference again and folds a one-millisecond
+        // sample in, so a stale estimate cannot keep reranking off for good.
+        engine
+            .search_ranked(
+                &SearchRequest {
+                    query: queries[RERANK_COST_PROBE_AFTER as usize].into(),
+                    limit: Some(5),
+                },
+                &SearchOptions::default(),
+            )
+            .expect("the probe pass answers");
+        let estimate = engine.inner.rerank_cost.get().expect("an estimate");
+        assert!(
+            (estimate - (0.3 * 1.0 + 0.7 * 20_000.0)).abs() < 1e-6,
+            "the probe measured the reranker again: {estimate}"
+        );
         engine.shutdown().expect("shutdown");
         let _ = std::fs::remove_dir_all(&directory);
     }
