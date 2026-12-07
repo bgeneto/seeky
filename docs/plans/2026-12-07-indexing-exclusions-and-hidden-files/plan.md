@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S2.3: add defense-in-depth segment checking to `crates/seeky-engine/src/indexing/ingress.rs` (`class_of_rel_path`) and `prepare_file` (`crates/seeky-engine/src/indexer.rs`), with unit tests.
-- **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-engine --lib indexer::tests`
+- **Next:** S3.1: enforce both name-based and OS hidden/system exclusions in `scan_root`, `reconcile.rs` (both directories and files), and `engine.rs` (watcher ingress and `rename_event`), and remove the temporary `#[cfg_attr(not(test), allow(dead_code))]` on `is_hidden_metadata`/`is_hidden_under`.
+- **Work in progress:** none. Wave 2 (`S2.1`–`S2.3`) is complete.
+- **Verify before continuing:** `cargo test -p seeky-core -p seeky-extract -p seeky-engine --lib`
 - **Notes for the next agent:**
   - Zero new dependencies: Windows hidden/system checks use `std::os::windows::fs::MetadataExt::file_attributes()` (`0x2 | 0x4`); macOS uses `std::os::darwin::fs::MetadataExt::st_flags()` (`UF_HIDDEN = 0x8000`); Linux/Unix uses dot-prefix (`name.starts_with('.')`).
   - Root paths themselves (`depth == 0`, or ancestors above `root`) MUST NOT be rejected by hidden/dot/name checks — only segments **below** the registered root are evaluated (for example, `TempDir` under `AppData\Local\Temp\.tmp...` must keep working).
@@ -112,7 +112,7 @@ This leaves five concrete gaps:
 
 - [x] S2.1 Remove `vhd` from `SUPPORTED_EXTENSIONS` in `crates/seeky-core/src/extraction.rs` (keeping `vhdl`), update `crates/seeky-extract/src/formats/code.rs` and the Appendix A unit test.
 - [x] S2.2 Implement the complete name-based exclusion predicate (`is_ignored_name` / `is_ignored`) and platform OS hidden/system attribute helpers (`is_hidden_metadata`, `is_hidden_under`) in `crates/seeky-engine/src/indexer.rs`, with exhaustive unit tests and a proptest for case-insensitivity and root-ancestor immunity.
-- [ ] S2.3 Add defense-in-depth segment checking to `crates/seeky-engine/src/indexing/ingress.rs` (`class_of_rel_path`) and `prepare_file` (`crates/seeky-engine/src/indexer.rs`), with unit tests for dotfiles, `.env` variants, compound encrypted files, lockfiles, and Office temp files.
+- [x] S2.3 Add defense-in-depth segment checking to `crates/seeky-engine/src/indexing/ingress.rs` (`class_of_rel_path`) and `prepare_file` (`crates/seeky-engine/src/indexer.rs`), with unit tests for dotfiles, `.env` variants, compound encrypted files, lockfiles, and Office temp files.
 
 **Acceptance:** Every rule in categories 1–7 is implemented in one place (`indexer.rs`), zero new dependencies, `vhd` is no longer in `SUPPORTED_EXTENSIONS`, and all unit tests pass on Windows and Unix.
 **Tests:**
@@ -194,3 +194,4 @@ This leaves five concrete gaps:
 - 2026-12-07 — antigravity — S1.2 done: amended `SPEC-0007` (v0.21, added `SPEC-0007-R61` Open) and `SPEC-0008` (v0.18, removed `vhd` from Appendix A). Wave 1 complete. Next: S2.1.
 - 2026-12-07 — antigravity — S2.1 done: removed `vhd` from `SUPPORTED_EXTENSIONS` (`seeky-core`) and `CodeFamily::DashSqlPascal` (`seeky-extract`), added `appendix_a_excludes_vhd_and_keeps_vhdl`. Next: S2.2.
 - 2026-12-07 — antigravity — S2.2 done: implemented `is_ignored_name`, `is_ignored`, `is_hidden_metadata`, and `is_hidden_under` in `seeky-engine/src/indexer.rs` with unit and property tests. Next: S2.3.
+- 2026-12-07 — antigravity — S2.3 done: added defense-in-depth segment checks to `ingress::class_of_rel_path` and `indexer::prepare_file` with `ingress_rejects_ignored_segments_and_dot_only_names`. Wave 2 complete. Next: S3.1.

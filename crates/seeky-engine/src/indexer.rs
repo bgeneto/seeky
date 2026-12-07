@@ -151,6 +151,9 @@ pub fn prepare_file(
     cancel: &CancelToken,
     plan: Option<&seeky_extract::ChunkPlan>,
 ) -> std::result::Result<PreparedFile, PrepareError> {
+    if is_ignored(path) {
+        return Err(PrepareError::Unsupported);
+    }
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
