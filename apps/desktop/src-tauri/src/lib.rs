@@ -17,6 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 mod autostart;
 mod diagnostics;
+mod file_clipboard;
 mod file_icon;
 mod first_run;
 mod log_commands;
