@@ -20,6 +20,7 @@ lines, the oldest released versions move to
 
 ### Added
 
+- Custom right-click context menu for search result rows (**Open**, **Show in folder**, **Copy file**, **Copy path**, **Copy file name**, and **Copy snippet**) backed by a native OS file-clipboard command (`copy_document_file`), with default WebView context menu suppression on non-editable surfaces, keyboard navigation, toast confirmations, and `en`/`pt` light/dark support ([plan](docs/plans/2026-12-07-search-result-context-menu/plan.md)).
 - Zero-model deterministic document context enrichment (`T1a`, [ADR-0077](docs/adr/0077-document-context-enrichment.md)): bilingual (`pt`/`en`) date normalization with due-date suppression, CSV/pipe table header-cell linearization, and barcode/boilerplate de-noising on passage 0 (`files.doc_context`, schema v12 in-place upgrade from v11), improving administrative/bill/table retrieval without extra models, downloads, or snippet leakage.
 
 ## 0.7.3 — 2026-12-06

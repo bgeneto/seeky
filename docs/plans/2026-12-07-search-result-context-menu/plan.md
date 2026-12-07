@@ -1,7 +1,7 @@
 # Search result context menu and OS file clipboard
 
-- **Status:** in progress
-- **Owner:** antigravity
+- **Status:** done
+- **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-07
 - **Updated:** 2026-12-07
 - **Branch:** `plan/2026-12-07-search-result-context-menu`
@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** `S3.2`: update `CHANGELOG.md` and `docs/plans/maintainer-queue.md`, then run the full green verification suite and close the plan.
+- **Next:** none (all waves complete; manual `tauri dev` check queued in `docs/plans/maintainer-queue.md`).
 - **Work in progress:** none
-- **Verify before continuing:** `npm --prefix apps/desktop run test:unit`
+- **Verify before continuing:** `cargo test --workspace` and `npm --prefix apps/desktop run test:unit`
 - **Notes for the next agent:** Before branching or committing, note that the local checkout had unrelated uncommitted folder-removal changes in `apps/desktop/src/indexing/*` and `App.tsx`/`App.css`; ensure a clean base or worktree before starting implementation.
 
 ## Context and goal
@@ -81,7 +81,7 @@ Goal: replace the default WebView context menu on non-editable surfaces with a n
 ### Wave 3 — SearchView & App integration, verification, and docs
 
 - [x] S3.1 Wire `onContextMenu` on search result rows in `SearchView.tsx` (selecting the right-clicked row and opening `ContextMenu`), connect Open / Show in folder / Copy file / Copy path / Copy file name / Copy snippet handlers with toast confirmations and error handling in `App.tsx`, add global non-editable `contextmenu` suppression, and add component tests in `apps/desktop/tests/unit/search-context-menu-ui.test.ts`.
-- [~] S3.2 Update `CHANGELOG.md` (`Unreleased`), queue the manual two-theme × two-locale + OS paste verification in `docs/plans/maintainer-queue.md`, and run the full green verification suite. — antigravity, 2026-12-07
+- [x] S3.2 Update `CHANGELOG.md` (`Unreleased`), queue the manual two-theme × two-locale + OS paste verification in `docs/plans/maintainer-queue.md`, and run the full green verification suite.
 
 **Acceptance:** Right-clicking any search result row opens Seeky's custom menu instead of the browser menu, selects that row, executes every action with appropriate toast/error feedback, and right-clicking blank app chrome never shows the WebView default menu while inputs and selected preview text keep native copy/paste.
 **Tests:** `right_click_on_result_selects_row_and_opens_context_menu`, `context_menu_actions_dispatch_ipc_and_clipboard_with_toast`, `context_menu_closes_on_escape_and_outside_click`, `suppresses_default_context_menu_on_non_editable_surfaces`.
@@ -131,3 +131,4 @@ Compatibility: additive only. No existing Tauri command, event, persisted settin
 - 2026-12-07 — antigravity — completed S2.1 (`search/contextMenu.ts` pure model + 6 unit tests); claimed S2.2.
 - 2026-12-07 — antigravity — completed S2.2 (`ContextMenu.tsx`, `Icon.tsx` glyphs, light/dark `App.css`, `en`/`pt` catalogs, `operations.ts`); Wave 2 green; claimed S3.1.
 - 2026-12-07 — antigravity — completed S3.1 (`SearchView.tsx` + `App.tsx` wiring, global non-editable `contextmenu` suppression, 4 UI tests, 530/530 passing); claimed S3.2.
+- 2026-12-07 — antigravity — completed S3.2 (`CHANGELOG.md`, `maintainer-queue.md`, full green check: `cargo fmt`, `clippy` with/without `hw-tests`, `cargo test --workspace`, `spec_tests.py`, `plan_status.py`, desktop `format:check`/`theme:check`/`i18n:check`/`build`/`test:unit` 530/530; `cargo deny check` bans/licenses/sources ok, pre-existing `serde_json` advisory); plan closed as `done`.
