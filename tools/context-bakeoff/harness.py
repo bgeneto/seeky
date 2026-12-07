@@ -73,13 +73,19 @@ class OnnxTextEmbedder:
         from tokenizers import Tokenizer
 
         manifest = json.loads((model_dir / "model.json").read_text(encoding="utf-8"))
-        variant = manifest["variants"][0]
-        onnx_path = model_dir / variant["path"]
-        tok_path = model_dir / manifest["tokenizer"]["path"]
-        self.max_tokens = int(manifest.get("max_tokens", 512))
+        comp = next(
+            (c for c in manifest.get("components", []) if c.get("modality") == "text"),
+            manifest["components"][0],
+        )
+        variant = comp["variants"][0]
+        onnx_path = model_dir / variant["files"][0]["path"]
+        tok_cfg = comp["tokenizer"]
+        tok_path = model_dir / tok_cfg["files"][0]["path"]
+        self.max_tokens = int(tok_cfg.get("max_tokens", 512))
+        pad_id = int(tok_cfg.get("pad_id", 0))
         self.tokenizer = Tokenizer.from_file(str(tok_path))
         self.tokenizer.enable_truncation(max_length=self.max_tokens)
-        self.tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")
+        self.tokenizer.enable_padding(pad_id=pad_id, pad_token="[PAD]")
         self.session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
         self.input_names = {inp.name for inp in self.session.get_inputs()}
 
@@ -461,7 +467,7 @@ def evaluate_bakeoff_arms(
             "ci95_low": round(lo, 4),
             "ci95_high": round(hi, 4),
         }
-    for _, idx, _ in arm_specs:
+    for idx in {id(i): i for _, i, _ in arm_specs}.values():
         idx.close()
     return results
 
