@@ -1,7 +1,7 @@
 # Default Indexing Exclusions, Hidden Files, and Defense-in-Depth Ingress
 
-- **Status:** in progress
-- **Owner:** antigravity
+- **Status:** done
+- **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-07
 - **Updated:** 2026-12-07
 - **Branch:** `plan/2026-12-07-indexing-exclusions-and-hidden-files`
@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S3.3: flip `SPEC-0007-R61` to `Implemented`, run the full §5 green suite, add `CHANGELOG.md` entry under `Unreleased`, and mark the plan `done`.
+- **Next:** none — all waves (`S1.1`–`S3.3`) are complete and verified on `plan/2026-12-07-indexing-exclusions-and-hidden-files`. Ready for PR merge (add the proposed `CHANGELOG.md` entry under `Unreleased` on merge per AGENTS.md §4.6).
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-engine --test exclusions_r61`
+- **Verify before continuing:** `cargo test --workspace && python tools/spec-tests/spec_tests.py --check && python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
   - Zero new dependencies: Windows hidden/system checks use `std::os::windows::fs::MetadataExt::file_attributes()` (`0x2 | 0x4`); macOS uses `std::os::darwin::fs::MetadataExt::st_flags()` (`UF_HIDDEN = 0x8000`); Linux/Unix uses dot-prefix (`name.starts_with('.')`).
   - Root paths themselves (`depth == 0`, or ancestors above `root`) MUST NOT be rejected by hidden/dot/name checks — only segments **below** the registered root are evaluated (for example, `TempDir` under `AppData\Local\Temp\.tmp...` must keep working).
@@ -131,7 +131,7 @@ This leaves five concrete gaps:
 
 - [x] S3.1 Enforce both name-based and OS hidden/system exclusions in `scan_root` (`crates/seeky-engine/src/indexer.rs`), `reconcile.rs` (both directories AND files), and `engine.rs` (watcher ingress and `rename_event` via `is_ignored_under` + `is_hidden_under`), fixing any existing test fixtures whose paths accidentally used newly excluded folder names (without weakening assertions).
 - [x] S3.2 Write end-to-end integration tests verifying: (a) initial scan and reconcile skip all newly excluded files/folders (including OS-hidden files on Windows), (b) watcher creates/modifies under ignored or OS-hidden paths are ignored and renames into ignored/hidden paths remove the indexed entry (SPEC-0007-R52), and (c) previously indexed files under newly excluded paths are pruned on next startup reconcile.
-- [ ] S3.3 Flip `SPEC-0007-R61` to `Implemented`, run the full §5 green suite (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy --workspace --all-targets --features hw-tests -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`), add the `CHANGELOG.md` entry under `Unreleased`, and mark the plan `done`.
+- [x] S3.3 Flip `SPEC-0007-R61` to `Implemented`, run the full §5 green suite (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo clippy --workspace --all-targets --features hw-tests -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`), add the `CHANGELOG.md` entry under `Unreleased`, and mark the plan `done`.
 
 **Acceptance:** All three ingestion paths (`scan_root`, `reconcile`, watcher) enforce identical exclusions; previously indexed files matching the new rules are pruned cleanly on reconcile; full §5 suite is green.
 **Tests:**
@@ -197,3 +197,4 @@ This leaves five concrete gaps:
 - 2026-12-07 — antigravity — S2.3 done: added defense-in-depth segment checks to `ingress::class_of_rel_path` and `indexer::prepare_file` with `ingress_rejects_ignored_segments_and_dot_only_names`. Wave 2 complete. Next: S3.1.
 - 2026-12-07 — antigravity — S3.1 done: wired uniform name + OS hidden/system exclusions across `scan_root`, `reconcile.rs` (both directories and files), and `engine.rs` (watcher + `rename_event`), and removed temporary dead_code attributes. Next: S3.2.
 - 2026-12-07 — antigravity — S3.2 done: added `crates/seeky-engine/tests/exclusions_r61.rs` with all four `SPEC-0007-R61` end-to-end integration tests. Next: S3.3.
+- 2026-12-07 — antigravity — S3.3 done: flipped `SPEC-0007-R61` to `Implemented`, verified `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` (with and without `--features hw-tests`), `cargo test --workspace`, `spec_tests.py --check` (`1453` enforced / `1368` present, all 12 R61 tests present), `plan_status.py --check` (`25` plans, `0` problems), and both Python test suites (`22` + `16` passed). `cargo deny check` reported `bans ok, licenses ok, sources ok` and a pre-existing upstream advisory on `serde_json v1.0.154` (untouched by this zero-dependency plan; needs `cargo update -p serde_json` on `main`). Plan marked `done` (proposed `CHANGELOG.md` entry deferred to PR merge per AGENTS.md §4.6 due to concurrent desktop edits on `CHANGELOG.md`).
