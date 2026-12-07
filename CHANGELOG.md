@@ -24,6 +24,10 @@ lines, the oldest released versions move to
 - Custom right-click context menu for search result rows (**Open**, **Show in folder**, **Copy file**, **Copy path**, **Copy file name**, and **Copy snippet**) backed by a native OS file-clipboard command (`copy_document_file`), with default WebView context menu suppression on non-editable surfaces, keyboard navigation, toast confirmations, and `en`/`pt` light/dark support ([plan](docs/plans/2026-12-07-search-result-context-menu/plan.md)).
 - Zero-model deterministic document context enrichment (`T1a`, [ADR-0077](docs/adr/0077-document-context-enrichment.md)): bilingual (`pt`/`en`) date normalization with due-date suppression, CSV/pipe table header-cell linearization, and barcode/boilerplate de-noising on passage 0 (`files.doc_context`, schema v12 in-place upgrade from v11), improving administrative/bill/table retrieval without extra models, downloads, or snippet leakage.
 
+### Changed
+
+- Upgraded non-breaking Rust workspace dependencies (Tauri `2.13.0` stack, `tauri-plugin-dialog 2.9.0`, `pdfium-render 0.9.7`, `ureq 3.6.0`, `zip 9.9.0`, `blake3 1.8.9`), matching desktop npm packages (`@tauri-apps/* 2.13.0`/`2.9.0`, `vite 8.4.1`, `prettier 3.10.2`), and the pinned PDFium native library (`chromium/8179` → `chromium/8193` / `PDFium 160.0.8193.0`) across all 5 targets ([plan](docs/plans/2026-12-07-non-breaking-dependency-and-pdfium-upgrades/plan.md)).
+
 ## 0.7.3 — 2026-12-06
 
 ### Added
