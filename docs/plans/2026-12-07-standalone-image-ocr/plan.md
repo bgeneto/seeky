@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S1.2: amend SPEC-0007, SPEC-0008, SPEC-0009, SPEC-0002, SPEC-0014, and `docs/specs/README.md`.
+- **Next:** S2.1: add `FileClass::Image`, `DocumentFormat::Image`, image extensions, and `ocr.image.*` config defaults to `seeky-core`.
 - **Work in progress:** none
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
-- **Notes for the next agent:** ADR-0078 is accepted and registered. Keep new spec requirements marked `Planned` until implemented in Waves 2–5 so `spec_tests.py --check` stays green.
+- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check && python tools/plan-status/plan_status.py --check`
+- **Notes for the next agent:** Wave 1 (ADR-0078 and spec amendments) is complete. Flip SPEC-0008-R33, SPEC-0009-R38, and SPEC-0014-R99 from `Open (ADR-0078)` to `Implemented (ADR-0078)` once their tests land in Waves 2–5.
 
 ## Context and goal
 
@@ -84,7 +84,7 @@ Seeky already runs local CPU-first PP-OCRv6 transcription on scanned PDF pages (
 ### Wave 1 — ADR and spec amendments
 
 - [x] S1.1 Write `docs/adr/0078-opt-in-standalone-image-ocr.md` and register it in `docs/adr/README.md`.
-- [ ] S1.2 Amend `SPEC-0007`, `SPEC-0008`, `SPEC-0009`, `SPEC-0002`, `SPEC-0014`, and `docs/specs/README.md` with the new requirements, Appendix A/B rows, and §6.1 test names.
+- [x] S1.2 Amend `SPEC-0007`, `SPEC-0008`, `SPEC-0009`, `SPEC-0002`, `SPEC-0014`, and `docs/specs/README.md` with the new requirements, Appendix A/B rows, and §6.1 test names.
 
 **Acceptance:** ADR-0078 is accepted (maintainer or delegated reviewer per ADR-0029); spec amendments are reviewed and `python tools/spec-tests/spec_tests.py --check` stays green (new requirements marked `Draft` / `Planned` until implemented).
 **Tests:** `python tools/spec-tests/spec_tests.py --check`, `python tools/plan-status/plan_status.py --check`.
@@ -173,3 +173,4 @@ Seeky already runs local CPU-first PP-OCRv6 transcription on scanned PDF pages (
 - 2026-12-07 — Antigravity — draft plan written (`docs/plans/2026-12-07-standalone-image-ocr/plan.md`).
 - 2026-12-07 — Antigravity — recorded maintainer decisions D1 (keep filename entry on `NoText`) and D2 (`≥ 12` alnum chars AND `> 2` words).
 - 2026-12-07 — Antigravity — S1.1: approved by maintainer; wrote ADR-0078 and registered in `docs/adr/README.md`. Next: S1.2.
+- 2026-12-07 — Antigravity — S1.2: amended SPEC-0007, SPEC-0008, SPEC-0009, SPEC-0014 for ADR-0078. Wave 1 complete. Next: S2.1.

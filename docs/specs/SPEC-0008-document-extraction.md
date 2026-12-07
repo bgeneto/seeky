@@ -111,6 +111,8 @@ their acceptance is a config change, never a spec edit.
 | SPEC-0008-R31 | For `FileClass::Code`, the extractor shall preserve 100% of non-whitespace source text with `Line` locators (so lexical search, snippets, and preview remain complete) while classifying comments/docstrings as `Paragraph`, top-level/member declarations as `Heading`, and bodies as `Code`; in the semantic lane, the engine shall embed only passages carrying distilled semantic signal (in-document heading path, comments/docstrings, and declarations with identifier splitting, never the file name or path), skip pure-body passages without marking the file partial, and fall back to embedding passage 0 with identifier splitting when an entire code file yields no distilled passages. | unit `code_distillation_extracts_comments_declarations_and_splits_identifiers`; integration `code_distillation_skips_pure_body_passages_and_keeps_fts_searchable`; integration `uncommented_short_code_file_falls_back_to_first_passage_embedding`; property `code_embedding_input_never_contains_filename_or_path`; integration `code_semantic_backfill_marks_file_complete_when_body_passages_are_skipped`; unit `document_embedding_input_is_unchanged_by_code_distillation` | Implemented (Wave 3) |
 | | **Zero-model document context enrichment (ADR-0077)** | | |
 | SPEC-0008-R32 | For `FileClass::Document`, `seeky-extract` shall provide deterministic, zero-model document context helpers: locale-aware bilingual (`pt`/`en`) date normalization that suppresses secondary/due/expiration dates, CSV and pipe-delimited table header-cell linearization, and a bounded de-noised document-head builder that strips barcode runs, long numeric/transaction keys, and legal boilerplate without ever accepting or emitting file names, folder paths, or extensions (ADR-0077, R18). | unit `bilingual_date_normalizer_expands_numeric_dates_without_false_matches`; unit `table_linearizer_pairs_column_headers_with_row_cells`; unit `doc_head_builder_strips_barcodes_and_excludes_filename_or_path` | Implemented (ADR-0077) |
+| | **Opt-in standalone image OCR (ADR-0078)** | | |
+| SPEC-0008-R33 | Appendix A shall include `FileClass::Image` (`DocumentFormat::Image`) for `png`, `jpg`, `jpeg`, `webp`, `tif`, `tiff`, and `bmp`, gated by `index.image_ocr` (default `false`); while off, image files shall not be enqueued, extracted, or indexed; while on, `ImageExtractor` shall skip files below `ocr.image.min_bytes` (default 4,096) or below `ocr.image.min_side_px` (default 128 px) as `ExtractError::Empty` without scheduling OCR, refuse oversized files as `TooLarge` and malformed files as `Corrupt`, and hand eligible images to OCR as `ExtractError::ImageOnly`. | unit `image_extensions_classify_as_opt_in_image`; unit `too_small_image_is_skipped_before_ocr`; unit `oversized_image_returns_too_large`; unit `malformed_image_returns_corrupt_without_panic`; unit `eligible_image_returns_image_only`; integration `image_file_change_is_not_accepted_while_image_ocr_is_off` | Open (ADR-0078) |
 
 Status: `Open` → `Implemented` (code and its test merged; the WP is named, for
 example `Implemented (WP-3.4)`) → `Verified` (benchmark gate passed; report
@@ -917,6 +919,7 @@ authoritative list; adding an entry is a spec change.
 | Document | `geojson` `json5` `jsonc` `jsonld` | `Json` |
 | Document | `ndjson` | `Jsonl` |
 | Code | `c` `h` `cpp` `hpp` `cc` `cxx` `hh` `hxx` `cs` `java` `kt` `go` `rs` `py` `pyw` `js` `jsx` `mjs` `cjs` `ts` `tsx` `rb` `php` `pl` `lua` `r` `jl` `swift` `scala` `dart` `sh` `bash` `zsh` `fish` `ksh` `awk` `ps1` `psm1` `psd1` `bat` `cmd` `vbs` `sql` `f` `for` `f77` `f90` `f95` `f03` `f08` `f18` `asm` `s` `m` `mm` `cu` `cuh` `zig` `groovy` `proto` `v` `sv` `glsl` `hlsl` `wgsl` `ex` `exs` `nim` `cr` `cmake` `mk` `tf` `hcl` `nix` `graphql` `gql` `tcl` `hs` `ada` `adb` `ads` `vhd` `vhdl` `elm` `pas` `dpr` `erl` `hrl` `clj` `cljs` `cljc` `lisp` `scm` `el` | `CodeText` |
+| Image | `png` `jpg` `jpeg` `webp` `tif` `tiff` `bmp` | `Image` |
 
 Notes:
 
@@ -927,8 +930,8 @@ Notes:
   `Malformed` rules of §5 apply unchanged; markup is indexed as text until a
   format gets its own extractor. The list is extensive on purpose: there is no
   user-defined extension list.
-- Deliberately absent: executables, libraries, archives, images, audio,
-  video, and databases (never text); `env` and other secret-carrying config
+- Deliberately absent: executables, libraries, archives, audio,
+  video, databases, and unsupported image formats (`avif`, `heic`, `heif`, `gif`, `ico`); `env` and other secret-carrying config
   files; `ini`/`cfg`/`conf`/`properties` (application settings, not
   documents); `ipynb` and `svg` (embedded base64 or drawing data would flood
   the lexical index; they need their own extractors).
@@ -958,6 +961,7 @@ Notes:
 | `Epub` | as `Html`, per spine item | `Line` | atomic | nav/NCX excluded; heading stack per spine item |
 | `Eml` | `MessageHeader`, then body blocks as `Html`/`PlainText` | `Line` | atomic | attachments never opened |
 | `Mbox` | per message: `MessageHeader`, then body blocks | `Line` | per message: a malformed record is counted, the file continues | `From ` record split |
+| `Image` | OCR passages only (page 1) | `Page` | atomic | only when `index.image_ocr` is on (ADR-0078, R33); fast lane skips below `min_bytes`/`min_side_px` as `Empty`, hands eligible images to OCR as `ImageOnly` |
 | `CodeText` | `Heading{level}` (declarations), `Paragraph` (comments/docstrings), `Code` (bodies) | `Line` | atomic | only when `index.code_indexing` is on; 5 lexical families (`.m` uses first-line Objective-C vs MATLAB/Octave heuristic); semantic lane distills comments + declarations (ADR-0075, R31) |
 | `Json`, `Jsonl`, `Xml`, `Yaml`, `Toml` | `Code`, `Paragraph` | `Line` | atomic | text view; no schema interpretation |
 
