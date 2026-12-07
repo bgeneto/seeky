@@ -48,6 +48,7 @@ export type FoldersViewProps = {
   onApplyFirstRun(): void;
   /** Verify and repair corrupt or missing assets (SPEC-0014-R61). */
   onRepair?(): void;
+  onIndexDiagnostics?(): void;
 };
 
 function CoverageBlock({ coverage }: { coverage: CoverageView }) {
@@ -190,6 +191,7 @@ export function FoldersView({
   onFullSpeed,
   onApplyFirstRun,
   onRepair,
+  onIndexDiagnostics,
 }: FoldersViewProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
@@ -334,6 +336,15 @@ export function FoldersView({
                   : view.health.stateKey,
               )}
             </span>
+            {onIndexDiagnostics && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={onIndexDiagnostics}
+              >
+                {t("folders.health.action.diagnostics")}
+              </button>
+            )}
           </div>
         </div>
         {/* One line answers "is my content indexed?"; the full metric grid was

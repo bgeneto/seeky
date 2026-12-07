@@ -60,7 +60,12 @@ describe("settings lifecycle under Strict Mode", () => {
 
     await user.click(
       screen.getByRole("button", {
-        name: new RegExp(catalog["settings.diagnostics.title"]),
+        name: catalog["settings.navigation.diagnostics"],
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: catalog["settings.navigation.configuration"],
       }),
     );
     await settle();

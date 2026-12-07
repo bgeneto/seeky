@@ -241,6 +241,11 @@ describe("provider override (SPEC-0014 R82)", () => {
         name: pt["settings.benchmark.action"],
       }),
     );
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: pt["settings.navigation.viewSpeedTest"],
+      }),
+    );
     assert.ok(await screen.findByText(/Busca: CPU · Indexação: WebGPU/));
   });
 
@@ -540,11 +545,17 @@ test("driver_unsupported_refusal_shows_localized_guidance", async () => {
         ],
       },
     });
-    const toggle = document.querySelector<HTMLButtonElement>(
-      'button[aria-controls="settings-diagnostics"]',
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", {
+        name: catalog["settings.navigation.diagnostics"],
+      }),
     );
-    assert.ok(toggle, "the diagnostics disclosure exists");
-    await userEvent.setup().click(toggle);
+    await user.click(
+      screen.getByRole("button", {
+        name: catalog["settings.navigation.providers"],
+      }),
+    );
     await settle();
     assert.ok(
       screen.getAllByText(

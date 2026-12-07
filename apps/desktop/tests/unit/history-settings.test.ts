@@ -198,14 +198,14 @@ describe("settings search-history switch (SPEC-0014-R76)", () => {
       false,
       "Settings offers no retention, count, or dwell control",
     );
-    // Switch is separate from the R47 privacy card.
-    const privacyTitle = screen.getByText(en["settings.privacy.title"]);
-    const privacyCard = privacyTitle.closest(".setting-card");
-    assert.ok(privacyCard);
+    assert.ok(historySwitch());
+    await userEvent.click(
+      screen.getByRole("button", { name: en["settings.about.title"] }),
+    );
+    assert.ok(screen.getByText(en["settings.privacy.title"]));
     assert.equal(
-      privacyCard.contains(historySwitch()),
-      false,
-      "the search-history switch is separate from the R47 privacy statement",
+      screen.queryByRole("switch", { name: en["settings.history.switch"] }),
+      null,
     );
   });
 });

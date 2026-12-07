@@ -1,7 +1,7 @@
 # Separate desktop preferences, diagnostics, and about
 
-- **Status:** approved
-- **Owner:** unassigned
+- **Status:** done
+- **Owner:** Codex
 - **Approved:** maintainer, 2026-12-07, approved the three destinations and requested implementation and both spec amendments in chat
 - **Updated:** 2026-12-07
 - **Branch:** plan/2026-12-07-settings-navigation
@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S1.1. Write cross-destination and contextual navigation tests, then amend the specifications and build the desktop views.
+- **Next:** none. S1.1 is complete and ready for PR review.
 - **Work in progress:** none
-- **Verify before continuing:** python tools/plan-status/plan_status.py --check
-- **Notes for the next agent:** Base b5be1e4 includes the combined PDF/EPUB card, the image format card, and the approved PDF OCR, image OCR, source code order.
+- **Verify before continuing:** npm --prefix apps/desktop run test:unit
+- **Notes for the next agent:** The native theme and locale check is recorded in the maintainer queue.
 
 ## Context and goal
 
@@ -58,7 +58,7 @@ continue to govern the implementation.
 
 ### Wave 1 — Ship the three destinations
 
-- [ ] S1.1 Amend the specs, implement the workspace, add the contextual shortcuts and verify the four theme and locale combinations.
+- [x] S1.1 Amend the specs, implement the workspace, add the contextual shortcuts and verify the four theme and locale combinations.
 
 **Acceptance.** Main or tray entry opens Preferences. Diagnostics and About
 are reachable by keyboard without scrolling for their navigation. Each route
@@ -75,6 +75,14 @@ their destinations without weakening their behavioral assertions. Run the
 hardware-free workspace gates. S/I/R/D/O/V/Q workloads have no code or data
 change. The UI gate checks on-demand commands and localized rendering.
 
+**Observed UI impact.** With the same mocked Portuguese CPU fixture at a
+978 × 582 CSS viewport, the scroll region measured 1,976 px before and
+1,385 px for Preferences after the change, a 30% reduction. All reviewed
+theme and locale combinations kept the navigation row visible without a
+horizontal scrollbar. The production CSS and JS bundles grew by a combined
+1.50 kB gzip. The browser review used synthetic state and the native check
+is queued.
+
 ## Affected files and modules
 
 - apps/desktop/src/App.tsx and App.css
@@ -83,7 +91,8 @@ change. The UI gate checks on-demand commands and localized rendering.
 - apps/desktop/src/i18n/locales/{en,pt}.json
 - apps/desktop/tests/unit/ settings, workspace and folder component tests
 - docs/specs/SPEC-0014-desktop-experience.md,
-  docs/specs/SPEC-0017-local-diagnostics-and-logging.md, docs/specs/README.md,
+  docs/specs/SPEC-0017-local-diagnostics-and-logging.md, the SPEC-0008-R29
+  navigation cross-reference, docs/specs/README.md,
   docs/plans/maintainer-queue.md and CHANGELOG.md
 
 ## Risks and rollback
@@ -109,3 +118,5 @@ None. Native validation in both themes and locales is a maintainer check.
 ## Log
 
 - 2026-12-07 — Codex — Recorded the approved design and implementation gate.
+
+- 2026-12-07 — Codex — Completed S1.1. The Rust workspace tests, both Clippy gates, cargo-deny, formatting, the desktop build, 540 frontend tests, theme and catalog checks, and the spec/plan gates passed. Browser captures confirmed navigation, focus, and layout in both themes and locales. The native check remains queued.
