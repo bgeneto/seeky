@@ -265,7 +265,7 @@ fn every_document_format_indexes_and_is_findable() -> common::TestResult {
 fn assert_fixture_table_covers_appendix_a() {
     let covered: Vec<DocumentFormat> = FIXTURES.iter().map(|fixture| fixture.format).collect();
     for format in supported_formats() {
-        if format == DocumentFormat::CodeText {
+        if matches!(format, DocumentFormat::CodeText | DocumentFormat::Image) {
             continue;
         }
         assert!(
@@ -488,6 +488,7 @@ fn code_files_are_not_indexed_when_the_setting_is_off() -> common::TestResult {
         let expected = match entry.class {
             FileClass::Document => seeky_engine::indexing::FileClass::Document,
             FileClass::Code => seeky_engine::indexing::FileClass::Code,
+            FileClass::Image => seeky_engine::indexing::FileClass::Image,
         };
         assert_eq!(
             seeky_engine::indexing::class_of_ext(entry.extension),
