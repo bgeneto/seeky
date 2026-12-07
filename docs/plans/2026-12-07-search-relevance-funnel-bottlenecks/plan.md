@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** finish `S1.3`: the runs are executing (indexes, evals, then T1-emulated perf, under `<bench-scratch>/funnel`, `run-baseline.sh`); then write the baseline report and replace the provisional numbers in Context. Commit `7fcbee3` only claimed `S1.3` (its `Step:` trailer does not mean done). The README index rows for ADR-0083 (`Proposed`), SPEC-0006 v0.14, and SPEC-0010 v0.7 are proposed in the PR description (§4.6).
+- **Next:** `S4.1` (filename plumbing and fold, Wave 2). Wave 1 is done. Outside this plan: the rerank cost-estimate fix (D9) unblocks `S3.2`, and the README index rows for ADR-0083, SPEC-0006 v0.14, and SPEC-0010 v0.7 are proposed in the PR description (§4.6).
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
@@ -20,21 +20,23 @@
   - SQLite's built-in `lower()` folds ASCII only (rusqlite `bundled`, no ICU): `lower('PRESTAÇÃO') = 'prestaÇÃo'`. Fold in Rust, never in SQL.
   - New spec rows start as `Open (ADR-0083)` and flip to `Implemented` in the commit that adds their named tests: `spec_tests.py --check` enforces test names only on `Implemented` rows.
   - Never read or tune on `test` (ADR-0047). The tuning set is `sdc-v3` dev; the confirmation sets are never tuned on (D7).
-  - The baseline numbers in Context are provisional (from the `10a2d20` commit message, rerank arm); `S1.3` replaces them with a committed report.
+  - The baseline is the committed `S1.3` report (`docs/benchmarks/results/2026-12-07-relevance-funnel-baseline/report.md`): `prog` (the shipped progressive default, explicit `ranking`, rerank off) is the primary arm for every comparison.
+  - Every arm's `seeky-bench` config carries an explicit `ranking` object: a config without one evaluates the frozen v1 path (D9).
+  - `S3.2` is blocked until the rerank cost-estimate lock is fixed (D9; report §3.3).
   - `seeky-bench --config` accepts a schema-2 `ranking` object, so every arm is a ranking-config JSON; new config fields need serde defaults so committed bench configs keep loading.
 
 ## Context and goal
 
 After ADR-0081 and commit `10a2d20`, a recall-funnel and per-query audit of `sdc-v3` dev (168 default-configuration queries; `code_search` excluded) found three bottlenecks. A review of the first draft on 2026-12-07 corrected several of its premises. Every fact below was checked against the code, the bundled SQLite, or the real analyzer (`seeky_search::analyze` with the default `QueryConfig`).
 
-**Provisional baseline** (`10a2d20`, rerank-512 arm, taken from the commit message; no report was committed): nDCG@10 `54.87`, MRR@10 `61.34`; `exact_identifier 76.53`, `filename_partial 21.15`, `cross_language 35.07`, `conceptual 49.89`, `exploratory 58.68`, `known_item 72.95`, `needle_in_haystack 57.61`. No-rerank arm before `10a2d20`: overall `53.39`, `cross_language 30.09` (`docs/benchmarks/results/2026-12-07-rerank-reagg-token-budget/report.md` §5). `S1.3` re-measures both arms.
+**Baseline** (`S1.3`, [report](../../benchmarks/results/2026-12-07-relevance-funnel-baseline/report.md); code at `10a2d20`; `sdc-s` index 8,950 documents / 9,397 passages). The shipped progressive default (`prog`, rerank off) on `sdc-v3` dev: nDCG@10 `62.77` (weighted `59.12`), MRR@10 `69.11`; `exact_identifier 80.82`, `known_item 80.39`, `needle_in_haystack 80.81`, `filename_partial 21.56`, `cross_language 28.13`, `conceptual 45.29`, `exploratory 47.54`, `mixed_semantic_metadata 2.99`. The opt-in rerank (`rr512`) is `63.12` (+0.35 [−0.41, +1.19], a tie; `cross_language 31.98`). The frozen v1 path is `51.64`. The earlier provisional figures (`10a2d20` commit message; `no-rerank 53.39`) came from an 8,344-passage index and are superseded. T1-emulated `sdc-s`, cold, not budget-eligible: Instant p95 30.65 ms, Hybrid p95 157.40 ms; S6 not measurable (D9).
 
 **Query classes of the default-configuration dev queries** (real analyzer):
 
 | Set | Mixed | Identifier | Conceptual | Navigational |
 |---|---:|---:|---:|---:|
 | `sdc-v3` dev (168) | 1 | 105 | 33 | 29 |
-| `sdc-smoke-v1` dev (40) | 0 | 5 | 25 | 10 |
+| `sdc-smoke-v1` dev (40) | 0 | 5 | 27 | 8 |
 | `sdc-context-dev` (48) | 0 | 1 | 47 | 0 |
 
 ### 1. `exact_identifier` (35 queries; Hit@1 22/35, Hit@10 30/35)
@@ -161,7 +163,7 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 
 ### Wave 1 — Baseline, ADR-0083, and spec amendments (pre-registration)
 
-- [~] S1.3 Re-measure the baseline at the current `main` HEAD:
+- [x] S1.3 Re-measure the baseline at the current `main` HEAD:
   - the no-rerank and rerank-512 arms on `sdc-v3` dev, `sdc-smoke-v1` dev, `sdc-context-dev`, and mMARCO pt-en / en-pt dev if `seeky-bench eval` already runs them;
   - results per category and per language slice, with a per-query class column (added to `seeky-bench eval` output if absent) and the index's real document and passage counts;
   - T1-emulated S1 at `sdc-s`, and uncached S6 at depth 10 with the budget-cut share.
@@ -300,6 +302,7 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
   - `src/fuse.rs` and `src/rerank.rs` (tests);
   - `src/pipeline.rs` (optional ordering arm);
   - `tests/identifier_fusion.rs` (fake `VectorIndex`) and `tests/pipeline.rs`.
+  - `examples/query-classes.rs` (per-query class for benchmark breakdowns, `S1.3`).
 - **`seeky-store`:**
   - `src/db.rs` (the `Poc` SQL unchanged, plus the scored path);
   - `src/index.rs` (`SqlFilenameIndex`);
@@ -346,6 +349,18 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 | 1 | ADR-0031 §3(a) asked for Stage B on a physical T1 before a scored filename index is adopted. May ADR-0083 adopt defaults on labeled T1-emulated S1/S6 evidence, with physical-T1 confirmation queued in `maintainer-queue.md`? | A: T1-emulated now, physical T1 queued; B: wait for a physical T1 run | A: methodology §4 allows labeled T1-emulated runs until a T1 device exists, and ADR-0081 adopted its S6 default on T2 | `S5.2` adoption only |
 
 ## Decisions
+
+### D9 — Baseline findings: explicit `ranking` in every arm; `S3.2` waits for the rerank cost-estimate fix (2026-12-07)
+
+- By: llm:claude-opus-5-5 (`S1.3`)
+- Findings (report §3):
+  - A `seeky-bench` config without a `ranking` object evaluates the frozen v1 path, 11.13 points below the shipped progressive default on `sdc-v3`, while its run record names the default ranking hash.
+  - Under T1-emulated pinning, the opt-in rerank never emits in `perf`. The rolling per-pair cost is sampled only after inference, and a budget skip happens before inference, so one slow pass can switch reranking off for the rest of the process.
+  - The `Navigational` class is exactly `filename_partial` plus `mixed_semantic_metadata`.
+  - `sdc-smoke-v1` has 27 Conceptual and 8 Navigational queries (the earlier probe lacked the extension set).
+- Options: A: continue as planned; B: require an explicit `ranking` in every arm, take `prog` as the primary baseline, and block `S3.2` until the estimator is fixed by a separate bug fix with its own regression test
+- Chosen: B. The plan's primary endpoint is the shipped default (D7), which only an explicit `ranking` measures. S6 for a deeper rerank cannot be measured while the estimator can lock reranking off, and the fix is outside this plan's affected files.
+- Revert: none needed for the first rule; `S3.2` unblocks when the fix lands.
 
 ### D8 — Drop the `Mixed` sweep; move rerank `documents` and `max_pairs` together (2026-12-07)
 
@@ -416,3 +431,4 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - 2026-12-07 — maintainer — re-draft approved; `Status: in progress`, owner llm:claude-opus-5-5; `S1.3` claimed.
 - 2026-12-07 — llm:claude-opus-5-5 — `S1.1`: ADR-0083 written (`Proposed`), file renamed without "mixed" since the `Mixed` sweep is dropped (D8); it fixes the arms, grids, gates, sequencing, and how ADR-0031 §3 applies.
 - 2026-12-07 — llm:claude-opus-5-5 — `S1.2`: SPEC-0010 v0.7 (R15 clarified, R42 default text corrected, new R70 `Open`) and SPEC-0006 v0.14 (R23 scoped to `poc`, R45 fold note, new R57 `Open`); both changelogs also record R69/R56, which ADR-0081 added without a row. New rows use `Open (ADR-0083)`, the specs' lifecycle term, instead of the plan's earlier "Specified".
+- 2026-12-07 — llm:claude-opus-5-5 — `S1.3`: baseline report committed (three arms × three sets, per category, language, and class; T1-emulated S1/S2, not budget-eligible). `prog` 62.77, `rr512` 63.12 (tie), v1 51.64 on `sdc-v3` dev. Findings recorded in D9; `query-classes` example added to `seeky-search` for the class column instead of changing the `seeky-bench` results format. Wave 1 done.

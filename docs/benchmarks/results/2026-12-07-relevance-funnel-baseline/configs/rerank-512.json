@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "name": "funnel-rerank-512",
+  "backend": "cpu",
+  "semantic": true,
+  "ranking": "rerank-512.ranking.json"
+}
