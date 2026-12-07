@@ -138,32 +138,6 @@ fn hot_queries_use_covering_indexes_not_full_table_scans() -> TestResult {
 }
 
 #[test]
-fn instant_stage_queries_avoid_full_table_scans() -> TestResult {
-    // SPEC-0007-R49/S2 hardening: the filename join reaches ordinal-0 passages
-    // through the partial index instead of scanning every passage.
-    let test_dir = TestDir::new()?;
-    let store = open(&test_dir)?;
-    store.shutdown()?;
-    let conn = raw(&test_dir);
-    let plan = explain_plan(
-        &conn,
-        "SELECT f.id FROM passages p
-         JOIN files f ON f.id = p.file_id
-         WHERE p.ordinal = 0 AND instr(lower(f.title), 'report') > 0
-         ORDER BY f.modified DESC, f.title, p.id LIMIT 20",
-    );
-    assert!(
-        !plan.contains("SCAN passages"),
-        "filename lookup must not scan every passage, got: {plan}"
-    );
-    assert!(
-        plan.contains("idx_passages_ordinal_zero"),
-        "filename lookup must use the ordinal-0 index, got: {plan}"
-    );
-    Ok(())
-}
-
-#[test]
 fn hydration_batches_passage_reads() -> TestResult {
     // One `IN (...)` statement hydrates every requested passage.
     let test_dir = TestDir::new()?;

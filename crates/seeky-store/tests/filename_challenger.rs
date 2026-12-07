@@ -503,11 +503,16 @@ fn diacritics_and_case_fold_in_every_challenger() -> TestResult {
         let accented = ids(backend.index.as_ref(), "Relatório", 20)?;
         assert_eq!(accented, folded, "{} accent", backend.name);
     }
-    // The as-built matcher lowercases inside SQLite, which folds ASCII only:
-    // the unaccented query does not reach the accented name. This is the
-    // behavior the challengers change, so it is pinned rather than assumed.
-    assert!(harness.sql("relatorio", 20)?.is_empty());
-    assert_eq!(harness.sql("Relatório", 20)?.len(), 1);
+    // The as-built matcher folds the same way in Rust (SPEC-0006-R45): the
+    // unaccented and the upper-case query reach the accented name too.
+    // SQLite's `lower()`, which folds ASCII only, is no longer used.
+    for query in ["relatorio", "Relatório", "RELATÓRIO"] {
+        assert_eq!(
+            harness.sql(query, 20)?.len(),
+            1,
+            "as-built matcher: {query}"
+        );
+    }
     Ok(())
 }
 

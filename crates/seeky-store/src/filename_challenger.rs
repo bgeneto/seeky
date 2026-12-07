@@ -1,8 +1,9 @@
 //! Filename/path index challengers for the WP-2.8 bake-off, behind the
 //! off-by-default `filename-challenger` feature.
 //!
-//! The as-built filename channel is a SQL `instr(lower(...))` match over
-//! `files.title` and `files.path`, ordered by the PoC key
+//! The as-built filename channel is a substring match of folded query terms
+//! against the folded `files.title` and `files.path` (NFC, Unicode lowercase,
+//! diacritics removed, in Rust; SPEC-0006-R45), ordered by the as-built key
 //! (`modified` whole seconds descending, then title, then id; SPEC-0006-R23,
 //! decision log D-0006). It is fast, transactional with the metadata commit,
 //! and ranks by recency, not by how well a file matches. This module holds the
@@ -21,7 +22,7 @@
 //! Every challenger folds case and diacritics, splits a query into the same
 //! terms the as-built matcher uses (alphanumeric runs of at least two
 //! characters, deduplicated in first-seen order), and ends its ranking with
-//! the PoC key, so a tie keeps the whole-second order the smoke gate pins.
+//! the as-built key, so a tie keeps the whole-second order the smoke gate pins.
 //! None of them is registered in [`crate::IndexBackends`]: no default path can
 //! select one before an accepted ADR names it (ADR-0020, ADR-0029).
 //!
@@ -62,7 +63,7 @@ const TRIGRAM_FILE: &str = "trigram.bin";
 /// SQLite database of the FTS5 field challenger.
 const FTS5_FILE: &str = "filename.db";
 /// Candidates fetched beyond `limit` so equal BM25 scores can be ordered by
-/// the PoC key instead of by whatever row the scan happened to reach first.
+/// the as-built key instead of by whatever row the scan happened to reach first.
 const OVERFETCH: usize = 64;
 /// Levenshtein distance the `fst` candidate edits by default.
 pub const DEFAULT_MAX_DISTANCE: u8 = 1;
@@ -152,7 +153,7 @@ pub fn filename_query_terms(query: &str) -> Vec<String> {
     terms
 }
 
-/// Rank candidates by score, with the PoC key as the tie-break.
+/// Rank candidates by score, with the as-built key as the tie-break.
 ///
 /// `documents` is indexed by the candidate's document index; `filter` is
 /// applied before the cap, which is what makes the in-memory challengers

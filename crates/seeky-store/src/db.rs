@@ -1178,6 +1178,13 @@ pub(crate) fn bm25_filtered_with(
     Ok(Some(hits))
 }
 
+/// The filename scan: every file with its ordinal-0 passage. The file
+/// predicate is appended; matching and ordering happen in Rust.
+const FILENAME_SCAN_SQL: &str = "SELECT f.id, f.title, f.path, f.modified, p.id
+     FROM passages p
+     JOIN files f ON f.id = p.file_id
+     WHERE p.ordinal = 0";
+
 /// Filename/path candidates as files, optionally filtered before `limit`.
 ///
 /// The as-built order is the PoC's: whole `modified` seconds descending, then
@@ -1207,12 +1214,7 @@ pub(crate) fn filename_files(
     // No ORDER BY: SQLite would sort every row before the first match. Rows
     // are filtered here first, and only the matches are put in the as-built
     // order below.
-    let mut sql = String::from(
-        "SELECT f.id, f.title, f.path, f.modified, p.id
-         FROM passages p
-         JOIN files f ON f.id = p.file_id
-         WHERE p.ordinal = 0",
-    );
+    let mut sql = String::from(FILENAME_SCAN_SQL);
     let mut values = Vec::new();
     if !push_file_predicate(inline_files, "f.id", &mut sql, &mut values) {
         return Ok(Vec::new());
@@ -2679,6 +2681,44 @@ mod tests {
             .expect("reference rows");
         rows.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
         rows
+    }
+
+    #[test]
+    fn instant_stage_queries_avoid_full_table_scans() {
+        // SPEC-0007-R49/S2 hardening: the filename scan reaches ordinal-0
+        // passages through the partial index instead of scanning every
+        // passage. Checked against the SQL `filename_files` runs.
+        let mut connection = Connection::open_in_memory().expect("in-memory sqlite");
+        crate::schema::create_latest_schema(&mut connection, &crate::BackendDefaults::default())
+            .expect("schema");
+        let mut statement = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", super::FILENAME_SCAN_SQL))
+            .expect("explain");
+        let plan = statement
+            .query_map([], |row| row.get::<_, String>(3))
+            .expect("plan rows")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("plan")
+            .join(" | ");
+        // SQLite names tables by their alias (`SCAN p`), so check each step:
+        // the passage scan must go through the partial index, and each file is
+        // a primary-key lookup.
+        for step in plan.split(" | ") {
+            if step.starts_with("SCAN p") || step.starts_with("SCAN passages") {
+                assert!(
+                    step.contains("idx_passages_ordinal_zero"),
+                    "filename scan must read passages through the ordinal-0 index, got: {plan}"
+                );
+            }
+            assert!(
+                !(step.starts_with("SCAN f") && !step.contains("INDEX")),
+                "filename scan must not scan files without an index, got: {plan}"
+            );
+        }
+        assert!(
+            plan.contains("idx_passages_ordinal_zero"),
+            "filename scan must use the ordinal-0 index, got: {plan}"
+        );
     }
 
     /// An in-memory schema with a file per OCR/coverage case.
