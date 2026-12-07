@@ -657,45 +657,8 @@ export function SettingsView({
         )}
       </div>
 
-      {/* R63: the engine's value. Off until that read says otherwise. */}
       <div className="setting-card">
         <div className="panel-heading">{t("settings.indexing.title")}</div>
-        <div className="setting-row">
-          <div className="setting-row-text">
-            <div id="code-indexing-label" className="setting-row-label">
-              {t(codeIndexing.label)}
-            </div>
-            {!codeIndexing.value && (
-              <p className="muted">{t("settings.indexing.code.default")}</p>
-            )}
-            <p>{t(codeIndexing.effect)}</p>
-            <p className="muted">{t(codeIndexing.note)}</p>
-          </div>
-          <div ref={codeSwitchHost}>
-            <Switch
-              checked={codeIndexing.value}
-              labelledBy="code-indexing-label"
-              stateLabel={t(
-                codeIndexing.value
-                  ? "settings.indexing.code.on"
-                  : "settings.indexing.code.off",
-              )}
-              disabled={codeIndexing.pending}
-              onToggle={() => {
-                if (codeIndexing.value) {
-                  setCodeDisableOpen(true);
-                  return;
-                }
-                void controller.setCodeIndexing(true);
-              }}
-            />
-          </div>
-        </div>
-        {state.codeIndexingError !== null && (
-          <p className="diagnostics-error" role="alert">
-            {t(state.codeIndexingError)}
-          </p>
-        )}
         {/* WP-3.8 slice 4 (ADR-0049): CPU OCR switch, on by default. */}
         <div className="setting-row">
           <div className="setting-row-text">
@@ -756,6 +719,43 @@ export function SettingsView({
         {state.imageOcrError !== null && (
           <p className="diagnostics-error" role="alert">
             {t(state.imageOcrError)}
+          </p>
+        )}
+        {/* R63: the engine's value. Off until that read says otherwise. */}
+        <div className="setting-row">
+          <div className="setting-row-text">
+            <div id="code-indexing-label" className="setting-row-label">
+              {t(codeIndexing.label)}
+            </div>
+            {!codeIndexing.value && (
+              <p className="muted">{t("settings.indexing.code.default")}</p>
+            )}
+            <p>{t(codeIndexing.effect)}</p>
+            <p className="muted">{t(codeIndexing.note)}</p>
+          </div>
+          <div ref={codeSwitchHost}>
+            <Switch
+              checked={codeIndexing.value}
+              labelledBy="code-indexing-label"
+              stateLabel={t(
+                codeIndexing.value
+                  ? "settings.indexing.code.on"
+                  : "settings.indexing.code.off",
+              )}
+              disabled={codeIndexing.pending}
+              onToggle={() => {
+                if (codeIndexing.value) {
+                  setCodeDisableOpen(true);
+                  return;
+                }
+                void controller.setCodeIndexing(true);
+              }}
+            />
+          </div>
+        </div>
+        {state.codeIndexingError !== null && (
+          <p className="diagnostics-error" role="alert">
+            {t(state.codeIndexingError)}
           </p>
         )}
       </div>

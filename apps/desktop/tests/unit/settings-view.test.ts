@@ -728,13 +728,13 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
       switches.map((control) => control.getAttribute("aria-labelledby")),
       [
         "autostart-label",
-        "code-indexing-label",
         "ocr-enabled-label",
         "image-ocr-label",
+        "code-indexing-label",
         "reranking-label",
         "search-history-label",
       ],
-      "only start-at-login, source-code indexing, OCR, standalone image OCR, progressive reranking, and search history switches exist",
+      "only start-at-login, PDF OCR, image OCR, source-code indexing, progressive reranking, and search history switches exist",
     );
     const controls = [
       ...screen.getAllByRole("button"),

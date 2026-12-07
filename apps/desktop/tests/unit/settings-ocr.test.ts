@@ -99,4 +99,24 @@ describe("OCR Settings switch (WP-3.8 slice 4, ADR-0049)", () => {
       assert.ok(screen.getByText(catalog["settings.indexing.ocr.note"]));
     }
   });
+
+  test("indexing_options_tab_from_pdf_ocr_to_image_ocr_to_source_code", async () => {
+    await mountSettings();
+    const user = userEvent.setup();
+    screen
+      .getByRole("switch", { name: en["settings.indexing.ocr.label"] })
+      .focus();
+    await user.tab();
+    assert.deepEqual(
+      document.activeElement,
+      screen.getByRole("switch", {
+        name: en["settings.indexing.imageOcr.label"],
+      }),
+    );
+    await user.tab();
+    assert.deepEqual(
+      document.activeElement,
+      screen.getByRole("switch", { name: en["settings.indexing.code.label"] }),
+    );
+  });
 });

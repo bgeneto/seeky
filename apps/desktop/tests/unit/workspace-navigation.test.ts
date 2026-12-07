@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { act, fireEvent, screen } from "@testing-library/react";
+import en from "../../src/i18n/locales/en.json" with { type: "json" };
+import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import { renderApp, resetApp, settle } from "../support/app.tsx";
 import { parentPath } from "../../src/lib/paths.ts";
 import { defaultHealth, defaultStatus } from "./desktop-fixtures.ts";
@@ -10,6 +12,28 @@ afterEach(resetApp);
 test("result_paths_preserve_the_platform_separator", () => {
   assert.equal(parentPath("/archive/notes/report.txt"), "archive/notes");
   assert.equal(parentPath("C:\\archive\\notes\\report.txt"), "archive\\notes");
+});
+
+test("local_files_groups_pdf_with_epub_and_describes_opt_in_image_ocr", async () => {
+  for (const [locale, catalog, images] of [
+    ["en", en, "Images"],
+    ["pt", pt, "Imagens"],
+  ] as const) {
+    resetApp();
+    renderApp(locale);
+    await settle();
+    fireEvent.click(
+      screen.getByRole("button", { name: catalog["nav.folders"] }),
+    );
+    fireEvent.click(screen.getByText(catalog["folders.supported.title"]));
+
+    assert.ok(screen.getByText("PDF / EPUB"));
+    assert.equal(screen.queryByText("EPUB", { exact: true }), null);
+    const description =
+      screen.getByText(images).nextElementSibling?.textContent;
+    assert.match(description ?? "", /PNG, JPEG, WebP, TIFF,? (?:and |e )BMP/);
+    assert.match(description ?? "", /OCR.+(?:Settings|Configurações)/);
+  }
 });
 
 // SPEC-0014-R58, R72: browse and reopen history without entering a query.

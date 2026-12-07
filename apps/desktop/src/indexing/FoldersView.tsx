@@ -22,7 +22,7 @@ const SUPPORTED_TYPES: readonly [MessageKey, MessageKey][] = [
   ["folders.supported.documents.label", "folders.supported.documents"],
   ["folders.supported.spreadsheets.label", "folders.supported.spreadsheets"],
   ["folders.supported.presentations.label", "folders.supported.presentations"],
-  ["folders.supported.ebooks.label", "folders.supported.ebooks"],
+  ["folders.supported.images.label", "folders.supported.images"],
   ["folders.supported.email.label", "folders.supported.email"],
   ["folders.supported.text.label", "folders.supported.text"],
   ["folders.supported.markup.label", "folders.supported.markup"],
