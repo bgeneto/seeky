@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.4: write `queries-en2pt-1.jsonl` for `t-en2pt-001`…`040`, then rebuild with `draft_records.py`, validate, and audit (the three commands below). Grade every `drafting-notes.jsonl` review item with `near_grade` or `manual_grades`.
+- **Next:** S1.5: write `queries-en2pt-2.jsonl` for `t-en2pt-041`…`080`, then rebuild with `draft_records.py`, validate, and audit (the three commands below). Grade every `drafting-notes.jsonl` review item with `near_grade` or `manual_grades`.
 - **Work in progress:** none.
 - **Verify before continuing:**
   - `python docs/plans/2026-12-08-sdc-xlang-dev-set/draft_records.py --corpus bench/corpora/sdc/sdc-s --output bench/qrels/sdc/drafts/sdc-xlang-dev-v1` leaves the draft unchanged (`git status`) with 0 open review items.
@@ -128,7 +128,7 @@ The remedy itself is a later plan.
   - The output is `targets.jsonl`: 160 targets, 80 per direction.
 - [x] S1.2 Draft pt-BR → en-US queries 1–40 with target judgments and absence checks.
 - [x] S1.3 Draft pt-BR → en-US queries 41–80.
-- [ ] S1.4 Draft en-US → pt-BR queries 1–40.
+- [x] S1.4 Draft en-US → pt-BR queries 1–40.
 - [ ] S1.5 Draft en-US → pt-BR queries 41–80.
 - [ ] S1.6 Validate the draft and commit its audit.
   - Run `sdc_generator judgments validate` on `bench/qrels/sdc/drafts/sdc-xlang-dev-v1/`.
@@ -286,3 +286,4 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 - 2026-12-08 — claude-opus-5-5 — S1.1: `select_targets.py` and `targets.jsonl`, 160 targets (80 per direction, five families each, 1–33 candidate relevant documents, median 18), deterministic. Exclusion narrowed to the `sdc-v3` dev cross-language targets: excluding every dev-relevant document emptied the pt-BR invoice and research cells. D3's anchored-subset numbers corrected to 38.07 vs 69.80 (the commit message of `751c8651` rounded per query).
 - 2026-12-08 — claude-opus-5-5 — S1.2: 40 pt-BR → en-US queries (`queries-pt2en-1.jsonl`) and their 983 document and 983 passage draft judgments, built by `draft_records.py`; `judgments validate --allow-draft` passes; `audit_draft.py` 0 failures after three queries were reworded for the corpus-based language detector. D4 records the rubric.
 - 2026-12-08 — claude-opus-5-5 — S1.3: 38 more pt-BR → en-US queries (`queries-pt2en-2.jsonl`; 78 in this direction). D5 skips `t-pt2en-047`/`048` (disclaimer fact). Same-statement-by-another-organization paraphrases graded 1 (`046`, `063`, `067`, `068`) and the Denver manual scope lines graded 0 (`071`). 1,844 document and passage judgments; validate passes; audit 0 failures after one rewording (`068`).
+- 2026-12-08 — claude-opus-5-5 — S1.4: 38 en-US → pt-BR queries (`queries-en2pt-1.jsonl`); `t-en2pt-010`/`026` skipped (D5, disclaimer). Other-organization paraphrases graded 1 (`002`, `028`). 116 queries in the draft; validate passes; audit 0 failures.
