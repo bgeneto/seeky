@@ -1,0 +1,7 @@
+{
+  "backend": "cpu",
+  "ranking": "prog-final.ranking.json",
+  "semantic": true,
+  "schema_version": 1,
+  "name": "funnel-prog-final"
+}
