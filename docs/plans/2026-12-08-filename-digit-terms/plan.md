@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.4: record the Decision 1 outcome (adopt) in ADR-0086 from the S1.3 report; no default, config-hash, or smoke-baseline change follows (results identical).
+- **Next:** S2.1 is done in the working runs (class TSVs re-derived from the `E1d` indexes are identical to ADR-0085's; configs copied to `2026-12-08-navigational-filename-weight-rerun/configs`); commit it with `commands.md`, then S2.2: gates G1–G5 for `d-nav-w{2,4,8,16,32}` against `e1d` (determinism `e1d` vs `e1db`).
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-store filename_scorer`
 - **Notes for the next agent:**
@@ -82,7 +82,7 @@ ADR-0085 forbids reinterpreting its own run; this is a new pre-registration, wri
   - Report `docs/benchmarks/results/<date>-filename-digit-terms/report.md`, with every changed query.
   - Channel-only check of the two G5 queries.
   - Filename channel p95 at 100k files (the ADR-0083 30 ms channel budget).
-- [ ] S1.4 Adopt or not by the Wave 1 rule. On adoption: the default changes, the engine config hash moves, and the smoke baseline is rebased (`smoke-rebaseline`). Record the outcome in ADR-0086.
+- [x] S1.4 Adopt or not by the Wave 1 rule. On adoption: the default changes, the engine config hash moves, and the smoke baseline is rebased (`smoke-rebaseline`). Record the outcome in ADR-0086.
 
 **Acceptance:** the new unit tests pass, and the ADR-0083 correctness-fix rule holds on the declared-mtime sets. If the rule fails, stop and do not run Wave 2.
 
@@ -141,3 +141,4 @@ ADR-0085 forbids reinterpreting its own run; this is a new pre-registration, wri
 - 2026-12-08 — claude-opus-5-5 — approved by the maintainer; S1.1 done: ADR-0086 `Proposed` (0086 free on `main` and every remote branch), pre-registering Decision 1 (adoption rule D1-Q2, D1-Δ, D1-L; mechanism precondition) and Decision 2 (ADR-0085 protocol on `E1d`). D1 moves the R57 amendment to S1.2.
 - 2026-12-08 — claude-opus-5-5 — S1.2 done: `filename_scorer_keeps_single_digit_terms_as_whole_tokens` failed first (newest sibling `helper 12` ranked first), then passed with the `collect_scored_terms` change; `filename_scorer_still_drops_single_letter_terms` and the folded-table parity test (new query `report 3 alpha`) pass; SPEC-0006 v0.16 amends R57.
 - 2026-12-08 — claude-opus-5-5 — S1.3 done: report `2026-12-08-filename-digit-terms`. `E1d` equals `E1` in all nine metrics on all six sets (0 differing pairs); D1-Q2 and D1-Δ pass; mechanism check passes (`doc-code-002` and `doc-code-005` rank 1 in the filename channel alone, were 3); D1-L passes (100k p95 10.97 / 10.95 ms vs `E1` 18.81 / 17.93 ms, interleaved on T2).
+- 2026-12-08 — claude-opus-5-5 — S1.4 done: Decision 1 adopted by rule and recorded in ADR-0086 (status stays `Proposed` until Decision 2); no default, config-hash, or smoke-baseline change. Wave 1 accepted.

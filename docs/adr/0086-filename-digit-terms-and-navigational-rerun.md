@@ -1,6 +1,6 @@
 # ADR-0086 — One-character numeric filename terms, and a pre-registered re-run of the `Navigational` filename weight
 
-- **Status:** Proposed
+- **Status:** Proposed — Decision 1 **adopted** by its pre-registered rule (S1.4, 2026-12-08); Decision 2 pending
 - **Date:** 2026-12-08
 - **Amends / Supersedes:**
   - **Decision 1** amends [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)-R57 (the `Scored` filename mode of [ADR-0083](0083-relevance-funnel-filename-scoring-and-identifier-clause.md)) if adopted.
@@ -58,6 +58,13 @@ Two decisions, pre-registered here before any measurement. Decision 2 runs only 
   - a channel-only check that ranks the two G5 queries' files in the filename channel alone.
 - **Precondition for Decision 2** (a mechanism check, not a quality claim): in the filename channel alone, `Extraction pipeline helper 2.go` and `Index maintenance module 5.go` are rank 1 for their queries under `E1d`. If either is not, Decision 2 does not run and the report says why.
 
+**Outcome of Decision 1 (S1.4): adopted.** [Report](../benchmarks/results/2026-12-08-filename-digit-terms/report.md).
+
+- **Quality.** `E1d` equals `E1` in all nine per-query metrics on all six sets (0 differing pairs), so D1-Q2 and D1-Δ (Δ = 0.00 on `sdc-v3`, `sdc-smoke-v1` and `sdc-context-dev-v1` dev) pass.
+- **Latency.** D1-L passes: 100k filename channel p95 10.97 / 10.95 ms, against 18.81 / 17.93 ms for `E1`, interleaved on the same T2 host.
+- **Mechanism.** The precondition holds: in the filename channel alone, `doc-code-002` and `doc-code-005` move from rank 3 to rank 1.
+- **Consequences.** SPEC-0006 v0.16 R57 stands. The ranking configuration, the engine config hash and the smoke baseline do not change.
+
 ### Decision 2 — Re-run the ADR-0085 `Navigational` weight grid on `E1d`
 
 The protocol of ADR-0085 §Decision applies verbatim. The only change is that the baseline is `E1d`, the adopted Decision 1, instead of ADR-0085's E1. The protocol covers:
@@ -104,4 +111,4 @@ The protocol of ADR-0085 §Decision applies verbatim. The only change is that th
 ## Evidence
 
 - Mechanism: [`2026-12-08-fusion-followups-diagnosis`](../benchmarks/results/2026-12-08-fusion-followups-diagnosis/report.md) §3; ADR-0085 report, G5 per-query table.
-- Outcomes: to be added by plan steps S1.4 and S2.3.
+- Decision 1 outcome: [`2026-12-08-filename-digit-terms`](../benchmarks/results/2026-12-08-filename-digit-terms/report.md). Decision 2 outcome: to be added by plan step S2.3.
