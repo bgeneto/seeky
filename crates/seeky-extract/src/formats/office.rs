@@ -215,6 +215,7 @@ impl Extractor for OdtExtractor {
         let mut builder = Builder::new(DocumentFormat::Odt, limits.max_chars);
         builder.set_bytes_read(file_len(input.path));
         let mut archive = zip_support::open(input.path, DocumentFormat::Odt, limits)?;
+        zip_support::refuse_encrypted_odf(&mut archive, DocumentFormat::Odt, limits)?;
         // Detection already chose this format, from `mimetype` or, when a
         // re-zipped document lacks it, from the `content.xml` root
         // (SPEC-0008 §5.1).

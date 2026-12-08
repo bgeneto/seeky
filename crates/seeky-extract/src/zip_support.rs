@@ -83,6 +83,34 @@ pub(crate) fn has_entry(archive: &mut ZipArchive<std::fs::File>, name: &str) -> 
     archive.by_name(name).is_ok()
 }
 
+/// Refuse a password-protected OpenDocument container as `Encrypted`.
+///
+/// ODF encrypts its parts in place and lists an `encryption-data` element for
+/// each one in `META-INF/manifest.xml`; the encrypted `content.xml` is binary,
+/// so parsing it anyway reported a protected document as `Malformed`
+/// (SPEC-0008 §5.9: an encrypted archive is `Encrypted`). A missing or
+/// unreadable manifest is not evidence of encryption.
+pub(crate) fn refuse_encrypted_odf(
+    archive: &mut ZipArchive<std::fs::File>,
+    format: DocumentFormat,
+    limits: &ExtractLimits,
+) -> Result<(), ExtractError> {
+    let Ok(manifest) = read_entry(archive, "META-INF/manifest.xml", format, limits) else {
+        return Ok(());
+    };
+    let encrypted = crate::xml::Events::new(&manifest).any(|event| {
+        matches!(
+            event,
+            crate::xml::Event::Start { name, .. }
+                if crate::xml::local_name(name) == "encryption-data"
+        )
+    });
+    if encrypted {
+        return Err(ExtractError::Encrypted { format });
+    }
+    Ok(())
+}
+
 /// Every entry name, sorted, for spine and slide ordering.
 pub(crate) fn entry_names(archive: &ZipArchive<std::fs::File>) -> Vec<String> {
     let mut names: Vec<String> = archive

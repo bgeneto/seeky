@@ -43,6 +43,7 @@ impl Extractor for OdsExtractor {
         let mut builder = Builder::new(DocumentFormat::Ods, limits.max_chars);
         builder.set_bytes_read(bytes);
         let mut archive = zip_support::open(input.path, DocumentFormat::Ods, limits)?;
+        zip_support::refuse_encrypted_odf(&mut archive, DocumentFormat::Ods, limits)?;
         // Detection already chose this format, from `mimetype` or, when a
         // re-zipped document lacks it, from the `content.xml` root
         // (SPEC-0008 §5.1); the body parser still checks that root.
@@ -76,6 +77,7 @@ impl Extractor for OdpExtractor {
         let mut builder = Builder::new(DocumentFormat::Odp, limits.max_chars);
         builder.set_bytes_read(bytes);
         let mut archive = zip_support::open(input.path, DocumentFormat::Odp, limits)?;
+        zip_support::refuse_encrypted_odf(&mut archive, DocumentFormat::Odp, limits)?;
         // Detection already chose this format, from `mimetype` or, when a
         // re-zipped document lacks it, from the `content.xml` root
         // (SPEC-0008 §5.1); the body parser still checks that root.

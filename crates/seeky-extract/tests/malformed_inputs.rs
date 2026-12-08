@@ -343,3 +343,49 @@ fn odf_without_mimetype_is_extracted_by_its_content_root() {
         );
     }
 }
+
+// SPEC-0008-R4, §5.9: a password-protected OpenDocument file lists
+// `encryption-data` for its parts in `META-INF/manifest.xml` and stores an
+// encrypted, binary `content.xml`. Regression: ODT, ODS, and ODP parsed that
+// binary part and reported the file as Malformed (corrupt) instead of
+// Encrypted.
+#[test]
+fn encrypted_odf_is_encrypted_not_malformed() {
+    let scratch = Scratch::new("odf-encrypted");
+    let manifest: &[u8] = br#"<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml" manifest:size="2048"><manifest:encryption-data manifest:checksum-type="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0#sha256-1k" manifest:checksum="AAAA"><manifest:algorithm manifest:algorithm-name="http://www.w3.org/2001/04/xmlenc#aes256-cbc" manifest:initialisation-vector="AAAA"/></manifest:encryption-data></manifest:file-entry></manifest:manifest>"#;
+    let ciphertext: Vec<u8> = (0..2048u32)
+        .map(|index| (index.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let cases: [(&str, DocumentFormat, &[u8]); 3] = [
+        (
+            "locked.odt",
+            DocumentFormat::Odt,
+            b"application/vnd.oasis.opendocument.text",
+        ),
+        (
+            "locked.ods",
+            DocumentFormat::Ods,
+            b"application/vnd.oasis.opendocument.spreadsheet",
+        ),
+        (
+            "locked.odp",
+            DocumentFormat::Odp,
+            b"application/vnd.oasis.opendocument.presentation",
+        ),
+    ];
+    for (name, format, mimetype) in cases {
+        let path = scratch.zip(
+            name,
+            &[
+                ("mimetype", mimetype),
+                ("META-INF/manifest.xml", manifest),
+                ("content.xml", &ciphertext),
+            ],
+        );
+        assert_eq!(
+            extract(&path, format).err(),
+            Some(ExtractError::Encrypted { format }),
+            "{name}"
+        );
+    }
+}
