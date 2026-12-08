@@ -874,6 +874,81 @@ mod tests {
         }
     }
 
+    // SPEC-0008-R34: 1 MiB valid UTF-8 and 1 MiB Windows-1252 decode cleanly
+    // with zero replacements.
+    #[test]
+    fn one_mib_utf8_and_legacy_files_decode_cleanly() {
+        let line = "Física em Brasília: aprovação do capítulo e apêndice sobre sistemas elétricos e quânticos.\n";
+        let repeat = (1024 * 1024) / line.len() + 1;
+        let expected: String = line.repeat(repeat);
+        let utf8 = decode_with_hint(expected.as_bytes(), EncodingHint::Latex).expect("1 MiB utf8");
+        assert_eq!(utf8.lossy_replacements, 0);
+        assert_eq!(utf8.text.len(), expected.len());
+
+        let (win1252, _, had_errors) = encoding_rs::WINDOWS_1252.encode(&expected);
+        assert!(!had_errors);
+        let legacy = decode_with_hint(&win1252, EncodingHint::None).expect("1 MiB win1252");
+        assert_eq!(legacy.lossy_replacements, 0);
+        assert_eq!(legacy.text.len(), expected.len());
+    }
+
+    // Microbenchmark for ADR-0087 / S2.3: run with
+    // `cargo test -p seeky-extract --release --lib decode_latency_microbenchmark -- --ignored --nocapture`
+    #[test]
+    #[ignore = "microbenchmark; run in release mode with --ignored --nocapture"]
+    #[allow(clippy::print_stderr)]
+    fn decode_latency_microbenchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let line = "Física em Brasília: aprovação do capítulo e apêndice sobre sistemas elétricos e quânticos.\n";
+        let repeat = (1024 * 1024) / line.len() + 1;
+        let expected: String = line.repeat(repeat);
+        let utf8_bytes = expected.as_bytes();
+        let (win1252_bytes, _, _) = encoding_rs::WINDOWS_1252.encode(&expected);
+        let mut latex_src = String::from("\\usepackage[latin1]{inputenc}\n");
+        latex_src.push_str(&expected);
+        let (latex_bytes, _, _) = encoding_rs::WINDOWS_1252.encode(&latex_src);
+
+        const ITERS: u32 = 25;
+
+        let t0 = Instant::now();
+        for _ in 0..ITERS {
+            let out = decode_with_hint(black_box(utf8_bytes), EncodingHint::Latex).expect("utf8");
+            black_box(out.text.len());
+        }
+        let utf8_ms = t0.elapsed().as_secs_f64() * 1000.0 / f64::from(ITERS);
+
+        let t1 = Instant::now();
+        for _ in 0..ITERS {
+            let out =
+                decode_with_hint(black_box(&latex_bytes), EncodingHint::Latex).expect("latex hint");
+            black_box(out.text.len());
+        }
+        let hinted_ms = t1.elapsed().as_secs_f64() * 1000.0 / f64::from(ITERS);
+
+        let t2 = Instant::now();
+        for _ in 0..ITERS {
+            let out =
+                decode_with_hint(black_box(&win1252_bytes), EncodingHint::None).expect("chardetng");
+            black_box(out.text.len());
+        }
+        let chardet_ms = t2.elapsed().as_secs_f64() * 1000.0 / f64::from(ITERS);
+
+        eprintln!(
+            "decode_latency_microbenchmark (1 MiB, mean of {ITERS} runs): \
+             utf8_fast_path={utf8_ms:.3} ms, \
+             win1252_latex_hint={hinted_ms:.3} ms, \
+             win1252_chardetng={chardet_ms:.3} ms"
+        );
+        // Sanity bound: 1 MiB decode stays well under 50 ms even on slow CPUs.
+        assert!(utf8_ms < 50.0, "utf8 fast path too slow: {utf8_ms:.3} ms");
+        assert!(
+            chardet_ms < 50.0,
+            "1 MiB legacy decode too slow: {chardet_ms:.3} ms"
+        );
+    }
+
     // SPEC-0008-R7: control characters are decided on the decoded characters,
     // so a non-Latin script's continuation bytes never make it binary.
     #[test]

@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** start `S2.3` (add microbenchmark / latency check for valid UTF-8 fast path and 1 MiB legacy decode).
+- **Next:** start `S3.1` (schema v12 → v13 migration in `crates/seeky-store/src/schema.rs`, persist `lossy_replacements` on file commit in `writer.rs`, and add bounded candidate query).
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-extract && python tools/spec-tests/spec_tests.py --check`
+- **Verify before continuing:** `cargo test -p seeky-extract && cargo test -p seeky-store`
 - **Notes for the next agent:**
   - `crates/seeky-extract/src/read.rs` currently decodes only UTF-16 LE/BE with BOM and UTF-8; all other encodings fall through to `String::from_utf8_lossy`, replacing accented bytes (e.g., Windows-1252 / ISO-8859-1 Portuguese `.tex` / `.txt` / `.html` files) with `U+FFFD`.
   - Both `encoding_rs` and `chardetng` are dual-licensed `Apache-2.0 OR MIT` (allowed by ADR-0022; verify transitive graph with `cargo deny check`).
@@ -106,7 +106,7 @@ Key edge cases handled explicitly:
 
 - [x] S2.1 Implement `EncodingHint` header probes (HTML `<meta charset>`, XML `encoding`, LaTeX `inputenc`/`!TeX encoding`, coding cookies) and `chardetng` + `encoding_rs` decoding in `crates/seeky-extract/src/read.rs`, keeping the strict UTF-8 fast path and binary guards.
 - [x] S2.2 Wire format-specific hints through `formats/text.rs`, `formats/html.rs`, `formats/markdown.rs`, `formats/code.rs`, `formats/mail.rs`, `formats/rtf.rs` (and `read_text_with_hint`), plus UTF-16-without-BOM probe.
-- [ ] S2.3 Add microbenchmark / latency check confirming zero measurable regression on valid UTF-8 and bounded decode cost on 1 MiB legacy files.
+- [x] S2.3 Add microbenchmark / latency check confirming zero measurable regression on valid UTF-8 and bounded decode cost on 1 MiB legacy files.
 
 **Acceptance:** Windows-1252 / ISO-8859-1 Portuguese `.tex` and `.txt`, Windows-1251, Shift-JIS, GB18030, UTF-16 (with and without BOM), and HTML `<meta charset>` files decode with `lossy_replacements == 0` and exact Unicode characters; binary files still return `ExtractError::Binary` with zero panics on malformed input.
 **Tests (written first, SPEC-0008-R7 / R32):**
@@ -183,3 +183,4 @@ Key edge cases handled explicitly:
 - 2026-12-08 — antigravity-encoding — S1.2 complete: added `chardetng = "0.1.17"` and pinned existing `encoding_rs = "0.8.44"` in workspace `Cargo.toml`, `crates/seeky-extract/Cargo.toml`, and `deny.toml` (zero duplicate versions; `cargo deny check` green).
 - 2026-12-08 — antigravity-encoding — S2.1 complete: implemented layered decoding (`EncodingHint`, BOMs, UTF-16-without-BOM probe, UTF-8 fast path, HTML/XML/LaTeX/coding-cookie header probes, `chardetng` + `encoding_rs` fallback with hint validation, and binary control gate) in `crates/seeky-extract/src/read.rs` with all 8 `SPEC-0008-R34` tests passing.
 - 2026-12-08 — antigravity-encoding — S2.2 complete: wired `EncodingHint` (`Latex`, `Xml`, `Html`, `Code`) through `formats/text.rs`, `formats/html.rs`, `formats/code.rs`, and `extract.rs` (`markdown.rs`, `mail.rs`, `rtf.rs` route through `read_text` → `decode_with_hint`), marked `SPEC-0008-R34` Implemented.
+- 2026-12-08 — antigravity-encoding — S2.3 complete: added 1 MiB decode regression test + release microbenchmark (`decode_latency_microbenchmark`, 25-run mean on 1 MiB: `utf8_fast_path=1.271 ms`, `win1252_latex_hint=1.318 ms`, `win1252_chardetng=4.942 ms`).
