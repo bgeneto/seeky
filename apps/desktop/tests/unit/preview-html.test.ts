@@ -43,6 +43,7 @@ describe("HtmlPreview component (SPEC-0014 R121)", () => {
             bytes_read: 512 * 1024,
             match_count: 1,
             has_first_hit: true,
+            external_resources_blocked: false,
           }),
           highlightTerms: ["report"],
           onSwitchToText: () => undefined,
@@ -100,6 +101,93 @@ describe("HtmlPreview component (SPEC-0014 R121)", () => {
       assert.equal(failedCount, 1);
     });
     assert.equal(view.container.querySelector("iframe"), null);
+  });
+
+  // SPEC-0014-R121
+  test("html_preview_shows_external_resources_notice_with_open_action", async () => {
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = () => "blob:seeky-external-notice";
+    URL.revokeObjectURL = () => undefined;
+
+    try {
+      let opened = 0;
+      const view = renderLocalized(
+        createElement(HtmlPreview, {
+          docId: "html-ext",
+          title: "CDN Page",
+          fetchHtml: async () => ({
+            html: "<!DOCTYPE html><html><head></head><body><p>Hello</p></body></html>",
+            truncated: false,
+            bytes_read: 66,
+            match_count: 0,
+            has_first_hit: false,
+            external_resources_blocked: true,
+          }),
+          highlightTerms: [],
+          onSwitchToText: () => undefined,
+          onOpenFile: () => {
+            opened += 1;
+          },
+          onFailed: () => undefined,
+        }),
+        "en",
+      );
+
+      await waitFor(() => {
+        assert.ok(
+          view.container.querySelector(".preview-html-external-notice"),
+        );
+      });
+
+      const notice = view.container.querySelector(
+        ".preview-html-external-notice",
+      )!;
+      assert.ok(
+        notice.textContent?.includes("External styles or scripts were omitted"),
+      );
+      const openBtn = notice.querySelector("button") as HTMLButtonElement;
+      assert.ok(openBtn);
+      assert.equal(openBtn.textContent, "Open");
+      fireEvent.click(openBtn);
+      assert.equal(opened, 1);
+      view.unmount();
+
+      // When external_resources_blocked is false, the notice is not rendered.
+      const cleanView = renderLocalized(
+        createElement(HtmlPreview, {
+          docId: "html-clean",
+          title: "Local Page",
+          fetchHtml: async () => ({
+            html: "<!DOCTYPE html><html><head></head><body><p>Local</p></body></html>",
+            truncated: false,
+            bytes_read: 66,
+            match_count: 0,
+            has_first_hit: false,
+            external_resources_blocked: false,
+          }),
+          highlightTerms: [],
+          onSwitchToText: () => undefined,
+          onOpenFile: () => undefined,
+          onFailed: () => undefined,
+        }),
+        "en",
+      );
+
+      await waitFor(() => {
+        assert.ok(
+          cleanView.container.querySelector("iframe.preview-html-frame"),
+        );
+      });
+      assert.equal(
+        cleanView.container.querySelector(".preview-html-external-notice"),
+        null,
+      );
+      cleanView.unmount();
+    } finally {
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
   });
 });
 
@@ -214,6 +302,7 @@ describe("PreviewPane Markdown & HTML integration (SPEC-0014 R117, R122)", () =>
             bytes_read: 84,
             match_count: 1,
             has_first_hit: true,
+            external_resources_blocked: false,
           }),
           onClose: () => undefined,
           onOpen: () => undefined,
@@ -258,6 +347,8 @@ describe("PreviewPane Markdown & HTML integration (SPEC-0014 R117, R122)", () =>
       "preview.markdown.imageAlt",
       "preview.markdown.imagePlaceholder",
       "preview.html.frameTitle",
+      "preview.html.externalBlocked",
+      "preview.html.openInBrowser",
     ] as const;
 
     const en = enCatalog as Record<string, string>;

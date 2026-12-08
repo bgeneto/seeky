@@ -454,6 +454,7 @@ export function PreviewPane({
           fetchHtml={fetchPreviewHtml}
           highlightTerms={highlightTerms}
           onSwitchToText={handleSwitchToText}
+          onOpenFile={onOpen}
           onFailed={handleVisualFailed}
         />
       ) : (

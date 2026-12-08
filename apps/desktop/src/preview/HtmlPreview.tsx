@@ -20,6 +20,7 @@ export type HtmlPreviewProps = {
   fetchHtml: FetchPreviewHtml;
   highlightTerms: readonly string[];
   onSwitchToText: () => void;
+  onOpenFile?: () => void;
   onFailed: () => void;
 };
 
@@ -32,6 +33,7 @@ type HtmlState =
       src: string;
       truncated: boolean;
       bytesRead: number;
+      externalResourcesBlocked: boolean;
     };
 
 export function HtmlPreview({
@@ -40,6 +42,7 @@ export function HtmlPreview({
   fetchHtml,
   highlightTerms,
   onSwitchToText,
+  onOpenFile,
   onFailed,
 }: HtmlPreviewProps) {
   const { i18n } = useI18n();
@@ -84,6 +87,7 @@ export function HtmlPreview({
           src,
           truncated: payload.truncated,
           bytesRead: payload.bytes_read,
+          externalResourcesBlocked: payload.external_resources_blocked === true,
         });
       })
       .catch(() => {
@@ -123,6 +127,20 @@ export function HtmlPreview({
           >
             {t("preview.source.switchToText")}
           </button>
+        </div>
+      )}
+      {state.externalResourcesBlocked && (
+        <div className="preview-html-external-notice" role="status">
+          <span>{t("preview.html.externalBlocked")}</span>
+          {onOpenFile !== undefined && (
+            <button
+              type="button"
+              className="preview-source-switch-btn"
+              onClick={onOpenFile}
+            >
+              {t("preview.html.openInBrowser")}
+            </button>
+          )}
         </div>
       )}
       <iframe

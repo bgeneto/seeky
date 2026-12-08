@@ -825,4 +825,5 @@ export type PreviewHtml = {
   bytes_read: number;
   match_count: number;
   has_first_hit: boolean;
+  external_resources_blocked: boolean;
 };

@@ -1,6 +1,6 @@
 # HTML preview local asset inlining, typographic fallback, and external-resource notice
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** antigravity
 - **Approved:** maintainer, 2026-12-08
 - **Updated:** 2026-12-08
@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S3.1`: add `external_resources_blocked` to desktop `PreviewHtml`, render subtle external-resources notice with Open button in `HtmlPreview.tsx`, add `en`/`pt` i18n strings and CSS, update `CHANGELOG.md` and `maintainer-queue.md`, and run the full green suite.
+- **Next:** Done — all waves implemented and verified; PR ready to merge.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** Strictly zero network requests and zero script execution (`sandbox=""`, `default-src 'none'`, P3). Local asset inlining must enforce canonicalized parent-directory containment so `..`, absolute paths, and symlinks cannot escape the HTML document's directory.
@@ -65,7 +65,7 @@
 
 ### Wave 3 — Desktop notice banner, i18n, and verification
 
-- [ ] S3.1 Add `external_resources_blocked` to `apps/desktop/src/api/types.ts`, render the subtle localized notice banner with an "Open" button in `HtmlPreview.tsx` wired from `PreviewPane.tsx`, add `en`/`pt` i18n strings and CSS styles (both themes), update `CHANGELOG.md` and `docs/plans/maintainer-queue.md`, and verify the full green suite.
+- [x] S3.1 Add `external_resources_blocked` to `apps/desktop/src/api/types.ts`, render the subtle localized notice banner with an "Open" button in `HtmlPreview.tsx` wired from `PreviewPane.tsx`, add `en`/`pt` i18n strings and CSS styles (both themes), update `CHANGELOG.md` and `docs/plans/maintainer-queue.md`, and verify the full green suite.
 
 **Acceptance:** When `external_resources_blocked` is true, `HtmlPreview` renders a localized status notice with an Open button that invokes `onOpen`; when false, no notice is rendered; `npm run build`, `npm run test:unit`, `npm run theme:check`, `npm run i18n:check`, `spec_tests.py --check`, `plan_status.py --check`, `cargo deny check`, and `cargo clippy` all pass.
 **Tests:** `html_preview_shows_external_resources_notice_with_open_action` (`SPEC-0014-R121`).
@@ -115,3 +115,4 @@
 - 2026-12-08 — antigravity — plan written.
 - 2026-12-08 — antigravity — S1.1 amended `SPEC-0002-R67` (v0.17) and `SPEC-0014-R121` (v0.28); next `S2.1`.
 - 2026-12-08 — antigravity — S2.1 implemented local CSS/raster inlining, low-specificity typographic fallback, and `PreviewHtml.external_resources_blocked` (8/8 HTML preview tests pass); next `S3.1`.
+- 2026-12-08 — antigravity — S3.1 added desktop external-resources notice with Open action, en/pt i18n, theme-token CSS, unit tests, and full green suite verification; plan done.
