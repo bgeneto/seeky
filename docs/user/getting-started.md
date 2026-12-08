@@ -101,8 +101,8 @@ extension is never queued, and binary content is not parsed as text.
 |---|---|---|
 | PDF | `pdf` | Text layer and page numbers. Scanned pages need OCR (planned). |
 | Word | `docx` | Paragraphs |
-| Excel | `xlsx`, `xls` | Sheet cells |
-| PowerPoint | `pptx` | Slide text |
+| Excel / OpenDocument Calc | `xlsx`, `xls`, `ods` | Sheet cells |
+| PowerPoint / OpenDocument Impress | `pptx`, `odp` | Slide text and speaker notes |
 | HTML | `html`, `htm`, `xhtml`, `xhtm`, `xht`, `shtml`, `shtm` | Readable text |
 | Plain text | `txt`, `text`, `log` | Text |
 | Markdown | `md`, `markdown`, `mkd`, `mkdn`, `mdown`, `mdwn`, `mkdown`, `markdn`, `mdtxt`, `mdtext`, `mdx`, `rmd`, `qmd`, `livemd`, `rst`, `rest` | Text |
@@ -122,8 +122,8 @@ Notes:
   ([ADR-0024](../adr/0024-source-code-indexing-opt-in.md)); the Settings control
   is planned, and until it ships the current build indexes code files it finds
   in your folders.
-- **Not supported:** legacy binary `.doc`, `ods`, `odp`, images, audio, video,
-  and archives such as `.zip`. The authoritative extension list is
+- **Not supported:** legacy binary `.doc`, audio, video, and archives such as
+  `.zip`. The authoritative extension list is
   [SPEC-0008 Appendix A](../specs/SPEC-0008-document-extraction.md#appendix-a---file-classes-normative).
 
 ## Searching and reading results

@@ -113,8 +113,8 @@ texto.
 |---|---|---|
 | PDF | `pdf` | Camada de texto e números de página. Páginas digitalizadas precisam de OCR (previsto). |
 | Word | `docx` | Parágrafos |
-| Excel | `xlsx`, `xls` | Células das folhas |
-| PowerPoint | `pptx` | Texto dos diapositivos |
+| Excel / OpenDocument Calc | `xlsx`, `xls`, `ods` | Células das folhas |
+| PowerPoint / OpenDocument Impress | `pptx`, `odp` | Texto e notas dos diapositivos |
 | HTML | `html`, `htm`, `xhtml`, `xhtm`, `xht`, `shtml`, `shtm` | Texto legível |
 | Texto simples | `txt`, `text`, `log` | Texto |
 | Markdown | `md`, `markdown`, `mkd`, `mkdn`, `mdown`, `mdwn`, `mkdown`, `markdn`, `mdtxt`, `mdtext`, `mdx`, `rmd`, `qmd`, `livemd`, `rst`, `rest` | Texto |
@@ -135,8 +135,8 @@ Notas:
   ([ADR-0024](../../adr/0024-source-code-indexing-opt-in.md)); o controlo nas
   definições está previsto e, até existir, a compilação atual indexa os ficheiros
   de código que encontrar nas suas pastas.
-- **Não suportado:** `.doc` binário antigo, `ods`, `odp`, imagens, áudio, vídeo e
-  ficheiros compactados como `.zip`. A lista de extensões com autoridade é o
+- **Não suportado:** `.doc` binário antigo, áudio, vídeo e ficheiros compactados
+  como `.zip`. A lista de extensões com autoridade é o
   [Apêndice A da SPEC-0008](../../specs/SPEC-0008-document-extraction.md#appendix-a---file-classes-normative).
 
 ## Pesquisar e ler os resultados

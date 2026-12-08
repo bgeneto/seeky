@@ -601,7 +601,13 @@ fn passages_preserve_extracted_locators_through_search_emissions() -> common::Te
     let corpus = test_dir.join("corpus");
     std::fs::create_dir_all(&corpus)?;
     let fixtures = fixtures_dir();
-    for name in ["plain.txt", "budget.xlsx", "deck.pptx"] {
+    for name in [
+        "plain.txt",
+        "budget.xlsx",
+        "deck.pptx",
+        "budget.ods",
+        "deck.odp",
+    ] {
         std::fs::copy(fixtures.join(name), corpus.join(name))?;
     }
 
@@ -612,6 +618,8 @@ fn passages_preserve_extracted_locators_through_search_emissions() -> common::Te
         ("plainmarmot", "line"),
         ("xlsxmarmot", "sheet_cell"),
         ("pptxmarmot", "slide"),
+        ("odsmarmot", "sheet_cell"),
+        ("odpmarmot", "slide"),
     ];
     for &(query, expected_kind) in cases {
         let session = engine.start_search(
