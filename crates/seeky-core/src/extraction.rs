@@ -317,6 +317,16 @@ pub const SUPPORTED_EXTENSIONS: &[ExtensionEntry] = &[
         class: FileClass::Document,
     },
     ExtensionEntry {
+        extension: "ods",
+        format: DocumentFormat::Ods,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "odp",
+        format: DocumentFormat::Odp,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
         extension: "rtf",
         format: DocumentFormat::Rtf,
         class: FileClass::Document,
@@ -1950,8 +1960,49 @@ mod tests {
             Some((DocumentFormat::CodeText, FileClass::Code))
         );
         assert_eq!(classify_extension("doc"), None);
-        assert_eq!(classify_extension("ods"), None);
+        assert_eq!(
+            classify_extension("ods"),
+            Some((DocumentFormat::Ods, FileClass::Document))
+        );
+        assert_eq!(
+            classify_extension("odp"),
+            Some((DocumentFormat::Odp, FileClass::Document))
+        );
         assert_eq!(classify_extension(""), None);
+    }
+
+    // SPEC-0008 Appendix A v0.21: `.ods` and `.odp` classify as office documents.
+    #[test]
+    fn ods_and_odp_classify_as_office_documents() {
+        for extension in ["ods", "ODS", ".ods"] {
+            assert_eq!(
+                classify_extension(extension),
+                Some((DocumentFormat::Ods, FileClass::Document)),
+                "extension {extension}"
+            );
+        }
+        for extension in ["odp", "ODP", ".odp"] {
+            assert_eq!(
+                classify_extension(extension),
+                Some((DocumentFormat::Odp, FileClass::Document)),
+                "extension {extension}"
+            );
+        }
+    }
+
+    // SPEC-0008 §4.5 v0.21: `.ods` and `.odp` share the 128 MiB office input cap.
+    #[test]
+    fn ods_and_odp_share_the_office_size_cap() {
+        let office_cap = ExtractLimits::for_format(DocumentFormat::Docx).max_input_bytes;
+        assert_eq!(office_cap, 134_217_728);
+        assert_eq!(
+            ExtractLimits::for_format(DocumentFormat::Ods).max_input_bytes,
+            office_cap
+        );
+        assert_eq!(
+            ExtractLimits::for_format(DocumentFormat::Odp).max_input_bytes,
+            office_cap
+        );
     }
 
     // SPEC-0008-R6, Appendix A v0.6: light-markup and text-data extensions are

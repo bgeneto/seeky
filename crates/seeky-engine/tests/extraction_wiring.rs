@@ -92,6 +92,18 @@ const FIXTURES: &[Fixture] = &[
         needs_pdfium: false,
     },
     Fixture {
+        name: "budget.ods",
+        marker: "odsmarmot",
+        format: DocumentFormat::Ods,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "deck.odp",
+        marker: "odpmarmot",
+        format: DocumentFormat::Odp,
+        needs_pdfium: false,
+    },
+    Fixture {
         name: "note.rtf",
         marker: "rtfmarmot",
         format: DocumentFormat::Rtf,
