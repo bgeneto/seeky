@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** start `S4.1` (update `apps/desktop/src-tauri/tauri.conf.json` `csp` and `devCsp` with `frame-src blob:` only, and update CSP unit test).
+- **Next:** start `S4.2` (build `HtmlPreview.tsx` creating/revoking Blob URLs with `#seeky-first-hit`, `<iframe sandbox="" referrerpolicy="no-referrer">`, accessible `title`, and fallback-to-Text on error).
 - **Work in progress:** none.
-- **Verify before continuing:** `cd apps/desktop; npm run build; npm run i18n:check; node --import ./tests/support/setup.mjs --test tests/unit/preview-markdown.test.ts`
+- **Verify before continuing:** `cd apps/desktop; node --import ./tests/support/setup.mjs --test tests/unit/csp.test.ts`
 - **Notes for the next agent:**
   - Builds directly on the preview architecture from `2026-12-06-preview-rendering-and-highlights` (ADR-0084).
   - Depends cleanly on, and benefits from, `2026-12-08-text-encoding-detection-and-backfill` (so legacy Latin-1 `.html` / `.md` files decode cleanly before previewing), though the backend preview reader calls `seeky_extract::read::decode` directly and automatically inherits the upgrade once merged.
@@ -134,7 +134,7 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 
 ### Wave 4 — Frontend HTML preview (`iframe sandbox=""` + Blob URL) and `PreviewPane` integration
 
-- [ ] S4.1 Update `apps/desktop/src-tauri/tauri.conf.json` (`csp` and `devCsp`) with `frame-src blob:` only; update CSP unit test to verify no other CSP relaxation or capability change.
+- [x] S4.1 Update `apps/desktop/src-tauri/tauri.conf.json` (`csp` and `devCsp`) with `frame-src blob:` only; update CSP unit test to verify no other CSP relaxation or capability change.
 - [ ] S4.2 Build `HtmlPreview.tsx` creating/revoking Blob URLs with `#seeky-first-hit`, `<iframe sandbox="" referrerpolicy="no-referrer">`, accessible `title`, and fallback-to-Text on error.
 - [ ] S4.3 Wire `MarkdownPreview` and `HtmlPreview` into `PreviewPane.tsx` with the `Rendered / Text` mode switch, `en.json`/`pt.json` strings, and CSS tokens in `App.css`.
 
@@ -207,3 +207,4 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 - 2026-12-08 — antigravity-preview — S3.1: added `marked` (MIT), extended `PreviewMode`/`PreviewKind` with `markdown`/`html`, added `getPreviewMarkdown`/`getPreviewHtml` typed wrappers, and added `preview_adapter_maps_markdown_and_html_extensions` (564/564 frontend tests green).
 - 2026-12-08 — antigravity-preview — S3.2: implemented pure Markdown AST and folded highlight helpers (`apps/desktop/src/preview/markdown.ts`) supporting GFM, GitHub Alerts, Obsidian Callouts, escaped raw HTML, and alt-only images.
 - 2026-12-08 — antigravity-preview — S3.3: implemented `MarkdownPreview.tsx` with pure React rendering, auto-scroll to first `<mark>`, localized truncation notice, `en`/`pt` keys, and all 4 Wave 3 DOM tests green.
+- 2026-12-08 — antigravity-preview — S4.1: added `frame-src blob:` only to `tauri.conf.json` (`csp` and `devCsp`) and added `preview_csp_adds_only_blob_frame_src_and_no_capabilities` in `csp.test.ts`.

@@ -85,11 +85,12 @@ function assertReleasePolicy(policy: string): void {
   assert.deepEqual(directives.get("frame-ancestors"), ["'none'"]);
   // The Tauri IPC transport is the only local HTTP origin; every other
   // scheme-qualified source is either `self`, a local custom scheme, or an
-  // inline keyword.
+  // inline keyword (`blob:` is authorized exclusively for `frame-src` per ADR-0088).
   const LOCAL_SCHEMES = new Set(["asset:", "data:", "ipc:"]);
   for (const [name, sources] of directives) {
     for (const source of sources) {
       if (source === "http://ipc.localhost") continue;
+      if (name === "frame-src" && source === "blob:") continue;
       assert.equal(
         isRemoteSource(source),
         false,
@@ -180,6 +181,40 @@ describe("Content Security Policy (SPEC-0014 R57)", () => {
     // protocol, blob:, or remote origin was added.
     assert.deepEqual(directives.get("img-src"), ["'self'", "asset:", "data:"]);
     assert.equal((directives.get("img-src") ?? []).includes("blob:"), false);
+
+    const cap = JSON.parse(await readFile(CAPABILITIES, "utf8")) as {
+      permissions?: string[];
+    };
+    assert.deepEqual(cap.permissions, [
+      "core:default",
+      "core:window:allow-set-title",
+      "core:window:allow-set-theme",
+      "core:window:allow-set-background-color",
+      "core:webview:allow-set-webview-background-color",
+      "core:window:allow-show",
+      "dialog:default",
+    ]);
+  });
+
+  // SPEC-0014-R119, R122, ADR-0088
+  test("preview_csp_adds_only_blob_frame_src_and_no_capabilities", async () => {
+    const { csp, devCsp } = await readSecurity();
+    assert.equal(typeof csp, "string");
+    assert.equal(typeof devCsp, "string");
+    const releaseDirectives = parseCsp(csp as string);
+    const devDirectives = parseCsp(devCsp as string);
+
+    // Only frame-src carries `blob:` for locked-down HTML iframe previews.
+    assert.deepEqual(releaseDirectives.get("frame-src"), ["blob:"]);
+    assert.deepEqual(devDirectives.get("frame-src"), ["blob:"]);
+    for (const [name, sources] of releaseDirectives) {
+      if (name === "frame-src") continue;
+      assert.equal(
+        sources.includes("blob:"),
+        false,
+        `${name} must not include blob:`,
+      );
+    }
 
     const cap = JSON.parse(await readFile(CAPABILITIES, "utf8")) as {
       permissions?: string[];
