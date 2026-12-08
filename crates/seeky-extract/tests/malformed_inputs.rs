@@ -7,6 +7,7 @@ use seeky_core::{
     FileClass,
 };
 use seeky_extract::InProcessExtraction;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 struct Scratch {
@@ -24,6 +25,19 @@ impl Scratch {
     fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let path = self.directory.join(name);
         std::fs::write(&path, bytes).expect("write fixture");
+        path
+    }
+
+    fn zip(&self, name: &str, entries: &[(&str, &[u8])]) -> PathBuf {
+        let path = self.directory.join(name);
+        let file = std::fs::File::create(&path).expect("create");
+        let mut writer = zip::ZipWriter::new(file);
+        for (entry, bytes) in entries {
+            let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+            writer.start_file(*entry, options).expect("entry");
+            writer.write_all(bytes).expect("write entry");
+        }
+        writer.finish().expect("finish");
         path
     }
 }
@@ -57,6 +71,8 @@ fn broken_zip_container_is_a_hard_typed_error() {
         DocumentFormat::Xlsx,
         DocumentFormat::Pptx,
         DocumentFormat::Odt,
+        DocumentFormat::Ods,
+        DocumentFormat::Odp,
         DocumentFormat::Epub,
     ] {
         // A ZIP local header with a truncated body: the signature matches, the
@@ -239,4 +255,52 @@ fn malformed_mhtml_inputs_return_typed_errors_without_panicking() {
             "{name} produced {err:?}"
         );
     }
+}
+
+// SPEC-0008-R4 v0.21: an ODF container whose content.xml root disagrees with
+// its format fails atomically with ExtractError::Malformed.
+#[test]
+fn odf_wrong_root_is_malformed() {
+    let scratch = Scratch::new("odf-wrong-root");
+    let ods_with_text_root = scratch.zip(
+        "wrong-root.ods",
+        &[
+            (
+                "mimetype",
+                b"application/vnd.oasis.opendocument.spreadsheet",
+            ),
+            (
+                "content.xml",
+                b"<office:document-content><office:body><office:text><text:p>Not a sheet</text:p></office:text></office:body></office:document-content>",
+            ),
+        ],
+    );
+    let odp_with_sheet_root = scratch.zip(
+        "wrong-root.odp",
+        &[
+            (
+                "mimetype",
+                b"application/vnd.oasis.opendocument.presentation",
+            ),
+            (
+                "content.xml",
+                b"<office:document-content><office:body><office:spreadsheet><table:table table:name=\"S1\"/></office:spreadsheet></office:body></office:document-content>",
+            ),
+        ],
+    );
+
+    assert!(matches!(
+        extract(&ods_with_text_root, DocumentFormat::Ods),
+        Err(ExtractError::Malformed {
+            format: DocumentFormat::Ods,
+            ..
+        })
+    ));
+    assert!(matches!(
+        extract(&odp_with_sheet_root, DocumentFormat::Odp),
+        Err(ExtractError::Malformed {
+            format: DocumentFormat::Odp,
+            ..
+        })
+    ));
 }
