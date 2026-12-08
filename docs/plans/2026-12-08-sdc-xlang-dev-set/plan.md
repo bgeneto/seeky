@@ -9,11 +9,11 @@
 
 ## Current state
 
-- **Next:** S3.1, the full review run (the 5-query trial is done, D8).
-  - The review pool `bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/review/` is not committed: it is the two committed drafts concatenated (8,748 document and 10,420 passage records, no overlapping pair). Rebuild it with, for `k` in `documents passages`: `cat bench/qrels/sdc/drafts/sdc-xlang-dev-v1/qrels.draft.$k.jsonl bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/dev/qrels.draft.$k.jsonl > bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/review/qrels.draft.$k.jsonl`.
-  - `--judgment-set` is a scratch copy holding `queries.dev.jsonl` and `judgment-set.json` (`make_scratch.py`, D6); review checks only the queries and the corpus hash.
-  - Run, with the two variables loaded from the user environment: `python -m pool_drafter review --judgment-set <scratch copy> --split dev --pool bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/review --corpus bench/corpora/sdc/sdc-s --output bench/qrels/sdc/reviews/sdc-xlang-dev-v1.deepseek-v4.1-flash.prompt-v1.jsonl --model mistral-vibe/deepseek-v4-1-flash-1017 --reviewed-by llm:deepseek-v4.1-flash@<run date> --disable-reasoning --max-tokens 32768 --evidence-chars 240000 --workers 2`. The resumable cache `review/review-responses.jsonl` (gitignored) already holds the five trial replies.
-  - Expect disputes. Model A graded 2 or 3 on 284 documents that do not name the anchor city, against the D4 rubric (D4 gives the fact without the city 1). Adjudication (S3.2) settles them under D4.
+- **Next:** S3.2, adjudicate the review's disputes. Settle the open rubric question below with the maintainer first.
+  - The review log is `bench/qrels/sdc/reviews/sdc-xlang-dev-v1.deepseek-v4.1-flash.prompt-v1.jsonl`: 156 queries, 66 accept, 90 fix_grades, no reject, no fix_query, no missing documents proposed.
+  - Grade changes on Claude's 7,938 records: 131, namely 62 1→2, 48 3→2, and 21 3→1. The 3→1 are mostly a city that appears only as the court or forum. Changes on model A's 810: 222, mostly lowering a 2 or 3 to 1 (147 2→1, 33 3→1).
+  - **Open rubric question:** model B reads "fact present, city missing" as 2, and D4 makes it 1. Its 62 1→2 changes are that case. Of model A's grades left at 2 by the review, 146 are on documents without the anchor city, so the review accepted them against D4. Applying the review as it is would grade the same case 1 or 2 depending on who drafted it.
+  - The review pool (not committed; rebuild command in D8) and its reply cache `review/review-responses.jsonl` stay in place for `adjudicate`.
 - **Work in progress:** none. The S2.1 scratch frozen copy (D6) is deleted; `make_scratch.py` recreates it if a run must be repeated.
 - **Verify before continuing:**
   - `python docs/plans/2026-12-08-sdc-xlang-dev-set/draft_records.py --corpus bench/corpora/sdc/sdc-s --output bench/qrels/sdc/drafts/sdc-xlang-dev-v1` leaves the draft unchanged (`git status`) with 0 open review items.
@@ -170,7 +170,7 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 
 ### Wave 3 — Review and adjudication
 
-- [ ] S3.1 Model B reviews every record with prompt v1.
+- [x] S3.1 Model B reviews every record with prompt v1.
   - The log goes to `bench/qrels/sdc/reviews/sdc-xlang-dev-v1.<model-b>.prompt-v1.jsonl`.
 - [ ] S3.2 Adjudicate the disputes.
   - Claude adjudicates model A's records; model A adjudicates Claude's.
@@ -330,3 +330,4 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 - 2026-12-08 — claude-opus-5-5 — S2.1: `seeky-bench` built at `377767da`; `sdc-s` indexed three times (lexical only, dense only, `nav-w4.json` = ADR-0086 default); 156 queries × 100 hits per run, through the D6 scratch copy. Runs, config snapshots, and environments are in `bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/runs/`. `pool_drafter plan` at depth 20: 9,360 pool rows, 5,955 unique pairs, 777 already judged, 5,178 to draft (`plan-summary.json`).
 - 2026-12-08 — claude-opus-5-5 — S2.2: D7 grades the 4,368 pooled out-of-language pairs 0 in the drafter's records (`draft_records.py --pool-run`; 7,938 drafter document judgments). Model A (`qwen4-35b-a3b`, two workers: four were slower on the maintainer's server) drafted the 810 target-language pairs, complete with 0 failures: grades 0/1/2/3 = 34/416/306/54. Of its 2/3 grades, 284 are on documents without the anchor city, which S3 will dispute under D4. D4 amended: same-city documents without the fact are 1.
 - 2026-12-08 — claude-opus-5-5 — S3.1 started: D8 (alias `mistral-vibe/deepseek-v4-1-flash-1017`, `--disable-reasoning`, the new opt-in flag in `pool_drafter`); review pool assembled; 5-query trial 4 accept / 1 fix_grades in 157 s.
+- 2026-12-08 — claude-opus-5-5 — S3.1: model B (`mistral-vibe/deepseek-v4-1-flash-1017`, `--disable-reasoning`, two workers) reviewed all 156 queries in about 90 minutes. Two queries failed the reply schema three times and passed on a rerun. 66 accept / 90 fix_grades. 131 of Claude's and 222 of model A's document grades changed. The fact-without-city grade (D4: 1, model B: 2) is open for S3.2.
