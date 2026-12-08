@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** S2.1: add `TextContextWindow` DTO (`seeky-core`), neighbor-passage store query (`seeky-store`), `Engine::preview_text_context`, `get_preview_context` shell command, and TypeScript API wrapper.
-- **Work in progress:** Wave 1 (records, specs, baseline sizes) complete.
+- **Next:** S3.1: add `PreviewKind`/`PreviewInfo`/`PreviewPage` DTOs (`seeky-core`), lightweight `document_file_meta` (`seeky-store`), `seeky-extract` PDF/image preview helpers with EXIF orientation, and `Engine::preview_info`/`Engine::preview_page` on a dedicated preview worker (`seeky-engine`).
+- **Work in progress:** Wave 2 (backend text context, preview adapters, collapsible details header, mode switch shell) complete.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-06-preview-rendering-and-highlights`
 - **Notes for the next agent:**
   - The current preview is text-only. Do not treat external reference
@@ -476,18 +476,18 @@ test names; `python tools/spec-tests/spec_tests.py --check` and
 
 ### Wave 2 — Backend text context, adapters, and collapsible details header
 
-- [ ] S2.1 Add `TextContextWindow` DTO (`seeky-core`), neighbor-passage store
+- [x] S2.1 Add `TextContextWindow` DTO (`seeky-core`), neighbor-passage store
   query (`seeky-store`, reading only `ordinal - 1..=ordinal + 1` around
   `chunk_id`), `Engine::preview_text_context`, and the `get_preview_context`
   Tauri command + TypeScript wrapper. Handle valid passage-relative UTF-8
   offsets, multi-chunk documents, OCR/capped passages, accented/astral code
   points, invalid/out-of-range offsets, and missing-snippet fallback without
   decompressing the whole document.
-- [ ] S2.2 Add `apps/desktop/src/preview/adapters.ts` and tests: PDF maps to
+- [x] S2.2 Add `apps/desktop/src/preview/adapters.ts` and tests: PDF maps to
   `pdf`, PNG/JPEG/WebP/TIFF/BMP (`png`, `jpg`, `jpeg`, `webp`, `tif`, `tiff`,
   `bmp`) map to `image`, every other indexed text/Office extension maps to
   `text`, and an unknown extension falls back to `text`. No path is parsed.
-- [ ] S2.3 Update `PreviewPane.tsx` with: (a) the backend-projected text
+- [x] S2.3 Update `PreviewPane.tsx` with: (a) the backend-projected text
   context view (`before`, `toSegments(snippet)`, `after`) keeping the
   snippet-only fallback and R49 plain-text guarantee; (b) the collapsible
   file-details header (collapsed by default to title + compact summary line
@@ -806,3 +806,9 @@ blocking search.
   10,927,505 B; committed 2026-11-30 distribution baseline: MSI 11,599,872 B,
   NSIS 8,408,055 B, `.deb` 12,021,262 B, AppImage 89,856,504 B vs D1
   200,000,000 B).
+- 2026-12-08 — antigravity — S2.1–S2.3: added `TextContextWindow` (`seeky-core`),
+  neighbor-passage `preview_text_context` (`seeky-store`, `seeky-engine`),
+  `get_preview_context` shell command + TypeScript wrapper, `adapters.ts`
+  extension registry (`pdf | image | text` incl. TIFF/BMP), collapsible
+  file-details header, backend-projected context view, mode switch shell,
+  en/pt catalog strings, theme-token CSS, and Wave 2 Rust/frontend tests.

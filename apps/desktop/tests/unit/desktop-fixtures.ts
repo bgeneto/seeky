@@ -304,6 +304,9 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
       if (command === "get_document") {
         return (replies.get(command) ?? null) as T;
       }
+      if (command === "get_preview_context") {
+        return (replies.get(command) ?? null) as T;
+      }
       if (command === "search_history_enabled") {
         return (replies.get(command) ?? historyEnabled) as T;
       }

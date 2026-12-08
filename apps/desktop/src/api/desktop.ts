@@ -37,6 +37,7 @@ import type {
   SessionId,
   SessionMessage,
   StartSearchRequest,
+  TextContextWindow,
   ThirdPartyNotices,
 } from "./types.ts";
 import { capabilitiesOf, packsOf, sessionFailureCause } from "./types.ts";
@@ -88,6 +89,7 @@ export const COMMANDS = {
   startIndex: "start_index",
   cancelIndex: "cancel_index",
   getDocument: "get_document",
+  getPreviewContext: "get_preview_context",
   probeBackend: "probe_backend",
   openDocument: "open_document",
   revealDocument: "reveal_document",
@@ -372,6 +374,13 @@ export interface DesktopApi
   startIndex(path: string): Promise<IndexSummary>;
   cancelIndex(): Promise<void>;
   getDocument(id: string): Promise<DocumentView | null>;
+  getPreviewContext?(
+    id: string,
+    chunkId: number | null,
+    snippetStartUtf8: number | null,
+    snippetEndUtf8: number | null,
+    maxBytes?: number,
+  ): Promise<TextContextWindow | null>;
   probeBackend(backend: string): Promise<ProbeResult>;
   /**
    * The preview's primary action (R52): the shell opens an allowlisted
@@ -512,6 +521,25 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       return transport.invoke<DocumentView | null>(COMMANDS.getDocument, {
         id,
       });
+    },
+    async getPreviewContext(
+      id,
+      chunkId,
+      snippetStartUtf8,
+      snippetEndUtf8,
+      maxBytes,
+    ) {
+      const reply = await transport.invoke<TextContextWindow | null>(
+        COMMANDS.getPreviewContext,
+        {
+          id,
+          chunkId,
+          snippetStartUtf8,
+          snippetEndUtf8,
+          maxBytes: maxBytes ?? null,
+        },
+      );
+      return reply ?? null;
     },
     async probeBackend(backend) {
       return transport.invoke<ProbeResult>(COMMANDS.probeBackend, { backend });

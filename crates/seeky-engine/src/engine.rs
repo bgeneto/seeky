@@ -5523,6 +5523,27 @@ impl Engine {
         Ok(snapshot.document(id)?)
     }
 
+    /// Bounded text context around one winning passage without decompressing
+    /// the whole document (SPEC-0002-R63, ADR-0084).
+    pub fn preview_text_context(
+        &self,
+        id: &DocId,
+        chunk_id: Option<i64>,
+        snippet_start_utf8: Option<usize>,
+        snippet_end_utf8: Option<usize>,
+        max_bytes: Option<usize>,
+    ) -> Result<Option<seeky_core::TextContextWindow>> {
+        let max_bytes = max_bytes.unwrap_or(seeky_core::DEFAULT_PREVIEW_CONTEXT_MAX_BYTES);
+        let snapshot = self.inner.store.read()?;
+        Ok(snapshot.preview_text_context(
+            id,
+            chunk_id,
+            snippet_start_utf8,
+            snippet_end_utf8,
+            max_bytes,
+        )?)
+    }
+
     /// Immutable SQLite path, for internal callers (`history.rs`) that do not
     /// need a full status snapshot or engine lock.
     pub(crate) fn db_path(&self) -> PathBuf {

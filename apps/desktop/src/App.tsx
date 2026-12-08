@@ -11,7 +11,7 @@ import {
 } from "react";
 import "./App.css";
 import type { DesktopApi } from "./api/desktop.ts";
-import type { HitSnippet } from "./api/types.ts";
+import type { HitSnippet, TextContextWindow } from "./api/types.ts";
 import {
   backendNotice,
   noticeText,
@@ -144,6 +144,8 @@ function App({ api }: { api: DesktopApi }) {
     setToast((current) => (current?.id === id ? null : current));
   }, []);
   const [selected, setSelected] = useState<DocumentView | null>(null);
+  const [previewContext, setPreviewContext] =
+    useState<TextContextWindow | null>(null);
   // The preview target: a hit identity plus the snippet of its last emission
   // (R49, R50). It follows the identity, so a reorder never shows the wrong
   // snippet and a later emission's snippet replaces an earlier one.
@@ -541,8 +543,28 @@ function App({ api }: { api: DesktopApi }) {
     const request = ++previewRequest.current;
     setPreview({ key: row.key, hit: row.hit, snippet: row.snippet });
     setSelected(null);
+    setPreviewContext(null);
+
+    const contextPromise =
+      api.getPreviewContext?.(
+        row.hit.doc_id,
+        row.hit.chunk_id,
+        row.snippet?.start_utf8 ?? null,
+        row.snippet?.end_utf8 ?? null,
+      ) ?? Promise.resolve(null);
+
+    const docPromise = api.getDocument(row.hit.doc_id);
+
+    void contextPromise
+      .then((ctx) => {
+        if (previewRequest.current === request) {
+          setPreviewContext(ctx);
+        }
+      })
+      .catch(() => undefined);
+
     try {
-      const doc = await api.getDocument(row.hit.doc_id);
+      const doc = await docPromise;
       if (previewRequest.current !== request) return;
       setSelected(doc);
       if (doc === null && row.snippet === null) {
@@ -561,6 +583,7 @@ function App({ api }: { api: DesktopApi }) {
     previewRequest.current += 1;
     setPreview(null);
     setSelected(null);
+    setPreviewContext(null);
     // The results list is the control that opened the preview; it is one tab
     // stop, so focusing it keeps the selected row reachable.
     document.getElementById("search-results")?.focus();
@@ -1019,6 +1042,7 @@ function App({ api }: { api: DesktopApi }) {
                 hit={preview.hit}
                 snippet={preview.snippet}
                 document={selected}
+                textContext={previewContext}
                 onClose={closePreview}
                 onOpen={() => void openPreviewDocument()}
                 onReveal={() => void revealPreviewDocument()}

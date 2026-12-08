@@ -7,10 +7,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, test } from "node:test";
 import { createElement } from "react";
-import { act } from "@testing-library/react";
+import { act, fireEvent } from "@testing-library/react";
 
 import type { CatalogLocale } from "../../src/i18n/locale.ts";
-import type { SearchHit } from "../../src/api/types.ts";
+import type { SearchHit, TextContextWindow } from "../../src/api/types.ts";
 import type { DocumentView } from "../../src/types.ts";
 import { PreviewPane } from "../../src/preview/PreviewPane.tsx";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
@@ -32,12 +32,14 @@ function renderPreview(
   snippet: Parameters<typeof PreviewPane>[0]["snippet"],
   locale: CatalogLocale = "en",
   document: DocumentView | null = null,
+  textContext: TextContextWindow | null = null,
 ) {
   return renderLocalized(
     createElement(PreviewPane, {
       hit,
       snippet,
       document,
+      textContext,
       onClose: () => undefined,
       onOpen: () => undefined,
       onReveal: () => undefined,
@@ -156,6 +158,118 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
         container.textContent ?? "",
         new RegExp(CATALOGS[locale]["preview.locator.page"].split("{")[0]),
         `the page label is localized in ${locale}`,
+      );
+      unmount();
+    }
+  });
+
+  test("preview_details_header_starts_collapsed_and_toggles_full_metadata", () => {
+    const hit = makeHit("a", 1, 1, {
+      ext: "pdf",
+      path: "C:\\docs\\folder\\report.pdf",
+      matched: ["lexical"],
+      snippet: "budget summary",
+    });
+    const snippet = makeSnippet(0, [makeHighlight(0, 6, "exact")], {
+      locator: { kind: "page", page: 2 },
+    });
+    const documentView: DocumentView = {
+      id: "a",
+      title: "Annual Report",
+      path: "C:\\docs\\folder\\report.pdf",
+      ext: "pdf",
+      size: 2048,
+      modified: 1_700_000_000,
+      content: "budget summary",
+    };
+
+    const { container } = renderPreview(hit, snippet, "en", documentView);
+    const toggle = container.querySelector(
+      "button.preview-details-toggle",
+    ) as HTMLButtonElement | null;
+    assert.ok(toggle, "details toggle exists");
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(container.querySelector(".preview-details-panel"), null);
+    assert.match(toggle.textContent ?? "", /PDF/);
+    assert.match(toggle.textContent ?? "", /Page 2/);
+
+    fireEvent.click(toggle);
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    const panel = container.querySelector(".preview-details-panel");
+    assert.ok(panel, "expanded details panel renders full metadata");
+    assert.match(panel.textContent ?? "", /report\.pdf/);
+    assert.match(panel.textContent ?? "", /Relevance/);
+
+    fireEvent.click(toggle);
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(container.querySelector(".preview-details-panel"), null);
+  });
+
+  test("preview_text_mode_renders_context_around_the_hit_marker", () => {
+    const hit = makeHit("a", 1, 1, {
+      ext: "txt",
+      snippet: "target phrase",
+    });
+    const snippet = makeSnippet(0, [makeHighlight(0, 6, "exact")]);
+    const textContext: TextContextWindow = {
+      before: "Preceding <raw> context ",
+      snippet: "target phrase",
+      after: " trailing context.",
+      leading_truncated: true,
+      trailing_truncated: true,
+      aligned: true,
+    };
+
+    const { container } = renderPreview(hit, snippet, "en", null, textContext);
+    const body = container.querySelector(".preview-body");
+    assert.ok(body, "preview body exists");
+    assert.equal(container.querySelector("raw"), null, "no HTML injection");
+    assert.match(body.textContent ?? "", /Earlier in the document/);
+    assert.match(body.textContent ?? "", /Preceding <raw> context /);
+    assert.match(body.textContent ?? "", / trailing context\./);
+    assert.match(body.textContent ?? "", /Continues below/);
+    const mark = body.querySelector("mark.snippet-exact");
+    assert.ok(mark, "hit marker stays highlighted inside surrounding context");
+    assert.match(mark.textContent ?? "", /target/);
+  });
+
+  test("preview_modes_have_english_and_portuguese_strings", () => {
+    const keys = [
+      "preview.details.show",
+      "preview.details.hide",
+      "preview.mode.label",
+      "preview.mode.text",
+      "preview.mode.page",
+      "preview.page.unavailable",
+      "preview.page.loading",
+      "preview.page.previous",
+      "preview.page.next",
+      "preview.page.counter",
+      "preview.page.alt",
+      "preview.zoom.label",
+      "preview.zoom.fit",
+      "preview.zoom.percent",
+    ];
+    for (const key of keys) {
+      assert.equal(typeof CATALOGS.en[key], "string", `en missing ${key}`);
+      assert.equal(typeof CATALOGS.pt[key], "string", `pt missing ${key}`);
+      assert.ok(CATALOGS.en[key].trim().length > 0, `en empty ${key}`);
+      assert.ok(CATALOGS.pt[key].trim().length > 0, `pt empty ${key}`);
+    }
+
+    for (const locale of ["en", "pt"] as const) {
+      resetDom();
+      const hit = makeHit("a", 1, 1, { ext: "pdf", snippet: "text" });
+      const { container, unmount } = renderPreview(hit, null, locale);
+      const modeBar = container.querySelector(".preview-mode-bar");
+      assert.ok(modeBar, `mode bar rendered for PDF in ${locale}`);
+      assert.match(
+        modeBar.textContent ?? "",
+        new RegExp(CATALOGS[locale]["preview.mode.page"]),
+      );
+      assert.match(
+        modeBar.textContent ?? "",
+        new RegExp(CATALOGS[locale]["preview.mode.text"]),
       );
       unmount();
     }

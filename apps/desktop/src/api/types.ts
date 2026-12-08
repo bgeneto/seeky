@@ -774,3 +774,13 @@ export type AutostartStatus = {
   enabled: boolean;
   supported: boolean;
 };
+
+/** Bounded surrounding text window returned by `get_preview_context` (SPEC-0002-R63). */
+export type TextContextWindow = {
+  before: string;
+  snippet: string;
+  after: string;
+  leading_truncated: boolean;
+  trailing_truncated: boolean;
+  aligned: boolean;
+};

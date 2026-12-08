@@ -24,6 +24,7 @@ mod log_commands;
 #[cfg(test)]
 mod log_privacy_tests;
 mod logging;
+mod preview;
 mod projections;
 mod sessions;
 mod shortcut;
@@ -781,6 +782,7 @@ pub fn run() {
             set_search_history_enabled,
             get_capabilities,
             get_document,
+            preview::get_preview_context,
             open_document,
             projections::get_index_status,
             projections::set_index_mode,

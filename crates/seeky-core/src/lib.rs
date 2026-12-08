@@ -10,6 +10,7 @@ mod indexing;
 mod infer;
 mod notice;
 mod ocr;
+mod preview;
 mod provider;
 mod provision;
 mod ranking;
@@ -61,6 +62,10 @@ pub use notice::{
 pub use ocr::{
     OcrCapabilityIdentity, OcrFailure, OcrFileOutcome, OcrJobSummary, OcrPageOutcome,
     OcrUnavailableReason,
+};
+pub use preview::{
+    DEFAULT_PREVIEW_CONTEXT_MAX_BYTES, MAX_PREVIEW_CONTEXT_BYTES, MIN_PREVIEW_CONTEXT_BYTES,
+    TextContextWindow,
 };
 pub use provider::{
     Arch, BenchmarkComponentKind, BenchmarkWinner, ComponentBenchmarkResult, ComponentRole,
