@@ -1,11 +1,15 @@
-// Pure Markdown AST & folded highlight tests (SPEC-0014-R120, ADR-0088).
+// Markdown preview pure helpers & DOM tests (SPEC-0014-R120, ADR-0088).
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
+import { createElement } from "react";
+import { waitFor } from "@testing-library/react";
 
 import {
   parseMarkdownBlocks,
   splitFoldedHighlights,
 } from "../../src/preview/markdown.ts";
+import { MarkdownPreview } from "../../src/preview/MarkdownPreview.tsx";
+import { renderLocalized, resetDom } from "../support/render.tsx";
 
 describe("markdown preview pure helpers (SPEC-0014 R120)", () => {
   test("parses GFM tables, task lists, code blocks, and headings", () => {
@@ -117,5 +121,186 @@ describe("markdown preview pure helpers (SPEC-0014 R120)", () => {
       segs.filter((s) => s.highlighted).map((s) => s.text),
       ["Orçamento", "Straße"],
     );
+  });
+});
+
+describe("MarkdownPreview component (SPEC-0014 R120)", () => {
+  afterEach(resetDom);
+
+  // SPEC-0014-R120
+  test("markdown_preview_renders_gfm_tables_task_lists_and_code_blocks_safely", async () => {
+    const content = [
+      "# Project Status",
+      "",
+      "- [x] Indexed",
+      "- [ ] Reviewed",
+      "",
+      "| Metric | Value |",
+      "|:-------|------:|",
+      "| Recall | 98%   |",
+      "",
+      "```ts",
+      "export const ready = true;",
+      "```",
+    ].join("\n");
+
+    const view = renderLocalized(
+      createElement(MarkdownPreview, {
+        docId: "md-1",
+        fetchMarkdown: async () => ({
+          kind: "markdown",
+          content,
+          truncated: false,
+          bytes_read: content.length,
+        }),
+        highlightTerms: [],
+        onSwitchToText: () => undefined,
+        onFailed: () => undefined,
+      }),
+      "en",
+    );
+
+    await waitFor(() => {
+      assert.ok(view.container.querySelector("h1"));
+    });
+    assert.equal(
+      view.container.querySelector("h1")?.textContent,
+      "Project Status",
+    );
+    const checkboxes = view.container.querySelectorAll(
+      'input[type="checkbox"]',
+    );
+    assert.equal(checkboxes.length, 2);
+    assert.equal((checkboxes[0] as HTMLInputElement).checked, true);
+    assert.equal((checkboxes[1] as HTMLInputElement).checked, false);
+    assert.ok(view.container.querySelector("table.preview-md-table"));
+    assert.ok(view.container.querySelector("pre.preview-md-code code"));
+    assert.equal(view.container.querySelector("iframe"), null);
+  });
+
+  // SPEC-0014-R120
+  test("markdown_preview_renders_github_alerts_and_obsidian_callouts", async () => {
+    const content = [
+      "> [!CAUTION]",
+      "> Never bypass the sanitizer.",
+      "",
+      "> [!tip]- Extra Details",
+      "> Collapsed by default.",
+      "",
+      "> [!note]+ Open Summary",
+      "> Expanded by default.",
+    ].join("\n");
+
+    const view = renderLocalized(
+      createElement(MarkdownPreview, {
+        docId: "md-2",
+        fetchMarkdown: async () => ({
+          kind: "markdown",
+          content,
+          truncated: false,
+          bytes_read: content.length,
+        }),
+        highlightTerms: [],
+        onSwitchToText: () => undefined,
+        onFailed: () => undefined,
+      }),
+      "en",
+    );
+
+    await waitFor(() => {
+      assert.ok(
+        view.container.querySelector("aside.preview-md-callout--caution"),
+      );
+    });
+    const details = view.container.querySelectorAll(
+      "details.preview-md-callout",
+    );
+    assert.equal(details.length, 2);
+    assert.equal((details[0] as HTMLDetailsElement).open, false);
+    assert.equal(
+      details[0].querySelector("summary")?.textContent,
+      "Extra Details",
+    );
+    assert.equal((details[1] as HTMLDetailsElement).open, true);
+    assert.equal(
+      details[1].querySelector("summary")?.textContent,
+      "Open Summary",
+    );
+  });
+
+  // SPEC-0014-R120
+  test("markdown_preview_escapes_raw_html_and_blocks_remote_images", async () => {
+    const content = [
+      "<script>window.__pwned = true;</script>",
+      "",
+      "Inline <b>raw</b> html and ![Remote photo](https://evil.example/a.png).",
+    ].join("\n");
+
+    const view = renderLocalized(
+      createElement(MarkdownPreview, {
+        docId: "md-3",
+        fetchMarkdown: async () => ({
+          kind: "markdown",
+          content,
+          truncated: false,
+          bytes_read: content.length,
+        }),
+        highlightTerms: [],
+        onSwitchToText: () => undefined,
+        onFailed: () => undefined,
+      }),
+      "en",
+    );
+
+    await waitFor(() => {
+      assert.ok(view.container.querySelector(".preview-markdown-body"));
+    });
+    assert.equal(view.container.querySelector("script"), null);
+    assert.equal(view.container.querySelector("img"), null);
+    assert.ok(
+      view.container.textContent?.includes(
+        "<script>window.__pwned = true;</script>",
+      ),
+      "raw HTML stays visible as escaped text",
+    );
+    assert.ok(
+      view.container.textContent?.includes("[Image: Remote photo]"),
+      "remote image renders as alt placeholder only",
+    );
+  });
+
+  // SPEC-0014-R120
+  test("markdown_preview_highlights_folded_terms_across_inline_nodes", async () => {
+    const content =
+      "O **Orçamento** anual e o *orcamento* em `orcamento_2026` estão prontos.";
+
+    const view = renderLocalized(
+      createElement(MarkdownPreview, {
+        docId: "md-4",
+        fetchMarkdown: async () => ({
+          kind: "markdown",
+          content,
+          truncated: true,
+          bytes_read: 512 * 1024,
+        }),
+        highlightTerms: ["orcamento"],
+        onSwitchToText: () => undefined,
+        onFailed: () => undefined,
+      }),
+      "en",
+    );
+
+    await waitFor(() => {
+      assert.ok(view.container.querySelector("mark.snippet-hit"));
+    });
+    const marks = Array.from(
+      view.container.querySelectorAll("mark.snippet-hit"),
+    );
+    assert.deepEqual(
+      marks.map((m) => m.textContent),
+      ["Orçamento", "orcamento", "orcamento"],
+    );
+    // Truncated notice appears when source.truncated is true.
+    assert.ok(view.container.querySelector(".preview-source-truncated"));
   });
 });
