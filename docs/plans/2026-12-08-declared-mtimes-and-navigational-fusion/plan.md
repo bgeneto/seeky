@@ -1,0 +1,156 @@
+# Declared-mtime benchmark integrity and Navigational filename fusion weight
+
+- **Status:** draft
+- **Owner:** unassigned
+- **Approved:**
+- **Updated:** 2026-12-08
+- **Branch:** `plan/declared-mtimes-and-navigational-fusion`
+- **Records:** `SPEC-0003` (new R40: `index` refuses an SDC tree whose files do not carry their declared `modified_at`); `ADR-0084` (new; pre-registers the `Navigational` class-weight sweep and, if a candidate passes, supersedes the `ADR-0054` `Navigational` row only); `SPEC-0010` (R42 text names ADR-0084)
+
+## Current state
+
+- **Next:** approval (AGENTS.md §4.3 step 2). After approval, `S1.1`.
+- **Work in progress:** none.
+- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
+- **Notes for the next agent:**
+  - The gitignored `sdc-s` tree and every committed SDC tree carry their mtimes on disk only; git never records them. `python -m sdc_generator stamp-mtimes --output bench/corpora/sdc/<id>` (S1.1) restores them; until S1.1 lands, `tools/sdc-generator/sdc_generator/build.py::materialize_modified_at` is the function to call per `corpus.jsonl` row.
+  - The CI smoke gate (`.github/workflows/smoke-gate.yml`, step "Pin corpus mtimes") deliberately stamps every corpus file to `2020-01-01T00:00:00Z`. Running that step's `find … touch` locally from the repository root rewrites the gitignored `sdc-s` tree too. That is how the local tree lost its dates on 2026-12-05 (directory times show a re-materialization at 01:33 that day).
+  - Never read or tune on `test` (ADR-0047). Every arm config carries an explicit `ranking` object (D9 of the funnel plan): without one, `seeky-bench` evaluates the frozen v1 path.
+  - A ranking-config change changes the engine config snapshot hash, so every arm needs its own `seeky-bench index` data directory (about 2 minutes for `sdc-s` on the dev machine).
+
+## Context and goal
+
+### 1. The benchmark measured date-filtered queries on a corpus with no dates
+
+The engine answers date filters from the filesystem mtime it indexes. The SDC generator stamps each rendered file with its declared `metadata.modified_at` (SPEC-0004, D-0095), and its README warns that a tree copied without mtimes "makes every date-windowed query unanswerable".
+
+On the development machine every file of `sdc-s` (10,000), `sdc-smoke` (200), `sdc-context-dev` (72), and `code-semantic-distill` (35) had the same mtime, `2020-01-01T00:00:00Z`, the instant the smoke-gate workflow pins (checked with `os.stat` against `corpus.jsonl`: 10,000 of 10,000 mismatched). Every benchmark of plan `2026-12-07-search-relevance-funnel-bottlenecks` (ADR-0083) ran on that tree.
+
+Same binary (`main` at `260c52dc`), same shipped default ranking config, same index procedure; only the corpus mtimes differ:
+
+| Set | Pinned mtimes (E0) | Declared mtimes (E1) | Paired Δ nDCG@10 [95% CI] |
+|---|---:|---:|---|
+| `sdc-v3` dev (168) | 70.48 | **80.09** | +9.61 [+5.72, +13.88] |
+| — `mixed_semantic_metadata` (18) | 4.97 | **91.52** | +86.56 [+79.37, +93.14] |
+| — `filename_partial` (11) | 21.74 | 24.47 | +2.73 [−1.32, +8.60] |
+| — `known_item` (39) | 94.68 | 95.42 | +0.74 [+0.00, +1.93] |
+| — every other category | — | — | 0 changed except 2 `cross_language` queries (−0.18) |
+| `sdc-smoke-v1` dev (40) | 60.96 | **70.96** | +10.00 [+2.50, +20.00] |
+| — `mixed_semantic_metadata` (5) | 20.00 | **100.00** | +80.00 |
+
+E0 reproduces the published ADR-0083 `prog-final` result exactly (`70.48`, 0 of 168 queries differ). The published `mixed_semantic_metadata` figure (`4.97`, described in the baseline report as "metadata that no arm here models") is an artifact of the tree, not of the engine: the five queries that scored before were exactly the five whose date window contains 2020-01-01. Ten more queries moved (5 `filename_partial`, 3 `known_item`, 2 `cross_language`); the `Scored` filename channel breaks score ties by `modified DESC` (`crates/seeky-store/src/db.rs`), so any order that rests on a tie depends on the dates.
+
+Nothing in the harness detects this. `seeky-bench index` hashes the manifest and sidecars, never the mtimes, and a later `eval` reads the dates the index stored.
+
+### 2. The Navigational class buries the file the user named
+
+With the dates restored, the per-retriever rankings of `sdc-v3` dev (each retriever alone, same index procedure, document level) show where the 29 `Navigational` queries (11 `filename_partial` + 18 `mixed_semantic_metadata`, real analyzer) lose their target:
+
+| Category (n) | Fused (shipped) | Filename only | Lexical only | Dense only |
+|---|---:|---:|---:|---:|
+| `filename_partial` (11) | 24.47 | **52.60** | 20.04 | 20.07 |
+| `mixed_semantic_metadata` (18) | 91.52 | **98.74** | 67.11 | 89.15 |
+
+In all 11 `filename_partial` queries (each is a complete file name, for example `Supply Agreement — solar energy (cópia idêntica 257).xlsx`), the `Scored` filename channel ranks the named file **first**. Fusion then places it at rank 4–57 (median 19): the named file is a byte copy, so lexical and dense rank it anywhere among dozens of documents with the same body (lexical rank 14–91 or absent, dense rank 28–71 or absent), while other renderings of the same title (`.epub`, `.eml`, `.html`) collect top lexical and dense ranks plus a mid filename rank (in `q-sdc-v1-000406` the fused #1 `.epub` is filename 6, lexical 6, dense 5). The `Navigational` row of ADR-0054 is `filename 1 : lexical 1 : dense 1` with `k = 60`, so a filename rank-1 hit is worth `1/61` while a lexical+dense rank-1 pair is worth `2/61`; RRF's `k` compresses filename ranks 1 and 6 to within 8 % of each other. For `q-sdc-v1-000406`, the named file outranks the top `.epub` only when the filename weight exceeds about 19.
+
+This is the funnel plan's open follow-up ("a future class-scoped `Navigational` weight sweep", `S5.1` report §5). It could not be measured before, because the `Navigational` class is exactly `filename_partial` plus `mixed_semantic_metadata` on `sdc-v3`, and the second half of that class was unmeasurable until §1 is fixed: any `Navigational` weight change judged on the pinned tree would have been blind to the regression risk on content-intent, metadata-filtered queries.
+
+### Goal
+
+1. The harness refuses to index an SDC tree whose files do not carry their declared dates, the tooling restores them in one command, and CI pins the declared dates instead of a constant. A report records the corrected baseline.
+2. A pre-registered sweep of the `Navigational` filename weight, decided on `sdc-v3` dev and confirmed on sets never tuned on; adopted as the progressive default only if every gate below passes.
+
+## Scope and non-scope
+
+- In scope: `tools/sdc-generator` (`stamp-mtimes`), `tools/seeky-bench` (`index` mtime check, test fixtures), `.github/workflows/smoke-gate.yml`, `SPEC-0003` R40; the `Navigational` row of `FusionConfig::default()` (`seeky-core`), `DEFAULT_CONFIG_HASH`, ADR-0084, SPEC-0010 R42 text; benchmark reports; `CHANGELOG.md`.
+- Not in scope:
+  - Any other class row (`Conceptual`, `Identifier`, `Mixed`), RRF `k`, candidate depths, the filename scorer, the analyzer's class rules, the document layer, dedupe, and reranking. The `cross_language` gap (27.44) stays a separate follow-up.
+  - The frozen v1 path (`baseline_config`, SPEC-0010-R1): unchanged, so the SPEC-0002 goldens do not move.
+  - Re-publishing the ADR-0083 reports. Their numbers stay as measured; each gets a dated erratum note that links the corrected baseline (§7 "never hand-edit benchmark numbers").
+  - A per-retriever `k` or score-aware filename fusion (see rejected alternatives): only if the weight sweep fails.
+
+## Approach and rejected alternatives
+
+### Wave 1 — declared mtimes
+
+- `python -m sdc_generator stamp-mtimes --output <tree>`: reads `corpus.jsonl`, stamps each file that exists with `materialize_modified_at` (the same function `build` uses), prints the count; a row whose file is missing is reported, never invented. Standard library only, like the rest of the generator.
+- `seeky-bench index` for an SDC corpus compares, before opening the engine, each indexed root's files (rows of `corpus.jsonl` under the selected root labels) with their declared `modified_at`, in whole seconds with a 2-second tolerance (FAT-class filesystems). Any mismatch fails with `CORPUS_MTIME_MISMATCH: <n> of <m> files …; run python -m sdc_generator stamp-mtimes --output bench/corpora/sdc/<id>`. BEIR datasets have no declared dates and are untouched.
+- The smoke gate stamps both checkouts with the candidate's `stamp-mtimes` instead of `touch -d 2020-01-01`. The declared dates come from the committed `corpus.jsonl`, so baseline and candidate still index identical signatures (the step's original purpose) and the date-filtered smoke queries become answerable.
+- The `seeky-bench` test fixtures that write an SDC tree stamp the `modified_at` they declare.
+
+Rejected: (a) a warning in the run record instead of a failure — the defect was silent for three days and an ADR was decided over it; a warning in a JSON field is the same silence. (b) `seeky-bench index` stamping the tree itself — the harness would mutate its input; the generator owns the tree. (c) Keeping the constant and dropping date filters from the smoke set — it hides a category instead of measuring it.
+
+### Wave 2 — `Navigational` filename weight
+
+One factor: the `Navigational` row's `filename` weight `w`, with `lexical = 1`, `dense = 1`, `k = 60`, and every other knob at the shipped default. RRF order is invariant to a common scale, so this is the ratio that matters.
+
+- **Grid (pre-registered):** `w ∈ {2, 4, 8, 16, 32}` against the shipped `w = 1`. 32 makes the filename channel decide the order with lexical and dense as tie-breakers, the regime the "filename only" column above suggests; 2 is the smallest change.
+- **Tuning set:** `sdc-v3` dev, default configuration (168 queries; 29 `Navigational`).
+- **Confirmation sets, never tuned on:** `sdc-smoke-v1` dev (40; 10 `Navigational`: 5 `filename_partial`, 5 `mixed_semantic_metadata`); the `code_enabled` configuration of `sdc-v3` dev (38 `code_search` queries; 7 `Navigational` through snake_case or camelCase tokens) and `code-semantic-distill-v1` dev (28; 5 `Navigational`, including the content-intent `gerar relatórios mensais e exportar em PDF` and camelCase function names). The code sets are the risk set: they are `Navigational` by token shape, not by intent.
+- **Invariance set:** `sdc-context-dev` (48; 0 `Navigational`) and every non-`Navigational` query of every set above must be byte-identical in metrics, because the change is a class row.
+- **Selection rule:** among arms passing G1–G6, the smallest `w` whose `sdc-v3` dev `Navigational`-subset nDCG@10 is within 1.0 point of the best passing arm. If no arm passes, nothing is adopted; the report says so, and the alternatives below become the next plan.
+
+**Gates** (paired bootstrap, 10,000 resamples, seed `20261208`, against E1 with declared mtimes):
+
+| Gate | Set | Criterion |
+|---|---|---|
+| G1 | `sdc-v3` dev `Navigational` subset (29) | Δ nDCG@10 > 0 with the 95% CI lower bound > 0 |
+| G2 | `sdc-v3` dev, all 168 | Δ macro nDCG@10 ≥ 0; no category drops more than 2.0 points (the funnel plan's Q2 rule) |
+| G3 | every set | 0 non-`Navigational` queries change (any metric) |
+| G4 | `sdc-smoke-v1` dev | Δ macro nDCG@10 ≥ 0; `filename_partial` and `mixed_semantic_metadata` each drop at most 2.0 |
+| G5 | `sdc-v3` `code_enabled` and `code-semantic-distill-v1` | `code_search` Δ nDCG@10 ≥ −2.0 on each set, per-query results reported |
+| G6 | `sdc-s` Hybrid latency, CPU, cold query cache | p95 not worse than E1 by more than 10 % (dev-machine run-to-run noise; the change adds no work, this checks that) |
+
+Small samples: 29, 10, 7, and 5 `Navigational` queries. Per-query results are reported for every `Navigational` query and the numbers are labeled exploratory; the decision is on `dev` only (ADR-0047).
+
+Rejected for now: (a) a separate RRF `k` per retriever (small `k` for filename in `Navigational`) — new config field and fusion code for an effect the weight can show first; (b) pinning an exact-stem filename hit to rank 1 — helps only complete-name queries, adds a rule outside fusion, and bypasses the content check that `mixed_semantic_metadata` needs; (c) ordering non-reranked emissions by `document.score` — measured and rejected by the funnel plan (D18: `sdc-context-dev` −4.88); (d) re-tuning `Conceptual` or `Mixed` rows in the same sweep — confounds the attribution and touches the cross-lingual queries the funnel plan already protected.
+
+## Waves
+
+### Wave 1 — Declared-mtime integrity (no product change)
+
+- [ ] S1.1 `stamp-mtimes`: add `SPEC-0003-R40` (status `Open`, plan link) and the SPEC-0003 0.7 changelog row; implement `python -m sdc_generator stamp-mtimes --output <tree>` and document it in `tools/sdc-generator/README.md` and `bench/corpora/sdc/README.md`. Tests first in `tools/sdc-generator/tests/test_mtime.py`: `test_stamp_mtimes_restores_declared_dates_after_a_pin`, `test_stamp_mtimes_is_idempotent`, `test_stamp_mtimes_reports_missing_files_without_creating_them`.
+- [ ] S1.2 `seeky-bench index` check and fixtures: tests first in `tools/seeky-bench/tests/eval_fixture.rs` — `index_rejects_sdc_tree_without_declared_mtimes` (names the count and the restamp command, creates no data directory content), `index_accepts_sdc_tree_with_declared_mtimes`, `index_does_not_check_mtimes_for_beir_datasets`; the SDC test fixture stamps its declared `modified_at`; flip R40 to `Implemented` with these test names.
+- [ ] S1.3 Smoke gate: replace "Pin corpus mtimes" in `.github/workflows/smoke-gate.yml` with `stamp-mtimes` from the candidate checkout over both trees; record the workflow's reasoning in its comment.
+- [ ] S1.4 Report `docs/benchmarks/results/2026-12-08-declared-mtime-baseline/report.md`: E0 against E1 (tables above, per-category, per-query for changed queries), the per-retriever table, raw JSON and configs; a dated erratum note (text only, no number edited) in the four ADR-0083-era reports that mention `mixed_semantic_metadata`, linking it; `CHANGELOG.md` entry.
+
+**Acceptance:** `seeky-bench index` on a pinned copy of `sdc-smoke` fails with `CORPUS_MTIME_MISMATCH`; after `stamp-mtimes` it indexes; E1 is reproduced from the committed configs.
+**Tests:** the six named tests above; `python -m unittest discover -s tools/sdc-generator/tests`; `cargo test -p seeky-bench`; `python tools/spec-tests/spec_tests.py --check`.
+
+### Wave 2 — `Navigational` filename weight
+
+- [ ] S2.1 ADR-0084 (`Proposed`) with the grid, sets, gates, and selection rule above, copied verbatim; SPEC-0010 R42 text names it as the ADR that pre-registers the `Navigational` row sweep. No code.
+- [ ] S2.2 Run the five arms and E1 under the same binary, mtime-stamped trees, and procedure (`seeky-bench index` + `eval` per set; `perf --stage hybrid --query-cache cold` on `sdc-s` for E1 and the selected arm). Report `docs/benchmarks/results/2026-12-08-navigational-filename-weight/report.md` with every gate, per-category and per-language-slice tables, and per-query results for every `Navigational` query; record the selection in **Decisions**. No default changes in this step.
+- [ ] S2.3 Only if an arm passes: set the `Navigational` row in `FusionConfig::default()` (`crates/seeky-core/src/ranking.rs`) with an ADR-0084 citation; update `DEFAULT_CONFIG_HASH` and `defaults_match_the_spec_initial_values`; test first in `seeky-core` `navigational_class_weights_emphasize_filename` and in `seeky-search` `fuse` tests `navigational_filename_rank_one_outranks_lexical_dense_pair_at_default_weights` (the `q-sdc-v1-000406` rank pattern as a hermetic fixture) and `baseline_config_keeps_equal_navigational_weights`; ADR-0084 decision section filled and sent for delegated acceptance (ADR-0029); `CHANGELOG.md`. If no arm passes: ADR-0084 records "not adopted", status `Accepted` with the evidence, and the plan closes with the alternatives as follow-ups.
+- [ ] S2.4 Full §5 green suite, PR from `plan/declared-mtimes-and-navigational-fusion`, shared index rows (ADR index, spec index, maintainer queue: physical-T1 S2 confirmation) proposed in the PR description.
+
+**Acceptance:** the S2.2 report shows G1–G6 for every arm and the selected arm (or none); if adopted, the shipped default reproduces the selected arm's `sdc-v3` dev result from a fresh index.
+**Tests:** the three named S2.3 tests; `cargo test --workspace`; quality evidence only from `seeky-bench`.
+
+## Affected files and modules
+
+- `tools/sdc-generator/sdc_generator/{cli.py,build.py}`, `tools/sdc-generator/tests/test_mtime.py`, `tools/sdc-generator/README.md`, `bench/corpora/sdc/README.md`.
+- `tools/seeky-bench/src/{corpus.rs,lib.rs}`, `tools/seeky-bench/tests/{eval_fixture.rs,support/sdc.rs}`.
+- `.github/workflows/smoke-gate.yml`.
+- `crates/seeky-core/src/ranking.rs` (`Navigational` row, hash test), `crates/seeky-search/src/fuse.rs` (tests).
+- `docs/specs/SPEC-0003-evaluation-harness.md` (R40, changelog, §6.1), `docs/specs/SPEC-0010-ranking-pipeline.md` (R42 text, changelog), `docs/adr/0084-*.md`, `docs/benchmarks/results/2026-12-08-*`, erratum notes in `docs/benchmarks/results/2026-12-07-{relevance-funnel-baseline,scored-filename,identifier-clause,relevance-funnel-bakeoff}/report.md`, `CHANGELOG.md`.
+- **Public contracts (§4.2):** the `seeky-bench index` CLI gains one failure mode (`CORPUS_MTIME_MISMATCH`) for SDC corpora; callers that index an SDC tree must stamp it first (CI: S1.3; local scripts: the README command). `sdc_generator` gains one subcommand. If S2.3 adopts, the `RankingConfig` default (a persisted-format-adjacent value hashed into run records) changes one row: existing settings files carry no ranking config, so an install sees the new default; committed bench configs carry explicit `ranking` objects and are unaffected; the v1 path is unchanged.
+
+## Risks and rollback
+
+- An agent or script that indexes a pinned or copied SDC tree now fails instead of producing wrong numbers. That is the intent; the error names the one-line fix.
+- The smoke gate's baseline checkout (`main`) has no `stamp-mtimes` until this merges: S1.3 runs the candidate's tool over both trees.
+- A large `w` makes weak partial filename matches outrank strong content matches for queries that are `Navigational` only by token shape. G5 measures exactly that population; the selection rule prefers the smallest sufficient `w`.
+- Rollback: Wave 1 is tooling only (revert the commits; the workflow returns to the constant). Wave 2 is one row of `FusionConfig::default()` (revert S2.3; ADR-0084 is then superseded by a reverting ADR).
+
+## Open questions
+
+| # | Question | Options | Recommendation | Blocks |
+|---|---|---|---|---|
+| 1 | Physical-T1 confirmation of G6 | run on T1 / accept T1-emulated | queue it in `maintainer-queue.md` with the funnel plan's T1 item | nothing (S2.4 queues it) |
+
+## Decisions
+
+## Log
+
+- 2026-12-08 — claude-opus-5-5 — plan written from the E0/E1 and per-retriever measurements in §Context (raw runs on the dev machine; committed with S1.4).
