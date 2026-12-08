@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** Wave 4 — `S3.3` (Conceptual lexical weight sweep `lexical ∈ {0.5, 0.75, 1.0}`, `dense 3.0`, `filename 0.1`, plus unit test `conceptual_class_fusion_promotes_dense_over_single_lexical_noise`). Wave 3 is complete (`S2.1`, `S2.3`, `S2.4` adopting `IdentifierContext::Scored` in D14, and `S2.2` adopting `Identifier: lexical = 2.0, dense = 1.0, filename = 0.1` in D15: `sdc-v3` `prog` `68.72 → 70.48`, `+1.76 [+0.66, +3.08]`, weighted `63.39 → 64.95`, `exact_identifier 100.00` (35/35 Hit@1), Q2 PASS with 0 regressions, confirmation sets `+0.00`).
-- **Work in progress:** none. `S2.2` committed green with report `docs/benchmarks/results/2026-12-07-identifier-weights/report.md`; Wave 3 complete; starting Wave 4 (`S3.3`).
+- **Next:** Wave 4 — `S3.2` (opt-in rerank depth `(documents, max_pairs) ∈ {(10, 10), (15, 15), (20, 20)}` on `rr512` with uncached T1-emulated S6 latency and budget-cut share, plus tests `rerank_depth_moves_documents_and_max_pairs_together` and `rerank_depth_respects_configured_document_limit_and_band_order`). `S3.3` (Conceptual lexical weight sweep) is done and **not adopted (D16)**: `lexical = 0.5` won `sdc-v3` (`70.48 → 71.24`, `cross_language 27.62 → 36.85`) but failed the held-out `sdc-context-dev` confirmation gate (`82.84 → 81.78`, `−1.06 < 0`), so the ADR-0054 Conceptual row (`dense 3.0, lexical 1.0, filename 0.1`) stays unchanged.
+- **Work in progress:** none. `S3.3` committed green (not adopted, D16); starting `S3.2`.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
   - `S1.4` (`docs/benchmarks/results/2026-12-07-relevance-funnel-baseline/report.md` §6, raw JSON in `raw-results/s14/`) is now the B0 (`v1`) and `prog` reference for every Wave 2–5 gate (`sdc-v3` dev `prog` 62.77 / weighted 59.12, `v1` 51.80 / weighted 47.49; `sdc-smoke-v1` `prog` 58.71, `v1` 56.17; `sdc-context-dev` `prog` 82.71, `v1` 59.02; T1-emulated cold Instant p95 10.99 ms, Hybrid p95 144.10 ms, Reranked cold p95 839.37 ms with 21/189 eligible emitted).
@@ -247,7 +247,7 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 ### Wave 4 — Cross-language, opt-in rerank depth, and the ordering arm (`S3.x`)
 
 - [-] S3.1 Benchmark `QueryClass::Mixed` weights and `conceptual_min_terms` — dropped: 1 of 256 dev queries is `Mixed` (D8).
-- [ ] S3.3 Sweep the Conceptual row (`lexical ∈ {0.5, 0.75, 1.0}`, `dense 3.0`, `filename 0.1`), with the no-rerank arm primary. Test first: `conceptual_class_fusion_promotes_dense_over_single_lexical_noise` (`crates/seeky-search/src/fuse.rs`, SPEC-0010-R42). Record the result.
+- [x] S3.3 Sweep the Conceptual row (`lexical ∈ {0.5, 0.75, 1.0}`, `dense 3.0`, `filename 0.1`), with the no-rerank arm primary. Test first: `conceptual_class_fusion_promotes_dense_over_single_lexical_noise` (`crates/seeky-search/src/fuse.rs`, SPEC-0010-R42). Record the result. (Not adopted, D16; ADR-0054 Conceptual row unchanged.)
 - [ ] S3.2 Rerank depth `(documents, max_pairs) ∈ {(10, 10), (15, 15), (20, 20)}` on the rerank-512 arm, with uncached T1-emulated latency and the budget-cut share. Tests first:
   - `rerank_depth_moves_documents_and_max_pairs_together` (`crates/seeky-search/src/rerank.rs`: `20×1` selects 20 pairs only when `max_pairs ≥ 20`; SPEC-0010-R44);
   - `rerank_depth_respects_configured_document_limit_and_band_order` (`crates/seeky-search/tests/pipeline.rs`, SPEC-0010-R49).
@@ -351,6 +351,16 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 | 1 | ADR-0031 §3(a) asked for Stage B on a physical T1 before a scored filename index is adopted. May ADR-0083 adopt defaults on labeled T1-emulated S1/S6 evidence, with physical-T1 confirmation queued in `maintainer-queue.md`? | A: T1-emulated now, physical T1 queued; B: wait for a physical T1 run | A: methodology §4 allows labeled T1-emulated runs until a T1 device exists, and ADR-0081 adopted its S6 default on T2 | `S5.2` adoption only |
 
 ## Decisions
+
+### D16 — Do not adopt `S3.3` Conceptual lexical weight reduction (failed held-out `sdc-context-dev` confirmation gate) (2026-12-07)
+
+- By: antigravity (`S3.3`, [report](../../benchmarks/results/2026-12-07-conceptual-weights/report.md))
+- Evidence (on top of Waves 2–3 winners, vs `S2.2` `Conceptual: dense 3.0, lexical 1.0, filename 0.1`; decided on `dev` only, ADR-0047):
+  - `sdc-v3` dev (`prog` primary): `lexical = 0.5` beat both `1.0` (`70.48 → 71.24`, `+0.76 [+0.10, +1.54]`, weighted `64.95 → 66.45`, `+1.50 [+0.33, +2.67]`, `cross_language 27.62 → 36.85`, `+9.23 [+2.17, +16.00]`, Q2 PASS) and `0.75` (`70.85 → 71.24`, `+0.39 [+0.01, +0.83]`).
+  - Held-out confirmation (`prog` primary) on selected candidate `lexical = 0.5`: `sdc-smoke-v1` `60.96 → 61.20` (`+0.24`), **`sdc-context-dev` `82.84 → 81.78` (`−1.06 [−3.99, +1.68]`)** — fails the pre-registered ADR-0083 tuning-lever confirmation gate (`point estimate ≥ 0 on every confirmation set`).
+  - Per ADR-0047 §5 and ADR-0083 ("Forbidden: tuning on a confirmation set"), we do not back-fit to `0.75` using `sdc-context-dev`.
+- Chosen: do not adopt; keep the ADR-0054 Conceptual row (`dense = 3.0, lexical = 1.0, filename = 0.1`) unchanged.
+- Revert: none needed (ADR-0054 row untouched).
 
 ### D15 — Adopt `Identifier: lexical = 2.0, dense = 1.0, filename = 0.1` as `S2.2` winner (2026-12-07)
 
@@ -508,3 +518,4 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - 2026-12-07 — antigravity — `S2.3`: implemented short-identifier FTS5 phrases (`E-3123` → `"e 3123"`) in `Dropped` and `Scored` modes (keeping `AND` for longer identifiers and keeping `Required` unchanged) with unit test `short_identifier_segments_form_an_fts5_phrase` and real-FTS5 test `single_letter_identifier_phrase_matches_only_the_adjacent_code`.
 - 2026-12-07 — antigravity — `S2.4`: benchmarked `Required` vs `Dropped` vs `Scored` (with `S2.3` short-identifier phrase) on top of `FilenameScoring::Scored` across all three sets and both arms. Both `Dropped` and `Scored` lift `sdc-v3` `prog` `63.93 → 68.72` (`+4.79 [+2.11, +7.89]`, weighted `60.23 → 63.39`), `exact_identifier 84.05 → 92.62` (Hit@1 `25/35 → 28/35`), `known_item 81.73 → 94.68`, `needle_in_haystack 80.81 → 80.81`, `non_latin 66.16 → 100.00`, Q2 PASS (0 regressions), confirmation sets `+0.00`. Exact tie between `Dropped` and `Scored` broken to `IdentifierContext::Scored` per ADR-0083 Decision 4 + D3 (D14). Committed `docs/benchmarks/results/2026-12-07-identifier-clause/report.md`.
 - 2026-12-07 — antigravity — `S2.2`: added end-to-end fake-`VectorIndex` test `identifier_lexical_match_outranks_dense_plus_filename_noise` to `crates/seeky-search/tests/identifier_fusion.rs`, swept `lexical ∈ {2, 3, 4} × filename ∈ {0.1, 0.25, 0.5}` on `sdc-v3` dev, and confirmed `l=2.0, d=1.0, f=0.10` on `sdc-smoke-v1`, `sdc-context-dev`, and `rr512`. Passes the tuning-lever rule (D15): `sdc-v3` `prog` `68.72 → 70.48` (`+1.76 [+0.66, +3.08]`, weighted `63.39 → 64.95`), `exact_identifier 92.62 → 100.00` (35/35 Hit@1), Q2 PASS (0 regressions), confirmation sets `+0.00`. Committed `docs/benchmarks/results/2026-12-07-identifier-weights/report.md`. Wave 3 complete.
+- 2026-12-07 — antigravity — `S3.3`: added unit test `conceptual_class_fusion_promotes_dense_over_single_lexical_noise` to `crates/seeky-search/src/fuse.rs` and swept Conceptual `lexical ∈ {0.5, 0.75, 1.0}` on `sdc-v3` dev. `lexical = 0.5` won `sdc-v3` (`70.48 → 71.24`, `+0.76 [+0.10, +1.54]`, `cross_language 27.62 → 36.85`) and beat `0.75` (`+0.39 [+0.01, +0.83]`), but failed held-out confirmation on `sdc-context-dev` (`82.84 → 81.78`, `−1.06 < 0`). Not adopted (D16; no back-fitting on confirmation sets per ADR-0047 §5); ADR-0054 Conceptual row unchanged. Committed `docs/benchmarks/results/2026-12-07-conceptual-weights/report.md`.
