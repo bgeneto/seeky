@@ -77,7 +77,7 @@ pub enum ImageDecodeError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SupportedFormat {
+pub(crate) enum SupportedFormat {
     Png,
     Jpeg,
     Webp,
@@ -201,7 +201,7 @@ fn exceeds_pixel_cap(width: u32, height: u32, cap: u32) -> bool {
     }
 }
 
-fn sniff_supported(bytes: &[u8]) -> Option<SupportedFormat> {
+pub(crate) fn sniff_supported(bytes: &[u8]) -> Option<SupportedFormat> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some(SupportedFormat::Png);
     }
@@ -228,7 +228,7 @@ fn sniff_unsupported(bytes: &[u8]) -> bool {
 }
 
 /// PNG stores its pixel size in IHDR, before the decoder allocates.
-fn declared_size(format: SupportedFormat, bytes: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn declared_size(format: SupportedFormat, bytes: &[u8]) -> Option<(u32, u32)> {
     if format != SupportedFormat::Png || bytes.len() < 24 || &bytes[12..16] != b"IHDR" {
         return None;
     }
@@ -245,7 +245,7 @@ fn read_u32_be(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_be_bytes(buf))
 }
 
-const fn to_image_format(format: SupportedFormat) -> image::ImageFormat {
+pub(crate) const fn to_image_format(format: SupportedFormat) -> image::ImageFormat {
     match format {
         SupportedFormat::Png => image::ImageFormat::Png,
         SupportedFormat::Jpeg => image::ImageFormat::Jpeg,

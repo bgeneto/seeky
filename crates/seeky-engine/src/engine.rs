@@ -606,6 +606,8 @@ struct Inner {
     /// Harness-supplied OCR pack override (`Engine::set_ocr_pack_for_test`),
     /// checked before `SEEKY_OCR_DIR` (debug only) and `InstalledAssets`.
     ocr_dir: RwLock<Option<PathBuf>>,
+    /// Dedicated single-thread preview worker (SPEC-0002-R64, R65, ADR-0084).
+    preview: crate::preview::PreviewWorker,
 }
 
 /// Bounded process-local LRU of query embeddings (SPEC-0002 §10.5.6).
@@ -2744,6 +2746,7 @@ impl Engine {
             ocr,
             ocr_enabled: AtomicBool::new(ocr_enabled),
             ocr_dir: RwLock::new(None),
+            preview: crate::preview::PreviewWorker::new(),
         });
         let _ = engine_state.set(Arc::downgrade(&inner));
         // Start scheduler lanes only after `engine_state` is bound so the
@@ -5523,6 +5526,27 @@ impl Engine {
         Ok(snapshot.document(id)?)
     }
 
+    /// Bounded text context around one winning passage without decompressing
+    /// the whole document (SPEC-0002-R63, ADR-0084).
+    pub fn preview_text_context(
+        &self,
+        id: &DocId,
+        chunk_id: Option<i64>,
+        snippet_start_utf8: Option<usize>,
+        snippet_end_utf8: Option<usize>,
+        max_bytes: Option<usize>,
+    ) -> Result<Option<seeky_core::TextContextWindow>> {
+        let max_bytes = max_bytes.unwrap_or(seeky_core::DEFAULT_PREVIEW_CONTEXT_MAX_BYTES);
+        let snapshot = self.inner.store.read()?;
+        Ok(snapshot.preview_text_context(
+            id,
+            chunk_id,
+            snippet_start_utf8,
+            snippet_end_utf8,
+            max_bytes,
+        )?)
+    }
+
     /// Immutable SQLite path, for internal callers (`history.rs`) that do not
     /// need a full status snapshot or engine lock.
     pub(crate) fn db_path(&self) -> PathBuf {
@@ -5544,6 +5568,146 @@ impl Engine {
                     .is_ok_and(|metadata| metadata.is_file())
             })
             .then_some(path))
+    }
+
+    fn verified_document_meta(&self, id: &DocId) -> Result<Option<(PathBuf, String)>> {
+        let (path, ext, roots) = {
+            let snapshot = self.inner.store.read()?;
+            let Some((path, ext)) = snapshot.document_file_meta(id)? else {
+                return Ok(None);
+            };
+            (path, ext, snapshot.list_roots()?)
+        };
+        let valid = roots.iter().any(|root| {
+            indexer::local_metadata(Path::new(&root.path), &path)
+                .is_ok_and(|metadata| metadata.is_file())
+        });
+        Ok(valid.then_some((path, ext)))
+    }
+
+    /// Preview capability and page count for one document without reading its
+    /// passages (SPEC-0002-R64, ADR-0084).
+    pub fn preview_info(&self, id: &DocId) -> Result<Option<seeky_core::PreviewInfo>> {
+        let started = Instant::now();
+        let Some((path, ext)) = self.verified_document_meta(id)? else {
+            return Ok(None);
+        };
+        let kind = seeky_extract::preview::preview_kind_for_ext(&ext);
+        let info = match kind {
+            seeky_core::PreviewKind::Text => Some(seeky_core::PreviewInfo { kind, pages: None }),
+            seeky_core::PreviewKind::Image => Some(seeky_core::PreviewInfo {
+                kind,
+                pages: Some(1),
+            }),
+            seeky_core::PreviewKind::Pdf => {
+                let Some(pdfium) = pdfium_library(&self.inner) else {
+                    return Ok(None);
+                };
+                self.inner
+                    .preview
+                    .pdf_page_count(pdfium, path)
+                    .map(|pages| seeky_core::PreviewInfo {
+                        kind,
+                        pages: Some(pages),
+                    })
+            }
+        };
+        tracing::debug!(
+            target: "seeky::preview",
+            kind = ?kind,
+            available = info.is_some(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "preview info resolved"
+        );
+        Ok(info)
+    }
+
+    /// Render one clamped page of a PDF or oriented standalone image for
+    /// preview (SPEC-0002-R65, ADR-0084).
+    pub fn preview_page(
+        &self,
+        id: &DocId,
+        page: u32,
+        max_width: u32,
+    ) -> Result<Option<seeky_core::PreviewPage>> {
+        let started = Instant::now();
+        let clamped_width =
+            max_width.clamp(seeky_core::PREVIEW_MIN_WIDTH, seeky_core::PREVIEW_MAX_WIDTH);
+        let Some((path, ext)) = self.verified_document_meta(id)? else {
+            return Ok(None);
+        };
+        let kind = seeky_extract::preview::preview_kind_for_ext(&ext);
+        let rendered = match kind {
+            seeky_core::PreviewKind::Text => None,
+            seeky_core::PreviewKind::Image => {
+                self.inner
+                    .preview
+                    .render_image(path, clamped_width, seeky_core::PREVIEW_MAX_PIXELS)
+            }
+            seeky_core::PreviewKind::Pdf => {
+                let Some(pdfium) = pdfium_library(&self.inner) else {
+                    return Ok(None);
+                };
+                self.inner.preview.render_pdf_page(
+                    pdfium,
+                    path,
+                    page,
+                    clamped_width,
+                    seeky_core::PREVIEW_MAX_PIXELS,
+                )
+            }
+        };
+        tracing::debug!(
+            target: "seeky::preview",
+            kind = ?kind,
+            requested_page = page,
+            max_width = clamped_width,
+            rendered = rendered.is_some(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "preview page resolved"
+        );
+        Ok(rendered)
+    }
+
+    /// Return normalized `[0.0, 1.0]` top-left highlight rectangles for
+    /// bounded literal/folded `terms` on one clamped PDF page
+    /// (SPEC-0002-R66, ADR-0084).
+    pub fn preview_page_highlights(
+        &self,
+        id: &DocId,
+        page: u32,
+        terms: &[String],
+    ) -> Result<Option<seeky_core::PreviewPageHighlights>> {
+        let started = Instant::now();
+        let Some((path, ext)) = self.verified_document_meta(id)? else {
+            return Ok(None);
+        };
+        if seeky_extract::preview::preview_kind_for_ext(&ext) != seeky_core::PreviewKind::Pdf {
+            return Ok(None);
+        }
+        let Some(pdfium) = pdfium_library(&self.inner) else {
+            return Ok(None);
+        };
+        let bounded_terms: Vec<String> = terms
+            .iter()
+            .take(seeky_core::MAX_HIGHLIGHT_TERMS)
+            .cloned()
+            .collect();
+        let term_count = bounded_terms.len();
+        let highlights = self
+            .inner
+            .preview
+            .pdf_page_highlights(pdfium, path, page, bounded_terms);
+        tracing::debug!(
+            target: "seeky::preview",
+            requested_page = page,
+            term_count,
+            rect_count = highlights.as_ref().map_or(0, |h| h.rects.len()),
+            has_text_layer = highlights.as_ref().is_some_and(|h| h.has_text_layer),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "preview highlights resolved"
+        );
+        Ok(highlights)
     }
 
     pub fn shutdown(self) -> Result<()> {
@@ -5584,6 +5748,7 @@ impl Engine {
         }
         // SPEC-0007-R38: cancel the lanes within the budget, then drain the
         // writer; unfinished jobs stay pending and replay next session.
+        self.inner.preview.shutdown();
         let _ = self.inner.control.shutdown(budget);
         let store = self.inner.store.clone();
         let _ = store.shutdown();

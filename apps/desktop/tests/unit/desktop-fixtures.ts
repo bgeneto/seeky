@@ -304,6 +304,18 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
       if (command === "get_document") {
         return (replies.get(command) ?? null) as T;
       }
+      if (command === "get_preview_context") {
+        return (replies.get(command) ?? null) as T;
+      }
+      if (command === "get_preview_info") {
+        return (replies.get(command) ?? null) as T;
+      }
+      if (command === "get_preview_page") {
+        return (replies.get(command) ?? new Uint8Array(0)) as T;
+      }
+      if (command === "get_preview_page_highlights") {
+        return (replies.get(command) ?? null) as T;
+      }
       if (command === "search_history_enabled") {
         return (replies.get(command) ?? historyEnabled) as T;
       }

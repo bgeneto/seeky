@@ -57,6 +57,10 @@ const COMMAND_INVENTORY = new Set([
   "start_index",
   "cancel_index",
   "get_document",
+  "get_preview_context",
+  "get_preview_info",
+  "get_preview_page",
+  "get_preview_page_highlights",
   "open_document",
   "probe_backend",
   "start_search",
@@ -133,6 +137,10 @@ const METHOD_BY_COMMAND: Record<
   start_index: "startIndex",
   cancel_index: "cancelIndex",
   get_document: "getDocument",
+  get_preview_context: "getPreviewContext",
+  get_preview_info: "getPreviewInfo",
+  get_preview_page: "getPreviewPage",
+  get_preview_page_highlights: "getPreviewPageHighlights",
   probe_backend: "probeBackend",
   open_document: "openDocument",
   reveal_document: "revealDocument",
@@ -190,6 +198,8 @@ const PURE_MODULES = [
   "search/selection.ts",
   "search/filters.ts",
   "search/fileIcons.ts",
+  "preview/adapters.ts",
+  "preview/pages.ts",
   "preview/segments.ts",
   "preview/locator.ts",
   "app/viewModel.ts",
@@ -210,6 +220,7 @@ const COMPONENTS = [
   "search/SearchView.tsx",
   "search/FilterBar.tsx",
   "preview/PreviewPane.tsx",
+  "preview/PreviewPage.tsx",
   "settings/SettingsView.tsx",
   "components/Icon.tsx",
 ];
@@ -483,5 +494,29 @@ describe("pure modules own the computation (SPEC-0014 R54)", () => {
         );
       }
     }
+  });
+
+  test("preview_info_and_page_wrappers_pass_ids_and_decode_bytes", async () => {
+    const fake = fakeDesktopTransport();
+    const api = createDesktopApi(fake.transport);
+    fake.setReply("get_preview_info", { kind: "pdf", pages: 4 });
+    const info = await api.getPreviewInfo?.("doc-42");
+    assert.deepEqual(info, { kind: "pdf", pages: 4 });
+
+    const buf = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
+    fake.setReply("get_preview_page", buf);
+    const bytes = await api.getPreviewPage?.("doc-42", 2, 960);
+    assert.deepEqual(bytes, new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+
+    assert.equal(
+      fake.invocations.some(
+        (c) =>
+          c.command === "get_preview_page" &&
+          c.args?.id === "doc-42" &&
+          c.args?.page === 2 &&
+          c.args?.maxWidth === 960,
+      ),
+      true,
+    );
   });
 });

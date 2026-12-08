@@ -15,6 +15,7 @@ mod generations;
 mod history;
 mod indexer;
 pub mod indexing;
+mod preview;
 mod provider;
 pub mod rerank;
 mod session;
@@ -43,19 +44,22 @@ pub use rerank::{
 pub use seeky_core::{
     Backend, BenchmarkComponentKind, BenchmarkWinner, CandidateDepths, CapabilityFailure,
     CapabilityKind, CapabilityState, ComponentBenchmarkResult, ComponentRole,
-    ComponentRoutingEntry, ComponentStatus, Counts, DeliveryStage, DependencyLicense, DepthReport,
-    DocId, DocumentView, Emission, EngineInfo, EngineStatus, FileSignature, FilterApplication,
-    FilterKind, FilterMode, FilterReport, FilterSupport, FolderFilter, GovernorMode,
-    GovernorStatus, GpuInfo, GpuVendor, HardwareProfile, HitSnippet, IndexHealth, IndexProgress,
-    IndexStatus, IndexSummary, IndexerEvent, IndexerEventReceiver, MeasurementTable,
-    MetadataFilter, ModelIdentity, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProbeCompleteness,
-    ProbeField, ProviderAvailability, ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent,
-    ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState,
-    ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming,
-    RankedOutcome, RankingDiagnostics, RefusalScope, ReindexScope, Root, RootCoverage, RootId,
-    SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
-    SearchSessionOptions, SearchStage, SearchTelemetry, SearchUpdate, SequencedProviderEventSink,
-    SessionId, StageTiming, Supersession, ThirdPartyNotices, Workload,
+    ComponentRoutingEntry, ComponentStatus, Counts, DEFAULT_PREVIEW_CONTEXT_MAX_BYTES,
+    DeliveryStage, DependencyLicense, DepthReport, DocId, DocumentView, Emission, EngineInfo,
+    EngineStatus, FileSignature, FilterApplication, FilterKind, FilterMode, FilterReport,
+    FilterSupport, FolderFilter, GovernorMode, GovernorStatus, GpuInfo, GpuVendor, HardwareProfile,
+    HitSnippet, IndexHealth, IndexProgress, IndexStatus, IndexSummary, IndexerEvent,
+    IndexerEventReceiver, MAX_PREVIEW_CONTEXT_BYTES, MeasurementTable, MetadataFilter,
+    ModelIdentity, NormalizedRect, PREVIEW_MAX_PIXELS, PREVIEW_MAX_WIDTH, PREVIEW_MIN_WIDTH,
+    PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, PreviewInfo, PreviewKind, PreviewPage,
+    PreviewPageHighlights, ProbeCompleteness, ProbeField, ProviderAvailability,
+    ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
+    ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState, ProvisionCapabilities,
+    QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingDiagnostics,
+    RefusalScope, ReindexScope, Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions,
+    SearchOutcome, SearchRequest, SearchResponse, SearchSessionOptions, SearchStage,
+    SearchTelemetry, SearchUpdate, SequencedProviderEventSink, SessionId, StageTiming,
+    Supersession, TextContextWindow, ThirdPartyNotices, Workload,
 };
 pub use seeky_provision::{
     AssetRepair, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, RepairOutcome,

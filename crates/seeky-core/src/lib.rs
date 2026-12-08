@@ -8,8 +8,10 @@ mod evaluation;
 mod extraction;
 mod indexing;
 mod infer;
+mod normalize;
 mod notice;
 mod ocr;
+mod preview;
 mod provider;
 mod provision;
 mod ranking;
@@ -55,12 +57,21 @@ pub use infer::{
     TensorRole, TensorSpec, TextEmbedder, TokenizerErrorKind, TokenizerSpec, VisionEmbedder,
     Workload, indexing_batch_defaults,
 };
+pub use normalize::{
+    MAX_HIGHLIGHT_RECTS, MAX_HIGHLIGHT_TERM_CHARS, MAX_HIGHLIGHT_TERMS, collapse_whitespace,
+    find_folded_term_char_ranges, fold, is_combining_mark, nfc,
+};
 pub use notice::{
     DependencyLicense, NoticeEntry, NoticeKind, THIRD_PARTY_NOTICES_FORMAT, ThirdPartyNotices,
 };
 pub use ocr::{
     OcrCapabilityIdentity, OcrFailure, OcrFileOutcome, OcrJobSummary, OcrPageOutcome,
     OcrUnavailableReason,
+};
+pub use preview::{
+    DEFAULT_PREVIEW_CONTEXT_MAX_BYTES, MAX_PREVIEW_CONTEXT_BYTES, MIN_PREVIEW_CONTEXT_BYTES,
+    NormalizedRect, PREVIEW_MAX_PIXELS, PREVIEW_MAX_WIDTH, PREVIEW_MIN_WIDTH, PreviewInfo,
+    PreviewKind, PreviewPage, PreviewPageHighlights, TextContextWindow,
 };
 pub use provider::{
     Arch, BenchmarkComponentKind, BenchmarkWinner, ComponentBenchmarkResult, ComponentRole,

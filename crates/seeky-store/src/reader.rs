@@ -648,6 +648,31 @@ impl ReadSnapshot {
         self.with(|connection| db::get_document(connection, doc_id))
     }
 
+    /// Bounded text context around one winning passage (SPEC-0002-R63).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn preview_text_context(
+        &self,
+        doc_id: &str,
+        chunk_id: Option<i64>,
+        snippet_start_utf8: Option<usize>,
+        snippet_end_utf8: Option<usize>,
+        max_bytes: usize,
+    ) -> Result<Option<seeky_core::TextContextWindow>> {
+        self.with(|connection| {
+            db::preview_text_context(
+                connection,
+                doc_id,
+                chunk_id,
+                snippet_start_utf8,
+                snippet_end_utf8,
+                max_bytes,
+            )
+        })
+    }
+
     /// Absolute path of one public document ID.
     ///
     /// # Errors
@@ -655,6 +680,16 @@ impl ReadSnapshot {
     /// Typed store errors only.
     pub fn document_path(&self, doc_id: &str) -> Result<Option<std::path::PathBuf>> {
         self.with(|connection| db::document_path(connection, doc_id))
+    }
+
+    /// Lightweight `(path, ext)` lookup for one public document ID without
+    /// decompressing passages (SPEC-0002-R64).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn document_file_meta(&self, doc_id: &str) -> Result<Option<(std::path::PathBuf, String)>> {
+        self.with(|connection| db::document_file_meta(connection, doc_id))
     }
 
     /// One setting value.

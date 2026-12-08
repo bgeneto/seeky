@@ -492,6 +492,26 @@ pub(crate) fn document_path(conn: &Connection, doc_id: &str) -> Result<Option<st
     .map_err(sqlite_to_store_error)
 }
 
+/// Lightweight path + extension lookup for preview metadata without
+/// decompressing passages (SPEC-0002-R64).
+pub(crate) fn document_file_meta(
+    conn: &Connection,
+    doc_id: &str,
+) -> Result<Option<(std::path::PathBuf, String)>> {
+    conn.query_row(
+        "SELECT path, ext FROM files WHERE doc_id = ?1",
+        params![doc_id],
+        |row| {
+            Ok((
+                std::path::PathBuf::from(row.get::<_, String>(0)?),
+                row.get(1)?,
+            ))
+        },
+    )
+    .optional()
+    .map_err(sqlite_to_store_error)
+}
+
 pub(crate) fn last_indexed_at(conn: &Connection) -> Result<Option<i64>> {
     conn.query_row("SELECT MAX(indexed_at) FROM files", [], |row| row.get(0))
         .optional()
@@ -602,6 +622,318 @@ fn reconstruct_document_content(conn: &Connection, file_id: i64) -> Result<Strin
         ));
     }
     Ok(stitch_document(&passages))
+}
+
+/// Project a bounded text context window around a winning passage without
+/// decompressing the entire document (SPEC-0002-R63, ADR-0084).
+pub(crate) fn preview_text_context(
+    conn: &Connection,
+    doc_id: &str,
+    chunk_id: Option<i64>,
+    snippet_start_utf8: Option<usize>,
+    snippet_end_utf8: Option<usize>,
+    max_bytes: usize,
+) -> Result<Option<seeky_core::TextContextWindow>> {
+    let file_id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM files WHERE doc_id = ?1",
+            params![doc_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    let Some(file_id) = file_id else {
+        return Ok(None);
+    };
+
+    let budget = max_bytes.clamp(
+        seeky_core::MIN_PREVIEW_CONTEXT_BYTES,
+        seeky_core::MAX_PREVIEW_CONTEXT_BYTES,
+    );
+
+    if let (Some(cid), Some(start_utf8), Some(end_utf8)) =
+        (chunk_id, snippet_start_utf8, snippet_end_utf8)
+        && start_utf8 <= end_utf8
+    {
+        let target: Option<(i64, i64, i64)> = conn
+            .query_row(
+                "SELECT file_id, chunking_id, ordinal FROM passages WHERE id = ?1",
+                params![cid],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(sqlite_to_store_error)?;
+
+        if let Some((row_file_id, chunking_id, target_ordinal)) = target
+            && row_file_id == file_id
+        {
+            let low = target_ordinal.saturating_sub(1);
+            let high = target_ordinal.saturating_add(1);
+            let mut statement = conn
+                .prepare(
+                    "SELECT ordinal, text_zstd, start_offset, end_offset, source
+                     FROM passages
+                     WHERE file_id = ?1 AND chunking_id = ?2 AND ordinal BETWEEN ?3 AND ?4
+                     ORDER BY ordinal",
+                )
+                .map_err(sqlite_to_store_error)?;
+            let rows = statement
+                .query_map(params![file_id, chunking_id, low, high], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                })
+                .map_err(sqlite_to_store_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sqlite_to_store_error)?;
+
+            let mut passages = Vec::with_capacity(rows.len());
+            for (ordinal, compressed, start, end, source) in rows {
+                passages.push((
+                    ordinal,
+                    crate::codec::decompress_passage(&compressed)?,
+                    start,
+                    end,
+                    source == "extracted",
+                ));
+            }
+
+            if let Some((_, winning_text, _, _, _)) =
+                passages.iter().find(|(ord, ..)| *ord == target_ordinal)
+                && end_utf8 <= winning_text.len()
+                && winning_text.is_char_boundary(start_utf8)
+                && winning_text.is_char_boundary(end_utf8)
+            {
+                let has_earlier: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM passages
+                            WHERE file_id = ?1 AND chunking_id = ?2 AND ordinal < ?3
+                        )",
+                        params![file_id, chunking_id, low],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map_err(sqlite_to_store_error)?
+                    != 0;
+                let has_later: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM passages
+                            WHERE file_id = ?1 AND chunking_id = ?2 AND ordinal > ?3
+                        )",
+                        params![file_id, chunking_id, high],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map_err(sqlite_to_store_error)?
+                    != 0;
+
+                if let Some((stitched, win_start, _win_end)) =
+                    stitch_window(&passages, target_ordinal)
+                {
+                    let abs_start = win_start + start_utf8;
+                    let abs_end = win_start + end_utf8;
+                    let before_full = &stitched[..abs_start];
+                    let snippet = stitched[abs_start..abs_end].to_string();
+                    let after_full = &stitched[abs_end..];
+                    let (before, after, trimmed_left, trimmed_right) =
+                        trim_context_window(before_full, after_full, snippet.len(), budget);
+                    return Ok(Some(seeky_core::TextContextWindow {
+                        before,
+                        snippet,
+                        after,
+                        leading_truncated: has_earlier || trimmed_left,
+                        trailing_truncated: has_later || trimmed_right,
+                        aligned: true,
+                    }));
+                }
+            }
+        }
+    }
+
+    // Fallback: opening 1-2 passages (no full-document decompression).
+    let chunking: Option<i64> = conn
+        .query_row(
+            "SELECT chunking_id FROM generations
+             WHERE channel_id = 'text' AND state = 'active' AND chunking_id IS NOT NULL
+             ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?
+        .flatten();
+    let rows: Vec<(Vec<u8>, i64, i64, String)> = if let Some(chunking) = chunking {
+        let mut statement = conn
+            .prepare(
+                "SELECT text_zstd, start_offset, end_offset, source FROM passages
+                 WHERE file_id = ?1 AND chunking_id = ?2 ORDER BY ordinal LIMIT 3",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(params![file_id, chunking], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    } else {
+        let mut statement = conn
+            .prepare(
+                "SELECT text_zstd, start_offset, end_offset, source FROM passages
+                 WHERE file_id = ?1 ORDER BY ordinal LIMIT 3",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(params![file_id], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    let has_more = rows.len() > 2;
+    let mut passages = Vec::with_capacity(rows.len().min(2));
+    for (compressed, start, end, source) in rows.into_iter().take(2) {
+        passages.push((
+            crate::codec::decompress_passage(&compressed)?,
+            start,
+            end,
+            source == "extracted",
+        ));
+    }
+    let stitched = stitch_document(&passages);
+    let (after, trimmed_right) = trim_right_utf8(&stitched, budget);
+    Ok(Some(seeky_core::TextContextWindow {
+        before: String::new(),
+        snippet: String::new(),
+        after,
+        leading_truncated: false,
+        trailing_truncated: has_more || trimmed_right,
+        aligned: false,
+    }))
+}
+
+fn stitch_window(
+    passages: &[(i64, String, i64, i64, bool)],
+    target_ordinal: i64,
+) -> Option<(String, usize, usize)> {
+    let mut content = String::new();
+    let mut cursor = 0_usize;
+    let mut win_span = None;
+    for (ordinal, text, start, end, extracted) in passages {
+        let is_target = *ordinal == target_ordinal;
+        if text.is_empty() {
+            if is_target {
+                let pos = content.len();
+                win_span = Some((pos, pos));
+            }
+            continue;
+        }
+        let start = usize::try_from((*start).max(0)).unwrap_or(0);
+        let end = usize::try_from((*end).max(0)).unwrap_or(start);
+        if *extracted && start <= cursor && end >= cursor {
+            let skip = cursor.saturating_sub(start).min(text.chars().count());
+            let overlap_bytes = text.char_indices().nth(skip).map_or(text.len(), |(i, _)| i);
+            if is_target {
+                let overlap_prefix = &text[..overlap_bytes];
+                if skip > 0 && content.ends_with(overlap_prefix) {
+                    content.truncate(content.len() - overlap_prefix.len());
+                } else if skip > 0 && !content.is_empty() && !content.ends_with('\n') {
+                    content.push('\n');
+                }
+                let win_start = content.len();
+                content.push_str(text);
+                win_span = Some((win_start, content.len()));
+            } else {
+                content.push_str(&text[overlap_bytes..]);
+            }
+            cursor = cursor
+                .max(end)
+                .max(start.saturating_add(text.chars().count()));
+        } else if *extracted && start >= cursor {
+            if !content.is_empty() {
+                content.push('\n');
+            }
+            let win_start = content.len();
+            content.push_str(text);
+            if is_target {
+                win_span = Some((win_start, content.len()));
+            }
+            cursor = start.saturating_add(text.chars().count()).max(end);
+        } else {
+            if !content.is_empty() && !content.ends_with('\n') {
+                content.push('\n');
+            }
+            let win_start = content.len();
+            content.push_str(text);
+            if is_target {
+                win_span = Some((win_start, content.len()));
+            }
+            cursor = cursor
+                .max(start.saturating_add(text.chars().count()))
+                .max(end);
+        }
+    }
+    win_span.map(|(s, e)| (content, s, e))
+}
+
+fn trim_context_window(
+    before_full: &str,
+    after_full: &str,
+    snippet_bytes: usize,
+    budget: usize,
+) -> (String, String, bool, bool) {
+    let remaining = budget.saturating_sub(snippet_bytes);
+    let half = remaining / 2;
+    let (before_budget, after_budget) = if before_full.len() <= half {
+        (
+            before_full.len(),
+            remaining.saturating_sub(before_full.len()),
+        )
+    } else if after_full.len() <= remaining.saturating_sub(half) {
+        (remaining.saturating_sub(after_full.len()), after_full.len())
+    } else {
+        (half, remaining.saturating_sub(half))
+    };
+    let (before, trimmed_left) = trim_left_utf8(before_full, before_budget);
+    let (after, trimmed_right) = trim_right_utf8(after_full, after_budget);
+    (before, after, trimmed_left, trimmed_right)
+}
+
+fn trim_left_utf8(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_string(), false);
+    }
+    let mut start = text.len().saturating_sub(max_bytes);
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    (text[start..].to_string(), start > 0)
+}
+
+fn trim_right_utf8(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_string(), false);
+    }
+    let mut end = max_bytes.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_string(), end < text.len())
 }
 
 /// Stitch ordered passages into the document preview.
@@ -4404,5 +4736,235 @@ mod tests {
             let cached_sub = table.search(query, 40, Some(&subset));
             assert_eq!(cached_sub, direct_sub, "filtered mismatch for {query:?}");
         }
+    }
+
+    type PassageSeed<'a> = (&'a str, i64, i64, &'a str, Option<&'a [u8]>);
+
+    fn setup_preview_context_db(passages: &[PassageSeed<'_>]) -> (Connection, Vec<i64>) {
+        let mut conn = Connection::open_in_memory().expect("in-memory sqlite");
+        crate::schema::create_latest_schema(&mut conn, &crate::BackendDefaults::default())
+            .expect("apply schema");
+        conn.execute(
+            "INSERT INTO roots (id, path, created_at, watch_enabled)
+             VALUES ('r1', 'C:/docs', 1700000000, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO files (id, doc_id, root_id, rel_path, path, title, ext, size, modified, indexed_at)
+             VALUES (1, 'doc-1', 'r1', 'report.pdf', 'C:/docs/report.pdf', 'Report', 'pdf', 1024, 1700000000, 1700000000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO chunkings (id, chunking_key, recipe)
+             VALUES (1, 'default', '{}')",
+            [],
+        )
+        .unwrap();
+        let chunking_id: i64 = conn
+            .query_row(
+                "SELECT chunking_id FROM generations
+                 WHERE channel_id = 'text' AND state = 'active' AND chunking_id IS NOT NULL
+                 LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(1);
+        let mut ids = Vec::with_capacity(passages.len());
+        for (ordinal, (text, start, end, source, raw_override)) in passages.iter().enumerate() {
+            let compressed = match raw_override {
+                Some(raw) => raw.to_vec(),
+                None => crate::codec::compress_passage(text).expect("compress passage"),
+            };
+            conn.execute(
+                "INSERT INTO passages (file_id, chunking_id, ordinal, text_zstd, start_offset, end_offset, source)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![chunking_id, ordinal as i64, compressed, start, end, source],
+            )
+            .unwrap();
+            ids.push(conn.last_insert_rowid());
+        }
+        (conn, ids)
+    }
+
+    // SPEC-0002-R63
+    #[test]
+    fn preview_text_context_aligns_passage_offsets_in_multi_chunk_documents() {
+        // Chunk 0: "alpha beta gamma " (0..17)
+        // Chunk 1: "gamma delta needle omega " (11..36, overlap "gamma ")
+        // Chunk 2: "omega tail end" (30..44, overlap "omega ")
+        let chunk0 = "alpha beta gamma ";
+        let chunk1 = "gamma delta needle omega ";
+        let chunk2 = "omega tail end";
+        let (conn, ids) = setup_preview_context_db(&[
+            (chunk0, 0, 17, "extracted", None),
+            (chunk1, 11, 36, "extracted", None),
+            (chunk2, 30, 44, "extracted", None),
+        ]);
+        let needle_start = chunk1.find("needle").unwrap();
+        let needle_end = needle_start + "needle".len();
+        let window = super::preview_text_context(
+            &conn,
+            "doc-1",
+            Some(ids[1]),
+            Some(needle_start),
+            Some(needle_end),
+            8_192,
+        )
+        .unwrap()
+        .expect("context window");
+
+        assert!(window.aligned);
+        assert_eq!(window.snippet, "needle");
+        assert_eq!(window.before, "alpha beta gamma delta ");
+        assert_eq!(window.after, " omega tail end");
+        assert!(!window.leading_truncated);
+        assert!(!window.trailing_truncated);
+
+        // Also test when the snippet itself sits inside the overlapped prefix of chunk 1.
+        let overlap_start = chunk1.find("gamma").unwrap();
+        let overlap_end = overlap_start + "gamma".len();
+        let overlap_win = super::preview_text_context(
+            &conn,
+            "doc-1",
+            Some(ids[1]),
+            Some(overlap_start),
+            Some(overlap_end),
+            8_192,
+        )
+        .unwrap()
+        .expect("overlap context");
+        assert!(overlap_win.aligned);
+        assert_eq!(overlap_win.snippet, "gamma");
+        assert_eq!(overlap_win.before, "alpha beta ");
+        assert_eq!(overlap_win.after, " delta needle omega tail end");
+    }
+
+    // SPEC-0002-R63
+    #[test]
+    fn preview_text_context_reads_only_neighbor_passages() {
+        let corrupt = b"not-valid-zstd-payload";
+        let (conn, ids) = setup_preview_context_db(&[
+            ("p0", 0, 2, "extracted", Some(corrupt)),
+            ("p1", 2, 4, "extracted", Some(corrupt)),
+            ("p2", 4, 6, "extracted", Some(corrupt)),
+            ("neighbor prev ", 6, 20, "extracted", None),
+            ("winning target text", 20, 39, "extracted", None),
+            (" neighbor next", 39, 53, "extracted", None),
+            ("p6", 53, 55, "extracted", Some(corrupt)),
+            ("p7", 55, 57, "extracted", Some(corrupt)),
+        ]);
+        // Full document reconstruction must fail on the corrupt distant passages.
+        assert!(super::get_document(&conn, "doc-1").is_err());
+
+        // Projecting around ordinal 4 reads only ordinals 3..=5 and succeeds.
+        let start = "winning target text".find("target").unwrap();
+        let end = start + "target".len();
+        let window = super::preview_text_context(
+            &conn,
+            "doc-1",
+            Some(ids[4]),
+            Some(start),
+            Some(end),
+            8_192,
+        )
+        .unwrap()
+        .expect("neighbor context");
+        assert!(window.aligned);
+        assert_eq!(window.snippet, "target");
+        assert!(window.leading_truncated, "passages exist before ordinal 3");
+        assert!(window.trailing_truncated, "passages exist after ordinal 5");
+        assert_eq!(window.before, "neighbor prev winning ");
+        assert_eq!(window.after, " text neighbor next");
+    }
+
+    // SPEC-0002-R63
+    #[test]
+    fn preview_text_context_handles_ocr_accents_and_astral_characters() {
+        let prefix = "😀".repeat(80); // 320 UTF-8 bytes of 4-byte astral chars
+        let ocr_prev = format!("{prefix} ação prévia");
+        let ocr_win = "Relatório de manutenção 😀 crítico";
+        let ocr_next = format!("continuação {}", "🎉".repeat(80));
+        let (conn, ids) = setup_preview_context_db(&[
+            (&ocr_prev, 0, 0, "ocr", None),
+            (ocr_win, 0, 0, "ocr", None),
+            (&ocr_next, 0, 0, "ocr", None),
+        ]);
+        let start = ocr_win.find("manutenção").unwrap();
+        let end = start + "manutenção".len();
+        let window =
+            super::preview_text_context(&conn, "doc-1", Some(ids[1]), Some(start), Some(end), 256)
+                .unwrap()
+                .expect("bounded astral window");
+
+        assert!(window.aligned);
+        assert_eq!(window.snippet, "manutenção");
+        assert!(window.leading_truncated);
+        assert!(window.trailing_truncated);
+        assert!(
+            window.before.len() + window.snippet.len() + window.after.len() <= 256,
+            "total bytes must stay within max_bytes"
+        );
+        assert!(window.before.ends_with("Relatório de "));
+        assert!(window.after.starts_with(" 😀 crítico"));
+    }
+
+    // SPEC-0002-R63
+    #[test]
+    fn preview_text_context_falls_back_when_chunk_or_offsets_are_invalid() {
+        let (conn, ids) = setup_preview_context_db(&[
+            ("first passage opening", 0, 21, "extracted", None),
+            (" second passage body", 21, 41, "extracted", None),
+            (
+                " third passage never read",
+                41,
+                66,
+                "extracted",
+                Some(b"corrupt"),
+            ),
+        ]);
+
+        // Missing chunk_id -> opening 1-2 passages, aligned: false.
+        let missing = super::preview_text_context(&conn, "doc-1", None, None, None, 8_192)
+            .unwrap()
+            .expect("fallback");
+        assert!(!missing.aligned);
+        assert_eq!(missing.before, "");
+        assert_eq!(missing.snippet, "");
+        assert_eq!(missing.after, "first passage opening second passage body");
+        assert!(missing.trailing_truncated);
+
+        // Stale/wrong chunk_id -> fallback.
+        let stale =
+            super::preview_text_context(&conn, "doc-1", Some(999_999), Some(0), Some(3), 8_192)
+                .unwrap()
+                .expect("stale fallback");
+        assert!(!stale.aligned);
+        assert_eq!(stale.snippet, "");
+
+        // Out-of-range offsets -> fallback.
+        let oob =
+            super::preview_text_context(&conn, "doc-1", Some(ids[0]), Some(0), Some(999), 8_192)
+                .unwrap()
+                .expect("oob fallback");
+        assert!(!oob.aligned);
+        assert_eq!(oob.snippet, "");
+
+        // Non-char-boundary offsets (inside 'ç' in a multi-byte passage) -> fallback.
+        let (conn2, ids2) = setup_preview_context_db(&[("ação", 0, 4, "extracted", None)]);
+        let mid_char =
+            super::preview_text_context(&conn2, "doc-1", Some(ids2[0]), Some(2), Some(4), 8_192)
+                .unwrap()
+                .expect("boundary fallback");
+        assert!(!mid_char.aligned);
+        assert_eq!(mid_char.snippet, "");
+
+        // Unknown doc_id -> None.
+        assert!(
+            super::preview_text_context(&conn, "missing-doc", None, None, None, 8_192)
+                .unwrap()
+                .is_none()
+        );
     }
 }

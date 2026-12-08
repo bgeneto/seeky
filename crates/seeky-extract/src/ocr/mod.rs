@@ -7,7 +7,7 @@
 //! in this crate because this slice cannot edit `seeky-core`.
 
 mod guard;
-mod image;
+pub(crate) mod image;
 mod pdfium;
 mod raster;
 mod relevance;

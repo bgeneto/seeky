@@ -25,6 +25,8 @@ import type {
   IndexStatusView,
   CapabilitiesProjection,
   MetadataFilter,
+  PreviewInfo,
+  PreviewPageHighlights,
   ProviderBenchmarkReport,
   ProviderDiagnostics,
   ProviderPolicyView,
@@ -37,6 +39,7 @@ import type {
   SessionId,
   SessionMessage,
   StartSearchRequest,
+  TextContextWindow,
   ThirdPartyNotices,
 } from "./types.ts";
 import { capabilitiesOf, packsOf, sessionFailureCause } from "./types.ts";
@@ -88,6 +91,10 @@ export const COMMANDS = {
   startIndex: "start_index",
   cancelIndex: "cancel_index",
   getDocument: "get_document",
+  getPreviewContext: "get_preview_context",
+  getPreviewInfo: "get_preview_info",
+  getPreviewPage: "get_preview_page",
+  getPreviewPageHighlights: "get_preview_page_highlights",
   probeBackend: "probe_backend",
   openDocument: "open_document",
   revealDocument: "reveal_document",
@@ -372,6 +379,24 @@ export interface DesktopApi
   startIndex(path: string): Promise<IndexSummary>;
   cancelIndex(): Promise<void>;
   getDocument(id: string): Promise<DocumentView | null>;
+  getPreviewContext?(
+    id: string,
+    chunkId: number | null,
+    snippetStartUtf8: number | null,
+    snippetEndUtf8: number | null,
+    maxBytes?: number,
+  ): Promise<TextContextWindow | null>;
+  getPreviewInfo?(id: string): Promise<PreviewInfo | null>;
+  getPreviewPage?(
+    id: string,
+    page: number,
+    maxWidth: number,
+  ): Promise<Uint8Array>;
+  getPreviewPageHighlights?(
+    id: string,
+    page: number,
+    terms: string[],
+  ): Promise<PreviewPageHighlights | null>;
   probeBackend(backend: string): Promise<ProbeResult>;
   /**
    * The preview's primary action (R52): the shell opens an allowlisted
@@ -512,6 +537,48 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       return transport.invoke<DocumentView | null>(COMMANDS.getDocument, {
         id,
       });
+    },
+    async getPreviewContext(
+      id,
+      chunkId,
+      snippetStartUtf8,
+      snippetEndUtf8,
+      maxBytes,
+    ) {
+      const reply = await transport.invoke<TextContextWindow | null>(
+        COMMANDS.getPreviewContext,
+        {
+          id,
+          chunkId,
+          snippetStartUtf8,
+          snippetEndUtf8,
+          maxBytes: maxBytes ?? null,
+        },
+      );
+      return reply ?? null;
+    },
+    async getPreviewInfo(id) {
+      const reply = await transport.invoke<PreviewInfo | null>(
+        COMMANDS.getPreviewInfo,
+        { id },
+      );
+      return reply ?? null;
+    },
+    async getPreviewPage(id, page, maxWidth) {
+      const reply = await transport.invoke<ArrayBuffer | Uint8Array | null>(
+        COMMANDS.getPreviewPage,
+        { id, page, maxWidth },
+      );
+      if (reply instanceof Uint8Array) return reply;
+      if (reply instanceof ArrayBuffer) return new Uint8Array(reply);
+      return new Uint8Array(0);
+    },
+    async getPreviewPageHighlights(id, page, terms) {
+      const reply = await transport.invoke<PreviewPageHighlights | null>(
+        COMMANDS.getPreviewPageHighlights,
+        { id, page, terms },
+      );
+      return reply ?? null;
     },
     async probeBackend(backend) {
       return transport.invoke<ProbeResult>(COMMANDS.probeBackend, { backend });
