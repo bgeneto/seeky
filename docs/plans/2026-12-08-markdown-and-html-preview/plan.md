@@ -1,7 +1,7 @@
 # Markdown and HTML Visual Preview with Highlights
 
-- **Status:** approved
-- **Owner:** unassigned
+- **Status:** in progress
+- **Owner:** antigravity-preview
 - **Approved:** maintainer (2026-12-08)
 - **Updated:** 2026-12-08
 - **Branch:** `plan/2026-12-08-markdown-and-html-preview`
@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** start `S1.1` (write ADR-0088 amending ADR-0084 and amend SPEC-0002 / SPEC-0014) on branch `plan/2026-12-08-markdown-and-html-preview`.
+- **Next:** start `S2.1` (extend `PreviewKind` with `Markdown`/`Html`, add `PreviewSource`/`PreviewHtml` DTOs in `crates/seeky-core/src/preview.rs`, and update `Engine::preview_info` to classify `md`/`markdown` and `html`/`htm`).
 - **Work in progress:** none.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
+- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check; python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
   - Builds directly on the preview architecture from `2026-12-06-preview-rendering-and-highlights` (ADR-0084).
   - Depends cleanly on, and benefits from, `2026-12-08-text-encoding-detection-and-backfill` (so legacy Latin-1 `.html` / `.md` files decode cleanly before previewing), though the backend preview reader calls `seeky_extract::read::decode` directly and automatically inherits the upgrade once merged.
@@ -97,7 +97,7 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 
 ### Wave 1 — ADR-0088 and spec amendments
 
-- [ ] S1.1 Write ADR-0088 amending ADR-0084 (authorizing `marked` MIT, `PreviewKind::Markdown`/`Html`, bounded `get_preview_source` / `get_preview_html` IPC, and `frame-src blob:` in `tauri.conf.json`); amend `SPEC-0002` (R64, R67) and `SPEC-0014` (R114, R117, R119, R120–R122).
+- [x] S1.1 Write ADR-0088 amending ADR-0084 (authorizing `marked` MIT, `PreviewKind::Markdown`/`Html`, bounded `get_preview_source` / `get_preview_html` IPC, and `frame-src blob:` in `tauri.conf.json`); amend `SPEC-0002` (R64, R67) and `SPEC-0014` (R114, R117, R119, R120–R122).
 
 **Acceptance:** ADR-0088 accepted; indexes updated; `python tools/plan-status/plan_status.py --check` passes.
 **Tests:** `python tools/spec-tests/spec_tests.py --check` (requirements stay Draft/Planned until implemented).
@@ -200,3 +200,4 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 
 - 2026-12-08 — antigravity — plan drafted with maintainer agreement on `marked` (GFM + GitHub Alerts + Obsidian Callouts) and HTML `<iframe sandbox="">` with sanitization and `Blob URL #seeky-first-hit`.
 - 2026-12-08 — maintainer — plan approved (including `marked` MIT and D1 zero-dependency HTML sanitizer); ready for implementation on `plan/2026-12-08-markdown-and-html-preview`.
+- 2026-12-08 — antigravity-preview — S1.1: wrote ADR-0088 amending ADR-0084, amended SPEC-0002 (v0.16, R64/R67) and SPEC-0014 (v0.27, R114/R117/R119/R120–R122), and updated ADR/spec indexes.
