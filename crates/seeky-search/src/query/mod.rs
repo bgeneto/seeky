@@ -19,7 +19,7 @@ pub mod normalize;
 pub mod route;
 
 use crate::RankingError;
-use seeky_core::{QueryAnalysis, QueryConfig, QueryRule};
+use seeky_core::{IdentifierContext, QueryAnalysis, QueryConfig, QueryRule};
 
 pub use filters::{FilterInput, ParsedFilters, QueryRoot, Segment, parse, parse_lenient, scan};
 pub use route::{Route, route};
@@ -247,8 +247,26 @@ pub fn lexical_query(keys: &[String]) -> Option<String> {
 /// The emphasis the router records ([`Route`]) stays diagnostics data; this
 /// query rule is the lexical half of the same §5.2 emphasis and changes no
 /// fusion default (R42).
+/// The lexical backend query of one analyzed pass using the as-built
+/// [`IdentifierContext::Required`] mode (R13, R15).
+#[cfg(test)]
 #[must_use]
 pub fn lexical_query_for(analysis: &QueryAnalysis) -> Option<String> {
+    lexical_query_for_mode(analysis, IdentifierContext::Required)
+}
+
+/// The lexical backend query of one analyzed pass under the configured
+/// [`IdentifierContext`] mode (R13, R15, R70).
+///
+/// - [`IdentifierContext::Required`] keeps the as-built
+///   `({optional}) AND ({exact})` clause (`baseline_config`, v1 freeze).
+/// - [`IdentifierContext::Dropped`] keeps only the identifier group(s) so
+///   surrounding label words never filter out an exact identifier hit.
+/// - [`IdentifierContext::Scored`] emits `({exact}) AND ({optional} OR {exact})`
+///   so surrounding context words add BM25 mass when present without excluding
+///   documents that carry only the identifier (or label it with another word).
+#[must_use]
+pub fn lexical_query_for_mode(analysis: &QueryAnalysis, mode: IdentifierContext) -> Option<String> {
     let groups = identifier_groups(analysis);
     if groups.is_empty() {
         return lexical_query(&analysis.lexical_keys);
@@ -264,15 +282,24 @@ pub fn lexical_query_for(analysis: &QueryAnalysis) -> Option<String> {
             .collect::<Vec<_>>()
             .join(" OR ")
     };
+    if matches!(mode, IdentifierContext::Dropped) {
+        return Some(exact);
+    }
     let optional: Vec<String> = analysis
         .lexical_keys
         .iter()
         .filter(|key| !groups.iter().flatten().any(|term| term == *key))
         .cloned()
         .collect();
-    match lexical_query(&optional) {
-        Some(optional) => Some(format!("({optional}) AND ({exact})")),
-        None => Some(exact),
+    match (mode, lexical_query(&optional)) {
+        (IdentifierContext::Required, Some(optional)) => {
+            Some(format!("({optional}) AND ({exact})"))
+        }
+        (IdentifierContext::Scored, Some(optional)) => {
+            Some(format!("({exact}) AND ({optional} OR {exact})"))
+        }
+        (_, None) => Some(exact),
+        (IdentifierContext::Dropped, _) => unreachable!(),
     }
 }
 
@@ -455,6 +482,52 @@ mod tests {
         assert_eq!(
             lexical_query_for(&analysis),
             Some("(\"ou\"*) AND ((\"inv20240017\") OR (\"inv20240018\"))".to_string())
+        );
+    }
+
+    #[test]
+    fn identifier_query_with_unmatched_context_word_keeps_exact_identifier_match() {
+        // SPEC-0010-R15, R70: in `Dropped` and `Scored`, a foreign or unmatched
+        // context word never filters out an exact identifier match, while
+        // `Required` keeps the as-built conjunction unchanged.
+        let analysis = analyze(
+            "αριθμός FR-2024-1242",
+            &QueryConfig::default(),
+            &empty_environment(),
+        );
+        assert_eq!(analysis.identifiers, vec!["FR-2024-1242".to_string()]);
+        assert_eq!(
+            lexical_query_for_mode(&analysis, IdentifierContext::Required),
+            Some("(\"αριθμός\"*) AND (\"fr\" AND \"2024\" AND \"1242\")".to_string())
+        );
+        assert_eq!(
+            lexical_query_for_mode(&analysis, IdentifierContext::Dropped),
+            Some("\"fr\" AND \"2024\" AND \"1242\"".to_string())
+        );
+        assert_eq!(
+            lexical_query_for_mode(&analysis, IdentifierContext::Scored),
+            Some(
+                "(\"fr\" AND \"2024\" AND \"1242\") AND (\"αριθμός\"* OR \"fr\" AND \"2024\" AND \"1242\")"
+                    .to_string()
+            )
+        );
+
+        // Two identifiers stay alternatives in all three modes.
+        let multi = analyze(
+            "Nummer INV20240017 INV20240018",
+            &QueryConfig::default(),
+            &empty_environment(),
+        );
+        assert_eq!(
+            lexical_query_for_mode(&multi, IdentifierContext::Dropped),
+            Some("(\"inv20240017\") OR (\"inv20240018\")".to_string())
+        );
+        assert_eq!(
+            lexical_query_for_mode(&multi, IdentifierContext::Scored),
+            Some(
+                "((\"inv20240017\") OR (\"inv20240018\")) AND (\"nummer\"* OR (\"inv20240017\") OR (\"inv20240018\"))"
+                    .to_string()
+            )
         );
     }
 

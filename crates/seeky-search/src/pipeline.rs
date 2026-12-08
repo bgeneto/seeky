@@ -364,6 +364,7 @@ fn run_layered(
             hydration: params.hydration,
             length: &ranking.length,
             filename_scoring: ranking.filename_scoring,
+            identifier_context: ranking.query.identifier_context,
             unit_filter,
         },
         cancel,

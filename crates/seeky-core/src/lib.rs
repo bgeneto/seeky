@@ -82,12 +82,12 @@ pub use provision::{
 pub use ranking::{
     ClassWeights, DateLocale, DedupeConfig, DedupeReport, DegradeReason, DiversityConfig,
     DocumentConfig, DocumentSignals, DocumentWeights, Emission, FilterFragment, FusionConfig,
-    FusionKind, FusionWeights, LengthBucket, LengthConfig, MaxStage, QueryAnalysis, QueryClass,
-    QueryClassRules, QueryConfig, QueryRule, RANKING_CONFIG_VERSION, RERANK_PAIR_FLOOR, RankedHit,
-    RankedOutcome, RankingCandidateDepths, RankingConfig, RankingConfigError, RankingDiagnostics,
-    RankingEvent, RankingStage, RerankConfig, RerankOutcome, RetrieverEmphasis, RetrieverRank,
-    S6_RERANK_BUDGET_MS, SimilarityFallback, SkipReason, SnippetConfig, StageBudget, StageEvent,
-    StageSwitch, sha256_hex_bytes,
+    FusionKind, FusionWeights, IdentifierContext, LengthBucket, LengthConfig, MaxStage,
+    QueryAnalysis, QueryClass, QueryClassRules, QueryConfig, QueryRule, RANKING_CONFIG_VERSION,
+    RERANK_PAIR_FLOOR, RankedHit, RankedOutcome, RankingCandidateDepths, RankingConfig,
+    RankingConfigError, RankingDiagnostics, RankingEvent, RankingStage, RerankConfig,
+    RerankOutcome, RetrieverEmphasis, RetrieverRank, S6_RERANK_BUDGET_MS, SimilarityFallback,
+    SkipReason, SnippetConfig, StageBudget, StageEvent, StageSwitch, sha256_hex_bytes,
 };
 pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;

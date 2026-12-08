@@ -103,6 +103,8 @@ pub struct RetrievalRequest<'a> {
     pub length: &'a LengthConfig,
     /// Scoring mode forwarded to the filename backend (SPEC-0006-R23, R57).
     pub filename_scoring: seeky_core::FilenameScoring,
+    /// Identifier lexical clause mode (SPEC-0010-R70).
+    pub identifier_context: seeky_core::IdentifierContext,
     /// Unit restriction derived from the request filter.
     pub unit_filter: seeky_core::UnitFilter<'a>,
 }
@@ -133,6 +135,7 @@ pub fn retrieve(
     let lexical_depth = request.depths.lexical;
     let filename_depth = request.depths.filename;
     let filename_scoring = request.filename_scoring;
+    let identifier_context = request.identifier_context;
     let both_enabled = lexical_depth > 0
         && lexical_index.is_some()
         && filename_depth > 0
@@ -143,7 +146,14 @@ pub fn retrieve(
         std::thread::scope(|scope| {
             let lexical_thread = scope.spawn(|| {
                 timed(|| {
-                    lexical::retrieve(lexical_index, analysis, lexical_depth, unit_filter, length)
+                    lexical::retrieve(
+                        lexical_index,
+                        analysis,
+                        lexical_depth,
+                        identifier_context,
+                        unit_filter,
+                        length,
+                    )
                 })
             });
             let filename_thread = scope.spawn(|| {
@@ -164,7 +174,14 @@ pub fn retrieve(
         // latency, so the enabled one runs here.
         (
             timed(|| {
-                lexical::retrieve(lexical_index, analysis, lexical_depth, unit_filter, length)
+                lexical::retrieve(
+                    lexical_index,
+                    analysis,
+                    lexical_depth,
+                    identifier_context,
+                    unit_filter,
+                    length,
+                )
             }),
             timed(|| {
                 filename::search(
@@ -532,6 +549,7 @@ mod tests {
             hydration: &hydration,
             length: &length,
             filename_scoring: seeky_core::FilenameScoring::Substring,
+            identifier_context: seeky_core::IdentifierContext::Required,
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");
@@ -612,6 +630,7 @@ mod tests {
             hydration: &hydration,
             length: &length,
             filename_scoring: seeky_core::FilenameScoring::Substring,
+            identifier_context: seeky_core::IdentifierContext::Required,
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");
@@ -802,6 +821,7 @@ mod tests {
             Some(&reference_lexical),
             &analysis,
             depths.lexical,
+            seeky_core::IdentifierContext::Required,
             UnitFilter::All,
             &length,
         )
@@ -839,6 +859,7 @@ mod tests {
             hydration: &hydration,
             length: &length,
             filename_scoring: seeky_core::FilenameScoring::Substring,
+            identifier_context: seeky_core::IdentifierContext::Required,
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");

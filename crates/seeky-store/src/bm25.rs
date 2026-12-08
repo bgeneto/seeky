@@ -93,17 +93,27 @@ pub(crate) fn terms(expression: &str) -> Option<Vec<Term>> {
     if terms.is_empty() { None } else { Some(terms) }
 }
 
-/// Prune high-document-frequency terms from a pure unquoted `OR` expression.
+/// Prune high-document-frequency terms from an eligible lexical expression.
 ///
-/// ADR-0070 / SPEC-0010-R63: only a flat list of at least two quoted terms is
-/// eligible; a prefix term is pruned only while its folded text has at most four
-/// characters, so a content prefix such as `"contract"*` is always kept. If
-/// every term would be pruned, the original query is returned unchanged: search
-/// never turns into an empty constraint.
+/// ADR-0070 / SPEC-0010-R63:
+/// - A flat list of at least two quoted single terms (`"t"* OR "t2"*`) is
+///   eligible; a prefix term is pruned only while its folded text has at most
+///   four characters, so a content prefix such as `"contract"*` is always kept.
+///   If every term would be pruned, the original query is returned unchanged so
+///   search never turns into an empty constraint.
+/// - A `Scored` identifier clause `({exact}) AND ({optional} OR {exact})`
+///   (SPEC-0010-R70, ADR-0083) prunes its `{optional}` group using the same
+///   per-term rule before composition; if every optional term is high-DF, the
+///   expression collapses to `{exact}`, which stays non-empty and required.
+/// - Every other expression (phrases, `Required` `({opt}) AND ({exact})`,
+///   `NOT`, `NEAR`, column filters) is returned byte-identical.
 pub(crate) fn prune_high_df_or_query<'a>(
     query: &'a str,
     high_df: &HashSet<String>,
 ) -> PrunedQuery<'a> {
+    if let Some(pruned) = prune_scored_identifier_context(query, high_df) {
+        return pruned;
+    }
     let borrowed = PrunedQuery {
         text: Cow::Borrowed(query),
         pruned_terms: 0,
@@ -121,9 +131,7 @@ pub(crate) fn prune_high_df_or_query<'a>(
         let Some(term) = parse_part(part) else {
             return borrowed;
         };
-        let short_prefix = term.prefix && term.text.chars().count() <= 4;
-        let prunable = high_df.contains(&term.text) && (!term.prefix || short_prefix);
-        if prunable {
+        if is_prunable_high_df(&term, high_df) {
             pruned_terms = pruned_terms.saturating_add(1);
         } else {
             kept.push(part);
@@ -136,6 +144,55 @@ pub(crate) fn prune_high_df_or_query<'a>(
         text: Cow::Owned(kept.join(" OR ")),
         pruned_terms,
     }
+}
+
+fn is_prunable_high_df(term: &Term, high_df: &HashSet<String>) -> bool {
+    let short_prefix = term.prefix && term.text.chars().count() <= 4;
+    high_df.contains(&term.text) && (!term.prefix || short_prefix)
+}
+
+/// Prune high-DF terms from the optional context group of a `Scored` identifier
+/// clause `({exact}) AND ({optional} OR {exact})` (SPEC-0010-R70).
+///
+/// Returns `None` when `query` is not in the `Scored` identifier form.
+fn prune_scored_identifier_context<'a>(
+    query: &'a str,
+    high_df: &HashSet<String>,
+) -> Option<PrunedQuery<'a>> {
+    let inner = query.strip_prefix('(')?.strip_suffix(')')?;
+    let (exact, rhs) = inner.split_once(") AND (")?;
+    if exact.is_empty() {
+        return None;
+    }
+    let optional = rhs.strip_suffix(exact)?.strip_suffix(" OR ")?;
+    if optional.is_empty() {
+        return None;
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut pruned_terms = 0_usize;
+    for part in optional.split(" OR ") {
+        let term = parse_part(part)?;
+        if is_prunable_high_df(&term, high_df) {
+            pruned_terms = pruned_terms.saturating_add(1);
+        } else {
+            kept.push(part);
+        }
+    }
+    if pruned_terms == 0 {
+        return Some(PrunedQuery {
+            text: Cow::Borrowed(query),
+            pruned_terms: 0,
+        });
+    }
+    let rewritten = if kept.is_empty() {
+        exact.to_string()
+    } else {
+        format!("({exact}) AND ({} OR {exact})", kept.join(" OR "))
+    };
+    Some(PrunedQuery {
+        text: Cow::Owned(rewritten),
+        pruned_terms,
+    })
 }
 
 /// Fold one token the way FTS5's `unicode61 remove_diacritics 2` does for the
@@ -404,6 +461,51 @@ mod tests {
         let pruned = prune_high_df_or_query("\"the\"* OR \"x\"*", &high_df);
         assert_eq!(pruned.text, "\"x\"*");
         assert_eq!(pruned.pruned_terms, 1);
+    }
+
+    #[test]
+    fn high_df_pruning_prunes_scored_identifier_optional_group_only() {
+        // SPEC-0010-R70: in `Scored` mode `({exact}) AND ({optional} OR {exact})`,
+        // high-DF short terms in `{optional}` are pruned without touching `{exact}`
+        // or the `Required` form.
+        let high_df = high_df(&["de", "o", "the", "contrato"]);
+
+        // Mixed optional context: prunes "de"* and "the"*, keeps "contrato"* and "fatura"*.
+        let scored = "(\"fr\" AND \"2024\" AND \"1242\") AND (\"de\"* OR \"fatura\"* OR \"the\"* OR \"contrato\"* OR \"fr\" AND \"2024\" AND \"1242\")";
+        let pruned = prune_high_df_or_query(scored, &high_df);
+        assert_eq!(
+            pruned.text,
+            "(\"fr\" AND \"2024\" AND \"1242\") AND (\"fatura\"* OR \"contrato\"* OR \"fr\" AND \"2024\" AND \"1242\")"
+        );
+        assert_eq!(pruned.pruned_terms, 2);
+
+        // When every optional term is high-DF, the expression collapses to `{exact}`.
+        let all_high_df = "(\"inv2024\") AND (\"de\"* OR \"o\"* OR \"inv2024\")";
+        let collapsed = prune_high_df_or_query(all_high_df, &high_df);
+        assert_eq!(collapsed.text, "\"inv2024\"");
+        assert_eq!(collapsed.pruned_terms, 2);
+
+        // Single high-DF optional term also collapses to `{exact}`.
+        let single_high_df = "(\"inv2024\") AND (\"de\"* OR \"inv2024\")";
+        let collapsed_single = prune_high_df_or_query(single_high_df, &high_df);
+        assert_eq!(collapsed_single.text, "\"inv2024\"");
+        assert_eq!(collapsed_single.pruned_terms, 1);
+
+        // Multi-identifier `Scored` clause prunes only its optional context.
+        let multi =
+            "((\"inv1\") OR (\"inv2\")) AND (\"o\"* OR \"fatura\"* OR (\"inv1\") OR (\"inv2\"))";
+        let pruned_multi = prune_high_df_or_query(multi, &high_df);
+        assert_eq!(
+            pruned_multi.text,
+            "((\"inv1\") OR (\"inv2\")) AND (\"fatura\"* OR (\"inv1\") OR (\"inv2\"))"
+        );
+        assert_eq!(pruned_multi.pruned_terms, 1);
+
+        // When no optional term is high-DF, the query stays borrowed/unchanged.
+        let untouched = "(\"inv2024\") AND (\"fatura\"* OR \"inv2024\")";
+        let unchanged = prune_high_df_or_query(untouched, &high_df);
+        assert!(matches!(unchanged.text, Cow::Borrowed(_)));
+        assert_eq!(unchanged.pruned_terms, 0);
     }
 
     #[test]

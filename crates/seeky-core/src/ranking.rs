@@ -579,6 +579,42 @@ impl Default for SnippetConfig {
     }
 }
 
+/// How non-identifier context words enter the FTS5 lexical clause of an
+/// identifier-bearing query (SPEC-0010-R70, ADR-0083).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentifierContext {
+    /// As-built `({context}) AND ({identifier})` clause; kept by
+    /// `baseline_config` so the v1 path and goldens never move.
+    #[default]
+    Required,
+    /// Only the identifier group(s) enter the FTS5 `MATCH`; context words
+    /// never filter or score in BM25.
+    Dropped,
+    /// `({identifier}) AND ({context} OR {identifier})`: context words add
+    /// BM25 mass when present without excluding identifier-bearing documents
+    /// whose label differs.
+    Scored,
+}
+
+impl IdentifierContext {
+    /// Whether this mode is the as-built `Required` variant.
+    #[must_use]
+    pub const fn is_required(&self) -> bool {
+        matches!(self, Self::Required)
+    }
+
+    /// Canonical lowercase representation used in config hashing.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Required => "required",
+            Self::Dropped => "dropped",
+            Self::Scored => "scored",
+        }
+    }
+}
+
 /// Query analysis configuration (WP-4.2; §5.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QueryConfig {
@@ -589,6 +625,10 @@ pub struct QueryConfig {
     pub date_locales: Vec<DateLocale>,
     /// Class assignment thresholds.
     pub class_rules: QueryClassRules,
+    /// How non-identifier context words enter the FTS5 clause of an
+    /// identifier-bearing query (SPEC-0010-R70, ADR-0083).
+    #[serde(default, skip_serializing_if = "IdentifierContext::is_required")]
+    pub identifier_context: IdentifierContext,
 }
 
 impl Default for QueryConfig {
@@ -597,6 +637,7 @@ impl Default for QueryConfig {
             filters_enabled: true,
             date_locales: vec![DateLocale::Pt, DateLocale::En],
             class_rules: QueryClassRules::default(),
+            identifier_context: IdentifierContext::Required,
         }
     }
 }
@@ -1186,14 +1227,18 @@ impl SnippetConfig {
 
 impl QueryConfig {
     fn canonical(&self) -> String {
-        object(vec![
+        let mut fields = vec![
             ("class_rules", self.class_rules.canonical()),
             (
                 "date_locales",
                 array(&self.date_locales, |locale| enum_name(*locale)),
             ),
             ("filters_enabled", boolean(self.filters_enabled)),
-        ])
+        ];
+        if !self.identifier_context.is_required() {
+            fields.push(("identifier_context", enum_name(self.identifier_context)));
+        }
+        object(fields)
     }
 }
 
@@ -1318,6 +1363,11 @@ impl WireName for DateLocale {
 impl WireName for SnippetEngineKind {
     fn wire(self) -> &'static str {
         self.label()
+    }
+}
+impl WireName for IdentifierContext {
+    fn wire(self) -> &'static str {
+        self.as_str()
     }
 }
 fn enum_name<T: WireName>(value: T) -> String {

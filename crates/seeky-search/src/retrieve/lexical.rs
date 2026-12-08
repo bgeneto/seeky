@@ -3,15 +3,15 @@
 use crate::RankingError;
 use crate::query;
 use seeky_core::{
-    Bm25Parameters, LengthConfig, LexicalIndex, LexicalQuery, PassageId, QueryAnalysis, Scored,
-    UnitFilter,
+    Bm25Parameters, IdentifierContext, LengthConfig, LexicalIndex, LexicalQuery, PassageId,
+    QueryAnalysis, Scored, UnitFilter,
 };
 
 /// Run the lexical retriever.
 ///
 /// At most `depth` passages. A depth of zero means the retriever is disabled and
 /// is not called (SPEC-0010-R3). The backend text is the identifier-aware form
-/// of [`query::lexical_query_for`]: an identifier-bearing query requires its
+/// of [`query::lexical_query_for_mode`]: an identifier-bearing query requires its
 /// exact identifier tokens instead of listing them as optional terms (R15).
 ///
 /// The configured BM25 pair reaches the backend with the query (SPEC-0010-R34):
@@ -27,6 +27,7 @@ pub fn retrieve(
     index: Option<&dyn LexicalIndex>,
     analysis: &QueryAnalysis,
     depth: usize,
+    identifier_context: IdentifierContext,
     unit_filter: UnitFilter<'_>,
     length: &LengthConfig,
 ) -> Result<Vec<Scored<PassageId>>, RankingError> {
@@ -36,7 +37,7 @@ pub fn retrieve(
     let Some(index) = index else {
         return Ok(Vec::new());
     };
-    let Some(text) = query::lexical_query_for(analysis) else {
+    let Some(text) = query::lexical_query_for_mode(analysis, identifier_context) else {
         return Ok(Vec::new());
     };
     let _span = tracing::info_span!("search.lexical", limit = depth).entered();
@@ -138,7 +139,15 @@ mod tests {
             bm25_b: 0.4,
             ..LengthConfig::default()
         };
-        retrieve(Some(&index), &analysis(), 10, UnitFilter::All, &configured).expect("retrieve");
+        retrieve(
+            Some(&index),
+            &analysis(),
+            10,
+            IdentifierContext::Required,
+            UnitFilter::All,
+            &configured,
+        )
+        .expect("retrieve");
         assert_eq!(
             index.pairs.lock().unwrap().as_slice(),
             &[Some(Bm25Parameters { k1: 0.9, b: 0.4 })],
@@ -155,6 +164,7 @@ mod tests {
             Some(&as_built),
             &analysis(),
             10,
+            IdentifierContext::Required,
             UnitFilter::All,
             &LengthConfig::default(),
         )
