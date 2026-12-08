@@ -1093,14 +1093,14 @@ impl ReadSnapshot {
         self.with(crate::db::encoding_backfill_needed)
     }
 
-    /// Indexed text-class `(root_id, rel_path)` candidates whose stored
+    /// Indexed text-class `(file_id, root_id, rel_path)` candidates whose stored
     /// passages contain `U+FFFD` or whose `lossy_replacements > 0` (ADR-0087,
     /// SPEC-0006-R58).
     pub fn encoding_backfill_candidates(
         &self,
         text_exts: &[&str],
         limit: usize,
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Result<Vec<(FileId, String, String)>> {
         self.with(|connection| {
             crate::db::encoding_backfill_candidates(connection, text_exts, limit)
         })

@@ -842,6 +842,69 @@ impl Scheduler {
         Ok(super::JobHandle::new(scope, receiver))
     }
 
+    /// One-time startup backfill (ADR-0087, SPEC-0006-R58, Decision D1):
+    /// scans only indexed text-class files whose stored passages contain
+    /// `U+FFFD` or whose `lossy_replacements > 0`, flags and enqueues them in
+    /// the fast lane, wakes the scheduler, and sets
+    /// `store_meta['encoding_backfill_v1'] = '1'` so subsequent startups
+    /// perform zero backfill work.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn reenqueue_encoding_candidates(&self) -> Result<usize, IndexerError> {
+        let candidates = {
+            let snapshot = self.inner.store.read()?;
+            if !snapshot.encoding_backfill_needed()? {
+                return Ok(0);
+            }
+            let text_exts: Vec<&str> = seeky_core::SUPPORTED_EXTENSIONS
+                .iter()
+                .filter(|entry| is_text_encoding_format(entry.format))
+                .map(|entry| entry.extension)
+                .collect();
+            snapshot.encoding_backfill_candidates(&text_exts, usize::MAX)?
+        };
+
+        let enqueued = candidates.len();
+        if !candidates.is_empty() {
+            let now_ms = self.inner.clock.now_ms();
+            for chunk in candidates.chunks(500) {
+                let mut file_ids = Vec::with_capacity(chunk.len());
+                let mut jobs = Vec::with_capacity(chunk.len());
+                for (file_id, root_id, rel_path) in chunk {
+                    file_ids.push(*file_id);
+                    jobs.push(NewJob {
+                        root_id: root_id.clone(),
+                        rel_path: seeky_core::RelPath(rel_path.clone()),
+                        lane: Lane::Fast,
+                        generation: GenerationId(0),
+                        priority: seeky_core::BAND_RECONCILE,
+                        trigger: JobTrigger::Reconcile,
+                        enqueued_at_ms: now_ms,
+                    });
+                }
+                self.inner
+                    .store
+                    .writer()
+                    .submit(WriteCommand::PrepareEncodingBackfill { file_ids, jobs })?
+                    .wait()?;
+            }
+            self.inner.control.wake();
+        }
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::MarkEncodingBackfillDone)?
+            .wait()?;
+        tracing::info!(
+            target: "seeky::startup",
+            step = "encoding_backfill",
+            enqueued,
+        );
+        Ok(enqueued)
+    }
+
     /// Settle any `ScopeTracker` keys belonging to a removed root so callers
     /// blocked on [`JobHandle::wait`] unblock cleanly.
     pub(crate) fn on_root_removed(&self, root_id: &str) {
@@ -2714,6 +2777,29 @@ fn clear_drained(inner: &Arc<Inner>, lane: Lane) {
     if let Ok(mut drained) = inner.drained.lock() {
         drained[lane_slot(lane)] = false;
     }
+}
+
+/// Formats decoded through `seeky-extract`'s text-encoding pipeline (ADR-0087).
+/// PDFs, Office archives, EPUBs, and standalone images are excluded.
+fn is_text_encoding_format(format: seeky_core::DocumentFormat) -> bool {
+    matches!(
+        format,
+        seeky_core::DocumentFormat::PlainText
+            | seeky_core::DocumentFormat::Log
+            | seeky_core::DocumentFormat::Csv
+            | seeky_core::DocumentFormat::Json
+            | seeky_core::DocumentFormat::Jsonl
+            | seeky_core::DocumentFormat::Xml
+            | seeky_core::DocumentFormat::Yaml
+            | seeky_core::DocumentFormat::Toml
+            | seeky_core::DocumentFormat::Rst
+            | seeky_core::DocumentFormat::Markdown
+            | seeky_core::DocumentFormat::Html
+            | seeky_core::DocumentFormat::Eml
+            | seeky_core::DocumentFormat::Mbox
+            | seeky_core::DocumentFormat::Rtf
+            | seeky_core::DocumentFormat::CodeText
+    )
 }
 
 #[cfg(test)]

@@ -2835,13 +2835,17 @@ impl Engine {
                 .start_reconcile(crate::indexing::ReconcileScope::All);
         }
         // ADR-0081 / D1: one-shot background backfill of `files.doc_context`
-        // for existing OCR-transcribed documents (without re-OCR), preserving
-        // the R5 cold-start budget.
+        // for existing OCR-transcribed documents (without re-OCR), and
+        // ADR-0087 / D1: one-shot background backfill of legacy text-class
+        // files containing `U+FFFD` replacement characters, preserving the R5
+        // cold-start budget.
         let backfill_store = engine.inner.store.clone();
+        let backfill_scheduler = engine.inner.scheduler.clone();
         let _ = std::thread::Builder::new()
-            .name("seeky-ocr-doc-context-backfill".into())
+            .name("seeky-startup-backfill".into())
             .spawn(move || {
                 Self::run_ocr_doc_context_backfill(&backfill_store);
+                let _ = backfill_scheduler.reenqueue_encoding_candidates();
             });
         tracing::info!(
             target: "seeky::startup",

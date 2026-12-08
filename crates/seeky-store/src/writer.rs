@@ -105,6 +105,15 @@ pub enum WriteCommand {
     /// One-shot idempotent backfill of `files.doc_context` and ordinal-0 FTS5
     /// for existing OCR-transcribed files (ADR-0081, SPEC-0006-R56).
     BackfillOcrDocContext(Vec<(i64, String)>),
+    /// Mark candidate files for encoding repair (`lossy_replacements = 1` when
+    /// currently `0`) and enqueue their fast-lane re-extraction jobs in one
+    /// transaction (ADR-0087, SPEC-0006-R58).
+    PrepareEncodingBackfill {
+        /// Files to flag for re-extraction even when on-disk metadata is unchanged.
+        file_ids: Vec<FileId>,
+        /// Fast-lane jobs to enqueue.
+        jobs: Vec<NewJob>,
+    },
     /// Mark the one-time startup encoding backfill (`encoding_backfill_v1`) as
     /// completed in `store_meta` (ADR-0087, SPEC-0006-R58).
     MarkEncodingBackfillDone,
@@ -1010,6 +1019,11 @@ fn apply_one(
                 .map(|instance| instance.id)
                 .collect();
             crate::ocr::backfill_doc_context(conn, updates, &lexical, touched_vectors)
+        }
+        WriteCommand::PrepareEncodingBackfill { file_ids, jobs } => {
+            db::mark_files_need_encoding_repair(conn, file_ids)?;
+            delta.queue_changed = true;
+            jobs::enqueue(conn, jobs).map(|_| ())
         }
         WriteCommand::MarkEncodingBackfillDone => db::mark_encoding_backfill_done(conn),
         WriteCommand::DeleteFile(id) => {

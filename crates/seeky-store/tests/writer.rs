@@ -171,7 +171,10 @@ fn file_commit_persists_lossy_replacements_count() -> TestResult {
 
     // Candidate query finds it via lossy_replacements > 0, and respects ext filter.
     let found = snapshot.encoding_backfill_candidates(&["tex", "txt"], 100)?;
-    assert_eq!(found, vec![(root_id.clone(), "legacy.tex".to_string())]);
+    assert_eq!(
+        found,
+        vec![(file_id, root_id.clone(), "legacy.tex".to_string())]
+    );
     let pdf_only = snapshot.encoding_backfill_candidates(&["pdf"], 100)?;
     assert!(pdf_only.is_empty());
 

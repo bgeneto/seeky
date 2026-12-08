@@ -3267,15 +3267,15 @@ pub(crate) fn mark_encoding_backfill_done(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Return up to `limit` indexed text-class `(root_id, rel_path)` files whose
-/// persisted `lossy_replacements > 0` or whose stored passages contain
+/// Return up to `limit` indexed text-class `(file_id, root_id, rel_path)` files
+/// whose persisted `lossy_replacements > 0` or whose stored passages contain
 /// `U+FFFD`, filtering by `text_exts` in SQL before decompressing passages and
 /// short-circuiting on the first `U+FFFD` per file (ADR-0087, SPEC-0006-R58).
 pub(crate) fn encoding_backfill_candidates(
     conn: &Connection,
     text_exts: &[&str],
     limit: usize,
-) -> Result<Vec<(String, String)>> {
+) -> Result<Vec<(FileId, String, String)>> {
     if text_exts.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
@@ -3314,7 +3314,7 @@ pub(crate) fn encoding_backfill_candidates(
             break;
         }
         if lossy > 0 {
-            candidates.push((root_id, rel_path));
+            candidates.push((FileId(file_id), root_id, rel_path));
             continue;
         }
         let mut rows = passage_stmt
@@ -3330,10 +3330,28 @@ pub(crate) fn encoding_backfill_candidates(
             }
         }
         if has_replacement {
-            candidates.push((root_id, rel_path));
+            candidates.push((FileId(file_id), root_id, rel_path));
         }
     }
     Ok(candidates)
+}
+
+/// Mark candidate files with `lossy_replacements = 1` when currently `0` so the
+/// fast lane's unchanged-signature replay guard re-extracts them (ADR-0087).
+pub(crate) fn mark_files_need_encoding_repair(
+    conn: &Connection,
+    file_ids: &[FileId],
+) -> Result<()> {
+    let mut stmt = conn
+        .prepare_cached(
+            "UPDATE files SET lossy_replacements = 1 WHERE id = ?1 AND lossy_replacements = 0",
+        )
+        .map_err(sqlite_to_store_error)?;
+    for file_id in file_ids {
+        stmt.execute(params![file_id.0])
+            .map_err(sqlite_to_store_error)?;
+    }
+    Ok(())
 }
 
 /// The passages of one file in ordinal order.
