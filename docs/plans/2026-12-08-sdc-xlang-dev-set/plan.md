@@ -9,9 +9,12 @@
 
 ## Current state
 
-- **Next:** S1.2: draft queries for `t-pt2en-001`…`t-pt2en-040` of `targets.jsonl` into `bench/qrels/sdc/drafts/sdc-xlang-dev-v1/` (brief v1, D3 anchor rules).
+- **Next:** S1.3: write `queries-pt2en-2.jsonl` for `t-pt2en-041`…`080`, then rebuild with `draft_records.py`, validate, and audit (the three commands below). Grade every `drafting-notes.jsonl` review item with `near_grade` or `manual_grades`.
 - **Work in progress:** none.
-- **Verify before continuing:** `python docs/plans/2026-12-08-sdc-xlang-dev-set/select_targets.py --corpus bench/corpora/sdc/sdc-s --exclude-qrels bench/qrels/sdc/sdc-v3/qrels.dev.documents.jsonl --output <tmp>` reproduces `targets.jsonl` byte for byte.
+- **Verify before continuing:**
+  - `python docs/plans/2026-12-08-sdc-xlang-dev-set/draft_records.py --corpus bench/corpora/sdc/sdc-s --output bench/qrels/sdc/drafts/sdc-xlang-dev-v1` leaves the draft unchanged (`git status`) with 0 open review items.
+  - `PYTHONPATH=tools/sdc-generator python -m sdc_generator judgments validate --set bench/qrels/sdc/drafts/sdc-xlang-dev-v1 --corpus bench/corpora/sdc/sdc-s --allow-draft`
+  - `PYTHONPATH=tools/qrels-drafter python docs/plans/2026-12-08-sdc-xlang-dev-set/audit_draft.py --set bench/qrels/sdc/drafts/sdc-xlang-dev-v1 --corpus bench/corpora/sdc/sdc-s` reports 0 failures.
 - **Notes for the next agent:**
   - Models A and B are chosen (D1) and both are called through the maintainer's LAN LiteLLM proxy (D2). Before S2.2 the maintainer sets `SEEKY_DRAFT_API_KEY` and `SEEKY_DRAFT_BASE_URL` in the environment. Neither the key nor the proxy address goes in argv, a file, or a commit.
   - Call the models only through `pool_drafter` (or the `tools/pool-drafter/scripts/*.ps1` wrappers). Never add a reasoning or effort parameter to a request (D2).
@@ -90,6 +93,11 @@ The remedy itself is a later plan.
   - 160 targets in total: 80 per direction, to absorb a 20–30 % rejection rate.
 - **Absence check.** The category requires every relevant document to be in the other language. With a city anchor this check is mechanical: the script confirms that no query-language document contains the city. The drafter also confirms that the content fact does not appear with that city in any other language, and records the check in the draft notes.
   - If a query-language document answers the intent, the query is redrafted or dropped.
+- **Grades** (D4). Only target-language documents are judged:
+  - 3: names the anchor city and states the fact, including a version or near duplicate that appends a revision note to it;
+  - 1: states the fact for another city, or, when the query names an organization, the same statement by another organization in the anchor city;
+  - 0: two hard negatives per query, same family and city, without the fact.
+  - `draft_records.py` applies the mechanical part. Anything else it finds near the fact in the anchor city is listed in `drafting-notes.jsonl`, and the drafter grades it by hand in the query file.
 - **Wording.** A query is natural in its own language. It shares no 5-token verbatim span with its target, which is the `qrels-drafter` copy guard applied to the translation.
 - **Re-check at assembly.** After review, any query with a relevant query-language document graded ≥ 1 is excluded from the set. Its reason goes in `excluded_queries`, as in `sdc-v3`.
 
@@ -118,7 +126,7 @@ The remedy itself is a later plan.
 - [x] S1.1 Write the seeded target-selection script and commit its output.
   - The script goes in the plan folder, `select_targets.py`.
   - The output is `targets.jsonl`: 160 targets, 80 per direction.
-- [ ] S1.2 Draft pt-BR → en-US queries 1–40 with target judgments and absence checks.
+- [x] S1.2 Draft pt-BR → en-US queries 1–40 with target judgments and absence checks.
 - [ ] S1.3 Draft pt-BR → en-US queries 41–80.
 - [ ] S1.4 Draft en-US → pt-BR queries 1–40.
 - [ ] S1.5 Draft en-US → pt-BR queries 41–80.
@@ -220,6 +228,14 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 
 ## Decisions
 
+### D4 — Grade rubric for the anchored queries (2026-12-08)
+
+- By: claude-opus-5-5.
+- Brief v1 rule 6 grades 3 a document whose passage states the answer, and 1 or 2 a related statement. With a city anchor, the answer is the fact *in that city*, so a document stating the fact for another city is a related statement (1). Same-city, same-family documents without the fact are the hard negatives of rule 9 (0).
+- Versions and near duplicates that append "Clause revised at the general meeting." or "Internal revision: the figures were updated." to the fact still state it (3), judged on their own text (rule 7).
+- `qrels-drafter audit` accepts only `sdc-v1` IDs, so `audit_draft.py` runs the same language detector and copy guard through the `qrels-drafter` library.
+- Revert: a new decision; rebuild with `draft_records.py`.
+
 ### D3 — Anchor every query on a city found only in the target language (2026-12-08)
 
 - By: claude-opus-5-5.
@@ -261,3 +277,4 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 - 2026-12-08 — claude-opus-5-5 — plan written (draft).
 - 2026-12-08 — claude-opus-5-5 — approved by the maintainer; in progress. D3: city-anchored queries, after the rule 3 artifact was found in the existing cross-language judgments.
 - 2026-12-08 — claude-opus-5-5 — S1.1: `select_targets.py` and `targets.jsonl`, 160 targets (80 per direction, five families each, 1–33 candidate relevant documents, median 18), deterministic. Exclusion narrowed to the `sdc-v3` dev cross-language targets: excluding every dev-relevant document emptied the pt-BR invoice and research cells. D3's anchored-subset numbers corrected to 38.07 vs 69.80 (the commit message of `751c8651` rounded per query).
+- 2026-12-08 — claude-opus-5-5 — S1.2: 40 pt-BR → en-US queries (`queries-pt2en-1.jsonl`) and their 983 document and 983 passage draft judgments, built by `draft_records.py`; `judgments validate --allow-draft` passes; `audit_draft.py` 0 failures after three queries were reworded for the corpus-based language detector. D4 records the rubric.

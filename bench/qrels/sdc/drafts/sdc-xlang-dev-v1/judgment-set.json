@@ -1,0 +1,18 @@
+{
+  "compatible_corpus_hashes": [
+    "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4"
+  ],
+  "file_sha256": {},
+  "judgment_set_id": "sdc-xlang-dev-v1",
+  "query_counts": {
+    "dev": 40,
+    "test": 0
+  },
+  "query_file_sha256": {},
+  "schema_version": 1,
+  "split_seed": "sdc-xlang-dev-v1-split-v1",
+  "state": "draft",
+  "supersedes": null,
+  "test_exposure": "not-applicable",
+  "test_pool_system_ids": []
+}
