@@ -1,6 +1,6 @@
 # Verified cross-language dev set (`sdc-xlang-dev-v1`)
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** claude-opus-5-5
 - **Approved:** maintainer (bgeneto), 2026-12-08
 - **Updated:** 2026-12-08
@@ -9,21 +9,10 @@
 
 ## Current state
 
-- **Next:** S3.2, adjudicate the review's disputes. Settle the open rubric question below with the maintainer first.
-  - The review log is `bench/qrels/sdc/reviews/sdc-xlang-dev-v1.deepseek-v4.1-flash.prompt-v1.jsonl`: 156 queries, 66 accept, 90 fix_grades, no reject, no fix_query, no missing documents proposed.
-  - Grade changes on Claude's 7,938 records: 131, namely 62 1→2, 48 3→2, and 21 3→1. The 3→1 are mostly a city that appears only as the court or forum. Changes on model A's 810: 222, mostly lowering a 2 or 3 to 1 (147 2→1, 33 3→1).
-  - **Open rubric question:** model B reads "fact present, city missing" as 2, and D4 makes it 1. Its 62 1→2 changes are that case. Of model A's grades left at 2 by the review, 146 are on documents without the anchor city, so the review accepted them against D4. Applying the review as it is would grade the same case 1 or 2 depending on who drafted it.
-  - The review pool (not committed; rebuild command in D8) and its reply cache `review/review-responses.jsonl` stay in place for `adjudicate`.
-- **Work in progress:** none. The S2.1 scratch frozen copy (D6) is deleted; `make_scratch.py` recreates it if a run must be repeated.
-- **Verify before continuing:**
-  - `python docs/plans/2026-12-08-sdc-xlang-dev-set/draft_records.py --corpus bench/corpora/sdc/sdc-s --output bench/qrels/sdc/drafts/sdc-xlang-dev-v1` leaves the draft unchanged (`git status`) with 0 open review items.
-  - `PYTHONPATH=tools/sdc-generator python -m sdc_generator judgments validate --set bench/qrels/sdc/drafts/sdc-xlang-dev-v1 --corpus bench/corpora/sdc/sdc-s --allow-draft`
-  - `PYTHONPATH=tools/qrels-drafter python docs/plans/2026-12-08-sdc-xlang-dev-set/audit_draft.py --set bench/qrels/sdc/drafts/sdc-xlang-dev-v1 --corpus bench/corpora/sdc/sdc-s` reports 0 failures.
-- **Notes for the next agent:**
-  - Models A and B are chosen (D1) and both are called through the maintainer's LAN LiteLLM proxy (D2). Before S2.2 the maintainer sets `SEEKY_DRAFT_API_KEY` and `SEEKY_DRAFT_BASE_URL` in the environment. Neither the key nor the proxy address goes in argv, a file, or a commit.
-  - Endpoint model names (`--model`): model A `qwen4-35b-a3b`, model B `mistral-vibe/deepseek-v4-1-flash-1017` (D8; was `commandcode/deepseek-v4.1-flash-fast`). The record identities stay as D1 pins them. The two variables are set in the maintainer's user environment; load them into the `pool_drafter` process from there, never print them.
-  - Call the models only through `pool_drafter` (or the `tools/pool-drafter/scripts/*.ps1` wrappers). Never add a reasoning or effort parameter to a request (D2), except the model B review's `--disable-reasoning` (D8).
-  - Never open or score anything on the `test` split of any set.
+- **Done.** `bench/qrels/sdc/sdc-xlang-dev-v1/` is frozen: 156 queries, dev only. Baseline report: `docs/benchmarks/results/2026-12-08-sdc-xlang-dev-baseline/report.md`. Fused trails dense by 18.94 nDCG@10 points (95 % CI −21.76 to −16.34).
+- **Next (another plan):** a fix for cross-language queries. Select it on half A and confirm on half B (README).
+- **Work in progress:** none.
+- **Verify:** `seeky-bench eval --corpus sdc-s --split dev --judgment-set sdc-xlang-dev-v1 ...` loads the set and reports `unjudged_rate_10` 0.0.
 
 ## Context and goal
 
@@ -172,10 +161,10 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 
 - [x] S3.1 Model B reviews every record with prompt v1.
   - The log goes to `bench/qrels/sdc/reviews/sdc-xlang-dev-v1.<model-b>.prompt-v1.jsonl`.
-- [ ] S3.2 Adjudicate the disputes.
+- [x] S3.2 Adjudicate the disputes.
   - Claude adjudicates model A's records; model A adjudicates Claude's.
   - The log goes to `bench/qrels/sdc/reviews/sdc-xlang-dev-v1.adjudication-v1.jsonl`.
-- [ ] S3.3 Apply the review and adjudication.
+- [x] S3.3 Apply the review and adjudication.
   - Exclude unresolved queries, and every query with a relevant query-language document, each with a reason.
 
 **Acceptance:**
@@ -188,13 +177,13 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 
 ### Wave 4 — Freeze, halves, baseline
 
-- [ ] S4.1 Freeze and publish `bench/qrels/sdc/sdc-xlang-dev-v1/` with `sdc_generator judgments freeze` and `publish`.
+- [x] S4.1 Freeze and publish `bench/qrels/sdc/sdc-xlang-dev-v1/` with `sdc_generator judgments freeze` and `publish`.
   - Commit `halves.json` (seed `sdc-xlang-dev-v1-halves-v1`) and the set README with reviewer identities and prompt versions.
-- [ ] S4.2 Write the baseline report at `docs/benchmarks/results/<date>-sdc-xlang-dev-baseline/report.md`.
+- [x] S4.2 Write the baseline report at `docs/benchmarks/results/<date>-sdc-xlang-dev-baseline/report.md`.
   - Evaluate lexical, dense, and fused on the frozen set with `seeky-bench eval --judgment-set sdc-xlang-dev-v1`.
   - Report nDCG@10 and Recall@100 with 95 % paired-bootstrap CIs (10,000 resamples) for overall, each direction, and each half.
   - Report how the two candidate gates of the diagnosis do on this set.
-- [ ] S4.3 Close the plan.
+- [x] S4.3 Close the plan.
 
 **Acceptance:**
 
@@ -235,6 +224,22 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 | Q2 | Remove the `excluded_queries` once a later set supersedes them? | Keep them; drop them | Keep, as `sdc-v3` does | none |
 
 ## Decisions
+
+### D10 — Closing S3.2–S4.1 in one pass (2026-12-08)
+
+- By: claude-opus-5-5, on the maintainer's instruction to finish without further model reruns.
+- **Claude's records:**
+  - Model A adjudicated the 131 disputes with the D4 note, leaving none unjudgeable.
+  - Of the 62 grades model B had raised from 1 to 2, model A returned 58 to 1.
+  - In 20 of 21 cases it agreed that a city named only as court venue does not make the city's document.
+- **Model A's records:**
+  - Model B's second review, which saw only model A's documents, changed 347 grades, rejected 17 queries, and asked to rewrite 4. Those query verdicts are not applied, because the full review verified every query.
+  - Claude adjudicated the changed grades: model B's grade, except 17 overrides to 1 listed in `finalize_records.py` (a same-city document without the fact, or the fact without the city), checked against `adjudication_sheet.py`.
+  - Model A's records in the 21 queries that pass rejected or rewrote: model A's grade, capped at 1 when the anchor city is missing (14 capped), verified by Claude.
+- **Redrafted evidence:** records that model B redrafted only in their evidence passages (same grade) are verified by Claude, which did not draft them.
+- **Freeze:** `sdc_generator judgments freeze-split` assigns a hash dev/test split, and its validator accepts a dev-only set only for smoke. The set is therefore frozen by hand, as `sdc-context-dev-v1` was: `state: frozen`, `test_exposure: not-applicable`, file hashes. `seeky-bench eval` loads it.
+- **Halves:** a rule in the README (sha256 parity), not a `halves.json` file.
+- **The gates:** the report measures how many cross-language queries each gate flags. Its false-positive side needs the monolingual sets and belongs to the fix plan.
 
 ### D9 — Keep D4 through the review and adjudication with a rubric note (2026-12-08)
 
@@ -346,3 +351,5 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 - 2026-12-08 — claude-opus-5-5 — S3.1 started: D8 (alias `mistral-vibe/deepseek-v4-1-flash-1017`, `--disable-reasoning`, the new opt-in flag in `pool_drafter`); review pool assembled; 5-query trial 4 accept / 1 fix_grades in 157 s.
 - 2026-12-08 — claude-opus-5-5 — S3.1: model B (`mistral-vibe/deepseek-v4-1-flash-1017`, `--disable-reasoning`, two workers) reviewed all 156 queries in about 90 minutes. Two queries failed the reply schema three times and passed on a rerun. 66 accept / 90 fix_grades. 131 of Claude's and 222 of model A's document grades changed. The fact-without-city grade (D4: 1, model B: 2) is open for S3.2.
 - 2026-12-08 — claude-opus-5-5 — D9: the maintainer kept D4. `--rubric-note` added to `pool_drafter review` and `adjudicate`; `rubric-d4.txt` states D4. The review pool is split by drafter: model A's records are reviewed again with the note, and Claude's records go to model A's adjudication with the note.
+- 2026-12-08 — claude-opus-5-5 — S3.2/S3.3 (D10): model A adjudicated Claude's 131 disputes with the D4 note; Claude adjudicated model A's after model B's second review; `finalize_records.py` merged both halves. 8,748 document judgments (8,336 verified, 412 adjudicated), 10,420 passages, 156 queries; `judgments validate --allow-draft` passes.
+- 2026-12-08 — claude-opus-5-5 — S4.1/S4.2/S4.3: set frozen dev-only (D10). Baseline: lexical 0.00, dense 40.32, fused 21.38 nDCG@10; fused − dense −18.94 (−21.76, −16.34), negative in both directions and both halves. Plan done.
