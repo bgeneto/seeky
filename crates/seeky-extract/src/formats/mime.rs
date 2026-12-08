@@ -300,6 +300,98 @@ fn win1252_char(byte: u8) -> char {
     }
 }
 
+/// Decode RFC 2047 `=?charset?Q?...?=` and `=?charset?B?...?=` encoded words in
+/// header values (such as `Subject`), preserving non-encoded text and falling
+/// back safely on malformed tokens.
+pub(crate) fn decode_rfc2047(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    let mut prev_was_encoded = false;
+
+    while let Some(start) = rest.find("=?") {
+        let prefix = &rest[..start];
+        if !prev_was_encoded || !prefix.trim().is_empty() {
+            out.push_str(prefix);
+        }
+        let after_start = &rest[start + 2..];
+        if let Some((decoded_word, consumed)) = parse_encoded_word(after_start) {
+            out.push_str(&decoded_word);
+            rest = &after_start[consumed..];
+            prev_was_encoded = true;
+        } else {
+            out.push_str("=?");
+            rest = after_start;
+            prev_was_encoded = false;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn parse_encoded_word(after_prefix: &str) -> Option<(String, usize)> {
+    let charset_end = after_prefix.find('?')?;
+    let charset = after_prefix[..charset_end].trim();
+    if charset.is_empty() || charset.contains(char::is_whitespace) {
+        return None;
+    }
+    let after_charset = &after_prefix[charset_end + 1..];
+    let enc_end = after_charset.find('?')?;
+    let encoding = &after_charset[..enc_end];
+    if encoding.len() != 1 {
+        return None;
+    }
+    let after_enc = &after_charset[enc_end + 1..];
+    let text_end = after_enc.find("?=")?;
+    let encoded_text = &after_enc[..text_end];
+    if encoded_text.contains(char::is_whitespace) {
+        return None;
+    }
+    let bytes = if encoding.eq_ignore_ascii_case("b") {
+        decode_base64_bytes(encoded_text)
+    } else if encoding.eq_ignore_ascii_case("q") {
+        decode_rfc2047_q_bytes(encoded_text)
+    } else {
+        return None;
+    };
+    let charset_lower = charset.to_ascii_lowercase();
+    let decoded = decode_named_charset(&charset_lower, &bytes);
+    let consumed = charset_end + 1 + enc_end + 1 + text_end + 2;
+    Some((decoded, consumed))
+}
+
+fn decode_rfc2047_q_bytes(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'_' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'=' => {
+                let high = bytes.get(index + 1).copied().map(hex_value);
+                let low = bytes.get(index + 2).copied().map(hex_value);
+                match (high, low) {
+                    (Some(high), Some(low)) if high < 16 && low < 16 => {
+                        out.push((high << 4) | low);
+                        index += 3;
+                    }
+                    _ => {
+                        out.push(b'=');
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,5 +450,18 @@ mod tests {
         assert_eq!(parts.len(), 1);
         assert!(parts[0].contains("<p>One</p>"));
         assert!(!parts[0].contains("epilogue"));
+    }
+
+    #[test]
+    fn rfc2047_decodes_q_and_b_words_safely() {
+        assert_eq!(
+            decode_rfc2047("=?utf-8?Q?Relat=C3=B3rio_Anual?= 2026"),
+            "Relatório Anual 2026"
+        );
+        assert_eq!(
+            decode_rfc2047("=?utf-8?B?UmVub3Zhw6fDo28=?= =?iso-8859-1?Q?_&_caf=E9?="),
+            "Renovação & café"
+        );
+        assert_eq!(decode_rfc2047("=?broken?Z?abc?="), "=?broken?Z?abc?=");
     }
 }
