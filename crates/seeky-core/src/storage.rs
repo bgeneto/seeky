@@ -503,11 +503,54 @@ pub enum BooleanExpr {
     },
 }
 
+/// Scoring mode of the `sql-filename` backend (SPEC-0006-R23, R57; ADR-0083).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilenameScoring {
+    /// As-built matcher: R45-folded substring match ordered by
+    /// `modified DESC, title, id`.
+    #[default]
+    Substring,
+    /// Token-boundary, IDF-weighted title and `rel_path` scorer (SPEC-0006-R57).
+    Scored,
+}
+
+impl FilenameScoring {
+    /// Whether this is the as-built `Substring` mode.
+    #[must_use]
+    pub const fn is_substring(&self) -> bool {
+        matches!(self, Self::Substring)
+    }
+}
+
 /// A filename/path query (SPEC-0006 section 4.4).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilenameQuery {
     /// Raw query text; the backend tokenizes it.
     pub text: String,
+    /// Scoring mode for `sql-filename` (SPEC-0006-R23, R57; ADR-0083).
+    /// External challengers ignore this field.
+    pub scoring: FilenameScoring,
+}
+
+impl FilenameQuery {
+    /// Build a filename query with the as-built [`FilenameScoring::Substring`] mode.
+    #[must_use]
+    pub fn substring(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            scoring: FilenameScoring::Substring,
+        }
+    }
+
+    /// Build a filename query with [`FilenameScoring::Scored`] (SPEC-0006-R57).
+    #[must_use]
+    pub fn scored(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            scoring: FilenameScoring::Scored,
+        }
+    }
 }
 
 /// A query vector with the space it belongs to (SPEC-0006 section 5.4).

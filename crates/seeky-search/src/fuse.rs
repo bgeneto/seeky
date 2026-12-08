@@ -781,4 +781,41 @@ mod tests {
             previous_gap = gap;
         }
     }
+
+    #[test]
+    fn conceptual_class_fusion_promotes_dense_over_single_lexical_noise() {
+        // SPEC-0010-R42 (ADR-0083 S3.3): for a Conceptual query, lowering the
+        // lexical weight from 1.0 to 0.5 lets a cross-lingual dense #1 passage
+        // (`3 / 61 = 0.0492`) beat a same-language lexical #1 + dense #20 noise
+        // passage (`0.5 / 61 + 3 / 80 = 0.0457`), whereas `lexical = 1.0` lets
+        // the noise passage win (`1 / 61 + 3 / 80 = 0.0539`).
+        let mut dense_pairs: Vec<(i64, f32)> = vec![(1, 1.0)];
+        for filler in 100..118 {
+            dense_pairs.push((filler, 0.5));
+        }
+        dense_pairs.push((2, 0.1)); // rank 20 in dense
+        assert_eq!(dense_pairs.len(), 20);
+        let rankings = [
+            scored_ranking(RetrieverKind::Lexical, &[(2, 10.0)]),
+            scored_ranking(RetrieverKind::Dense, &dense_pairs),
+        ];
+
+        let mut at_one = FusionConfig::default();
+        at_one.class_weights.conceptual = weights(0.1, 1.0, 3.0, 1.0);
+        let fused_one = fuse(&rankings, &at_one, QueryClass::Conceptual);
+        assert!(
+            score_of(&fused_one, 2) > score_of(&fused_one, 1),
+            "at lexical=1.0, lexical#1 + dense#20 noise outranks dense#1"
+        );
+
+        let mut at_half = FusionConfig::default();
+        at_half.class_weights.conceptual = weights(0.1, 0.5, 3.0, 1.0);
+        let fused_half = fuse(&rankings, &at_half, QueryClass::Conceptual);
+        assert_eq!(
+            order_of(&fused_half).first().copied(),
+            Some(1),
+            "at lexical=0.5, dense#1 strictly outranks lexical#1 + dense#20 noise"
+        );
+        assert!(score_of(&fused_half, 1) > score_of(&fused_half, 2));
+    }
 }

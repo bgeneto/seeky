@@ -19,7 +19,7 @@ pub mod normalize;
 pub mod route;
 
 use crate::RankingError;
-use seeky_core::{QueryAnalysis, QueryConfig, QueryRule};
+use seeky_core::{IdentifierContext, QueryAnalysis, QueryConfig, QueryRule};
 
 pub use filters::{FilterInput, ParsedFilters, QueryRoot, Segment, parse, parse_lenient, scan};
 pub use route::{Route, route};
@@ -247,33 +247,121 @@ pub fn lexical_query(keys: &[String]) -> Option<String> {
 /// The emphasis the router records ([`Route`]) stays diagnostics data; this
 /// query rule is the lexical half of the same §5.2 emphasis and changes no
 /// fusion default (R42).
+/// The lexical backend query of one analyzed pass using the as-built
+/// [`IdentifierContext::Required`] mode (R13, R15).
+#[cfg(test)]
 #[must_use]
 pub fn lexical_query_for(analysis: &QueryAnalysis) -> Option<String> {
-    let groups = identifier_groups(analysis);
-    if groups.is_empty() {
+    lexical_query_for_mode(analysis, IdentifierContext::Required)
+}
+
+/// The lexical backend query of one analyzed pass under the configured
+/// [`IdentifierContext`] mode (R13, R15, R70).
+///
+/// - [`IdentifierContext::Required`] keeps the as-built
+///   `({optional}) AND ({exact})` clause (`baseline_config`, v1 freeze).
+/// - [`IdentifierContext::Dropped`] keeps only the identifier group(s) so
+///   surrounding label words never filter out an exact identifier hit.
+/// - [`IdentifierContext::Scored`] emits `({exact}) AND ({optional} OR {exact})`
+///   so surrounding context words add BM25 mass when present without excluding
+///   documents that carry only the identifier (or label it with another word).
+#[must_use]
+pub fn lexical_query_for_mode(analysis: &QueryAnalysis, mode: IdentifierContext) -> Option<String> {
+    if matches!(mode, IdentifierContext::Required) {
+        let groups = identifier_groups(analysis);
+        if groups.is_empty() {
+            return lexical_query(&analysis.lexical_keys);
+        }
+        // One identifier is a required AND group; several are alternatives, so a
+        // query naming two codes asks for either of them, never both.
+        let exact = if groups.len() == 1 {
+            quote_and(&groups[0])
+        } else {
+            groups
+                .iter()
+                .map(|group| format!("({})", quote_and(group)))
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        };
+        let optional: Vec<String> = analysis
+            .lexical_keys
+            .iter()
+            .filter(|key| !groups.iter().flatten().any(|term| term == *key))
+            .cloned()
+            .collect();
+        return match lexical_query(&optional) {
+            Some(optional) => Some(format!("({optional}) AND ({exact})")),
+            None => Some(exact),
+        };
+    }
+
+    // SPEC-0010-R70 (Dropped / Scored): an identifier with one-character
+    // alphanumeric segments becomes an FTS5 phrase of all its segments
+    // (`E-3123` -> `"e 3123"`), while longer identifiers keep `AND` of exact
+    // tokens.
+    let mut clauses: Vec<String> = Vec::new();
+    let mut covered_terms: Vec<String> = Vec::new();
+    for identifier in &analysis.identifiers {
+        let segments = identifier_segments(identifier);
+        if segments.len() >= 2 && segments.iter().any(|segment| segment.chars().count() == 1) {
+            clauses.push(format!("\"{}\"", segments.join(" ")));
+            covered_terms.extend(segments);
+            continue;
+        }
+        let mut group: Vec<String> = Vec::new();
+        for key in lexical_keys(identifier) {
+            if !group.contains(&key) {
+                group.push(key);
+            }
+        }
+        if !group.is_empty() {
+            clauses.push(quote_and(&group));
+            covered_terms.extend(group);
+        }
+    }
+    if clauses.is_empty() {
         return lexical_query(&analysis.lexical_keys);
     }
-    // One identifier is a required AND group; several are alternatives, so a
-    // query naming two codes asks for either of them, never both.
-    let exact = if groups.len() == 1 {
-        quote_and(&groups[0])
+    let exact = if clauses.len() == 1 {
+        clauses.remove(0)
     } else {
-        groups
-            .iter()
-            .map(|group| format!("({})", quote_and(group)))
+        clauses
+            .into_iter()
+            .map(|clause| format!("({clause})"))
             .collect::<Vec<_>>()
             .join(" OR ")
     };
+    if matches!(mode, IdentifierContext::Dropped) {
+        return Some(exact);
+    }
     let optional: Vec<String> = analysis
         .lexical_keys
         .iter()
-        .filter(|key| !groups.iter().flatten().any(|term| term == *key))
+        .filter(|key| !covered_terms.iter().any(|term| term == *key))
         .cloned()
         .collect();
     match lexical_query(&optional) {
-        Some(optional) => Some(format!("({optional}) AND ({exact})")),
+        Some(optional) => Some(format!("({exact}) AND ({optional} OR {exact})")),
         None => Some(exact),
     }
+}
+
+/// Every non-empty folded alphanumeric segment of one identifier in order,
+/// preserving one-character segments so short identifiers like `E-3123` can
+/// form an FTS5 phrase (`"e 3123"`).
+fn identifier_segments(identifier: &str) -> Vec<String> {
+    let normalized = normalize::nfc(identifier);
+    let mut segments: Vec<String> = Vec::new();
+    for token in normalized.split(|c: char| !c.is_alphanumeric()) {
+        let token = token.trim();
+        if !token.is_empty() {
+            let folded = normalize::fold(&token.replace('"', ""));
+            if !folded.is_empty() {
+                segments.push(folded);
+            }
+        }
+    }
+    segments
 }
 
 /// One `AND` group of exact quoted tokens.
@@ -455,6 +543,105 @@ mod tests {
         assert_eq!(
             lexical_query_for(&analysis),
             Some("(\"ou\"*) AND ((\"inv20240017\") OR (\"inv20240018\"))".to_string())
+        );
+    }
+
+    #[test]
+    fn identifier_query_with_unmatched_context_word_keeps_exact_identifier_match() {
+        // SPEC-0010-R15, R70: in `Dropped` and `Scored`, a foreign or unmatched
+        // context word never filters out an exact identifier match, while
+        // `Required` keeps the as-built conjunction unchanged.
+        let analysis = analyze(
+            "αριθμός FR-2024-1242",
+            &QueryConfig::default(),
+            &empty_environment(),
+        );
+        assert_eq!(analysis.identifiers, vec!["FR-2024-1242".to_string()]);
+        assert_eq!(
+            lexical_query_for_mode(&analysis, IdentifierContext::Required),
+            Some("(\"αριθμός\"*) AND (\"fr\" AND \"2024\" AND \"1242\")".to_string())
+        );
+        assert_eq!(
+            lexical_query_for_mode(&analysis, IdentifierContext::Dropped),
+            Some("\"fr\" AND \"2024\" AND \"1242\"".to_string())
+        );
+        assert_eq!(
+            lexical_query_for_mode(&analysis, IdentifierContext::Scored),
+            Some(
+                "(\"fr\" AND \"2024\" AND \"1242\") AND (\"αριθμός\"* OR \"fr\" AND \"2024\" AND \"1242\")"
+                    .to_string()
+            )
+        );
+
+        // Two identifiers stay alternatives in all three modes.
+        let multi = analyze(
+            "Nummer INV20240017 INV20240018",
+            &QueryConfig::default(),
+            &empty_environment(),
+        );
+        assert_eq!(
+            lexical_query_for_mode(&multi, IdentifierContext::Dropped),
+            Some("(\"inv20240017\") OR (\"inv20240018\")".to_string())
+        );
+        assert_eq!(
+            lexical_query_for_mode(&multi, IdentifierContext::Scored),
+            Some(
+                "((\"inv20240017\") OR (\"inv20240018\")) AND (\"nummer\"* OR (\"inv20240017\") OR (\"inv20240018\"))"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn short_identifier_segments_form_an_fts5_phrase() {
+        // SPEC-0010-R70: an identifier with a one-character alphanumeric segment
+        // (`E-3123`) becomes an FTS5 phrase in `Dropped` and `Scored`, while
+        // `Required` keeps the as-built form and longer identifiers keep `AND`.
+        let bare = analyze("E-3123", &QueryConfig::default(), &empty_environment());
+        assert_eq!(bare.identifiers, vec!["E-3123".to_string()]);
+        assert_eq!(
+            lexical_query_for_mode(&bare, IdentifierContext::Required),
+            Some("\"3123\"".to_string())
+        );
+        assert_eq!(
+            lexical_query_for_mode(&bare, IdentifierContext::Dropped),
+            Some("\"e 3123\"".to_string())
+        );
+        assert_eq!(
+            lexical_query_for_mode(&bare, IdentifierContext::Scored),
+            Some("\"e 3123\"".to_string())
+        );
+
+        let with_context = analyze(
+            "erro E-3123 relatório",
+            &QueryConfig::default(),
+            &empty_environment(),
+        );
+        assert_eq!(
+            lexical_query_for_mode(&with_context, IdentifierContext::Dropped),
+            Some("\"e 3123\"".to_string())
+        );
+        assert_eq!(
+            lexical_query_for_mode(&with_context, IdentifierContext::Scored),
+            Some("(\"e 3123\") AND (\"erro\"* OR \"relatorio\"* OR \"e 3123\")".to_string())
+        );
+
+        // Longer identifiers with no one-character segment keep `AND` of exact tokens.
+        let long = analyze(
+            "fatura FR-2024-1242",
+            &QueryConfig::default(),
+            &empty_environment(),
+        );
+        assert_eq!(
+            lexical_query_for_mode(&long, IdentifierContext::Dropped),
+            Some("\"fr\" AND \"2024\" AND \"1242\"".to_string())
+        );
+        assert_eq!(
+            lexical_query_for_mode(&long, IdentifierContext::Scored),
+            Some(
+                "(\"fr\" AND \"2024\" AND \"1242\") AND (\"fatura\"* OR \"fr\" AND \"2024\" AND \"1242\")"
+                    .to_string()
+            )
         );
     }
 

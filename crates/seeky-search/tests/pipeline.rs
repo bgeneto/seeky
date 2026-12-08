@@ -4110,6 +4110,182 @@ fn reranked_prefix_strictly_outranks_unreranked_tail_property() {
 }
 
 #[test]
+fn rerank_depth_respects_configured_document_limit_and_band_order() {
+    // SPEC-0010-R49 (ADR-0083 S3.2): moving `(documents, max_pairs)` together
+    // to `(15, 15)` or `(20, 20)` reranks exactly that prefix (even promoting
+    // the last document of the reranked prefix to rank 1) and stitches the
+    // reranked prefix strictly above the unreranked tail.
+    struct PromoteLastReranker {
+        descriptor: ActiveModelDescriptor,
+        target_marker: String,
+    }
+    impl CrossEncoderReranker for PromoteLastReranker {
+        fn descriptor(&self) -> &ActiveModelDescriptor {
+            &self.descriptor
+        }
+        fn score_pairs(
+            &self,
+            _query: &str,
+            passages: &[&str],
+            _options: RerankOptions,
+            _cancel: &CancelToken,
+        ) -> std::result::Result<Vec<f32>, InferError> {
+            Ok(passages
+                .iter()
+                .map(|text| {
+                    if text.contains(&self.target_marker) {
+                        5.0
+                    } else {
+                        -2.0
+                    }
+                })
+                .collect())
+        }
+    }
+
+    for depth in [15_usize, 20] {
+        let total = 25_usize;
+        let mut chunks = Vec::new();
+        let mut lexical = Vec::new();
+        let mut dense = Vec::new();
+        for i in 0..total as i64 {
+            let mut ctx = context(i + 1, &format!("d-{i:02}"), 0, 30, "txt");
+            ctx.text = format!("conceptual query doc-{i:02}");
+            chunks.push(ctx);
+            lexical.push((i + 1, (50 - i) as f64));
+            dense.push((i + 1, vec![1.0 - (i as f32 * 0.01), 0.1, 0.0, 0.0]));
+        }
+        let store = FakeStore::new(chunks, lexical, vec![], dense, true);
+        let mut config = RankingConfig::default();
+        config.rerank.enabled = true;
+        config.rerank.documents = depth;
+        config.rerank.passages_per_document = 1;
+        config.rerank.max_pairs = depth;
+        let promoted_marker = format!("doc-{:02}", depth - 1);
+        let reranker = PromoteLastReranker {
+            descriptor: OrdinalReranker::new().descriptor,
+            target_marker: promoted_marker,
+        };
+        let outcome = run_ranking_reranked(
+            &store,
+            "conceptual query about long documents",
+            Some(&[1.0, 0.1, 0.0, 0.0]),
+            total,
+            &config,
+            &RerankWiring {
+                reranker: Some(&reranker),
+                cache: None,
+                per_pair_ms: None,
+                clock: None,
+                cost_sink: None,
+            },
+        )
+        .expect("reranked");
+        assert_eq!(outcome.hits.len(), total, "depth {depth}");
+        // The last document inside the configured rerank prefix (`depth - 1`)
+        // was promoted to rank 1 by the cross-encoder.
+        assert_eq!(
+            outcome.hits[0].doc_id,
+            format!("d-{:02}", depth - 1),
+            "depth {depth}: document at fused rank {depth} must be reranked to #1"
+        );
+        // Every reranked prefix document stays strictly above the unreranked tail.
+        assert!(
+            outcome.hits[depth - 1].score > outcome.hits[depth].score,
+            "depth {depth}: band boundary violated ({} <= {})",
+            outcome.hits[depth - 1].score,
+            outcome.hits[depth].score
+        );
+        // Tail order starts with the first unreranked document (`d-{depth}`).
+        assert_eq!(
+            outcome.hits[depth].doc_id,
+            format!("d-{depth:02}"),
+            "depth {depth}: first tail document must remain at index {depth}"
+        );
+    }
+}
+
+#[test]
+fn non_reranked_emission_orders_by_document_score_when_enabled() {
+    // ADR-0083 S3.4: when `order_non_reranked_by_document_score` is off (the
+    // as-built default), non-reranked emissions order by raw `best.score`;
+    // when enabled, they order by `document.score` (`p_max 10 : title 1`) so
+    // a filename hit breaks near-ties in favor of the named file.
+    let mut c1 = context(1, "doc-a", 0, 30, "txt");
+    c1.text = "acordo fornecimento manutencao predial".into();
+    let mut c2 = context(2, "doc-b", 0, 30, "txt");
+    c2.text = "acordo fornecimento manutencao predial".into();
+    let mut c3 = context(3, "doc-c", 0, 30, "txt");
+    c3.text = "outra nota arquivo".into();
+
+    // `doc-a` is lexical #1 + dense #1; `doc-b` is lexical #8 + dense #2 +
+    // filename #1, anchored by `doc-c` at lexical #7 (lexical-only min anchor)
+    // so `doc-a` leads on raw fused `best.score` while `p_max 10 : title 1`
+    // promotes `doc-b` above `doc-a`.
+    let mut chunks = vec![c1, c2, c3];
+    for i in 4..=8_i64 {
+        let mut filler = context(i, &format!("doc-z{i}"), 0, 30, "txt");
+        filler.text = format!("filler note {i}");
+        chunks.push(filler);
+    }
+    let lexical = vec![
+        (1, 10.0), // doc-a at lexical #1
+        (4, 9.0),
+        (5, 8.0),
+        (6, 7.0),
+        (7, 6.0),
+        (8, 5.0),
+        (3, 4.0), // doc-c at lexical #7 (lexical-only anchor for min)
+        (2, 1.0), // doc-b at lexical #8
+    ];
+    let dense = vec![
+        (1, vec![1.0, 0.0, 0.0, 0.0]),   // doc-a at dense #1
+        (2, vec![0.99, 0.05, 0.0, 0.0]), // doc-b at dense #2
+        (4, vec![0.7, 0.5, 0.0, 0.0]),
+        (5, vec![0.6, 0.6, 0.0, 0.0]),
+        (6, vec![0.5, 0.7, 0.0, 0.0]),
+        (7, vec![0.4, 0.8, 0.0, 0.0]),
+        (8, vec![0.3, 0.9, 0.0, 0.0]),
+    ];
+    // Only `doc-b` (`file_id = 2, ordinal_zero_passage = 2`) has a filename hit.
+    let filename = vec![(2, 2_i64)];
+    let store = FakeStore::new(chunks, lexical, filename, dense, true);
+
+    let mut config_off = RankingConfig::default();
+    config_off.rerank.enabled = false;
+    config_off.document.order_non_reranked_by_document_score = false;
+    let outcome_off = run_ranking(
+        &store,
+        "acordo fornecimento manutencao predial copia",
+        Some(&[1.0, 0.0, 0.0, 0.0]),
+        8,
+        &config_off,
+        None,
+    )
+    .expect("off");
+    assert_eq!(
+        outcome_off.hits[0].doc_id, "doc-a",
+        "with switch off, higher fused best.score (doc-a) leads"
+    );
+
+    let mut config_on = config_off;
+    config_on.document.order_non_reranked_by_document_score = true;
+    let outcome_on = run_ranking(
+        &store,
+        "acordo fornecimento manutencao predial copia",
+        Some(&[1.0, 0.0, 0.0, 0.0]),
+        8,
+        &config_on,
+        None,
+    )
+    .expect("on");
+    assert_eq!(
+        outcome_on.hits[0].doc_id, "doc-b",
+        "with switch on, p_max 10 : title 1 document.score promotes filename-matched doc-b above doc-a"
+    );
+}
+
+#[test]
 fn reranked_cross_language_hit_is_not_overruled_by_lexical_coverage_or_consensus() {
     // SPEC-0010-R49 / ADR-0081 (Wave 4 sdc-v3 sweep): a cross-language document
     // with zero literal term overlap (coverage=0, title=0, dense-only consensus)

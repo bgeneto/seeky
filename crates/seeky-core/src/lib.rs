@@ -82,12 +82,12 @@ pub use provision::{
 pub use ranking::{
     ClassWeights, DateLocale, DedupeConfig, DedupeReport, DegradeReason, DiversityConfig,
     DocumentConfig, DocumentSignals, DocumentWeights, Emission, FilterFragment, FusionConfig,
-    FusionKind, FusionWeights, LengthBucket, LengthConfig, MaxStage, QueryAnalysis, QueryClass,
-    QueryClassRules, QueryConfig, QueryRule, RANKING_CONFIG_VERSION, RERANK_PAIR_FLOOR, RankedHit,
-    RankedOutcome, RankingCandidateDepths, RankingConfig, RankingConfigError, RankingDiagnostics,
-    RankingEvent, RankingStage, RerankConfig, RerankOutcome, RetrieverEmphasis, RetrieverRank,
-    S6_RERANK_BUDGET_MS, SimilarityFallback, SkipReason, SnippetConfig, StageBudget, StageEvent,
-    StageSwitch, sha256_hex_bytes,
+    FusionKind, FusionWeights, IdentifierContext, LengthBucket, LengthConfig, MaxStage,
+    QueryAnalysis, QueryClass, QueryClassRules, QueryConfig, QueryRule, RANKING_CONFIG_VERSION,
+    RERANK_PAIR_FLOOR, RankedHit, RankedOutcome, RankingCandidateDepths, RankingConfig,
+    RankingConfigError, RankingDiagnostics, RankingEvent, RankingStage, RerankConfig,
+    RerankOutcome, RetrieverEmphasis, RetrieverRank, S6_RERANK_BUDGET_MS, SimilarityFallback,
+    SkipReason, SnippetConfig, StageBudget, StageEvent, StageSwitch, sha256_hex_bytes,
 };
 pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;
@@ -102,11 +102,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub use storage::{
     BackendChoice, BackendDescriptor, Bm25Parameters, BooleanExpr, ChangeSeq, ChunkContext,
     DedupeHydration, DocumentDigest, EntityKind, FileChange, FileId, FileSet, FilenameIndex,
-    FilenameIndexWriter, FilenameQuery, GenerationConflict, GenerationId, GenerationRecipe,
-    GenerationState, Hydration, IndexError, IndexKind, LexicalIndex, LexicalIndexWriter,
-    LexicalQuery, Locator, PassageChange, PassageDigest, PassageId, QueryVector, RankingTag,
-    RetrieverKind, Scored, StorageEvent, StoreComponent, StoreError, TaggedRanking,
-    UnavailableReason, UnitFilter, UnitRef, VectorChange, VectorChoice, VectorIndex,
+    FilenameIndexWriter, FilenameQuery, FilenameScoring, GenerationConflict, GenerationId,
+    GenerationRecipe, GenerationState, Hydration, IndexError, IndexKind, LexicalIndex,
+    LexicalIndexWriter, LexicalQuery, Locator, PassageChange, PassageDigest, PassageId,
+    QueryVector, RankingTag, RetrieverKind, Scored, StorageEvent, StoreComponent, StoreError,
+    TaggedRanking, UnavailableReason, UnitFilter, UnitRef, VectorChange, VectorChoice, VectorIndex,
     VectorIndexWriter, VectorSpace, VisualUnit, VisualUnitId, VisualUnitKind,
 };
 

@@ -383,3 +383,46 @@ fn ocr_doc_context_boosts_retrieval_and_rerank_without_leaking_into_snippets() -
     engine.shutdown()?;
     Ok(())
 }
+
+/// SPEC-0006-R45 / ADR-0083: the store's shared filename fold (`bm25::fold_into`)
+/// agrees with the query analyzer's fold (`seeky_search::analyze`) on Latin
+/// fixtures in both NFC and NFD forms.
+#[test]
+fn filename_fold_agrees_with_query_fold_on_latin_fixtures() {
+    let fixtures = [
+        "Renovação",
+        "PRESTAÇÃO",
+        "Orçamento",
+        "Relatório",
+        "manutenção",
+        "cópia",
+        "idêntica",
+        "café",
+        "naïve",
+        "über",
+        "résumé",
+        "São",
+        "Fornecimento",
+        "a\u{0303}o",
+        "e\u{0301}tica",
+        "c\u{0327}a\u{0303}o",
+        "Crème",
+        "Español",
+        "Łódź",
+    ];
+    let config = seeky_core::QueryConfig::default();
+    let env = seeky_search::QueryEnvironment::default();
+    for fixture in fixtures {
+        let filename_folded = seeky_store::fold_filename_text(fixture);
+        let analysis = seeky_search::analyze(fixture, &config, &env);
+        assert_eq!(
+            analysis.lexical_keys.len(),
+            1,
+            "single-token fixture {fixture:?} should produce one analyzed lexical key"
+        );
+        assert_eq!(
+            filename_folded, analysis.lexical_keys[0],
+            "filename fold must match query fold for {fixture:?}"
+        );
+    }
+}

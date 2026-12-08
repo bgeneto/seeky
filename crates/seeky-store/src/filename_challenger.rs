@@ -106,33 +106,12 @@ fn poc_order(left: (i64, &str, i64), right: (i64, &str, i64)) -> Ordering {
         .then_with(|| left.2.cmp(&right.2))
 }
 
-/// Lowercase and fold the diacritics of `text`.
-///
-/// The as-built matcher lowercases inside SQLite, which folds ASCII only, so
-/// `relatorio` does not match `Relatório`. Folding both sides is the
-/// challengers' answer; the languages covered are the launch ones (pt, en)
-/// plus the common Latin accents of the evaluation corpus, and non-Latin
-/// scripts are lowercased but otherwise untouched (P5: no silent language
-/// regression, so a script this function does not know is a no-op rather than
-/// a wrong match).
+/// Lowercase and fold the diacritics of `text` using the store's shared
+/// SPEC-0006-R45 fold (`bm25::fold_into`: NFC, Unicode lowercase, Latin
+/// diacritics stripped, non-Latin scripts unchanged; ADR-0083).
 #[must_use]
 pub fn fold(text: &str) -> String {
-    text.chars()
-        .map(|character| match character {
-            'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' | 'Á' | 'À' | 'Â' | 'Ã' | 'Ä' | 'Å' => {
-                'a'
-            }
-            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
-            'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => 'i',
-            'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'Ó' | 'Ò' | 'Ô' | 'Õ' | 'Ö' => 'o',
-            'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => 'u',
-            'ç' | 'Ç' => 'c',
-            'ñ' | 'Ñ' => 'n',
-            'ý' | 'ÿ' | 'Ý' => 'y',
-            other => other,
-        })
-        .flat_map(char::to_lowercase)
-        .collect()
+    crate::fold_filename_text(text)
 }
 
 /// The folded terms of one query, in first-seen order.

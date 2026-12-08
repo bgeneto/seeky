@@ -23,8 +23,9 @@
 
 use seeky_core::{
     BackendDescriptor, ChunkContext, Emission, FileId, FilenameIndex, FilenameQuery, Hydration,
-    IndexError, IndexKind, LexicalIndex, LexicalQuery, Modality, PassageId, QueryClass,
-    RankingConfig, RankingEvent, RankingStage, Scored, StageSwitch, StoreError, UnitFilter,
+    IdentifierContext, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric, Modality,
+    PassageId, QueryClass, QueryVector, RankingConfig, RankingEvent, RankingStage, Scored,
+    StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, QueryEnvironment, RankingOutcome, SearchParameters, search_with_ranking_in,
@@ -273,6 +274,55 @@ struct FakeHydration {
     corpus: Corpus,
 }
 
+/// Deterministic dense ranking returning a fixed ordered list of passage hits.
+struct FakeVector {
+    descriptor: BackendDescriptor,
+    space: VectorSpace,
+    hits: Vec<Scored<UnitRef>>,
+}
+
+impl FakeVector {
+    fn new(hits: Vec<Scored<UnitRef>>) -> Self {
+        Self {
+            descriptor: BackendDescriptor {
+                kind: IndexKind::Vector,
+                backend: "fake-vector",
+                backend_version: 1,
+                build_key: "bk".into(),
+                supports_pushdown: false,
+            },
+            space: VectorSpace {
+                space_key: "fake-space".into(),
+                parity_group: "pg".into(),
+                modality: Modality::Text,
+                dimension: 2,
+                encoding: "f32le".into(),
+                metric: Metric::Dot,
+            },
+            hits,
+        }
+    }
+}
+
+impl VectorIndex for FakeVector {
+    fn descriptor(&self) -> &BackendDescriptor {
+        &self.descriptor
+    }
+
+    fn space(&self) -> &VectorSpace {
+        &self.space
+    }
+
+    fn search(
+        &self,
+        _query: &QueryVector<'_>,
+        _filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> Result<Vec<Scored<UnitRef>>, IndexError> {
+        Ok(self.hits.iter().take(limit).copied().collect())
+    }
+}
+
 impl Hydration for FakeHydration {
     fn hydrate(&self, ids: &[PassageId]) -> Result<Vec<ChunkContext>, StoreError> {
         Ok(self
@@ -320,15 +370,30 @@ impl Fixture {
     }
 
     fn run(&self, query: &str, config: &RankingConfig) -> RankingOutcome {
+        self.run_with_vector(query, config, None)
+    }
+
+    fn run_with_vector(
+        &self,
+        query: &str,
+        config: &RankingConfig,
+        vector: Option<&dyn VectorIndex>,
+    ) -> RankingOutcome {
+        let query_vec = [1.0_f32, 0.0];
+        let (query_vector, dense_depth) = if vector.is_some() {
+            (Some(query_vec.as_slice()), 200)
+        } else {
+            (None, 0)
+        };
         search_with_ranking_in(
             &SearchParameters {
                 query,
-                query_vector: None,
+                query_vector,
                 limit: 10,
                 candidate_depths: seeky_core::CandidateDepths {
                     filename: 40,
                     lexical: 80,
-                    dense: 0,
+                    dense: dense_depth,
                 },
                 filter: None,
                 filter_support: seeky_core::FilterSupport::FULL,
@@ -336,7 +401,7 @@ impl Fixture {
                 first_stage: FirstStage {
                     lexical: Some(&self.lexical),
                     filename: Some(&self.filename),
-                    vector: None,
+                    vector,
                 },
                 hydration: &self.hydration,
                 dedupe_hydration: None,
@@ -444,7 +509,9 @@ fn known_item_with_an_identifier_orders_the_item_first() {
         ),
     ]);
     let query = "documento Contrato de Prestação de Serviços — Cooperativa Delta CT-2019-01291";
-    let outcome = fixture.run(query, &RankingConfig::default());
+    let mut config = RankingConfig::default();
+    config.query.identifier_context = IdentifierContext::Required;
+    let outcome = fixture.run(query, &config);
     assert_eq!(outcome.analysis.class, QueryClass::Identifier);
     // Diagnosis guard: an identifier query never reaches MMR, so the regression
     // cannot be the diversity floor (it is the fusion dilution above).
@@ -490,7 +557,9 @@ fn non_latin_identifier_keeps_the_exact_match_first() {
             today(0),
         ),
     ]);
-    let outcome = fixture.run("概要レポート JA-2022-0869", &RankingConfig::default());
+    let mut config = RankingConfig::default();
+    config.query.identifier_context = IdentifierContext::Required;
+    let outcome = fixture.run("概要レポート JA-2022-0869", &config);
     assert_eq!(outcome.analysis.class, QueryClass::Identifier);
     assert_eq!(
         fixture.lexical.last_query(),
@@ -562,4 +631,98 @@ fn non_identifier_query_keeps_the_v1_or_form() {
         fixture.lexical.last_query(),
         Some("\"synthese\"* OR \"2024\"*".to_string())
     );
+}
+
+/// SPEC-0010-R15, R42 (ADR-0083 S2.2): for an identifier query, an exact
+/// lexical match at lexical rank r <= 3 must outrank a noise document surfaced
+/// only by dense #1 + filename #1 whenever `w_l / (60 + r) > (1 + w_f) / 61`.
+#[test]
+fn identifier_lexical_match_outranks_dense_plus_filename_noise() {
+    // Doc 10 and 11 match FR-2024-1242 with higher term frequency so doc 1
+    // lands at lexical rank 3 (worst case of r <= 3), while doc 2 fails the
+    // identifier constraint but sits at dense #1 AND filename #1 (newest title
+    // matching `2024`).
+    let docs = vec![
+        Doc::new(
+            10,
+            "doc-exact-a",
+            "archive-a",
+            "txt",
+            "FR-2024-1242 FR-2024-1242 FR-2024-1242",
+            today(20),
+        ),
+        Doc::new(
+            11,
+            "doc-exact-b",
+            "archive-b",
+            "txt",
+            "FR-2024-1242 FR-2024-1242",
+            today(19),
+        ),
+        Doc::new(
+            1,
+            "doc-exact-c",
+            "archive-c",
+            "txt",
+            "FR-2024-1242",
+            today(18),
+        ),
+        Doc::new(
+            2,
+            "doc-dense-filename-noise",
+            "FR-2024 summary",
+            "txt",
+            "Annual summary report for 2024 without the exact code",
+            today(0),
+        ),
+    ];
+    let fixture = Fixture::new(docs);
+    let vector = FakeVector::new(vec![Scored {
+        unit: UnitRef::Passage(PassageId(2)),
+        score: 0.99,
+    }]);
+
+    // Under the ADR-0054 weights (lexical 1.0, dense 1.0, filename 0.1), the
+    // dense #1 + filename #1 noise document (`1.1 / 61`) beats the exact lexical
+    // match (`1.0 / 63` at rank 3 and even `1.0 / 61` at rank 1).
+    let mut old_cfg = RankingConfig::default();
+    old_cfg.fusion.class_weights.identifier.lexical = 1.0;
+    old_cfg.fusion.class_weights.identifier.dense = 1.0;
+    old_cfg.fusion.class_weights.identifier.filename = 0.1;
+    let old_outcome = fixture.run_with_vector("FR-2024-1242", &old_cfg, Some(&vector));
+    assert_eq!(old_outcome.analysis.class, QueryClass::Identifier);
+    assert_eq!(
+        top_ids(&old_outcome).first().copied(),
+        Some(2),
+        "baseline 1.0/1.0/0.1 lets dense #1 + filename #1 beat exact lexical"
+    );
+
+    // Every S2.2 grid point satisfies `w_l / (60 + r) > (1 + w_f) / 61` for
+    // r <= 3, so all three exact lexical matches (ranks 1..=3) must outrank
+    // the dense #1 + filename #1 noise document end-to-end.
+    for w_l in [2.0_f64, 3.0, 4.0] {
+        for w_f in [0.1_f64, 0.25, 0.5] {
+            assert!(
+                w_l / 63.0 > (1.0 + w_f) / 61.0,
+                "grid point ({w_l}, {w_f}) must satisfy the S2.2 invariant at r = 3"
+            );
+            let mut cfg = RankingConfig::default();
+            cfg.fusion.class_weights.identifier.lexical = w_l;
+            cfg.fusion.class_weights.identifier.dense = 1.0;
+            cfg.fusion.class_weights.identifier.filename = w_f;
+            let outcome = fixture.run_with_vector("FR-2024-1242", &cfg, Some(&vector));
+            let ids = top_ids(&outcome);
+            let pos = |chunk: i64| {
+                ids.iter()
+                    .position(|id| *id == chunk)
+                    .expect("chunk ranked")
+            };
+            assert!(
+                pos(1) < pos(2),
+                "lexical={w_l}, filename={w_f}: lexical rank-3 exact match (pos {}) must beat dense+filename noise (pos {})",
+                pos(1),
+                pos(2)
+            );
+        }
+    }
 }

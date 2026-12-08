@@ -702,9 +702,7 @@ pub fn filename_file_ids(
     };
     let hits = index
         .search(
-            &seeky_core::FilenameQuery {
-                text: query.to_string(),
-            },
+            &seeky_core::FilenameQuery::substring(query),
             seeky_core::UnitFilter::All,
             limit,
         )

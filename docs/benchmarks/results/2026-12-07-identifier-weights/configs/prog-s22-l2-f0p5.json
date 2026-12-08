@@ -1,0 +1,7 @@
+{
+  "backend": "cpu",
+  "ranking": "prog-s22-l2-f0p5.ranking.json",
+  "semantic": true,
+  "schema_version": 1,
+  "name": "funnel-prog-s22-l2-f0p5"
+}

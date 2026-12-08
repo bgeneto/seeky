@@ -1,0 +1,7 @@
+{
+  "backend": "cpu",
+  "ranking": "rr512-s33-cl0p5.ranking.json",
+  "semantic": true,
+  "schema_version": 1,
+  "name": "funnel-rr512-s33-cl0p5"
+}

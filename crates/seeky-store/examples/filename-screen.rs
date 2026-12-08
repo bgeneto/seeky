@@ -44,7 +44,8 @@ fn main() {
 mod screen {
 
     use seeky_core::{
-        FilenameIndex, FilenameIndexWriter, FilenameQuery, IndexError, IndexKind, UnitFilter,
+        FilenameIndex, FilenameIndexWriter, FilenameQuery, FilenameScoring, IndexError, IndexKind,
+        UnitFilter,
     };
     use seeky_store::{
         BackendDefaults, DiskSpace, FileRecord, FstFilenameBuilder, FstFilenameIndex,
@@ -60,14 +61,13 @@ mod screen {
     const DEPTH: usize = 100;
 
     const USAGE: &str = "\
-filename-screen --variant <id> --corpus-root <dir> --judgments <dir> \
---data-dir <dir> --run <file.trec> --stats <file.json> \
-[--slice all|<category>|<language_slice>] [--depth 100] [--max-distance 1]
-
-[--repeat 5]
+filename-screen --variant <id> [--corpus-root <dir> | --synthetic-files <N>] \
+[--judgments <dir>] --data-dir <dir> [--run <file.trec>] --stats <file.json> \
+[--slice all|<category>|<language_slice>] [--depth 100] [--max-distance 1] [--repeat 5]
 
 variants:
-  sql                  SQL instr(lower(title), lower(path)) (as built)
+  sql | sql-substring  R45-folded SQL substring scan, modified DESC (as built)
+  sql-scored           R57 token-boundary IDF-weighted SQL filename scorer
   fts5                 FTS5 field over title and rel_path, BM25
   fst                  fst term dictionary, prefix + Levenshtein
   trigram              in-memory trigram table + subsequence fallback
@@ -98,11 +98,20 @@ variants:
             .get("--variant")
             .ok_or("missing --variant (see --help)")?
             .clone();
-        let corpus_root =
-            PathBuf::from(values.get("--corpus-root").ok_or("missing --corpus-root")?);
-        let judgments = PathBuf::from(values.get("--judgments").ok_or("missing --judgments")?);
+        let synthetic_files: Option<usize> = values
+            .get("--synthetic-files")
+            .map(|value| value.parse())
+            .transpose()?;
+        let corpus_root = values.get("--corpus-root").map(PathBuf::from);
+        if synthetic_files.is_none() && corpus_root.is_none() {
+            return Err("missing --corpus-root or --synthetic-files".into());
+        }
+        let judgments = values.get("--judgments").map(PathBuf::from);
+        if synthetic_files.is_none() && judgments.is_none() {
+            return Err("missing --judgments".into());
+        }
         let data_dir = PathBuf::from(values.get("--data-dir").ok_or("missing --data-dir")?);
-        let run_path = PathBuf::from(values.get("--run").ok_or("missing --run")?);
+        let run_path = values.get("--run").map(PathBuf::from);
         let stats_path = PathBuf::from(values.get("--stats").ok_or("missing --stats")?);
         let slice = values
             .get("--slice")
@@ -127,26 +136,52 @@ variants:
             .unwrap_or(5)
             .max(1);
 
-        let documents = load_corpus(&corpus_root)?;
-        let queries = load_queries(&judgments, &slice)?;
+        let (documents, corpus_label) = if let Some(count) = synthetic_files {
+            (
+                generate_synthetic_documents(count),
+                format!("synthetic-{count}"),
+            )
+        } else {
+            let root = corpus_root.as_ref().ok_or("missing --corpus-root")?;
+            let label = root
+                .file_name()
+                .map_or_else(|| "corpus".to_string(), |n| n.to_string_lossy().to_string());
+            (load_corpus(root)?, label)
+        };
+        let queries = if let Some(dir) = judgments.as_ref() {
+            load_queries(dir, &slice)?
+        } else {
+            default_synthetic_queries()
+        };
         println!(
-            "{variant}: {} documents, {} {slice} queries",
+            "{variant}: {} documents ({corpus_label}), {} {slice} queries, depth {depth}, repeat {repeat}",
             documents.len(),
             queries.len()
         );
 
+        let scoring = match variant.as_str() {
+            "sql" | "sql-substring" => Some(FilenameScoring::Substring),
+            "sql-scored" => Some(FilenameScoring::Scored),
+            _ => None,
+        };
+
         // The store is the same shared input for every candidate: it fixes the file
         // ids, the metadata the source of truth owns, and the SQL baseline.
-        let (store, store_ms) = open_store(&data_dir, &documents)?;
-        let rows = filename_documents(&store)?;
+        let (store, store_ms) = if synthetic_files.is_some() || documents.len() > 500 {
+            open_synthetic_store(&data_dir, &documents)?
+        } else {
+            open_store(&data_dir, &documents)?
+        };
         let mut built = Built {
             store: Some(store),
             index: None,
             component_ms: 0.0,
             directory: data_dir.join("component"),
             depth,
+            scoring: scoring.unwrap_or(FilenameScoring::Substring),
         };
-        if variant != "sql" {
+        if scoring.is_none() {
+            let rows = filename_documents(built.store.as_ref().ok_or("store")?)?;
             built.component_ms = build_component(&variant, &built.directory, &rows, max_distance)?;
             built.index = Some(open_component(&variant, &built.directory, max_distance)?);
         }
@@ -158,7 +193,7 @@ variants:
                 let started = Instant::now();
                 let hits = built.search(text)?;
                 latencies.push(started.elapsed().as_secs_f64() * 1000.0);
-                if pass > 0 {
+                if pass > 0 || run_path.is_none() {
                     continue;
                 }
                 for (rank, (file, score)) in hits.iter().enumerate() {
@@ -179,10 +214,12 @@ variants:
                 }
             }
         }
-        if let Some(parent) = run_path.parent() {
-            std::fs::create_dir_all(parent)?;
+        if let Some(run_path) = run_path.as_ref() {
+            if let Some(parent) = run_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(run_path, &run_file)?;
         }
-        std::fs::write(&run_path, &run_file)?;
 
         latencies.sort_by(f64::total_cmp);
         let derived_bytes = built.close_and_measure();
@@ -191,10 +228,11 @@ variants:
             "variant": variant,
             "backend": built.backend_name(),
             "slice": slice,
-            "corpus": "sdc-smoke",
+            "corpus": corpus_label,
             "split": "dev",
             "documents": documents.len(),
             "queries": queries.len(),
+            "depth": depth,
             "passes": repeat,
             "samples": latencies.len(),
             "max_distance": if variant == "fst" { max_distance } else { 0 },
@@ -204,15 +242,17 @@ variants:
             "query_p50_ms": percentile(&latencies, 0.50),
             "query_p95_ms": percentile(&latencies, 0.95),
             "query_p99_ms": percentile(&latencies, 0.99),
-            "run": run_path.file_name().map(|name| name.to_string_lossy().to_string()),
+            "run": run_path.as_ref().and_then(|p| p.file_name()).map(|name| name.to_string_lossy().to_string()),
         });
         if let Some(parent) = stats_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(&stats_path, serde_json::to_vec_pretty(&stats)?)?;
         println!(
-            "{variant}: p95 {:.3} ms, component {:.2} ms, index {} bytes",
+            "{variant}: p50 {:.3} ms, p95 {:.3} ms, p99 {:.3} ms, component {:.2} ms, index {} bytes",
+            stats["query_p50_ms"].as_f64().unwrap_or(0.0),
             stats["query_p95_ms"].as_f64().unwrap_or(0.0),
+            stats["query_p99_ms"].as_f64().unwrap_or(0.0),
             stats["component_ms"].as_f64().unwrap_or(0.0),
             stats["derived_index_bytes"].as_u64().unwrap_or(0)
         );
@@ -226,6 +266,7 @@ variants:
         component_ms: f64,
         directory: PathBuf,
         depth: usize,
+        scoring: FilenameScoring,
     }
 
     impl Built {
@@ -242,6 +283,7 @@ variants:
             };
             let query = FilenameQuery {
                 text: text.to_string(),
+                scoring: self.scoring,
             };
             let hits = if let Some(index) = &self.index {
                 index.search(&query, UnitFilter::All, self.depth)?
@@ -347,6 +389,177 @@ variants:
                 .wait()?;
         }
         Ok((store, started.elapsed().as_secs_f64() * 1000.0))
+    }
+
+    /// Deterministic synthetic filenames covering Portuguese diacritics,
+    /// punctuation, directory depth, extensions, and recency spread (S4.4).
+    fn generate_synthetic_documents(count: usize) -> Vec<Document> {
+        const WORDS: [&str; 20] = [
+            "Relatório",
+            "PRESTAÇÃO",
+            "contas",
+            "Acordo",
+            "Fornecimento",
+            "manutenção",
+            "predial",
+            "cópia",
+            "idêntica",
+            "invoice",
+            "budget",
+            "annual",
+            "Contrato",
+            "notas",
+            "reunião",
+            "Edital",
+            "licitação",
+            "projeto",
+            "final",
+            "draft",
+        ];
+        const DIRS: [&str; 8] = [
+            "contracts/2024",
+            "contracts/2025/arquivo",
+            "finance/budget",
+            "finance/invoices",
+            "legal/edital",
+            "operations/manutencao",
+            "projects/notas",
+            "reports/annual",
+        ];
+        const EXTS: [&str; 5] = ["pdf", "docx", "txt", "xlsx", "md"];
+
+        let mut documents = Vec::with_capacity(count);
+        for index in 0..count {
+            let title = format!(
+                "{} {} — {} ({} {})",
+                WORDS[index % WORDS.len()],
+                WORDS[(index / 7) % WORDS.len()],
+                WORDS[(index / 49) % WORDS.len()],
+                WORDS[(index / 3) % WORDS.len()],
+                index % 1_000
+            );
+            let ext = EXTS[index % EXTS.len()];
+            let rel_path = format!("{}/{title}.{ext}", DIRS[index % DIRS.len()]);
+            documents.push(Document {
+                doc_id: format!("syn-{index:06}"),
+                title,
+                rel_path,
+                modified: 1_700_000_000 + (index as i64 % 10_000),
+            });
+        }
+        documents
+    }
+
+    fn default_synthetic_queries() -> Vec<(String, String)> {
+        [
+            "relatório anual",
+            "prestação de contas",
+            "Acordo de Fornecimento — manutenção predial (cópia idêntica 31).pdf",
+            "invoice 471",
+            "zzqx nonexistent",
+            "contrato final",
+            "edital licitacao 12",
+            "finance budget 2025",
+            "reuniao notas projeto.docx",
+            "manutencao predial 999",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, q)| (format!("syn-q-{i:02}"), q.to_string()))
+        .collect()
+    }
+
+    /// Seed a real on-disk `Store` for synthetic scale tests (10k–100k rows)
+    /// in one SQLite transaction, then reopen it through `Store::open` so
+    /// `SqlFilenameIndex::search` runs the exact production read path.
+    fn open_synthetic_store(
+        data_dir: &Path,
+        documents: &[Document],
+    ) -> Result<(Store, f64), Box<dyn std::error::Error>> {
+        let started = Instant::now();
+        if data_dir.exists() {
+            std::fs::remove_dir_all(data_dir)?;
+        }
+        std::fs::create_dir_all(data_dir)?;
+        let store = Store::open(StoreConfig::new(data_dir), Arc::new(UnlimitedDisk))?;
+        let defaults = BackendDefaults::default();
+        store.ensure_text_generation(GenerationRecipe {
+            format: GenerationRecipe::FORMAT,
+            channel: seeky_core::ChannelId::text(),
+            space: None,
+            chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.to_string()),
+            lexical: Some(seeky_core::BackendChoice {
+                backend: "fts5".to_string(),
+                backend_version: 1,
+                config: seeky_store::DEFAULT_ANALYZER_CONFIG.to_string(),
+            }),
+            filename: Some(defaults.filename),
+            vectors: Vec::new(),
+        })?;
+        let root_path = data_dir.join("corpus");
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().to_string(),
+            })?
+            .wait()?;
+        let root_id = store
+            .read()?
+            .get_root_by_path(&root_path.to_string_lossy())?
+            .ok_or("root")?
+            .id;
+        store.shutdown()?;
+
+        let db_path = data_dir.join("seeky.db");
+        let mut conn = rusqlite::Connection::open(&db_path)?;
+        let chunking_id: i64 = conn.query_row(
+            "SELECT id FROM chunkings WHERE chunking_key = ?1",
+            [seeky_store::TEXT_CHUNKING_KEY],
+            |row| row.get(0),
+        )?;
+        let compressed_body = zstd::bulk::compress(b"body", 1)?;
+        {
+            let tx = conn.transaction()?;
+            let mut insert_file = tx.prepare(
+                "INSERT INTO files (
+                     id, doc_id, root_id, rel_path, path, title, ext,
+                     file_class, size, modified, modified_ns, indexed_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'document', 4, ?8, ?9, 1700000000)",
+            )?;
+            let mut insert_passage = tx.prepare(
+                "INSERT INTO passages (
+                     id, file_id, chunking_id, ordinal, text_zstd, start_offset, end_offset
+                 ) VALUES (?1, ?1, ?2, 0, ?3, 0, 4)",
+            )?;
+            for (index, document) in documents.iter().enumerate() {
+                let id = (index + 1) as i64;
+                let path = root_path.join(&document.rel_path);
+                let ext = Path::new(&document.rel_path)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("txt")
+                    .to_ascii_lowercase();
+                insert_file.execute(rusqlite::params![
+                    id,
+                    document.doc_id,
+                    root_id,
+                    document.rel_path,
+                    path.to_string_lossy().as_ref(),
+                    document.title,
+                    ext,
+                    document.modified,
+                    document.modified * 1_000_000_000,
+                ])?;
+                insert_passage.execute(rusqlite::params![id, chunking_id, compressed_body])?;
+            }
+            drop(insert_file);
+            drop(insert_passage);
+            tx.commit()?;
+        }
+        drop(conn);
+
+        let reopened = Store::open(StoreConfig::new(data_dir), Arc::new(UnlimitedDisk))?;
+        Ok((reopened, started.elapsed().as_secs_f64() * 1000.0))
     }
 
     /// The committed files as a filename index sees them.

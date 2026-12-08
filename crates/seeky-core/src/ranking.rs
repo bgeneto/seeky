@@ -11,7 +11,7 @@
 //! it for the run record (SPEC-0010-R4). A field added, removed, or retyped
 //! bumps [`RANKING_CONFIG_VERSION`]; a value change never does (§4.2).
 
-use crate::{DocId, PassageId, RetrieverKind, SearchOutcome, SnippetEngineKind};
+use crate::{DocId, FilenameScoring, PassageId, RetrieverKind, SearchOutcome, SnippetEngineKind};
 use serde::{Deserialize, Serialize};
 
 /// Shape version of [`RankingConfig`] at SPEC-0010 v0.2 (R4).
@@ -70,6 +70,9 @@ pub struct RankingConfig {
     pub snippets: SnippetConfig,
     /// Query analysis, filters, and class rules (WP-4.2).
     pub query: QueryConfig,
+    /// Scoring mode of the `sql-filename` backend (SPEC-0006-R23, R57; ADR-0083).
+    #[serde(default, skip_serializing_if = "FilenameScoring::is_substring")]
+    pub filename_scoring: FilenameScoring,
 }
 
 impl Default for RankingConfig {
@@ -85,6 +88,7 @@ impl Default for RankingConfig {
             diversity: DiversityConfig::default(),
             snippets: SnippetConfig::default(),
             query: QueryConfig::default(),
+            filename_scoring: FilenameScoring::Scored,
         }
     }
 }
@@ -146,7 +150,8 @@ pub struct FusionConfig {
 
 impl Default for FusionConfig {
     fn default() -> Self {
-        // ADR-0054 (2026-12-01): 1.0 progressive fusion default (`u0b-cand-b`).
+        // ADR-0054 (2026-12-01): 1.0 progressive fusion default (`u0b-cand-b`);
+        // ADR-0083 (2026-12-07): Identifier class `lexical = 2.0` (D15).
         Self {
             kind: FusionKind::QueryClassWeighted,
             k: 60.0,
@@ -160,7 +165,7 @@ impl Default for FusionConfig {
                 },
                 identifier: FusionWeights {
                     dense: 1.0,
-                    lexical: 1.0,
+                    lexical: 2.0,
                     filename: 0.1,
                     visual: 1.0,
                 },
@@ -265,6 +270,10 @@ impl ClassWeights {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Document layer configuration (§5.4; behavior lands in WP-4.4).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DocumentConfig {
@@ -276,6 +285,16 @@ pub struct DocumentConfig {
     pub topk_k: usize,
     /// Signal weights; `length` ships at zero until the WP-4.6 report (R38).
     pub weights: DocumentWeights,
+    /// When `true`, the `title` signal uses the absolute normalized filename
+    /// score clamped to `[0, 1]` instead of min-max normalizing over the
+    /// surfaced documents (ADR-0083 S4.5; default `false`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub absolute_title_signal: bool,
+    /// When `true`, non-reranked emissions (Hybrid / Refined) aggregate and
+    /// emit `document.score` with the post-rerank `p_max 10 : title 1` weights
+    /// instead of raw `best.score` (ADR-0083 S3.4; default `false`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub order_non_reranked_by_document_score: bool,
 }
 
 impl Default for DocumentConfig {
@@ -285,6 +304,8 @@ impl Default for DocumentConfig {
             passages_per_document: 8,
             topk_k: 3,
             weights: DocumentWeights::default(),
+            absolute_title_signal: false,
+            order_non_reranked_by_document_score: false,
         }
     }
 }
@@ -565,6 +586,42 @@ impl Default for SnippetConfig {
     }
 }
 
+/// How non-identifier context words enter the FTS5 lexical clause of an
+/// identifier-bearing query (SPEC-0010-R70, ADR-0083).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentifierContext {
+    /// As-built `({context}) AND ({identifier})` clause; kept by
+    /// `baseline_config` so the v1 path and goldens never move.
+    #[default]
+    Required,
+    /// Only the identifier group(s) enter the FTS5 `MATCH`; context words
+    /// never filter or score in BM25.
+    Dropped,
+    /// `({identifier}) AND ({context} OR {identifier})`: context words add
+    /// BM25 mass when present without excluding identifier-bearing documents
+    /// whose label differs.
+    Scored,
+}
+
+impl IdentifierContext {
+    /// Whether this mode is the as-built `Required` variant.
+    #[must_use]
+    pub const fn is_required(&self) -> bool {
+        matches!(self, Self::Required)
+    }
+
+    /// Canonical lowercase representation used in config hashing.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Required => "required",
+            Self::Dropped => "dropped",
+            Self::Scored => "scored",
+        }
+    }
+}
+
 /// Query analysis configuration (WP-4.2; §5.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QueryConfig {
@@ -575,6 +632,10 @@ pub struct QueryConfig {
     pub date_locales: Vec<DateLocale>,
     /// Class assignment thresholds.
     pub class_rules: QueryClassRules,
+    /// How non-identifier context words enter the FTS5 clause of an
+    /// identifier-bearing query (SPEC-0010-R70, ADR-0083).
+    #[serde(default, skip_serializing_if = "IdentifierContext::is_required")]
+    pub identifier_context: IdentifierContext,
 }
 
 impl Default for QueryConfig {
@@ -583,6 +644,7 @@ impl Default for QueryConfig {
             filters_enabled: true,
             date_locales: vec![DateLocale::Pt, DateLocale::En],
             class_rules: QueryClassRules::default(),
+            identifier_context: IdentifierContext::Scored,
         }
     }
 }
@@ -953,7 +1015,7 @@ impl RankingConfig {
     /// `null` so this function never panics.
     #[must_use]
     pub fn canonical_json(&self) -> String {
-        object(vec![
+        let mut fields = vec![
             ("candidate", self.candidate.canonical()),
             ("dedupe", self.dedupe.canonical()),
             ("diversity", self.diversity.canonical()),
@@ -964,7 +1026,11 @@ impl RankingConfig {
             ("rerank", self.rerank.canonical()),
             ("snippets", self.snippets.canonical()),
             ("version", integer(self.version)),
-        ])
+        ];
+        if !self.filename_scoring.is_substring() {
+            fields.push(("filename_scoring", enum_name(self.filename_scoring)));
+        }
+        object(fields)
     }
 
     /// Lowercase SHA-256 of the UTF-8 canonical JSON (R4).
@@ -1042,12 +1108,18 @@ impl ClassWeights {
 
 impl DocumentConfig {
     fn canonical(&self) -> String {
-        object(vec![
-            ("enabled", boolean(self.enabled)),
-            ("passages_per_document", integer(self.passages_per_document)),
-            ("topk_k", integer(self.topk_k)),
-            ("weights", self.weights.canonical()),
-        ])
+        let mut fields = Vec::with_capacity(6);
+        if self.absolute_title_signal {
+            fields.push(("absolute_title_signal", boolean(true)));
+        }
+        fields.push(("enabled", boolean(self.enabled)));
+        if self.order_non_reranked_by_document_score {
+            fields.push(("order_non_reranked_by_document_score", boolean(true)));
+        }
+        fields.push(("passages_per_document", integer(self.passages_per_document)));
+        fields.push(("topk_k", integer(self.topk_k)));
+        fields.push(("weights", self.weights.canonical()));
+        object(fields)
     }
 }
 
@@ -1165,14 +1237,18 @@ impl SnippetConfig {
 
 impl QueryConfig {
     fn canonical(&self) -> String {
-        object(vec![
+        let mut fields = vec![
             ("class_rules", self.class_rules.canonical()),
             (
                 "date_locales",
                 array(&self.date_locales, |locale| enum_name(*locale)),
             ),
             ("filters_enabled", boolean(self.filters_enabled)),
-        ])
+        ];
+        if !self.identifier_context.is_required() {
+            fields.push(("identifier_context", enum_name(self.identifier_context)));
+        }
+        object(fields)
     }
 }
 
@@ -1256,6 +1332,15 @@ trait WireName {
     fn wire(self) -> &'static str;
 }
 
+impl WireName for FilenameScoring {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Substring => "substring",
+            Self::Scored => "scored",
+        }
+    }
+}
+
 impl WireName for FusionKind {
     fn wire(self) -> &'static str {
         match self {
@@ -1288,6 +1373,11 @@ impl WireName for DateLocale {
 impl WireName for SnippetEngineKind {
     fn wire(self) -> &'static str {
         self.label()
+    }
+}
+impl WireName for IdentifierContext {
+    fn wire(self) -> &'static str {
+        self.as_str()
     }
 }
 fn enum_name<T: WireName>(value: T) -> String {
@@ -1992,7 +2082,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "3e59bd157bf5aa3392dd1adc4bd9a9998a9016ac3dfdc6fe1e96210561a04f9c";
+        "559c1668b011595066a3cb6582b4d6d87aa79de114fe696077b05ec82fcffae4";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -2104,6 +2194,13 @@ mod tests {
         assert_eq!(config.query.class_rules.navigational_max_phrase_terms, 3);
         assert_eq!(config.query.class_rules.conceptual_min_terms, 4);
         assert!(config.query.class_rules.identifier_requires_no_phrase);
+        assert_eq!(config.query.identifier_context, IdentifierContext::Scored);
+        assert_eq!(config.filename_scoring, FilenameScoring::Scored);
+        assert_eq!(config.fusion.class_weights.identifier.lexical, 2.0);
+        assert_eq!(config.fusion.class_weights.identifier.dense, 1.0);
+        assert_eq!(config.fusion.class_weights.identifier.filename, 0.1);
+        assert!(!config.document.absolute_title_signal);
+        assert!(!config.document.order_non_reranked_by_document_score);
         config.validate().expect("defaults are valid");
     }
 
@@ -2437,6 +2534,11 @@ mod tests {
             |c| c.snippets.engine = SnippetEngineKind::BiEncoder,
             |c| c.snippets.window_max_chars = 300,
             |c| c.snippets.highlight_folded = false,
+            |c| c.filename_scoring = FilenameScoring::Substring,
+            |c| c.query.identifier_context = IdentifierContext::Required,
+            |c| c.query.identifier_context = IdentifierContext::Dropped,
+            |c| c.document.absolute_title_signal = true,
+            |c| c.document.order_non_reranked_by_document_score = true,
         ];
         let mut seen = std::collections::HashSet::new();
         seen.insert(base.config_hash());
@@ -2510,6 +2612,47 @@ mod tests {
                 RankingStage::Diversify
             ]
         );
+    }
+
+    #[test]
+    fn old_ranking_config_without_new_fields_deserializes() {
+        // ADR-0083: committed schema-2 ranking configs predate `filename_scoring`
+        // and `identifier_context` and must continue to load with the as-built
+        // `Substring` / `Required` modes so existing serialized configs do not
+        // silently change behavior.
+        let mut legacy = RankingConfig {
+            filename_scoring: FilenameScoring::Substring,
+            ..RankingConfig::default()
+        };
+        legacy.query.identifier_context = IdentifierContext::Required;
+        legacy.fusion.class_weights.identifier.lexical = 1.0;
+        let legacy_json = legacy.canonical_json();
+        assert!(
+            !legacy_json.contains("filename_scoring"),
+            "legacy canonical JSON omits as-built filename_scoring"
+        );
+        assert!(
+            !legacy_json.contains("identifier_context"),
+            "legacy canonical JSON omits as-built identifier_context"
+        );
+        let parsed: RankingConfig =
+            serde_json::from_str(&legacy_json).expect("legacy schema-2 config deserializes");
+        assert_eq!(parsed.filename_scoring, FilenameScoring::Substring);
+        assert_eq!(parsed.query.identifier_context, IdentifierContext::Required);
+        parsed.validate().expect("legacy config is valid");
+        assert_ne!(parsed.config_hash(), DEFAULT_CONFIG_HASH);
+
+        // ADR-0083 default (`Scored` filename + `Scored` identifier context)
+        // serializes explicitly, round-trips, and matches DEFAULT_CONFIG_HASH.
+        let current = RankingConfig::default();
+        let current_json = serde_json::to_string(&current).expect("default config serializes");
+        assert!(current_json.contains("\"filename_scoring\":\"scored\""));
+        assert!(current_json.contains("\"identifier_context\":\"scored\""));
+        let reparsed: RankingConfig =
+            serde_json::from_str(&current_json).expect("default config deserializes");
+        assert_eq!(reparsed.filename_scoring, FilenameScoring::Scored);
+        assert_eq!(reparsed.query.identifier_context, IdentifierContext::Scored);
+        assert_eq!(reparsed.config_hash(), DEFAULT_CONFIG_HASH);
     }
 
     #[test]

@@ -1,0 +1,185 @@
+{
+  "schema_version": 1,
+  "run_id": "20261207211128-perf",
+  "kind": "performance",
+  "generated_at": "2026-12-07T21:11:28Z",
+  "report": {
+    "work_package": "S1.3",
+    "spec": "SPEC-0010",
+    "area": "sdc-s",
+    "title": "perf sdc-s T1-emulated",
+    "hypothesis": "",
+    "gate_ids": []
+  },
+  "tool": {
+    "name": "seeky-bench",
+    "version": "0.7.3",
+    "eval_version": "0.7.3"
+  },
+  "commit": {
+    "sha": "9429f7d85b1baea5ddca3655ec2fbe30dbcdf095",
+    "dirty": true
+  },
+  "environment": {
+    "captured_at": "2026-12-07T21:10:54Z",
+    "cpu": {
+      "features": [
+        "avx2"
+      ],
+      "logical_cores": 20,
+      "model": null,
+      "physical_cores": null,
+      "vendor": null
+    },
+    "devices": {
+      "gpu": null,
+      "npu": null
+    },
+    "emulation": {
+      "logical_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "memory_limit_bytes": 12884901888
+    },
+    "memory_bytes": 68398948352,
+    "os": {
+      "arch": "x86_64",
+      "build": null,
+      "family": "windows",
+      "version": null
+    },
+    "power": null,
+    "process": {
+      "sampling_interval_ms": 50,
+      "scope": "engine_headless"
+    },
+    "quiet_window": {
+      "heavy_processes": [
+        "node"
+      ],
+      "verified": false
+    },
+    "runtime": {
+      "ort_version": null,
+      "rustc": null,
+      "seeky_version": "0.7.3"
+    },
+    "schema_version": 1,
+    "search": {
+      "query_cache": "warm",
+      "stage": "reranked"
+    },
+    "tier": "T1-emulated"
+  },
+  "dataset": {
+    "id": "sdc-s",
+    "split": "dev",
+    "configuration": "default",
+    "corpus_hash": "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4",
+    "fingerprint": "12a5461b6a57261783999633f37546d61642510dd90f1e2a43341e3909ad1b8c",
+    "judgment_set_id": "dev-queries-only",
+    "judgment_set_hash": "9b0fcdd76a483ab964503a778ed8508c59404735cbb7fe2f52273fe05372378d",
+    "query_count": 168,
+    "query_set_sha256": "cde3773b5c23bae0371ab0ae0cd6486d0a1c90ebb54ffed78f05b83a93b23a4f",
+    "visibility": "public"
+  },
+  "system": {
+    "system_id": "41c888c9",
+    "config_hash": "41c888c9e5ff66d23e2e78a6962c566d2479dbf24024dc07d07847cdd2c6e14a",
+    "models": [
+      {
+        "id": "bekko-a8m/c721113d",
+        "task": "embedder",
+        "variant": "text-published_mixed",
+        "sha256": "5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8",
+        "provider": "cpu"
+      }
+    ],
+    "provider": "cpu"
+  },
+  "command": [
+    "seeky-bench",
+    "--corpus",
+    "sdc-s",
+    "--config",
+    "<path>",
+    "--data-dir",
+    "<data-dir>",
+    "--output",
+    "<output>",
+    "--suite",
+    "search",
+    "--stage",
+    "reranked",
+    "--repetitions",
+    "3",
+    "--query-cache",
+    "warm",
+    "--tier",
+    "T1-emulated",
+    "--cpus",
+    "0-7",
+    "--memory-limit",
+    "12884901888",
+    "--work-package",
+    "S1.3",
+    "--spec",
+    "SPEC-0010",
+    "--queries-file",
+    "bench/qrels/sdc/sdc-v3/queries.dev.jsonl"
+  ],
+  "quality": null,
+  "performance": {
+    "tier": "T1-emulated",
+    "qualifies_for_budget": false,
+    "search": [],
+    "query_embedding": null,
+    "indexing": null,
+    "time_to_searchable": null,
+    "interference_ratio": null,
+    "resources": null,
+    "startup": null,
+    "distribution": null,
+    "ocr": null,
+    "visual": null,
+    "energy": null,
+    "warnings": [
+      "search reranked warm_idle unavailable: no results received",
+      "query_embedding not measured: suite not requested",
+      "startup not measured: suite not requested",
+      "indexing and time_to_searchable not measured: suite not requested",
+      "interference_ratio not measured: suite not requested",
+      "resources not measured: suite not requested",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: the perf suite does not time OCR pages; run `seeky-bench ocr`",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: quiet window not verified (exploratory run)",
+      "not budget-eligible: search reranked warm_idle skipped by 504 query executions",
+      "not budget-eligible: search reranked warm_idle undersampled (0 executions, 3 repetitions; need 1000 or 30)"
+    ]
+  },
+  "comparisons": [],
+  "gates": [],
+  "decision": {
+    "status": "not_applicable",
+    "text": "Not budget-eligible: 3 reason(s) listed in performance.warnings"
+  },
+  "artifacts": {
+    "run": null,
+    "passage_run": null,
+    "config_snapshot": "config.snapshot.json",
+    "environment": "environment.json",
+    "checksums": "checksums.sha256",
+    "index": null,
+    "exposure": null,
+    "pareto": null
+  }
+}

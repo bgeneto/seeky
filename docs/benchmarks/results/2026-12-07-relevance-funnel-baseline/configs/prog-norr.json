@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "name": "funnel-progressive-no-rerank",
+  "backend": "cpu",
+  "semantic": true,
+  "ranking": "prog-norr.ranking.json"
+}
