@@ -515,3 +515,99 @@ fn preview_info_classifies_markdown_and_html_documents() {
     engine.shutdown().expect("shutdown");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// SPEC-0002-R67, SPEC-0017
+#[test]
+fn preview_markdown_and_html_never_log_paths_terms_or_content() {
+    let root = temp_dir("md_html_privacy");
+    let (engine, docs_dir) = open_lexical_test_engine(&root);
+    let secret_dir = docs_dir.join("secret-md-html-folder");
+    std::fs::create_dir_all(&secret_dir).expect("secret dir");
+
+    let md_path = secret_dir.join("confidential_plan_777.md");
+    std::fs::write(
+        &md_path,
+        "# Confidential Plan\n\nULTRA_SECRET_MD_BODY_666 with Orçamento anual.\n",
+    )
+    .expect("write md");
+
+    let html_path = secret_dir.join("confidential_report_555.html");
+    std::fs::write(
+        &html_path,
+        "<!doctype html><html><head><title>Secret</title></head><body><script>evil()</script><p>ULTRA_SECRET_HTML_BODY_444 and Orçamento revisado.</p></body></html>",
+    )
+    .expect("write html");
+
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+
+    let capture = LogCapture::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let md_hits = search_query(&engine, "ULTRA_SECRET_MD_BODY_666");
+    let md_id = &md_hits
+        .iter()
+        .find(|h| h.path.ends_with("confidential_plan_777.md"))
+        .expect("md hit")
+        .doc_id;
+    let md_source = engine
+        .preview_markdown_source(md_id, None)
+        .expect("preview_markdown_source")
+        .expect("md source Some");
+    assert_eq!(md_source.kind, PreviewKind::Markdown);
+    assert!(!md_source.truncated);
+    assert!(md_source.content.contains("ULTRA_SECRET_MD_BODY_666"));
+    // Non-matching kind returns None cleanly.
+    assert!(
+        engine
+            .preview_html(md_id, &["CONFIDENTIAL_TERM_333".to_string()], None)
+            .expect("html on md")
+            .is_none()
+    );
+
+    let html_hits = search_query(&engine, "ULTRA_SECRET_HTML_BODY_444");
+    let html_id = &html_hits
+        .iter()
+        .find(|h| h.path.ends_with("confidential_report_555.html"))
+        .expect("html hit")
+        .doc_id;
+    let html_preview = engine
+        .preview_html(
+            html_id,
+            &["CONFIDENTIAL_TERM_333".to_string(), "orcamento".to_string()],
+            None,
+        )
+        .expect("preview_html")
+        .expect("html preview Some");
+    assert!(!html_preview.truncated);
+    assert!(html_preview.has_first_hit);
+    assert_eq!(html_preview.match_count, 1);
+    assert!(!html_preview.html.contains("<script"));
+    assert!(html_preview.html.contains("id=\"seeky-first-hit\""));
+    assert!(
+        engine
+            .preview_markdown_source(html_id, None)
+            .expect("md on html")
+            .is_none()
+    );
+
+    let logged = capture.0.lock().expect("logs").join("\n");
+    for forbidden in [
+        "secret-md-html-folder",
+        "confidential_plan_777",
+        "confidential_report_555",
+        "ULTRA_SECRET_MD_BODY_666",
+        "ULTRA_SECRET_HTML_BODY_444",
+        "CONFIDENTIAL_TERM_333",
+    ] {
+        assert!(
+            !logged.contains(forbidden),
+            "preview logs must not contain {forbidden:?}; got:\n{logged}"
+        );
+    }
+
+    drop(_guard);
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -786,6 +786,8 @@ pub fn run() {
             preview::get_preview_info,
             preview::get_preview_page,
             preview::get_preview_page_highlights,
+            preview::get_preview_markdown,
+            preview::get_preview_html,
             open_document,
             projections::get_index_status,
             projections::set_index_mode,

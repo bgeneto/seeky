@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** start `S2.3` (expose `Engine::preview_markdown_source` and `Engine::preview_html` in `crates/seeky-engine` and narrow Tauri commands `get_preview_markdown` and `get_preview_html` in `apps/desktop/src-tauri/src/preview.rs`).
+- **Next:** start `S3.1` (add `marked` MIT to `apps/desktop/package.json`, extend `apps/desktop/src/preview/adapters.ts` with `markdown`/`html`, and add typed wrappers in `apps/desktop/src/api/{desktop,types}.ts`).
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-extract preview::`
+- **Verify before continuing:** `cargo test -p seeky-engine --test preview_api; cargo test -p seeky-desktop preview::`
 - **Notes for the next agent:**
   - Builds directly on the preview architecture from `2026-12-06-preview-rendering-and-highlights` (ADR-0084).
   - Depends cleanly on, and benefits from, `2026-12-08-text-encoding-detection-and-backfill` (so legacy Latin-1 `.html` / `.md` files decode cleanly before previewing), though the backend preview reader calls `seeky_extract::read::decode` directly and automatically inherits the upgrade once merged.
@@ -106,7 +106,7 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 
 - [x] S2.1 Extend `PreviewKind` (`Markdown`, `Html`) and add `PreviewSource` / `PreviewHtml` DTOs in `crates/seeky-core/src/preview.rs`; update `Engine::preview_info` to classify `md`/`markdown` and `html`/`htm`.
 - [x] S2.2 Implement bounded Markdown source reading (`crates/seeky-extract/src/preview/markdown.rs`) and streaming HTML sanitizer + text-node highlight injector (`crates/seeky-extract/src/preview/html.rs`) using `seeky-core`'s canonical Unicode folder (no regex from user input, zero external URLs, strict meta-CSP injection, `id="seeky-first-hit"`).
-- [ ] S2.3 Expose `Engine::preview_markdown_source` and `Engine::preview_html` in `crates/seeky-engine` and narrow Tauri commands `get_preview_markdown` and `get_preview_html` in `apps/desktop/src-tauri/src/preview.rs` (ID + primitives only, zero path/text logging).
+- [x] S2.3 Expose `Engine::preview_markdown_source` and `Engine::preview_html` in `crates/seeky-engine` and narrow Tauri commands `get_preview_markdown` and `get_preview_html` in `apps/desktop/src-tauri/src/preview.rs` (ID + primitives only, zero path/text logging).
 
 **Acceptance:** Backend reads bounded Markdown/HTML via `doc_id` only; HTML sanitizer strips `<script>`, `<iframe>`, `on*` handlers, `javascript:` URLs, `<meta http-equiv="refresh">`, and remote `http(s)://`/`//` asset/CSS URLs; folded terms (accents/case) wrap inside text nodes without corrupting HTML tags or attributes; malformed/truncated HTML never panics.
 **Tests (written first, SPEC-0002-R64 / R67):**
@@ -203,3 +203,4 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 - 2026-12-08 — antigravity-preview — S1.1: wrote ADR-0088 amending ADR-0084, amended SPEC-0002 (v0.16, R64/R67) and SPEC-0014 (v0.27, R114/R117/R119/R120–R122), and updated ADR/spec indexes.
 - 2026-12-08 — antigravity-preview — S2.1: extended `PreviewKind` with `Markdown`/`Html`, added `PreviewSource`/`PreviewHtml` DTOs and source byte-cap constants in `seeky-core`, updated `preview_kind_for_ext` and `Engine::preview_info`, and added `preview_info_classifies_markdown_and_html_documents`.
 - 2026-12-08 — antigravity-preview — S2.2: implemented bounded Markdown source reader (`crates/seeky-extract/src/preview/markdown.rs`) and zero-dependency streaming HTML sanitizer + folded text-node highlighter (`crates/seeky-extract/src/preview/html.rs`) with all 5 unit tests green.
+- 2026-12-08 — antigravity-preview — S2.3: exposed `Engine::preview_markdown_source`/`Engine::preview_html` and narrow Tauri commands `get_preview_markdown`/`get_preview_html` with `preview_markdown_and_html_never_log_paths_terms_or_content` green.

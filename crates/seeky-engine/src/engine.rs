@@ -5714,6 +5714,70 @@ impl Engine {
         Ok(highlights)
     }
 
+    /// Read bounded Markdown source for visual preview without logging paths
+    /// or document text (SPEC-0002-R67, ADR-0088).
+    pub fn preview_markdown_source(
+        &self,
+        id: &DocId,
+        max_bytes: Option<usize>,
+    ) -> Result<Option<seeky_core::PreviewSource>> {
+        let started = Instant::now();
+        let Some((path, ext)) = self.verified_document_meta(id)? else {
+            return Ok(None);
+        };
+        if seeky_extract::preview::preview_kind_for_ext(&ext) != seeky_core::PreviewKind::Markdown {
+            return Ok(None);
+        }
+        let source = seeky_extract::preview::markdown::read_markdown_preview(&path, max_bytes);
+        tracing::debug!(
+            target: "seeky::preview",
+            available = source.is_some(),
+            truncated = source.as_ref().is_some_and(|s| s.truncated),
+            bytes_read = source.as_ref().map_or(0, |s| s.bytes_read),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "preview markdown source resolved"
+        );
+        Ok(source)
+    }
+
+    /// Read, sanitize, and highlight one bounded HTML document for locked-down
+    /// iframe preview without logging paths, terms, or content
+    /// (SPEC-0002-R67, ADR-0088).
+    pub fn preview_html(
+        &self,
+        id: &DocId,
+        terms: &[String],
+        max_bytes: Option<usize>,
+    ) -> Result<Option<seeky_core::PreviewHtml>> {
+        let started = Instant::now();
+        let Some((path, ext)) = self.verified_document_meta(id)? else {
+            return Ok(None);
+        };
+        if seeky_extract::preview::preview_kind_for_ext(&ext) != seeky_core::PreviewKind::Html {
+            return Ok(None);
+        }
+        let bounded_terms: Vec<String> = terms
+            .iter()
+            .take(seeky_core::MAX_HIGHLIGHT_TERMS)
+            .cloned()
+            .collect();
+        let term_count = bounded_terms.len();
+        let html =
+            seeky_extract::preview::html::read_html_preview(&path, &bounded_terms, max_bytes);
+        tracing::debug!(
+            target: "seeky::preview",
+            available = html.is_some(),
+            truncated = html.as_ref().is_some_and(|h| h.truncated),
+            bytes_read = html.as_ref().map_or(0, |h| h.bytes_read),
+            term_count,
+            match_count = html.as_ref().map_or(0, |h| h.match_count),
+            has_first_hit = html.as_ref().is_some_and(|h| h.has_first_hit),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "preview html resolved"
+        );
+        Ok(html)
+    }
+
     pub fn shutdown(self) -> Result<()> {
         // SPEC-0002-R48: cancel every session, deliver no update afterwards,
         // and wait for the session workers within the scheduler's shutdown
