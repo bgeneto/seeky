@@ -1,8 +1,8 @@
 # ADR-0085 — Pre-registered `Navigational` filename fusion weight sweep
 
-- **Status:** Proposed
+- **Status:** Accepted — outcome **not adopted** (fixed by the pre-registered rule of the maintainer-approved plan, 2026-12-08; no default changes)
 - **Date:** 2026-12-08
-- **Amends / Supersedes:** if, and only if, an arm passes the gates below, supersedes the **Navigational** row of the [ADR-0054](0054-query-class-weighted-fusion-default.md) class-weight table (`filename 1 : lexical 1 : dense 1`). The **Conceptual**, **Identifier** ([ADR-0083](0083-relevance-funnel-filename-scoring-and-identifier-clause.md)), and **Mixed** rows, RRF `k = 60`, and the frozen v1 path are not touched.
+- **Amends / Supersedes:** nothing. The sweep would have superseded the **Navigational** row of the [ADR-0054](0054-query-class-weighted-fusion-default.md) class-weight table only if an arm had passed the gates below; none did, so that row stays `filename 1 : lexical 1 : dense 1`.
 - **Related:** [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) R42 (a class-weight row change needs an ADR), [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) R11 and R40, [methodology](../benchmarks/methodology.md) §3.1, §5.5, §6, [ADR-0047](0047-release-1-0-decides-on-dev.md), plan [`2026-12-08-declared-mtimes-and-navigational-fusion`](../plans/2026-12-08-declared-mtimes-and-navigational-fusion/plan.md), baseline [`2026-12-08-declared-mtime-baseline`](../benchmarks/results/2026-12-08-declared-mtime-baseline/report.md)
 
 ## Context
@@ -54,13 +54,13 @@ Small samples: 29, 10, 7, 3, and 4 `Navigational` queries. Per-query results are
 
 **Class counts measured in `S2.1`** (from each E1 index's extension set; these TSVs, not the planning estimates above, define the subsets): `sdc-v3` default 29 of 168, `code_enabled` 7 of 38; `sdc-smoke-v1` default **8** of 40 (3 `filename_partial`, 5 `mixed_semantic_metadata`), `code_enabled` 3 of 5; `code-semantic-distill-v1` 4 of 28; `sdc-context-dev` 0 of 48. The two smoke `filename_partial` queries that name `.png` files are `Conceptual`, because the bench indexes no images and `png` is not in the registry (plan D5).
 
-**Outcome:** to be recorded here in `S2.3` (selected `w` and evidence, or "not adopted").
+**Outcome (`S2.3`): not adopted.** [Report](../benchmarks/results/2026-12-08-navigational-filename-weight/report.md). `e1` and `e1b` agree on every query and metric of all six sets. Every arm passes G1–G4: on `sdc-v3` dev the `Navigational` subset gains +4.13 [+1.47, +7.16] (`w = 2`) to +12.15 [+4.69, +20.67] (`w = 32`), overall +0.71 to +2.10 nDCG@10 with Holm-adjusted p ≤ 0.0076, no category or language slice drops, no non-`Navigational` query changes in any metric, and smoke default gains +0.99 to +1.30. Every arm fails G5: on the `sdc-smoke-v1` `code_enabled` guard subset, `q-sdc-smoke-v1-000002` (`go package main func extraction_pipeline_helper_2_002Sum`) loses Success@1 at every `w`, and `q-sdc-smoke-v1-000005` from `w = 4`. The filename channel alone ranks a same-stem sibling (`Extraction pipeline helper 8.go`) above the relevant file (third), because the number embedded in the identifier does not order same-stem files, and any `w ≥ 2` lets that rank overturn the lexical+dense margin. No arm is eligible, so nothing is selected, and G6 and the `rr512` check (defined for the selected arm) were not run.
 
 ## Consequences
 
-- If an arm is adopted, `FusionConfig::default()` changes one row; the engine config snapshot hash changes, so the CI smoke gate needs `smoke-rebaseline: ADR-0085`, and bench configs without a `ranking` object get a new snapshot hash (their v1 behavior is unchanged). Existing settings carry no ranking config, so installs get the new default.
-- If no arm passes, the `Navigational` row stays `1 : 1 : 1`, this ADR records the evidence, and the alternatives below become the next plan.
-- Forbidden by this ADR: changing the grid, sets, gates, class membership, or selection rule after an arm has run; reading or tuning on `test` (ADR-0047).
+- `FusionConfig::default()` is unchanged; the engine config snapshot hash, the CI smoke baseline, and every bench config keep their values.
+- The `filename_partial` loss of the baseline report stays open (24.47 nDCG@10 on `sdc-v3` dev). The sweep shows it is recoverable by fusion weight (+20.33 at `w = 16`) once the guard failure is removed, so the next plan targets that failure first: let the `Scored` filename channel use a number embedded in a code identifier against same-stem siblings, or keep a snake_case code identifier alone from making a query `Navigational` when code indexing is on. The same five arms can then be re-run against these gates under a new pre-registration.
+- Forbidden by this ADR: changing the grid, sets, gates, class membership, or selection rule after an arm has run; reading or tuning on `test` (ADR-0047). A re-run after the follow-up is a new pre-registration, not a reinterpretation of this one.
 
 ## Alternatives considered
 
@@ -70,4 +70,4 @@ Rejected for now: (a) a separate RRF `k` per retriever (small `k` for filename i
 
 - Baseline and per-retriever table: [`2026-12-08-declared-mtime-baseline`](../benchmarks/results/2026-12-08-declared-mtime-baseline/report.md).
 - Pre-registered configurations, class membership, and command lines: [`2026-12-08-navigational-filename-weight/`](../benchmarks/results/2026-12-08-navigational-filename-weight/) (`configs/`, `classes/`, `commands.md`).
-- Sweep report: `2026-12-08-navigational-filename-weight/report.md` (`S2.2`).
+- Sweep report: [`2026-12-08-navigational-filename-weight/report.md`](../benchmarks/results/2026-12-08-navigational-filename-weight/report.md) (`S2.2`), raw per-query metrics and the Holm comparison in its `raw-results/`.
