@@ -125,6 +125,25 @@ fn build_inner(per_category: &dyn Fn(usize) -> usize, rendered: bool) -> Fixture
     fixture
 }
 
+/// `2024-01-01T00:00:00Z`, the `modified_at` every fixture row declares.
+pub const DECLARED_MODIFIED_SECONDS: u64 = 1_704_067_200;
+
+/// Give a rendered file its declared date, as the SDC generator does
+/// (SPEC-0003-R40, decision D-0095).
+fn stamp_declared_mtime(path: &Path) {
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(DECLARED_MODIFIED_SECONDS);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .expect("open a fixture file")
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(time)
+                .set_accessed(time),
+        )
+        .expect("stamp the declared mtime");
+}
+
 fn write_corpus(corpus: &Path, rendered: bool) {
     let mut docs = documents();
     if rendered {
@@ -147,6 +166,7 @@ fn write_corpus(corpus: &Path, rendered: bool) {
             doc.text.clone()
         };
         write(&path, &file_content);
+        stamp_declared_mtime(&path);
         let bytes = doc.text.len();
         let sha = sha256_text(&doc.text);
         let file_bytes = file_content.len();

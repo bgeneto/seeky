@@ -383,6 +383,109 @@ pub fn corpus_hash_for_index(corpus: &Corpus) -> Result<String> {
     }
 }
 
+/// Whole-second tolerance for filesystems that store mtimes coarsely (FAT: 2 s).
+const MTIME_TOLERANCE_SECONDS: i128 = 2;
+
+/// Refuse an SDC tree whose files do not carry their declared dates
+/// (SPEC-0003-R40).
+///
+/// The engine answers date filters from the filesystem mtime it indexes, and
+/// the generator stamps each file with its `metadata.modified_at` (decision
+/// D-0095); a checkout, a copy, or a `touch` loses that date and silently makes
+/// every date-windowed query unanswerable. Every `corpus.jsonl` row must
+/// declare a valid `modified_at`; every file under the selected roots must exist
+/// and carry it, in whole seconds within [`MTIME_TOLERANCE_SECONDS`]. BEIR
+/// datasets declare no dates and are not checked. Runs before the engine opens
+/// and before anything is created; every failure is a dataset error (exit 3).
+pub fn check_sdc_declared_mtimes(corpus: &Corpus) -> Result<()> {
+    if corpus.kind != CorpusKind::Sdc {
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(corpus.root.join("corpus.jsonl"))
+        .map_err(|error| Failure::dataset(format!("cannot read corpus.jsonl: {error}")))?;
+    let prefixes: Vec<String> = corpus
+        .root_labels
+        .iter()
+        .map(|label| format!("{}/", label.trim_end_matches('/')))
+        .collect();
+    let mut checked = 0_usize;
+    let mut differing = 0_usize;
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let number = index + 1;
+        let row: serde_json::Value = serde_json::from_str(line).map_err(|error| {
+            Failure::dataset(format!("corpus.jsonl line {number}: invalid JSON: {error}"))
+        })?;
+        let declared_ns = row
+            .pointer("/metadata/modified_at")
+            .and_then(serde_json::Value::as_str)
+            .and_then(crate::environment::parse_rfc3339_ns)
+            .ok_or_else(|| {
+                Failure::dataset(format!(
+                    "corpus.jsonl line {number}: metadata.modified_at is missing or not an RFC 3339 timestamp"
+                ))
+            })?;
+        let relative = row
+            .pointer("/metadata/relative_path")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                Failure::dataset(format!(
+                    "corpus.jsonl line {number}: metadata.relative_path is missing"
+                ))
+            })?;
+        if !prefixes
+            .iter()
+            .any(|prefix| relative.starts_with(prefix.as_str()))
+        {
+            continue;
+        }
+        if relative
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return Err(Failure::dataset(format!(
+                "corpus.jsonl line {number}: metadata.relative_path is not a plain relative path"
+            )));
+        }
+        let path = relative
+            .split('/')
+            .fold(corpus.root.clone(), |path, part| path.join(part));
+        let modified = std::fs::metadata(&path)
+            .and_then(|metadata| metadata.modified())
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    Failure::dataset(format!(
+                        "corpus.jsonl line {number}: the declared file is missing"
+                    ))
+                } else {
+                    Failure::dataset(format!(
+                        "corpus.jsonl line {number}: cannot read the file's mtime: {error}"
+                    ))
+                }
+            })?;
+        let actual_ns: i128 = match modified.duration_since(std::time::UNIX_EPOCH) {
+            Ok(after) => i128::try_from(after.as_nanos()).unwrap_or(i128::MAX),
+            Err(before) => -i128::try_from(before.duration().as_nanos()).unwrap_or(i128::MAX),
+        };
+        let second = 1_000_000_000_i128;
+        let delta = actual_ns.div_euclid(second) - i128::from(declared_ns).div_euclid(second);
+        checked += 1;
+        if delta.abs() > MTIME_TOLERANCE_SECONDS {
+            differing += 1;
+        }
+    }
+    if differing > 0 {
+        return Err(Failure::dataset(format!(
+            "CORPUS_MTIME_MISMATCH: {differing} of {checked} files in {id} do not carry their declared modified_at; \
+             run PYTHONPATH=tools/sdc-generator python -m sdc_generator stamp-mtimes --output bench/corpora/sdc/{id}",
+            id = corpus.id
+        )));
+    }
+    Ok(())
+}
+
 /// Fingerprint an indexing-only background workload. SDC background documents
 /// have no bearing on the judged query set and use the corpus manifest.
 pub(crate) fn corpus_hash_for_interference(corpus: &Corpus) -> Result<String> {

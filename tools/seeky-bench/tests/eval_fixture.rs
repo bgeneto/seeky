@@ -720,3 +720,178 @@ fn perf_writes_a_not_budget_eligible_report() {
     assert!(output.join("config.snapshot.json").is_file());
     assert!(output.join("checksums.sha256").is_file());
 }
+
+// ---------------------------------------------------------------------------
+// SPEC-0003-R40: an SDC tree must carry its declared `modified_at` mtimes.
+// ---------------------------------------------------------------------------
+
+/// `2020-01-01T00:00:00Z`, the instant the smoke gate used to pin every file to.
+const PINNED_SECONDS: u64 = 1_577_836_800;
+
+fn set_mtime(path: &Path, seconds: u64) {
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(time)
+                .set_accessed(time),
+        )
+        .unwrap();
+}
+
+fn pin_tree(dir: &Path, seconds: u64) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            pin_tree(&path, seconds);
+        } else {
+            set_mtime(&path, seconds);
+        }
+    }
+}
+
+fn index_corpus(fixture: &support::Fixture, corpus: &str, name: &str) -> Result<(), Failure> {
+    let paths = BenchPaths::at(fixture.root.clone());
+    run(
+        &paths,
+        &[
+            "index",
+            "--corpus",
+            corpus,
+            "--data-dir",
+            fixture.data_dir(name).to_str().unwrap(),
+            "--config",
+            fixture.config("default.json").to_str().unwrap(),
+            "--output",
+            fixture.output(name).to_str().unwrap(),
+        ],
+    )
+}
+
+/// Nothing may be created when `index` refuses the corpus.
+fn assert_nothing_created(fixture: &support::Fixture, name: &str) {
+    let data = fixture.data_dir(name);
+    assert!(
+        !data.exists() || std::fs::read_dir(&data).unwrap().next().is_none(),
+        "data directory content was created"
+    );
+    assert!(!fixture.output(name).exists(), "--output was created");
+}
+
+/// Use the manifest-only path (no published judgment set), where `index` reads
+/// `corpus.jsonl` without the dataset loader's hash checks.
+fn drop_judgment_set(fixture: &support::Fixture) {
+    std::fs::remove_file(support::sdc::qrels_dir(fixture).join("judgment-set.json")).unwrap();
+}
+
+fn edit_corpus_row(fixture: &support::Fixture, index: usize, edit: impl Fn(&mut Value)) {
+    let path = support::sdc::corpus_dir(fixture).join("corpus.jsonl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut row: Value = serde_json::from_str(&lines[index]).unwrap();
+    edit(&mut row);
+    lines[index] = serde_json::to_string(&row).unwrap();
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+}
+
+/// SPEC-0003-R40
+#[test]
+fn index_rejects_sdc_tree_without_declared_mtimes() {
+    let fixture = support::sdc::build();
+    pin_tree(&support::sdc::corpus_dir(&fixture), PINNED_SECONDS);
+    let failure = index_corpus(&fixture, "sdc-smoke", "pinned").unwrap_err();
+    assert_eq!(failure.code, 3, "{}", failure.message);
+    let message = &failure.message;
+    assert!(message.contains("CORPUS_MTIME_MISMATCH"), "{message}");
+    let counts = message
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .windows(3)
+        .find(|window| window[1] == "of")
+        .map(|window| (window[0].to_string(), window[2].to_string()))
+        .expect("an '<n> of <m>' count");
+    assert_eq!(counts.0, counts.1, "every pinned file differs: {message}");
+    assert!(counts.0.parse::<usize>().unwrap() > 0, "{message}");
+    assert!(
+        message.contains(
+            "PYTHONPATH=tools/sdc-generator python -m sdc_generator stamp-mtimes --output bench/corpora/sdc/sdc-smoke"
+        ),
+        "{message}"
+    );
+    assert_nothing_created(&fixture, "pinned");
+}
+
+/// SPEC-0003-R40
+#[test]
+fn index_accepts_sdc_tree_with_declared_mtimes() {
+    let fixture = support::sdc::build();
+    index_corpus(&fixture, "sdc-smoke", "declared").expect("index");
+    assert!(fixture.output("declared").join("index.json").is_file());
+}
+
+/// SPEC-0003-R40
+#[test]
+fn index_does_not_check_mtimes_for_beir_datasets() {
+    let fixture = support::build();
+    pin_tree(&fixture.dataset_dir(), PINNED_SECONDS);
+    index_corpus(&fixture, "tiny", "beir").expect("index");
+}
+
+type RowEdit = fn(&mut Value);
+
+/// SPEC-0003-R40
+#[test]
+fn index_rejects_sdc_row_with_missing_or_unparseable_modified_at() {
+    let cases: [(&str, RowEdit); 3] = [
+        ("missing", |row| {
+            row["metadata"]
+                .as_object_mut()
+                .unwrap()
+                .remove("modified_at");
+        }),
+        ("unparseable", |row| {
+            row["metadata"]["modified_at"] = json!("not-a-date");
+        }),
+        ("not a string", |row| {
+            row["metadata"]["modified_at"] = json!(20240101);
+        }),
+    ];
+    for (case, edit) in cases {
+        let fixture = support::sdc::build();
+        drop_judgment_set(&fixture);
+        edit_corpus_row(&fixture, 1, edit);
+        let failure = index_corpus(&fixture, "sdc-smoke", "malformed").unwrap_err();
+        assert_eq!(failure.code, 3, "{case}: {}", failure.message);
+        assert!(
+            failure.message.contains("modified_at"),
+            "{case}: {}",
+            failure.message
+        );
+        assert!(
+            failure.message.contains("line 2"),
+            "{case}: {}",
+            failure.message
+        );
+        assert_nothing_created(&fixture, "malformed");
+    }
+}
+
+/// SPEC-0003-R40
+#[test]
+fn index_rejects_sdc_tree_with_a_missing_declared_file() {
+    let fixture = support::sdc::build();
+    drop_judgment_set(&fixture);
+    let corpus = support::sdc::corpus_dir(&fixture);
+    let text = std::fs::read_to_string(corpus.join("corpus.jsonl")).unwrap();
+    let first: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    let relative = first["metadata"]["relative_path"].as_str().unwrap();
+    std::fs::remove_file(corpus.join(relative)).unwrap();
+    let failure = index_corpus(&fixture, "sdc-smoke", "missing").unwrap_err();
+    assert_eq!(failure.code, 3, "{}", failure.message);
+    assert!(failure.message.contains("missing"), "{}", failure.message);
+    assert!(failure.message.contains("line 1"), "{}", failure.message);
+    assert_nothing_created(&fixture, "missing");
+}
