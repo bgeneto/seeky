@@ -1,6 +1,6 @@
 # MHTML and MHTM Extraction under `DocumentFormat::Html`
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** antigravity
 - **Approved:** maintainer + delegated reviewer (`llm:gemini@revision-unavailable`, 2026-12-08, ADR-0029)
 - **Updated:** 2026-12-08
@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S3.2: add end-to-end `.mhtml`/`.mhtm` discovery/indexing/search and oversized-skip tests in `crates/seeky-engine/tests/extraction_wiring.rs` (plus `archive.mhtml` fixture), run the full hardware-free green suite, propose `CHANGELOG.md` and `docs/specs/README.md` entries in the PR description, open the PR, and run a final independent diff review.
+- **Next:** none — all waves and steps (`S1.1`–`S3.2`) are complete and verified; ready for PR review and merge into `main` (shared-file updates for `CHANGELOG.md` and `docs/specs/README.md` are proposed in the PR description per AGENTS.md §4.6).
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-extract`
+- **Verify before continuing:** `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo deny check && python tools/spec-tests/spec_tests.py --check && python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
   - `SPEC-0008` v0.19 is Accepted (`llm:gemini@revision-unavailable`, 2026-12-08, ADR-0029).
   - Wave gates: `budgets: none` (no S*/I*/R*/D*/O*/V*/Q* benchmark budgets affected across Waves 1–3).
@@ -94,7 +94,7 @@ Simply aliasing `mhtml`/`mhtm` to `DocumentFormat::Html` without MIME unwrapping
 ### Wave 3 — Golden fixtures, engine wiring, and closeout
 
 - [x] S3.1 Add MHTML golden and malformed-input tests in `crates/seeky-extract/tests/format_goldens.rs` and `crates/seeky-extract/tests/malformed_inputs.rs` (SPEC-0008-R1, R2, R4), including a Portuguese/English `quoted-printable` + embedded base64 asset fixture.
-- [ ] S3.2 Add end-to-end `.mhtml` and `.mhtm` discovery/indexing/search tests in `crates/seeky-engine/tests/extraction_wiring.rs` (plus an oversized-file skip test) and propose the `CHANGELOG.md` `Unreleased` entry.
+- [x] S3.2 Add end-to-end `.mhtml` and `.mhtm` discovery/indexing/search tests in `crates/seeky-engine/tests/extraction_wiring.rs` (plus an oversized-file skip test) and propose the `CHANGELOG.md` `Unreleased` entry.
 
 **Acceptance:** Full hardware-free verification suite (`cargo fmt --check`, `cargo clippy` with and without `hw-tests`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`) is green; `.mhtml` and `.mhtm` files are discovered, extracted, indexed, and returned by search end-to-end.
 **Tests:** `format_goldens::mhtml_extracts_structured_blocks_without_mime_noise` (SPEC-0008-R1, R2), `malformed_inputs` MHTML cases (SPEC-0008-R4), `extraction_wiring` `.mhtml`/`.mhtm` fixture cases.
@@ -152,3 +152,4 @@ None.
 - 2026-12-08 — antigravity — registered `mhtml` and `mhtm` in `SUPPORTED_EXTENSIONS` (`DocumentFormat::Html`, `FileClass::Document`, 32 MiB cap) with unit test `mhtml_and_mhtm_classify_as_html_with_32mib_cap` (`S2.1`; `seeky-core` + `seeky-extract` + `clippy` green).
 - 2026-12-08 — antigravity — implemented RFC 2557 MHTML/MHTM envelope detection & unwrapping in `html.rs` + RFC 2047 header decoding in `mime.rs` with all 7 unit tests (`S2.2`; 180 unit tests + `seeky-extract` integration suites + workspace `clippy` green).
 - 2026-12-08 — antigravity — added MHTML golden (`mhtml_extracts_structured_blocks_without_mime_noise`) and malformed/truncated tests (`malformed_mhtml_inputs_return_typed_errors_without_panicking`) (`S3.1`; `seeky-extract` + `clippy` green).
+- 2026-12-08 — antigravity — completed `S3.2` (`archive.mhtml` fixture + `extraction_wiring` end-to-end search and oversized-skip tests) and verified the full AGENTS.md §5 hardware-free green suite (`cargo fmt --check`, `cargo clippy` with and without `hw-tests`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, Python unit tests). Status set to `done`.
