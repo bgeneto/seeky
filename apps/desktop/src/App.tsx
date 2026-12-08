@@ -1073,6 +1073,7 @@ function App({ api }: { api: DesktopApi }) {
                 previewInfo={previewInfo}
                 previewPaneWidth={previewWidth}
                 fetchPreviewPage={api.getPreviewPage}
+                fetchPreviewPageHighlights={api.getPreviewPageHighlights}
                 onClose={closePreview}
                 onOpen={() => void openPreviewDocument()}
                 onReveal={() => void revealPreviewDocument()}

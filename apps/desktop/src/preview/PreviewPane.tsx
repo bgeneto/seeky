@@ -23,13 +23,18 @@ import { placeLabel } from "./locator.ts";
 import {
   clampPage,
   createPreviewPageCache,
+  extractHighlightTerms,
   initialPreviewPage,
   MIN_PREVIEW_PAGE_WIDTH,
   widthBucket,
   type PreviewPageCache,
   type PreviewZoom,
 } from "./pages.ts";
-import { PreviewPage, type FetchPreviewPage } from "./PreviewPage.tsx";
+import {
+  PreviewPage,
+  type FetchPreviewPage,
+  type FetchPreviewPageHighlights,
+} from "./PreviewPage.tsx";
 import { relevancePercent } from "./relevance.ts";
 import {
   highlightLabel,
@@ -52,6 +57,8 @@ export type PreviewPaneProps = {
   previewPaneWidth?: number;
   /** Typed API wrapper for fetching encoded PNG preview page bytes. */
   fetchPreviewPage?: FetchPreviewPage;
+  /** Typed API wrapper for fetching PDF SVG highlight rectangles. */
+  fetchPreviewPageHighlights?: FetchPreviewPageHighlights;
   onClose: () => void;
   onOpen: () => void;
   onReveal: () => void;
@@ -65,6 +72,7 @@ export function PreviewPane({
   previewInfo = null,
   previewPaneWidth = MIN_PREVIEW_PAGE_WIDTH,
   fetchPreviewPage,
+  fetchPreviewPageHighlights,
   onClose,
   onOpen,
   onReveal,
@@ -141,6 +149,8 @@ export function PreviewPane({
   const handlePageFailed = useCallback(() => {
     setPageFailedKey(hitKey);
   }, [hitKey]);
+
+  const highlightTerms = extractHighlightTerms(hit, snippet);
 
   // R51: the locator the engine supplied always wins; the v1 page field is
   // only a fallback, and neither is derived from an offset.
@@ -390,6 +400,8 @@ export function PreviewPane({
           widthPx={targetWidthPx}
           fetchPage={fetchPreviewPage}
           cache={pageCacheRef.current}
+          fetchHighlights={fetchPreviewPageHighlights}
+          highlightTerms={highlightTerms}
           onPageChange={(nextPage) =>
             setPageChoice({ key: hitKey, page: nextPage })
           }

@@ -26,6 +26,7 @@ import type {
   CapabilitiesProjection,
   MetadataFilter,
   PreviewInfo,
+  PreviewPageHighlights,
   ProviderBenchmarkReport,
   ProviderDiagnostics,
   ProviderPolicyView,
@@ -93,6 +94,7 @@ export const COMMANDS = {
   getPreviewContext: "get_preview_context",
   getPreviewInfo: "get_preview_info",
   getPreviewPage: "get_preview_page",
+  getPreviewPageHighlights: "get_preview_page_highlights",
   probeBackend: "probe_backend",
   openDocument: "open_document",
   revealDocument: "reveal_document",
@@ -390,6 +392,11 @@ export interface DesktopApi
     page: number,
     maxWidth: number,
   ): Promise<Uint8Array>;
+  getPreviewPageHighlights?(
+    id: string,
+    page: number,
+    terms: string[],
+  ): Promise<PreviewPageHighlights | null>;
   probeBackend(backend: string): Promise<ProbeResult>;
   /**
    * The preview's primary action (R52): the shell opens an allowlisted
@@ -565,6 +572,13 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       if (reply instanceof Uint8Array) return reply;
       if (reply instanceof ArrayBuffer) return new Uint8Array(reply);
       return new Uint8Array(0);
+    },
+    async getPreviewPageHighlights(id, page, terms) {
+      const reply = await transport.invoke<PreviewPageHighlights | null>(
+        COMMANDS.getPreviewPageHighlights,
+        { id, page, terms },
+      );
+      return reply ?? null;
     },
     async probeBackend(backend) {
       return transport.invoke<ProbeResult>(COMMANDS.probeBackend, { backend });

@@ -5669,6 +5669,47 @@ impl Engine {
         Ok(rendered)
     }
 
+    /// Return normalized `[0.0, 1.0]` top-left highlight rectangles for
+    /// bounded literal/folded `terms` on one clamped PDF page
+    /// (SPEC-0002-R66, ADR-0084).
+    pub fn preview_page_highlights(
+        &self,
+        id: &DocId,
+        page: u32,
+        terms: &[String],
+    ) -> Result<Option<seeky_core::PreviewPageHighlights>> {
+        let started = Instant::now();
+        let Some((path, ext)) = self.verified_document_meta(id)? else {
+            return Ok(None);
+        };
+        if seeky_extract::preview::preview_kind_for_ext(&ext) != seeky_core::PreviewKind::Pdf {
+            return Ok(None);
+        }
+        let Some(pdfium) = pdfium_library(&self.inner) else {
+            return Ok(None);
+        };
+        let bounded_terms: Vec<String> = terms
+            .iter()
+            .take(seeky_core::MAX_HIGHLIGHT_TERMS)
+            .cloned()
+            .collect();
+        let term_count = bounded_terms.len();
+        let highlights = self
+            .inner
+            .preview
+            .pdf_page_highlights(pdfium, path, page, bounded_terms);
+        tracing::debug!(
+            target: "seeky::preview",
+            requested_page = page,
+            term_count,
+            rect_count = highlights.as_ref().map_or(0, |h| h.rects.len()),
+            has_text_layer = highlights.as_ref().is_some_and(|h| h.has_text_layer),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "preview highlights resolved"
+        );
+        Ok(highlights)
+    }
+
     pub fn shutdown(self) -> Result<()> {
         // SPEC-0002-R48: cancel every session, deliver no update afterwards,
         // and wait for the session workers within the scheduler's shutdown

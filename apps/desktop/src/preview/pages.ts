@@ -12,6 +12,46 @@ export const MAX_PREVIEW_PAGE_WIDTH = 2000;
 export const PREVIEW_WIDTH_BUCKET = 64;
 export const MAX_PREVIEW_PIXEL_WIDTH = 4096;
 export const DEFAULT_PREVIEW_CACHE_CAPACITY = 2;
+export const MAX_HIGHLIGHT_TERMS = 8;
+export const MAX_HIGHLIGHT_TERM_CHARS = 64;
+
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
+
+/**
+ * Extracts bounded literal/folded terms from the already displayed snippet
+ * highlight byte ranges (`<= 8` terms, `<= 64` scalar characters each).
+ *
+ * Semantic-only hits without highlight spans return `[]` so the UI never
+ * invents marks.
+ */
+export function extractHighlightTerms(
+  hit: SearchHit,
+  snippet: HitSnippet | null,
+): string[] {
+  if (snippet === null || snippet.highlights.length === 0) return [];
+  const rawBytes = utf8Encoder.encode(hit.snippet);
+  if (rawBytes.length === 0) return [];
+
+  const terms: string[] = [];
+  const seen = new Set<string>();
+  for (const span of snippet.highlights) {
+    if (terms.length >= MAX_HIGHLIGHT_TERMS) break;
+    const start = Math.max(0, Math.min(rawBytes.length, span.start_utf8));
+    const end = Math.max(start, Math.min(rawBytes.length, span.end_utf8));
+    if (end <= start) continue;
+    const rawTerm = utf8Decoder
+      .decode(rawBytes.subarray(start, end))
+      .replace(/\s+/g, " ")
+      .trim();
+    if (rawTerm.length === 0) continue;
+    const capped = [...rawTerm].slice(0, MAX_HIGHLIGHT_TERM_CHARS).join("");
+    if (seen.has(capped)) continue;
+    seen.add(capped);
+    terms.push(capped);
+  }
+  return terms;
+}
 
 const ZOOM_MIN_CSS_WIDTH: Record<PreviewZoom, number> = {
   fit: MIN_PREVIEW_PAGE_WIDTH,

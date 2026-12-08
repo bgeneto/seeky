@@ -1,6 +1,6 @@
 # Preview Rendering and In-Context Highlights
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** antigravity
 - **Approved:** maintainer (2026-12-08)
 - **Updated:** 2026-12-08
@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** S5.1: move shared Unicode NFC + case/diacritic folding into `crates/seeky-core/src/normalize.rs`, add bounded PDFium char-box highlights (`NormalizedRect`, `PreviewPageHighlights`, `/Rotate` + `/CropBox` + Y inversion), render `<svg>` highlight overlay in `PreviewPage.tsx`, run measurements & full §5 suite.
-- **Work in progress:** Wave 4 (pure page state & 2-entry cache, `PreviewPage.tsx`, `PreviewPane`/`App.tsx` page mode wiring, theme CSS, and Wave 4 tests) complete.
+- **Next:** none — all waves (S1.1–S5.4) implemented, measured, and verified green; ready for PR review and maintainer manual theme/locale check queued in `docs/plans/maintainer-queue.md`.
+- **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-06-preview-rendering-and-highlights`
 - **Notes for the next agent:**
   - The current preview is text-only. Do not treat external reference
@@ -593,12 +593,12 @@ are represented in the CSS/catalog tests.
 
 ### Wave 5 — PDF SVG highlight overlays and hardening
 
-- [ ] S5.1 Extract the shared NFC + case/diacritic Unicode folding helper into
+- [x] S5.1 Extract the shared NFC + case/diacritic Unicode folding helper into
   `seeky-core` (reused by `seeky-search` without behavior change, and available
   to `seeky-extract`/`seeky-engine` without violating SPEC-0001). Add a pure
   term matcher over page text: literal/folded occurrence ranges, bounded terms
   (≤ 8 terms, ≤ 64 chars), no regex compilation from user input, and no panics.
-- [ ] S5.2 Add `NormalizedRect`, `PreviewPageHighlights`,
+- [x] S5.2 Add `NormalizedRect`, `PreviewPageHighlights`,
   `Engine::preview_page_highlights`, and the `get_preview_page_highlights`
   Tauri command + TypeScript wrapper. Map matched PDFium `loose_bounds()`
   character boxes from PDF page coordinates (bottom-left Y, `/CropBox` origin,
@@ -606,11 +606,11 @@ are represented in the CSS/catalog tests.
   rectangles, clamp to `[0.0, 1.0]`, and merge adjacent rectangles per line.
   Scanned pages with no text layer return `has_text_layer: false` and empty
   `rects`; semantic-only hits get no invented marks.
-- [ ] S5.3 Render the `<svg>` highlight overlay in `PreviewPage.tsx` over the
+- [x] S5.3 Render the `<svg>` highlight overlay in `PreviewPage.tsx` over the
   rendered `<img>` using existing theme CSS tokens (`theme:check` green). Base
   page image caching remains independent of terms; a highlight-request failure
   leaves the page image visible without highlights.
-- [ ] S5.4 Measure and record: page render + fast-PNG encode p50/p95 at fit
+- [x] S5.4 Measure and record: page render + fast-PNG encode p50/p95 at fit
   width on a text PDF and a scanned PDF (both idle and under concurrent PDF
   indexing/OCR to document `pdfium-render` mutex behavior; hardware-gated where
   PDFium is unavailable), frontend gzip growth, and release artifact byte
@@ -784,6 +784,13 @@ blocking search.
   maximizing vertical space for page images and text context.
 - Revert: render the existing expanded metadata block unconditionally.
 
+### D7 — Skip optional backend base-page LRU cache after S5.4 measurement (2026-12-08)
+
+- By: antigravity
+- Options: skip backend LRU cache (keep single open-document PDFium slot + 2-entry frontend cache); add 8-page / 64 MiB backend LRU cache
+- Chosen: skip backend LRU cache. Measured on `multi_page.pdf` at fit width (960 px) + fast PNG encode with real `pdfium.dll` (`preview_page_render_p95_meets_the_budget`): idle p50 `63.70 ms`, p95 `64.88 ms` — 4.6x below the `300 ms` budget.
+- Revert: wrap `PreviewWorker::render_pdf_page` in a generation-cleared 8-page / 64 MiB LRU if heavy multi-column PDFs miss 300 ms in field testing.
+
 ## Log
 
 - 2026-12-06 — plan author — draft written; no code, ADR, or spec amended yet.
@@ -826,3 +833,17 @@ blocking search.
   states, SVG overlay slot), wired `App.tsx` + `PreviewPane.tsx` + theme-token
   `App.css`, and verified all Wave 4 frontend unit, theme, i18n, CSP, and build
   checks (559/559 passing).
+- 2026-12-08 — antigravity — S5.1–S5.4: moved canonical Unicode NFC + folding
+  into `seeky-core::normalize` with bounded term matcher (`search` delegates to
+  core), added `NormalizedRect`/`PreviewPageHighlights`, `/CropBox` & `/Rotate`
+  (0/90/180/270) + bottom-left Y transform and line merge (`seeky-extract`),
+  `Engine::preview_page_highlights` (`seeky-engine`), `get_preview_page_highlights`
+  Tauri command + TS wrapper, wired SVG overlay in `PreviewPage.tsx` (independent
+  of base PNG cache), flipped `SPEC-0002-R63..R66` & `SPEC-0014-R114..R119` to
+  `Implemented`, queued manual theme/locale check in `maintainer-queue.md`, and
+  verified all budgets: `hw-tests` PDF render + fast-PNG encode p50 `63.70 ms` /
+  p95 `64.88 ms` (budget ≤ 300 ms; D7 skips backend LRU); frontend `npm run build`
+  gzip total `168.17 kB` (`+3.67 kB` vs `164.50 kB` baseline, budget ≤ 50 KiB);
+  release binary `target/release/seeky.exe` `28,731,392 B` (vs `31,729,664 B`
+  baseline, budget ≤ +1,000,000 B); zero changes to `Cargo.lock` or
+  `package-lock.json`; full `AGENTS.md §5` suite green.

@@ -3,6 +3,7 @@
 // as a `data:image/png` URL with an optional `<svg>` highlight overlay slot;
 // builds no HTML and holds no layout/width math of its own.
 import { useEffect, useState } from "react";
+import type { PreviewPageHighlights } from "../api/types.ts";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import {
@@ -25,6 +26,12 @@ export type FetchPreviewPage = (
   maxWidth: number,
 ) => Promise<Uint8Array>;
 
+export type FetchPreviewPageHighlights = (
+  id: string,
+  page: number,
+  terms: string[],
+) => Promise<PreviewPageHighlights | null>;
+
 export type PreviewPageProps = {
   docId: string;
   title: string;
@@ -35,7 +42,11 @@ export type PreviewPageProps = {
   widthPx: number;
   fetchPage: FetchPreviewPage;
   cache: PreviewPageCache;
-  /** Optional normalized `[0, 1]` highlight rects (PDF overlay, Wave 5). */
+  /** Optional SVG highlight fetcher for literal/folded snippet terms (PDF only). */
+  fetchHighlights?: FetchPreviewPageHighlights;
+  /** Bounded literal/folded terms extracted from the active hit snippet. */
+  highlightTerms?: readonly string[];
+  /** Optional static highlight rects (useful for isolated view tests). */
   highlightRects?: readonly PreviewHighlightRect[];
   onPageChange: (nextPage: number) => void;
   onZoomChange: (nextZoom: PreviewZoom) => void;
@@ -52,7 +63,9 @@ export function PreviewPage({
   widthPx,
   fetchPage,
   cache,
-  highlightRects = [],
+  fetchHighlights,
+  highlightTerms = [],
+  highlightRects,
   onPageChange,
   onZoomChange,
   onPageFailed,
@@ -60,6 +73,7 @@ export function PreviewPage({
   const { i18n } = useI18n();
   const { t } = i18n;
   const key = pageCacheKey(docId, page, widthPx);
+  const termsKey = `${docId}\0${page}\0${highlightTerms.join("\0")}`;
   const [state, setState] = useState<{
     key: string;
     url: string | null;
@@ -68,6 +82,10 @@ export function PreviewPage({
     const cached = cache.get(key);
     return { key, url: cached, error: false };
   });
+  const [fetchedHighlights, setFetchedHighlights] = useState<{
+    key: string;
+    rects: PreviewHighlightRect[];
+  }>({ key: "", rects: [] });
 
   useEffect(() => {
     const cached = cache.get(key);
@@ -105,10 +123,52 @@ export function PreviewPage({
     };
   }, [cache, docId, fetchPage, key, onPageFailed, page, widthPx]);
 
+  useEffect(() => {
+    if (
+      highlightRects !== undefined ||
+      kind !== "pdf" ||
+      fetchHighlights === undefined ||
+      highlightTerms.length === 0
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    fetchHighlights(docId, page, [...highlightTerms])
+      .then((reply) => {
+        if (cancelled) return;
+        const rects = reply !== null && reply.has_text_layer ? reply.rects : [];
+        setFetchedHighlights({ key: termsKey, rects });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setFetchedHighlights({ key: termsKey, rects: [] });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    docId,
+    fetchHighlights,
+    highlightRects,
+    highlightTerms,
+    kind,
+    page,
+    termsKey,
+  ]);
+
   const activeUrl = state.key === key ? state.url : cache.get(key);
   const failed = state.key === key && state.error;
   const loading = activeUrl === null && !failed;
   const total = pageCount > 0 ? pageCount : 1;
+  const activeHighlightRects: readonly PreviewHighlightRect[] =
+    highlightRects ??
+    (kind === "pdf" &&
+    highlightTerms.length > 0 &&
+    fetchedHighlights.key === termsKey
+      ? fetchedHighlights.rects
+      : []);
 
   return (
     <div className="preview-page-viewer">
@@ -195,14 +255,14 @@ export function PreviewPage({
               src={activeUrl}
               alt={t("preview.page.alt", { title, page })}
             />
-            {highlightRects.length > 0 && (
+            {activeHighlightRects.length > 0 && (
               <svg
                 className="preview-highlight-overlay"
                 viewBox="0 0 1 1"
                 preserveAspectRatio="none"
                 aria-hidden="true"
               >
-                {highlightRects.map((rect, index) => (
+                {activeHighlightRects.map((rect, index) => (
                   <rect
                     key={`${index}-${rect.x}-${rect.y}`}
                     className="preview-highlight-rect"

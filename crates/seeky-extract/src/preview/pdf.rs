@@ -2,8 +2,11 @@
 
 use crate::formats::pdf::pdfium_library;
 use crate::preview::clamp_preview_dimensions;
-use pdfium_render::prelude::{PdfDocument, PdfRenderConfig};
-use seeky_core::{FileSignature, PREVIEW_MAX_PIXELS, PreviewPage};
+use pdfium_render::prelude::{PdfDocument, PdfPageRenderRotation, PdfRenderConfig};
+use seeky_core::{
+    FileSignature, MAX_HIGHLIGHT_RECTS, NormalizedRect, PREVIEW_MAX_PIXELS, PreviewPage,
+    PreviewPageHighlights, find_folded_term_char_ranges,
+};
 use std::path::{Path, PathBuf};
 
 /// Identity key for the preview worker's single open-document slot.
@@ -172,6 +175,267 @@ impl PdfPreviewSession {
     pub fn evict(&mut self) {
         self.slot.evict();
     }
+
+    /// Extract normalized `[0, 1]` top-left highlight boxes for literal or
+    /// folded occurrences of bounded `terms` on one clamped PDF page.
+    #[must_use]
+    pub fn page_highlights(
+        &mut self,
+        library: &Path,
+        path: &Path,
+        requested_page: u32,
+        terms: &[String],
+    ) -> Option<PreviewPageHighlights> {
+        let key = PdfFileKey::from_path(path)?;
+        pdf_page_highlights(library, &key, requested_page, terms, &mut self.slot)
+    }
+}
+
+/// Page crop/media bounds in unrotated PDF user space (bottom-left origin).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageBox {
+    pub left: f32,
+    pub bottom: f32,
+    pub right: f32,
+    pub top: f32,
+}
+
+const fn rotation_degrees(rotation: PdfPageRenderRotation) -> u16 {
+    match rotation {
+        PdfPageRenderRotation::None => 0,
+        PdfPageRenderRotation::Degrees90 => 90,
+        PdfPageRenderRotation::Degrees180 => 180,
+        PdfPageRenderRotation::Degrees270 => 270,
+    }
+}
+
+/// Convert a PDF user-space character rectangle (bottom-left origin, Y upward)
+/// inside `crop` with clockwise `rotation_deg` (`0`, `90`, `180`, `270`) into a
+/// normalized `[0.0, 1.0]` rectangle in rendered top-left image space.
+#[must_use]
+pub fn pdf_rect_to_normalized_top_left(
+    left: f32,
+    bottom: f32,
+    right: f32,
+    top: f32,
+    crop: PageBox,
+    rotation_deg: u16,
+) -> Option<NormalizedRect> {
+    if ![
+        left,
+        bottom,
+        right,
+        top,
+        crop.left,
+        crop.bottom,
+        crop.right,
+        crop.top,
+    ]
+    .iter()
+    .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let crop_w = crop.right - crop.left;
+    let crop_h = crop.top - crop.bottom;
+    if crop_w <= 0.0 || crop_h <= 0.0 {
+        return None;
+    }
+
+    let min_x = left.min(right);
+    let max_x = left.max(right);
+    let min_y = bottom.min(top);
+    let max_y = bottom.max(top);
+
+    let u0 = ((min_x - crop.left) / crop_w).clamp(0.0, 1.0);
+    let u1 = ((max_x - crop.left) / crop_w).clamp(0.0, 1.0);
+    let v0 = ((min_y - crop.bottom) / crop_h).clamp(0.0, 1.0);
+    let v1 = ((max_y - crop.bottom) / crop_h).clamp(0.0, 1.0);
+
+    let (x0, y0, x1, y1) = match rotation_deg % 360 {
+        90 => (v0, u0, v1, u1),
+        180 => (1.0 - u1, v0, 1.0 - u0, v1),
+        270 => (1.0 - v1, 1.0 - u1, 1.0 - v0, 1.0 - u0),
+        _ => (u0, 1.0 - v1, u1, 1.0 - v0),
+    };
+
+    let rx = x0.min(x1).clamp(0.0, 1.0);
+    let ry = y0.min(y1).clamp(0.0, 1.0);
+    let rx2 = x0.max(x1).clamp(0.0, 1.0);
+    let ry2 = y0.max(y1).clamp(0.0, 1.0);
+    let width = rx2 - rx;
+    let height = ry2 - ry;
+    if width <= 1e-6 || height <= 1e-6 {
+        return None;
+    }
+
+    Some(NormalizedRect {
+        x: rx,
+        y: ry,
+        width,
+        height,
+    })
+}
+
+/// Merge adjacent normalized boxes belonging to the same line of text inside one
+/// matched phrase/token so overlays look like continuous strokes instead of per-glyph fragments.
+#[must_use]
+pub fn merge_line_rects(rects: &[NormalizedRect]) -> Vec<NormalizedRect> {
+    let mut merged: Vec<NormalizedRect> = Vec::new();
+    for &rect in rects {
+        if let Some(last) = merged.last_mut() {
+            let last_cy = last.y + last.height * 0.5;
+            let curr_cy = rect.y + rect.height * 0.5;
+            let max_h = last.height.max(rect.height);
+            let same_row = (last_cy - curr_cy).abs() <= max_h * 0.55;
+            let vert_overlap =
+                (last.y + last.height).min(rect.y + rect.height) - last.y.max(rect.y);
+            let gap = rect.x - (last.x + last.width);
+            let reverse_gap = last.x - (rect.x + rect.width);
+            let horizontally_adjacent = gap <= max_h * 1.8
+                && reverse_gap <= max_h * 1.8
+                && gap >= -last.width.max(rect.width);
+            if same_row && vert_overlap >= 0.0 && horizontally_adjacent {
+                let nx0 = last.x.min(rect.x).clamp(0.0, 1.0);
+                let ny0 = last.y.min(rect.y).clamp(0.0, 1.0);
+                let nx1 = (last.x + last.width)
+                    .max(rect.x + rect.width)
+                    .clamp(0.0, 1.0);
+                let ny1 = (last.y + last.height)
+                    .max(rect.y + rect.height)
+                    .clamp(0.0, 1.0);
+                *last = NormalizedRect {
+                    x: nx0,
+                    y: ny0,
+                    width: nx1 - nx0,
+                    height: ny1 - ny0,
+                };
+                continue;
+            }
+        }
+        merged.push(rect);
+    }
+    merged
+}
+
+/// Pure character-box matcher over extracted PDFium characters and their
+/// unrotated user-space bounding rectangles.
+#[must_use]
+pub fn highlight_rects_for_chars(
+    chars: &[char],
+    boxes: &[Option<[f32; 4]>],
+    crop: PageBox,
+    rotation_deg: u16,
+    terms: &[String],
+) -> (bool, Vec<NormalizedRect>) {
+    let has_text_layer = chars.iter().any(|ch| !ch.is_whitespace());
+    if !has_text_layer {
+        return (false, Vec::new());
+    }
+    let ranges = find_folded_term_char_ranges(chars, terms, MAX_HIGHLIGHT_RECTS);
+    if ranges.is_empty() {
+        return (true, Vec::new());
+    }
+
+    let mut out = Vec::new();
+    for (start, end) in ranges {
+        let mut match_rects = Vec::new();
+        for idx in start..end.min(boxes.len()) {
+            if chars[idx].is_whitespace() {
+                continue;
+            }
+            let Some([left, bottom, right, top]) = boxes[idx] else {
+                continue;
+            };
+            if let Some(rect) =
+                pdf_rect_to_normalized_top_left(left, bottom, right, top, crop, rotation_deg)
+            {
+                match_rects.push(rect);
+            }
+        }
+        for rect in merge_line_rects(&match_rects) {
+            out.push(rect);
+            if out.len() >= MAX_HIGHLIGHT_RECTS {
+                return (true, out);
+            }
+        }
+    }
+    (true, out)
+}
+
+/// Extract highlight rectangles for `terms` on one clamped PDF page using
+/// PDFium `PdfPageText::chars()`.
+#[must_use]
+pub fn pdf_page_highlights(
+    library: &Path,
+    key: &PdfFileKey,
+    requested_page: u32,
+    terms: &[String],
+    slot: &mut PdfPreviewSlot<PdfDocument<'static>>,
+) -> Option<PreviewPageHighlights> {
+    let pdfium = pdfium_library(library).ok()?;
+    let doc = slot.get_or_open(key, |path| pdfium.load_pdf_from_file(path, None).ok())?;
+    let page_count = u32::try_from(doc.pages().len()).ok()?;
+    let page = clamp_preview_page(requested_page, page_count)?;
+    let index = i32::try_from(page - 1).ok()?;
+    let pdf_page = doc.pages().get(index).ok()?;
+
+    let rotation_deg = pdf_page.rotation().map(rotation_degrees).unwrap_or(0);
+    let boundary_rect = pdf_page
+        .boundaries()
+        .crop()
+        .or_else(|_| pdf_page.boundaries().media())
+        .map(|box_bounds| box_bounds.bounds);
+    let crop = match boundary_rect {
+        Ok(bounds) => PageBox {
+            left: bounds.left().value,
+            bottom: bounds.bottom().value,
+            right: bounds.right().value,
+            top: bounds.top().value,
+        },
+        Err(_) => PageBox {
+            left: 0.0,
+            bottom: 0.0,
+            right: pdf_page.width().value,
+            top: pdf_page.height().value,
+        },
+    };
+
+    let Ok(text_page) = pdf_page.text() else {
+        return Some(PreviewPageHighlights {
+            page,
+            page_count,
+            has_text_layer: false,
+            rects: Vec::new(),
+        });
+    };
+
+    let mut chars = Vec::new();
+    let mut boxes = Vec::new();
+    for ch in text_page.chars().iter() {
+        let Some(unicode) = ch.unicode_char() else {
+            continue;
+        };
+        let bounds = ch.loose_bounds().ok().map(|r| {
+            [
+                r.left().value,
+                r.bottom().value,
+                r.right().value,
+                r.top().value,
+            ]
+        });
+        chars.push(unicode);
+        boxes.push(bounds);
+    }
+
+    let (has_text_layer, rects) =
+        highlight_rects_for_chars(&chars, &boxes, crop, rotation_deg, terms);
+    Some(PreviewPageHighlights {
+        page,
+        page_count,
+        has_text_layer,
+        rects,
+    })
 }
 
 /// Return the page count of a PDF using PDFium and the worker's open slot.
@@ -352,5 +616,167 @@ mod tests {
         assert!(small_h > 1000 && small_h < 1100);
         assert!(fit_pdf_page_pixels(0.0, 792.0, 800, PREVIEW_MAX_PIXELS).is_none());
         assert!(fit_pdf_page_pixels(612.0, 792.0, 0, PREVIEW_MAX_PIXELS).is_none());
+    }
+
+    fn glyph_boxes_for_line(
+        text: &str,
+        y_bottom: f32,
+        y_top: f32,
+    ) -> (Vec<char>, Vec<Option<[f32; 4]>>) {
+        let chars: Vec<char> = text.chars().collect();
+        let mut boxes = Vec::with_capacity(chars.len());
+        for (idx, ch) in chars.iter().enumerate() {
+            if ch.is_whitespace() {
+                boxes.push(None);
+            } else {
+                let x0 = 50.0 + (idx as f32) * 10.0;
+                boxes.push(Some([x0, y_bottom, x0 + 9.0, y_top]));
+            }
+        }
+        (chars, boxes)
+    }
+
+    // SPEC-0002-R66
+    #[test]
+    fn pdf_preview_highlights_literal_and_folded_terms() {
+        let (chars, boxes) = glyph_boxes_for_line("Relatório Anual de Orçamento", 700.0, 712.0);
+        let crop = PageBox {
+            left: 0.0,
+            bottom: 0.0,
+            right: 500.0,
+            top: 800.0,
+        };
+        let terms = vec!["relatorio".to_string(), "ORC\u{0327}AMENTO".to_string()];
+        let (has_text, rects) = highlight_rects_for_chars(&chars, &boxes, crop, 0, &terms);
+        assert!(has_text);
+        assert_eq!(
+            rects.len(),
+            2,
+            "expected 2 merged word rects, got {rects:?}"
+        );
+        // First match is "Relatório" (9 chars merged into one rect).
+        assert!((rects[0].x - 50.0 / 500.0).abs() < 1e-4);
+        assert!((rects[0].y - (1.0 - 712.0 / 800.0)).abs() < 1e-4);
+        assert!((rects[0].width - 89.0 / 500.0).abs() < 1e-4);
+        // Second match is "Orçamento".
+        assert!(rects[1].x > rects[0].x + rects[0].width);
+    }
+
+    // SPEC-0002-R66
+    #[test]
+    fn pdf_preview_highlight_rects_stay_normalized_and_handle_rotation_and_cropbox() {
+        let crop = PageBox {
+            left: 100.0,
+            bottom: 50.0,
+            right: 500.0,
+            top: 650.0,
+        };
+        // Unrotated top-left point in CropBox: x in [100, 140] (u=[0.0, 0.1]),
+        // y in [590, 650] (v=[0.9, 1.0]).
+        let mut all_rects = Vec::new();
+        for rotation in [0u16, 90, 180, 270] {
+            let rect = pdf_rect_to_normalized_top_left(100.0, 590.0, 140.0, 650.0, crop, rotation)
+                .expect("valid rect");
+            assert!(rect.x >= 0.0 && rect.x <= 1.0);
+            assert!(rect.y >= 0.0 && rect.y <= 1.0);
+            assert!(rect.width > 0.0 && rect.x + rect.width <= 1.0 + 1e-5);
+            assert!(rect.height > 0.0 && rect.y + rect.height <= 1.0 + 1e-5);
+            all_rects.push((rotation, rect));
+        }
+
+        // Verify exact rotated quadrant positions for top-left unrotated corner (u=[0,0.1], v=[0.9,1]):
+        // 0° -> top-left (x=0.0, y=0.0)
+        assert!((all_rects[0].1.x - 0.0).abs() < 1e-4);
+        assert!((all_rects[0].1.y - 0.0).abs() < 1e-4);
+        // 90° clockwise -> moves to top-right (x=0.9, y=0.0)
+        assert!((all_rects[1].1.x - 0.9).abs() < 1e-4);
+        assert!((all_rects[1].1.y - 0.0).abs() < 1e-4);
+        // 180° -> moves to bottom-right (x=0.9, y=0.9)
+        assert!((all_rects[2].1.x - 0.9).abs() < 1e-4);
+        assert!((all_rects[2].1.y - 0.9).abs() < 1e-4);
+        // 270° clockwise -> moves to bottom-left (x=0.0, y=0.9)
+        assert!((all_rects[3].1.x - 0.0).abs() < 1e-4);
+        assert!((all_rects[3].1.y - 0.9).abs() < 1e-4);
+
+        // Out-of-bounds glyphs are clamped cleanly to [0.0, 1.0].
+        let clamped =
+            pdf_rect_to_normalized_top_left(-200.0, 0.0, 999.0, 999.0, crop, 0).expect("clamped");
+        assert_eq!(clamped.x, 0.0);
+        assert_eq!(clamped.y, 0.0);
+        assert!((clamped.width - 1.0).abs() < 1e-5);
+        assert!((clamped.height - 1.0).abs() < 1e-5);
+    }
+
+    // SPEC-0002-R66
+    #[test]
+    fn pdf_preview_without_a_text_layer_returns_no_highlights() {
+        let crop = PageBox {
+            left: 0.0,
+            bottom: 0.0,
+            right: 612.0,
+            top: 792.0,
+        };
+        let (has_text, rects) = highlight_rects_for_chars(
+            &[' ', '\n'],
+            &[None, None],
+            crop,
+            0,
+            &["budget".to_string()],
+        );
+        assert!(!has_text);
+        assert!(rects.is_empty());
+    }
+
+    // SPEC-0002-R66
+    #[test]
+    fn pdf_preview_semantic_only_hit_gets_no_invented_mark() {
+        let (chars, boxes) = glyph_boxes_for_line(
+            "Quarterly revenue exceeded forecast projections.",
+            700.0,
+            712.0,
+        );
+        let crop = PageBox {
+            left: 0.0,
+            bottom: 0.0,
+            right: 612.0,
+            top: 792.0,
+        };
+        // Semantic query matches conceptually without literal/folded overlap;
+        // empty terms (what semantic-only hits produce) or non-matching terms yield zero rects.
+        let (has_text, empty_rects) = highlight_rects_for_chars(&chars, &boxes, crop, 0, &[]);
+        assert!(has_text);
+        assert!(empty_rects.is_empty());
+
+        let (_, synonym_rects) =
+            highlight_rects_for_chars(&chars, &boxes, crop, 0, &["orcamento".to_string()]);
+        assert!(synonym_rects.is_empty());
+    }
+
+    // SPEC-0002-R66
+    #[test]
+    fn pdf_preview_highlight_terms_and_rects_are_bounded() {
+        let mut text = String::new();
+        for _ in 0..300 {
+            text.push_str("needle ");
+        }
+        let (chars, boxes) = glyph_boxes_for_line(&text, 700.0, 712.0);
+        let crop = PageBox {
+            left: 0.0,
+            bottom: 0.0,
+            right: 25_000.0,
+            top: 800.0,
+        };
+        // More than 8 terms: only the first 8 are evaluated; more than 128 matches are capped.
+        let mut terms: Vec<String> = (0..12).map(|idx| format!("absent_{idx}")).collect();
+        terms[0] = "needle".to_string();
+        let (has_text, rects) = highlight_rects_for_chars(&chars, &boxes, crop, 0, &terms);
+        assert!(has_text);
+        assert_eq!(rects.len(), MAX_HIGHLIGHT_RECTS);
+
+        // Term #9 (beyond the 8-term cap) is ignored.
+        let mut nine_terms: Vec<String> = (0..8).map(|idx| format!("missing_{idx}")).collect();
+        nine_terms.push("needle".to_string());
+        let (_, ninth_ignored) = highlight_rects_for_chars(&chars, &boxes, crop, 0, &nine_terms);
+        assert!(ninth_ignored.is_empty());
     }
 }

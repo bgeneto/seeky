@@ -77,3 +77,22 @@ impl std::fmt::Debug for PreviewPage {
             .finish()
     }
 }
+
+/// Normalized `[0.0, 1.0]` rectangle in rendered top-left image space
+/// (SPEC-0002-R66, ADR-0084).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct NormalizedRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Matched highlight boxes for one rendered PDF page (SPEC-0002-R66).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PreviewPageHighlights {
+    pub page: u32,
+    pub page_count: u32,
+    pub has_text_layer: bool,
+    pub rects: Vec<NormalizedRect>,
+}

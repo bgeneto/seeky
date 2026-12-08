@@ -793,3 +793,19 @@ export type PreviewInfo = {
   kind: PreviewKind;
   pages: number | null;
 };
+
+/** Normalized `[0.0, 1.0]` highlight rectangle in top-left image space (SPEC-0002-R66). */
+export type NormalizedRect = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+/** Matched PDF page highlight rectangles returned by `get_preview_page_highlights` (SPEC-0002-R66). */
+export type PreviewPageHighlights = {
+  page: number;
+  page_count: number;
+  has_text_layer: boolean;
+  rects: NormalizedRect[];
+};

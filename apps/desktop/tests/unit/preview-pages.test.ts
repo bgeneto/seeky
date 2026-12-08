@@ -6,6 +6,7 @@ import { describe, test } from "node:test";
 import {
   clampPage,
   createPreviewPageCache,
+  extractHighlightTerms,
   initialPreviewPage,
   pageCacheKey,
   stepPage,
@@ -84,5 +85,25 @@ describe("preview page state and cache (SPEC-0014 R116-R119)", () => {
     assert.equal(cache.has(k1), true);
     assert.equal(cache.has(k2), false);
     assert.equal(cache.has(k3), true);
+  });
+
+  test("extractHighlightTerms_uses_utf8_byte_offsets_and_caps_terms", () => {
+    const hit = makeHit("doc-pt", 0, 1, {
+      ext: "pdf",
+      snippet: "Orçamento aprovado rapidamente",
+    });
+    // "Orçamento" is 10 UTF-8 bytes; "aprovado" starts at byte 11..19.
+    const snippet = makeSnippet(0, [
+      makeHighlight(0, 10, "exact"),
+      makeHighlight(11, 19, "folded"),
+      makeHighlight(0, 10, "exact"),
+    ]);
+    assert.deepEqual(extractHighlightTerms(hit, snippet), [
+      "Orçamento",
+      "aprovado",
+    ]);
+    // Semantic-only hit (null snippet or empty highlights) extracts zero terms.
+    assert.deepEqual(extractHighlightTerms(hit, null), []);
+    assert.deepEqual(extractHighlightTerms(hit, makeSnippet(0, [])), []);
   });
 });

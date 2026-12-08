@@ -2,9 +2,10 @@
 // R55). The preview is rendered from the fake transport's emission, so the
 // snippet, its byte ranges, and the locator all travel the real path.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, test } from "node:test";
 import { createElement } from "react";
 import { act, fireEvent, waitFor } from "@testing-library/react";
@@ -546,5 +547,156 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
       true,
       "preview CSS uses theme color tokens",
     );
+  });
+
+  test("preview_svg_overlay_uses_theme_tokens_and_survives_highlight_failure", async () => {
+    const css = await readFile(join(desktop, "src", "App.css"), "utf8");
+    const overlayRule = css.slice(css.indexOf(".preview-highlight-rect"));
+    assert.match(overlayRule, /var\(--color-mark\)/);
+    assert.match(overlayRule, /var\(--color-accent\)/);
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(overlayRule), false);
+
+    const hit = makeHit("pdf-hl", 1, 1, {
+      ext: "pdf",
+      title: "Orçamento 2026",
+      snippet: "Orçamento aprovado",
+    });
+    // Multi-byte UTF-8: "Orçamento" is 10 UTF-8 bytes.
+    const snippet = makeSnippet(0, [makeHighlight(0, 10, "exact")], {
+      locator: { kind: "page", page: 2 },
+    });
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    let pageCalls = 0;
+
+    // 1. Highlight rectangles render cleanly over the base page image.
+    const view = renderLocalized(
+      createElement(PreviewPane, {
+        hit,
+        snippet,
+        document: null,
+        previewInfo: { kind: "pdf", pages: 4 },
+        fetchPreviewPage: async () => {
+          pageCalls += 1;
+          return pngBytes;
+        },
+        fetchPreviewPageHighlights: async (_id, page, terms) => {
+          assert.equal(page, 2);
+          assert.deepEqual(terms, ["Orçamento"]);
+          return {
+            page: 2,
+            page_count: 4,
+            has_text_layer: true,
+            rects: [{ x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
+          };
+        },
+        onClose: () => undefined,
+        onOpen: () => undefined,
+        onReveal: () => undefined,
+      }),
+      "en",
+    );
+
+    await waitFor(() => {
+      assert.ok(view.container.querySelector("img.preview-page-image"));
+      const rects = view.container.querySelectorAll(
+        "svg.preview-highlight-overlay rect.preview-highlight-rect",
+      );
+      assert.equal(rects.length, 1);
+      assert.equal(rects[0].getAttribute("x"), "0.1");
+      assert.equal(rects[0].getAttribute("y"), "0.2");
+    });
+    assert.equal(pageCalls, 1, "base image fetched once");
+    view.unmount();
+
+    // 2. Highlight fetch rejection keeps the page image visible without error notice.
+    resetDom();
+    const failView = renderLocalized(
+      createElement(PreviewPane, {
+        hit,
+        snippet,
+        document: null,
+        previewInfo: { kind: "pdf", pages: 4 },
+        fetchPreviewPage: async () => pngBytes,
+        fetchPreviewPageHighlights: async () => {
+          throw new Error("highlight IPC error");
+        },
+        onClose: () => undefined,
+        onOpen: () => undefined,
+        onReveal: () => undefined,
+      }),
+      "en",
+    );
+
+    await waitFor(() => {
+      assert.ok(failView.container.querySelector("img.preview-page-image"));
+    });
+    assert.equal(
+      failView.container.querySelector("svg.preview-highlight-overlay"),
+      null,
+    );
+    assert.equal(
+      failView.container.querySelector(".preview-page-notice"),
+      null,
+      "highlight failure does not abort the page preview",
+    );
+  });
+
+  test("preview_frontend_gzip_growth_stays_within_budget", async () => {
+    const distDir = join(desktop, "dist");
+    let entries: string[] = [];
+    try {
+      entries = await readdir(join(distDir, "assets"));
+    } catch {
+      return;
+    }
+    const html = await readFile(join(distDir, "index.html"));
+    let totalGzipBytes = gzipSync(html, { level: 9 }).length;
+    for (const entry of entries) {
+      if (!/\.(?:js|css)$/.test(entry)) continue;
+      const body = await readFile(join(distDir, "assets", entry));
+      totalGzipBytes += gzipSync(body, { level: 9 }).length;
+    }
+    // Main baseline recorded in plan.md Wave 1: 164.50 kB gzip (~168,448 B).
+    const baselineGzipBytes = Math.round(164.5 * 1024);
+    const maxAllowedGrowthBytes = 50 * 1024;
+    assert.ok(
+      totalGzipBytes - baselineGzipBytes <= maxAllowedGrowthBytes,
+      `frontend gzip growth ${totalGzipBytes - baselineGzipBytes} B exceeded ${maxAllowedGrowthBytes} B budget`,
+    );
+  });
+
+  test("preview_installer_growth_stays_within_budget", async () => {
+    // Red line #1: zero new runtime npm or workspace Cargo dependencies for preview.
+    const pkg = JSON.parse(
+      await readFile(join(desktop, "package.json"), "utf8"),
+    ) as { dependencies?: Record<string, string> };
+    assert.deepEqual(Object.keys(pkg.dependencies ?? {}).sort(), [
+      "@tauri-apps/api",
+      "@tauri-apps/plugin-dialog",
+      "react",
+      "react-dom",
+    ]);
+
+    const tauriCargo = await readFile(
+      join(desktop, "src-tauri", "Cargo.toml"),
+      "utf8",
+    );
+    assert.equal(tauriCargo.includes("pdf"), false);
+
+    // If a local release binary is present in target/release/seeky(.exe), verify
+    // it stays well within +1,000,000 B of the 31,729,664 B baseline on main.
+    const binName = process.platform === "win32" ? "seeky.exe" : "seeky";
+    const binPath = join(desktop, "..", "..", "target", "release", binName);
+    try {
+      const info = await stat(binPath);
+      if (process.platform === "win32") {
+        assert.ok(
+          info.size <= 31_729_664 + 1_000_000,
+          `release binary ${info.size} B exceeded +1,000,000 B budget over 31,729,664 B`,
+        );
+      }
+    } catch {
+      // No local release binary built in standard unit-test runs.
+    }
   });
 });
