@@ -1,15 +1,15 @@
 # Declared-mtime benchmark integrity and Navigational filename fusion weight
 
-- **Status:** draft
+- **Status:** in progress
 - **Owner:** claude-opus-5-5
-- **Approved:**
+- **Approved:** maintainer, 2026-12-08 (after external review 1 and D3; no second round)
 - **Updated:** 2026-12-08
 - **Branch:** `plan/declared-mtimes-and-navigational-fusion`
 - **Records:** `SPEC-0003` v0.8 (new R40: `index` refuses an SDC tree whose files do not carry their declared `modified_at`); `SPEC-0004` v0.9 (§4.1 and R14 list the offline `stamp-mtimes` command); `ADR-0085` (new; pre-registers the `Navigational` class-weight sweep and, if a candidate passes, supersedes the `ADR-0054` `Navigational` row only); `SPEC-0010` (R42 text names ADR-0085)
 
 ## Current state
 
-- **Next:** second round of the external acceptance review (after D3). After approval, `S1.1`: `SPEC-0003-R40` (Open), the SPEC-0004 §4.1 entry, and `python -m sdc_generator stamp-mtimes`, tests first in `tools/sdc-generator/tests/test_mtime.py`.
+- **Next:** `S1.1`: `SPEC-0003-R40` (Open), the SPEC-0004 §4.1 entry, and `python -m sdc_generator stamp-mtimes`, tests first in `tools/sdc-generator/tests/test_mtime.py`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -200,3 +200,4 @@ Rejected for now: (a) a separate RRF `k` per retriever (small `k` for filename i
 - 2026-12-08 — claude-opus-5-5 — acceptance review 1 rejected the draft (4 blocking findings); all applied (D1), resubmitted.
 - 2026-12-08 — claude-opus-5-5 — approved by delegated review 2 (`llm:claude-opus-5-5@revision-unavailable`, ADR-0029); clarifications applied (D2); status `in progress`, starting S1.1.
 - 2026-12-08 — claude-opus-5-5 — external acceptance review 1 (`llm:gemini-4-neon@revision-unavailable`, requested by the maintainer) required changes: 3 blocking, 6 non-blocking, 1 question; all applied (D3); the D2 approval is withdrawn, status `draft`, resubmitted.
+- 2026-12-08 — claude-opus-5-5 — approved by the maintainer after D3 (no second external round); status `in progress`, starting S1.1.
