@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.3: build `seeky-bench` before (`main`) and after (this branch), give each its own fresh index on the stamped trees, and evaluate `E1` and `E1d` with `configs/base.json` of the declared-mtime baseline on the six sets; run the channel-only check of the two G5 queries and the 100k `filename-screen` scale run for both binaries.
+- **Next:** S1.4: record the Decision 1 outcome (adopt) in ADR-0086 from the S1.3 report; no default, config-hash, or smoke-baseline change follows (results identical).
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-store filename_scorer`
 - **Notes for the next agent:**
@@ -78,7 +78,7 @@ ADR-0085 forbids reinterpreting its own run; this is a new pre-registration, wri
   - `filename_scorer_still_drops_single_letter_terms`: `a`, `e`, and `o` add no term;
   - the existing R57 tests unchanged;
   - the `FoldedFilenameTable` parity test.
-- [ ] S1.3 Measure on declared-mtime trees: the shipped default against the default plus the fix (`E1d`), on `sdc-v3` dev, `sdc-smoke-v1` dev, `sdc-context-dev-v1` dev (default) and the three `code_enabled` guard sets.
+- [x] S1.3 Measure on declared-mtime trees: the shipped default against the default plus the fix (`E1d`), on `sdc-v3` dev, `sdc-smoke-v1` dev, `sdc-context-dev-v1` dev (default) and the three `code_enabled` guard sets.
   - Report `docs/benchmarks/results/<date>-filename-digit-terms/report.md`, with every changed query.
   - Channel-only check of the two G5 queries.
   - Filename channel p95 at 100k files (the ADR-0083 30 ms channel budget).
@@ -140,3 +140,4 @@ ADR-0085 forbids reinterpreting its own run; this is a new pre-registration, wri
 - 2026-12-08 — claude-opus-5-5 — plan written from ADR-0085's consequences and the G5 mechanism (two queries, `helper 2` / `module 5`, recorded in the diagnosis report §3).
 - 2026-12-08 — claude-opus-5-5 — approved by the maintainer; S1.1 done: ADR-0086 `Proposed` (0086 free on `main` and every remote branch), pre-registering Decision 1 (adoption rule D1-Q2, D1-Δ, D1-L; mechanism precondition) and Decision 2 (ADR-0085 protocol on `E1d`). D1 moves the R57 amendment to S1.2.
 - 2026-12-08 — claude-opus-5-5 — S1.2 done: `filename_scorer_keeps_single_digit_terms_as_whole_tokens` failed first (newest sibling `helper 12` ranked first), then passed with the `collect_scored_terms` change; `filename_scorer_still_drops_single_letter_terms` and the folded-table parity test (new query `report 3 alpha`) pass; SPEC-0006 v0.16 amends R57.
+- 2026-12-08 — claude-opus-5-5 — S1.3 done: report `2026-12-08-filename-digit-terms`. `E1d` equals `E1` in all nine metrics on all six sets (0 differing pairs); D1-Q2 and D1-Δ pass; mechanism check passes (`doc-code-002` and `doc-code-005` rank 1 in the filename channel alone, were 3); D1-L passes (100k p95 10.97 / 10.95 ms vs `E1` 18.81 / 17.93 ms, interleaved on T2).

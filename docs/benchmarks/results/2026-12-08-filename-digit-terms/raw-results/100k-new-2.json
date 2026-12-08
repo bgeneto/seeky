@@ -1,0 +1,21 @@
+{
+  "backend": "sql-filename",
+  "component_ms": 0.0,
+  "corpus": "synthetic-100000",
+  "depth": 40,
+  "derived_index_bytes": 0,
+  "documents": 100000,
+  "max_distance": 0,
+  "passes": 3,
+  "queries": 168,
+  "query_p50_ms": 7.7749999999999995,
+  "query_p95_ms": 10.945500000000001,
+  "query_p99_ms": 12.0015,
+  "run": null,
+  "samples": 504,
+  "schema_version": 1,
+  "slice": "all",
+  "split": "dev",
+  "store_ms": 2762.6728,
+  "variant": "sql-scored"
+}
