@@ -199,6 +199,41 @@ jobs:
               -exec touch -h -d "2020-01-01T00:00:00Z" {} +
           done
 
+      # The pin above alone would leave every sdc-smoke file at 2020-01-01, so
+      # each date-windowed query is unanswerable on both sides and
+      # `seeky-bench index` refuses the tree (CORPUS_MTIME_MISMATCH,
+      # SPEC-0003-R40). Restamp each sdc-smoke file with the
+      # `metadata.modified_at` its committed corpus.jsonl declares: still one
+      # identical signature per file in both checkouts, now the declared one.
+      # On pull_request this workflow comes from the merge ref while
+      # `candidate` is the PR head, so the PR that adds `stamp-mtimes` has it
+      # only in `candidate`, and a PR opened before that merge has it only in
+      # `baseline`: use whichever generator has the command, and fail closed if
+      # neither does. The generator is standard library only (Python >= 3.12,
+      # the runner's python3) and runs from the repository via PYTHONPATH.
+      - name: Stamp declared SDC mtimes (baseline and candidate)
+        if: steps.state.outputs.published == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gen_dir=""
+          for repo in candidate baseline; do
+            dir="$GITHUB_WORKSPACE/$repo/tools/sdc-generator"
+            if PYTHONPATH="$dir" python3 -m sdc_generator stamp-mtimes --help >/dev/null 2>&1; then
+              gen_dir="$dir"
+              break
+            fi
+          done
+          if [ -z "$gen_dir" ]; then
+            echo "::error title=WP-1.8 smoke gate::Neither checkout has 'python -m sdc_generator stamp-mtimes' (SPEC-0003-R40)."
+            exit 1
+          fi
+          echo "stamp-mtimes from ${gen_dir#"$GITHUB_WORKSPACE"/}"
+          for repo in baseline candidate; do
+            PYTHONPATH="$gen_dir" python3 -m sdc_generator stamp-mtimes \
+              --output "$GITHUB_WORKSPACE/$repo/bench/corpora/sdc/sdc-smoke"
+          done
+
       - name: Evaluate the baseline at main
         if: steps.state.outputs.published == 'true'
         shell: bash
