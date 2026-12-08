@@ -9,14 +9,17 @@
 
 ## Current state
 
-- **Next:** S2.1: build `seeky-bench` from `main` (ADR-0086 default), index `sdc-s` (default roots, stamped mtimes) three times (lexical only, dense only, shipped fused), run `eval --judgment-set` against the draft set at depth ≥ 20, and run `pool_drafter plan` on the three runs.
-- **Work in progress:** none.
+- **Next:** S2.2: model A drafts the 5,178 unjudged pooled pairs.
+  - Recreate the pool input: copy `bench/qrels/sdc/drafts/sdc-xlang-dev-v1/` to a scratch directory, renaming `queries.draft.jsonl`, `qrels.draft.documents.jsonl`, and `qrels.draft.passages.jsonl` to `queries.dev.jsonl`, `qrels.dev.documents.jsonl`, and `qrels.dev.passages.jsonl`. Provenance stays draft, because `pool_drafter` reads those names and checks only the corpus hash.
+  - Run `pool_drafter draft --judgment-set <that dir> --split dev --corpus bench/corpora/sdc/sdc-s --output bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/dev --run xl-lexical:xl-lexical=…/runs/lexical/run.trec --run xl-dense:xl-dense=…/runs/dense/run.trec --run xl-fused-w4:xl-fused-w4=…/runs/fused/run.trec --depth 20 --new-set-id sdc-xlang-dev-v1 --model qwen4-35b-a3b --drafted-by llm:qwen4-35b-a3b-ud-iq4_xs@252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c`, first with `--limit 40` as a trial, then in full.
+- **Work in progress:** none. The S2.1 scratch frozen copy (D6) is deleted; `make_scratch.py` recreates it if a run must be repeated.
 - **Verify before continuing:**
   - `python docs/plans/2026-12-08-sdc-xlang-dev-set/draft_records.py --corpus bench/corpora/sdc/sdc-s --output bench/qrels/sdc/drafts/sdc-xlang-dev-v1` leaves the draft unchanged (`git status`) with 0 open review items.
   - `PYTHONPATH=tools/sdc-generator python -m sdc_generator judgments validate --set bench/qrels/sdc/drafts/sdc-xlang-dev-v1 --corpus bench/corpora/sdc/sdc-s --allow-draft`
   - `PYTHONPATH=tools/qrels-drafter python docs/plans/2026-12-08-sdc-xlang-dev-set/audit_draft.py --set bench/qrels/sdc/drafts/sdc-xlang-dev-v1 --corpus bench/corpora/sdc/sdc-s` reports 0 failures.
 - **Notes for the next agent:**
   - Models A and B are chosen (D1) and both are called through the maintainer's LAN LiteLLM proxy (D2). Before S2.2 the maintainer sets `SEEKY_DRAFT_API_KEY` and `SEEKY_DRAFT_BASE_URL` in the environment. Neither the key nor the proxy address goes in argv, a file, or a commit.
+  - Endpoint model names (`--model`): model A `qwen4-35b-a3b`, model B `commandcode/deepseek-v4.1-flash-fast`. The record identities stay as D1 pins them. The two variables are set in the maintainer's user environment; load them into the `pool_drafter` process from there, never print them.
   - Call the models only through `pool_drafter` (or the `tools/pool-drafter/scripts/*.ps1` wrappers). Never add a reasoning or effort parameter to a request (D2).
   - Never open or score anything on the `test` split of any set.
 
@@ -150,7 +153,7 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 
 ### Wave 2 — Pool and pool-judgment drafts
 
-- [ ] S2.1 Produce the three depth-20 TREC runs on `sdc-s` dev against the draft set, and commit the runs and the `pool_drafter plan` counts.
+- [x] S2.1 Produce the three depth-20 TREC runs on `sdc-s` dev against the draft set, and commit the runs and the `pool_drafter plan` counts.
   - If `pool_drafter` or `seeky-bench` refuses a draft-state set, record the fallback in Decisions before changing anything. The fallback is a scratch-frozen copy that is never published.
 - [ ] S2.2 Model A drafts the unjudged pooled pairs with `pool_drafter draft`, then `emit`. Commit the drafts and `draft-summary.json`.
 
@@ -228,6 +231,14 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 
 ## Decisions
 
+### D6 — Pooling runs through a scratch frozen copy (2026-12-08)
+
+- By: claude-opus-5-5.
+- `seeky-bench eval` loads only frozen sets whose records are `verified` or `adjudicated` (`seeky-eval` `validate_gate_eligible`), and `--queries-file` exists only for `perf`. The three pooling runs (S2.1) therefore read a scratch copy of the draft, `bench/qrels/sdc/zz-scratch-xlang-pooling/`: the same queries and judgments, `state: frozen`, every record marked `verified_by: ["llm:pooling-scratch-not-a-review@d6"]`.
+- The copy exists only to make the engine rank the 156 queries. It is never committed or published, it is deleted after S2.1, and the metrics of those runs are discarded. Only `run.trec` feeds the pool. The marker names no reviewer, and no record leaves the draft state because of it.
+- Rejected: adding `--queries-file` to `seeky-bench eval`, which changes an internal tool's CLI outside this plan's affected paths.
+- Revert: none needed; nothing persists.
+
 ### D5 — Skip targets whose fact is the corpus disclaimer (2026-12-08)
 
 - By: claude-opus-5-5.
@@ -289,3 +300,4 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 - 2026-12-08 — claude-opus-5-5 — S1.4: 38 en-US → pt-BR queries (`queries-en2pt-1.jsonl`); `t-en2pt-010`/`026` skipped (D5, disclaimer). Other-organization paraphrases graded 1 (`002`, `028`). 116 queries in the draft; validate passes; audit 0 failures.
 - 2026-12-08 — claude-opus-5-5 — S1.5: 40 en-US → pt-BR queries (`queries-en2pt-2.jsonl`; 78 in this direction, 156 in all). Other-organization paraphrases graded 1 (`047`, `049`, `063`, `065`, `067`, `068`); the unrelated incident-deadline line graded 0 (`050`); `072` names no organization, so the Fornecedora Horizonte variant is graded 3 by hand. 3,570 document and passage judgments; validate passes; audit 0 failures.
 - 2026-12-08 — claude-opus-5-5 — S1.6: `audit.json` records the Wave 1 gate: 156 draft queries (78 per direction, four D5 skips), every query with grade-3 documents (1–33, median 18), 3,570 document and passage judgments, `judgments validate --allow-draft` and `audit_draft.py` clean; `tools/sdc-generator` tests pass. Wave 1 accepted.
+- 2026-12-08 — claude-opus-5-5 — S2.1: `seeky-bench` built at `377767da`; `sdc-s` indexed three times (lexical only, dense only, `nav-w4.json` = ADR-0086 default); 156 queries × 100 hits per run, through the D6 scratch copy. Runs, config snapshots, and environments are in `bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/runs/`. `pool_drafter plan` at depth 20: 9,360 pool rows, 5,955 unique pairs, 777 already judged, 5,178 to draft (`plan-summary.json`).
