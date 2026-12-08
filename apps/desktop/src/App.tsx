@@ -11,7 +11,11 @@ import {
 } from "react";
 import "./App.css";
 import type { DesktopApi } from "./api/desktop.ts";
-import type { HitSnippet, TextContextWindow } from "./api/types.ts";
+import type {
+  HitSnippet,
+  PreviewInfo,
+  TextContextWindow,
+} from "./api/types.ts";
 import {
   backendNotice,
   noticeText,
@@ -48,6 +52,7 @@ import {
   webgpuMeasured,
   type OnboardingStep,
 } from "./onboarding/onboarding.ts";
+import { previewMode } from "./preview/adapters.ts";
 import { PreviewPane } from "./preview/PreviewPane.tsx";
 import { browserStorage, createPreferenceStore } from "./preferences";
 import type { ResultRow } from "./search/emissions.ts";
@@ -146,6 +151,9 @@ function App({ api }: { api: DesktopApi }) {
   const [selected, setSelected] = useState<DocumentView | null>(null);
   const [previewContext, setPreviewContext] =
     useState<TextContextWindow | null>(null);
+  const [previewInfo, setPreviewInfo] = useState<
+    PreviewInfo | null | undefined
+  >(undefined);
   // The preview target: a hit identity plus the snippet of its last emission
   // (R49, R50). It follows the identity, so a reorder never shows the wrong
   // snippet and a later emission's snippet replaces an earlier one.
@@ -544,6 +552,7 @@ function App({ api }: { api: DesktopApi }) {
     setPreview({ key: row.key, hit: row.hit, snippet: row.snippet });
     setSelected(null);
     setPreviewContext(null);
+    setPreviewInfo(undefined);
 
     const contextPromise =
       api.getPreviewContext?.(
@@ -552,6 +561,23 @@ function App({ api }: { api: DesktopApi }) {
         row.snippet?.start_utf8 ?? null,
         row.snippet?.end_utf8 ?? null,
       ) ?? Promise.resolve(null);
+
+    if (previewMode(row.hit.ext) !== "text" && api.getPreviewInfo) {
+      void api
+        .getPreviewInfo(row.hit.doc_id)
+        .then((info) => {
+          if (previewRequest.current === request) {
+            setPreviewInfo(info);
+          }
+        })
+        .catch(() => {
+          if (previewRequest.current === request) {
+            setPreviewInfo({ kind: "text", pages: null });
+          }
+        });
+    } else {
+      setPreviewInfo(null);
+    }
 
     const docPromise = api.getDocument(row.hit.doc_id);
 
@@ -584,6 +610,7 @@ function App({ api }: { api: DesktopApi }) {
     setPreview(null);
     setSelected(null);
     setPreviewContext(null);
+    setPreviewInfo(undefined);
     // The results list is the control that opened the preview; it is one tab
     // stop, so focusing it keeps the selected row reachable.
     document.getElementById("search-results")?.focus();
@@ -1043,6 +1070,9 @@ function App({ api }: { api: DesktopApi }) {
                 snippet={preview.snippet}
                 document={selected}
                 textContext={previewContext}
+                previewInfo={previewInfo}
+                previewPaneWidth={previewWidth}
+                fetchPreviewPage={api.getPreviewPage}
                 onClose={closePreview}
                 onOpen={() => void openPreviewDocument()}
                 onReveal={() => void revealPreviewDocument()}

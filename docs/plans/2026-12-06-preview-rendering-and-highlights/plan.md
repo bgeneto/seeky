@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** S4.1: add `apps/desktop/src/preview/pages.ts` (pure page clamp, previous/next, width-bucket math, initial page, and 2-entry data-URL cache), `PreviewPage.tsx`, and wire `PreviewPane`/`App.tsx` with `get_preview_info`/`get_preview_page`.
-- **Work in progress:** Wave 3 (engine/extract preview worker, EXIF orientation, fast PNG IPC commands `get_preview_info` & `get_preview_page`, TypeScript wrappers, and Wave 3 tests) complete.
+- **Next:** S5.1: move shared Unicode NFC + case/diacritic folding into `crates/seeky-core/src/normalize.rs`, add bounded PDFium char-box highlights (`NormalizedRect`, `PreviewPageHighlights`, `/Rotate` + `/CropBox` + Y inversion), render `<svg>` highlight overlay in `PreviewPage.tsx`, run measurements & full §5 suite.
+- **Work in progress:** Wave 4 (pure page state & 2-entry cache, `PreviewPage.tsx`, `PreviewPane`/`App.tsx` page mode wiring, theme CSS, and Wave 4 tests) complete.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-06-preview-rendering-and-highlights`
 - **Notes for the next agent:**
   - The current preview is text-only. Do not treat external reference
@@ -554,18 +554,18 @@ exposing a path; commands take only IDs/primitives.
 
 ### Wave 4 — Page UI, image preview, navigation, and zoom
 
-- [ ] S4.1 Add `apps/desktop/src/preview/pages.ts`: pure page clamp, previous/
+- [x] S4.1 Add `apps/desktop/src/preview/pages.ts`: pure page clamp, previous/
   next, width-bucket calculation (fit/100%/150% clamped to 480–2000 CSS px ×
   DPR), request identity, and a **two-entry** data-URL cache keyed by
   `(doc_id, page, width_bucket)` (matching Red Line #6). Tests use a fake fetch
   and never touch IPC.
-- [ ] S4.2 Add `apps/desktop/src/preview/PreviewPage.tsx`: a page image with a
+- [x] S4.2 Add `apps/desktop/src/preview/PreviewPage.tsx`: a page image with a
   busy state, localized failure notice, previous/next buttons, page counter,
   fit/100%/150% controls, an image `alt` naming the document title and page,
   and an optional `<svg>` highlight overlay slot (wired in Wave 5). The
   component receives encoded bytes through the injected API and creates a
   `data:image/png` URL with the existing helper; it does not build HTML.
-- [ ] S4.3 Wire `PreviewPane` to the adapter and page component: a PDF hit opens
+- [x] S4.3 Wire `PreviewPane` to the adapter and page component: a PDF hit opens
   on `HitSnippet.locator.page` (or `hit.page`) when present, an image hit opens
   on page 1, and every other hit stays in text mode. Switch modes without
   losing the hit, keep the text context available, and fall back to text on any
@@ -820,3 +820,9 @@ blocking search.
   thread (`seeky-engine`), fast-PNG `get_preview_info`/`get_preview_page`
   Tauri commands (`apps/desktop/src-tauri`), TypeScript API wrappers + boundary
   tests, and Wave 3 unit tests.
+- 2026-12-08 — antigravity — S4.1–S4.3: added `apps/desktop/src/preview/pages.ts`
+  (pure page clamping/stepping, hit initial page, width-bucket math, 2-entry
+  LRU data-URL cache), `PreviewPage.tsx` (nav, fit/100%/150% zoom, busy/fallback
+  states, SVG overlay slot), wired `App.tsx` + `PreviewPane.tsx` + theme-token
+  `App.css`, and verified all Wave 4 frontend unit, theme, i18n, CSP, and build
+  checks (559/559 passing).

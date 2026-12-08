@@ -197,6 +197,7 @@ const PURE_MODULES = [
   "search/filters.ts",
   "search/fileIcons.ts",
   "preview/adapters.ts",
+  "preview/pages.ts",
   "preview/segments.ts",
   "preview/locator.ts",
   "app/viewModel.ts",
@@ -217,6 +218,7 @@ const COMPONENTS = [
   "search/SearchView.tsx",
   "search/FilterBar.tsx",
   "preview/PreviewPane.tsx",
+  "preview/PreviewPage.tsx",
   "settings/SettingsView.tsx",
   "components/Icon.tsx",
 ];

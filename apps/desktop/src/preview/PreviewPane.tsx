@@ -1,12 +1,17 @@
 // The preview pane: backend-projected text context around one hit's snippet,
-// collapsible file-details header, mode shell (Text / Page), localized locator,
-// and the two file actions (SPEC-0014-R49-R52, R114-R119).
+// collapsible file-details header, mode switch (Page / Text) with PDF/image
+// page viewer and localized fallback (SPEC-0014-R49-R52, R114-R119).
 //
 // It renders the pure modules' view models and dispatches intents; it builds
 // no markup from the snippet or context (text is always rendered as text nodes),
-// derives no locator from offsets, and calls no IPC.
-import { useState, type ReactNode } from "react";
-import type { HitSnippet, SearchHit, TextContextWindow } from "../api/types.ts";
+// derives no locator from offsets, and calls no IPC directly.
+import { useCallback, useRef, useState, type ReactNode } from "react";
+import type {
+  HitSnippet,
+  PreviewInfo,
+  SearchHit,
+  TextContextWindow,
+} from "../api/types.ts";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { cleanPath, basename, parentPath } from "../lib/paths.ts";
@@ -15,6 +20,16 @@ import { matchTags } from "../search/emissions.ts";
 import { partialReasonKey } from "../search/partial.ts";
 import { previewMode } from "./adapters.ts";
 import { placeLabel } from "./locator.ts";
+import {
+  clampPage,
+  createPreviewPageCache,
+  initialPreviewPage,
+  MIN_PREVIEW_PAGE_WIDTH,
+  widthBucket,
+  type PreviewPageCache,
+  type PreviewZoom,
+} from "./pages.ts";
+import { PreviewPage, type FetchPreviewPage } from "./PreviewPage.tsx";
 import { relevancePercent } from "./relevance.ts";
 import {
   highlightLabel,
@@ -31,6 +46,12 @@ export type PreviewPaneProps = {
   document: DocumentView | null;
   /** Backend-projected neighbor-passage context window (SPEC-0002-R63). */
   textContext?: TextContextWindow | null;
+  /** Capability and page count reported by `get_preview_info` (SPEC-0002-R64). */
+  previewInfo?: PreviewInfo | null;
+  /** Current preview pane CSS width from the desktop layout state. */
+  previewPaneWidth?: number;
+  /** Typed API wrapper for fetching encoded PNG preview page bytes. */
+  fetchPreviewPage?: FetchPreviewPage;
   onClose: () => void;
   onOpen: () => void;
   onReveal: () => void;
@@ -41,6 +62,9 @@ export function PreviewPane({
   snippet,
   document: documentView,
   textContext = null,
+  previewInfo = null,
+  previewPaneWidth = MIN_PREVIEW_PAGE_WIDTH,
+  fetchPreviewPage,
   onClose,
   onOpen,
   onReveal,
@@ -54,12 +78,69 @@ export function PreviewPane({
 
   const adapterMode = previewMode(hit.ext);
   const supportsPageMode = adapterMode !== "text";
+
   const [modeChoice, setModeChoice] = useState<{
     key: string;
     mode: "text" | "page";
   } | null>(null);
-  const activeMode: "text" | "page" =
-    supportsPageMode && modeChoice?.key === hitKey ? modeChoice.mode : "text";
+  const [pageChoice, setPageChoice] = useState<{
+    key: string;
+    page: number;
+  } | null>(null);
+  const [zoomChoice, setZoomChoice] = useState<{
+    key: string;
+    zoom: PreviewZoom;
+  } | null>(null);
+  const [pageFailedKey, setPageFailedKey] = useState<string | null>(null);
+
+  const pageCacheRef = useRef<PreviewPageCache | null>(null);
+  if (pageCacheRef.current === null) {
+    pageCacheRef.current = createPreviewPageCache(2);
+  }
+
+  const pageKind: "pdf" | "image" | null =
+    previewInfo !== null &&
+    (previewInfo.kind === "pdf" || previewInfo.kind === "image")
+      ? previewInfo.kind
+      : null;
+  const pageCount = previewInfo?.pages ?? 0;
+  const pageAvailable =
+    supportsPageMode &&
+    pageKind !== null &&
+    pageCount >= 1 &&
+    fetchPreviewPage !== undefined &&
+    pageFailedKey !== hitKey;
+
+  // PDF/image hits default to Page mode once preview_info confirms page support;
+  // explicit user choice overrides between modes without losing hit state.
+  const activeMode: "text" | "page" = pageAvailable
+    ? modeChoice?.key === hitKey
+      ? modeChoice.mode
+      : "page"
+    : "text";
+
+  const showUnavailableNotice =
+    supportsPageMode &&
+    (pageFailedKey === hitKey ||
+      (previewInfo !== null && previewInfo.kind === "text") ||
+      (modeChoice?.key === hitKey &&
+        modeChoice.mode === "page" &&
+        !pageAvailable));
+
+  const currentZoom: PreviewZoom =
+    zoomChoice?.key === hitKey ? zoomChoice.zoom : "fit";
+  const currentPage = clampPage(
+    pageChoice?.key === hitKey
+      ? pageChoice.page
+      : initialPreviewPage(hit, snippet),
+    pageCount > 0 ? pageCount : 1,
+  );
+  const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+  const targetWidthPx = widthBucket(previewPaneWidth, dpr, currentZoom);
+
+  const handlePageFailed = useCallback(() => {
+    setPageFailedKey(hitKey);
+  }, [hitKey]);
 
   // R51: the locator the engine supplied always wins; the v1 page field is
   // only a fallback, and neither is derived from an offset.
@@ -114,11 +195,7 @@ export function PreviewPane({
           </span>,
         );
       }
-      if (snippet !== null && textContext.snippet === hit.snippet) {
-        nodes.push(
-          ...renderHighlightedSnippet(textContext.snippet, snippet.highlights),
-        );
-      } else if (snippet !== null) {
+      if (snippet !== null) {
         nodes.push(
           ...renderHighlightedSnippet(textContext.snippet, snippet.highlights),
         );
@@ -294,13 +371,37 @@ export function PreviewPane({
         </div>
       )}
 
-      {activeMode === "page" && supportsPageMode && (
+      {showUnavailableNotice && (
         <div className="preview-page-notice" role="status">
           {t("preview.page.unavailable")}
         </div>
       )}
 
-      <div className="preview-body">{body()}</div>
+      {activeMode === "page" &&
+      pageKind !== null &&
+      fetchPreviewPage !== undefined ? (
+        <PreviewPage
+          docId={hit.doc_id}
+          title={hit.title}
+          kind={pageKind}
+          page={currentPage}
+          pageCount={pageCount}
+          zoom={currentZoom}
+          widthPx={targetWidthPx}
+          fetchPage={fetchPreviewPage}
+          cache={pageCacheRef.current}
+          onPageChange={(nextPage) =>
+            setPageChoice({ key: hitKey, page: nextPage })
+          }
+          onZoomChange={(nextZoom) =>
+            setZoomChoice({ key: hitKey, zoom: nextZoom })
+          }
+          onPageFailed={handlePageFailed}
+        />
+      ) : (
+        <div className="preview-body">{body()}</div>
+      )}
+
       <div className="preview-foot">
         <div className="preview-actions">
           <button type="button" className="primary" onClick={onOpen}>

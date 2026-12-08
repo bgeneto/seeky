@@ -9,6 +9,7 @@ import { describe, test } from "node:test";
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CONFIG = join(desktop, "src-tauri", "tauri.conf.json");
+const CAPABILITIES = join(desktop, "src-tauri", "capabilities", "default.json");
 
 type Directives = Map<string, string[]>;
 
@@ -169,5 +170,28 @@ describe("Content Security Policy (SPEC-0014 R57)", () => {
         assert.notEqual(source, "blob:");
       }
     }
+  });
+
+  test("preview_adds_no_capability_or_csp_source", async () => {
+    const { csp } = await readSecurity();
+    assert.equal(typeof csp, "string");
+    const directives = parseCsp(csp as string);
+    // Page previews use `data:image/png` returned over Tauri IPC; no custom
+    // protocol, blob:, or remote origin was added.
+    assert.deepEqual(directives.get("img-src"), ["'self'", "asset:", "data:"]);
+    assert.equal((directives.get("img-src") ?? []).includes("blob:"), false);
+
+    const cap = JSON.parse(await readFile(CAPABILITIES, "utf8")) as {
+      permissions?: string[];
+    };
+    assert.deepEqual(cap.permissions, [
+      "core:default",
+      "core:window:allow-set-title",
+      "core:window:allow-set-theme",
+      "core:window:allow-set-background-color",
+      "core:webview:allow-set-webview-background-color",
+      "core:window:allow-show",
+      "dialog:default",
+    ]);
   });
 });

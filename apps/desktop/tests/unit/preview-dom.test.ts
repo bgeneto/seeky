@@ -7,10 +7,15 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, test } from "node:test";
 import { createElement } from "react";
-import { act, fireEvent } from "@testing-library/react";
+import { act, fireEvent, waitFor } from "@testing-library/react";
 
 import type { CatalogLocale } from "../../src/i18n/locale.ts";
-import type { SearchHit, TextContextWindow } from "../../src/api/types.ts";
+import { createDesktopApi } from "../../src/api/desktop.ts";
+import type {
+  PreviewInfo,
+  SearchHit,
+  TextContextWindow,
+} from "../../src/api/types.ts";
 import type { DocumentView } from "../../src/types.ts";
 import { PreviewPane } from "../../src/preview/PreviewPane.tsx";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
@@ -21,7 +26,7 @@ import {
   makeSnippet,
   makeUpdate,
 } from "./search-fixtures.ts";
-import { fakeSearch } from "./desktop-fixtures.ts";
+import { fakeDesktopTransport, fakeSearch } from "./desktop-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -273,5 +278,273 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
       );
       unmount();
     }
+  });
+
+  test("preview_page_controls_are_keyboard_accessible", async () => {
+    const hit = makeHit("a", 1, 1, {
+      ext: "pdf",
+      title: "Quarterly Report",
+      snippet: "revenue",
+    });
+    const snippet = makeSnippet(0, [makeHighlight(0, 7, "exact")], {
+      locator: { kind: "page", page: 2 },
+    });
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    const calls: number[] = [];
+
+    const { container } = renderLocalized(
+      createElement(PreviewPane, {
+        hit,
+        snippet,
+        document: null,
+        previewInfo: { kind: "pdf", pages: 4 },
+        fetchPreviewPage: async (_id, page) => {
+          calls.push(page);
+          return pngBytes;
+        },
+        onClose: () => undefined,
+        onOpen: () => undefined,
+        onReveal: () => undefined,
+      }),
+      "en",
+    );
+
+    const prev = await waitFor(() => {
+      const btn = container.querySelector<HTMLButtonElement>(
+        `button[aria-label="${en["preview.page.previous"]}"]`,
+      );
+      assert.ok(btn);
+      return btn;
+    });
+    const next = container.querySelector<HTMLButtonElement>(
+      `button[aria-label="${en["preview.page.next"]}"]`,
+    );
+    assert.ok(next);
+    assert.equal(prev.tagName, "BUTTON");
+    assert.equal(next.tagName, "BUTTON");
+    assert.equal(prev.disabled, false);
+    assert.equal(next.disabled, false);
+
+    fireEvent.click(next);
+    await waitFor(() => {
+      assert.match(container.textContent ?? "", /Page 3 of 4/);
+    });
+    assert.deepEqual(calls.slice(0, 2), [2, 3]);
+
+    const zoomGroup = container.querySelector(
+      `[role="group"][aria-label="${en["preview.zoom.label"]}"]`,
+    );
+    assert.ok(zoomGroup, "zoom group is present");
+    const zoom150 = [
+      ...zoomGroup.querySelectorAll<HTMLButtonElement>("button"),
+    ].find((b) => b.textContent === "150%");
+    assert.ok(zoom150);
+    fireEvent.click(zoom150);
+    assert.equal(zoom150.getAttribute("aria-pressed"), "true");
+    await waitFor(() => {
+      assert.ok(container.querySelector(".preview-page-stage.zoom-150"));
+    });
+  });
+
+  test("preview_page_image_has_alt_text", async () => {
+    const hit = makeHit("img1", 0, 1, {
+      ext: "webp",
+      title: "Architecture Diagram",
+      snippet: "diagram",
+    });
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    const { container } = renderLocalized(
+      createElement(PreviewPane, {
+        hit,
+        snippet: null,
+        document: null,
+        previewInfo: { kind: "image", pages: 1 },
+        fetchPreviewPage: async () => pngBytes,
+        onClose: () => undefined,
+        onOpen: () => undefined,
+        onReveal: () => undefined,
+      }),
+      "en",
+    );
+
+    const img = await waitFor(() => {
+      const node = container.querySelector<HTMLImageElement>(
+        "img.preview-page-image",
+      );
+      assert.ok(node);
+      return node;
+    });
+    assert.equal(img.alt, "Architecture Diagram, page 1");
+    assert.equal(img.src.startsWith("data:image/png;base64,"), true);
+  });
+
+  test("preview_page_failure_keeps_the_text_preview", async () => {
+    const hit = makeHit("a", 1, 1, {
+      ext: "pdf",
+      snippet: "fallback phrase",
+    });
+    const snippet = makeSnippet(0, [makeHighlight(0, 8, "exact")], {
+      locator: { kind: "page", page: 1 },
+    });
+    const textContext: TextContextWindow = {
+      before: "Context before ",
+      snippet: "fallback phrase",
+      after: " context after.",
+      leading_truncated: false,
+      trailing_truncated: false,
+      aligned: true,
+    };
+
+    const { container } = renderLocalized(
+      createElement(PreviewPane, {
+        hit,
+        snippet,
+        document: null,
+        textContext,
+        previewInfo: { kind: "pdf", pages: 2 },
+        fetchPreviewPage: async () => {
+          throw new Error("render failed");
+        },
+        onClose: () => undefined,
+        onOpen: () => undefined,
+        onReveal: () => undefined,
+      }),
+      "en",
+    );
+
+    await waitFor(() => {
+      const notice = container.querySelector(".preview-page-notice");
+      assert.ok(notice);
+      assert.equal(notice.textContent, en["preview.page.unavailable"]);
+    });
+    const body = container.querySelector(".preview-body");
+    assert.ok(body, "text preview stays visible after page failure");
+    assert.match(body.textContent ?? "", /Context before fallback/);
+    assert.match(body.textContent ?? "", /phrase context after\./);
+  });
+
+  test("preview_modes_switch_without_losing_the_hit", async () => {
+    const hit = makeHit("a", 3, 1, {
+      ext: "pdf",
+      title: "Contract Draft",
+      snippet: "payment terms",
+    });
+    const snippet = makeSnippet(0, [makeHighlight(0, 7, "exact")], {
+      locator: { kind: "page", page: 4 },
+    });
+    const textContext: TextContextWindow = {
+      before: "Section 4: ",
+      snippet: "payment terms",
+      after: " due in 30 days.",
+      leading_truncated: false,
+      trailing_truncated: false,
+      aligned: true,
+    };
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    const previewInfo: PreviewInfo = { kind: "pdf", pages: 6 };
+
+    const { container } = renderLocalized(
+      createElement(PreviewPane, {
+        hit,
+        snippet,
+        document: null,
+        textContext,
+        previewInfo,
+        fetchPreviewPage: async () => pngBytes,
+        onClose: () => undefined,
+        onOpen: () => undefined,
+        onReveal: () => undefined,
+      }),
+      "en",
+    );
+
+    await waitFor(() => {
+      assert.ok(container.querySelector("img.preview-page-image"));
+    });
+    assert.match(container.textContent ?? "", /Page 4 of 6/);
+
+    const buttons = [
+      ...container.querySelectorAll<HTMLButtonElement>(".preview-mode-button"),
+    ];
+    const textBtn = buttons.find(
+      (b) => b.textContent === en["preview.mode.text"],
+    );
+    const pageBtn = buttons.find(
+      (b) => b.textContent === en["preview.mode.page"],
+    );
+    assert.ok(textBtn && pageBtn);
+
+    fireEvent.click(textBtn);
+    const body = container.querySelector(".preview-body");
+    assert.ok(body);
+    assert.match(body.textContent ?? "", /Section 4: payment/);
+    assert.match(body.textContent ?? "", /terms due in 30 days\./);
+
+    fireEvent.click(pageBtn);
+    await waitFor(() => {
+      assert.ok(container.querySelector("img.preview-page-image"));
+    });
+    assert.match(container.textContent ?? "", /Page 4 of 6/);
+    assert.equal(container.querySelector("h3")?.textContent, "Contract Draft");
+  });
+
+  test("preview_page_requests_go_through_desktop_api", async () => {
+    const fake = fakeDesktopTransport();
+    const api = createDesktopApi(fake.transport);
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    fake.setReply("get_preview_info", { kind: "pdf", pages: 3 });
+    fake.setReply("get_preview_page", pngBytes.buffer);
+
+    const hit = makeHit("doc-api", 0, 1, {
+      ext: "pdf",
+      title: "Typed API Spec",
+      snippet: "contract",
+    });
+    const info = await api.getPreviewInfo("doc-api");
+    const { container } = renderLocalized(
+      createElement(PreviewPane, {
+        hit,
+        snippet: null,
+        document: null,
+        previewInfo: info,
+        fetchPreviewPage: api.getPreviewPage,
+        onClose: () => undefined,
+        onOpen: () => undefined,
+        onReveal: () => undefined,
+      }),
+      "en",
+    );
+
+    await waitFor(() => {
+      assert.ok(container.querySelector("img.preview-page-image"));
+    });
+    assert.deepEqual(fake.commands(), ["get_preview_info", "get_preview_page"]);
+    const pageCall = fake.invocations.find(
+      (inv) => inv.command === "get_preview_page",
+    );
+    assert.equal(pageCall?.args?.id, "doc-api");
+    assert.equal(pageCall?.args?.page, 1);
+  });
+
+  test("preview_page_image_is_themed_without_hardcoded_colours", async () => {
+    const css = await readFile(join(desktop, "src", "App.css"), "utf8");
+    const previewSection = css.slice(
+      css.indexOf(".preview-page-notice"),
+      css.indexOf(".page {"),
+    );
+    assert.ok(
+      previewSection.includes(".preview-page-image"),
+      "preview page CSS section exists",
+    );
+    assert.equal(
+      /#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\(/.test(previewSection),
+      false,
+      "preview CSS contains zero hardcoded colour literals",
+    );
+    assert.equal(
+      previewSection.includes("var(--color-"),
+      true,
+      "preview CSS uses theme color tokens",
+    );
   });
 });
