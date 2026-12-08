@@ -1,7 +1,7 @@
 # Search Relevance Funnel Bottlenecks — Identifier, Cross-Language, and Filename Scoring
 
 - **Status:** in progress
-- **Owner:** antigravity
+- **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-07 (re-draft D3–D8)
 - **Updated:** 2026-12-07
 - **Branch:** `plan/search-relevance-funnel-bottlenecks`
@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** Wave 5 — `S5.3` (open PR from `plan/search-relevance-funnel-bottlenecks` with `smoke-rebaseline: ADR-0083` and proposed `CHANGELOG.md`, `docs/adr/README.md`, `docs/specs/README.md`, and `docs/plans/maintainer-queue.md` edits per AGENTS.md §4.6; ADR-0083 acceptance by maintainer / ADR-0029 delegated reviewer and Open question 1 physical-T1 confirmation queued for maintainer). `S5.2` is done: winning defaults adopted in `crates/seeky-core/src/ranking.rs` (`FilenameScoring::Scored`, `IdentifierContext::Scored`, `Identifier: lexical = 2.0, dense = 1.0, filename = 0.1`), `DEFAULT_CONFIG_HASH` updated to `559c1668b011595066a3cb6582b4d6d87aa79de114fe696077b05ec82fcffae4`, legacy-default tests switched to explicit configs, `SPEC-0006-R57` and `SPEC-0010-R70` flipped to `Implemented` with §6.1 test names, ADR-0083 updated with final evidence, and the full AGENTS.md §5 suite passed.
-- **Work in progress:** none. `S5.2` committed green; ready to open `S5.3` PR.
+- **Next:** `S5.3` merge closeout on PR [#199](https://github.com/bgeneto/seeky/pull/199) (`smoke-rebaseline: ADR-0083`, label `smoke-rebaseline`). All code, tests, specs (`SPEC-0006-R57`, `SPEC-0010-R70`), ADR-0083 evidence, and benchmark reports (`S1.4`, `S4.2`–`S4.5`, `S2.4`, `S2.2`, `S3.3`, `S3.2`, `S3.4`, `S5.1`, `S5.2`) are committed, green locally, and pushed. Waiting for CI, maintainer / ADR-0029 delegated acceptance of ADR-0083, shared-file edits proposed in the PR description (`CHANGELOG.md`, `docs/adr/README.md`, `docs/specs/README.md`, `docs/plans/maintainer-queue.md`), PR merge, and setting `Status: done` + `[x] S5.3`.
+- **Work in progress:** PR #199 open awaiting review/CI/merge (handed off, `Owner: unassigned` per AGENTS.md §4.7).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
   - `S1.4` (`docs/benchmarks/results/2026-12-07-relevance-funnel-baseline/report.md` §6, raw JSON in `raw-results/s14/`) is now the B0 (`v1`) and `prog` reference for every Wave 2–5 gate (`sdc-v3` dev `prog` 62.77 / weighted 59.12, `v1` 51.80 / weighted 47.49; `sdc-smoke-v1` `prog` 58.71, `v1` 56.17; `sdc-context-dev` `prog` 82.71, `v1` 59.02; T1-emulated cold Instant p95 10.99 ms, Hybrid p95 144.10 ms, Reranked cold p95 839.37 ms with 21/189 eligible emitted).
@@ -278,9 +278,9 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
   - take ADR-0083 to `Accepted` (maintainer, or an ADR-0029 delegated reviewer — updated with final evidence and effective supersessions; awaits maintainer/reviewer acceptance on merge);
   - draft the `CHANGELOG.md` `Unreleased` entry (proposed in `S5.3` PR body per §4.6);
   - run the full AGENTS.md §5 suite.
-- [ ] S5.3 Open the PR from `plan/search-relevance-funnel-bottlenecks`:
-  - the body carries `smoke-rebaseline: ADR-0083`, and the PR has the `smoke-rebaseline` label (the smoke gate runs the engine's default `RankingConfig`);
-  - propose the `CHANGELOG.md`, ADR-index, and `maintainer-queue.md` edits in the body (§4.6);
+- [~] S5.3 Open the PR from `plan/search-relevance-funnel-bottlenecks`:
+  - the body carries `smoke-rebaseline: ADR-0083`, and the PR has the `smoke-rebaseline` label (the smoke gate runs the engine's default `RankingConfig`) — opened as PR [#199](https://github.com/bgeneto/seeky/pull/199);
+  - propose the `CHANGELOG.md`, ADR-index, and `maintainer-queue.md` edits in the body (§4.6) — included in PR #199;
   - set `Status: done` once it is merged.
 
 **Acceptance:**
@@ -542,3 +542,4 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - 2026-12-07 — antigravity — `S3.4`: implemented opt-in `DocumentConfig::order_non_reranked_by_document_score` (default `false`, `baseline_config` `false`) with test `non_reranked_emission_orders_by_document_score_when_enabled`, and benchmarked `prog-s34-docscore` and `rr512-s34-docscore` across all three sets. Result: statistical tie on `sdc-v3` (`70.48 → 70.86`, `+0.38 [−0.05, +0.90]`, weighted `+0.45 [−0.08, +1.12]`) and significant regression on held-out `sdc-context-dev` (`82.84 → 77.97`, `−4.88 [−9.15, −1.07]`). Not adopted (D18); ADR-0081 and SPEC-0010-R24/R49 unchanged. Committed `docs/benchmarks/results/2026-12-07-non-reranked-docscore/report.md`. Wave 4 complete.
 - 2026-12-07 — antigravity — `S5.1`: ran final pre-declared configuration (`FilenameScoring::Scored` + `IdentifierContext::Scored` with short-identifier phrase + `Identifier: l=2.0, d=1.0, f=0.1`) once against `S1.4` (and `S1.3`) across all three sets in both `prog` and `rr512` arms, verified frozen `v1` parity (`0` changed queries across all 3 sets), and ran T1-emulated cold `perf` on `sdc-s`. All acceptance gates pass: `sdc-v3` `prog` `62.77 → 70.48` (`+7.71 [+4.62, +11.26]`, weighted `59.12 → 64.95`, `+5.83 [+3.19, +8.84]`, `exact_identifier 100.00`, `known_item 94.68`, `non_latin 100.00`, Q2 PASS `−0.52`), `sdc-smoke-v1` `+2.25`, `sdc-context-dev` `+0.13`, T1-emulated Instant S1 p95 `8.54 ms`, Hybrid S2 p95 `28.42 ms`, 100k filename p95 `9.82 ms`. Committed `docs/benchmarks/results/2026-12-07-relevance-funnel-bakeoff/report.md`.
 - 2026-12-07 — antigravity — `S5.2`: adopted winning defaults in `crates/seeky-core/src/ranking.rs` (`FilenameScoring::Scored`, `IdentifierContext::Scored`, `Identifier: lexical = 2.0, dense = 1.0, filename = 0.1`), updated `DEFAULT_CONFIG_HASH` to `559c1668b011595066a3cb6582b4d6d87aa79de114fe696077b05ec82fcffae4`, switched the three legacy-default tests (`identifier_fusion.rs` ×2, `query_environment.rs` ×1) to explicit configs, flipped `SPEC-0006-R57` and `SPEC-0010-R70` to `Implemented` with §6.1 rows (`1396/1481` present, 0 missing), updated ADR-0083 with final adopted values and Wave 1–5 evidence (awaiting maintainer/ADR-0029 acceptance on PR merge), and passed the full AGENTS.md §5 suite including `apps/desktop` checks.
+- 2026-12-07 — antigravity — `S5.3`: opened PR #199 from `plan/search-relevance-funnel-bottlenecks` to `main` with `smoke-rebaseline` label, `smoke-rebaseline: ADR-0083`, and proposed shared-file edits (`CHANGELOG.md`, `docs/adr/README.md`, `docs/specs/README.md`, `docs/plans/maintainer-queue.md`); handed off (`Owner: unassigned`) awaiting CI, ADR-0083 acceptance, and merge.
