@@ -1,17 +1,17 @@
 # SOTA Text Encoding Detection and Lossy-File Backfill
 
-- **Status:** approved
-- **Owner:** unassigned
+- **Status:** in progress
+- **Owner:** antigravity-encoding
 - **Approved:** maintainer (2026-12-08)
 - **Updated:** 2026-12-08
 - **Branch:** `plan/2026-12-08-text-encoding-detection-and-backfill`
-- **Records:** ADR-0087, SPEC-0006 (v12→v13 migration), SPEC-0008 (R7 amendment, R32)
+- **Records:** ADR-0087, SPEC-0006 (v12→v13 migration, R58), SPEC-0008 (R7 amendment, R34)
 
 ## Current state
 
-- **Next:** start `S1.1` (write ADR-0087 and amend SPEC-0008 / SPEC-0006) on branch `plan/2026-12-08-text-encoding-detection-and-backfill`.
+- **Next:** start `S1.2` (add `encoding_rs` and `chardetng` to workspace `Cargo.toml`, `crates/seeky-extract/Cargo.toml`, and `deny.toml`; verify `cargo deny check`).
 - **Work in progress:** none.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
+- **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
   - `crates/seeky-extract/src/read.rs` currently decodes only UTF-16 LE/BE with BOM and UTF-8; all other encodings fall through to `String::from_utf8_lossy`, replacing accented bytes (e.g., Windows-1252 / ISO-8859-1 Portuguese `.tex` / `.txt` / `.html` files) with `U+FFFD`.
   - Both `encoding_rs` and `chardetng` are dual-licensed `Apache-2.0 OR MIT` (allowed by ADR-0022; verify transitive graph with `cargo deny check`).
@@ -96,7 +96,7 @@ Key edge cases handled explicitly:
 
 ### Wave 1 — ADR, specs, and dependencies
 
-- [ ] S1.1 Write ADR-0087 and amend `SPEC-0008` (R7, R32) and `SPEC-0006` (v13 schema); update ADR and spec indexes.
+- [x] S1.1 Write ADR-0087 and amend `SPEC-0008` (R7, R34) and `SPEC-0006` (v13 schema, R58); update ADR and spec indexes.
 - [ ] S1.2 Add `encoding_rs` and `chardetng` to workspace `Cargo.toml`, `crates/seeky-extract/Cargo.toml`, and `deny.toml` (`wrappers = ["seeky-extract"]`); verify `cargo deny check` passes cleanly.
 
 **Acceptance:** ADR-0087 accepted; `cargo deny check` and `python tools/spec-tests/spec_tests.py --check` pass; binary-size delta is noted.
@@ -168,7 +168,15 @@ Key edge cases handled explicitly:
 - Chosen: Asynchronous on background indexer worker, so startup latency (S* budget) stays unaffected on large libraries while still repairing all previously corrupted text-class files once.
 - Revert: Move call into `Engine::open` if synchronous repair before first search is ever required.
 
+### D2 — Requirement ID numbering resolution (2026-12-08)
+
+- By: antigravity-encoding
+- Conflict: The plan draft named `SPEC-0008-R32` and `SPEC-0006-R57`, which were already assigned on `main` (`SPEC-0008-R32`/`R33` by ADR-0077/ADR-0078; `SPEC-0006-R57` by ADR-0083/ADR-0086).
+- Chosen: Assigned the next unused IDs `SPEC-0008-R34` and `SPEC-0006-R58` so no existing requirement ID is collided with or renumbered.
+- Revert: N/A (IDs are append-only per `docs/specs/README.md` rule 3).
+
 ## Log
 
 - 2026-12-08 — antigravity — plan drafted following maintainer report of `U+FFFD` corruption on Windows-1252 `.tex` files and approval of SOTA encoding detection + `lossy_replacements > 0` backfill.
 - 2026-12-08 — maintainer — plan approved (including D1 async backfill); ready for implementation on `plan/2026-12-08-text-encoding-detection-and-backfill`.
+- 2026-12-08 — antigravity-encoding — S1.1 complete: wrote `docs/adr/0087-text-encoding-detection-and-backfill.md`, amended `SPEC-0008` (R7 + R34, v0.20) and `SPEC-0006` (R58 + schema step 13, v0.17), updated ADR/spec indexes, recorded D2 numbering resolution.
