@@ -26,6 +26,7 @@ pub fn baseline_config(depths: CandidateDepths) -> RankingConfig {
     config.fusion.class_weights = ClassWeights::default();
     config.document.enabled = false;
     config.document.absolute_title_signal = false;
+    config.document.order_non_reranked_by_document_score = false;
     config.dedupe.enabled = false;
     config.rerank.enabled = false;
     config.diversity.enabled = false;

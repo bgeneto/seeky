@@ -289,6 +289,11 @@ pub struct DocumentConfig {
     /// surfaced documents (ADR-0083 S4.5; default `false`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub absolute_title_signal: bool,
+    /// When `true`, non-reranked emissions (Hybrid / Refined) aggregate and
+    /// emit `document.score` with the post-rerank `p_max 10 : title 1` weights
+    /// instead of raw `best.score` (ADR-0083 S3.4; default `false`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub order_non_reranked_by_document_score: bool,
 }
 
 impl Default for DocumentConfig {
@@ -299,6 +304,7 @@ impl Default for DocumentConfig {
             topk_k: 3,
             weights: DocumentWeights::default(),
             absolute_title_signal: false,
+            order_non_reranked_by_document_score: false,
         }
     }
 }
@@ -1101,11 +1107,14 @@ impl ClassWeights {
 
 impl DocumentConfig {
     fn canonical(&self) -> String {
-        let mut fields = Vec::with_capacity(5);
+        let mut fields = Vec::with_capacity(6);
         if self.absolute_title_signal {
             fields.push(("absolute_title_signal", boolean(true)));
         }
         fields.push(("enabled", boolean(self.enabled)));
+        if self.order_non_reranked_by_document_score {
+            fields.push(("order_non_reranked_by_document_score", boolean(true)));
+        }
         fields.push(("passages_per_document", integer(self.passages_per_document)));
         fields.push(("topk_k", integer(self.topk_k)));
         fields.push(("weights", self.weights.canonical()));

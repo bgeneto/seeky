@@ -849,9 +849,16 @@ fn run_layered(
     // hydrated text and the rankings that surfaced them. It is the Document
     // stage's second half; the Length boundary below reports the corrections it
     // applies (R5, WP-4.6).
+    let non_reranked_doc_config = if ranking.document.order_non_reranked_by_document_score {
+        Some(title_tiebreak_doc_config(&ranking.document))
+    } else {
+        None
+    };
     let document = aggregate_documents(
         &mut grouping,
-        &ranking.document,
+        non_reranked_doc_config
+            .as_ref()
+            .unwrap_or(&ranking.document),
         &ranking.length,
         &analysis,
         &retrieval.rankings,
@@ -977,6 +984,7 @@ fn run_layered(
                 &grouping.documents,
                 &protected_passages,
                 None,
+                ranking.document.order_non_reranked_by_document_score,
                 &phrases,
                 limit,
             )
@@ -1147,6 +1155,7 @@ fn run_layered(
                 &diverse,
                 &protected_passages,
                 None,
+                ranking.document.order_non_reranked_by_document_score,
                 &phrases,
                 limit,
             )
@@ -1663,25 +1672,7 @@ fn run_reranked_stage(
             // `conceptual`, and `exploratory` queries are never overruled by
             // lexical-only signals while keeping `title` as a ~9% filename
             // tie-breaker.
-            let rerank_doc_config = seeky_core::DocumentConfig {
-                weights: seeky_core::DocumentWeights {
-                    p_max: if ranking.document.weights.p_max > 0.0 {
-                        10.0
-                    } else {
-                        0.0
-                    },
-                    p_topk: 0.0,
-                    coverage: 0.0,
-                    title: if ranking.document.weights.title > 0.0 {
-                        1.0
-                    } else {
-                        0.0
-                    },
-                    consensus: 0.0,
-                    length: ranking.document.weights.length,
-                },
-                ..ranking.document.clone()
-            };
+            let rerank_doc_config = title_tiebreak_doc_config(&ranking.document);
             let refreshed = aggregate_documents_scoped(
                 &mut reaggregation,
                 &rerank_doc_config,
@@ -1800,6 +1791,7 @@ fn run_reranked_stage(
             &diverse,
             &protected_passages,
             reranked_passages.as_ref(),
+            ranking.document.order_non_reranked_by_document_score,
             &phrases,
             limit,
         );
@@ -2201,6 +2193,31 @@ fn select_document_passage<'a>(
     best_of(&mut document.candidates.iter())
 }
 
+/// Post-rerank / S3.4 document aggregation config: weights `p_max` 10:1 over
+/// filename `title` (respecting disabled signals) while zeroing lexical
+/// `coverage`/`consensus` and redundant `p_topk` (ADR-0081, ADR-0083 S3.4).
+fn title_tiebreak_doc_config(document: &seeky_core::DocumentConfig) -> seeky_core::DocumentConfig {
+    seeky_core::DocumentConfig {
+        weights: seeky_core::DocumentWeights {
+            p_max: if document.weights.p_max > 0.0 {
+                10.0
+            } else {
+                0.0
+            },
+            p_topk: 0.0,
+            coverage: 0.0,
+            title: if document.weights.title > 0.0 {
+                1.0
+            } else {
+                0.0
+            },
+            consensus: 0.0,
+            length: document.weights.length,
+        },
+        ..document.clone()
+    }
+}
+
 /// Collapse passage survivors to at most one representative hit per document
 /// (SPEC-0010-R9), ordered by passage score descending with the SPEC-0002-R18
 /// tie-break, keeping quoted-phrase matches ahead of truncation (R14).
@@ -2209,6 +2226,7 @@ fn collapse_to_document_hits(
     documents: &[crate::document::DocumentGroup],
     protected_passages: &HashSet<i64>,
     reranked_passages: Option<&HashSet<i64>>,
+    order_by_document_score: bool,
     phrases: &[String],
     limit: usize,
 ) -> Vec<(ChunkContext, f64)> {
@@ -2223,12 +2241,11 @@ fn collapse_to_document_hits(
             continue;
         };
         if let Some((context, _)) = by_passage.get(&best.passage.0) {
-            // ADR-0081 / SPEC-0010-R49: on the Reranked emission, emit the
-            // reaggregated `document.score` (prefix-isolated, band-stitched)
-            // instead of raw passage `best.score` so cross-encoder logits are
-            // never compared against unreranked tail RRF scores and document
-            // signals (`coverage`, `title`, `consensus`, `p_topk`) are honored.
-            let hit_score = if reranked_passages.is_some() {
+            // ADR-0081 / SPEC-0010-R49: on the Reranked emission (and when
+            // ADR-0083 S3.4 enables `order_non_reranked_by_document_score`),
+            // emit `document.score` instead of raw passage `best.score` so
+            // document signals (`p_max 10 : title 1`) decide the visible order.
+            let hit_score = if reranked_passages.is_some() || order_by_document_score {
                 document.score
             } else {
                 best.score

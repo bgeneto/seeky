@@ -4206,6 +4206,92 @@ fn rerank_depth_respects_configured_document_limit_and_band_order() {
 }
 
 #[test]
+fn non_reranked_emission_orders_by_document_score_when_enabled() {
+    // ADR-0083 S3.4: when `order_non_reranked_by_document_score` is off (the
+    // as-built default), non-reranked emissions order by raw `best.score`;
+    // when enabled, they order by `document.score` (`p_max 10 : title 1`) so
+    // a filename hit breaks near-ties in favor of the named file.
+    let mut c1 = context(1, "doc-a", 0, 30, "txt");
+    c1.text = "acordo fornecimento manutencao predial".into();
+    let mut c2 = context(2, "doc-b", 0, 30, "txt");
+    c2.text = "acordo fornecimento manutencao predial".into();
+    let mut c3 = context(3, "doc-c", 0, 30, "txt");
+    c3.text = "outra nota arquivo".into();
+
+    // `doc-a` is lexical #1 + dense #1; `doc-b` is lexical #2 + dense #2 +
+    // filename #1 (weight 0.1 in Conceptual so raw fused score of `doc-a` is
+    // slightly ahead of `doc-b`? Let's make `doc-a` lexical #1 + dense #1
+    // (`1/61 + 3/61 = 0.06557`), `doc-b` lexical #2 + dense #2 + filename #1
+    // (`1/62 + 3/62 + 0.1/61 = 0.06616` -> wait: make `doc-b` lexical #3 +
+    // dense #2 + filename #1 = `1/63 + 3/62 + 0.1/61 = 0.06590` vs `doc-a`
+    // lexical #1 + dense #1 = `0.06557`, OR make `doc-a` dense #1 + lexical #1
+    // and `doc-b` dense #3 + lexical #2 + filename #1, anchored by `doc-c` at
+    // dense #10 + lexical #10 so `doc-a` > `doc-b` on fused `best.score`,
+    // while `p_max 10 : title 1` flips `doc-b` above `doc-a`!).
+    let mut chunks = vec![c1, c2, c3];
+    for i in 4..=8_i64 {
+        let mut filler = context(i, &format!("doc-z{i}"), 0, 30, "txt");
+        filler.text = format!("filler note {i}");
+        chunks.push(filler);
+    }
+    let lexical = vec![
+        (1, 10.0), // doc-a at lexical #1
+        (4, 9.0),
+        (5, 8.0),
+        (6, 7.0),
+        (7, 6.0),
+        (8, 5.0),
+        (3, 4.0), // doc-c at lexical #7 (lexical-only anchor for min)
+        (2, 1.0), // doc-b at lexical #8
+    ];
+    let dense = vec![
+        (1, vec![1.0, 0.0, 0.0, 0.0]),   // doc-a at dense #1
+        (2, vec![0.99, 0.05, 0.0, 0.0]), // doc-b at dense #2
+        (4, vec![0.7, 0.5, 0.0, 0.0]),
+        (5, vec![0.6, 0.6, 0.0, 0.0]),
+        (6, vec![0.5, 0.7, 0.0, 0.0]),
+        (7, vec![0.4, 0.8, 0.0, 0.0]),
+        (8, vec![0.3, 0.9, 0.0, 0.0]),
+    ];
+    // Only `doc-b` (`file_id = 2, ordinal_zero_passage = 2`) has a filename hit.
+    let filename = vec![(2, 2_i64)];
+    let store = FakeStore::new(chunks, lexical, filename, dense, true);
+
+    let mut config_off = RankingConfig::default();
+    config_off.rerank.enabled = false;
+    config_off.document.order_non_reranked_by_document_score = false;
+    let outcome_off = run_ranking(
+        &store,
+        "acordo fornecimento manutencao predial copia",
+        Some(&[1.0, 0.0, 0.0, 0.0]),
+        8,
+        &config_off,
+        None,
+    )
+    .expect("off");
+    assert_eq!(
+        outcome_off.hits[0].doc_id, "doc-a",
+        "with switch off, higher fused best.score (doc-a) leads"
+    );
+
+    let mut config_on = config_off;
+    config_on.document.order_non_reranked_by_document_score = true;
+    let outcome_on = run_ranking(
+        &store,
+        "acordo fornecimento manutencao predial copia",
+        Some(&[1.0, 0.0, 0.0, 0.0]),
+        8,
+        &config_on,
+        None,
+    )
+    .expect("on");
+    assert_eq!(
+        outcome_on.hits[0].doc_id, "doc-b",
+        "with switch on, p_max 10 : title 1 document.score promotes filename-matched doc-b above doc-a"
+    );
+}
+
+#[test]
 fn reranked_cross_language_hit_is_not_overruled_by_lexical_coverage_or_consensus() {
     // SPEC-0010-R49 / ADR-0081 (Wave 4 sdc-v3 sweep): a cross-language document
     // with zero literal term overlap (coverage=0, title=0, dense-only consensus)
