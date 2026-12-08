@@ -1,19 +1,19 @@
 # Cross-language fusion: stop the lexical channel from burying cross-language hits
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** claude-opus-5-5
+- **Approved:** maintainer (bgeneto), 2026-12-08
 - **Updated:** 2026-12-08
 - **Branch:** `plan/cross-language-fusion`
 - **Records:** ADR-0089 (new, only if a candidate passes); a fusion spec amendment with it if the rule changes specified fusion behavior
 
 ## Current state
 
-- **Next:** approval. Then S1.1: the offline gate study on existing run files.
+- **Next:** S1.1: collect the runs, document languages, and query languages.
 - **Work in progress:** none.
 - **Verify before continuing:** `seeky-bench eval --corpus sdc-s --split dev --judgment-set sdc-xlang-dev-v1 ...` reproduces the baseline (fused 21.38, dense 40.32 nDCG@10).
 - **Notes for the next agent:**
-  - Depends on `sdc-xlang-dev-v1`, PR bgeneto/seeky#209. Start only after it merges.
+  - `sdc-xlang-dev-v1` is on `main` (PR bgeneto/seeky#209, merged).
   - Select on half A, confirm on half B (the set README defines the halves). Never look at half B while tuning.
   - Never open or score the `test` split of any set.
 
@@ -148,3 +148,4 @@ The best candidate that passes is confirmed once on half B, with the same thresh
 ## Log
 
 - 2026-12-08 — claude-opus-5-5 — plan written (draft), after the `sdc-xlang-dev-v1` baseline.
+- 2026-12-08 — claude-opus-5-5 — approved by the maintainer; in progress.
