@@ -135,6 +135,10 @@ pub enum DocumentFormat {
     Pptx,
     /// `.odt`.
     Odt,
+    /// `.ods` (OpenDocument Spreadsheet).
+    Ods,
+    /// `.odp` (OpenDocument Presentation).
+    Odp,
     /// `.rtf`.
     Rtf,
     /// `.epub`.
@@ -179,6 +183,8 @@ impl DocumentFormat {
             Self::Xls => "xls",
             Self::Pptx => "pptx",
             Self::Odt => "odt",
+            Self::Ods => "ods",
+            Self::Odp => "odp",
             Self::Rtf => "rtf",
             Self::Epub => "epub",
             Self::Eml => "eml",
@@ -202,7 +208,7 @@ impl DocumentFormat {
     pub const fn is_archive_container(self) -> bool {
         matches!(
             self,
-            Self::Docx | Self::Xlsx | Self::Pptx | Self::Odt | Self::Epub
+            Self::Docx | Self::Xlsx | Self::Pptx | Self::Odt | Self::Ods | Self::Odp | Self::Epub
         )
     }
 
@@ -1512,7 +1518,9 @@ impl ExtractLimits {
             | DocumentFormat::Xlsx
             | DocumentFormat::Xls
             | DocumentFormat::Pptx
-            | DocumentFormat::Odt => 134_217_728,
+            | DocumentFormat::Odt
+            | DocumentFormat::Ods
+            | DocumentFormat::Odp => 134_217_728,
             DocumentFormat::Epub => 134_217_728,
             DocumentFormat::Eml | DocumentFormat::Mbox => 268_435_456,
             DocumentFormat::Image => ImageOcrFilterConfig::DEFAULT_MAX_BYTES,
@@ -1890,6 +1898,29 @@ mod tests {
         assert_eq!(text.max_input_bytes, 33_554_432);
         assert_eq!(text.max_memory_bytes, 536_870_912);
         assert_eq!(text.max_chars, 5_000_000);
+    }
+
+    // SPEC-0008 v0.21: ODS and ODP share the office input and memory caps and
+    // expose lowercase labels.
+    #[test]
+    fn ods_and_odp_label_and_limits_match_office() {
+        assert_eq!(DocumentFormat::Ods.label(), "ods");
+        assert_eq!(DocumentFormat::Odp.label(), "odp");
+        let office = ExtractLimits::for_format(DocumentFormat::Odt);
+        for format in [DocumentFormat::Ods, DocumentFormat::Odp] {
+            let limits = ExtractLimits::for_format(format);
+            assert_eq!(limits.max_input_bytes, 134_217_728);
+            assert_eq!(limits.max_memory_bytes, 536_870_912);
+            assert_eq!(limits, office);
+        }
+    }
+
+    // SPEC-0008-R4 v0.21: ODS and ODP are ZIP archive containers that fail
+    // atomically.
+    #[test]
+    fn ods_and_odp_are_archive_containers() {
+        assert!(DocumentFormat::Ods.is_archive_container());
+        assert!(DocumentFormat::Odp.is_archive_container());
     }
 
     // SPEC-0008-R20: the recipe alone decides the key, so a model swap

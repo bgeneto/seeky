@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.2: add `DocumentFormat::Ods` and `DocumentFormat::Odp` in `crates/seeky-core/src/extraction.rs` (variants, `label()`, `is_archive_container()`, and office limits; no `SUPPORTED_EXTENSIONS` entry yet).
+- **Next:** S1.3: teach `crates/seeky-extract/src/detect.rs` the ODF subtypes (`mimetype` mapping, bounded 4 KiB `content.xml` root probe, `requires_signature` for `Ods`/`Odp`, keeping `Odt` detection for `<office:text>`).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-08-ods-and-odp-extraction`
 - **Notes for the next agent:**
@@ -200,7 +200,7 @@ green.
 ### Wave 1 — Spec amendment and core format plumbing
 
 - [x] S1.1 Amend `docs/specs/SPEC-0008-document-extraction.md` to v0.21 per the "Spec and ADR impact" section (Appendix A/B, §2, §4.1, §5.1–§5.2, R2, R4, Q5, changelog, header status) and update `docs/specs/README.md`.
-- [ ] S1.2 Add `DocumentFormat::Ods` and `DocumentFormat::Odp` in `crates/seeky-core/src/extraction.rs`: variants, `label()` (`"ods"`, `"odp"`), `is_archive_container()` membership, and the office arm of `ExtractLimits::for_format` (134_217_728 bytes, 512 MiB memory). Add no Appendix A entry yet.
+- [x] S1.2 Add `DocumentFormat::Ods` and `DocumentFormat::Odp` in `crates/seeky-core/src/extraction.rs`: variants, `label()` (`"ods"`, `"odp"`), `is_archive_container()` membership, and the office arm of `ExtractLimits::for_format` (134_217_728 bytes, 512 MiB memory). Add no Appendix A entry yet.
 - [ ] S1.3 Teach `crates/seeky-extract/src/detect.rs` the ODF subtypes: map the two `mimetype` values, add the bounded `content.xml` root probe for a missing `mimetype`, add `Ods`/`Odp` to `requires_signature`, and keep `Odt` detection for `<office:text>`.
 
 **Acceptance:** the SPEC-0008 amendment is accepted; `cargo test -p seeky-core -p seeky-extract` is green; `classify_extension("ods")` is still `None` in this wave, so no file can reach a parser that does not exist yet; a `.ods`/`.odp` archive handed to `detect` returns the right format, and a `.ods` renamed to `.odt` is detected as `Ods` rather than parsed as text.
@@ -324,3 +324,4 @@ No item needs the maintainer queue: the work needs no license decision, no new d
 - 2026-12-08 — plan author — draft plan written at `docs/plans/2026-12-08-ods-and-odp-extraction/plan.md`.
 - 2026-12-08 — antigravity — rebased onto `origin/main` (`0a66d3e7`), audited all paths/line numbers/spec versions (bumped SPEC-0008 target from v0.20 to v0.21 after v0.19 MHTML and v0.20 ADR-0087; updated `:948` and `:1922`; recorded D7 for `extraction_wiring` green-commit invariant), approved (`maintainer, 2026-12-08`), and moved status to `in progress`.
 - 2026-12-08 — antigravity — S1.1: amended SPEC-0008 to v0.21 (Appendix A/B, §2, §4.1, §5.1–§5.2, R2, R4, Q5, changelog) and updated `docs/specs/README.md`.
+- 2026-12-08 — antigravity — S1.2: added `DocumentFormat::Ods` and `DocumentFormat::Odp` (`label`, `is_archive_container`, office `ExtractLimits`) and unit tests in `seeky-core`.
