@@ -21,7 +21,7 @@
 mod common;
 
 use common::{NoopEvents, TestDir, lexical_engine};
-use seeky_core::{FilterKind, QueryClass, QueryRule};
+use seeky_core::{FilenameScoring, FilterKind, QueryClass, QueryRule, RankingConfig};
 use seeky_engine::indexing::{Clock, FakeClock};
 use seeky_engine::{
     Engine, RankedOutcome, SearchMode, SearchOptions, SearchPoll, SearchRequest, SearchSession,
@@ -295,6 +295,16 @@ fn a_typo_in_a_filter_stays_literal_text() -> TestResult {
     write(&corpus, "b.txt", &format!("{NEEDLE}b"), TODAY_SECS)?;
     let clock = Arc::new(FakeClock::new(NOW_MS));
     let engine = engine_at(&test_dir, &clock)?;
+    // `in:../outside` stays literal text, contains `/`, and therefore triggers
+    // `IdentifierPath`; this test predates ADR-0083's `Scored` filename default
+    // (which excludes absolute path components) and relies on the legacy
+    // `Substring` filename mode to return both corpus files when lexical
+    // requires `"in" AND "outside"`.
+    let legacy = RankingConfig {
+        filename_scoring: FilenameScoring::Substring,
+        ..RankingConfig::default()
+    };
+    engine.set_ranking_config(legacy)?;
     engine.index_path(&corpus)?;
 
     let plain = paths(&ranked(&engine, "needle")?);

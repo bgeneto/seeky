@@ -23,9 +23,9 @@
 
 use seeky_core::{
     BackendDescriptor, ChunkContext, Emission, FileId, FilenameIndex, FilenameQuery, Hydration,
-    IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric, Modality, PassageId, QueryClass,
-    QueryVector, RankingConfig, RankingEvent, RankingStage, Scored, StageSwitch, StoreError,
-    UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    IdentifierContext, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric, Modality,
+    PassageId, QueryClass, QueryVector, RankingConfig, RankingEvent, RankingStage, Scored,
+    StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, QueryEnvironment, RankingOutcome, SearchParameters, search_with_ranking_in,
@@ -509,7 +509,9 @@ fn known_item_with_an_identifier_orders_the_item_first() {
         ),
     ]);
     let query = "documento Contrato de Prestação de Serviços — Cooperativa Delta CT-2019-01291";
-    let outcome = fixture.run(query, &RankingConfig::default());
+    let mut config = RankingConfig::default();
+    config.query.identifier_context = IdentifierContext::Required;
+    let outcome = fixture.run(query, &config);
     assert_eq!(outcome.analysis.class, QueryClass::Identifier);
     // Diagnosis guard: an identifier query never reaches MMR, so the regression
     // cannot be the diversity floor (it is the fusion dilution above).
@@ -555,7 +557,9 @@ fn non_latin_identifier_keeps_the_exact_match_first() {
             today(0),
         ),
     ]);
-    let outcome = fixture.run("概要レポート JA-2022-0869", &RankingConfig::default());
+    let mut config = RankingConfig::default();
+    config.query.identifier_context = IdentifierContext::Required;
+    let outcome = fixture.run("概要レポート JA-2022-0869", &config);
     assert_eq!(outcome.analysis.class, QueryClass::Identifier);
     assert_eq!(
         fixture.lexical.last_query(),

@@ -1,11 +1,11 @@
 # ADR-0083 — Relevance funnel: scored filename mode, identifier clause modes, and pre-registered class-weight and rerank-depth gates
 
-- **Status:** Proposed
+- **Status:** Proposed (Waves 1–5 gates passed on 2026-12-07; awaiting maintainer / ADR-0029 delegated reviewer acceptance on merge)
 - **Date:** 2026-12-07
-- **Amends / Supersedes (conditional on the plan's gates; see Decision 7):**
-  - Supersedes [ADR-0031](0031-filename-index.md) decision 2 for the progressive default's filename ordering, if the `Scored` mode passes its gate. ADR-0031 decisions 1, 3, 4, and 5 stay in force for external filename components.
-  - Supersedes the Identifier and Conceptual rows of the [ADR-0054](0054-query-class-weighted-fusion-default.md) class-weight table, only for a row whose sweep is adopted.
-  - Amends [ADR-0081](0081-rerank-reaggregation-s6-budget-and-ocr-context.md) decision 2 (rerank depth `10×1`, and "non-reranked emissions unchanged"), only if the matching arm is adopted.
+- **Amends / Supersedes (effective on acceptance; see Decision 7):**
+  - Supersedes [ADR-0031](0031-filename-index.md) decision 2 for the progressive default's filename ordering (`FilenameScoring::Scored`, adopted D12). ADR-0031 decisions 1, 3, 4, and 5 stay in force for external filename components.
+  - Supersedes the **Identifier** row of the [ADR-0054](0054-query-class-weighted-fusion-default.md) class-weight table (`lexical = 2.0, dense = 1.0, filename = 0.1`, adopted D15). The **Conceptual** row (`dense = 3.0, lexical = 1.0, filename = 0.1`) is **not** superseded (`S3.3` not adopted, D16).
+  - [ADR-0081](0081-rerank-reaggregation-s6-budget-and-ocr-context.md) decision 2 is **not** amended (`S3.2` rerank depth not adopted, D17; `S3.4` non-reranked `document.score` ordering not adopted, D18).
 - **Related:** [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md) (R23, R45, R57), [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) (R1, R15, R24, R25, R42, R44, R49, R70), [ADR-0047](0047-release-1-0-decides-on-dev.md), [ADR-0070](0070-query-time-high-df-lexical-pruning.md), [ADR-0029](0029-autonomous-agent-operation.md), [methodology](../benchmarks/methodology.md) §4, §5, plan [`2026-12-07-search-relevance-funnel-bottlenecks`](../plans/2026-12-07-search-relevance-funnel-bottlenecks/plan.md)
 
 ## Context
@@ -77,7 +77,17 @@ Principles served: P4 (each change is measured for latency), P5 (Unicode-correct
    2. The identifier clause is decided next.
    3. The weight sweeps run on top of the adopted filename mode and clause.
    4. A final combined run of the pre-declared configuration, with no further tuning, confirms the result against the baseline.
-7. **Supersession takes effect only for adopted arms.** When the final report adopts an arm, this ADR moves to `Accepted` and names the adopted values. Each superseded or amended item above then takes effect: ADR-0031 decision 2, an ADR-0054 row, or ADR-0081 decision 2. An arm that is not adopted leaves its source ADR untouched.
+7. **Adopted values and effective supersessions (Waves 2–5, decided on `dev` only; no held-out `test` confirmation, ADR-0047):**
+   - **Adopted:**
+     - `RankingConfig::filename_scoring = FilenameScoring::Scored` (with the pre-declared snapshot-pinned `FoldedFilenameTable` fallback, D11–D12; supersedes ADR-0031 decision 2 for the progressive default);
+     - `QueryConfig::identifier_context = IdentifierContext::Scored` with the short-identifier FTS5 phrase (`E-3123` → `"e 3123"`) and ADR-0070 high-DF pruning of the optional context group (D14; SPEC-0010-R70);
+     - `FusionConfig::class_weights.identifier = { lexical: 2.0, dense: 1.0, filename: 0.1, visual: 1.0 }` (D15; supersedes the ADR-0054 Identifier row).
+   - **Not adopted (source ADRs and specs untouched):**
+     - `DocumentConfig::absolute_title_signal` (`S4.5`, D13 — exact no-op in `prog`, negative tie in `rr512`);
+     - Conceptual lexical weight reduction (`S3.3`, D16 — `lexical = 0.5` won `sdc-v3` but failed held-out `sdc-context-dev` confirmation `−1.06 < 0`);
+     - Opt-in rerank depth `(15, 15)` / `(20, 20)` (`S3.2`, D17 — statistical ties on `sdc-v3`, Q2 fail at `15`, cold T1-emulated S6 `574.79–620.06 ms` p95 with `88.9%` budget-skipped);
+     - Non-reranked `document.score` ordering (`S3.4`, D18 — statistical tie on `sdc-v3`, significant regression on held-out `sdc-context-dev` `−4.88 [−9.15, −1.07]`).
+   - **Default config hash:** `559c1668b011595066a3cb6582b4d6d87aa79de114fe696077b05ec82fcffae4`. Legacy serialized schema-2 configs omitting the new fields continue to deserialize as `Substring` / `Required`.
 8. **How ADR-0031 §3 applies to `Scored`.** `Scored` is not an external component: it is the in-store `sql-filename` backend, transactional with SQLite, so the §3 external-component obligations (generation marker, outbox) do not apply. Its conditions are met or replaced as follows:
    - **(a)** The deploy-tier measurement is replaced by the T1-emulated S1 measurement at `sdc-s` and 100k files. Physical-T1 confirmation is queued for the maintainer (plan, Open question 1).
    - **(b)** A paired CI on `dev`. The `test` half is replaced by ADR-0047 (which is later than ADR-0031 and seals `test` for 1.0) and by the held-out confirmation sets.
@@ -115,7 +125,10 @@ Principles served: P4 (each change is measured for latency), P5 (Unicode-correct
 
 ## Evidence
 
-- Baseline: `docs/benchmarks/results/2026-12-07-relevance-funnel-baseline/report.md` (plan step S1.3).
+- Baseline (`S1.3` and post-D10 `S1.4`): [`2026-12-07-relevance-funnel-baseline/report.md`](../benchmarks/results/2026-12-07-relevance-funnel-baseline/report.md).
+- Wave 2 (`S4.2` / `S4.4` / `S4.5` scored filename + 100k scale + absolute `title` signal): [`2026-12-07-scored-filename/report.md`](../benchmarks/results/2026-12-07-scored-filename/report.md) (D11–D13).
+- Wave 3 (`S2.4` identifier clause modes; `S2.2` Identifier RRF weights): [`2026-12-07-identifier-clause/report.md`](../benchmarks/results/2026-12-07-identifier-clause/report.md) (D14) and [`2026-12-07-identifier-weights/report.md`](../benchmarks/results/2026-12-07-identifier-weights/report.md) (D15).
+- Wave 4 (`S3.3` Conceptual weights, `S3.2` rerank depth, `S3.4` non-reranked ordering — all not adopted): [`2026-12-07-conceptual-weights/report.md`](../benchmarks/results/2026-12-07-conceptual-weights/report.md) (D16), [`2026-12-07-rerank-depth/report.md`](../benchmarks/results/2026-12-07-rerank-depth/report.md) (D17), and [`2026-12-07-non-reranked-docscore/report.md`](../benchmarks/results/2026-12-07-non-reranked-docscore/report.md) (D18).
+- Wave 5 final combined confirmation (`S5.1`): [`2026-12-07-relevance-funnel-bakeoff/report.md`](../benchmarks/results/2026-12-07-relevance-funnel-bakeoff/report.md) (`sdc-v3` `prog` `62.77 → 70.48`, `+7.71 [+4.62, +11.26]`, weighted `59.12 → 64.95`, `+5.83 [+3.19, +8.84]`, `exact_identifier 100.00`, Q2 PASS `−0.52`, `sdc-smoke-v1 +2.25`, `sdc-context-dev +0.13`, frozen `v1` `0` changed queries, T1-emulated cold Instant S1 p95 `8.54 ms`, Hybrid S2 p95 `28.42 ms`, 100k filename p95 `9.82 ms`).
 - Prior state: [`2026-12-07-rerank-reagg-token-budget/report.md`](../benchmarks/results/2026-12-07-rerank-reagg-token-budget/report.md); ADR-0031's filename screen.
 - Mechanism checks (FTS5 clause shapes, SQLite `lower()`, the analyzer class distribution): plan [Context](../plans/2026-12-07-search-relevance-funnel-bottlenecks/plan.md#context-and-goal) and decision D3.
-- Adoption reports are added here when each wave closes.

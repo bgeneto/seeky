@@ -88,7 +88,7 @@ impl Default for RankingConfig {
             diversity: DiversityConfig::default(),
             snippets: SnippetConfig::default(),
             query: QueryConfig::default(),
-            filename_scoring: FilenameScoring::Substring,
+            filename_scoring: FilenameScoring::Scored,
         }
     }
 }
@@ -164,7 +164,7 @@ impl Default for FusionConfig {
                 },
                 identifier: FusionWeights {
                     dense: 1.0,
-                    lexical: 1.0,
+                    lexical: 2.0,
                     filename: 0.1,
                     visual: 1.0,
                 },
@@ -643,7 +643,7 @@ impl Default for QueryConfig {
             filters_enabled: true,
             date_locales: vec![DateLocale::Pt, DateLocale::En],
             class_rules: QueryClassRules::default(),
-            identifier_context: IdentifierContext::Required,
+            identifier_context: IdentifierContext::Scored,
         }
     }
 }
@@ -2081,7 +2081,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "3e59bd157bf5aa3392dd1adc4bd9a9998a9016ac3dfdc6fe1e96210561a04f9c";
+        "559c1668b011595066a3cb6582b4d6d87aa79de114fe696077b05ec82fcffae4";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -2193,6 +2193,13 @@ mod tests {
         assert_eq!(config.query.class_rules.navigational_max_phrase_terms, 3);
         assert_eq!(config.query.class_rules.conceptual_min_terms, 4);
         assert!(config.query.class_rules.identifier_requires_no_phrase);
+        assert_eq!(config.query.identifier_context, IdentifierContext::Scored);
+        assert_eq!(config.filename_scoring, FilenameScoring::Scored);
+        assert_eq!(config.fusion.class_weights.identifier.lexical, 2.0);
+        assert_eq!(config.fusion.class_weights.identifier.dense, 1.0);
+        assert_eq!(config.fusion.class_weights.identifier.filename, 0.1);
+        assert!(!config.document.absolute_title_signal);
+        assert!(!config.document.order_non_reranked_by_document_score);
         config.validate().expect("defaults are valid");
     }
 
@@ -2526,7 +2533,11 @@ mod tests {
             |c| c.snippets.engine = SnippetEngineKind::BiEncoder,
             |c| c.snippets.window_max_chars = 300,
             |c| c.snippets.highlight_folded = false,
-            |c| c.filename_scoring = FilenameScoring::Scored,
+            |c| c.filename_scoring = FilenameScoring::Substring,
+            |c| c.query.identifier_context = IdentifierContext::Required,
+            |c| c.query.identifier_context = IdentifierContext::Dropped,
+            |c| c.document.absolute_title_signal = true,
+            |c| c.document.order_non_reranked_by_document_score = true,
         ];
         let mut seen = std::collections::HashSet::new();
         seen.insert(base.config_hash());
@@ -2605,27 +2616,42 @@ mod tests {
     #[test]
     fn old_ranking_config_without_new_fields_deserializes() {
         // ADR-0083: committed schema-2 ranking configs predate `filename_scoring`
-        // and must continue to load with the as-built `Substring` mode and hash.
-        let legacy_json = RankingConfig::default().canonical_json();
+        // and `identifier_context` and must continue to load with the as-built
+        // `Substring` / `Required` modes so existing serialized configs do not
+        // silently change behavior.
+        let mut legacy = RankingConfig {
+            filename_scoring: FilenameScoring::Substring,
+            ..RankingConfig::default()
+        };
+        legacy.query.identifier_context = IdentifierContext::Required;
+        legacy.fusion.class_weights.identifier.lexical = 1.0;
+        let legacy_json = legacy.canonical_json();
         assert!(
             !legacy_json.contains("filename_scoring"),
-            "default canonical JSON keeps schema-2 compatibility until S5.2 adoption"
+            "legacy canonical JSON omits as-built filename_scoring"
+        );
+        assert!(
+            !legacy_json.contains("identifier_context"),
+            "legacy canonical JSON omits as-built identifier_context"
         );
         let parsed: RankingConfig =
             serde_json::from_str(&legacy_json).expect("legacy schema-2 config deserializes");
         assert_eq!(parsed.filename_scoring, FilenameScoring::Substring);
+        assert_eq!(parsed.query.identifier_context, IdentifierContext::Required);
         parsed.validate().expect("legacy config is valid");
-        assert_eq!(parsed.config_hash(), DEFAULT_CONFIG_HASH);
+        assert_ne!(parsed.config_hash(), DEFAULT_CONFIG_HASH);
 
-        // Explicit `scored` mode round-trips and changes the config hash.
-        let mut scored = parsed;
-        scored.filename_scoring = FilenameScoring::Scored;
-        let scored_json = serde_json::to_string(&scored).expect("scored config serializes");
-        assert!(scored_json.contains("\"filename_scoring\":\"scored\""));
+        // ADR-0083 default (`Scored` filename + `Scored` identifier context)
+        // serializes explicitly, round-trips, and matches DEFAULT_CONFIG_HASH.
+        let current = RankingConfig::default();
+        let current_json = serde_json::to_string(&current).expect("default config serializes");
+        assert!(current_json.contains("\"filename_scoring\":\"scored\""));
+        assert!(current_json.contains("\"identifier_context\":\"scored\""));
         let reparsed: RankingConfig =
-            serde_json::from_str(&scored_json).expect("scored config deserializes");
+            serde_json::from_str(&current_json).expect("default config deserializes");
         assert_eq!(reparsed.filename_scoring, FilenameScoring::Scored);
-        assert_ne!(reparsed.config_hash(), DEFAULT_CONFIG_HASH);
+        assert_eq!(reparsed.query.identifier_context, IdentifierContext::Scored);
+        assert_eq!(reparsed.config_hash(), DEFAULT_CONFIG_HASH);
     }
 
     #[test]
