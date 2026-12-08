@@ -151,12 +151,18 @@ pub struct FusionConfig {
 impl Default for FusionConfig {
     fn default() -> Self {
         // ADR-0054 (2026-12-01): 1.0 progressive fusion default (`u0b-cand-b`);
-        // ADR-0083 (2026-12-07): Identifier class `lexical = 2.0` (D15).
+        // ADR-0083 (2026-12-07): Identifier class `lexical = 2.0` (D15);
+        // ADR-0086 (2026-12-08): Navigational class `filename = 4.0`
+        // (Decision 2, the smallest eligible arm of the pre-registered grid).
         Self {
             kind: FusionKind::QueryClassWeighted,
             k: 60.0,
             weights: FusionWeights::default(),
             class_weights: ClassWeights {
+                navigational: FusionWeights {
+                    filename: 4.0,
+                    ..FusionWeights::default()
+                },
                 conceptual: FusionWeights {
                     dense: 3.0,
                     lexical: 1.0,
@@ -2082,7 +2088,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "559c1668b011595066a3cb6582b4d6d87aa79de114fe696077b05ec82fcffae4";
+        "1bd2f9e45ae6653ee274d0927a56bf0d4d0129a7c303364b3044c9e0df2e5726";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -2247,6 +2253,28 @@ mod tests {
                 .canonical_json()
                 .contains("\"min_rel_ratio\":0.25")
         );
+    }
+
+    #[test]
+    fn default_fusion_navigational_row_matches_adr_0086() {
+        // SPEC-0010-R42 / ADR-0086 Decision 2: the Navigational row is
+        // `filename 4 : lexical 1 : dense 1` (visual unchanged); every other
+        // class row keeps its ADR-0054 / ADR-0083 values.
+        let default = FusionConfig::default();
+        assert_eq!(
+            default.class_weights.navigational,
+            FusionWeights {
+                filename: 4.0,
+                lexical: 1.0,
+                dense: 1.0,
+                visual: 1.0,
+            }
+        );
+        assert_eq!(default.k, 60.0);
+        assert_eq!(default.class_weights.mixed, FusionWeights::default());
+        assert_eq!(default.class_weights.identifier.lexical, 2.0);
+        assert_eq!(default.class_weights.conceptual.dense, 3.0);
+        assert_eq!(RankingConfig::default().fusion, default);
     }
 
     #[test]
@@ -2642,7 +2670,8 @@ mod tests {
         parsed.validate().expect("legacy config is valid");
         assert_ne!(parsed.config_hash(), DEFAULT_CONFIG_HASH);
 
-        // ADR-0083 default (`Scored` filename + `Scored` identifier context)
+        // ADR-0083 default (`Scored` filename + `Scored` identifier context;
+        // ADR-0086 Navigational row `filename = 4.0`)
         // serializes explicitly, round-trips, and matches DEFAULT_CONFIG_HASH.
         let current = RankingConfig::default();
         let current_json = serde_json::to_string(&current).expect("default config serializes");

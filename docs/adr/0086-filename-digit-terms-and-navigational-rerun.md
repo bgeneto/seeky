@@ -1,10 +1,10 @@
 # ADR-0086 — One-character numeric filename terms, and a pre-registered re-run of the `Navigational` filename weight
 
-- **Status:** Proposed — Decision 1 **adopted** by its pre-registered rule (S1.4, 2026-12-08); Decision 2 pending
+- **Status:** Accepted. Both outcomes are fixed by the pre-registered rules of the maintainer-approved plan (2026-12-08): Decision 1 **adopted**; Decision 2 **adopted, `w = 4`**.
 - **Date:** 2026-12-08
 - **Amends / Supersedes:**
   - **Decision 1** amends [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)-R57 (the `Scored` filename mode of [ADR-0083](0083-relevance-funnel-filename-scoring-and-identifier-clause.md)) if adopted.
-  - **Decision 2** supersedes the **Navigational** row of the [ADR-0054](0054-query-class-weighted-fusion-default.md) class-weight table only if an arm passes its gates.
+  - **Decision 2** supersedes the **Navigational** row of the [ADR-0054](0054-query-class-weighted-fusion-default.md) class-weight table. That row is now `filename 4 : lexical 1 : dense 1`; every other row stays.
   - [ADR-0085](0085-navigational-filename-fusion-weight.md) stays as it is. Its run is not reinterpreted; this is a new pre-registration.
 - **Related:**
   - specs and methodology: [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) R42; [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) R11 and R40; [methodology](../benchmarks/methodology.md) §5.5 and §6; [ADR-0047](0047-release-1-0-decides-on-dev.md);
@@ -93,8 +93,23 @@ The protocol of ADR-0085 §Decision applies verbatim. The only change is that th
 - SPEC-0010-R42 names this ADR;
 - the physical-T1 confirmation of G6 is queued for the maintainer.
 
+**Outcome of Decision 2 (S2.3): adopted, `w = 4`.** [Report](../benchmarks/results/2026-12-08-navigational-filename-weight-rerun/report.md).
+
+- **Determinism.** `e1d` and `e1db` agree on every query and metric of all six sets.
+- **G1–G5 pass for every arm.**
+  - On `sdc-v3` dev, the `Navigational` subset gains +4.13 (`w = 2`) to +12.15 (`w = 32`), and the whole set gains +0.71 to +2.10 nDCG@10, with Holm-adjusted p ≤ 0.0076.
+  - No category or language slice drops, and no non-`Navigational` query changes in any metric.
+  - Smoke default gains +0.99 to +1.30.
+  - The two code queries that failed G5 under ADR-0085 keep nDCG@10 1.000 and Success@1 at every weight.
+- **Selection.** `b = 32` (subset 78.28). The smallest eligible arm is `w = 4` (74.13; `b − w4` [−1.54, +10.60] includes 0).
+- **G6 passes.** Hybrid cold S2 p95 is 26.60 ms against 26.66 ms for `e1d` (T1-emulated, CPUs 0–7, 30 repetitions). This is exploratory and not budget-eligible, because the quiet window was not verified.
+- **Effect of `w = 4` on `sdc-v3` dev.** Overall +1.38 [+0.64, +2.25]; `Navigational` subset +8.00 [+4.39, +12.02]; `filename_partial` +10.16; `mixed_semantic_metadata` +6.68.
+- **`rr512`, informational:** +0.30 [−0.08, +0.79], a tie.
+
 ## Consequences
 
+- `FusionConfig::default()` sets the `Navigational` row to `filename 4.0, lexical 1.0, dense 1.0, visual 1.0`. The ranking config hash changes to `1bd2f9e45ae6653ee274d0927a56bf0d4d0129a7c303364b3044c9e0df2e5726`, so the PR carries `smoke-rebaseline: ADR-0086`. SPEC-0010 v0.9 R42 names this ADR.
+- G6 on physical T1 hardware is queued for the maintainer.
 - **Disclosure** (ADR-0047): both decisions are taken on `dev` only. The `Navigational` populations are small (ADR-0085: 29, 8, 7, 3, 4) and template-generated, so the results are exploratory.
 - A query with a stray digit (`relatório 2 trimestre`) gains a filename term. IDF keeps a frequent digit cheap, and D1-Q2 and the changed-query list watch for regressions.
 - **Forbidden:**
@@ -111,4 +126,5 @@ The protocol of ADR-0085 §Decision applies verbatim. The only change is that th
 ## Evidence
 
 - Mechanism: [`2026-12-08-fusion-followups-diagnosis`](../benchmarks/results/2026-12-08-fusion-followups-diagnosis/report.md) §3; ADR-0085 report, G5 per-query table.
-- Decision 1 outcome: [`2026-12-08-filename-digit-terms`](../benchmarks/results/2026-12-08-filename-digit-terms/report.md). Decision 2 outcome: to be added by plan step S2.3.
+- Decision 1 outcome: [`2026-12-08-filename-digit-terms`](../benchmarks/results/2026-12-08-filename-digit-terms/report.md).
+- Decision 2 outcome: [`2026-12-08-navigational-filename-weight-rerun`](../benchmarks/results/2026-12-08-navigational-filename-weight-rerun/report.md). Its pre-registered configurations, classes, and command lines are in the same folder.

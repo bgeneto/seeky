@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.3: adopt `w = 4` — `FusionConfig::default()` Navigational row `filename = 4.0`, test `default_fusion_navigational_row_matches_adr_0086`, `DEFAULT_CONFIG_HASH` update, SPEC-0010 R42 text, ADR-0086 `Accepted` with the outcome; maintainer-queue item for the physical-T1 G6 check; the PR needs `smoke-rebaseline: ADR-0086`.
+- **Next:** S2.4: run the full §5 suite, close the plan (`Status: done`), and open the PR with `smoke-rebaseline: ADR-0086` and the shared-file edits (CHANGELOG, ADR and spec indexes, maintainer-queue item for the physical-T1 G6 check) in its description.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-store filename_scorer`
 - **Notes for the next agent:**
@@ -92,7 +92,7 @@ ADR-0085 forbids reinterpreting its own run; this is a new pre-registration, wri
 
 - [x] S2.1 Class TSVs from the new E1 indexes; configs for `w ∈ {2, 4, 8, 16, 32}` and `rr512`; `commands.md`.
 - [x] S2.2 Determinism control (`e1`, `e1b`); five arms; gates G1–G5; Holm; G6 on the selected arm; `rr512` informational. Report `<date>-navigational-filename-weight-rerun/report.md`.
-- [ ] S2.3 Adopt the selected arm (it supersedes the `ADR-0054` `Navigational` row; `FusionConfig::default()`, config hash, smoke rebaseline, and SPEC-0010 R42 text) or record "not adopted". ADR-0086 `Accepted` with the outcome.
+- [x] S2.3 Adopt the selected arm (it supersedes the `ADR-0054` `Navigational` row; `FusionConfig::default()`, config hash, smoke rebaseline, and SPEC-0010 R42 text) or record "not adopted". ADR-0086 `Accepted` with the outcome.
 - [ ] S2.4 Close the plan; propose the shared-file edits in the PR description.
 
 **Acceptance:** ADR-0086 records an outcome reached by the pre-registered rule.
@@ -144,3 +144,4 @@ ADR-0085 forbids reinterpreting its own run; this is a new pre-registration, wri
 - 2026-12-08 — claude-opus-5-5 — S1.4 done: Decision 1 adopted by rule and recorded in ADR-0086 (status stays `Proposed` until Decision 2); no default, config-hash, or smoke-baseline change. Wave 1 accepted.
 - 2026-12-08 — claude-opus-5-5 — S2.1 done: class TSVs from the six `E1d` indexes, identical to ADR-0085's (29, 7, 8, 3, 4, 0 `Navigational`); configs copied unchanged; `commands.md` (labels `e1d`, `e1db`, `d-nav-w<w>`). Arms started after these were fixed.
 - 2026-12-08 — claude-opus-5-5 — S2.2 done: `e1d` = `e1db` on all six sets; all five arms pass G1–G5 (Holm p ≤ 0.0076; the two ADR-0085 G5 queries keep 1.000 / Success@1 at every weight); selection rule → `w = 4` (b = `w32`, `b − w4` CI [−1.54, +10.60]); G6 pass (S2 p95 26.60 vs 26.66 ms, T1-emulated, not budget-eligible); `rr512` +0.30 [−0.08, +0.79]. Report `2026-12-08-navigational-filename-weight-rerun`.
+- 2026-12-08 — claude-opus-5-5 — S2.3 done: `default_fusion_navigational_row_matches_adr_0086` failed first, then passed with `FusionConfig::default()` Navigational `filename = 4.0`; `DEFAULT_CONFIG_HASH` → `1bd2f9e4…`; SPEC-0010 v0.9 R42; ADR-0086 `Accepted` with both outcomes.
