@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** start `S2.1` (implement `EncodingHint` header probes and `chardetng` + `encoding_rs` decoding in `crates/seeky-extract/src/read.rs` with tests first).
+- **Next:** start `S2.2` (wire format-specific `EncodingHint` across `formats/{text,html,markdown,code,mail,rtf}.rs` and `extract.rs`, and mark `SPEC-0008-R34` Implemented).
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo deny check && cargo test -p seeky-extract`
+- **Verify before continuing:** `cargo test -p seeky-extract && cargo clippy -p seeky-extract --all-targets -- -D warnings`
 - **Notes for the next agent:**
   - `crates/seeky-extract/src/read.rs` currently decodes only UTF-16 LE/BE with BOM and UTF-8; all other encodings fall through to `String::from_utf8_lossy`, replacing accented bytes (e.g., Windows-1252 / ISO-8859-1 Portuguese `.tex` / `.txt` / `.html` files) with `U+FFFD`.
   - Both `encoding_rs` and `chardetng` are dual-licensed `Apache-2.0 OR MIT` (allowed by ADR-0022; verify transitive graph with `cargo deny check`).
@@ -104,7 +104,7 @@ Key edge cases handled explicitly:
 
 ### Wave 2 — Layered encoding detection in `seeky-extract`
 
-- [ ] S2.1 Implement `EncodingHint` header probes (HTML `<meta charset>`, XML `encoding`, LaTeX `inputenc`/`!TeX encoding`, coding cookies) and `chardetng` + `encoding_rs` decoding in `crates/seeky-extract/src/read.rs`, keeping the strict UTF-8 fast path and binary guards.
+- [x] S2.1 Implement `EncodingHint` header probes (HTML `<meta charset>`, XML `encoding`, LaTeX `inputenc`/`!TeX encoding`, coding cookies) and `chardetng` + `encoding_rs` decoding in `crates/seeky-extract/src/read.rs`, keeping the strict UTF-8 fast path and binary guards.
 - [ ] S2.2 Wire format-specific hints through `formats/text.rs`, `formats/html.rs`, `formats/markdown.rs`, `formats/code.rs`, `formats/mail.rs`, `formats/rtf.rs` (and `read_text_with_hint`), plus UTF-16-without-BOM probe.
 - [ ] S2.3 Add microbenchmark / latency check confirming zero measurable regression on valid UTF-8 and bounded decode cost on 1 MiB legacy files.
 
@@ -181,3 +181,4 @@ Key edge cases handled explicitly:
 - 2026-12-08 — maintainer — plan approved (including D1 async backfill); ready for implementation on `plan/2026-12-08-text-encoding-detection-and-backfill`.
 - 2026-12-08 — antigravity-encoding — S1.1 complete: wrote `docs/adr/0087-text-encoding-detection-and-backfill.md`, amended `SPEC-0008` (R7 + R34, v0.20) and `SPEC-0006` (R58 + schema step 13, v0.17), updated ADR/spec indexes, recorded D2 numbering resolution.
 - 2026-12-08 — antigravity-encoding — S1.2 complete: added `chardetng = "0.1.17"` and pinned existing `encoding_rs = "0.8.44"` in workspace `Cargo.toml`, `crates/seeky-extract/Cargo.toml`, and `deny.toml` (zero duplicate versions; `cargo deny check` green).
+- 2026-12-08 — antigravity-encoding — S2.1 complete: implemented layered decoding (`EncodingHint`, BOMs, UTF-16-without-BOM probe, UTF-8 fast path, HTML/XML/LaTeX/coding-cookie header probes, `chardetng` + `encoding_rs` fallback with hint validation, and binary control gate) in `crates/seeky-extract/src/read.rs` with all 8 `SPEC-0008-R34` tests passing.
