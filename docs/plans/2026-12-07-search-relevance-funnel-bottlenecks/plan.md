@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** Wave 3 — `S2.4` (benchmark `Required` vs `Dropped` vs `Scored`, each with the short-identifier phrase, on top of Wave 2 winner `FilenameScoring::Scored`, with `known_item` and `needle_in_haystack` as named Q2 guardrails). `S2.1` and `S2.3` are done.
-- **Work in progress:** none. `S2.3` committed green; starting `S2.4`.
+- **Next:** Wave 3 — `S2.2` (Identifier class RRF weight sweep on top of Wave 2 winner `FilenameScoring::Scored` + `S2.4` winner `IdentifierContext::Scored`; grid `lexical ∈ {2, 3, 4} × filename ∈ {0.1, 0.25, 0.5}`, `dense 1.0`, plus test `identifier_lexical_match_outranks_dense_plus_filename_noise`). `S2.4` adopted `IdentifierContext::Scored` (D14: `sdc-v3` `prog` `63.93 → 68.72`, `+4.79 [+2.11, +7.89]`, weighted `60.23 → 63.39`, Q2 PASS with 0 regressions, `exact_identifier 84.05 → 92.62`, `known_item 81.73 → 94.68`, `non_latin 66.16 → 100.00`).
+- **Work in progress:** none. `S2.4` committed green with report `docs/benchmarks/results/2026-12-07-identifier-clause/report.md`; starting `S2.2`.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
   - `S1.4` (`docs/benchmarks/results/2026-12-07-relevance-funnel-baseline/report.md` §6, raw JSON in `raw-results/s14/`) is now the B0 (`v1`) and `prog` reference for every Wave 2–5 gate (`sdc-v3` dev `prog` 62.77 / weighted 59.12, `v1` 51.80 / weighted 47.49; `sdc-smoke-v1` `prog` 58.71, `v1` 56.17; `sdc-context-dev` `prog` 82.71, `v1` 59.02; T1-emulated cold Instant p95 10.99 ms, Hybrid p95 144.10 ms, Reranked cold p95 839.37 ms with 21/189 eligible emitted).
@@ -233,7 +233,7 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 
   The existing `identifier_query_keeps_context_terms_optional` and `two_identifiers_are_alternatives_not_a_conjunction` keep asserting the `Required` mode; new cases cover the new modes, and nothing is weakened.
 - [x] S2.3 Short-identifier phrase in the new modes. Tests first: `short_identifier_segments_form_an_fts5_phrase` (unit) and `single_letter_identifier_phrase_matches_only_the_adjacent_code` (real FTS5: `E-3123` against a document holding `e` and `3123` apart).
-- [ ] S2.4 Benchmark `Required` against `Dropped` and `Scored` (each with the short-identifier phrase) on the tuning and confirmation sets, with the no-rerank arm primary and `known_item` and `needle` as named guardrails. Record a Decisions entry and the report.
+- [x] S2.4 Benchmark `Required` against `Dropped` and `Scored` (each with the short-identifier phrase) on the tuning and confirmation sets, with the no-rerank arm primary and `known_item` and `needle` as named guardrails. Record a Decisions entry and the report. (Adopted `IdentifierContext::Scored`, D14.)
 - [ ] S2.2 Identifier weight sweep on top of the Wave 2 and `S2.4` winners (grid and invariant per Approach §2). Test first: `identifier_lexical_match_outranks_dense_plus_filename_noise`, run end to end through `search_with_ranking_in` with a fake `VectorIndex` added to `crates/seeky-search/tests/identifier_fusion.rs` (SPEC-0010-R15, R42). Record the result.
 
 **Acceptance:**
@@ -351,6 +351,17 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 | 1 | ADR-0031 §3(a) asked for Stage B on a physical T1 before a scored filename index is adopted. May ADR-0083 adopt defaults on labeled T1-emulated S1/S6 evidence, with physical-T1 confirmation queued in `maintainer-queue.md`? | A: T1-emulated now, physical T1 queued; B: wait for a physical T1 run | A: methodology §4 allows labeled T1-emulated runs until a T1 device exists, and ADR-0081 adopted its S6 default on T2 | `S5.2` adoption only |
 
 ## Decisions
+
+### D14 — Adopt `IdentifierContext::Scored` as `S2.4` winner (tied with `Dropped` on `dev`, closer to `Required` default) (2026-12-07)
+
+- By: antigravity (`S2.4`, [report](../../benchmarks/results/2026-12-07-identifier-clause/report.md))
+- Evidence (on top of `FilenameScoring::Scored`, vs `S4.2` `Required`; decided on `dev` only, ADR-0047):
+  - `prog` (primary): `sdc-v3` dev macro nDCG@10 `63.93 → 68.72` (`+4.79 [+2.11, +7.89]`), weighted `60.23 → 63.39` (`+3.17 [+1.14, +5.63]`), MRR `69.57 → 74.85`, Success@1 `64.29 → 70.24` (`11/168` changed, all 11 improved, 0 regressed). `sdc-smoke-v1` `60.96 → 60.96` (`+0.00`), `sdc-context-dev` `82.84 → 82.84` (`+0.00`).
+  - Named guardrails & categories: `exact_identifier 84.05 → 92.62` (`+8.57 [+1.05, +17.89]`, Hit@1 `25/35 → 28/35`), `known_item 81.73 → 94.68` (`+12.95 [+4.11, +23.08]`), `needle_in_haystack 80.81 → 80.81` (`+0.00`), `non_latin_non_regression 66.16 → 100.00` (`+33.84`), `other 57.42 → 72.76` (`+15.34`). Q2 PASS (worst slice delta `+0.00`).
+  - `rr512` (opt-in): `sdc-v3` `64.61 → 69.41` (`+4.79 [+2.11, +7.89]`, weighted `61.27 → 64.43`).
+  - `Dropped` vs `Scored`: exact tie (`0` query differences on all 3 sets and both arms). Per ADR-0083 Decision 4 ("ties between arms go to the arm closest to the current default") and D3, `Scored` wins because it retains context words in BM25 for multi-document identifier tie-breaking while ADR-0070 high-DF pruning strips stopword context terms.
+- Chosen: adopt `IdentifierContext::Scored` (with the `S2.3` short-identifier phrase; default flips at `S5.2`).
+- Revert: switch `query.identifier_context` back to `Required` (or `Dropped`).
 
 ### D13 — Do not adopt optional arm `S4.5` (absolute `title` signal) (2026-12-07)
 
@@ -484,3 +495,4 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - 2026-12-07 — antigravity — `S4.5`: implemented `DocumentConfig::absolute_title_signal` (default `false`, `baseline_config` `false`) with unit test `title_signal_uses_absolute_filename_score_when_enabled`, and benchmarked `prog-scored-abstitle` and `rr512-scored-abstitle` across all three sets. Result: exact no-op in `prog` (`0` queries changed across all sets, `+0.00 [+0.00, +0.00]`) and slight negative tie in `rr512` (`−0.03 [−0.10, +0.02]` on `sdc-v3`, `−0.16` on `sdc-smoke-v1`). Not adopted (D13); SPEC-0010-R25 unchanged. Wave 2 complete.
 - 2026-12-07 — antigravity — `S2.1`: added `IdentifierContext { Required, Dropped, Scored }` to `seeky-core` (`QueryConfig::identifier_context`, serde default `Required`, omitted from `canonical_json` while `Required`), pinned `baseline_config` to `Required`, wired `lexical_query_for_mode` through `seeky-search` retrieval, extended `seeky-store::bm25::prune_high_df_or_query` to prune high-DF short terms from the `Scored` optional context group without altering `Required` or other expressions, and added all S2.1 unit + real-FTS5 tests (`identifier_query_with_unmatched_context_word_keeps_exact_identifier_match`, `baseline_config_keeps_required_identifier_context`, `high_df_pruning_prunes_scored_identifier_optional_group_only`, `dropped_identifier_context_keeps_recall_for_foreign_label`, `scored_identifier_context_keeps_recall_and_ranks_context_bearing_document_first`).
 - 2026-12-07 — antigravity — `S2.3`: implemented short-identifier FTS5 phrases (`E-3123` → `"e 3123"`) in `Dropped` and `Scored` modes (keeping `AND` for longer identifiers and keeping `Required` unchanged) with unit test `short_identifier_segments_form_an_fts5_phrase` and real-FTS5 test `single_letter_identifier_phrase_matches_only_the_adjacent_code`.
+- 2026-12-07 — antigravity — `S2.4`: benchmarked `Required` vs `Dropped` vs `Scored` (with `S2.3` short-identifier phrase) on top of `FilenameScoring::Scored` across all three sets and both arms. Both `Dropped` and `Scored` lift `sdc-v3` `prog` `63.93 → 68.72` (`+4.79 [+2.11, +7.89]`, weighted `60.23 → 63.39`), `exact_identifier 84.05 → 92.62` (Hit@1 `25/35 → 28/35`), `known_item 81.73 → 94.68`, `needle_in_haystack 80.81 → 80.81`, `non_latin 66.16 → 100.00`, Q2 PASS (0 regressions), confirmation sets `+0.00`. Exact tie between `Dropped` and `Scored` broken to `IdentifierContext::Scored` per ADR-0083 Decision 4 + D3 (D14). Committed `docs/benchmarks/results/2026-12-07-identifier-clause/report.md`.

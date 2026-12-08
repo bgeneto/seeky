@@ -1,0 +1,7 @@
+{
+  "backend": "cpu",
+  "ranking": "prog-scored-id-scored.ranking.json",
+  "semantic": true,
+  "schema_version": 1,
+  "name": "funnel-progressive-scored-filename-id-scored"
+}
