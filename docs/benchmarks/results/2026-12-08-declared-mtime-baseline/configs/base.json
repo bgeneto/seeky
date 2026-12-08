@@ -1,0 +1,7 @@
+{
+  "backend": "cpu",
+  "ranking": "base.ranking.json",
+  "semantic": true,
+  "schema_version": 1,
+  "name": "nav-base"
+}

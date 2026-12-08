@@ -1,0 +1,220 @@
+{
+  "schema_version": 1,
+  "run_id": "20261208083624-cmp",
+  "kind": "comparison",
+  "generated_at": "2026-12-08T08:36:24Z",
+  "report": {
+    "work_package": "WP-1.2",
+    "spec": "SPEC-0003",
+    "area": "comparison",
+    "title": "paired comparison",
+    "hypothesis": "",
+    "gate_ids": []
+  },
+  "tool": {
+    "name": "seeky-bench",
+    "version": "0.7.3",
+    "eval_version": "0.7.3"
+  },
+  "commit": {
+    "sha": "8d18926a870cad3de378ff3e2828c64807210575",
+    "dirty": false
+  },
+  "environment": {
+    "captured_at": "2026-12-08T08:36:24Z",
+    "cpu": {
+      "features": [
+        "avx2"
+      ],
+      "logical_cores": 20,
+      "model": null,
+      "physical_cores": null,
+      "vendor": null
+    },
+    "devices": {
+      "gpu": null,
+      "npu": null
+    },
+    "emulation": null,
+    "memory_bytes": null,
+    "os": {
+      "arch": "x86_64",
+      "build": null,
+      "family": "windows",
+      "version": null
+    },
+    "power": null,
+    "process": {
+      "sampling_interval_ms": 50,
+      "scope": "engine_headless"
+    },
+    "quiet_window": {
+      "heavy_processes": [],
+      "verified": false
+    },
+    "runtime": {
+      "ort_version": null,
+      "rustc": null,
+      "seeky_version": "0.7.3"
+    },
+    "schema_version": 1,
+    "tier": "T2"
+  },
+  "dataset": {
+    "id": "sdc-s",
+    "split": "dev",
+    "configuration": "default",
+    "corpus_hash": "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4",
+    "fingerprint": "242bc4307d994af99fa98f757243ae6dfd76476108d297847105777bc8d67efc",
+    "judgment_set_id": "sdc-v3",
+    "judgment_set_hash": "af875caa66e1b41f9a2900c2f21be6b61eb4fd6923467b8f3f1b056d7431fee7",
+    "query_count": 168,
+    "query_set_sha256": "2b2fe12678e1f45f3e6dad4f7d93ef3cbaf30a6b1ed37574312ca64535ffb65a",
+    "visibility": "public"
+  },
+  "system": {
+    "system_id": "87b04c71",
+    "config_hash": "87b04c71cdb8d2571990478a90ae56b9f54ac4c44cd4bbb6e109bdeb3c708494",
+    "models": [
+      {
+        "id": "bekko-a8m/c721113d",
+        "task": "embedder",
+        "variant": "text-published_mixed",
+        "sha256": "5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8",
+        "provider": "cpu"
+      }
+    ],
+    "provider": "cpu"
+  },
+  "command": [
+    "seeky-bench",
+    "seeky-bench",
+    "--baseline",
+    "<path>",
+    "--candidate",
+    "<path>",
+    "--output",
+    "<output>",
+    "--seed",
+    "20261208"
+  ],
+  "quality": null,
+  "performance": null,
+  "comparisons": [
+    {
+      "baseline_system_id": "87b04c71",
+      "candidate_system_ids": [
+        "87b04c71"
+      ],
+      "paired_queries": 168,
+      "seed": "20261208",
+      "metrics": {
+        "collapsible_duplicate_rate_10": {
+          "delta": 0.0005952380952380953,
+          "delta_points": 0.05952380952380953,
+          "ci95_low": 0.0,
+          "ci95_high": 0.0017857142857142859,
+          "p_value": 1.0,
+          "holm_p": 1.0,
+          "significance": "notsignificant"
+        },
+        "condensed_ndcg_10": {
+          "delta": 0.07619916695328022,
+          "delta_points": 7.619916695328022,
+          "ci95_low": 0.040766498726902155,
+          "ci95_high": 0.11724520488200532,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00009999000099990002,
+          "significance": "significant"
+        },
+        "duplicate_rate_10": {
+          "delta": 0.0023148148148148147,
+          "delta_points": 0.23148148148148145,
+          "ci95_low": -0.0011243386243386245,
+          "ci95_high": 0.006084656084656085,
+          "p_value": 0.21577842215778423,
+          "holm_p": 0.21577842215778423,
+          "significance": "notsignificant"
+        },
+        "family_recall_10": {
+          "delta": 0.10097789115646262,
+          "delta_points": 10.097789115646263,
+          "ci95_low": 0.06001452664399093,
+          "ci95_high": 0.14817176870748308,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00009999000099990002,
+          "significance": "significant"
+        },
+        "mrr_10": {
+          "delta": 0.10119047619047622,
+          "delta_points": 10.119047619047622,
+          "ci95_low": 0.05901537698412698,
+          "ci95_high": 0.14980158730158738,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00009999000099990002,
+          "significance": "significant"
+        },
+        "ndcg_10": {
+          "delta": 0.09610921568176899,
+          "delta_points": 9.610921568176899,
+          "ci95_low": 0.05771606725230532,
+          "ci95_high": 0.14072936725511392,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00009999000099990002,
+          "significance": "significant"
+        },
+        "recall_100": {
+          "delta": 0.07479889944483542,
+          "delta_points": 7.479889944483542,
+          "ci95_low": 0.039425177398545626,
+          "ci95_high": 0.1166388962194073,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00009999000099990002,
+          "significance": "significant"
+        },
+        "success_1": {
+          "delta": 0.10119047619047622,
+          "delta_points": 10.119047619047622,
+          "ci95_low": 0.05357142857142857,
+          "ci95_high": 0.15476190476190485,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00009999000099990002,
+          "significance": "significant"
+        },
+        "unjudged_rate_10": {
+          "delta": -0.014777021919879065,
+          "delta_points": -1.4777021919879065,
+          "ci95_low": -0.037586687452758887,
+          "ci95_high": 0.004762849584278145,
+          "p_value": 0.18768123187681232,
+          "holm_p": 0.18768123187681232,
+          "significance": "notsignificant"
+        },
+        "weighted_primary": {
+          "delta": 0.09725023234935393,
+          "delta_points": 9.725023234935392,
+          "ci95_low": 0.05707445411661886,
+          "ci95_high": 0.14343187028581242,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00009999000099990002,
+          "significance": "significant"
+        }
+      }
+    }
+  ],
+  "gates": [],
+  "decision": {
+    "status": "not_applicable",
+    "text": "Comparison evidence only"
+  },
+  "artifacts": {
+    "run": null,
+    "passage_run": null,
+    "config_snapshot": null,
+    "environment": "environment.json",
+    "checksums": "checksums.sha256",
+    "index": null,
+    "exposure": null,
+    "pareto": null
+  }
+}
