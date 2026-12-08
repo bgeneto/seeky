@@ -785,8 +785,8 @@ export type TextContextWindow = {
   aligned: boolean;
 };
 
-/** Preview surface kind reported by `get_preview_info` (SPEC-0002-R64). */
-export type PreviewKind = "pdf" | "image" | "text";
+/** Preview surface kind reported by `get_preview_info` (SPEC-0002-R64, ADR-0088). */
+export type PreviewKind = "pdf" | "image" | "markdown" | "html" | "text";
 
 /** Preview capability and page count returned by `get_preview_info` (SPEC-0002-R64). */
 export type PreviewInfo = {
@@ -808,4 +808,21 @@ export type PreviewPageHighlights = {
   page_count: number;
   has_text_layer: boolean;
   rects: NormalizedRect[];
+};
+
+/** Bounded raw Markdown source returned by `get_preview_markdown` (SPEC-0002-R67, ADR-0088). */
+export type PreviewSource = {
+  kind: PreviewKind;
+  content: string;
+  truncated: boolean;
+  bytes_read: number;
+};
+
+/** Sanitized and highlighted HTML payload returned by `get_preview_html` (SPEC-0002-R67, ADR-0088). */
+export type PreviewHtml = {
+  html: string;
+  truncated: boolean;
+  bytes_read: number;
+  match_count: number;
+  has_first_hit: boolean;
 };

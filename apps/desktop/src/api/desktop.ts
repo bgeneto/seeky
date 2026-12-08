@@ -25,8 +25,10 @@ import type {
   IndexStatusView,
   CapabilitiesProjection,
   MetadataFilter,
+  PreviewHtml,
   PreviewInfo,
   PreviewPageHighlights,
+  PreviewSource,
   ProviderBenchmarkReport,
   ProviderDiagnostics,
   ProviderPolicyView,
@@ -95,6 +97,8 @@ export const COMMANDS = {
   getPreviewInfo: "get_preview_info",
   getPreviewPage: "get_preview_page",
   getPreviewPageHighlights: "get_preview_page_highlights",
+  getPreviewMarkdown: "get_preview_markdown",
+  getPreviewHtml: "get_preview_html",
   probeBackend: "probe_backend",
   openDocument: "open_document",
   revealDocument: "reveal_document",
@@ -397,6 +401,15 @@ export interface DesktopApi
     page: number,
     terms: string[],
   ): Promise<PreviewPageHighlights | null>;
+  getPreviewMarkdown?(
+    id: string,
+    maxBytes?: number,
+  ): Promise<PreviewSource | null>;
+  getPreviewHtml?(
+    id: string,
+    terms: string[],
+    maxBytes?: number,
+  ): Promise<PreviewHtml | null>;
   probeBackend(backend: string): Promise<ProbeResult>;
   /**
    * The preview's primary action (R52): the shell opens an allowlisted
@@ -577,6 +590,20 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       const reply = await transport.invoke<PreviewPageHighlights | null>(
         COMMANDS.getPreviewPageHighlights,
         { id, page, terms },
+      );
+      return reply ?? null;
+    },
+    async getPreviewMarkdown(id, maxBytes) {
+      const reply = await transport.invoke<PreviewSource | null>(
+        COMMANDS.getPreviewMarkdown,
+        { id, maxBytes: maxBytes ?? null },
+      );
+      return reply ?? null;
+    },
+    async getPreviewHtml(id, terms, maxBytes) {
+      const reply = await transport.invoke<PreviewHtml | null>(
+        COMMANDS.getPreviewHtml,
+        { id, terms, maxBytes: maxBytes ?? null },
       );
       return reply ?? null;
     },

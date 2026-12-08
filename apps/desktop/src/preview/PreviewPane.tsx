@@ -19,7 +19,12 @@ import type { DocumentView } from "../types.ts";
 import { matchTags } from "../search/emissions.ts";
 import { partialReasonKey } from "../search/partial.ts";
 import { previewMode } from "./adapters.ts";
+import { HtmlPreview, type FetchPreviewHtml } from "./HtmlPreview.tsx";
 import { placeLabel } from "./locator.ts";
+import {
+  MarkdownPreview,
+  type FetchPreviewMarkdown,
+} from "./MarkdownPreview.tsx";
 import {
   clampPage,
   createPreviewPageCache,
@@ -59,6 +64,10 @@ export type PreviewPaneProps = {
   fetchPreviewPage?: FetchPreviewPage;
   /** Typed API wrapper for fetching PDF SVG highlight rectangles. */
   fetchPreviewPageHighlights?: FetchPreviewPageHighlights;
+  /** Typed API wrapper for fetching bounded Markdown source (SPEC-0002-R67). */
+  fetchPreviewMarkdown?: FetchPreviewMarkdown;
+  /** Typed API wrapper for fetching sanitized + highlighted HTML (SPEC-0002-R67). */
+  fetchPreviewHtml?: FetchPreviewHtml;
   onClose: () => void;
   onOpen: () => void;
   onReveal: () => void;
@@ -73,6 +82,8 @@ export function PreviewPane({
   previewPaneWidth = MIN_PREVIEW_PAGE_WIDTH,
   fetchPreviewPage,
   fetchPreviewPageHighlights,
+  fetchPreviewMarkdown,
+  fetchPreviewHtml,
   onClose,
   onOpen,
   onReveal,
@@ -85,11 +96,12 @@ export function PreviewPane({
   const detailsExpanded = expandedKey === hitKey;
 
   const adapterMode = previewMode(hit.ext);
-  const supportsPageMode = adapterMode !== "text";
+  const isSourceVisual = adapterMode === "markdown" || adapterMode === "html";
+  const supportsVisualMode = adapterMode !== "text";
 
   const [modeChoice, setModeChoice] = useState<{
     key: string;
-    mode: "text" | "page";
+    mode: "text" | "visual";
   } | null>(null);
   const [pageChoice, setPageChoice] = useState<{
     key: string;
@@ -99,7 +111,7 @@ export function PreviewPane({
     key: string;
     zoom: PreviewZoom;
   } | null>(null);
-  const [pageFailedKey, setPageFailedKey] = useState<string | null>(null);
+  const [visualFailedKey, setVisualFailedKey] = useState<string | null>(null);
 
   const pageCacheRef = useRef<PreviewPageCache | null>(null);
   if (pageCacheRef.current === null) {
@@ -113,27 +125,41 @@ export function PreviewPane({
       : null;
   const pageCount = previewInfo?.pages ?? 0;
   const pageAvailable =
-    supportsPageMode &&
+    (adapterMode === "pdf" || adapterMode === "image") &&
     pageKind !== null &&
     pageCount >= 1 &&
     fetchPreviewPage !== undefined &&
-    pageFailedKey !== hitKey;
+    visualFailedKey !== hitKey;
 
-  // PDF/image hits default to Page mode once preview_info confirms page support;
-  // explicit user choice overrides between modes without losing hit state.
-  const activeMode: "text" | "page" = pageAvailable
+  const markdownAvailable =
+    adapterMode === "markdown" &&
+    fetchPreviewMarkdown !== undefined &&
+    (previewInfo === null || previewInfo.kind === "markdown") &&
+    visualFailedKey !== hitKey;
+
+  const htmlAvailable =
+    adapterMode === "html" &&
+    fetchPreviewHtml !== undefined &&
+    (previewInfo === null || previewInfo.kind === "html") &&
+    visualFailedKey !== hitKey;
+
+  const visualAvailable = pageAvailable || markdownAvailable || htmlAvailable;
+
+  // Visual-capable hits default to visual mode once supported; explicit user
+  // choice overrides between modes without losing hit state.
+  const activeMode: "text" | "visual" = visualAvailable
     ? modeChoice?.key === hitKey
       ? modeChoice.mode
-      : "page"
+      : "visual"
     : "text";
 
   const showUnavailableNotice =
-    supportsPageMode &&
-    (pageFailedKey === hitKey ||
+    supportsVisualMode &&
+    (visualFailedKey === hitKey ||
       (previewInfo !== null && previewInfo.kind === "text") ||
       (modeChoice?.key === hitKey &&
-        modeChoice.mode === "page" &&
-        !pageAvailable));
+        modeChoice.mode === "visual" &&
+        !visualAvailable));
 
   const currentZoom: PreviewZoom =
     zoomChoice?.key === hitKey ? zoomChoice.zoom : "fit";
@@ -146,8 +172,12 @@ export function PreviewPane({
   const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
   const targetWidthPx = widthBucket(previewPaneWidth, dpr, currentZoom);
 
-  const handlePageFailed = useCallback(() => {
-    setPageFailedKey(hitKey);
+  const handleVisualFailed = useCallback(() => {
+    setVisualFailedKey(hitKey);
+  }, [hitKey]);
+
+  const handleSwitchToText = useCallback(() => {
+    setModeChoice({ key: hitKey, mode: "text" });
   }, [hitKey]);
 
   const highlightTerms = extractHighlightTerms(hit, snippet);
@@ -346,7 +376,7 @@ export function PreviewPane({
         )}
       </div>
 
-      {supportsPageMode && (
+      {supportsVisualMode && (
         <div
           className="preview-mode-bar"
           role="group"
@@ -354,11 +384,11 @@ export function PreviewPane({
         >
           <button
             type="button"
-            className={`preview-mode-button${activeMode === "page" ? " active" : ""}`}
-            aria-pressed={activeMode === "page"}
-            onClick={() => setModeChoice({ key: hitKey, mode: "page" })}
+            className={`preview-mode-button${activeMode === "visual" ? " active" : ""}`}
+            aria-pressed={activeMode === "visual"}
+            onClick={() => setModeChoice({ key: hitKey, mode: "visual" })}
           >
-            {t("preview.mode.page")}
+            {t(isSourceVisual ? "preview.mode.rendered" : "preview.mode.page")}
           </button>
           <button
             type="button"
@@ -373,11 +403,16 @@ export function PreviewPane({
 
       {showUnavailableNotice && (
         <div className="preview-page-notice" role="status">
-          {t("preview.page.unavailable")}
+          {t(
+            isSourceVisual
+              ? "preview.source.unavailable"
+              : "preview.page.unavailable",
+          )}
         </div>
       )}
 
-      {activeMode === "page" &&
+      {activeMode === "visual" &&
+      pageAvailable &&
       pageKind !== null &&
       fetchPreviewPage !== undefined ? (
         <PreviewPage
@@ -398,7 +433,28 @@ export function PreviewPane({
           onZoomChange={(nextZoom) =>
             setZoomChoice({ key: hitKey, zoom: nextZoom })
           }
-          onPageFailed={handlePageFailed}
+          onPageFailed={handleVisualFailed}
+        />
+      ) : activeMode === "visual" &&
+        markdownAvailable &&
+        fetchPreviewMarkdown !== undefined ? (
+        <MarkdownPreview
+          docId={hit.doc_id}
+          fetchMarkdown={fetchPreviewMarkdown}
+          highlightTerms={highlightTerms}
+          onSwitchToText={handleSwitchToText}
+          onFailed={handleVisualFailed}
+        />
+      ) : activeMode === "visual" &&
+        htmlAvailable &&
+        fetchPreviewHtml !== undefined ? (
+        <HtmlPreview
+          docId={hit.doc_id}
+          title={hit.title}
+          fetchHtml={fetchPreviewHtml}
+          highlightTerms={highlightTerms}
+          onSwitchToText={handleSwitchToText}
+          onFailed={handleVisualFailed}
         />
       ) : (
         <div className="preview-body">{body()}</div>

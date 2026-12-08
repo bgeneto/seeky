@@ -5,7 +5,9 @@
 
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
-use seeky_engine::{PreviewInfo, PreviewPage, PreviewPageHighlights, TextContextWindow};
+use seeky_engine::{
+    PreviewHtml, PreviewInfo, PreviewPage, PreviewPageHighlights, PreviewSource, TextContextWindow,
+};
 use tauri::State;
 use tauri::ipc::Response;
 
@@ -79,6 +81,37 @@ pub(crate) async fn get_preview_page_highlights(
     run_blocking("get_preview_page_highlights", move || {
         engine
             .preview_page_highlights(&id, page, &terms)
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn get_preview_markdown(
+    state: State<'_, Engine>,
+    id: String,
+    max_bytes: Option<usize>,
+) -> Result<Option<PreviewSource>, String> {
+    let engine = state.inner().clone();
+    run_blocking("get_preview_markdown", move || {
+        engine
+            .preview_markdown_source(&id, max_bytes)
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn get_preview_html(
+    state: State<'_, Engine>,
+    id: String,
+    terms: Vec<String>,
+    max_bytes: Option<usize>,
+) -> Result<Option<PreviewHtml>, String> {
+    let engine = state.inner().clone();
+    run_blocking("get_preview_html", move || {
+        engine
+            .preview_html(&id, &terms, max_bytes)
             .map_err(|error| error.to_string())
     })
     .await

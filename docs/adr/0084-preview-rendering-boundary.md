@@ -1,6 +1,6 @@
 # ADR-0084 — Preview rendering boundary: PDFium page worker, neighbor-passage text context, SVG highlight overlays, and zero new runtime dependencies
 
-- **Status:** Accepted (maintainer directive, 2026-12-08)
+- **Status:** Accepted (maintainer directive, 2026-12-08; decision 5 amended by [ADR-0088](0088-markdown-and-html-preview.md))
 - **Date:** 2026-12-08
 - **Related:** [ADR-0006](0006-narrow-webview-capabilities.md), [ADR-0012](0012-two-themes-minimal-ui-en-pt.md), [ADR-0015](0015-engine-first-architecture.md), [ADR-0019](0019-single-inference-engine.md), [ADR-0021](0021-no-generative-models-in-product.md), [ADR-0022](0022-permissive-license-gate.md), [ADR-0062](0062-installer-budget-200-mb.md), [ADR-0078](0078-opt-in-standalone-image-ocr.md); [SPEC-0001](../specs/SPEC-0001-workspace-and-crate-boundaries.md), [SPEC-0002](../specs/SPEC-0002-engine-api.md) (R63–R66), [SPEC-0011](../specs/SPEC-0011-snippet-engine.md), [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) (R22, R24), [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) (R49–R52, R114–R119), [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md); plan [`2026-12-06-preview-rendering-and-highlights`](../plans/2026-12-06-preview-rendering-and-highlights/plan.md)
 

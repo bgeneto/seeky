@@ -152,7 +152,6 @@ pub(crate) fn read_text_with_hint(
 
 /// Test the raw bytes for binary content and decode them to Unicode without a
 /// format-specific hint.
-#[cfg(test)]
 pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded, ExtractError> {
     decode_with_hint(bytes, EncodingHint::None)
 }
