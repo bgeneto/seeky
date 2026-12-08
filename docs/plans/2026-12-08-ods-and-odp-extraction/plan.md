@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.1: implement `OdpExtractor` in `crates/seeky-extract/src/formats/odf.rs` (registered in `formats/mod.rs` and `registry.rs`) with slides, titles, body/list items, inline tables, speaker notes (thumbnail page number with ordinal fallback), handout skip, `Empty` on textless deck, and all Wave 3 unit tests.
+- **Next:** S4.1: add `ods` and `odp` to `SUPPORTED_EXTENSIONS`, add core classification/limit tests, update `fuzz/fuzz_targets/{sheets.rs,office.rs}` + valid seeds, and add `budget.ods`/`deck.odp` to `crates/seeky-engine/tests/extraction_wiring.rs` (D7).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-08-ods-and-odp-extraction`
 - **Notes for the next agent:**
@@ -215,7 +215,7 @@ green.
 
 ### Wave 3 — ODP extraction
 
-- [ ] S3.1 Implement `OdpExtractor` in `formats/odf.rs` (same module) with the Appendix B slide contract, speaker notes, and inline tables; add module unit tests.
+- [x] S3.1 Implement `OdpExtractor` in `formats/odf.rs` (same module) with the Appendix B slide contract, speaker notes, and inline tables; add module unit tests.
 
 **Acceptance:** an `.odp` fixture yields `SlideTitle` and `SlideBody` blocks with 1-based `Slide` locators in content order, list paragraphs as `ListItem`, inline table cells as `TableCell`, and notes as `Caption` blocks on the referenced slide (thumbnail page number, else ordinal), with no style, layout, or master-page attribute leaking into text; a textless deck is `Empty`; a malformed container is a typed error.
 **Tests (in `odf.rs`):** `odp_pages_become_slides_with_title_and_body`, `odp_notes_become_captions_on_the_referenced_slide`, `odp_notes_fall_back_to_page_ordinal_without_a_thumbnail`, `odp_inline_table_cells_are_table_cells`, `odp_handout_page_is_skipped`, `odp_textless_deck_is_empty_not_image_only`, `odp_missing_content_xml_is_malformed_atomically`, `odp_frames_never_leak_style_or_layout_attributes`.
@@ -327,3 +327,4 @@ No item needs the maintainer queue: the work needs no license decision, no new d
 - 2026-12-08 — antigravity — S1.2: added `DocumentFormat::Ods` and `DocumentFormat::Odp` (`label`, `is_archive_container`, office `ExtractLimits`) and unit tests in `seeky-core`.
 - 2026-12-08 — antigravity — S1.3: implemented content-first ODF detection (`mimetype` + 4 KiB `content.xml` root probe, `requires_signature` for `Ods`/`Odp`) and 6 unit tests in `detect.rs`.
 - 2026-12-08 — antigravity — S2.1: implemented `OdsExtractor` in `crates/seeky-extract/src/formats/odf.rs`, registered in `formats/mod.rs` and `registry.rs`, with all 8 unit tests passing.
+- 2026-12-08 — antigravity — S3.1: implemented `OdpExtractor` in `crates/seeky-extract/src/formats/odf.rs`, registered in `formats/mod.rs` and `registry.rs`, with all 8 unit tests passing.

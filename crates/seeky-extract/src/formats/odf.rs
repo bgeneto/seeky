@@ -53,6 +53,39 @@ impl Extractor for OdsExtractor {
     }
 }
 
+/// The ODP (OpenDocument Presentation) extractor.
+pub(crate) struct OdpExtractor;
+
+impl Extractor for OdpExtractor {
+    fn format(&self) -> DocumentFormat {
+        DocumentFormat::Odp
+    }
+
+    fn extract(
+        &self,
+        input: &ExtractInput<'_>,
+        limits: &ExtractLimits,
+        cancel: &CancelToken,
+    ) -> Result<ExtractedDocument, ExtractError> {
+        let bytes = file_len(input.path);
+        if bytes > limits.max_input_bytes {
+            return Err(ExtractError::TooLarge {
+                limit_bytes: limits.max_input_bytes,
+            });
+        }
+        let mut builder = Builder::new(DocumentFormat::Odp, limits.max_chars);
+        builder.set_bytes_read(bytes);
+        let mut archive = zip_support::open(input.path, DocumentFormat::Odp, limits)?;
+        if !zip_support::has_entry(&mut archive, "mimetype") {
+            return Err(malformed(DocumentFormat::Odp, ParseStage::Open));
+        }
+        let content =
+            zip_support::read_entry(&mut archive, "content.xml", DocumentFormat::Odp, limits)?;
+        build_odp(&mut builder, &content, cancel)?;
+        crate::registry::finish(builder, limits, cancel)
+    }
+}
+
 fn file_len(path: &Path) -> u64 {
     std::fs::metadata(path)
         .map(|metadata| metadata.len())
@@ -414,6 +447,325 @@ fn emit_ods_row(
     Ok(())
 }
 
+fn is_ignored_odp_subtree(name: &str) -> bool {
+    matches!(
+        local_name(name),
+        "annotation"
+            | "forms"
+            | "automatic-styles"
+            | "font-face-decls"
+            | "scripts"
+            | "master-styles"
+            | "styles"
+            | "handout-master"
+            | "event-listeners"
+            | "header-decl"
+            | "footer-decl"
+            | "date-time-decl"
+            | "settings"
+            | "par"
+            | "seq"
+            | "iterate"
+    )
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum OdpFrameRole {
+    Title,
+    Notes,
+    Body,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum OdpPageKind {
+    Slide,
+    Notes,
+}
+
+struct OdpNotesBuffer {
+    fallback_slide: u32,
+    thumbnail_slide: Option<u32>,
+    paragraphs: Vec<String>,
+}
+
+impl OdpNotesBuffer {
+    fn flush(self, builder: &mut Builder) -> Result<(), ExtractError> {
+        if self.paragraphs.is_empty() {
+            return Ok(());
+        }
+        let slide = self.thumbnail_slide.unwrap_or(self.fallback_slide).max(1);
+        let locator = Some(Locator::Slide {
+            slide: i64::from(slide),
+        });
+        for paragraph in self.paragraphs {
+            builder.block(BlockKind::Caption, locator, Some(slide), &paragraph)?;
+        }
+        Ok(())
+    }
+}
+
+/// Parse ODP `content.xml` into Appendix B slide blocks.
+fn build_odp(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(), ExtractError> {
+    let mut saw_presentation = false;
+    let mut in_body = false;
+    let mut in_presentation = false;
+    let mut ignored_depth = 0usize;
+
+    let mut slide_count = 0u32;
+    let mut standalone_notes_count = 0u32;
+    let mut current_page: Option<OdpPageKind> = None;
+    let mut page_depth = 0usize;
+    let mut notes_buffer: Option<OdpNotesBuffer> = None;
+    let mut nested_notes_depth = 0usize;
+
+    let mut frame_stack: Vec<OdpFrameRole> = Vec::new();
+    let mut list_depth = 0usize;
+    let mut cell_depth = 0usize;
+    let mut in_paragraph = false;
+    let mut paragraph_buf = String::new();
+
+    for event in Events::new(xml) {
+        if cancel.is_cancelled() {
+            return Err(ExtractError::Cancelled);
+        }
+        if builder.is_truncated() {
+            break;
+        }
+        match event {
+            Event::Start {
+                name,
+                attrs,
+                self_closing,
+            } => {
+                if ignored_depth > 0 {
+                    if !self_closing {
+                        ignored_depth = ignored_depth.saturating_add(1);
+                    }
+                    continue;
+                }
+                if is_ignored_odp_subtree(name) {
+                    if !self_closing {
+                        ignored_depth = 1;
+                    }
+                    continue;
+                }
+                if name == "office:body" || local_name(name) == "body" {
+                    if !self_closing {
+                        in_body = true;
+                    }
+                    continue;
+                }
+                if name == "office:presentation" || (in_body && local_name(name) == "presentation")
+                {
+                    saw_presentation = true;
+                    if !self_closing {
+                        in_presentation = true;
+                    }
+                    continue;
+                }
+                if !in_presentation {
+                    continue;
+                }
+                match local_name(name) {
+                    "page" => {
+                        if page_depth > 0 {
+                            if !self_closing {
+                                page_depth = page_depth.saturating_add(1);
+                            }
+                            continue;
+                        }
+                        let class = attribute(attrs, "class");
+                        if class.is_some_and(|value| {
+                            value.eq_ignore_ascii_case("handout")
+                                || value.eq_ignore_ascii_case("handout-master")
+                        }) {
+                            if !self_closing {
+                                ignored_depth = 1;
+                            }
+                            continue;
+                        }
+                        if class.is_some_and(|value| value.eq_ignore_ascii_case("notes")) {
+                            standalone_notes_count = standalone_notes_count.saturating_add(1);
+                            if !self_closing {
+                                page_depth = 1;
+                                current_page = Some(OdpPageKind::Notes);
+                                notes_buffer = Some(OdpNotesBuffer {
+                                    fallback_slide: standalone_notes_count,
+                                    thumbnail_slide: None,
+                                    paragraphs: Vec::new(),
+                                });
+                            }
+                            continue;
+                        }
+                        slide_count = slide_count.saturating_add(1);
+                        if !self_closing {
+                            page_depth = 1;
+                            current_page = Some(OdpPageKind::Slide);
+                        }
+                    }
+                    "notes" if page_depth == 1 && current_page == Some(OdpPageKind::Slide) => {
+                        if !self_closing {
+                            nested_notes_depth = nested_notes_depth.saturating_add(1);
+                            if nested_notes_depth == 1 {
+                                notes_buffer = Some(OdpNotesBuffer {
+                                    fallback_slide: slide_count.max(1),
+                                    thumbnail_slide: None,
+                                    paragraphs: Vec::new(),
+                                });
+                            }
+                        }
+                    }
+                    "page-thumbnail" => {
+                        if let Some(notes) = notes_buffer.as_mut()
+                            && let Some(number) = attribute(attrs, "page-number")
+                                .and_then(|value| value.parse::<u32>().ok())
+                                .filter(|value| *value > 0)
+                        {
+                            notes.thumbnail_slide = Some(number);
+                        }
+                    }
+                    "frame" if page_depth == 1 => {
+                        if !self_closing {
+                            let role = match attribute(attrs, "class") {
+                                Some(value) if value.eq_ignore_ascii_case("title") => {
+                                    OdpFrameRole::Title
+                                }
+                                Some(value) if value.eq_ignore_ascii_case("notes") => {
+                                    OdpFrameRole::Notes
+                                }
+                                _ => OdpFrameRole::Body,
+                            };
+                            frame_stack.push(role);
+                        }
+                    }
+                    "list" if page_depth == 1 => {
+                        if !self_closing {
+                            list_depth = list_depth.saturating_add(1);
+                        }
+                    }
+                    "table-cell" if page_depth == 1 => {
+                        if !self_closing {
+                            cell_depth = cell_depth.saturating_add(1);
+                        }
+                    }
+                    "p" | "h" if page_depth == 1 => {
+                        if !self_closing {
+                            in_paragraph = true;
+                            paragraph_buf.clear();
+                        }
+                    }
+                    "s" if in_paragraph => {
+                        let count = attribute(attrs, "c")
+                            .and_then(|value| value.parse::<usize>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, 64);
+                        for _ in 0..count {
+                            paragraph_buf.push(' ');
+                        }
+                    }
+                    "tab" if in_paragraph => paragraph_buf.push('\t'),
+                    "line-break" if in_paragraph => paragraph_buf.push(' '),
+                    _ => {}
+                }
+            }
+            Event::End { name } => {
+                if ignored_depth > 0 {
+                    ignored_depth = ignored_depth.saturating_sub(1);
+                    continue;
+                }
+                if name == "office:body" || local_name(name) == "body" {
+                    in_body = false;
+                    continue;
+                }
+                if name == "office:presentation"
+                    || (in_presentation && local_name(name) == "presentation")
+                {
+                    in_presentation = false;
+                    continue;
+                }
+                if !in_presentation {
+                    continue;
+                }
+                match local_name(name) {
+                    "p" | "h" if in_paragraph => {
+                        in_paragraph = false;
+                        let text = paragraph_buf.trim();
+                        if !text.is_empty() {
+                            if let Some(notes) = notes_buffer.as_mut() {
+                                notes.paragraphs.push(text.to_string());
+                            } else if current_page == Some(OdpPageKind::Slide) {
+                                let slide = slide_count.max(1);
+                                let locator = Some(Locator::Slide {
+                                    slide: i64::from(slide),
+                                });
+                                let kind = if frame_stack.contains(&OdpFrameRole::Notes) {
+                                    BlockKind::Caption
+                                } else if cell_depth > 0 {
+                                    BlockKind::TableCell
+                                } else if list_depth > 0 {
+                                    BlockKind::ListItem
+                                } else if frame_stack.contains(&OdpFrameRole::Title) {
+                                    BlockKind::SlideTitle
+                                } else {
+                                    BlockKind::SlideBody
+                                };
+                                builder.block(kind, locator, Some(slide), text)?;
+                            }
+                        }
+                        paragraph_buf.clear();
+                    }
+                    "table-cell" if page_depth == 1 => {
+                        cell_depth = cell_depth.saturating_sub(1);
+                    }
+                    "list" if page_depth == 1 => {
+                        list_depth = list_depth.saturating_sub(1);
+                    }
+                    "frame" if page_depth == 1 => {
+                        frame_stack.pop();
+                    }
+                    "notes" if nested_notes_depth > 0 => {
+                        nested_notes_depth = nested_notes_depth.saturating_sub(1);
+                        if nested_notes_depth == 0
+                            && let Some(notes) = notes_buffer.take()
+                        {
+                            notes.flush(builder)?;
+                        }
+                    }
+                    "page" if page_depth > 0 => {
+                        page_depth = page_depth.saturating_sub(1);
+                        if page_depth == 0 {
+                            if let Some(notes) = notes_buffer.take() {
+                                notes.flush(builder)?;
+                            }
+                            current_page = None;
+                            nested_notes_depth = 0;
+                            frame_stack.clear();
+                            list_depth = 0;
+                            cell_depth = 0;
+                            in_paragraph = false;
+                            paragraph_buf.clear();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::Text(text) => {
+                if ignored_depth == 0 && in_paragraph {
+                    paragraph_buf.push_str(text.as_ref());
+                }
+            }
+        }
+    }
+
+    if let Some(notes) = notes_buffer.take() {
+        notes.flush(builder)?;
+    }
+    if !saw_presentation {
+        return Err(malformed(DocumentFormat::Odp, ParseStage::Parse));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -748,5 +1100,278 @@ mod tests {
             extract_ods(&path, &cancel).expect_err("cancelled"),
             ExtractError::Cancelled
         );
+    }
+
+    fn extract_odp(path: &Path, cancel: &CancelToken) -> Result<ExtractedDocument, ExtractError> {
+        let limits = ExtractLimits::for_format(DocumentFormat::Odp);
+        let input = ExtractInput {
+            path,
+            format: DocumentFormat::Odp,
+            class: FileClass::Document,
+        };
+        OdpExtractor.extract(&input, &limits, cancel)
+    }
+
+    fn odp_zip(scratch: &Scratch, name: &str, content_xml: &str) -> PathBuf {
+        scratch.zip(
+            name,
+            &[
+                (
+                    "mimetype",
+                    b"application/vnd.oasis.opendocument.presentation",
+                ),
+                ("content.xml", content_xml.as_bytes()),
+            ],
+        )
+    }
+
+    // SPEC-0008-R2 v0.21: draw:page elements become 1-based slides with
+    // SlideTitle, SlideBody, and ListItem blocks.
+    #[test]
+    fn odp_pages_become_slides_with_title_and_body() {
+        let scratch = Scratch::new("odp-slides");
+        let xml = r#"<office:document-content><office:body><office:presentation>
+            <draw:page draw:name="page1">
+                <draw:frame presentation:class="title"><draw:text-box>
+                    <text:p>Quarterly Review</text:p>
+                </draw:text-box></draw:frame>
+                <draw:frame presentation:class="outline"><draw:text-box>
+                    <text:p>Executive summary paragraph.</text:p>
+                    <text:list><text:list-item><text:p>First milestone</text:p></text:list-item></text:list>
+                </draw:text-box></draw:frame>
+            </draw:page>
+            <draw:page draw:name="page2">
+                <draw:frame presentation:class="title"><draw:text-box>
+                    <text:p>Next Steps</text:p>
+                </draw:text-box></draw:frame>
+                <draw:frame><draw:text-box>
+                    <text:p>Ship ODF support.</text:p>
+                </draw:text-box></draw:frame>
+            </draw:page>
+        </office:presentation></office:body></office:document-content>"#;
+        let path = odp_zip(&scratch, "review.odp", xml);
+        let doc = extract_odp(&path, &CancelToken::new()).expect("odp extracted");
+
+        assert_eq!(doc.format, DocumentFormat::Odp);
+        assert_eq!(doc.blocks.len(), 5);
+        assert_eq!(doc.blocks[0].kind, BlockKind::SlideTitle);
+        assert_eq!(doc.blocks[0].locator, Some(Locator::Slide { slide: 1 }));
+        assert_eq!(doc.blocks[1].kind, BlockKind::SlideBody);
+        assert_eq!(doc.blocks[1].locator, Some(Locator::Slide { slide: 1 }));
+        assert_eq!(doc.blocks[2].kind, BlockKind::ListItem);
+        assert_eq!(doc.blocks[2].locator, Some(Locator::Slide { slide: 1 }));
+        assert_eq!(doc.blocks[3].kind, BlockKind::SlideTitle);
+        assert_eq!(doc.blocks[3].locator, Some(Locator::Slide { slide: 2 }));
+        assert_eq!(doc.blocks[4].kind, BlockKind::SlideBody);
+        assert_eq!(doc.blocks[4].locator, Some(Locator::Slide { slide: 2 }));
+    }
+
+    // SPEC-0008 §5.2 v0.21: speaker notes become Caption blocks attached to the
+    // slide named by draw:page-thumbnail.
+    #[test]
+    fn odp_notes_become_captions_on_the_referenced_slide() {
+        let scratch = Scratch::new("odp-notes");
+        let xml = r#"<office:document-content><office:body><office:presentation>
+            <draw:page draw:name="page1">
+                <draw:frame presentation:class="title"><draw:text-box><text:p>Slide One</text:p></draw:text-box></draw:frame>
+                <presentation:notes>
+                    <draw:page-thumbnail draw:page-number="1"/>
+                    <draw:frame presentation:class="notes"><draw:text-box>
+                        <text:p>Nested note for slide one.</text:p>
+                    </draw:text-box></draw:frame>
+                </presentation:notes>
+            </draw:page>
+            <draw:page draw:name="page2">
+                <draw:frame presentation:class="title"><draw:text-box><text:p>Slide Two</text:p></draw:text-box></draw:frame>
+            </draw:page>
+            <draw:page presentation:class="notes">
+                <draw:page-thumbnail draw:page-number="2"/>
+                <draw:frame presentation:class="notes"><draw:text-box>
+                    <text:p>Standalone note for slide two.</text:p>
+                </draw:text-box></draw:frame>
+            </draw:page>
+        </office:presentation></office:body></office:document-content>"#;
+        let path = odp_zip(&scratch, "notes.odp", xml);
+        let doc = extract_odp(&path, &CancelToken::new()).expect("odp extracted");
+
+        let captions: Vec<&seeky_core::Block> = doc
+            .blocks
+            .iter()
+            .filter(|block| block.kind == BlockKind::Caption)
+            .collect();
+        assert_eq!(captions.len(), 2);
+        assert_eq!(captions[0].locator, Some(Locator::Slide { slide: 1 }));
+        assert_eq!(captions[1].locator, Some(Locator::Slide { slide: 2 }));
+        assert!(doc.text.contains("Nested note for slide one."));
+        assert!(doc.text.contains("Standalone note for slide two."));
+    }
+
+    // SPEC-0008 §5.2 v0.21: notes without draw:page-thumbnail fall back to the
+    // notes page's ordinal.
+    #[test]
+    fn odp_notes_fall_back_to_page_ordinal_without_a_thumbnail() {
+        let scratch = Scratch::new("odp-notes-ordinal");
+        let xml = r#"<office:document-content><office:body><office:presentation>
+            <draw:page draw:name="page1">
+                <draw:frame presentation:class="title"><draw:text-box><text:p>Slide One</text:p></draw:text-box></draw:frame>
+            </draw:page>
+            <draw:page draw:name="page2">
+                <draw:frame presentation:class="title"><draw:text-box><text:p>Slide Two</text:p></draw:text-box></draw:frame>
+            </draw:page>
+            <draw:page presentation:class="notes">
+                <draw:frame presentation:class="notes"><draw:text-box><text:p>First ordinal note</text:p></draw:text-box></draw:frame>
+            </draw:page>
+            <draw:page presentation:class="notes">
+                <draw:frame presentation:class="notes"><draw:text-box><text:p>Second ordinal note</text:p></draw:text-box></draw:frame>
+            </draw:page>
+        </office:presentation></office:body></office:document-content>"#;
+        let path = odp_zip(&scratch, "ordinal.odp", xml);
+        let doc = extract_odp(&path, &CancelToken::new()).expect("odp extracted");
+
+        let captions: Vec<&seeky_core::Block> = doc
+            .blocks
+            .iter()
+            .filter(|block| block.kind == BlockKind::Caption)
+            .collect();
+        assert_eq!(captions.len(), 2);
+        assert_eq!(captions[0].locator, Some(Locator::Slide { slide: 1 }));
+        assert_eq!(captions[1].locator, Some(Locator::Slide { slide: 2 }));
+    }
+
+    // SPEC-0008-R2 v0.21: inline table cells on a slide emit TableCell blocks
+    // carrying the slide locator.
+    #[test]
+    fn odp_inline_table_cells_are_table_cells() {
+        let scratch = Scratch::new("odp-table");
+        let xml = r#"<office:document-content><office:body><office:presentation>
+            <draw:page draw:name="page1">
+                <draw:frame>
+                    <table:table>
+                        <table:table-row>
+                            <table:table-cell><text:p>Metric</text:p></table:table-cell>
+                            <table:table-cell><text:p>Value</text:p></table:table-cell>
+                        </table:table-row>
+                        <table:table-row>
+                            <table:table-cell><text:p>Latency</text:p></table:table-cell>
+                            <table:table-cell><text:p>12 ms</text:p></table:table-cell>
+                        </table:table-row>
+                    </table:table>
+                </draw:frame>
+            </draw:page>
+        </office:presentation></office:body></office:document-content>"#;
+        let path = odp_zip(&scratch, "table.odp", xml);
+        let doc = extract_odp(&path, &CancelToken::new()).expect("odp extracted");
+
+        assert_eq!(doc.blocks.len(), 4);
+        for block in &doc.blocks {
+            assert_eq!(block.kind, BlockKind::TableCell);
+            assert_eq!(block.locator, Some(Locator::Slide { slide: 1 }));
+        }
+        assert!(doc.text.contains("Latency"));
+        assert!(doc.text.contains("12 ms"));
+    }
+
+    // SPEC-0008 §5.2 v0.21: handout pages are skipped and do not shift slide
+    // numbering.
+    #[test]
+    fn odp_handout_page_is_skipped() {
+        let scratch = Scratch::new("odp-handout");
+        let xml = r#"<office:document-content><office:body><office:presentation>
+            <draw:page presentation:class="handout">
+                <draw:frame><draw:text-box><text:p>Handout header text</text:p></draw:text-box></draw:frame>
+            </draw:page>
+            <presentation:handout-master>
+                <draw:frame><draw:text-box><text:p>Master handout boilerplate</text:p></draw:text-box></draw:frame>
+            </presentation:handout-master>
+            <draw:page draw:name="page1">
+                <draw:frame presentation:class="title"><draw:text-box><text:p>Real Slide</text:p></draw:text-box></draw:frame>
+            </draw:page>
+        </office:presentation></office:body></office:document-content>"#;
+        let path = odp_zip(&scratch, "handout.odp", xml);
+        let doc = extract_odp(&path, &CancelToken::new()).expect("odp extracted");
+
+        assert_eq!(doc.blocks.len(), 1);
+        assert_eq!(doc.blocks[0].kind, BlockKind::SlideTitle);
+        assert_eq!(doc.blocks[0].locator, Some(Locator::Slide { slide: 1 }));
+        assert!(!doc.text.contains("Handout header text"));
+        assert!(!doc.text.contains("Master handout boilerplate"));
+    }
+
+    // SPEC-0008-R8 / plan D4: a textless ODP deck returns Empty (mirroring PPTX),
+    // not ImageOnly.
+    #[test]
+    fn odp_textless_deck_is_empty_not_image_only() {
+        let scratch = Scratch::new("odp-empty");
+        let xml = r#"<office:document-content><office:body><office:presentation>
+            <draw:page draw:name="page1">
+                <draw:frame draw:style-name="gr1"><draw:image xlink:href="Pictures/slide1.png"/></draw:frame>
+            </draw:page>
+        </office:presentation></office:body></office:document-content>"#;
+        let path = odp_zip(&scratch, "images.odp", xml);
+        assert_eq!(
+            extract_odp(&path, &CancelToken::new()).expect_err("empty"),
+            ExtractError::Empty
+        );
+    }
+
+    // SPEC-0008-R4 v0.21: an ODP archive missing content.xml fails atomically.
+    #[test]
+    fn odp_missing_content_xml_is_malformed_atomically() {
+        let scratch = Scratch::new("odp-no-content");
+        let path = scratch.zip(
+            "broken.odp",
+            &[(
+                "mimetype",
+                b"application/vnd.oasis.opendocument.presentation",
+            )],
+        );
+        assert_eq!(
+            extract_odp(&path, &CancelToken::new()).expect_err("malformed"),
+            ExtractError::Malformed {
+                format: DocumentFormat::Odp,
+                stage: ParseStage::Open,
+            }
+        );
+    }
+
+    // SPEC-0008 §5.2 v0.21: style, layout, and master-page attributes never
+    // leak into extracted slide text.
+    #[test]
+    fn odp_frames_never_leak_style_or_layout_attributes() {
+        let scratch = Scratch::new("odp-no-leak");
+        let xml = r#"<office:document-content>
+            <office:automatic-styles>
+                <style:style style:name="dp1"><style:text-properties fo:font-family="SentinelFont"/></style:style>
+            </office:automatic-styles>
+            <office:body><office:presentation>
+                <draw:page draw:name="SentinelPageName" draw:master-page-name="SentinelMaster" presentation:presentation-page-layout-name="AL1T0">
+                    <draw:frame draw:style-name="SentinelStyle" presentation:style-name="SentinelPresStyle" draw:layer="layout" svg:x="1.5cm" svg:y="2.5cm" presentation:class="title">
+                        <draw:text-box>
+                            <text:p text:style-name="P1">Clean Slide Title</text:p>
+                        </draw:text-box>
+                    </draw:frame>
+                </draw:page>
+            </office:presentation></office:body>
+        </office:document-content>"#;
+        let path = odp_zip(&scratch, "clean.odp", xml);
+        let doc = extract_odp(&path, &CancelToken::new()).expect("odp extracted");
+
+        assert_eq!(doc.text, "Clean Slide Title");
+        for leaked in [
+            "SentinelFont",
+            "SentinelPageName",
+            "SentinelMaster",
+            "AL1T0",
+            "SentinelStyle",
+            "SentinelPresStyle",
+            "1.5cm",
+            "P1",
+        ] {
+            assert!(
+                !doc.text.contains(leaked),
+                "leaked {leaked} into {:?}",
+                doc.text
+            );
+        }
     }
 }

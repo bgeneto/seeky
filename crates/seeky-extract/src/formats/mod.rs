@@ -20,7 +20,7 @@ pub(crate) use html::HtmlExtractor;
 pub(crate) use image::ImageExtractor;
 pub(crate) use mail::MailExtractor;
 pub(crate) use markdown::MarkdownExtractor;
-pub(crate) use odf::OdsExtractor;
+pub(crate) use odf::{OdpExtractor, OdsExtractor};
 pub(crate) use office::{DocxExtractor, OdtExtractor, PptxExtractor};
 pub(crate) use pdf::PdfExtractor;
 pub(crate) use rtf::RtfExtractor;
