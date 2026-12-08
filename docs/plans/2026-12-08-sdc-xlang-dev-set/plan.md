@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S1.1: write the seeded, city-anchored target-selection script (D3) and commit `targets.jsonl`.
+- **Next:** S1.2: draft queries for `t-pt2en-001`…`t-pt2en-040` of `targets.jsonl` into `bench/qrels/sdc/drafts/sdc-xlang-dev-v1/` (brief v1, D3 anchor rules).
 - **Work in progress:** none.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
+- **Verify before continuing:** `python docs/plans/2026-12-08-sdc-xlang-dev-set/select_targets.py --corpus bench/corpora/sdc/sdc-s --exclude-qrels bench/qrels/sdc/sdc-v3/qrels.dev.documents.jsonl --output <tmp>` reproduces `targets.jsonl` byte for byte.
 - **Notes for the next agent:**
   - Models A and B are chosen (D1) and both are called through the maintainer's LAN LiteLLM proxy (D2). Before S2.2 the maintainer sets `SEEKY_DRAFT_API_KEY` and `SEEKY_DRAFT_BASE_URL` in the environment. Neither the key nor the proxy address goes in argv, a file, or a commit.
   - Call the models only through `pool_drafter` (or the `tools/pool-drafter/scripts/*.ps1` wrappers). Never add a reasoning or effort parameter to a request (D2).
@@ -85,7 +85,8 @@ The remedy itself is a later plan.
 - **City anchors (D3).** Every query names a place that occurs only in target-language documents. The en-US documents use Boston, Seattle, Austin, Denver, and Portland. The pt-BR documents use Coimbra, Lisboa, Braga, Porto, and Faro. Each query names its city in the query language ("Lisbon", "Lisboa"); the city is one part of the intent, next to a family (contract, invoice, manual, policy, research report) and a content fact.
 - **Target selection.** A seeded script picks target documents, stratified by direction and by family × city cell.
   - Only `sdc-s` documents in en-US or pt-BR with exactly one anchor city are eligible.
-  - It excludes the targets of the `sdc-v3` dev qrels. It does not read any `test` file.
+  - It excludes the relevant documents of the `sdc-v3` dev `cross_language` queries. It does not read any `test` file.
+  - The evidence passage is a paragraph or list item of at least six words, with no digits and no city, and not boilerplate. Its candidate relevant set (every target-language document that names the city and contains the passage) has at most 40 documents. A passage text serves at most two targets per direction, in different cities.
   - 160 targets in total: 80 per direction, to absorb a 20–30 % rejection rate.
 - **Absence check.** The category requires every relevant document to be in the other language. With a city anchor this check is mechanical: the script confirms that no query-language document contains the city. The drafter also confirms that the content fact does not appear with that city in any other language, and records the check in the draft notes.
   - If a query-language document answers the intent, the query is redrafted or dropped.
@@ -114,7 +115,7 @@ The remedy itself is a later plan.
 
 ### Wave 1 — Targets and drafted queries
 
-- [ ] S1.1 Write the seeded target-selection script and commit its output.
+- [x] S1.1 Write the seeded target-selection script and commit its output.
   - The script goes in the plan folder, `select_targets.py`.
   - The output is `targets.jsonl`: 160 targets, 80 per direction.
 - [ ] S1.2 Draft pt-BR → en-US queries 1–40 with target judgments and absence checks.
@@ -227,7 +228,7 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
   - Removing query-language documents from the fused run raises the 13 `sdc-v3` dev cross-language queries from 27.33 to 55.61 nDCG@10, above dense alone (47.86). So the whole measured gap is query-language documents in the fused top 10.
 - **Two kinds of existing query.**
   - **Concept-only** (7 of 13): `000195`, `000209`, `000962`, `000964`, `000969`, `000989`, `000990`. Their gap is mostly an artifact of rule 3, because a person searching in Portuguese is served by a Portuguese document that answers.
-  - **Anchored** on something found only in the other language (6 of 13, five on a city and `000971` on the annual report, which exists only in English): `000946`, `000947`, `000971`, `000973`, `000978`, `000994`. Fused 37.98 vs dense 69.83 nDCG@10. This is a real retrieval failure: the fused top 10 fills with query-language documents about the right topic and the wrong city.
+  - **Anchored** on something found only in the other language (6 of 13, five on a city and `000971` on the annual report, which exists only in English): `000946`, `000947`, `000971`, `000973`, `000978`, `000994`. Fused 38.07 vs dense 69.80 nDCG@10. This is a real retrieval failure: the fused top 10 fills with query-language documents about the right topic and the wrong city.
 - **Options:**
   - A. Draft concept-only queries, as the existing sets do.
   - B. Anchor every query on a fact found only in the target language.
@@ -259,3 +260,4 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 
 - 2026-12-08 — claude-opus-5-5 — plan written (draft).
 - 2026-12-08 — claude-opus-5-5 — approved by the maintainer; in progress. D3: city-anchored queries, after the rule 3 artifact was found in the existing cross-language judgments.
+- 2026-12-08 — claude-opus-5-5 — S1.1: `select_targets.py` and `targets.jsonl`, 160 targets (80 per direction, five families each, 1–33 candidate relevant documents, median 18), deterministic. Exclusion narrowed to the `sdc-v3` dev cross-language targets: excluding every dev-relevant document emptied the pt-BR invoice and research cells. D3's anchored-subset numbers corrected to 38.07 vs 69.80 (the commit message of `751c8651` rounded per query).
