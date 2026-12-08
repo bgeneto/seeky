@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "name": "ab83-idw-adr54",
+  "backend": "cpu",
+  "semantic": true,
+  "ranking": "idw-adr54.ranking.json"
+}

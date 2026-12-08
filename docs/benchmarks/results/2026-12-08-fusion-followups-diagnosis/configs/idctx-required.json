@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "name": "ab83-idctx-required",
+  "backend": "cpu",
+  "semantic": true,
+  "ranking": "idctx-required.ranking.json"
+}

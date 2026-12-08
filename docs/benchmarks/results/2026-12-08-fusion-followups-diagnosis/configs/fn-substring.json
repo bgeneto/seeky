@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "name": "ab83-fn-substring",
+  "backend": "cpu",
+  "semantic": true,
+  "ranking": "fn-substring.ranking.json"
+}
