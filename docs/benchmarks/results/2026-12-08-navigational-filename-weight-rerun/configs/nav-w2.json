@@ -1,0 +1,7 @@
+{
+  "backend": "cpu",
+  "ranking": "nav-w2.ranking.json",
+  "semantic": true,
+  "schema_version": 1,
+  "name": "nav-w2"
+}
