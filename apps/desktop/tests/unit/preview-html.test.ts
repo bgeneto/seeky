@@ -1,10 +1,14 @@
-// Locked-down HTML preview tests (SPEC-0014-R121, ADR-0088).
+// Locked-down HTML preview & PreviewPane integration tests (SPEC-0014-R121, R122, ADR-0088).
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { createElement } from "react";
-import { waitFor } from "@testing-library/react";
+import { fireEvent, waitFor } from "@testing-library/react";
 
+import enCatalog from "../../src/i18n/locales/en.json" with { type: "json" };
+import ptCatalog from "../../src/i18n/locales/pt.json" with { type: "json" };
 import { HtmlPreview } from "../../src/preview/HtmlPreview.tsx";
+import { PreviewPane } from "../../src/preview/PreviewPane.tsx";
+import type { SearchHit } from "../../src/api/types.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
 
 describe("HtmlPreview component (SPEC-0014 R121)", () => {
@@ -96,5 +100,177 @@ describe("HtmlPreview component (SPEC-0014 R121)", () => {
       assert.equal(failedCount, 1);
     });
     assert.equal(view.container.querySelector("iframe"), null);
+  });
+});
+
+describe("PreviewPane Markdown & HTML integration (SPEC-0014 R117, R122)", () => {
+  afterEach(resetDom);
+
+  // SPEC-0014-R117, R122
+  test("markdown_and_html_modes_switch_to_text_without_losing_hit", async () => {
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = () => "blob:seeky-switch-test";
+    URL.revokeObjectURL = () => undefined;
+
+    try {
+      const mdHit: SearchHit = {
+        chunk_id: 1,
+        doc_id: "doc-md-1",
+        title: "Design Notes",
+        path: "notes/design.md",
+        ext: "md",
+        snippet: "Search engine architecture overview",
+        score: 0.92,
+        page: null,
+        start: 0,
+        end: 35,
+        matched: ["lexical"],
+      };
+
+      const mdView = renderLocalized(
+        createElement(PreviewPane, {
+          hit: mdHit,
+          snippet: {
+            text: "Search engine architecture overview",
+            highlights: [{ start: 0, end: 6, kind: "exact" }],
+            truncated_start: false,
+            truncated_end: false,
+            locator: null,
+            start_utf8: 0,
+            end_utf8: 35,
+          },
+          document: null,
+          previewInfo: { kind: "markdown", pages: null },
+          fetchPreviewMarkdown: async () => ({
+            kind: "markdown",
+            content: "# Design Notes\n\nSearch engine architecture overview.",
+            truncated: false,
+            bytes_read: 52,
+          }),
+          onClose: () => undefined,
+          onOpen: () => undefined,
+          onReveal: () => undefined,
+        }),
+        "en",
+      );
+
+      await waitFor(() => {
+        assert.ok(mdView.container.querySelector(".preview-markdown-body"));
+      });
+      assert.equal(
+        mdView.container.querySelector("h3")?.textContent,
+        "Design Notes",
+      );
+
+      const textBtn = Array.from(
+        mdView.container.querySelectorAll("button.preview-mode-button"),
+      ).find((b) => b.textContent === "Text");
+      assert.ok(textBtn, "Text mode button present");
+      fireEvent.click(textBtn);
+
+      await waitFor(() => {
+        assert.ok(mdView.container.querySelector(".preview-body"));
+      });
+      assert.equal(
+        mdView.container.querySelector("h3")?.textContent,
+        "Design Notes",
+        "switching to Text preserves active hit",
+      );
+
+      mdView.unmount();
+
+      const htmlHit: SearchHit = {
+        chunk_id: 2,
+        doc_id: "doc-html-1",
+        title: "Annual Report",
+        path: "reports/annual.html",
+        ext: "html",
+        snippet: "Annual financial report",
+        score: 0.88,
+        page: null,
+        start: 0,
+        end: 23,
+        matched: ["lexical"],
+      };
+
+      const htmlView = renderLocalized(
+        createElement(PreviewPane, {
+          hit: htmlHit,
+          snippet: {
+            text: "Annual financial report",
+            highlights: [{ start: 0, end: 6, kind: "exact" }],
+            truncated_start: false,
+            truncated_end: false,
+            locator: null,
+            start_utf8: 0,
+            end_utf8: 23,
+          },
+          document: null,
+          previewInfo: { kind: "html", pages: null },
+          fetchPreviewHtml: async () => ({
+            html: "<!DOCTYPE html><html><head></head><body><p>Annual financial report</p></body></html>",
+            truncated: false,
+            bytes_read: 84,
+            match_count: 1,
+            has_first_hit: true,
+          }),
+          onClose: () => undefined,
+          onOpen: () => undefined,
+          onReveal: () => undefined,
+        }),
+        "en",
+      );
+
+      await waitFor(() => {
+        assert.ok(
+          htmlView.container.querySelector("iframe.preview-html-frame"),
+        );
+      });
+
+      const htmlTextBtn = Array.from(
+        htmlView.container.querySelectorAll("button.preview-mode-button"),
+      ).find((b) => b.textContent === "Text");
+      assert.ok(htmlTextBtn);
+      fireEvent.click(htmlTextBtn);
+
+      await waitFor(() => {
+        assert.ok(htmlView.container.querySelector(".preview-body"));
+      });
+      assert.equal(
+        htmlView.container.querySelector("h3")?.textContent,
+        "Annual Report",
+      );
+    } finally {
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
+  // SPEC-0014-R122
+  test("markdown_and_html_preview_strings_exist_in_en_and_pt", () => {
+    const requiredKeys = [
+      "preview.mode.rendered",
+      "preview.source.loading",
+      "preview.source.truncated",
+      "preview.source.switchToText",
+      "preview.source.unavailable",
+      "preview.markdown.imageAlt",
+      "preview.markdown.imagePlaceholder",
+      "preview.html.frameTitle",
+    ] as const;
+
+    const en = enCatalog as Record<string, string>;
+    const pt = ptCatalog as Record<string, string>;
+    for (const key of requiredKeys) {
+      assert.ok(
+        typeof en[key] === "string" && en[key].trim().length > 0,
+        `en.json missing ${key}`,
+      );
+      assert.ok(
+        typeof pt[key] === "string" && pt[key].trim().length > 0,
+        `pt.json missing ${key}`,
+      );
+    }
   });
 });

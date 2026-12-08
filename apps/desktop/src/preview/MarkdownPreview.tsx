@@ -1,7 +1,7 @@
 // Pure-React Markdown visual preview (SPEC-0014-R120, ADR-0088).
 //
-// Renders `parseMarkdownBlocks()` into safe React elements — never
-// `dangerouslySetInnerHTML`, never an iframe, never remote image loads, and
+// Renders `parseMarkdownBlocks()` into safe React elements — never raw HTML
+// DOM injection, never an iframe, never remote image loads, and
 // never external link navigation. Highlights folded query terms and scrolls
 // the first `<mark>` into view on load.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";

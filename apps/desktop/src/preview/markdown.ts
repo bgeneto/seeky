@@ -2,7 +2,7 @@
 // (SPEC-0014-R120, ADR-0088).
 //
 // Uses `marked.lexer()` only — never `marked.parse()` HTML strings and never
-// `dangerouslySetInnerHTML`. Raw HTML tokens stay plain text, remote images
+// raw HTML DOM injection. Raw HTML tokens stay plain text, remote images
 // become alt-only placeholders, and GitHub Alerts / Obsidian Callouts are
 // promoted to structured callout blocks.
 import { marked, type Token, type Tokens } from "marked";

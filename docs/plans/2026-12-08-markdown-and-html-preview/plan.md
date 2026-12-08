@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** start `S4.3` (wire `MarkdownPreview` and `HtmlPreview` into `PreviewPane.tsx` and `App.tsx` with the `Rendered / Text` mode switch, theme-native CSS tokens in `App.css`, and Wave 4 integration tests).
+- **Next:** start `S5.1` (flip `SPEC-0002-R67` and `SPEC-0014-R120..R122` to `Implemented`, add `CHANGELOG.md` entry, queue manual check in `docs/plans/maintainer-queue.md`, run full §5 hardware-free verification suite, and mark plan `done`).
 - **Work in progress:** none.
-- **Verify before continuing:** `cd apps/desktop; npm run build; node --import ./tests/support/setup.mjs --test tests/unit/preview-html.test.ts`
+- **Verify before continuing:** `cd apps/desktop; npm run build; npm run theme:check; npm run i18n:check; npm run test:unit`
 - **Notes for the next agent:**
   - Builds directly on the preview architecture from `2026-12-06-preview-rendering-and-highlights` (ADR-0084).
   - Depends cleanly on, and benefits from, `2026-12-08-text-encoding-detection-and-backfill` (so legacy Latin-1 `.html` / `.md` files decode cleanly before previewing), though the backend preview reader calls `seeky_extract::read::decode` directly and automatically inherits the upgrade once merged.
@@ -136,7 +136,7 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 
 - [x] S4.1 Update `apps/desktop/src-tauri/tauri.conf.json` (`csp` and `devCsp`) with `frame-src blob:` only; update CSP unit test to verify no other CSP relaxation or capability change.
 - [x] S4.2 Build `HtmlPreview.tsx` creating/revoking Blob URLs with `#seeky-first-hit`, `<iframe sandbox="" referrerpolicy="no-referrer">`, accessible `title`, and fallback-to-Text on error.
-- [ ] S4.3 Wire `MarkdownPreview` and `HtmlPreview` into `PreviewPane.tsx` with the `Rendered / Text` mode switch, `en.json`/`pt.json` strings, and CSS tokens in `App.css`.
+- [x] S4.3 Wire `MarkdownPreview` and `HtmlPreview` into `PreviewPane.tsx` with the `Rendered / Text` mode switch, `en.json`/`pt.json` strings, and CSS tokens in `App.css`.
 
 **Acceptance:** HTML files render faithfully inside a locked-down `sandbox=""` iframe with highlights and automatic scroll to `#seeky-first-hit`; switching between Rendered and Text preserves hit state; both `npm run theme:check` and `npm run i18n:check` pass; Blob URLs are always revoked on unmount/change.
 **Tests (written first, SPEC-0014-R117 / R119 / R121 / R122):**
@@ -209,3 +209,4 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 - 2026-12-08 — antigravity-preview — S3.3: implemented `MarkdownPreview.tsx` with pure React rendering, auto-scroll to first `<mark>`, localized truncation notice, `en`/`pt` keys, and all 4 Wave 3 DOM tests green.
 - 2026-12-08 — antigravity-preview — S4.1: added `frame-src blob:` only to `tauri.conf.json` (`csp` and `devCsp`) and added `preview_csp_adds_only_blob_frame_src_and_no_capabilities` in `csp.test.ts`.
 - 2026-12-08 — antigravity-preview — S4.2: implemented `HtmlPreview.tsx` (`<iframe sandbox="" referrerpolicy="no-referrer">`, Blob URL with `#seeky-first-hit`, immediate revocation, fallback) with both Wave 4 HTML tests green.
+- 2026-12-08 — antigravity-preview — S4.3: wired `MarkdownPreview` and `HtmlPreview` into `PreviewPane.tsx` and `App.tsx`, added theme-native styles in `App.css` (`theme:check` + `i18n:check` green), and added `markdown_and_html_modes_switch_to_text_without_losing_hit` and `markdown_and_html_preview_strings_exist_in_en_and_pt`. Frontend gzip delta: +21.95 kB (168.24 kB → 190.19 kB, budget ≤ 50 KiB).
