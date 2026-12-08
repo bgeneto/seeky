@@ -1,0 +1,12 @@
+{
+  "already_judged_pairs": 777,
+  "pairs_to_draft": 5178,
+  "pool_rows": 9360,
+  "queries_with_targets": 156,
+  "rows_per_system": {
+    "xl-dense": 3120,
+    "xl-fused-w4": 3120,
+    "xl-lexical": 3120
+  },
+  "unique_pairs": 5955
+}

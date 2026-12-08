@@ -135,6 +135,10 @@ pub enum DocumentFormat {
     Pptx,
     /// `.odt`.
     Odt,
+    /// `.ods` (OpenDocument Spreadsheet).
+    Ods,
+    /// `.odp` (OpenDocument Presentation).
+    Odp,
     /// `.rtf`.
     Rtf,
     /// `.epub`.
@@ -179,6 +183,8 @@ impl DocumentFormat {
             Self::Xls => "xls",
             Self::Pptx => "pptx",
             Self::Odt => "odt",
+            Self::Ods => "ods",
+            Self::Odp => "odp",
             Self::Rtf => "rtf",
             Self::Epub => "epub",
             Self::Eml => "eml",
@@ -202,7 +208,7 @@ impl DocumentFormat {
     pub const fn is_archive_container(self) -> bool {
         matches!(
             self,
-            Self::Docx | Self::Xlsx | Self::Pptx | Self::Odt | Self::Epub
+            Self::Docx | Self::Xlsx | Self::Pptx | Self::Odt | Self::Ods | Self::Odp | Self::Epub
         )
     }
 
@@ -308,6 +314,16 @@ pub const SUPPORTED_EXTENSIONS: &[ExtensionEntry] = &[
     ExtensionEntry {
         extension: "odt",
         format: DocumentFormat::Odt,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "ods",
+        format: DocumentFormat::Ods,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "odp",
+        format: DocumentFormat::Odp,
         class: FileClass::Document,
     },
     ExtensionEntry {
@@ -1512,7 +1528,9 @@ impl ExtractLimits {
             | DocumentFormat::Xlsx
             | DocumentFormat::Xls
             | DocumentFormat::Pptx
-            | DocumentFormat::Odt => 134_217_728,
+            | DocumentFormat::Odt
+            | DocumentFormat::Ods
+            | DocumentFormat::Odp => 134_217_728,
             DocumentFormat::Epub => 134_217_728,
             DocumentFormat::Eml | DocumentFormat::Mbox => 268_435_456,
             DocumentFormat::Image => ImageOcrFilterConfig::DEFAULT_MAX_BYTES,
@@ -1892,6 +1910,29 @@ mod tests {
         assert_eq!(text.max_chars, 5_000_000);
     }
 
+    // SPEC-0008 v0.21: ODS and ODP share the office input and memory caps and
+    // expose lowercase labels.
+    #[test]
+    fn ods_and_odp_label_and_limits_match_office() {
+        assert_eq!(DocumentFormat::Ods.label(), "ods");
+        assert_eq!(DocumentFormat::Odp.label(), "odp");
+        let office = ExtractLimits::for_format(DocumentFormat::Odt);
+        for format in [DocumentFormat::Ods, DocumentFormat::Odp] {
+            let limits = ExtractLimits::for_format(format);
+            assert_eq!(limits.max_input_bytes, 134_217_728);
+            assert_eq!(limits.max_memory_bytes, 536_870_912);
+            assert_eq!(limits, office);
+        }
+    }
+
+    // SPEC-0008-R4 v0.21: ODS and ODP are ZIP archive containers that fail
+    // atomically.
+    #[test]
+    fn ods_and_odp_are_archive_containers() {
+        assert!(DocumentFormat::Ods.is_archive_container());
+        assert!(DocumentFormat::Odp.is_archive_container());
+    }
+
     // SPEC-0008-R20: the recipe alone decides the key, so a model swap
     // cannot change it.
     #[test]
@@ -1919,8 +1960,49 @@ mod tests {
             Some((DocumentFormat::CodeText, FileClass::Code))
         );
         assert_eq!(classify_extension("doc"), None);
-        assert_eq!(classify_extension("ods"), None);
+        assert_eq!(
+            classify_extension("ods"),
+            Some((DocumentFormat::Ods, FileClass::Document))
+        );
+        assert_eq!(
+            classify_extension("odp"),
+            Some((DocumentFormat::Odp, FileClass::Document))
+        );
         assert_eq!(classify_extension(""), None);
+    }
+
+    // SPEC-0008 Appendix A v0.21: `.ods` and `.odp` classify as office documents.
+    #[test]
+    fn ods_and_odp_classify_as_office_documents() {
+        for extension in ["ods", "ODS", ".ods"] {
+            assert_eq!(
+                classify_extension(extension),
+                Some((DocumentFormat::Ods, FileClass::Document)),
+                "extension {extension}"
+            );
+        }
+        for extension in ["odp", "ODP", ".odp"] {
+            assert_eq!(
+                classify_extension(extension),
+                Some((DocumentFormat::Odp, FileClass::Document)),
+                "extension {extension}"
+            );
+        }
+    }
+
+    // SPEC-0008 §4.5 v0.21: `.ods` and `.odp` share the 128 MiB office input cap.
+    #[test]
+    fn ods_and_odp_share_the_office_size_cap() {
+        let office_cap = ExtractLimits::for_format(DocumentFormat::Docx).max_input_bytes;
+        assert_eq!(office_cap, 134_217_728);
+        assert_eq!(
+            ExtractLimits::for_format(DocumentFormat::Ods).max_input_bytes,
+            office_cap
+        );
+        assert_eq!(
+            ExtractLimits::for_format(DocumentFormat::Odp).max_input_bytes,
+            office_cap
+        );
     }
 
     // SPEC-0008-R6, Appendix A v0.6: light-markup and text-data extensions are

@@ -5,12 +5,17 @@
 //! extracted with the detected format or refused with a typed error, and it is
 //! never handed to the wrong parser.
 
+use crate::xml::{Event, Events, local_name};
 use seeky_core::{DocumentFormat, ExtractError, ParseStage};
 use std::io::Read;
 use std::path::Path;
 
 /// Bytes read for the signature check.
 const SIGNATURE_BYTES: u64 = 2_048;
+
+/// Maximum prefix of `content.xml` probed when an ODF container omits `mimetype`
+/// (SPEC-0008 §5.1 step 2).
+const ODF_ROOT_PROBE_BYTES: u64 = 4_096;
 
 /// Decide the format to extract.
 ///
@@ -43,6 +48,8 @@ const fn requires_signature(format: DocumentFormat) -> bool {
             | DocumentFormat::Xls
             | DocumentFormat::Pptx
             | DocumentFormat::Odt
+            | DocumentFormat::Ods
+            | DocumentFormat::Odp
             | DocumentFormat::Epub
             | DocumentFormat::Rtf
             | DocumentFormat::Mbox
@@ -111,6 +118,12 @@ fn zip_kind(path: &Path) -> Option<DocumentFormat> {
             if mimetype.contains("opendocument.text") {
                 return Some(DocumentFormat::Odt);
             }
+            if mimetype.contains("opendocument.spreadsheet") {
+                return Some(DocumentFormat::Ods);
+            }
+            if mimetype.contains("opendocument.presentation") {
+                return Some(DocumentFormat::Odp);
+            }
         }
     }
     let names: Vec<String> = archive
@@ -130,10 +143,56 @@ fn zip_kind(path: &Path) -> Option<DocumentFormat> {
         }
     }
     if has("content.xml") {
-        return Some(DocumentFormat::Odt);
+        return odf_root_kind(&mut archive);
     }
     if has("META-INF/container.xml") {
         return Some(DocumentFormat::Epub);
+    }
+    None
+}
+
+/// Probe a bounded prefix of `content.xml` to distinguish ODF text,
+/// spreadsheet, and presentation documents when `mimetype` is absent.
+fn odf_root_kind(archive: &mut zip::ZipArchive<std::fs::File>) -> Option<DocumentFormat> {
+    let entry = archive.by_name("content.xml").ok()?;
+    let mut bytes = Vec::with_capacity(usize::try_from(ODF_ROOT_PROBE_BYTES).unwrap_or(0));
+    entry
+        .take(ODF_ROOT_PROBE_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let prefix = String::from_utf8_lossy(&bytes);
+    let mut in_body = false;
+    for event in Events::new(&prefix) {
+        match event {
+            Event::Start {
+                name, self_closing, ..
+            } => {
+                if name == "office:body" || local_name(name) == "body" {
+                    if !self_closing {
+                        in_body = true;
+                    }
+                    continue;
+                }
+                match name {
+                    "office:spreadsheet" => return Some(DocumentFormat::Ods),
+                    "office:presentation" => return Some(DocumentFormat::Odp),
+                    "office:text" => return Some(DocumentFormat::Odt),
+                    _ if in_body => match local_name(name) {
+                        "spreadsheet" => return Some(DocumentFormat::Ods),
+                        "presentation" => return Some(DocumentFormat::Odp),
+                        "text" => return Some(DocumentFormat::Odt),
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            Event::End { name } => {
+                if name == "office:body" || local_name(name) == "body" {
+                    in_body = false;
+                }
+            }
+            Event::Text(_) => {}
+        }
     }
     None
 }
@@ -252,6 +311,169 @@ mod tests {
         assert_eq!(
             detect(&plain, DocumentFormat::PlainText),
             Ok(DocumentFormat::PlainText)
+        );
+    }
+
+    // SPEC-0008-R3, §5.1 v0.21: ODS mimetype routes to DocumentFormat::Ods.
+    #[test]
+    fn ods_mimetype_is_recognised() {
+        let path = zip_with(
+            "sheet.bin",
+            &[
+                (
+                    "mimetype",
+                    b"application/vnd.oasis.opendocument.spreadsheet",
+                ),
+                (
+                    "content.xml",
+                    b"<office:document-content><office:body><office:spreadsheet/></office:body></office:document-content>",
+                ),
+            ],
+        );
+        assert_eq!(
+            detect(&path, DocumentFormat::PlainText),
+            Ok(DocumentFormat::Ods)
+        );
+    }
+
+    // SPEC-0008-R3, §5.1 v0.21: ODP mimetype routes to DocumentFormat::Odp.
+    #[test]
+    fn odp_mimetype_is_recognised() {
+        let path = zip_with(
+            "slides.bin",
+            &[
+                (
+                    "mimetype",
+                    b"application/vnd.oasis.opendocument.presentation",
+                ),
+                (
+                    "content.xml",
+                    b"<office:document-content><office:body><office:presentation/></office:body></office:document-content>",
+                ),
+            ],
+        );
+        assert_eq!(
+            detect(&path, DocumentFormat::PlainText),
+            Ok(DocumentFormat::Odp)
+        );
+    }
+
+    // SPEC-0008-R3, §5.1 v0.21: without `mimetype`, the bounded `content.xml`
+    // root probe distinguishes text, spreadsheet, and presentation, and refuses
+    // ambiguous containers rather than silently falling back to ODT.
+    #[test]
+    fn odf_root_probe_distinguishes_text_spreadsheet_and_presentation() {
+        let text = zip_with(
+            "probe-text.zip",
+            &[(
+                "content.xml",
+                b"<office:document-content><office:body><office:text><text:p>Hello</text:p></office:text></office:body></office:document-content>",
+            )],
+        );
+        let sheet = zip_with(
+            "probe-sheet.zip",
+            &[(
+                "content.xml",
+                b"<office:document-content><office:automatic-styles><number:number-style><number:text>R$</number:text></number:number-style></office:automatic-styles><office:body><office:spreadsheet/></office:body></office:document-content>",
+            )],
+        );
+        let pres = zip_with(
+            "probe-pres.zip",
+            &[(
+                "content.xml",
+                b"<office:document-content><office:body><office:presentation/></office:body></office:document-content>",
+            )],
+        );
+        let unknown = zip_with(
+            "probe-unknown.ods",
+            &[(
+                "content.xml",
+                b"<office:document-content><office:body><office:drawing/></office:body></office:document-content>",
+            )],
+        );
+
+        assert_eq!(
+            detect(&text, DocumentFormat::PlainText),
+            Ok(DocumentFormat::Odt)
+        );
+        assert_eq!(
+            detect(&sheet, DocumentFormat::PlainText),
+            Ok(DocumentFormat::Ods)
+        );
+        assert_eq!(
+            detect(&pres, DocumentFormat::PlainText),
+            Ok(DocumentFormat::Odp)
+        );
+        assert_eq!(
+            detect(&unknown, DocumentFormat::Ods),
+            Err(ExtractError::Malformed {
+                format: DocumentFormat::Ods,
+                stage: ParseStage::Open,
+            })
+        );
+    }
+
+    // SPEC-0008-R3, §5.1 v0.21: a re-zipped `.ods` lacking `mimetype` keeps
+    // `Ods` via the root probe instead of misrouting to `Odt`.
+    #[test]
+    fn ods_without_mimetype_keeps_the_declared_format() {
+        let path = zip_with(
+            "rezipped.ods",
+            &[(
+                "content.xml",
+                b"<office:document-content><office:body><office:spreadsheet><table:table table:name=\"S1\"/></office:spreadsheet></office:body></office:document-content>",
+            )],
+        );
+        assert_eq!(detect(&path, DocumentFormat::Ods), Ok(DocumentFormat::Ods));
+    }
+
+    // SPEC-0008-R3 v0.21: an `.ods` renamed to `.odt` is detected as `Ods`
+    // rather than parsed as ODT text.
+    #[test]
+    fn ods_renamed_to_odt_is_detected_not_misparsed() {
+        let path = zip_with(
+            "disguised.odt",
+            &[
+                (
+                    "mimetype",
+                    b"application/vnd.oasis.opendocument.spreadsheet",
+                ),
+                (
+                    "content.xml",
+                    b"<office:document-content><office:body><office:spreadsheet/></office:body></office:document-content>",
+                ),
+            ],
+        );
+        assert_eq!(detect(&path, DocumentFormat::Odt), Ok(DocumentFormat::Ods));
+    }
+
+    // SPEC-0008-R3 v0.21: ODT detection stays intact with and without `mimetype`.
+    #[test]
+    fn odt_still_detects_as_text() {
+        let with_mime = zip_with(
+            "real.odt",
+            &[
+                ("mimetype", b"application/vnd.oasis.opendocument.text"),
+                (
+                    "content.xml",
+                    b"<office:document-content><office:body><office:text/></office:body></office:document-content>",
+                ),
+            ],
+        );
+        let without_mime = zip_with(
+            "bare.odt",
+            &[(
+                "content.xml",
+                b"<office:document-content><office:body><office:text/></office:body></office:document-content>",
+            )],
+        );
+        assert_eq!(
+            detect(&with_mime, DocumentFormat::Odt),
+            Ok(DocumentFormat::Odt)
+        );
+        assert_eq!(
+            detect(&without_mime, DocumentFormat::Odt),
+            Ok(DocumentFormat::Odt)
         );
     }
 }
