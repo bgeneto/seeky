@@ -122,6 +122,12 @@ fn truncated_inputs_never_panic() {
         ("half.md", DocumentFormat::Markdown, b"# Ti"),
         ("empty.html", DocumentFormat::Html, b"<html><body>"),
         ("half.html", DocumentFormat::Html, b"<p>unclosed"),
+        ("empty.mhtml", DocumentFormat::Html, b""),
+        (
+            "half.mhtml",
+            DocumentFormat::Html,
+            b"From: <Saved by Blink>\r\nContent-Type: multipart/related; boundary=\"B\"\r\n\r\n--B\r\nContent-Type: text/html\r\n\r\n<p>unclosed",
+        ),
         ("empty.rtf", DocumentFormat::Rtf, b"{\\rtf1"),
         ("half.rtf", DocumentFormat::Rtf, b"{\\rtf1 {\\fonttbl"),
         ("empty.eml", DocumentFormat::Eml, b""),
@@ -188,4 +194,49 @@ fn oversized_input_is_refused() {
             .expect_err("too large"),
         ExtractError::TooLarge { limit_bytes: 1024 }
     );
+}
+
+// SPEC-0008-R4: malformed, HTML-less, missing-boundary, and over-nested MHTML
+// envelopes return ExtractError::Malformed without panicking.
+#[test]
+fn malformed_mhtml_inputs_return_typed_errors_without_panicking() {
+    let scratch = Scratch::new("mhtml-malformed");
+    let nested = concat!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"L0\"\r\n\r\n",
+        "--L0\r\nContent-Type: multipart/related; boundary=\"L1\"\r\n\r\n",
+        "--L1\r\nContent-Type: multipart/related; boundary=\"L2\"\r\n\r\n",
+        "--L2\r\nContent-Type: multipart/related; boundary=\"L3\"\r\n\r\n",
+        "--L3\r\nContent-Type: multipart/related; boundary=\"L4\"\r\n\r\n",
+        "--L4\r\nContent-Type: text/html\r\n\r\n<p>too deep</p>\r\n--L4--\r\n",
+        "--L3--\r\n--L2--\r\n--L1--\r\n--L0--\r\n",
+    );
+    let cases: &[(&str, &[u8])] = &[
+        (
+            "missing_boundary.mhtml",
+            b"MIME-Version: 1.0\r\nContent-Type: multipart/related\r\n\r\n<p>body</p>",
+        ),
+        (
+            "no_html_part.mhtml",
+            b"MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"B\"\r\n\r\n--B\r\nContent-Type: text/css\r\n\r\nbody{}\r\n--B--\r\n",
+        ),
+        (
+            "truncated_header.mhtm",
+            b"From: <Saved by Blink>\r\nSubject: Broken",
+        ),
+        ("deeply_nested.mhtml", nested.as_bytes()),
+    ];
+    for (name, bytes) in cases {
+        let path = scratch.write(name, bytes);
+        let err = extract(&path, DocumentFormat::Html).expect_err(name);
+        assert!(
+            matches!(
+                err,
+                ExtractError::Malformed {
+                    format: DocumentFormat::Html,
+                    ..
+                }
+            ),
+            "{name} produced {err:?}"
+        );
+    }
 }

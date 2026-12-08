@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.1: add MHTML golden and malformed-input tests in `crates/seeky-extract/tests/format_goldens.rs` and `crates/seeky-extract/tests/malformed_inputs.rs` (`SPEC-0008-R1, R2, R4`).
+- **Next:** S3.2: add end-to-end `.mhtml`/`.mhtm` discovery/indexing/search and oversized-skip tests in `crates/seeky-engine/tests/extraction_wiring.rs` (plus `archive.mhtml` fixture), run the full hardware-free green suite, propose `CHANGELOG.md` and `docs/specs/README.md` entries in the PR description, open the PR, and run a final independent diff review.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-extract`
 - **Notes for the next agent:**
@@ -93,7 +93,7 @@ Simply aliasing `mhtml`/`mhtm` to `DocumentFormat::Html` without MIME unwrapping
 
 ### Wave 3 — Golden fixtures, engine wiring, and closeout
 
-- [ ] S3.1 Add MHTML golden and malformed-input tests in `crates/seeky-extract/tests/format_goldens.rs` and `crates/seeky-extract/tests/malformed_inputs.rs` (SPEC-0008-R1, R2, R4), including a Portuguese/English `quoted-printable` + embedded base64 asset fixture.
+- [x] S3.1 Add MHTML golden and malformed-input tests in `crates/seeky-extract/tests/format_goldens.rs` and `crates/seeky-extract/tests/malformed_inputs.rs` (SPEC-0008-R1, R2, R4), including a Portuguese/English `quoted-printable` + embedded base64 asset fixture.
 - [ ] S3.2 Add end-to-end `.mhtml` and `.mhtm` discovery/indexing/search tests in `crates/seeky-engine/tests/extraction_wiring.rs` (plus an oversized-file skip test) and propose the `CHANGELOG.md` `Unreleased` entry.
 
 **Acceptance:** Full hardware-free verification suite (`cargo fmt --check`, `cargo clippy` with and without `hw-tests`, `cargo test --workspace`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`) is green; `.mhtml` and `.mhtm` files are discovered, extracted, indexed, and returned by search end-to-end.
@@ -151,3 +151,4 @@ None.
 - 2026-12-08 — antigravity — extracted shared MIME helpers (`mime.rs`, byte-level QP/base64 + UTF-8/ISO-8859-1/Windows-1252 charset decoding) and wired `mail.rs` through them (`S1.2`; `seeky-extract` tests + workspace `clippy -D warnings` green).
 - 2026-12-08 — antigravity — registered `mhtml` and `mhtm` in `SUPPORTED_EXTENSIONS` (`DocumentFormat::Html`, `FileClass::Document`, 32 MiB cap) with unit test `mhtml_and_mhtm_classify_as_html_with_32mib_cap` (`S2.1`; `seeky-core` + `seeky-extract` + `clippy` green).
 - 2026-12-08 — antigravity — implemented RFC 2557 MHTML/MHTM envelope detection & unwrapping in `html.rs` + RFC 2047 header decoding in `mime.rs` with all 7 unit tests (`S2.2`; 180 unit tests + `seeky-extract` integration suites + workspace `clippy` green).
+- 2026-12-08 — antigravity — added MHTML golden (`mhtml_extracts_structured_blocks_without_mime_noise`) and malformed/truncated tests (`malformed_mhtml_inputs_return_typed_errors_without_panicking`) (`S3.1`; `seeky-extract` + `clippy` green).
