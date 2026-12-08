@@ -5600,7 +5600,12 @@ impl Engine {
         let info = match kind {
             seeky_core::PreviewKind::Text
             | seeky_core::PreviewKind::Markdown
-            | seeky_core::PreviewKind::Html => Some(seeky_core::PreviewInfo { kind, pages: None }),
+            | seeky_core::PreviewKind::Html
+            | seeky_core::PreviewKind::Document
+            | seeky_core::PreviewKind::Spreadsheet
+            | seeky_core::PreviewKind::Presentation => {
+                Some(seeky_core::PreviewInfo { kind, pages: None })
+            }
             seeky_core::PreviewKind::Image => Some(seeky_core::PreviewInfo {
                 kind,
                 pages: Some(1),
@@ -5646,7 +5651,10 @@ impl Engine {
         let rendered = match kind {
             seeky_core::PreviewKind::Text
             | seeky_core::PreviewKind::Markdown
-            | seeky_core::PreviewKind::Html => None,
+            | seeky_core::PreviewKind::Html
+            | seeky_core::PreviewKind::Document
+            | seeky_core::PreviewKind::Spreadsheet
+            | seeky_core::PreviewKind::Presentation => None,
             seeky_core::PreviewKind::Image => {
                 self.inner
                     .preview
@@ -5780,6 +5788,63 @@ impl Engine {
             "preview html resolved"
         );
         Ok(html)
+    }
+
+    /// Read a bounded structured preview for an indexed Office or OpenDocument
+    /// file (`.docx`, `.odt`, `.xlsx`, `.xls`, `.ods`, `.pptx`, `.odp`) without
+    /// logging paths or document content (SPEC-0002-R68, ADR-0089).
+    pub fn preview_office(
+        &self,
+        id: &DocId,
+        sheet_hint: Option<u32>,
+        row_hint: Option<u32>,
+        slide_hint: Option<u32>,
+    ) -> Result<Option<seeky_core::PreviewOffice>> {
+        let started = Instant::now();
+        let Some((path, ext)) = self.verified_document_meta(id)? else {
+            return Ok(None);
+        };
+        let kind = seeky_extract::preview::preview_kind_for_ext(&ext);
+        if !matches!(
+            kind,
+            seeky_core::PreviewKind::Document
+                | seeky_core::PreviewKind::Spreadsheet
+                | seeky_core::PreviewKind::Presentation
+        ) {
+            return Ok(None);
+        }
+        let preview =
+            seeky_extract::preview::read_office_preview(&path, sheet_hint, row_hint, slide_hint);
+        let (truncated, bytes_read) = match preview.as_ref() {
+            Some(
+                seeky_core::PreviewOffice::Document {
+                    truncated,
+                    bytes_read,
+                    ..
+                }
+                | seeky_core::PreviewOffice::Spreadsheet {
+                    truncated,
+                    bytes_read,
+                    ..
+                }
+                | seeky_core::PreviewOffice::Presentation {
+                    truncated,
+                    bytes_read,
+                    ..
+                },
+            ) => (*truncated, *bytes_read),
+            None => (false, 0),
+        };
+        tracing::debug!(
+            target: "seeky::preview",
+            kind = ?kind,
+            available = preview.is_some(),
+            truncated,
+            bytes_read,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "preview office resolved"
+        );
+        Ok(preview)
     }
 
     pub fn shutdown(self) -> Result<()> {

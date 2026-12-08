@@ -1,6 +1,7 @@
 // The preview pane: backend-projected text context around one hit's snippet,
-// collapsible file-details header, mode switch (Page / Text) with PDF/image
-// page viewer and localized fallback (SPEC-0014-R49-R52, R114-R119).
+// collapsible file-details header, mode switch (Page / Rendered / Text) with
+// PDF/image page viewer, Markdown/HTML and structured Office/ODF previews, and
+// localized fallback (SPEC-0014-R49-R52, R114-R123).
 //
 // It renders the pure modules' view models and dispatches intents; it builds
 // no markup from the snippet or context (text is always rendered as text nodes),
@@ -18,13 +19,15 @@ import { cleanPath, basename, parentPath } from "../lib/paths.ts";
 import type { DocumentView } from "../types.ts";
 import { matchTags } from "../search/emissions.ts";
 import { partialReasonKey } from "../search/partial.ts";
-import { previewMode } from "./adapters.ts";
+import { isOfficePreviewMode, previewMode } from "./adapters.ts";
 import { HtmlPreview, type FetchPreviewHtml } from "./HtmlPreview.tsx";
 import { placeLabel } from "./locator.ts";
 import {
   MarkdownPreview,
   type FetchPreviewMarkdown,
 } from "./MarkdownPreview.tsx";
+import { officePreviewHints } from "./office.ts";
+import { OfficePreview, type FetchPreviewOffice } from "./OfficePreview.tsx";
 import {
   clampPage,
   createPreviewPageCache,
@@ -68,6 +71,8 @@ export type PreviewPaneProps = {
   fetchPreviewMarkdown?: FetchPreviewMarkdown;
   /** Typed API wrapper for fetching sanitized + highlighted HTML (SPEC-0002-R67). */
   fetchPreviewHtml?: FetchPreviewHtml;
+  /** Typed API wrapper for fetching structured Office/ODF previews (SPEC-0002-R68). */
+  fetchPreviewOffice?: FetchPreviewOffice;
   onClose: () => void;
   onOpen: () => void;
   onReveal: () => void;
@@ -84,6 +89,7 @@ export function PreviewPane({
   fetchPreviewPageHighlights,
   fetchPreviewMarkdown,
   fetchPreviewHtml,
+  fetchPreviewOffice,
   onClose,
   onOpen,
   onReveal,
@@ -96,7 +102,9 @@ export function PreviewPane({
   const detailsExpanded = expandedKey === hitKey;
 
   const adapterMode = previewMode(hit.ext);
-  const isSourceVisual = adapterMode === "markdown" || adapterMode === "html";
+  const officeMode = isOfficePreviewMode(adapterMode) ? adapterMode : null;
+  const isSourceVisual =
+    adapterMode === "markdown" || adapterMode === "html" || officeMode !== null;
   const supportsVisualMode = adapterMode !== "text";
 
   const [modeChoice, setModeChoice] = useState<{
@@ -143,7 +151,14 @@ export function PreviewPane({
     (previewInfo === null || previewInfo.kind === "html") &&
     visualFailedKey !== hitKey;
 
-  const visualAvailable = pageAvailable || markdownAvailable || htmlAvailable;
+  const officeAvailable =
+    officeMode !== null &&
+    fetchPreviewOffice !== undefined &&
+    (previewInfo === null || previewInfo.kind === officeMode) &&
+    visualFailedKey !== hitKey;
+
+  const visualAvailable =
+    pageAvailable || markdownAvailable || htmlAvailable || officeAvailable;
 
   // Visual-capable hits default to visual mode once supported; explicit user
   // choice overrides between modes without losing hit state.
@@ -181,6 +196,11 @@ export function PreviewPane({
   }, [hitKey]);
 
   const highlightTerms = extractHighlightTerms(hit, snippet);
+  // ADR-0089: sheet/row/slide hints come from the engine's locator only.
+  const officeHints =
+    officeMode === null
+      ? null
+      : officePreviewHints(officeMode, snippet?.locator ?? null);
 
   // R51: the locator the engine supplied always wins; the v1 page field is
   // only a fallback, and neither is derived from an offset.
@@ -455,6 +475,23 @@ export function PreviewPane({
           highlightTerms={highlightTerms}
           onSwitchToText={handleSwitchToText}
           onOpenFile={onOpen}
+          onFailed={handleVisualFailed}
+        />
+      ) : activeMode === "visual" &&
+        officeAvailable &&
+        officeMode !== null &&
+        officeHints !== null &&
+        fetchPreviewOffice !== undefined ? (
+        <OfficePreview
+          docId={hit.doc_id}
+          title={hit.title}
+          mode={officeMode}
+          sheetHint={officeHints.sheetHint}
+          rowHint={officeHints.rowHint}
+          slideHint={officeHints.slideHint}
+          fetchOffice={fetchPreviewOffice}
+          highlightTerms={highlightTerms}
+          onSwitchToText={handleSwitchToText}
           onFailed={handleVisualFailed}
         />
       ) : (

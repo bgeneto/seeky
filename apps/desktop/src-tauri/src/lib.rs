@@ -824,6 +824,7 @@ pub fn run() {
             preview::get_preview_page_highlights,
             preview::get_preview_markdown,
             preview::get_preview_html,
+            preview::get_preview_office,
             open_document,
             open_external_link,
             projections::get_index_status,

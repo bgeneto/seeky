@@ -92,12 +92,27 @@ pub(crate) fn attribute<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
 pub(crate) struct Events<'a> {
     input: &'a str,
     position: usize,
+    preserve_whitespace: bool,
 }
 
 impl<'a> Events<'a> {
-    /// Scan one document.
+    /// Scan one document, dropping whitespace-only text runs.
     pub(crate) fn new(input: &'a str) -> Self {
-        Self { input, position: 0 }
+        Self {
+            input,
+            position: 0,
+            preserve_whitespace: false,
+        }
+    }
+
+    /// Scan one document while keeping whitespace-only text runs intact
+    /// (needed for `xml:space="preserve"` runs in Office/ODF XML).
+    pub(crate) fn new_preserving_whitespace(input: &'a str) -> Self {
+        Self {
+            input,
+            position: 0,
+            preserve_whitespace: true,
+        }
     }
 }
 
@@ -118,7 +133,7 @@ impl<'a> Iterator for Events<'a> {
                 }
                 self.position = end;
                 let text = &self.input[start..end];
-                if text.trim().is_empty() {
+                if !self.preserve_whitespace && text.trim().is_empty() {
                     // Whitespace-only text carries no content in these formats.
                     continue;
                 }

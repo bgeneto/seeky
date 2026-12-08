@@ -13,7 +13,7 @@ use seeky_engine::indexing::{
 };
 use seeky_engine::{
     Engine, EngineConfig, EngineEvents, IndexHealth, IndexProgress, PreviewInfo, PreviewKind,
-    SearchRequest,
+    PreviewOffice, SearchRequest,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -604,6 +604,338 @@ fn preview_markdown_and_html_never_log_paths_terms_or_content() {
         assert!(
             !logged.contains(forbidden),
             "preview logs must not contain {forbidden:?}; got:\n{logged}"
+        );
+    }
+
+    drop(_guard);
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Minimal zero-dependency ZIP archive writer (stored entries) for integration tests.
+fn write_stored_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let name_bytes = name.as_bytes();
+        let offset = out.len() as u32;
+        let checksum = crc32(data);
+        let len = data.len() as u32;
+
+        // Local file header
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&checksum.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central directory header
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&checksum.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+
+    // End of central directory
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+
+    std::fs::write(path, out).expect("write zip");
+}
+
+fn write_test_docx(path: &std::path::Path, body_text: &str) {
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Briefing</w:t></w:r></w:p>
+    <w:p><w:r><w:t>{body_text}</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#
+    );
+    write_stored_zip(
+        path,
+        &[
+            ("[Content_Types].xml", b"<Types/>"),
+            ("word/document.xml", xml.as_bytes()),
+        ],
+    );
+}
+
+fn write_test_odt(path: &std::path::Path, body_text: &str) {
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+  <office:body><office:text>
+    <text:h text:outline-level="1">Relatorio</text:h>
+    <text:p>{body_text}</text:p>
+  </office:text></office:body>
+</office:document-content>"#
+    );
+    write_stored_zip(
+        path,
+        &[
+            ("mimetype", b"application/vnd.oasis.opendocument.text"),
+            ("content.xml", xml.as_bytes()),
+        ],
+    );
+}
+
+fn write_test_xlsx(path: &std::path::Path, sheet_name: &str, cell_text: &str) {
+    let sheet1 = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+  <row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Detail</t></is></c></row>
+  <row r="2"><c r="A2" t="inlineStr"><is><t>Alpha</t></is></c><c r="B2" t="inlineStr"><is><t>{cell_text}</t></is></c></row>
+</sheetData></worksheet>"#
+    );
+    let content_types = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#;
+    let root_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#;
+    let wb_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="{sheet_name}" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#
+    );
+    let wb_rels = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#;
+    write_stored_zip(
+        path,
+        &[
+            ("[Content_Types].xml", content_types),
+            ("_rels/.rels", root_rels),
+            ("xl/workbook.xml", wb_xml.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", wb_rels),
+            ("xl/worksheets/sheet1.xml", sheet1.as_bytes()),
+        ],
+    );
+}
+
+fn write_test_pptx(path: &std::path::Path, slide_text: &str) {
+    let slide1 = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree>
+    <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+      <p:txBody><a:p><a:r><a:t>Strategy</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+    <p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>
+      <p:txBody><a:p><a:r><a:t>{slide_text}</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+  </p:spTree></p:cSld>
+</p:sld>"#
+    );
+    write_stored_zip(
+        path,
+        &[
+            ("[Content_Types].xml", b"<Types/>"),
+            ("ppt/slides/slide1.xml", slide1.as_bytes()),
+        ],
+    );
+}
+
+// SPEC-0002-R64, SPEC-0002-R68
+#[test]
+fn preview_info_classifies_office_and_odf_documents() {
+    let root = temp_dir("office_info");
+    let (engine, docs_dir) = open_lexical_test_engine(&root);
+
+    write_test_docx(
+        &docs_dir.join("memo.docx"),
+        "Unique token officealpha801 inside word document body for preview classification.",
+    );
+    write_test_odt(
+        &docs_dir.join("notes.odt"),
+        "Unique token officebeta802 inside opendocument text body for preview classification.",
+    );
+    write_test_xlsx(
+        &docs_dir.join("budget.xlsx"),
+        "Planilha",
+        "Unique token officegamma803 inside spreadsheet cell for preview classification.",
+    );
+    write_test_pptx(
+        &docs_dir.join("deck.pptx"),
+        "Unique token officedelta804 inside presentation slide for preview classification.",
+    );
+
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+
+    for (token, filename, expected_kind) in [
+        ("officealpha801", "memo.docx", PreviewKind::Document),
+        ("officebeta802", "notes.odt", PreviewKind::Document),
+        ("officegamma803", "budget.xlsx", PreviewKind::Spreadsheet),
+        ("officedelta804", "deck.pptx", PreviewKind::Presentation),
+    ] {
+        let hits = search_query(&engine, token);
+        let hit = hits
+            .iter()
+            .find(|h| h.path.ends_with(filename))
+            .unwrap_or_else(|| panic!("expected hit for {filename}"));
+        assert_eq!(
+            engine.preview_info(&hit.doc_id).expect("preview_info"),
+            Some(PreviewInfo {
+                kind: expected_kind,
+                pages: None,
+            })
+        );
+        assert!(
+            engine
+                .preview_page(&hit.doc_id, 1, 800)
+                .expect("preview_page")
+                .is_none(),
+            "{filename} must not rasterize via preview_page"
+        );
+    }
+
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// SPEC-0002-R68, SPEC-0017
+#[test]
+fn preview_office_never_logs_paths_or_content_and_redacts_debug() {
+    let root = temp_dir("office_privacy");
+    let (engine, docs_dir) = open_lexical_test_engine(&root);
+    let secret_dir = docs_dir.join("secret-office-folder");
+    std::fs::create_dir_all(&secret_dir).expect("secret dir");
+
+    write_test_docx(
+        &secret_dir.join("confidential_board_111.docx"),
+        "ULTRA_SECRET_DOCX_CONTENT_222 prepared for private review.",
+    );
+    write_test_xlsx(
+        &secret_dir.join("confidential_payroll_333.xlsx"),
+        "SECRET_SHEET_NAME_444",
+        "ULTRA_SECRET_XLSX_CELL_555",
+    );
+    write_test_pptx(
+        &secret_dir.join("confidential_deck_666.pptx"),
+        "ULTRA_SECRET_PPTX_SLIDE_777 presented to the private steering committee.",
+    );
+
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+
+    let capture = LogCapture::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let docx_hits = search_query(&engine, "ULTRA_SECRET_DOCX_CONTENT_222");
+    let docx_id = &docx_hits
+        .iter()
+        .find(|h| h.path.ends_with("confidential_board_111.docx"))
+        .expect("docx hit")
+        .doc_id;
+    let docx = engine
+        .preview_office(docx_id, None, None, None)
+        .expect("preview_office docx")
+        .expect("docx Some");
+    assert!(matches!(docx, PreviewOffice::Document { .. }));
+    let docx_dbg = format!("{docx:?}");
+    assert!(!docx_dbg.contains("ULTRA_SECRET_DOCX_CONTENT_222"));
+
+    let xlsx_hits = search_query(&engine, "ULTRA_SECRET_XLSX_CELL_555");
+    let xlsx_id = &xlsx_hits
+        .iter()
+        .find(|h| h.path.ends_with("confidential_payroll_333.xlsx"))
+        .expect("xlsx hit")
+        .doc_id;
+    let xlsx = engine
+        .preview_office(xlsx_id, Some(1), Some(2), None)
+        .expect("preview_office xlsx")
+        .expect("xlsx Some");
+    assert!(matches!(xlsx, PreviewOffice::Spreadsheet { .. }));
+    let xlsx_dbg = format!("{xlsx:?}");
+    assert!(!xlsx_dbg.contains("SECRET_SHEET_NAME_444"));
+    assert!(!xlsx_dbg.contains("ULTRA_SECRET_XLSX_CELL_555"));
+
+    let pptx_hits = search_query(&engine, "ULTRA_SECRET_PPTX_SLIDE_777");
+    let pptx_id = &pptx_hits
+        .iter()
+        .find(|h| h.path.ends_with("confidential_deck_666.pptx"))
+        .expect("pptx hit")
+        .doc_id;
+    let pptx = engine
+        .preview_office(pptx_id, None, None, Some(1))
+        .expect("preview_office pptx")
+        .expect("pptx Some");
+    assert!(matches!(pptx, PreviewOffice::Presentation { .. }));
+    let pptx_dbg = format!("{pptx:?}");
+    assert!(!pptx_dbg.contains("ULTRA_SECRET_PPTX_SLIDE_777"));
+
+    let logged = capture.0.lock().expect("logs").join("\n");
+    for forbidden in [
+        "secret-office-folder",
+        "confidential_board_111",
+        "confidential_payroll_333",
+        "confidential_deck_666",
+        "ULTRA_SECRET_DOCX_CONTENT_222",
+        "SECRET_SHEET_NAME_444",
+        "ULTRA_SECRET_XLSX_CELL_555",
+        "ULTRA_SECRET_PPTX_SLIDE_777",
+    ] {
+        assert!(
+            !logged.contains(forbidden),
+            "preview_office logs must not contain {forbidden:?}; got:\n{logged}"
         );
     }
 

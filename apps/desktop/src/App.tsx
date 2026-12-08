@@ -1076,6 +1076,7 @@ function App({ api }: { api: DesktopApi }) {
                 fetchPreviewPageHighlights={api.getPreviewPageHighlights}
                 fetchPreviewMarkdown={api.getPreviewMarkdown}
                 fetchPreviewHtml={api.getPreviewHtml}
+                fetchPreviewOffice={api.getPreviewOffice}
                 onClose={closePreview}
                 onOpen={() => void openPreviewDocument()}
                 onReveal={() => void revealPreviewDocument()}
