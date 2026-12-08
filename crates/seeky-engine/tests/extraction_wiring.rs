@@ -630,3 +630,116 @@ fn passages_preserve_extracted_locators_through_search_emissions() -> common::Te
     engine.shutdown()?;
     Ok(())
 }
+
+// SPEC-0008 Appendix A/B v0.19, SPEC-0007-R15: `.mhtml` and `.mhtm` web
+// archives are discovered, unwrapped cleanly without leaking MIME headers or
+// base64 assets, indexed, and returned by search.
+#[test]
+fn mhtml_and_mhtm_index_and_search_without_mime_noise() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-mhtml")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let source = fixtures_dir().join("archive.mhtml");
+    std::fs::copy(&source, corpus.join("archive.mhtml"))?;
+    std::fs::copy(&source, corpus.join("legacy.mhtm"))?;
+
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let summary = engine.index_path(&corpus)?;
+    assert_eq!(
+        summary.files, 2,
+        "both mhtml and mhtm must index: {summary:?}"
+    );
+
+    for query in ["mhtmlmarmot", "Renovação"] {
+        let response = engine.search(&SearchRequest {
+            query: query.to_string(),
+            limit: Some(10),
+        })?;
+        assert!(
+            response
+                .hits
+                .iter()
+                .any(|hit| hit.path.ends_with("archive.mhtml")),
+            "archive.mhtml missing for {query}: {response:?}"
+        );
+        assert!(
+            response
+                .hits
+                .iter()
+                .any(|hit| hit.path.ends_with("legacy.mhtm")),
+            "legacy.mhtm missing for {query}: {response:?}"
+        );
+    }
+
+    for noise in [
+        "Blink",
+        "SeekyWiringBoundary",
+        "YmFzZTY0bm9pc2Vhc3NldHRva2VuAAAA",
+    ] {
+        let response = engine.search(&SearchRequest {
+            query: noise.to_string(),
+            limit: Some(10),
+        })?;
+        assert!(
+            response.hits.is_empty(),
+            "MIME/base64 noise {noise} must not be indexed: {response:?}"
+        );
+    }
+
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0008-R26, SPEC-0008 Appendix A v0.19: `.mhtml` files over the 32 MiB
+// `Html` input cap are skipped with `TooLarge` while keeping a filename entry.
+#[test]
+fn oversized_mhtml_is_skipped_as_too_large_and_keeps_filename_entry() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-mhtml-oversized")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let oversized_path = corpus.join("giant_capture.mhtml");
+    let file = std::fs::File::create(&oversized_path)?;
+    file.set_len(33 * 1024 * 1024)?;
+    drop(file);
+    std::fs::copy(
+        fixtures_dir().join("archive.mhtml"),
+        corpus.join("archive.mhtml"),
+    )?;
+
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let _summary = engine.index_path(&corpus)?;
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    let root = snapshot
+        .list_roots()?
+        .into_iter()
+        .next()
+        .ok_or("root row")?;
+    let absolute = std::fs::canonicalize(&oversized_path)?;
+    let file_id = snapshot
+        .file_ids_under_path(&root.id, &absolute)?
+        .first()
+        .copied()
+        .ok_or("oversized mhtml kept its file row")?;
+    let title = snapshot
+        .hydrate_files(&[file_id])?
+        .units
+        .first()
+        .ok_or("hydrated oversized mhtml")?
+        .title
+        .clone();
+    assert!(!title.is_empty(), "oversized mhtml keeps filename entry");
+    assert!(
+        snapshot.passages_for_file(file_id)?.is_empty(),
+        "oversized mhtml must produce no passages"
+    );
+    let job = snapshot
+        .job_row(&root.id, "giant_capture.mhtml", Lane::Fast, GenerationId(0))?
+        .ok_or("skipped mhtml job row")?;
+    assert_eq!(job.state, seeky_core::JobState::Skipped);
+    assert_eq!(job.last_error, Some(seeky_core::JobErrorKind::TooLarge));
+    store.shutdown()?;
+    Ok(())
+}

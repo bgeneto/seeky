@@ -6,6 +6,7 @@ pub(crate) mod html;
 pub(crate) mod image;
 pub(crate) mod mail;
 pub(crate) mod markdown;
+pub(crate) mod mime;
 pub(crate) mod office;
 pub(crate) mod pdf;
 pub(crate) mod rtf;

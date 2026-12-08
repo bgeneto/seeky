@@ -376,6 +376,79 @@ fn text_family_golden() {
     assert!(found.contains(&BlockKind::ListItem));
 }
 
+// SPEC-0008-R1, SPEC-0008-R2: MHTML extracts structured HTML blocks
+// (Portuguese/English quoted-printable + embedded base64 assets skipped) with
+// monotonic spans, Line locators, and zero MIME or base64 leakage.
+#[test]
+fn mhtml_extracts_structured_blocks_without_mime_noise() {
+    let scratch = Scratch::new("mhtml");
+    let mhtml = concat!(
+        "From: <Saved by Blink>\r\n",
+        "Snapshot-Content-Location: https://example.invalid/contrato\r\n",
+        "Subject: Contrato de Renova=C3=A7=C3=A3o\r\n",
+        "Date: Tue, 8 Dec 2026 04:00:00 -0000\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: multipart/related; type=\"text/html\"; boundary=\"----=_MhtmlGolden\"\r\n",
+        "\r\n",
+        "------=_MhtmlGolden\r\n",
+        "Content-Type: text/html; charset=\"utf-8\"\r\n",
+        "Content-Transfer-Encoding: quoted-printable\r\n",
+        "\r\n",
+        "<html><head><title>Renova=C3=A7=C3=A3o &amp; Terms</title></head><body>\r\n",
+        "<h2>Cl=C3=A1usula de Vig=C3=AAncia</h2>\r\n",
+        "<p>O contrato renova automaticamente. Automatic renewal applies =\r\nannually.</p>\r\n",
+        "<ul><li>Prazo de trinta dias</li><li>Thirty days notice</li></ul>\r\n",
+        "<table><tr><td>Pre=C3=A7o</td><td>1200</td></tr></table>\r\n",
+        "</body></html>\r\n",
+        "------=_MhtmlGolden\r\n",
+        "Content-Type: text/css\r\n",
+        "Content-Transfer-Encoding: quoted-printable\r\n",
+        "\r\n",
+        "body { font-family: sans-serif; }\r\n",
+        "------=_MhtmlGolden\r\n",
+        "Content-Type: image/png\r\n",
+        "Content-Transfer-Encoding: base64\r\n",
+        "\r\n",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk\r\n",
+        "------=_MhtmlGolden--\r\n",
+    );
+    let path = scratch.write("archive.mhtml", mhtml.as_bytes());
+    let document = extract(&path, DocumentFormat::Html);
+    assert_spans(&document);
+    let found = kinds(&document);
+    assert_eq!(found[0], BlockKind::Title);
+    assert_eq!(found[1], BlockKind::Heading { level: 2 });
+    assert!(found.contains(&BlockKind::Paragraph));
+    assert!(found.contains(&BlockKind::ListItem));
+    assert!(found.contains(&BlockKind::TableCell));
+    for block in &document.blocks {
+        assert!(matches!(block.locator, Some(Locator::Line { .. })));
+    }
+    assert!(document.text.contains("Renovação & Terms"));
+    assert!(document.text.contains("Cláusula de Vigência"));
+    assert!(
+        document
+            .text
+            .contains("O contrato renova automaticamente. Automatic renewal applies annually.")
+    );
+    assert!(document.text.contains("Prazo de trinta dias"));
+    assert!(document.text.contains("Preço"));
+    for noise in [
+        "Saved by Blink",
+        "Snapshot-Content-Location",
+        "MhtmlGolden",
+        "sans-serif",
+        "iVBORw0KGgo",
+        "=C3=A7",
+    ] {
+        assert!(
+            !document.text.contains(noise),
+            "leaked {noise} into {:?}",
+            document.text
+        );
+    }
+}
+
 // SPEC-0008-R2: CSV yields one TableCell per field, with a line locator.
 #[test]
 fn csv_golden() {

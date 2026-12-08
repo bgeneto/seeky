@@ -1,0 +1,17 @@
+From: <Saved by Blink>
+Snapshot-Content-Location: https://example.invalid/mhtml-wiring
+Subject: Renova=C3=A7=C3=A3o MHTML
+MIME-Version: 1.0
+Content-Type: multipart/related; type="text/html"; boundary="----=_SeekyWiringBoundary"
+
+------=_SeekyWiringBoundary
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<html><head><title>mhtmlmarmot archive</title></head><body><h1>Renova=C3=A7=C3=A3o</h1><p>Annual maintenance budget approved for twelve months with mhtmlmarmot indexing.</p></body></html>
+------=_SeekyWiringBoundary
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+
+YmFzZTY0bm9pc2Vhc3NldHRva2VuAAAA
+------=_SeekyWiringBoundary--
