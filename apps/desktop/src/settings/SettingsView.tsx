@@ -171,7 +171,9 @@ export function SettingsView({
           initialSection={destination.section}
         />
       )}
-      {destination.page === "about" && <AboutView state={state} />}
+      {destination.page === "about" && (
+        <AboutView controller={controller} state={state} />
+      )}
     </div>
   );
 }

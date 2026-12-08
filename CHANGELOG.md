@@ -30,6 +30,7 @@ lines, the oldest released versions move to
 
 ### Changed
 
+- **Redesigned Settings About page**: added Seeky branding, tagline, app description, copy-version button, project metadata (author Bernhard Enders / `@bgeneto`, MIT license, repository, website), and allowlisted resource links (GitHub, Website, Releases, Documentation, Issues) opened via a narrow `open_external_link` shell command, with full `en`/`pt` localization and light/dark theme support.
 - **HTML preview offline fidelity & privacy notice** (`SPEC-0002-R67` v0.17, `SPEC-0014-R121` v0.28, [plan](docs/plans/2026-12-08-html-preview-local-assets-and-notice/plan.md)): HTML visual preview now safely inlines bounded sibling local `.css` stylesheets and local raster images strictly within the HTML file's directory (zero network, no `..`/symlink escape, never SVG), adds a low-specificity system typographic fallback, and displays a subtle localized notice with a one-click **Open** button when external CDN scripts or stylesheets were omitted for privacy.
 - Query-term highlights now use a marker-yellow `mark`/`onMark` pair in both
   themes (11–14.6:1 text contrast) instead of a blue tint, so a match reads

@@ -5,6 +5,7 @@
 // the one GPU-tier offer of this app session. The view only dispatches
 // intents and renders this state.
 import type {
+  ExternalLinkId,
   HistoryApi,
   ProviderPolicyName,
   SettingsApi,
@@ -123,6 +124,8 @@ export type SettingsState = {
   autostart: AutostartStatus | null;
   autostartBusy: boolean;
   autostartError: MessageKey | null;
+  /** A failed About external link open. */
+  externalLinkError: MessageKey | null;
 };
 
 export interface SettingsController {
@@ -155,6 +158,8 @@ export interface SettingsController {
   setAutostart(enabled: boolean): Promise<void>;
   /** SPEC-0017-R15: reveal the log folder. */
   openLogsFolder(): Promise<void>;
+  /** Open an allowlisted project link in the user's default browser. */
+  openExternalLink(link: ExternalLinkId): Promise<void>;
   /**
    * SPEC-0017-R15: read the diagnostics text and hand it to `write` (the
    * view passes the clipboard). Nothing is sent anywhere.
@@ -246,6 +251,7 @@ export function initialSettingsState(): SettingsState {
     autostart: null,
     autostartBusy: false,
     autostartError: null,
+    externalLinkError: null,
   };
 }
 
@@ -1138,6 +1144,20 @@ export function createSettingsController(
     await readDiagnostics();
   }
 
+  async function openExternalLink(link: ExternalLinkId) {
+    if (stopped || !api.openExternalLink) return;
+    if (state.externalLinkError !== null) {
+      publish({ ...state, externalLinkError: null });
+    }
+    try {
+      await api.openExternalLink(link);
+    } catch {
+      if (!stopped) {
+        publish({ ...state, externalLinkError: "errors.settings.openLink" });
+      }
+    }
+  }
+
   function stop() {
     if (stopped) return;
     stopped = true;
@@ -1169,6 +1189,7 @@ export function createSettingsController(
     setGlobalShortcut,
     setAutostart,
     openLogsFolder,
+    openExternalLink,
     copyDiagnostics,
     requestDisableSearchHistory,
     cancelDisableSearchHistory,

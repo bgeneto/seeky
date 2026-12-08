@@ -18,7 +18,14 @@ export type IconName =
   | "chevronDown"
   | "chevronUp"
   | "chevronLeft"
-  | "chevronRight";
+  | "chevronRight"
+  | "shield"
+  | "globe"
+  | "code"
+  | "tag"
+  | "bookOpen"
+  | "alertCircle"
+  | "check";
 
 const PATHS: Record<IconName, string> = {
   search: "M11 19a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm10 2-4.35-4.35",
@@ -45,6 +52,15 @@ const PATHS: Record<IconName, string> = {
   chevronUp: "m18 15-6-6-6 6",
   chevronLeft: "m15 18-6-6 6-6",
   chevronRight: "m9 18 6-6-6-6",
+  shield: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z",
+  globe:
+    "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z",
+  code: "m16 18 6-6-6-6M8 6l-6 6 6 6",
+  tag: "M12 2H2v10l9.29 9.29a1 1 0 0 0 1.41 0l6.59-6.59a1 1 0 0 0 0-1.41L12 2ZM7 7h.01",
+  bookOpen:
+    "M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2V3ZM22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7V3Z",
+  alertCircle: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM12 8v4M12 16h.01",
+  check: "M20 6 9 17l-5-5",
 };
 
 export function Icon({ name }: { name: IconName }) {

@@ -748,12 +748,52 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
     await selectPage(en["settings.about.title"]);
     assert.ok(screen.getByRole("heading", { name: "About" }));
     assert.ok(screen.getByText(/^Seeky \d+\.\d+\.\d+/));
+    assert.ok(screen.getByText("Bernhard Enders"));
+    assert.ok(screen.getByText(en["settings.about.description"]));
 
     resetDom();
     await mountSettings("pt");
     await selectPage(pt["settings.about.title"]);
     assert.ok(screen.getByRole("heading", { name: "Sobre" }));
     assert.ok(screen.getByText(/^Seeky \d+\.\d+\.\d+/));
+    assert.ok(screen.getByText("Bernhard Enders"));
+    assert.ok(screen.getByText(pt["settings.about.description"]));
+  });
+
+  test("about_section_opens_allowlisted_project_links_via_shell_command", async () => {
+    const { fake } = await mountSettings("en");
+    await selectPage(en["settings.about.title"]);
+    const user = userEvent.setup();
+
+    await user.click(
+      screen.getByRole("button", { name: en["settings.about.links.github"] }),
+    );
+    await user.click(screen.getByRole("button", { name: "@bgeneto" }));
+    await user.click(
+      screen.getByRole("button", { name: en["settings.about.links.issues"] }),
+    );
+
+    const linkCalls = fake.invocations.filter(
+      (call) => call.command === "open_external_link",
+    );
+    assert.deepEqual(
+      linkCalls.map((call) => call.args),
+      [{ link: "repository" }, { link: "author" }, { link: "issues" }],
+    );
+  });
+
+  test("about_section_reports_inline_error_when_opening_link_fails", async () => {
+    const { fake } = await mountSettings("en");
+    fake.failNext("open_external_link", new Error("opener failed"));
+    await selectPage(en["settings.about.title"]);
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: en["settings.about.links.github"] }),
+      );
+    await settle();
+    const alert = screen.getByRole("alert");
+    assert.equal(alert.textContent, en["errors.settings.openLink"]);
   });
 
   test("no_telemetry_or_analytics_control_exists", async () => {

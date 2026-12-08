@@ -499,6 +499,42 @@ async fn open_document(state: State<'_, Engine>, id: String) -> Result<(), Strin
     .await
 }
 
+/// Fixed project links the About page may ask the shell to open in the user's
+/// default browser. The webview passes an enum tag rather than a URL so no
+/// arbitrary destination can cross the IPC boundary (ADR-0006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ExternalLink {
+    Repository,
+    Website,
+    Releases,
+    Issues,
+    Documentation,
+    License,
+    Author,
+}
+
+fn external_link_url(link: ExternalLink) -> &'static str {
+    match link {
+        ExternalLink::Repository => "https://github.com/bgeneto/seeky",
+        ExternalLink::Website => "https://bgeneto.github.io/seeky/",
+        ExternalLink::Releases => "https://github.com/bgeneto/seeky/releases",
+        ExternalLink::Issues => "https://github.com/bgeneto/seeky/issues",
+        ExternalLink::Documentation => "https://github.com/bgeneto/seeky/tree/main/docs",
+        ExternalLink::License => "https://github.com/bgeneto/seeky/blob/main/LICENSE",
+        ExternalLink::Author => "https://github.com/bgeneto",
+    }
+}
+
+#[tauri::command]
+async fn open_external_link(link: ExternalLink) -> Result<(), String> {
+    let url = external_link_url(link);
+    run_blocking("open_external_link", move || {
+        tauri_plugin_opener::open_url(url, None::<&str>).map_err(|error| error.to_string())
+    })
+    .await
+}
+
 /// SPEC-0014-R13: the main window starts hidden and the frontend shows it
 /// once the theme is applied. If the frontend never gets that far (for
 /// example its bundle fails to load), the shell shows it after this delay
@@ -789,6 +825,7 @@ pub fn run() {
             preview::get_preview_markdown,
             preview::get_preview_html,
             open_document,
+            open_external_link,
             projections::get_index_status,
             projections::set_index_mode,
             projections::reindex,
@@ -1049,6 +1086,7 @@ mod tests {
             "get_autostart",
             "set_autostart",
             "get_started_hidden",
+            "open_external_link",
         ] {
             // A command is registered when the handler list names it, either
             // through a projection module or from this file.
@@ -1086,5 +1124,32 @@ mod tests {
             .expect("dialog plugin is registered");
         assert!(single_instance < opener);
         assert!(single_instance < dialog);
+    }
+
+    #[test]
+    fn external_links_resolve_only_allowlisted_project_urls() {
+        let cases = [
+            ("\"repository\"", "https://github.com/bgeneto/seeky"),
+            ("\"website\"", "https://bgeneto.github.io/seeky/"),
+            ("\"releases\"", "https://github.com/bgeneto/seeky/releases"),
+            ("\"issues\"", "https://github.com/bgeneto/seeky/issues"),
+            (
+                "\"documentation\"",
+                "https://github.com/bgeneto/seeky/tree/main/docs",
+            ),
+            (
+                "\"license\"",
+                "https://github.com/bgeneto/seeky/blob/main/LICENSE",
+            ),
+            ("\"author\"", "https://github.com/bgeneto"),
+        ];
+        for (raw, expected) in cases {
+            let link: ExternalLink = serde_json::from_str(raw).expect("valid external link id");
+            let url = external_link_url(link);
+            assert!(url.starts_with("https://"), "must be https: {url}");
+            assert_eq!(url, expected);
+        }
+        assert!(serde_json::from_str::<ExternalLink>("\"https://evil.example\"").is_err());
+        assert!(serde_json::from_str::<ExternalLink>("\"file:///etc/passwd\"").is_err());
     }
 }

@@ -101,6 +101,7 @@ export const COMMANDS = {
   getPreviewHtml: "get_preview_html",
   probeBackend: "probe_backend",
   openDocument: "open_document",
+  openExternalLink: "open_external_link",
   revealDocument: "reveal_document",
   copyDocumentFile: "copy_document_file",
   // SPEC-0014 §4.18 / R88: the OS icon for a file type, by extension only.
@@ -207,6 +208,19 @@ export interface SearchApi {
 
 /** `auto`, `cpu`, or `webgpu` (SPEC-0012-R12). Other names are not this command. */
 export type ProviderPolicyName = "auto" | "cpu" | "webgpu";
+
+/**
+ * Fixed project links the About page may open in the user's browser through the
+ * narrow `open_external_link` shell command (ADR-0006).
+ */
+export type ExternalLinkId =
+  | "repository"
+  | "website"
+  | "releases"
+  | "issues"
+  | "documentation"
+  | "license"
+  | "author";
 
 /**
  * One recorded search as `list_search_history` returns it (SPEC-0002 §11.4.2,
@@ -323,6 +337,8 @@ export interface SettingsApi {
   getDiagnosticsText?(): Promise<string>;
   /** SPEC-0017-R15: reveal the log folder; never opens a file. */
   openLogsFolder?(): Promise<void>;
+  /** Open one allowlisted project URL in the user's default browser. */
+  openExternalLink?(link: ExternalLinkId): Promise<void>;
   /** SPEC-0017-R6: whether "Detailed logging" is on for this run. */
   getDetailedLogging?(): Promise<boolean>;
   /** SPEC-0017-R6: turn "Detailed logging" on or off for this run only. */
@@ -635,6 +651,9 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     },
     async openLogsFolder() {
       await transport.invoke<void>(COMMANDS.openLogsFolder);
+    },
+    async openExternalLink(link) {
+      await transport.invoke<void>(COMMANDS.openExternalLink, { link });
     },
     async getDetailedLogging() {
       const value = await transport.invoke<unknown>(
