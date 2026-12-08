@@ -1,6 +1,6 @@
 # Structured visual preview for Office and ODF documents (`.docx`, `.xlsx`/`.xls`, `.pptx`, `.odt`/`.ods`/`.odp`)
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** claude-opus-5-5
 - **Approved:** maintainer, 2026-12-08
 - **Updated:** 2026-12-08
@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S5.1 — mark SPEC-0002-R68 and SPEC-0014-R123 Implemented (with the spec changelogs and index rows), add the `CHANGELOG.md` entry, queue the manual theme/locale check in `maintainer-queue.md`, close the plan, run the full §5 suite, and open the PR.
+- **Next:** none — all waves (`S1.1`–`S5.1`) are implemented, committed, and verified green (full AGENTS.md §5 suite). The branch lands by PR against `main`; only the manual theme/locale check waits in `maintainer-queue.md`.
 - **Work in progress:** none
-- **Verify before continuing:** `cd apps/desktop && npm run test:unit` (589 green) and `cargo test -p seeky-engine --test preview_api`
+- **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-08-structured-office-and-odf-preview`
 - **Notes for the next agent:** Front 1 (`plan/ods-and-odp-extraction`) runs in parallel and owns `DocumentFormat`, `SUPPORTED_EXTENSIONS`, `detect.rs`, `formats/odf.rs`, and `SPEC-0008`. Do not touch those files; dispatch preview extraction strictly by lowercase file extension (`docx`, `odt`, `xlsx`, `xls`, `ods`, `pptx`, `odp`).
 
 ## Context and goal
@@ -72,7 +72,7 @@ Changes to binding documents: amends ADR-0084 decision 5 via [ADR-0089](../../ad
 
 ### Wave 5 — Closeout, Full Green Suite, and PR
 
-- [ ] S5.1 Mark SPEC-0002-R68 and SPEC-0014-R123 Implemented, update `CHANGELOG.md` and `maintainer-queue.md`, close plan, verify full §5 green suite, and open PR
+- [x] S5.1 Mark SPEC-0002-R68 and SPEC-0014-R123 Implemented, update `CHANGELOG.md` and `maintainer-queue.md`, close plan, verify full §5 green suite, and open PR
 
 **Acceptance:** All §5 Rust, Python, and desktop checks pass; manual theme/locale check queued in `docs/plans/maintainer-queue.md`; PR opened against `main`.
 **Tests:** Full AGENTS.md §5 suite.
@@ -126,3 +126,4 @@ Changes to binding documents: amends ADR-0084 decision 5 via [ADR-0089](../../ad
 - 2026-12-08 — claude-opus-5-5 — resumed by claude-opus-5-5 at S3.1 (maintainer-authorized takeover from antigravity without the 24 h stale window). `plan_status` showed S3.1 ticked with no commit: the S3.1 work sat uncommitted in the worktree and was not green — `preview_office_never_logs_paths_or_content_and_redacts_debug` failed because its one-line PPTX fixture produced no indexed passage, so the search never returned the deck.
 - 2026-12-08 — antigravity, claude-opus-5-5 — S3.1 wired `Engine::preview_office` and the narrow `get_preview_office` Tauri command (registered in `generate_handler!`), with engine classification/privacy integration tests; the PPTX privacy fixture now carries a realistic sentence so it is indexed and searched. `cargo test -p seeky-engine --test preview_api` (8/8) and `cargo test -p seeky-desktop --lib preview::tests` (2/2) green.
 - 2026-12-08 — claude-opus-5-5 — S4.1 added `PreviewKind` office variants and `PreviewOffice` types, `DesktopApi.getPreviewOffice` (id plus primitive hints), adapter modes `document`/`spreadsheet`/`presentation`, the pure `preview/office.ts` helpers (D2, D3), the pure-React `OfficePreview.tsx` (headings, bold/italic/code runs, nested lists, tables, raster-only images; sheet tabs with arrow-key navigation, sticky grid header and row-number column, matched-row emphasis; cover thumbnail, slide cards, bullets, tables, collapsible notes that open on a match; folded `<mark className="snippet-hit">`, auto-scroll, truncation notice with a Text switch, fallback to Text), `PreviewPane`/`App` wiring with the Rendered/Text switch, theme-token CSS, 12 `en`/`pt` strings, and tests (`preview-office.test.ts`, the adapter test, the api-boundary wrapper/inventory tests). Desktop checks green: Prettier, build, theme, i18n, 589/589 unit tests; production gzip +3,556 B over the branch before S4.1 (+25,465 B over the R119 baseline, budget 51,200 B).
+- 2026-12-08 — claude-opus-5-5 — S5.1 marked SPEC-0002-R68 and SPEC-0014-R123 `Implemented` (spec headers and `docs/specs/README.md` rows), added the `CHANGELOG.md` entry, queued the light/dark × en/pt manual check in `maintainer-queue.md`, and closed the plan (`Status: done`). Full §5 suite green on the final tree (fmt, clippy with and without `hw-tests`, `cargo test --workspace`, `cargo deny`, spec-tests, plan checks, Python unit tests, Prettier, build, theme, i18n, frontend unit tests).
