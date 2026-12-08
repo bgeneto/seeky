@@ -1,0 +1,220 @@
+# Verified cross-language dev set (`sdc-xlang-dev-v1`)
+
+- **Status:** draft
+- **Owner:** claude-opus-5-5
+- **Approved:**
+- **Updated:** 2026-12-08
+- **Branch:** `plan/sdc-xlang-dev-set`
+- **Records:** none (a new dev-only judgment set under SPEC-0004 and ADR-0026/0028; no default, rule, or contract changes)
+
+## Current state
+
+- **Next:** S1.1: write the seeded target-selection script and commit the target list.
+- **Work in progress:** none.
+- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
+- **Notes for the next agent:**
+  - The reviewer models are not named yet (open question Q1). Waves 1 and 2 do not need them. Wave 3 is blocked until Q1 is answered.
+  - Never open or score anything on the `test` split of any set.
+
+## Context and goal
+
+Fused retrieval loses to dense alone on `cross_language` queries in every set that has them ([`2026-12-08-fusion-followups-diagnosis`](../../benchmarks/results/2026-12-08-fusion-followups-diagnosis/report.md) §4):
+
+| Set (dev) | `cross_language` queries | Fused nDCG@10 | Dense only |
+|---|---:|---:|---:|
+| `sdc-v3` | 13 | 27.44 | 48.67 |
+| `sdc-context-dev-v1` | 16 | 73.92 | 79.85 |
+| `sdc-smoke-v1` | 5 | 34.72 | 55.77 |
+
+- **Mechanism.** The lexical channel returns only documents in the query's language. None of them is relevant, and fusion ranks them above the dense hits.
+- **Global fix already rejected.** ADR-0083 rejected a lower lexical weight for every `Conceptual` query.
+- **No cheap per-query gate found yet.** Two offline gates were tried on these 34 queries, and both flag too many monolingual queries:
+
+  | Gate | Cross-language queries flagged | Other queries flagged |
+  |---|---:|---:|
+  | Zero lexical/dense top-10 overlap | 6 / 34 | 80 / 222 |
+  | Different dominant language in the two top-10s | 15 / 34 | 31 / 222 |
+
+- **Why the existing sets cannot settle it.** 34 queries spread over three sets give confidence intervals too wide to choose or reject a gate. The `sdc-v3` dev split cannot grow without changing a frozen set, and its `test` split is off-limits.
+
+**Goal:** a frozen, model-verified, dev-only judgment set, `sdc-xlang-dev-v1`, over `sdc-s`.
+
+- At least 120 verified `cross_language` queries, at least 50 per direction (pt-BR → en-US and en-US → pt-BR).
+- Split into two seeded halves: one to choose a remedy on, one to confirm it.
+- A baseline report of the lexical, dense, and fused runs on it.
+
+The remedy itself is a later plan.
+
+## Scope and non-scope
+
+- **In scope:**
+  - Target selection, query drafting, and target judgments.
+  - Depth-20 pooling over three systems, pool judgment drafting, independent review, and adjudication.
+  - Freezing the set, the two halves, and a baseline report.
+- **Not in scope:**
+  - Any change to ranking, fusion, or the engine.
+  - A `test` split for this set: it can be added by a later plan once a remedy exists.
+  - Spanish, French, German, or non-Latin cross-language pairs: SPEC-0004 defines the category as pt ↔ en.
+  - Changes to `sdc-v3`, `sdc-smoke-v1`, or `sdc-context-dev-v1`.
+
+## Approach and rejected alternatives
+
+**Corpus.**
+
+- `sdc-s` holds about 3,060 en-US and 2,980 pt-BR documents.
+- No source item has a variant in a second language, so there are no parallel translations to leak an answer across languages.
+- The set lists `sdc-s`'s manifest hash as its compatible corpus hash, like `sdc-v3`.
+- `seeky-bench eval --corpus sdc-s --judgment-set sdc-xlang-dev-v1` selects it, so no `seeky-bench` change is needed.
+
+**Who does what** (ADR-0026 and ADR-0028; the corpus is synthetic and public):
+
+| Role | Identity | Records |
+|---|---|---|
+| Query and target-judgment drafter | `llm:claude-opus-5-5@claude-opus-5-5`, following [`query-drafting-brief.md`](../../benchmarks/query-drafting-brief.md) v1 | queries, target document and passage judgments |
+| Pool-judgment drafter (model A) | a local model, pinned by weight hash (Q1) | judgments of pooled pairs not judged at drafting, via `pool_drafter draft` with [`pool-judgment-brief.md`](../../benchmarks/pool-judgment-brief.md) |
+| Reviewer (model B) | a second local model from another family (Q1) | every record, via `pool_drafter review` with [`judgment-review-prompt.md`](../../benchmarks/judgment-review-prompt.md) v1 |
+| Adjudicator | the reviewer that is not the record's drafter | disputes between B and A (Claude adjudicates) or B and Claude (model A adjudicates) |
+
+- No model verifies or adjudicates its own draft (ADR-0026 decisions 2 and 3).
+- The local models reach `pool_drafter` through an OpenAI-compatible endpoint (llama.cpp server, LM Studio, or Ollama `/v1`).
+- They are development tooling only. Nothing they produce ships (ADR-0021).
+
+**Drafting rules beyond the brief.**
+
+- **Target selection.** A seeded script picks target documents, stratified by direction and source set. It excludes documents that are targets of existing `sdc-v3`, `sdc-smoke-v1`, or `sdc-context-dev-v1` queries.
+  - 160 targets in total: 80 per direction, to absorb a 20–30 % rejection rate.
+- **Absence check.** The category requires every relevant document to be in the other language. For each query, the drafter searches the query-language documents of `sdc-s` for the intent's key concepts (a BM25 run and a term search over `corpus.jsonl`) and records the check in the query's draft notes.
+  - If a query-language document answers the intent, the query is redrafted or dropped.
+- **Wording.** A query is natural in its own language. It shares no 5-token verbatim span with its target, which is the `qrels-drafter` copy guard applied to the translation.
+- **Re-check at assembly.** After review, any query with a relevant query-language document graded ≥ 1 is excluded from the set. Its reason goes in `excluded_queries`, as in `sdc-v3`.
+
+**Pooling.** Depth-20 runs on `sdc-s` dev with three systems; per SPEC-0004 §5.6, the pool is their union:
+
+- lexical only;
+- dense only;
+- fused, with the shipped configuration (ADR-0086).
+
+**Halves.** After freezing, a seeded split (`sdc-xlang-dev-v1-halves-v1`), stratified by direction, assigns each query to `tune` or `confirm`. The split is committed as `halves.json` next to the set. A later plan chooses its remedy on `tune` only and reports `confirm` once.
+
+**Rejected alternatives:**
+
+| Alternative | Why not |
+|---|---|
+| Add the queries to `sdc-v3` dev | Changes a frozen set that ADR-0083 to ADR-0086 report on |
+| Score the `sdc-v3` test cross-language queries | Tuning on `test` is forbidden (AGENTS.md §7) |
+| Let Claude draft and judge the whole pool in session | About 5,000 to 6,000 pairs: slow and costly in session. A local drafter is cheaper, and Claude stays independent to adjudicate model A's records |
+| Use Qwen3-0.6B (the `qrels-drafter` default) as model A or B | It failed 10 of 15 semantic and cross-language drafts in the `sdc-smoke-v1` review (ADR-0028 context) |
+| Build parallel pt/en documents so each query has a known counterpart | Changes the corpus generator and the `sdc-s` hash every set depends on |
+
+## Waves
+
+### Wave 1 — Targets and drafted queries
+
+- [ ] S1.1 Write the seeded target-selection script and commit its output.
+  - The script goes in the plan folder, `select_targets.py`.
+  - The output is `targets.jsonl`: 160 targets, 80 per direction.
+- [ ] S1.2 Draft pt-BR → en-US queries 1–40 with target judgments and absence checks.
+- [ ] S1.3 Draft pt-BR → en-US queries 41–80.
+- [ ] S1.4 Draft en-US → pt-BR queries 1–40.
+- [ ] S1.5 Draft en-US → pt-BR queries 41–80.
+- [ ] S1.6 Validate the draft and commit its audit.
+  - Run `sdc_generator judgments validate` on `bench/qrels/sdc/drafts/sdc-xlang-dev-v1/`.
+  - Run the `qrels-drafter` language and copy audit.
+
+Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang-dev-v1/`. Every record carries:
+
+- `state: draft` and `verified_by: []`;
+- `drafted_by: llm:claude-opus-5-5@claude-opus-5-5`;
+- `llm_prompt_sha256` of brief v1.
+
+**Acceptance:**
+
+- 160 draft queries, 80 per direction.
+- Every query has a grade-3 target with a passage citation, and a recorded absence check.
+- `judgments validate` passes on the draft, and the audit reports 0 wrong-language queries and 0 copy-guard failures.
+
+**Tests:** no code changes. `python -m unittest discover -s tools/sdc-generator/tests` and `python tools/plan-status/plan_status.py --check` stay green.
+
+### Wave 2 — Pool and pool-judgment drafts
+
+- [ ] S2.1 Produce the three depth-20 TREC runs on `sdc-s` dev against the draft set, and commit the runs and the `pool_drafter plan` counts.
+  - If `pool_drafter` or `seeky-bench` refuses a draft-state set, record the fallback in Decisions before changing anything. The fallback is a scratch-frozen copy that is never published.
+- [ ] S2.2 Model A drafts the unjudged pooled pairs with `pool_drafter draft`, then `emit`. Commit the drafts and `draft-summary.json`.
+
+**Acceptance:**
+
+- Every pooled pair has a draft judgment.
+- `pool_drafter` exits 0.
+- `draft-summary.json` names model A by its pinned identity.
+
+**Tests:** the existing `tools/pool-drafter` unit tests stay green.
+
+### Wave 3 — Review and adjudication
+
+- [ ] S3.1 Model B reviews every record with prompt v1.
+  - The log goes to `bench/qrels/sdc/reviews/sdc-xlang-dev-v1.<model-b>.prompt-v1.jsonl`.
+- [ ] S3.2 Adjudicate the disputes.
+  - Claude adjudicates model A's records; model A adjudicates Claude's.
+  - The log goes to `bench/qrels/sdc/reviews/sdc-xlang-dev-v1.adjudication-v1.jsonl`.
+- [ ] S3.3 Apply the review and adjudication.
+  - Exclude unresolved queries, and every query with a relevant query-language document, each with a reason.
+
+**Acceptance:**
+
+- Every remaining record has a `verified_by` that differs from its `drafted_by`.
+- No record is left undecided.
+- At least 120 queries remain, at least 50 per direction. If fewer remain, draft more targets (new steps) before Wave 4.
+
+**Tests:** the existing `pool-drafter` and `qrels-drafter` unit tests stay green.
+
+### Wave 4 — Freeze, halves, baseline
+
+- [ ] S4.1 Freeze and publish `bench/qrels/sdc/sdc-xlang-dev-v1/` with `sdc_generator judgments freeze` and `publish`.
+  - Commit `halves.json` (seed `sdc-xlang-dev-v1-halves-v1`) and the set README with reviewer identities and prompt versions.
+- [ ] S4.2 Write the baseline report at `docs/benchmarks/results/<date>-sdc-xlang-dev-baseline/report.md`.
+  - Evaluate lexical, dense, and fused on the frozen set with `seeky-bench eval --judgment-set sdc-xlang-dev-v1`.
+  - Report nDCG@10 and Recall@100 with 95 % paired-bootstrap CIs (10,000 resamples) for overall, each direction, and each half.
+  - Report how the two candidate gates of the diagnosis do on this set.
+- [ ] S4.3 Close the plan.
+
+**Acceptance:**
+
+- `judgments validate` passes on the frozen set, and `judgment-set.json` is `frozen` with `test_exposure: not-applicable`.
+- `seeky-bench eval` runs on it without errors.
+- The report states whether the fused-vs-dense gap holds, with its CI.
+
+**Tests:** `cargo test -p seeky-eval` (qrels loading) and the §5 green suite.
+
+## Affected files and modules
+
+- `docs/plans/2026-12-08-sdc-xlang-dev-set/`: the plan, `select_targets.py`, `targets.jsonl`, and drafting notes.
+- `bench/qrels/sdc/drafts/sdc-xlang-dev-v1/`, `bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/`, and `bench/qrels/sdc/sdc-xlang-dev-v1/`: new.
+- `bench/qrels/sdc/reviews/sdc-xlang-dev-v1.*`: new.
+- `docs/benchmarks/results/<date>-sdc-xlang-dev-baseline/`: new.
+- No crate, engine, settings, or public contract changes. The `seeky-bench` CLI is used as it is.
+- Shared files (`CHANGELOG.md`) are proposed in the PR description.
+
+## Risks and rollback
+
+| Risk | How it shows | Mitigation |
+|---|---|---|
+| The two halves are too small to separate a gate | CIs per half wider than about ±6 points | Draft more targets in new steps before freezing; 120 is a floor, not a ceiling |
+| Same-language relevant documents slip through | Lexical scores well on the set; the reviewer flags a query-language relevant document | Absence check at drafting, plus the exclusion at S3.3 |
+| Shared bias between Claude-drafted queries and dense retrieval | Dense scores near perfect | Report it; queries are drafted from the target text, not from any run, and before pooling |
+| The local models are too weak for pt ↔ en grading | High dispute rate in S3.1, or adjudication overturning most of model B | Q1 asks for ≥ 14B instruct models of two families; a dispute rate above 30 % stops Wave 3 for a model change |
+| `pool_drafter` assumes a frozen input set | S2.1 fails | Fallback recorded in Decisions (Wave 2) |
+
+**Rollback:** the set is new and nothing depends on it, so the rollback is deleting its directories. No engine state, index, or other set is touched.
+
+## Open questions
+
+| # | Question | Options | Recommendation | Blocks |
+|---|---|---|---|---|
+| Q1 | Which local models are A and B? | Any two instruct models of different families with good Portuguese, each with a pinned weight hash, a license, and an OpenAI-compatible endpoint | ≥ 14B; for example one Qwen-family and one Gemma- or Mistral-family model | S2.2, Wave 3 |
+| Q2 | Remove the `excluded_queries` once a later set supersedes them? | Keep them; drop them | Keep, as `sdc-v3` does | none |
+
+## Decisions
+
+## Log
+
+- 2026-12-08 — claude-opus-5-5 — plan written (draft).
