@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S4.1 — add desktop API wrappers, adapter modes, `OfficePreview.tsx`, `PreviewPane`/`App` wiring, theme-token CSS, `en`/`pt` i18n strings, and frontend unit tests.
+- **Next:** S5.1 — mark SPEC-0002-R68 and SPEC-0014-R123 Implemented (with the spec changelogs and index rows), add the `CHANGELOG.md` entry, queue the manual theme/locale check in `maintainer-queue.md`, close the plan, run the full §5 suite, and open the PR.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-engine --test preview_api && cargo test -p seeky-desktop preview::tests`
+- **Verify before continuing:** `cd apps/desktop && npm run test:unit` (589 green) and `cargo test -p seeky-engine --test preview_api`
 - **Notes for the next agent:** Front 1 (`plan/ods-and-odp-extraction`) runs in parallel and owns `DocumentFormat`, `SUPPORTED_EXTENSIONS`, `detect.rs`, `formats/odf.rs`, and `SPEC-0008`. Do not touch those files; dispatch preview extraction strictly by lowercase file extension (`docx`, `odt`, `xlsx`, `xls`, `ods`, `pptx`, `odp`).
 
 ## Context and goal
@@ -65,7 +65,7 @@ Changes to binding documents: amends ADR-0084 decision 5 via [ADR-0089](../../ad
 
 ### Wave 4 — Desktop Frontend `OfficePreview` UI, Styles, i18n, and Unit Tests
 
-- [ ] S4.1 Add API wrappers, adapter modes, `OfficePreview.tsx`, `PreviewPane`/`App` wiring, theme-token CSS, `en`/`pt` i18n strings, and unit tests
+- [x] S4.1 Add API wrappers, adapter modes, `OfficePreview.tsx`, `PreviewPane`/`App` wiring, theme-token CSS, `en`/`pt` i18n strings, and unit tests
 
 **Acceptance:** Pure-React document/spreadsheet/presentation views render with folded `<mark className="snippet-hit">` highlights, sheet tabs, sticky grid headers, matched-row highlighting, slide cards with collapsible notes, optional cover thumbnail, truncation banner with one-click Text switch, and automatic fallback to Text on failure; `npm run theme:check`, `npm run i18n:check`, `npm run build`, and `npm run test:unit` pass; frontend gzip delta stays well within the +50 KiB budget.
 **Tests:** `preview_adapter_maps_office_and_odf_extensions`, `office_preview_renders_document_headings_formatting_tables_and_images_safely`, `office_preview_renders_spreadsheet_tabs_sticky_grid_and_matched_row`, `office_preview_renders_presentation_slides_thumbnail_and_notes`, `office_preview_highlights_folded_terms_shows_truncation_and_falls_back_to_text`, `office_preview_strings_exist_in_en_and_pt`.
@@ -81,7 +81,7 @@ Changes to binding documents: amends ADR-0084 decision 5 via [ADR-0089](../../ad
 
 - Docs: `docs/plans/2026-12-08-structured-office-and-odf-preview/plan.md`, `docs/adr/0089-structured-office-and-odf-preview.md`, `docs/adr/README.md`, `docs/specs/SPEC-0002-engine-api.md`, `docs/specs/SPEC-0014-desktop-experience.md`, `docs/specs/README.md`, `CHANGELOG.md`, `docs/plans/maintainer-queue.md`.
 - Rust: `crates/seeky-core/src/preview.rs`, `crates/seeky-core/src/lib.rs`, `crates/seeky-extract/src/preview/mod.rs`, `crates/seeky-extract/src/preview/office.rs`, `crates/seeky-extract/src/preview/html.rs` (share `pub(crate)` base64 encoder), `crates/seeky-engine/src/engine.rs`, `crates/seeky-engine/src/lib.rs`, `crates/seeky-engine/tests/preview_api.rs`, `apps/desktop/src-tauri/src/preview.rs`, `apps/desktop/src-tauri/src/lib.rs`.
-- Desktop frontend: `apps/desktop/src/api/types.ts`, `apps/desktop/src/api/desktop.ts`, `apps/desktop/src/preview/adapters.ts`, `apps/desktop/src/preview/markdown.ts`, `apps/desktop/src/preview/OfficePreview.tsx`, `apps/desktop/src/preview/PreviewPane.tsx`, `apps/desktop/src/App.tsx`, `apps/desktop/src/App.css`, `apps/desktop/src/i18n/locales/en.json`, `apps/desktop/src/i18n/locales/pt.json`, `apps/desktop/tests/unit/api-boundary.test.ts`, `apps/desktop/tests/unit/preview-adapters.test.ts`, `apps/desktop/tests/unit/preview-office.test.ts`.
+- Desktop frontend: `apps/desktop/src/api/types.ts`, `apps/desktop/src/api/desktop.ts`, `apps/desktop/src/preview/adapters.ts`, `apps/desktop/src/preview/markdown.ts` (reused, unchanged), `apps/desktop/src/preview/office.ts` (pure view-model helpers, D3), `apps/desktop/src/preview/OfficePreview.tsx`, `apps/desktop/src/preview/PreviewPane.tsx`, `apps/desktop/src/App.tsx`, `apps/desktop/src/App.css`, `apps/desktop/src/i18n/locales/en.json`, `apps/desktop/src/i18n/locales/pt.json`, `apps/desktop/tests/unit/api-boundary.test.ts`, `apps/desktop/tests/unit/preview-adapters.test.ts`, `apps/desktop/tests/unit/preview-office.test.ts`.
 - Public contracts (AGENTS.md §4.2): additive `PreviewKind` variants (`document`, `spreadsheet`, `presentation`), additive `PreviewOffice` DTO, additive `Engine::preview_office`, additive Tauri command `get_preview_office` and `DesktopApi.getPreviewOffice`. Fully backward-compatible with existing databases, settings, and search payloads.
 
 ## Risks and rollback
@@ -105,9 +105,24 @@ Changes to binding documents: amends ADR-0084 decision 5 via [ADR-0089](../../ad
 - Chosen: Dispatch by lowercase file extension (`docx`, `odt`, `xlsx`, `xls`, `ods`, `pptx`, `odp`), because it avoids touching Front 1's owned files while letting `.ods`/`.odp` previews activate automatically the moment Front 1 merges.
 - Revert: Replace extension match with `DocumentFormat` match if desired later.
 
+### D2 — Row and slide hints come from the hit's locator: `rowHint = sheet_cell.row + 1` (2026-12-08)
+
+- By: claude-opus-5-5
+- Options: (A) derive `sheetHint`/`rowHint`/`slideHint` in a pure helper from `HitSnippet.locator` (`sheet_cell`: 1-based `sheet`, 0-based `row`; `slide`: 1-based `slide`); (B) add a matched-row field to `PreviewOffice` computed in the engine; (C) find the matched row by searching highlight terms in cells.
+- Chosen: (A), because the locator is the engine's authoritative place (SPEC-0014-R51) and needs no DTO change. It is exact for `.ods` (absolute 0-based rows in both the extractor and the preview) and for `.xlsx`/`.xls` sheets whose used range starts on row 1; for a sheet whose used range starts lower, calamine's range-relative locator row sits `start_row` rows above the preview's absolute row number, so the emphasis can miss while the window (±100 rows) still covers the match. Auto-scroll prefers the first `<mark>`, so a lexical hit is still brought into view.
+- Revert: add an engine-computed matched row to `OfficeSheet` (additive DTO field) and drop the frontend derivation.
+
+### D3 — Pure `preview/office.ts` beside the component, held to the R53/R54 boundary tests (2026-12-08)
+
+- By: claude-opus-5-5
+- Options: (A) keep hint derivation, list nesting, raster-only data-URL validation, and row summaries in a pure module listed in `PURE_MODULES`, with `OfficePreview.tsx` listed in `COMPONENTS`; (B) inline them in the component.
+- Chosen: (A), because SPEC-0014-R54 keeps computation in pure, unit-tested modules, and listing the component lets `components_render_view_models_only` prove it never injects markup; `get_preview_office` joins `COMMAND_INVENTORY`/`METHOD_BY_COMMAND`.
+- Revert: none needed; additive test organization.
+
 ## Log
 
 - 2026-12-08 — antigravity — S1.1 plan, ADR-0089, and SPEC-0002 v0.18 / SPEC-0014 v0.29 amendments written.
 - 2026-12-08 — antigravity — S2.1 added `PreviewKind::{Document, Spreadsheet, Presentation}`, redacted `PreviewOffice` DTOs, and bounded `.docx`/`.odt`/`.xlsx`/`.xls`/`.ods`/`.pptx`/`.odp` preview extractors with 5 unit tests passing.
 - 2026-12-08 — claude-opus-5-5 — resumed by claude-opus-5-5 at S3.1 (maintainer-authorized takeover from antigravity without the 24 h stale window). `plan_status` showed S3.1 ticked with no commit: the S3.1 work sat uncommitted in the worktree and was not green — `preview_office_never_logs_paths_or_content_and_redacts_debug` failed because its one-line PPTX fixture produced no indexed passage, so the search never returned the deck.
 - 2026-12-08 — antigravity, claude-opus-5-5 — S3.1 wired `Engine::preview_office` and the narrow `get_preview_office` Tauri command (registered in `generate_handler!`), with engine classification/privacy integration tests; the PPTX privacy fixture now carries a realistic sentence so it is indexed and searched. `cargo test -p seeky-engine --test preview_api` (8/8) and `cargo test -p seeky-desktop --lib preview::tests` (2/2) green.
+- 2026-12-08 — claude-opus-5-5 — S4.1 added `PreviewKind` office variants and `PreviewOffice` types, `DesktopApi.getPreviewOffice` (id plus primitive hints), adapter modes `document`/`spreadsheet`/`presentation`, the pure `preview/office.ts` helpers (D2, D3), the pure-React `OfficePreview.tsx` (headings, bold/italic/code runs, nested lists, tables, raster-only images; sheet tabs with arrow-key navigation, sticky grid header and row-number column, matched-row emphasis; cover thumbnail, slide cards, bullets, tables, collapsible notes that open on a match; folded `<mark className="snippet-hit">`, auto-scroll, truncation notice with a Text switch, fallback to Text), `PreviewPane`/`App` wiring with the Rendered/Text switch, theme-token CSS, 12 `en`/`pt` strings, and tests (`preview-office.test.ts`, the adapter test, the api-boundary wrapper/inventory tests). Desktop checks green: Prettier, build, theme, i18n, 589/589 unit tests; production gzip +3,556 B over the branch before S4.1 (+25,465 B over the R119 baseline, budget 51,200 B).

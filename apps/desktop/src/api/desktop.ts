@@ -27,6 +27,7 @@ import type {
   MetadataFilter,
   PreviewHtml,
   PreviewInfo,
+  PreviewOffice,
   PreviewPageHighlights,
   PreviewSource,
   ProviderBenchmarkReport,
@@ -99,6 +100,7 @@ export const COMMANDS = {
   getPreviewPageHighlights: "get_preview_page_highlights",
   getPreviewMarkdown: "get_preview_markdown",
   getPreviewHtml: "get_preview_html",
+  getPreviewOffice: "get_preview_office",
   probeBackend: "probe_backend",
   openDocument: "open_document",
   openExternalLink: "open_external_link",
@@ -426,6 +428,16 @@ export interface DesktopApi
     terms: string[],
     maxBytes?: number,
   ): Promise<PreviewHtml | null>;
+  /**
+   * Bounded structured Office/ODF preview (SPEC-0002-R68, ADR-0089): the
+   * document id plus locator-derived 1-based hints, never a path.
+   */
+  getPreviewOffice?(
+    id: string,
+    sheetHint: number | null,
+    rowHint: number | null,
+    slideHint: number | null,
+  ): Promise<PreviewOffice | null>;
   probeBackend(backend: string): Promise<ProbeResult>;
   /**
    * The preview's primary action (R52): the shell opens an allowlisted
@@ -620,6 +632,13 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       const reply = await transport.invoke<PreviewHtml | null>(
         COMMANDS.getPreviewHtml,
         { id, terms, maxBytes: maxBytes ?? null },
+      );
+      return reply ?? null;
+    },
+    async getPreviewOffice(id, sheetHint, rowHint, slideHint) {
+      const reply = await transport.invoke<PreviewOffice | null>(
+        COMMANDS.getPreviewOffice,
+        { id, sheetHint, rowHint, slideHint },
       );
       return reply ?? null;
     },

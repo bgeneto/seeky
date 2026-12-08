@@ -785,8 +785,16 @@ export type TextContextWindow = {
   aligned: boolean;
 };
 
-/** Preview surface kind reported by `get_preview_info` (SPEC-0002-R64, ADR-0088). */
-export type PreviewKind = "pdf" | "image" | "markdown" | "html" | "text";
+/** Preview surface kind reported by `get_preview_info` (SPEC-0002-R64, ADR-0088, ADR-0089). */
+export type PreviewKind =
+  | "pdf"
+  | "image"
+  | "markdown"
+  | "html"
+  | "document"
+  | "spreadsheet"
+  | "presentation"
+  | "text";
 
 /** Preview capability and page count returned by `get_preview_info` (SPEC-0002-R64). */
 export type PreviewInfo = {
@@ -827,3 +835,80 @@ export type PreviewHtml = {
   has_first_hit: boolean;
   external_resources_blocked: boolean;
 };
+
+/** One styled text run of an Office/ODF paragraph or list item (SPEC-0002-R68, ADR-0089). */
+export type OfficeTextRun = {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  code: boolean;
+};
+
+/** One structural block of a `.docx`/`.odt` preview (SPEC-0002-R68). */
+export type OfficeDocBlock =
+  | { kind: "heading"; level: number; text: string }
+  | { kind: "paragraph"; runs: OfficeTextRun[] }
+  | {
+      kind: "list_item";
+      ordered: boolean;
+      depth: number;
+      runs: OfficeTextRun[];
+    }
+  | { kind: "table"; rows: string[][]; truncated_rows: boolean }
+  | { kind: "image"; mime: string; data_base64: string; alt: string | null };
+
+/** One numbered spreadsheet row; `row_number` is 1-based (SPEC-0002-R68). */
+export type OfficeSheetRow = {
+  row_number: number;
+  cells: string[];
+};
+
+/** One worksheet of a `.xlsx`/`.xls`/`.ods` preview (SPEC-0002-R68). */
+export type OfficeSheet = {
+  name: string;
+  headers: string[];
+  rows: OfficeSheetRow[];
+  total_rows: number;
+  truncated_rows: boolean;
+  truncated_cols: boolean;
+};
+
+/** One content item of a presentation slide (SPEC-0002-R68). */
+export type OfficeSlideItem =
+  | { kind: "paragraph"; text: string }
+  | { kind: "bullet"; depth: number; text: string }
+  | { kind: "table"; rows: string[][] };
+
+/** One slide of a `.pptx`/`.odp` preview; `number` is 1-based (SPEC-0002-R68). */
+export type OfficeSlide = {
+  number: number;
+  title: string | null;
+  items: OfficeSlideItem[];
+  notes: string | null;
+};
+
+/** Bounded structured Office/ODF payload returned by `get_preview_office` (SPEC-0002-R68, ADR-0089). */
+export type PreviewOffice =
+  | {
+      kind: "document";
+      blocks: OfficeDocBlock[];
+      truncated: boolean;
+      bytes_read: number;
+    }
+  | {
+      kind: "spreadsheet";
+      sheets: OfficeSheet[];
+      /** 0-based index into `sheets`. */
+      active_sheet: number;
+      truncated: boolean;
+      bytes_read: number;
+    }
+  | {
+      kind: "presentation";
+      slides: OfficeSlide[];
+      /** 1-based slide number. */
+      active_slide: number;
+      thumbnail_data_url: string | null;
+      truncated: boolean;
+      bytes_read: number;
+    };

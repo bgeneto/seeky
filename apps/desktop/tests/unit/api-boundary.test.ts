@@ -63,6 +63,7 @@ const COMMAND_INVENTORY = new Set([
   "get_preview_page_highlights",
   "get_preview_markdown",
   "get_preview_html",
+  "get_preview_office",
   "open_document",
   "open_external_link",
   "probe_backend",
@@ -146,6 +147,7 @@ const METHOD_BY_COMMAND: Record<
   get_preview_page_highlights: "getPreviewPageHighlights",
   get_preview_markdown: "getPreviewMarkdown",
   get_preview_html: "getPreviewHtml",
+  get_preview_office: "getPreviewOffice",
   probe_backend: "probeBackend",
   open_document: "openDocument",
   open_external_link: "openExternalLink",
@@ -208,6 +210,7 @@ const PURE_MODULES = [
   "preview/pages.ts",
   "preview/segments.ts",
   "preview/locator.ts",
+  "preview/office.ts",
   "app/viewModel.ts",
   "settings/diagnostics.ts",
   "settings/packs.ts",
@@ -227,6 +230,7 @@ const COMPONENTS = [
   "search/FilterBar.tsx",
   "preview/PreviewPane.tsx",
   "preview/PreviewPage.tsx",
+  "preview/OfficePreview.tsx",
   "settings/SettingsView.tsx",
   "components/Icon.tsx",
 ];
@@ -523,6 +527,38 @@ describe("pure modules own the computation (SPEC-0014 R54)", () => {
           c.args?.maxWidth === 960,
       ),
       true,
+    );
+  });
+
+  // SPEC-0002-R68, SPEC-0014-R119, R123
+  test("preview_office_wrapper_passes_id_and_primitive_hints", async () => {
+    const fake = fakeDesktopTransport();
+    const api = createDesktopApi(fake.transport);
+    const payload = {
+      kind: "presentation",
+      slides: [],
+      active_slide: 3,
+      thumbnail_data_url: null,
+      truncated: false,
+      bytes_read: 10,
+    };
+    fake.setReply("get_preview_office", payload);
+    assert.deepEqual(
+      await api.getPreviewOffice?.("doc-7", null, null, 3),
+      payload,
+    );
+    fake.setReply("get_preview_office", null);
+    assert.equal(await api.getPreviewOffice?.("doc-8", 2, 41, null), null);
+
+    const calls = fake.invocations.filter(
+      (call) => call.command === "get_preview_office",
+    );
+    assert.deepEqual(
+      calls.map((call) => call.args),
+      [
+        { id: "doc-7", sheetHint: null, rowHint: null, slideHint: 3 },
+        { id: "doc-8", sheetHint: 2, rowHint: 41, slideHint: null },
+      ],
     );
   });
 });
