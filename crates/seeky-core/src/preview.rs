@@ -11,6 +11,15 @@ pub const MAX_PREVIEW_CONTEXT_BYTES: usize = 16_384;
 /// Minimum window size allowed when callers pass a small `max_bytes`.
 pub const MIN_PREVIEW_CONTEXT_BYTES: usize = 256;
 
+/// Default maximum bytes read for Markdown/HTML source preview (SPEC-0002-R67, ADR-0088).
+pub const DEFAULT_PREVIEW_SOURCE_MAX_BYTES: usize = 256 * 1024;
+
+/// Hard upper bound on bytes read for Markdown/HTML source preview (512 KiB).
+pub const MAX_PREVIEW_SOURCE_BYTES: usize = 512 * 1024;
+
+/// Minimum byte cap allowed when callers pass a small `max_bytes` for source preview.
+pub const MIN_PREVIEW_SOURCE_BYTES: usize = 1_024;
+
 /// Hard pixel ceiling for any rendered preview page or decoded preview image
 /// (ADR-0084 red line #6: 6,000,000 pixels ≈ 18 MiB RGB8).
 pub const PREVIEW_MAX_PIXELS: u32 = 6_000_000;
@@ -42,6 +51,8 @@ pub struct TextContextWindow {
 pub enum PreviewKind {
     Pdf,
     Image,
+    Markdown,
+    Html,
     Text,
 }
 
@@ -95,4 +106,53 @@ pub struct PreviewPageHighlights {
     pub page_count: u32,
     pub has_text_layer: bool,
     pub rects: Vec<NormalizedRect>,
+}
+
+/// Bounded raw text source returned for Markdown preview (SPEC-0002-R67, ADR-0088).
+///
+/// Document content is redacted from `Debug` output (SPEC-0017).
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct PreviewSource {
+    pub kind: PreviewKind,
+    pub content: String,
+    pub truncated: bool,
+    pub bytes_read: u64,
+}
+
+impl std::fmt::Debug for PreviewSource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreviewSource")
+            .field("kind", &self.kind)
+            .field("content_len", &self.content.len())
+            .field("truncated", &self.truncated)
+            .field("bytes_read", &self.bytes_read)
+            .finish()
+    }
+}
+
+/// Sanitized and highlighted HTML payload for locked-down iframe preview
+/// (SPEC-0002-R67, ADR-0088).
+///
+/// Document HTML is redacted from `Debug` output (SPEC-0017).
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct PreviewHtml {
+    pub html: String,
+    pub truncated: bool,
+    pub bytes_read: u64,
+    pub match_count: u32,
+    pub has_first_hit: bool,
+}
+
+impl std::fmt::Debug for PreviewHtml {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreviewHtml")
+            .field("html_len", &self.html.len())
+            .field("truncated", &self.truncated)
+            .field("bytes_read", &self.bytes_read)
+            .field("match_count", &self.match_count)
+            .field("has_first_hit", &self.has_first_hit)
+            .finish()
+    }
 }

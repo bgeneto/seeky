@@ -433,3 +433,181 @@ fn preview_page_does_not_log_terms_text_or_paths() {
     engine.shutdown().expect("shutdown");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// SPEC-0002-R64, SPEC-0002-R67
+#[test]
+fn preview_info_classifies_markdown_and_html_documents() {
+    let root = temp_dir("md_html_info");
+    let (engine, docs_dir) = open_lexical_test_engine(&root);
+
+    std::fs::write(
+        docs_dir.join("guide.md"),
+        "# Seeky Markdown Guide\n\nUnique token mdalpha991 inside markdown document body for preview testing.\n",
+    )
+    .expect("write md");
+    std::fs::write(
+        docs_dir.join("notes.markdown"),
+        "# Secondary Markdown\n\nUnique token mdbeta992 inside markdown document body for preview testing.\n",
+    )
+    .expect("write markdown");
+    std::fs::write(
+        docs_dir.join("report.html"),
+        "<!doctype html><html><head><title>Report</title></head><body><h1>Report</h1><p>Unique token htmlgamma993 inside html document body for preview testing.</p></body></html>",
+    )
+    .expect("write html");
+    std::fs::write(
+        docs_dir.join("legacy.htm"),
+        "<html><head><title>Legacy</title></head><body><p>Unique token htmldelta994 inside htm document body for preview testing.</p></body></html>",
+    )
+    .expect("write htm");
+    std::fs::write(
+        docs_dir.join("plain.txt"),
+        "Unique token plainepsilon995 in plain text document body for preview testing.",
+    )
+    .expect("write txt");
+
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+    let status = engine.status().expect("status");
+
+    for (token, filename, expected_kind) in [
+        ("mdalpha991", "guide.md", PreviewKind::Markdown),
+        ("mdbeta992", "notes.markdown", PreviewKind::Markdown),
+        ("htmlgamma993", "report.html", PreviewKind::Html),
+        ("htmldelta994", "legacy.htm", PreviewKind::Html),
+        ("plainepsilon995", "plain.txt", PreviewKind::Text),
+    ] {
+        let hits = search_query(&engine, token);
+        let hit = hits
+            .iter()
+            .find(|h| h.path.ends_with(filename))
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected hit for {filename}; status.counts={:?}, hits={:?}",
+                    status.counts,
+                    hits.iter().map(|h| &h.path).collect::<Vec<_>>()
+                )
+            });
+        let info = engine
+            .preview_info(&hit.doc_id)
+            .expect("preview_info")
+            .unwrap_or_else(|| panic!("preview_info Some for {filename}"));
+        assert_eq!(
+            info,
+            PreviewInfo {
+                kind: expected_kind,
+                pages: None,
+            },
+            "wrong PreviewInfo for {filename}"
+        );
+        // Markdown and HTML are not rasterized via preview_page.
+        if matches!(expected_kind, PreviewKind::Markdown | PreviewKind::Html) {
+            assert!(
+                engine
+                    .preview_page(&hit.doc_id, 1, 800)
+                    .expect("preview_page")
+                    .is_none(),
+                "{filename} should not rasterize via preview_page"
+            );
+        }
+    }
+
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// SPEC-0002-R67, SPEC-0017
+#[test]
+fn preview_markdown_and_html_never_log_paths_terms_or_content() {
+    let root = temp_dir("md_html_privacy");
+    let (engine, docs_dir) = open_lexical_test_engine(&root);
+    let secret_dir = docs_dir.join("secret-md-html-folder");
+    std::fs::create_dir_all(&secret_dir).expect("secret dir");
+
+    let md_path = secret_dir.join("confidential_plan_777.md");
+    std::fs::write(
+        &md_path,
+        "# Confidential Plan\n\nULTRA_SECRET_MD_BODY_666 with Orçamento anual.\n",
+    )
+    .expect("write md");
+
+    let html_path = secret_dir.join("confidential_report_555.html");
+    std::fs::write(
+        &html_path,
+        "<!doctype html><html><head><title>Secret</title></head><body><script>evil()</script><p>ULTRA_SECRET_HTML_BODY_444 and Orçamento revisado.</p></body></html>",
+    )
+    .expect("write html");
+
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+
+    let capture = LogCapture::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let md_hits = search_query(&engine, "ULTRA_SECRET_MD_BODY_666");
+    let md_id = &md_hits
+        .iter()
+        .find(|h| h.path.ends_with("confidential_plan_777.md"))
+        .expect("md hit")
+        .doc_id;
+    let md_source = engine
+        .preview_markdown_source(md_id, None)
+        .expect("preview_markdown_source")
+        .expect("md source Some");
+    assert_eq!(md_source.kind, PreviewKind::Markdown);
+    assert!(!md_source.truncated);
+    assert!(md_source.content.contains("ULTRA_SECRET_MD_BODY_666"));
+    // Non-matching kind returns None cleanly.
+    assert!(
+        engine
+            .preview_html(md_id, &["CONFIDENTIAL_TERM_333".to_string()], None)
+            .expect("html on md")
+            .is_none()
+    );
+
+    let html_hits = search_query(&engine, "ULTRA_SECRET_HTML_BODY_444");
+    let html_id = &html_hits
+        .iter()
+        .find(|h| h.path.ends_with("confidential_report_555.html"))
+        .expect("html hit")
+        .doc_id;
+    let html_preview = engine
+        .preview_html(
+            html_id,
+            &["CONFIDENTIAL_TERM_333".to_string(), "orcamento".to_string()],
+            None,
+        )
+        .expect("preview_html")
+        .expect("html preview Some");
+    assert!(!html_preview.truncated);
+    assert!(html_preview.has_first_hit);
+    assert_eq!(html_preview.match_count, 1);
+    assert!(!html_preview.html.contains("<script"));
+    assert!(html_preview.html.contains("id=\"seeky-first-hit\""));
+    assert!(
+        engine
+            .preview_markdown_source(html_id, None)
+            .expect("md on html")
+            .is_none()
+    );
+
+    let logged = capture.0.lock().expect("logs").join("\n");
+    for forbidden in [
+        "secret-md-html-folder",
+        "confidential_plan_777",
+        "confidential_report_555",
+        "ULTRA_SECRET_MD_BODY_666",
+        "ULTRA_SECRET_HTML_BODY_444",
+        "CONFIDENTIAL_TERM_333",
+    ] {
+        assert!(
+            !logged.contains(forbidden),
+            "preview logs must not contain {forbidden:?}; got:\n{logged}"
+        );
+    }
+
+    drop(_guard);
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
+}

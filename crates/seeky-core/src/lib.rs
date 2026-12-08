@@ -69,9 +69,10 @@ pub use ocr::{
     OcrUnavailableReason,
 };
 pub use preview::{
-    DEFAULT_PREVIEW_CONTEXT_MAX_BYTES, MAX_PREVIEW_CONTEXT_BYTES, MIN_PREVIEW_CONTEXT_BYTES,
-    NormalizedRect, PREVIEW_MAX_PIXELS, PREVIEW_MAX_WIDTH, PREVIEW_MIN_WIDTH, PreviewInfo,
-    PreviewKind, PreviewPage, PreviewPageHighlights, TextContextWindow,
+    DEFAULT_PREVIEW_CONTEXT_MAX_BYTES, DEFAULT_PREVIEW_SOURCE_MAX_BYTES, MAX_PREVIEW_CONTEXT_BYTES,
+    MAX_PREVIEW_SOURCE_BYTES, MIN_PREVIEW_CONTEXT_BYTES, MIN_PREVIEW_SOURCE_BYTES, NormalizedRect,
+    PREVIEW_MAX_PIXELS, PREVIEW_MAX_WIDTH, PREVIEW_MIN_WIDTH, PreviewHtml, PreviewInfo,
+    PreviewKind, PreviewPage, PreviewPageHighlights, PreviewSource, TextContextWindow,
 };
 pub use provider::{
     Arch, BenchmarkComponentKind, BenchmarkWinner, ComponentBenchmarkResult, ComponentRole,

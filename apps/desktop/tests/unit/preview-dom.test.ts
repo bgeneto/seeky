@@ -671,13 +671,15 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
   });
 
   test("preview_installer_growth_stays_within_budget", async () => {
-    // Red line #1: zero new runtime npm or workspace Cargo dependencies for preview.
+    // ADR-0088 amends ADR-0084 decision 5 to authorize `marked` (MIT) only,
+    // with zero new workspace Cargo dependencies for preview.
     const pkg = JSON.parse(
       await readFile(join(desktop, "package.json"), "utf8"),
     ) as { dependencies?: Record<string, string> };
     assert.deepEqual(Object.keys(pkg.dependencies ?? {}).sort(), [
       "@tauri-apps/api",
       "@tauri-apps/plugin-dialog",
+      "marked",
       "react",
       "react-dom",
     ]);
