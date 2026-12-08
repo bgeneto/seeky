@@ -43,9 +43,9 @@ impl Extractor for OdsExtractor {
         let mut builder = Builder::new(DocumentFormat::Ods, limits.max_chars);
         builder.set_bytes_read(bytes);
         let mut archive = zip_support::open(input.path, DocumentFormat::Ods, limits)?;
-        if !zip_support::has_entry(&mut archive, "mimetype") {
-            return Err(malformed(DocumentFormat::Ods, ParseStage::Open));
-        }
+        // Detection already chose this format, from `mimetype` or, when a
+        // re-zipped document lacks it, from the `content.xml` root
+        // (SPEC-0008 §5.1); the body parser still checks that root.
         let content =
             zip_support::read_entry(&mut archive, "content.xml", DocumentFormat::Ods, limits)?;
         build_ods(&mut builder, &content, cancel)?;
@@ -76,9 +76,9 @@ impl Extractor for OdpExtractor {
         let mut builder = Builder::new(DocumentFormat::Odp, limits.max_chars);
         builder.set_bytes_read(bytes);
         let mut archive = zip_support::open(input.path, DocumentFormat::Odp, limits)?;
-        if !zip_support::has_entry(&mut archive, "mimetype") {
-            return Err(malformed(DocumentFormat::Odp, ParseStage::Open));
-        }
+        // Detection already chose this format, from `mimetype` or, when a
+        // re-zipped document lacks it, from the `content.xml` root
+        // (SPEC-0008 §5.1); the body parser still checks that root.
         let content =
             zip_support::read_entry(&mut archive, "content.xml", DocumentFormat::Odp, limits)?;
         build_odp(&mut builder, &content, cancel)?;

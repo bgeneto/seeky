@@ -215,9 +215,9 @@ impl Extractor for OdtExtractor {
         let mut builder = Builder::new(DocumentFormat::Odt, limits.max_chars);
         builder.set_bytes_read(file_len(input.path));
         let mut archive = zip_support::open(input.path, DocumentFormat::Odt, limits)?;
-        if !zip_support::has_entry(&mut archive, "mimetype") {
-            return Err(malformed(DocumentFormat::Odt, seeky_core::ParseStage::Open));
-        }
+        // Detection already chose this format, from `mimetype` or, when a
+        // re-zipped document lacks it, from the `content.xml` root
+        // (SPEC-0008 §5.1).
         let content =
             zip_support::read_entry(&mut archive, "content.xml", DocumentFormat::Odt, limits)?;
         build_content(&mut builder, &content, cancel)?;

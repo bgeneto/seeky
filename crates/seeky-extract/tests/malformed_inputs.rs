@@ -304,3 +304,42 @@ fn odf_wrong_root_is_malformed() {
         })
     ));
 }
+
+// SPEC-0008 §5.1 v0.21: detection routes an ODF container that lacks its
+// `mimetype` entry (a re-zipped document) by the root of `content.xml`.
+// Regression: the ODT, ODS, and ODP extractors then refused it as Malformed
+// because they required the `mimetype` entry themselves.
+#[test]
+fn odf_without_mimetype_is_extracted_by_its_content_root() {
+    let scratch = Scratch::new("odf-no-mimetype");
+    let cases: [(&str, DocumentFormat, &[u8], &str); 3] = [
+        (
+            "rezipped.odt",
+            DocumentFormat::Odt,
+            b"<office:document-content><office:body><office:text><text:p>Rezipped text document</text:p></office:text></office:body></office:document-content>",
+            "Rezipped text document",
+        ),
+        (
+            "rezipped.ods",
+            DocumentFormat::Ods,
+            b"<office:document-content><office:body><office:spreadsheet><table:table table:name=\"S\"><table:table-row><table:table-cell><text:p>Rezipped sheet cell</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+            "Rezipped sheet cell",
+        ),
+        (
+            "rezipped.odp",
+            DocumentFormat::Odp,
+            b"<office:document-content><office:body><office:presentation><draw:page><draw:frame><draw:text-box><text:p>Rezipped slide text</text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document-content>",
+            "Rezipped slide text",
+        ),
+    ];
+    for (name, format, content, expected) in cases {
+        let path = scratch.zip(name, &[("content.xml", content)]);
+        let document = extract(&path, format).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        assert_eq!(document.format, format, "{name}");
+        assert!(
+            document.text.contains(expected),
+            "{name}: {:?}",
+            document.text
+        );
+    }
+}

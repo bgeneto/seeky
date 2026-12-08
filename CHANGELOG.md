@@ -55,6 +55,7 @@ lines, the oldest released versions move to
 - A file whose XML holds a long run of bare `&` characters no longer keeps a CPU core busy for minutes or hours: entity decoding in the Office, OpenDocument, EPUB, and HTML extractors and previews is now linear (a 4-million-character run went from 279 s to under a second).
 - Words in `.ods` and `.odp` files no longer run together where LibreOffice separates two differently formatted words with a bare space (`Quarterly Revenue` was indexed as `QuarterlyRevenue`, so a search for `revenue` missed it); runs of white space in their text collapse to one space.
 - An `.odp` paragraph or `.ods` cell that holds a nested paragraph (a footnote) no longer loses its own text: only the footnote was indexed before.
+- A re-zipped `.odt`, `.ods`, or `.odp` that lacks its `mimetype` entry is now indexed instead of being reported as corrupt: detection already recognised it from `content.xml` (`SPEC-0008` §5.1), but the extractors still demanded the entry.
 
 ## 0.7.3 — 2026-12-06
 
