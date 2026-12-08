@@ -57,6 +57,7 @@ lines, the oldest released versions move to
 - An `.odp` paragraph or `.ods` cell that holds a nested paragraph (a footnote) no longer loses its own text: only the footnote was indexed before.
 - A re-zipped `.odt`, `.ods`, or `.odp` that lacks its `mimetype` entry is now indexed instead of being reported as corrupt: detection already recognised it from `content.xml` (`SPEC-0008` §5.1), but the extractors still demanded the entry.
 - A password-protected `.odt`, `.ods`, or `.odp` is now skipped as encrypted, as for PDF: before, its encrypted content was parsed, so the file was reported as corrupt or, for `.odt`, could be indexed as garbage text.
+- Previewing an `.ods` with many repeated rows no longer takes tens of seconds: each repeat of a non-empty row used to be copied into the preview (a 63 KB sheet took 28 s); repeated rows are now kept as one run.
 
 ## 0.7.3 — 2026-12-06
 

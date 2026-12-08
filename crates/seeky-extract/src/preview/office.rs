@@ -1255,11 +1255,22 @@ fn read_odt_preview(path: &Path, bytes_read: u64) -> Option<PreviewOffice> {
 // Spreadsheet windowing helper (shared by XLSX/XLS and ODS)
 // ---------------------------------------------------------------------------
 
+/// Consecutive rows that share their cells: one row, or an ODS row repeated
+/// by `table:number-rows-repeated`.
+struct RowRun {
+    first_row: u32,
+    count: u32,
+    cells: Vec<String>,
+}
+
 struct SheetWindowCollector {
     name: String,
     headers: Vec<String>,
     has_header: bool,
-    window: VecDeque<OfficeSheetRow>,
+    /// The kept rows as runs, so a repeated row costs one entry however many
+    /// times it repeats; rows are only materialized in `finish`.
+    window: VecDeque<RowRun>,
+    window_rows: usize,
     target_end_row: Option<u32>,
     total_rows: u32,
     truncated_rows: bool,
@@ -1278,7 +1289,8 @@ impl SheetWindowCollector {
             name,
             headers: Vec::new(),
             has_header: false,
-            window: VecDeque::with_capacity(MAX_ROWS_PER_SHEET),
+            window: VecDeque::new(),
+            window_rows: 0,
             target_end_row,
             total_rows: 0,
             truncated_rows: false,
@@ -1288,42 +1300,105 @@ impl SheetWindowCollector {
     }
 
     /// Push one non-empty row with its 1-based `row_number`.
-    fn push_row(&mut self, row_number: u32, mut cells: Vec<String>, row_truncated_cols: bool) {
+    fn push_row(&mut self, row_number: u32, cells: Vec<String>, row_truncated_cols: bool) {
+        self.push_repeated_row(row_number, 1, cells, row_truncated_cols);
+    }
+
+    /// Push `count` consecutive rows with the same cells, numbered from the
+    /// 1-based `first_row`. The result is the same as `count` calls to
+    /// `push_row`, but the work does not grow with `count`.
+    fn push_repeated_row(
+        &mut self,
+        first_row: u32,
+        count: u32,
+        mut cells: Vec<String>,
+        row_truncated_cols: bool,
+    ) {
         if row_truncated_cols {
             self.truncated_cols = true;
         }
         while cells.last().is_some_and(String::is_empty) {
             cells.pop();
         }
-        if cells.is_empty() {
+        if cells.is_empty() || count == 0 {
             return;
         }
-        self.total_rows = self.total_rows.saturating_add(1);
+        self.total_rows = self.total_rows.saturating_add(count);
         self.max_cols_seen = self.max_cols_seen.max(cells.len());
 
+        let mut first_row = first_row;
+        let mut count = count;
         if !self.has_header {
             self.has_header = true;
-            self.headers = cells;
-            return;
+            if count == 1 {
+                self.headers = cells;
+                return;
+            }
+            self.headers = cells.clone();
+            first_row = first_row.saturating_add(1);
+            count -= 1;
         }
+        self.push_data_run(first_row, count, cells);
+    }
 
+    fn push_data_run(&mut self, first_row: u32, count: u32, cells: Vec<String>) {
+        let max_rows = MAX_ROWS_PER_SHEET as u32;
         match self.target_end_row {
             Some(target_end) => {
-                if row_number <= target_end {
-                    if self.window.len() == MAX_ROWS_PER_SHEET {
-                        self.window.pop_front();
-                        self.truncated_rows = true;
-                    }
-                    self.window.push_back(OfficeSheetRow { row_number, cells });
-                } else {
+                // Rows after the window's end are counted, never kept.
+                if first_row > target_end {
                     self.truncated_rows = true;
+                    return;
+                }
+                let mut count = count;
+                let last_row = first_row.saturating_add(count - 1);
+                if last_row > target_end {
+                    self.truncated_rows = true;
+                    count = target_end - first_row + 1;
+                }
+                // The window slides: only the run's last rows can stay.
+                let mut first_row = first_row;
+                if count > max_rows {
+                    self.truncated_rows = true;
+                    first_row = first_row.saturating_add(count - max_rows);
+                    count = max_rows;
+                }
+                self.window.push_back(RowRun {
+                    first_row,
+                    count,
+                    cells,
+                });
+                self.window_rows = self.window_rows.saturating_add(count as usize);
+                while self.window_rows > MAX_ROWS_PER_SHEET {
+                    self.truncated_rows = true;
+                    let excess = self.window_rows - MAX_ROWS_PER_SHEET;
+                    let Some(front) = self.window.front_mut() else {
+                        break;
+                    };
+                    if front.count as usize <= excess {
+                        self.window_rows -= front.count as usize;
+                        self.window.pop_front();
+                    } else {
+                        let dropped = excess as u32;
+                        front.first_row = front.first_row.saturating_add(dropped);
+                        front.count -= dropped;
+                        self.window_rows = MAX_ROWS_PER_SHEET;
+                    }
                 }
             }
             None => {
-                if self.window.len() < MAX_ROWS_PER_SHEET {
-                    self.window.push_back(OfficeSheetRow { row_number, cells });
-                } else {
+                let space = (MAX_ROWS_PER_SHEET - self.window_rows) as u32;
+                let kept = count.min(space);
+                if kept < count {
                     self.truncated_rows = true;
+                }
+                if kept > 0 {
+                    self.window.push_back(RowRun {
+                        first_row,
+                        count: kept,
+                        cells,
+                    });
+                    self.window_rows += kept as usize;
                 }
             }
         }
@@ -1334,11 +1409,21 @@ impl SheetWindowCollector {
         if self.headers.len() < col_width {
             self.headers.resize(col_width, String::new());
         }
-        let mut rows: Vec<OfficeSheetRow> = self.window.into_iter().collect();
-        for row in &mut rows {
-            if row.cells.len() < col_width {
-                row.cells.resize(col_width, String::new());
+        let mut rows: Vec<OfficeSheetRow> = Vec::with_capacity(self.window_rows);
+        for mut run in self.window {
+            if run.cells.len() < col_width {
+                run.cells.resize(col_width, String::new());
             }
+            for offset in 1..run.count {
+                rows.push(OfficeSheetRow {
+                    row_number: run.first_row.saturating_add(offset - 1),
+                    cells: run.cells.clone(),
+                });
+            }
+            rows.push(OfficeSheetRow {
+                row_number: run.first_row.saturating_add(run.count - 1),
+                cells: run.cells,
+            });
         }
         OfficeSheet {
             name: self.name,
@@ -1587,15 +1672,14 @@ fn read_ods_preview(
                             if row_repeat > MAX_ODS_NON_EMPTY_ROW_REPEAT {
                                 col.truncated_rows = true;
                             }
-                            for idx in 0..bounded_repeat {
-                                let num = current_row_num.saturating_add(idx);
-                                let cells = if idx + 1 == bounded_repeat {
-                                    std::mem::take(&mut row_cells)
-                                } else {
-                                    row_cells.clone()
-                                };
-                                col.push_row(num, cells, row_trunc_cols);
-                            }
+                            // One run, not one push per repeat: a repeated row
+                            // used to clone its cells up to 2,000 times.
+                            col.push_repeated_row(
+                                current_row_num,
+                                bounded_repeat,
+                                std::mem::take(&mut row_cells),
+                                row_trunc_cols,
+                            );
                             current_row_num = current_row_num.saturating_add(row_repeat);
                         }
                     }
@@ -2799,5 +2883,89 @@ mod tests {
         }
         assert_eq!(read_office_preview(&bomb_path, None, None, None), None);
         let _ = std::fs::remove_file(&bomb_path);
+    }
+
+    // A run of repeated rows yields exactly the sheet that pushing each row on
+    // its own yields: same header, kept rows and numbers, totals, and flags,
+    // with and without a row hint, before, across, and past the window's end.
+    #[test]
+    fn sheet_window_runs_match_one_push_per_row() {
+        let runs: [(u32, u32, &str); 8] = [
+            (1, 3, "head"),
+            (4, 1, "a"),
+            (5, 2_000, "b"),
+            (2_005, 1, "c"),
+            (2_006, 150, "d"),
+            (4_000, 3, "e"),
+            (4_003, 300, "f"),
+            (9_000, 1, "g"),
+        ];
+        for hint in [
+            None,
+            Some(5),
+            Some(150),
+            Some(2_100),
+            Some(4_200),
+            Some(50_000),
+        ] {
+            let mut by_run = SheetWindowCollector::new("S".to_string(), hint);
+            let mut by_row = SheetWindowCollector::new("S".to_string(), hint);
+            for (first_row, count, value) in runs {
+                let cells = vec![value.to_string(), String::new()];
+                by_run.push_repeated_row(first_row, count, cells.clone(), false);
+                for offset in 0..count {
+                    by_row.push_row(first_row + offset, cells.clone(), false);
+                }
+            }
+            let (by_run, by_row) = (by_run.finish(), by_row.finish());
+            assert!(by_run == by_row, "hint {hint:?}: run and row pushes differ");
+            assert!(by_run.rows.len() <= MAX_ROWS_PER_SHEET, "hint {hint:?}");
+        }
+    }
+
+    // Regression: every repeat of a non-empty ODS row (up to 2,000 per row)
+    // cloned its cells into the window, so a 63 KB sheet of 20,000 repeated
+    // rows took 28 s to preview with no deadline. Runs make it linear in the
+    // XML; the generous bound fails only on the old per-repeat work.
+    #[test]
+    fn ods_preview_of_many_repeated_rows_stays_fast() {
+        let mut rows = String::from(
+            r#"<table:table-row><table:table-cell><text:p>Header</text:p></table:table-cell></table:table-row>"#,
+        );
+        for index in 0..20_000 {
+            rows.push_str(&format!(
+                r#"<table:table-row table:number-rows-repeated="2000"><table:table-cell table:number-columns-repeated="32"><text:p>v{index}</text:p></table:table-cell></table:table-row>"#
+            ));
+        }
+        let content = format!(
+            r#"<office:document-content><office:body><office:spreadsheet><table:table table:name="Repeats">{rows}</table:table></office:spreadsheet></office:body></office:document-content>"#
+        );
+        let path = temp_path("repeats.ods");
+        write_zip(
+            &path,
+            &[
+                (
+                    "mimetype",
+                    b"application/vnd.oasis.opendocument.spreadsheet",
+                ),
+                ("content.xml", content.as_bytes()),
+            ],
+        );
+        let started = std::time::Instant::now();
+        let preview = read_office_preview(&path, Some(1), Some(5), None);
+        let elapsed = started.elapsed();
+        let _ = std::fs::remove_file(&path);
+        let Some(PreviewOffice::Spreadsheet { sheets, .. }) = preview else {
+            panic!("expected a spreadsheet preview");
+        };
+        let sheet = &sheets[0];
+        assert_eq!(sheet.rows.len(), MAX_ROWS_PER_SHEET);
+        assert_eq!(sheet.rows[0].row_number, 2);
+        assert!(sheet.rows.iter().all(|row| row.cells[0] == "v0"));
+        assert!(sheet.truncated_rows);
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "preview took {elapsed:?}"
+        );
     }
 }
