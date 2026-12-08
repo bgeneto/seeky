@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** start `S2.1` (extend `PreviewKind` with `Markdown`/`Html`, add `PreviewSource`/`PreviewHtml` DTOs in `crates/seeky-core/src/preview.rs`, and update `Engine::preview_info` to classify `md`/`markdown` and `html`/`htm`).
+- **Next:** start `S2.2` (implement bounded Markdown source reader in `crates/seeky-extract/src/preview/markdown.rs` and streaming zero-dependency HTML sanitizer + folded text-node highlight injector in `crates/seeky-extract/src/preview/html.rs`).
 - **Work in progress:** none.
-- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check; python tools/plan-status/plan_status.py --check`
+- **Verify before continuing:** `cargo test -p seeky-engine --test preview_api`
 - **Notes for the next agent:**
   - Builds directly on the preview architecture from `2026-12-06-preview-rendering-and-highlights` (ADR-0084).
   - Depends cleanly on, and benefits from, `2026-12-08-text-encoding-detection-and-backfill` (so legacy Latin-1 `.html` / `.md` files decode cleanly before previewing), though the backend preview reader calls `seeky_extract::read::decode` directly and automatically inherits the upgrade once merged.
@@ -104,7 +104,7 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 
 ### Wave 2 — Backend bounded source reader and HTML sanitizer + highlighter
 
-- [ ] S2.1 Extend `PreviewKind` (`Markdown`, `Html`) and add `PreviewSource` / `PreviewHtml` DTOs in `crates/seeky-core/src/preview.rs`; update `Engine::preview_info` to classify `md`/`markdown` and `html`/`htm`.
+- [x] S2.1 Extend `PreviewKind` (`Markdown`, `Html`) and add `PreviewSource` / `PreviewHtml` DTOs in `crates/seeky-core/src/preview.rs`; update `Engine::preview_info` to classify `md`/`markdown` and `html`/`htm`.
 - [ ] S2.2 Implement bounded Markdown source reading (`crates/seeky-extract/src/preview/markdown.rs`) and streaming HTML sanitizer + text-node highlight injector (`crates/seeky-extract/src/preview/html.rs`) using `seeky-core`'s canonical Unicode folder (no regex from user input, zero external URLs, strict meta-CSP injection, `id="seeky-first-hit"`).
 - [ ] S2.3 Expose `Engine::preview_markdown_source` and `Engine::preview_html` in `crates/seeky-engine` and narrow Tauri commands `get_preview_markdown` and `get_preview_html` in `apps/desktop/src-tauri/src/preview.rs` (ID + primitives only, zero path/text logging).
 
@@ -201,3 +201,4 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 - 2026-12-08 — antigravity — plan drafted with maintainer agreement on `marked` (GFM + GitHub Alerts + Obsidian Callouts) and HTML `<iframe sandbox="">` with sanitization and `Blob URL #seeky-first-hit`.
 - 2026-12-08 — maintainer — plan approved (including `marked` MIT and D1 zero-dependency HTML sanitizer); ready for implementation on `plan/2026-12-08-markdown-and-html-preview`.
 - 2026-12-08 — antigravity-preview — S1.1: wrote ADR-0088 amending ADR-0084, amended SPEC-0002 (v0.16, R64/R67) and SPEC-0014 (v0.27, R114/R117/R119/R120–R122), and updated ADR/spec indexes.
+- 2026-12-08 — antigravity-preview — S2.1: extended `PreviewKind` with `Markdown`/`Html`, added `PreviewSource`/`PreviewHtml` DTOs and source byte-cap constants in `seeky-core`, updated `preview_kind_for_ext` and `Engine::preview_info`, and added `preview_info_classifies_markdown_and_html_documents`.

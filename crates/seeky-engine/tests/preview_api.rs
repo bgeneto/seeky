@@ -433,3 +433,85 @@ fn preview_page_does_not_log_terms_text_or_paths() {
     engine.shutdown().expect("shutdown");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// SPEC-0002-R64, SPEC-0002-R67
+#[test]
+fn preview_info_classifies_markdown_and_html_documents() {
+    let root = temp_dir("md_html_info");
+    let (engine, docs_dir) = open_lexical_test_engine(&root);
+
+    std::fs::write(
+        docs_dir.join("guide.md"),
+        "# Seeky Markdown Guide\n\nUnique token mdalpha991 inside markdown document body for preview testing.\n",
+    )
+    .expect("write md");
+    std::fs::write(
+        docs_dir.join("notes.markdown"),
+        "# Secondary Markdown\n\nUnique token mdbeta992 inside markdown document body for preview testing.\n",
+    )
+    .expect("write markdown");
+    std::fs::write(
+        docs_dir.join("report.html"),
+        "<!doctype html><html><head><title>Report</title></head><body><h1>Report</h1><p>Unique token htmlgamma993 inside html document body for preview testing.</p></body></html>",
+    )
+    .expect("write html");
+    std::fs::write(
+        docs_dir.join("legacy.htm"),
+        "<html><head><title>Legacy</title></head><body><p>Unique token htmldelta994 inside htm document body for preview testing.</p></body></html>",
+    )
+    .expect("write htm");
+    std::fs::write(
+        docs_dir.join("plain.txt"),
+        "Unique token plainepsilon995 in plain text document body for preview testing.",
+    )
+    .expect("write txt");
+
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+    let status = engine.status().expect("status");
+
+    for (token, filename, expected_kind) in [
+        ("mdalpha991", "guide.md", PreviewKind::Markdown),
+        ("mdbeta992", "notes.markdown", PreviewKind::Markdown),
+        ("htmlgamma993", "report.html", PreviewKind::Html),
+        ("htmldelta994", "legacy.htm", PreviewKind::Html),
+        ("plainepsilon995", "plain.txt", PreviewKind::Text),
+    ] {
+        let hits = search_query(&engine, token);
+        let hit = hits
+            .iter()
+            .find(|h| h.path.ends_with(filename))
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected hit for {filename}; status.counts={:?}, hits={:?}",
+                    status.counts,
+                    hits.iter().map(|h| &h.path).collect::<Vec<_>>()
+                )
+            });
+        let info = engine
+            .preview_info(&hit.doc_id)
+            .expect("preview_info")
+            .unwrap_or_else(|| panic!("preview_info Some for {filename}"));
+        assert_eq!(
+            info,
+            PreviewInfo {
+                kind: expected_kind,
+                pages: None,
+            },
+            "wrong PreviewInfo for {filename}"
+        );
+        // Markdown and HTML are not rasterized via preview_page.
+        if matches!(expected_kind, PreviewKind::Markdown | PreviewKind::Html) {
+            assert!(
+                engine
+                    .preview_page(&hit.doc_id, 1, 800)
+                    .expect("preview_page")
+                    .is_none(),
+                "{filename} should not rasterize via preview_page"
+            );
+        }
+    }
+
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
+}

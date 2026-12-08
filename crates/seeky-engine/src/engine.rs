@@ -5594,7 +5594,9 @@ impl Engine {
         };
         let kind = seeky_extract::preview::preview_kind_for_ext(&ext);
         let info = match kind {
-            seeky_core::PreviewKind::Text => Some(seeky_core::PreviewInfo { kind, pages: None }),
+            seeky_core::PreviewKind::Text
+            | seeky_core::PreviewKind::Markdown
+            | seeky_core::PreviewKind::Html => Some(seeky_core::PreviewInfo { kind, pages: None }),
             seeky_core::PreviewKind::Image => Some(seeky_core::PreviewInfo {
                 kind,
                 pages: Some(1),
@@ -5638,7 +5640,9 @@ impl Engine {
         };
         let kind = seeky_extract::preview::preview_kind_for_ext(&ext);
         let rendered = match kind {
-            seeky_core::PreviewKind::Text => None,
+            seeky_core::PreviewKind::Text
+            | seeky_core::PreviewKind::Markdown
+            | seeky_core::PreviewKind::Html => None,
             seeky_core::PreviewKind::Image => {
                 self.inner
                     .preview

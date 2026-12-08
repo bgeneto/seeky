@@ -5,13 +5,15 @@ pub mod pdf;
 
 use seeky_core::PreviewKind;
 
-/// Map a file extension to its preview kind (aligned with ADR-0078 and ADR-0084).
+/// Map a file extension to its preview kind (aligned with ADR-0078, ADR-0084, and ADR-0088).
 #[must_use]
 pub fn preview_kind_for_ext(ext: &str) -> PreviewKind {
     let normalized = ext.trim().trim_start_matches('.').to_ascii_lowercase();
     match normalized.as_str() {
         "pdf" => PreviewKind::Pdf,
         "png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff" | "bmp" => PreviewKind::Image,
+        "md" | "markdown" => PreviewKind::Markdown,
+        "html" | "htm" => PreviewKind::Html,
         _ => PreviewKind::Text,
     }
 }
