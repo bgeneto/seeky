@@ -682,6 +682,16 @@ impl ReadSnapshot {
         self.with(|connection| db::document_path(connection, doc_id))
     }
 
+    /// Lightweight `(path, ext)` lookup for one public document ID without
+    /// decompressing passages (SPEC-0002-R64).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn document_file_meta(&self, doc_id: &str) -> Result<Option<(std::path::PathBuf, String)>> {
+        self.with(|connection| db::document_file_meta(connection, doc_id))
+    }
+
     /// One setting value.
     ///
     /// # Errors

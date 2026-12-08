@@ -59,6 +59,7 @@ mod formats;
 pub mod language;
 mod normalize;
 mod ocr;
+pub mod preview;
 mod read;
 mod registry;
 mod unicode;

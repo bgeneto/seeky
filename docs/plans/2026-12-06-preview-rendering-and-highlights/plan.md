@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** S3.1: add `PreviewKind`/`PreviewInfo`/`PreviewPage` DTOs (`seeky-core`), lightweight `document_file_meta` (`seeky-store`), `seeky-extract` PDF/image preview helpers with EXIF orientation, and `Engine::preview_info`/`Engine::preview_page` on a dedicated preview worker (`seeky-engine`).
-- **Work in progress:** Wave 2 (backend text context, preview adapters, collapsible details header, mode switch shell) complete.
+- **Next:** S4.1: add `apps/desktop/src/preview/pages.ts` (pure page clamp, previous/next, width-bucket math, initial page, and 2-entry data-URL cache), `PreviewPage.tsx`, and wire `PreviewPane`/`App.tsx` with `get_preview_info`/`get_preview_page`.
+- **Work in progress:** Wave 3 (engine/extract preview worker, EXIF orientation, fast PNG IPC commands `get_preview_info` & `get_preview_page`, TypeScript wrappers, and Wave 3 tests) complete.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-06-preview-rendering-and-highlights`
 - **Notes for the next agent:**
   - The current preview is text-only. Do not treat external reference
@@ -515,7 +515,7 @@ existing preview, recovery, theme, and i18n tests stay green.
 
 ### Wave 3 — Engine and shell page preview commands
 
-- [ ] S3.1 Add the additive `PreviewKind`, `PreviewInfo`, and `PreviewPage`
+- [x] S3.1 Add the additive `PreviewKind`, `PreviewInfo`, and `PreviewPage`
   DTOs plus `Engine::preview_info` / `Engine::preview_page`. Run PDFium page
   count and rendering on a dedicated single-thread preview worker with a
   single open-document slot (invalidated on `(path, mtime, len)` change or
@@ -523,13 +523,13 @@ existing preview, recovery, theme, and i18n tests stay green.
   `decode_image_file` (PNG/JPEG/WebP/TIFF/BMP) with caps and applies EXIF
   orientation before downscaling. Text returns no page. Commands take only IDs
   and primitives, never paths.
-- [ ] S3.2 Add `get_preview_info` and `get_preview_page` Tauri commands. The
+- [x] S3.2 Add `get_preview_info` and `get_preview_page` Tauri commands. The
   page command encodes RGB with `image`'s fast PNG encoder
   (`CompressionType::Fast`, `FilterType::Sub`) and returns
   `tauri::ipc::Response`; the info command returns a small JSON object.
   Register both commands in the shell's invoke handler and extend the
   TypeScript API wrapper. No capability or CSP change.
-- [ ] S3.3 Add hard limits and fallbacks: 1-based page clamping, 6M-pixel cap,
+- [x] S3.3 Add hard limits and fallbacks: 1-based page clamping, 6M-pixel cap,
   image byte/pixel caps, and a typed “no preview” result when PDFium is
   missing. Errors and traces contain only IDs, counts, page numbers, and
   durations; never terms, text, or paths.
@@ -812,3 +812,11 @@ blocking search.
   extension registry (`pdf | image | text` incl. TIFF/BMP), collapsible
   file-details header, backend-projected context view, mode switch shell,
   en/pt catalog strings, theme-token CSS, and Wave 2 Rust/frontend tests.
+- 2026-12-08 — antigravity — S3.1–S3.3: added `PreviewKind`/`PreviewInfo`/
+  `PreviewPage` (`seeky-core`), `document_file_meta` (`seeky-store`),
+  `seeky-extract::preview` (PDFium open-doc slot with `(path, mtime, len)`
+  eviction, 1-based clamping, 6M-pixel cap, EXIF-aware bounded image preview),
+  `Engine::preview_info` & `Engine::preview_page` on a dedicated `PreviewWorker`
+  thread (`seeky-engine`), fast-PNG `get_preview_info`/`get_preview_page`
+  Tauri commands (`apps/desktop/src-tauri`), TypeScript API wrappers + boundary
+  tests, and Wave 3 unit tests.

@@ -784,3 +784,12 @@ export type TextContextWindow = {
   trailing_truncated: boolean;
   aligned: boolean;
 };
+
+/** Preview surface kind reported by `get_preview_info` (SPEC-0002-R64). */
+export type PreviewKind = "pdf" | "image" | "text";
+
+/** Preview capability and page count returned by `get_preview_info` (SPEC-0002-R64). */
+export type PreviewInfo = {
+  kind: PreviewKind;
+  pages: number | null;
+};

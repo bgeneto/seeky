@@ -606,6 +606,8 @@ struct Inner {
     /// Harness-supplied OCR pack override (`Engine::set_ocr_pack_for_test`),
     /// checked before `SEEKY_OCR_DIR` (debug only) and `InstalledAssets`.
     ocr_dir: RwLock<Option<PathBuf>>,
+    /// Dedicated single-thread preview worker (SPEC-0002-R64, R65, ADR-0084).
+    preview: crate::preview::PreviewWorker,
 }
 
 /// Bounded process-local LRU of query embeddings (SPEC-0002 §10.5.6).
@@ -2744,6 +2746,7 @@ impl Engine {
             ocr,
             ocr_enabled: AtomicBool::new(ocr_enabled),
             ocr_dir: RwLock::new(None),
+            preview: crate::preview::PreviewWorker::new(),
         });
         let _ = engine_state.set(Arc::downgrade(&inner));
         // Start scheduler lanes only after `engine_state` is bound so the
@@ -5567,6 +5570,105 @@ impl Engine {
             .then_some(path))
     }
 
+    fn verified_document_meta(&self, id: &DocId) -> Result<Option<(PathBuf, String)>> {
+        let (path, ext, roots) = {
+            let snapshot = self.inner.store.read()?;
+            let Some((path, ext)) = snapshot.document_file_meta(id)? else {
+                return Ok(None);
+            };
+            (path, ext, snapshot.list_roots()?)
+        };
+        let valid = roots.iter().any(|root| {
+            indexer::local_metadata(Path::new(&root.path), &path)
+                .is_ok_and(|metadata| metadata.is_file())
+        });
+        Ok(valid.then_some((path, ext)))
+    }
+
+    /// Preview capability and page count for one document without reading its
+    /// passages (SPEC-0002-R64, ADR-0084).
+    pub fn preview_info(&self, id: &DocId) -> Result<Option<seeky_core::PreviewInfo>> {
+        let started = Instant::now();
+        let Some((path, ext)) = self.verified_document_meta(id)? else {
+            return Ok(None);
+        };
+        let kind = seeky_extract::preview::preview_kind_for_ext(&ext);
+        let info = match kind {
+            seeky_core::PreviewKind::Text => Some(seeky_core::PreviewInfo { kind, pages: None }),
+            seeky_core::PreviewKind::Image => Some(seeky_core::PreviewInfo {
+                kind,
+                pages: Some(1),
+            }),
+            seeky_core::PreviewKind::Pdf => {
+                let Some(pdfium) = pdfium_library(&self.inner) else {
+                    return Ok(None);
+                };
+                self.inner
+                    .preview
+                    .pdf_page_count(pdfium, path)
+                    .map(|pages| seeky_core::PreviewInfo {
+                        kind,
+                        pages: Some(pages),
+                    })
+            }
+        };
+        tracing::debug!(
+            target: "seeky::preview",
+            kind = ?kind,
+            available = info.is_some(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "preview info resolved"
+        );
+        Ok(info)
+    }
+
+    /// Render one clamped page of a PDF or oriented standalone image for
+    /// preview (SPEC-0002-R65, ADR-0084).
+    pub fn preview_page(
+        &self,
+        id: &DocId,
+        page: u32,
+        max_width: u32,
+    ) -> Result<Option<seeky_core::PreviewPage>> {
+        let started = Instant::now();
+        let clamped_width =
+            max_width.clamp(seeky_core::PREVIEW_MIN_WIDTH, seeky_core::PREVIEW_MAX_WIDTH);
+        let Some((path, ext)) = self.verified_document_meta(id)? else {
+            return Ok(None);
+        };
+        let kind = seeky_extract::preview::preview_kind_for_ext(&ext);
+        let rendered = match kind {
+            seeky_core::PreviewKind::Text => None,
+            seeky_core::PreviewKind::Image => {
+                self.inner
+                    .preview
+                    .render_image(path, clamped_width, seeky_core::PREVIEW_MAX_PIXELS)
+            }
+            seeky_core::PreviewKind::Pdf => {
+                let Some(pdfium) = pdfium_library(&self.inner) else {
+                    return Ok(None);
+                };
+                self.inner.preview.render_pdf_page(
+                    pdfium,
+                    path,
+                    page,
+                    clamped_width,
+                    seeky_core::PREVIEW_MAX_PIXELS,
+                )
+            }
+        };
+        tracing::debug!(
+            target: "seeky::preview",
+            kind = ?kind,
+            requested_page = page,
+            max_width = clamped_width,
+            rendered = rendered.is_some(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "preview page resolved"
+        );
+        Ok(rendered)
+    }
+
     pub fn shutdown(self) -> Result<()> {
         // SPEC-0002-R48: cancel every session, deliver no update afterwards,
         // and wait for the session workers within the scheduler's shutdown
@@ -5605,6 +5707,7 @@ impl Engine {
         }
         // SPEC-0007-R38: cancel the lanes within the budget, then drain the
         // writer; unfinished jobs stay pending and replay next session.
+        self.inner.preview.shutdown();
         let _ = self.inner.control.shutdown(budget);
         let store = self.inner.store.clone();
         let _ = store.shutdown();

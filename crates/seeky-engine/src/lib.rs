@@ -15,6 +15,7 @@ mod generations;
 mod history;
 mod indexer;
 pub mod indexing;
+mod preview;
 mod provider;
 pub mod rerank;
 mod session;
@@ -49,8 +50,9 @@ pub use seeky_core::{
     FilterSupport, FolderFilter, GovernorMode, GovernorStatus, GpuInfo, GpuVendor, HardwareProfile,
     HitSnippet, IndexHealth, IndexProgress, IndexStatus, IndexSummary, IndexerEvent,
     IndexerEventReceiver, MAX_PREVIEW_CONTEXT_BYTES, MeasurementTable, MetadataFilter,
-    ModelIdentity, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProbeCompleteness, ProbeField,
-    ProviderAvailability, ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent,
+    ModelIdentity, PREVIEW_MAX_PIXELS, PREVIEW_MAX_WIDTH, PREVIEW_MIN_WIDTH,
+    PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, PreviewInfo, PreviewKind, PreviewPage, ProbeCompleteness,
+    ProbeField, ProviderAvailability, ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent,
     ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState,
     ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming,
     RankedOutcome, RankingDiagnostics, RefusalScope, ReindexScope, Root, RootCoverage, RootId,

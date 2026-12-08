@@ -25,6 +25,7 @@ import type {
   IndexStatusView,
   CapabilitiesProjection,
   MetadataFilter,
+  PreviewInfo,
   ProviderBenchmarkReport,
   ProviderDiagnostics,
   ProviderPolicyView,
@@ -90,6 +91,8 @@ export const COMMANDS = {
   cancelIndex: "cancel_index",
   getDocument: "get_document",
   getPreviewContext: "get_preview_context",
+  getPreviewInfo: "get_preview_info",
+  getPreviewPage: "get_preview_page",
   probeBackend: "probe_backend",
   openDocument: "open_document",
   revealDocument: "reveal_document",
@@ -381,6 +384,12 @@ export interface DesktopApi
     snippetEndUtf8: number | null,
     maxBytes?: number,
   ): Promise<TextContextWindow | null>;
+  getPreviewInfo?(id: string): Promise<PreviewInfo | null>;
+  getPreviewPage?(
+    id: string,
+    page: number,
+    maxWidth: number,
+  ): Promise<Uint8Array>;
   probeBackend(backend: string): Promise<ProbeResult>;
   /**
    * The preview's primary action (R52): the shell opens an allowlisted
@@ -540,6 +549,22 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
         },
       );
       return reply ?? null;
+    },
+    async getPreviewInfo(id) {
+      const reply = await transport.invoke<PreviewInfo | null>(
+        COMMANDS.getPreviewInfo,
+        { id },
+      );
+      return reply ?? null;
+    },
+    async getPreviewPage(id, page, maxWidth) {
+      const reply = await transport.invoke<ArrayBuffer | Uint8Array | null>(
+        COMMANDS.getPreviewPage,
+        { id, page, maxWidth },
+      );
+      if (reply instanceof Uint8Array) return reply;
+      if (reply instanceof ArrayBuffer) return new Uint8Array(reply);
+      return new Uint8Array(0);
     },
     async probeBackend(backend) {
       return transport.invoke<ProbeResult>(COMMANDS.probeBackend, { backend });

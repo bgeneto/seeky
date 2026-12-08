@@ -65,7 +65,8 @@ pub use ocr::{
 };
 pub use preview::{
     DEFAULT_PREVIEW_CONTEXT_MAX_BYTES, MAX_PREVIEW_CONTEXT_BYTES, MIN_PREVIEW_CONTEXT_BYTES,
-    TextContextWindow,
+    PREVIEW_MAX_PIXELS, PREVIEW_MAX_WIDTH, PREVIEW_MIN_WIDTH, PreviewInfo, PreviewKind,
+    PreviewPage, TextContextWindow,
 };
 pub use provider::{
     Arch, BenchmarkComponentKind, BenchmarkWinner, ComponentBenchmarkResult, ComponentRole,

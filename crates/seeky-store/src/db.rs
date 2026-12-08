@@ -492,6 +492,26 @@ pub(crate) fn document_path(conn: &Connection, doc_id: &str) -> Result<Option<st
     .map_err(sqlite_to_store_error)
 }
 
+/// Lightweight path + extension lookup for preview metadata without
+/// decompressing passages (SPEC-0002-R64).
+pub(crate) fn document_file_meta(
+    conn: &Connection,
+    doc_id: &str,
+) -> Result<Option<(std::path::PathBuf, String)>> {
+    conn.query_row(
+        "SELECT path, ext FROM files WHERE doc_id = ?1",
+        params![doc_id],
+        |row| {
+            Ok((
+                std::path::PathBuf::from(row.get::<_, String>(0)?),
+                row.get(1)?,
+            ))
+        },
+    )
+    .optional()
+    .map_err(sqlite_to_store_error)
+}
+
 pub(crate) fn last_indexed_at(conn: &Connection) -> Result<Option<i64>> {
     conn.query_row("SELECT MAX(indexed_at) FROM files", [], |row| row.get(0))
         .optional()
