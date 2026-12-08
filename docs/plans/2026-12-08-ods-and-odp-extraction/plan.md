@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.1: implement `OdsExtractor` in `crates/seeky-extract/src/formats/odf.rs` (registered in `formats/mod.rs` and `registry.rs`) with bounded repeat counters, display text + typed value fallback, `SheetCell` locators, `zip_support` budget, cancel checks, and all Wave 2 unit tests.
+- **Next:** S3.1: implement `OdpExtractor` in `crates/seeky-extract/src/formats/odf.rs` (registered in `formats/mod.rs` and `registry.rs`) with slides, titles, body/list items, inline tables, speaker notes (thumbnail page number with ordinal fallback), handout skip, `Empty` on textless deck, and all Wave 3 unit tests.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-08-ods-and-odp-extraction`
 - **Notes for the next agent:**
@@ -208,7 +208,7 @@ green.
 
 ### Wave 2 — ODS extraction
 
-- [ ] S2.1 Implement `OdsExtractor` in the new `crates/seeky-extract/src/formats/odf.rs` (registered in `formats/mod.rs` and `registry.rs`) with the Appendix B sheet contract and the bounded repeat handling; add module unit tests.
+- [x] S2.1 Implement `OdsExtractor` in the new `crates/seeky-extract/src/formats/odf.rs` (registered in `formats/mod.rs` and `registry.rs`) with the Appendix B sheet contract and the bounded repeat handling; add module unit tests.
 
 **Acceptance:** an `.ods` fixture yields a level-1 sheet heading, a header row of `TableCell` blocks, `SheetRow` blocks joined with `" | "`, and a `SheetCell` locator on every block; filler rows/columns declaring huge repeats are not materialized; a container without `content.xml`, with a non-spreadsheet root, or truncated is a typed `Malformed`/`TooLarge` with no panic; a spreadsheet with no text is `Empty`.
 **Tests (in `odf.rs`):** `ods_sheets_become_heading_and_sheet_rows`, `ods_first_row_is_table_cells`, `ods_repeated_filler_rows_and_columns_are_not_materialised`, `ods_cells_read_display_text_and_value_fallback`, `ods_missing_content_xml_is_malformed_atomically`, `ods_wrong_root_is_malformed_atomically`, `ods_empty_document_is_empty`, `ods_cancel_stops_between_sheets`.
@@ -326,3 +326,4 @@ No item needs the maintainer queue: the work needs no license decision, no new d
 - 2026-12-08 — antigravity — S1.1: amended SPEC-0008 to v0.21 (Appendix A/B, §2, §4.1, §5.1–§5.2, R2, R4, Q5, changelog) and updated `docs/specs/README.md`.
 - 2026-12-08 — antigravity — S1.2: added `DocumentFormat::Ods` and `DocumentFormat::Odp` (`label`, `is_archive_container`, office `ExtractLimits`) and unit tests in `seeky-core`.
 - 2026-12-08 — antigravity — S1.3: implemented content-first ODF detection (`mimetype` + 4 KiB `content.xml` root probe, `requires_signature` for `Ods`/`Odp`) and 6 unit tests in `detect.rs`.
+- 2026-12-08 — antigravity — S2.1: implemented `OdsExtractor` in `crates/seeky-extract/src/formats/odf.rs`, registered in `formats/mod.rs` and `registry.rs`, with all 8 unit tests passing.
