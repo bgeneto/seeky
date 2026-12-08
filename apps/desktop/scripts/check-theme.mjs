@@ -390,7 +390,11 @@ const NAMED_COLORS = new Set(
 );
 const COLOR_FUNCTION = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/i;
 const HEX = /#[0-9a-fA-F]{3,8}\b/;
-const TOKEN_REF = /var\(\s*--color-([A-Za-z0-9]+)\s*[,)]/g;
+// The whole custom-property name, hyphens included, so a kebab-case
+// reference (`--color-panel-raised`) is reported as unknown instead of being
+// skipped: theme tokens are camelCase and a var() naming an undefined
+// property silently falls back.
+const TOKEN_REF = /var\(\s*--color-([A-Za-z0-9_-]+)\s*[,)]/g;
 
 function stripComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -413,7 +417,7 @@ function* rules(css) {
 }
 
 function singleToken(value) {
-  const match = /^var\(\s*--color-([A-Za-z0-9]+)\s*\)$/.exec(value.trim());
+  const match = /^var\(\s*--color-([A-Za-z0-9_-]+)\s*\)$/.exec(value.trim());
   return match ? match[1] : null;
 }
 

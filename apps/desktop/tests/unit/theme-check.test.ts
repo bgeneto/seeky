@@ -199,6 +199,24 @@ describe("token sets and component CSS (SPEC-0014 R10)", () => {
     assert.equal(errors.length, 4, errors.join("\n"));
   });
 
+  test("css_check_rejects_kebab_case_token_references", () => {
+    // Tokens are camelCase; `--color-panel-raised` is an undefined custom
+    // property that silently falls back, so it must count as unknown.
+    const keys = Object.keys(light);
+    const errors = checkCss(
+      [
+        ".a { background: var(--color-panel-raised); }",
+        ".b { border-left: 3px solid var(--color-border-strong); }",
+        ".c { color: var(--color-accent-text, inherit); }",
+        ".d { background: var(--color-panelRaised); }",
+      ].join("\n"),
+      keys,
+      [],
+    );
+    assert.equal(errors.length, 3, errors.join("\n"));
+    assert.ok(errors.every((error) => /unknown token [a-z]+-/.test(error)));
+  });
+
   test("css_check_rejects_unlisted_foreground_background_rule", () => {
     const keys = Object.keys(light);
     const css =

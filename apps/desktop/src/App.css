@@ -3521,7 +3521,7 @@ body.resizing {
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid var(--color-border);
-  background: var(--color-panel-raised);
+  background: var(--color-panelRaised);
   color: var(--color-muted);
   font-size: 12px;
 }
@@ -3625,7 +3625,7 @@ body.resizing {
   padding: 10px 12px;
   border-radius: 8px;
   border: 1px solid var(--color-border);
-  background: var(--color-panel-raised);
+  background: var(--color-panelRaised);
   color: var(--color-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
@@ -3636,7 +3636,7 @@ body.resizing {
 .preview-md-inline-code {
   padding: 1px 5px;
   border-radius: 4px;
-  background: var(--color-panel-raised);
+  background: var(--color-panelRaised);
   color: var(--color-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
@@ -3645,8 +3645,8 @@ body.resizing {
 .preview-md-quote {
   margin: 0 0 10px;
   padding: 6px 12px;
-  border-left: 3px solid var(--color-border-strong);
-  background: var(--color-panel-raised);
+  border-left: 3px solid var(--color-borderStrong);
+  background: var(--color-panelRaised);
   color: var(--color-muted);
   border-radius: 0 6px 6px 0;
 }
@@ -3657,7 +3657,7 @@ body.resizing {
   border-radius: 8px;
   border: 1px solid var(--color-border);
   border-left-width: 3px;
-  background: var(--color-panel-raised);
+  background: var(--color-panelRaised);
   color: var(--color-text);
 }
 
@@ -3710,7 +3710,7 @@ body.resizing {
 }
 
 .preview-md-table th {
-  background: var(--color-panel-raised);
+  background: var(--color-panelRaised);
   color: var(--color-text);
   font-weight: 600;
 }
@@ -3722,7 +3722,7 @@ body.resizing {
 }
 
 .preview-md-link {
-  color: var(--color-accent-text);
+  color: var(--color-accentText);
   text-decoration: underline;
   text-decoration-style: dotted;
 }
@@ -3731,8 +3731,8 @@ body.resizing {
   display: inline-block;
   padding: 2px 6px;
   border-radius: 4px;
-  border: 1px dashed var(--color-border-strong);
-  background: var(--color-panel-raised);
+  border: 1px dashed var(--color-borderStrong);
+  background: var(--color-panelRaised);
   color: var(--color-muted);
   font-size: 12px;
 }
