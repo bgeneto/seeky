@@ -98,6 +98,12 @@ struct Paragraph {
 }
 
 /// Parse the paragraphs of one WordprocessingML part.
+///
+/// The scanner keeps white-space-only text: Word splits runs wherever the
+/// formatting changes, so the space between two words is often a run of its
+/// own (`<w:t xml:space="preserve"> </w:t>`), and dropping it glued the words
+/// together. Only `w:t` text is read, so the white space between elements is
+/// never part of a paragraph.
 fn build_body(
     builder: &mut Builder,
     xml: &str,
@@ -107,12 +113,16 @@ fn build_body(
     let mut paragraph: Option<Paragraph> = None;
     let mut in_text = false;
     let mut cell_depth = 0usize;
-    for event in Events::new(xml) {
+    for event in Events::new_preserving_whitespace(xml) {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
         }
         match event {
-            Event::Start { name, attrs, .. } => match local_name(name) {
+            Event::Start {
+                name,
+                attrs,
+                self_closing,
+            } => match local_name(name) {
                 "p" => {
                     paragraph = Some(Paragraph {
                         in_cell: cell_depth > 0,
@@ -139,7 +149,7 @@ fn build_body(
                         current.code = true;
                     }
                 }
-                "t" => in_text = true,
+                "t" => in_text = !self_closing,
                 "tab" | "br" => {
                     if let Some(current) = paragraph.as_mut() {
                         current.text.push(' ');
@@ -226,6 +236,14 @@ impl Extractor for OdtExtractor {
     }
 }
 
+/// Parse the body of an ODT `content.xml`.
+///
+/// Character data goes through ODF white-space processing
+/// ([`super::odf::push_odf_text`]): the space LibreOffice writes between two
+/// formatted runs (`<text:span>A</text:span> <text:span>B</text:span>`) is a
+/// white-space-only text node, and dropping it glued the words together. The
+/// text of a paragraph is buffered and written when a paragraph opens or
+/// closes, so the block boundaries are the ones the parser always produced.
 fn build_content(
     builder: &mut Builder,
     xml: &str,
@@ -233,12 +251,25 @@ fn build_content(
 ) -> Result<(), ExtractError> {
     let mut list_depth = 0usize;
     let mut cell_depth = 0usize;
-    for event in Events::new(xml) {
+    let mut paragraph_depth = 0usize;
+    let mut pending = String::new();
+    let flush = |builder: &mut Builder, pending: &mut String| -> Result<(), ExtractError> {
+        if !pending.is_empty() {
+            builder.write(pending)?;
+            pending.clear();
+        }
+        Ok(())
+    };
+    for event in Events::new_preserving_whitespace(xml) {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
         }
         match event {
-            Event::Start { name, attrs, .. } => match local_name(name) {
+            Event::Start {
+                name,
+                attrs,
+                self_closing,
+            } => match local_name(name) {
                 "list" => list_depth = list_depth.saturating_add(1),
                 "table-cell" => {
                     cell_depth = cell_depth.saturating_add(1);
@@ -248,7 +279,11 @@ fn build_content(
                         .and_then(|value| value.parse::<u8>().ok())
                         .unwrap_or(1)
                         .clamp(1, 9);
+                    flush(builder, &mut pending)?;
                     builder.begin(BlockKind::Heading { level }, None, None)?;
+                    if !self_closing {
+                        paragraph_depth = paragraph_depth.saturating_add(1);
+                    }
                 }
                 "p" => {
                     let kind = if cell_depth > 0 {
@@ -258,30 +293,42 @@ fn build_content(
                     } else {
                         BlockKind::Paragraph
                     };
+                    flush(builder, &mut pending)?;
                     builder.begin(kind, None, None)?;
+                    if !self_closing {
+                        paragraph_depth = paragraph_depth.saturating_add(1);
+                    }
                 }
                 "s" => {
                     let count = attribute(attrs, "c")
                         .and_then(|value| value.parse::<usize>().ok())
                         .unwrap_or(1)
                         .clamp(1, 64);
-                    builder.write(&" ".repeat(count))?;
+                    pending.push_str(&" ".repeat(count));
                 }
-                "tab" => builder.write("\t")?,
-                "line-break" => builder.write(" ")?,
+                "tab" => pending.push('\t'),
+                "line-break" => pending.push(' '),
                 _ => {}
             },
             Event::End { name } => match local_name(name) {
                 "list" => list_depth = list_depth.saturating_sub(1),
                 "table-cell" => cell_depth = cell_depth.saturating_sub(1),
-                "h" | "p" => builder.end()?,
+                "h" | "p" => {
+                    flush(builder, &mut pending)?;
+                    builder.end()?;
+                    paragraph_depth = paragraph_depth.saturating_sub(1);
+                }
                 _ => {}
             },
             Event::Text(text) => {
-                builder.write(text.as_ref())?;
+                // Outside a paragraph, white space only separates elements.
+                if paragraph_depth > 0 || !text.trim().is_empty() {
+                    super::odf::push_odf_text(&mut pending, text.as_ref());
+                }
             }
         }
     }
+    flush(builder, &mut pending)?;
     builder.end()?;
     Ok(())
 }
@@ -353,6 +400,11 @@ fn numbered_parts(
     parts
 }
 
+/// Parse the text of one slide part.
+///
+/// As in DOCX, the scanner keeps white-space-only `a:t` runs (the space
+/// between two differently formatted words), and a line break (`a:br`) inside
+/// a paragraph separates the words around it.
 fn build_slide(
     builder: &mut Builder,
     xml: &str,
@@ -364,12 +416,16 @@ fn build_slide(
     let mut in_paragraph = false;
     let mut in_text = false;
     let mut buffer = String::new();
-    for event in Events::new(xml) {
+    for event in Events::new_preserving_whitespace(xml) {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
         }
         match event {
-            Event::Start { name, attrs, .. } => match local_name(name) {
+            Event::Start {
+                name,
+                attrs,
+                self_closing,
+            } => match local_name(name) {
                 "sp" => placeholder = BlockKind::SlideBody,
                 "ph" => {
                     placeholder = match attribute(attrs, "type") {
@@ -381,7 +437,8 @@ fn build_slide(
                     in_paragraph = true;
                     buffer.clear();
                 }
-                "t" => in_text = true,
+                "t" => in_text = !self_closing,
+                "br" if in_paragraph => buffer.push(' '),
                 _ => {}
             },
             Event::End { name } => match local_name(name) {
@@ -415,19 +472,19 @@ fn build_notes(
 ) -> Result<(), ExtractError> {
     let mut in_text = false;
     let mut buffer = String::new();
-    for event in Events::new(xml) {
+    for event in Events::new_preserving_whitespace(xml) {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
         }
         match event {
-            Event::Start { name, .. } => {
-                if local_name(name) == "t" {
-                    in_text = true;
-                }
-                if local_name(name) == "p" {
-                    buffer.clear();
-                }
-            }
+            Event::Start {
+                name, self_closing, ..
+            } => match local_name(name) {
+                "t" => in_text = !self_closing,
+                "p" => buffer.clear(),
+                "br" => buffer.push(' '),
+                _ => {}
+            },
             Event::End { name } => match local_name(name) {
                 "t" => in_text = false,
                 "p" => {

@@ -317,6 +317,106 @@ fn pptx_golden() {
     }
 }
 
+// SPEC-0008-R2: Word splits runs where the formatting changes, so the space
+// between two words is often a run of its own; DOCX keeps it. Layout white
+// space between runs, and an empty self-closing w:t, add no text.
+#[test]
+fn docx_keeps_the_space_between_formatted_runs() {
+    let scratch = Scratch::new("docx-runs");
+    let body = br#"<w:document><w:body>
+        <w:p>
+            <w:r><w:rPr><w:b/></w:rPr><w:t>Quarterly</w:t></w:r>
+            <w:r><w:t xml:space="preserve"> </w:t></w:r>
+            <w:r><w:rPr><w:i/></w:rPr><w:t>Revenue</w:t></w:r>
+        </w:p>
+        <w:p>
+            <w:r><w:t>Data</w:t></w:r>
+            <w:proofErr w:type="spellStart"/>
+            <w:r><w:t/></w:r>
+            <w:r><w:t>base</w:t></w:r>
+        </w:p>
+    </w:body></w:document>"#;
+    let path = scratch.zip(
+        "runs.docx",
+        &[
+            ("[Content_Types].xml", b"<Types/>"),
+            ("word/document.xml", body),
+        ],
+    );
+    let document = extract(&path, DocumentFormat::Docx);
+    assert_spans(&document);
+    assert_eq!(document.text, "Quarterly Revenue\nDatabase");
+}
+
+// SPEC-0008-R2: PPTX keeps a white-space-only a:t run and reads a line break
+// (a:br) as a word separator, on slides and in notes.
+#[test]
+fn pptx_keeps_the_space_between_formatted_runs_and_line_breaks() {
+    let scratch = Scratch::new("pptx-runs");
+    let slide = br#"<p:sld><p:cSld><p:spTree>
+        <p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>
+            <p:txBody><a:p>
+                <a:r><a:rPr b="1"/><a:t>Quarterly</a:t></a:r>
+                <a:r><a:rPr/><a:t> </a:t></a:r>
+                <a:r><a:rPr i="1"/><a:t>Revenue</a:t></a:r>
+                <a:br><a:rPr lang="en-US"/></a:br>
+                <a:r><a:rPr/><a:t>Growth</a:t></a:r>
+            </a:p></p:txBody></p:sp>
+        </p:spTree></p:cSld></p:sld>"#;
+    let notes = br#"<p:notes><p:cSld><p:spTree><p:sp><p:txBody>
+        <a:p>
+            <a:r><a:t>Mention</a:t></a:r>
+            <a:r><a:t> </a:t></a:r>
+            <a:r><a:t>margins</a:t></a:r>
+            <a:br/>
+            <a:r><a:t>first</a:t></a:r>
+        </a:p>
+        </p:txBody></p:sp></p:spTree></p:cSld></p:notes>"#;
+    let path = scratch.zip(
+        "runs.pptx",
+        &[
+            ("[Content_Types].xml", b"<Types/>"),
+            ("ppt/slides/slide1.xml", slide),
+            ("ppt/notesSlides/notesSlide1.xml", notes),
+        ],
+    );
+    let document = extract(&path, DocumentFormat::Pptx);
+    assert_spans(&document);
+    assert_eq!(
+        document.text,
+        "Quarterly Revenue Growth\nMention margins first"
+    );
+}
+
+// SPEC-0008-R2: ODT applies ODF white-space processing: the space between two
+// formatted spans is kept, a run of white space (a source line wrap included)
+// is one space, and text:s and text:line-break separate the words around them.
+#[test]
+fn odt_keeps_the_space_between_formatted_runs() {
+    let scratch = Scratch::new("odt-runs");
+    let content = r#"<office:document-content><office:body><office:text>
+        <text:h text:outline-level="2"><text:span text:style-name="T1">Termos</text:span> <text:span text:style-name="T2">gerais</text:span></text:h>
+        <text:p text:style-name="P1"><text:span text:style-name="T1">Quarterly</text:span> <text:a xlink:href="https://example.com">Revenue</text:a></text:p>
+        <text:p>Line<text:line-break/>break and<text:s text:c="2"/>two  spaces
+            wrapped</text:p>
+        </office:text></office:body></office:document-content>"#
+        .as_bytes();
+    let path = scratch.zip(
+        "runs.odt",
+        &[
+            ("mimetype", b"application/vnd.oasis.opendocument.text"),
+            ("content.xml", content),
+        ],
+    );
+    let document = extract(&path, DocumentFormat::Odt);
+    assert_spans(&document);
+    assert_eq!(
+        document.text,
+        "Termos gerais\nQuarterly Revenue\nLine break and two spaces wrapped"
+    );
+    assert_eq!(document.blocks.len(), 3);
+}
+
 // SPEC-0008-R2: XLSX rows are SheetRow blocks with a cell locator, and the
 // sheet name is a level-1 heading.
 #[test]

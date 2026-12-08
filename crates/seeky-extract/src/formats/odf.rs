@@ -102,7 +102,7 @@ fn file_len(path: &Path) -> u64 {
 /// LibreOffice writes between two formatted runs
 /// (`<text:span>A</text:span> <text:span>B</text:span>`) is its own text
 /// node, and dropping it glued the words together.
-fn push_odf_text(buffer: &mut String, text: &str) {
+pub(super) fn push_odf_text(buffer: &mut String, text: &str) {
     for character in text.chars() {
         if matches!(character, ' ' | '\t' | '\r' | '\n') {
             if !buffer.is_empty() && !buffer.ends_with(' ') {
