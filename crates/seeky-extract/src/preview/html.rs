@@ -17,16 +17,44 @@
 
 use crate::preview::markdown::read_bounded_source;
 use seeky_core::{PreviewHtml, find_folded_term_char_ranges};
-use std::path::Path;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 
 /// Strict inner document CSP injected into every sanitized HTML preview.
 pub const PREVIEW_HTML_META_CSP: &str =
     "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;";
 
+/// Low-specificity system typographic fallback injected before author styles so
+/// documents whose web fonts were blocked remain clean without overriding author
+/// rules (SPEC-0002-R67).
+const BASE_TYPOGRAPHY_STYLE_TAG: &str = "<style data-seeky-base>:where(html,body){font-family:system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif;line-height:1.5;}</style>";
+
 const HIGHLIGHT_STYLE_TAG: &str = "<style data-seeky-highlight>mark.seeky-hit{background-color:#facc15;color:#111827;border-radius:2px;padding:0 1px;}</style>";
 
 /// Cap total `<mark>` injections per HTML preview to keep huge files fast.
 const MAX_HTML_HIGHLIGHTS: usize = 512;
+
+/// Maximum bytes read for a single inlined local CSS stylesheet (128 KiB).
+const MAX_INLINED_CSS_FILE_BYTES: usize = 128 * 1024;
+
+/// Maximum cumulative bytes read across all inlined local CSS stylesheets (256 KiB).
+const MAX_INLINED_CSS_TOTAL_BYTES: usize = 256 * 1024;
+
+/// Maximum raw bytes read for a single inlined local raster image (512 KiB).
+const MAX_INLINED_IMAGE_FILE_BYTES: usize = 512 * 1024;
+
+/// Maximum cumulative raw bytes read across all inlined local raster images (1 MiB).
+const MAX_INLINED_IMAGE_TOTAL_BYTES: usize = 1024 * 1024;
+
+/// Output of `sanitize_and_highlight_html_with_base`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SanitizedHtml {
+    pub html: String,
+    pub match_count: u32,
+    pub has_first_hit: bool,
+    pub external_resources_blocked: bool,
+}
 
 /// Read, sanitize, and highlight one HTML file for preview (SPEC-0002-R67).
 #[must_use]
@@ -36,22 +64,38 @@ pub fn read_html_preview(
     max_bytes: Option<usize>,
 ) -> Option<PreviewHtml> {
     let (raw_html, truncated, bytes_read) = read_bounded_source(path, max_bytes)?;
-    let (html, match_count, has_first_hit) = sanitize_and_highlight_html(&raw_html, terms);
+    let sanitized = sanitize_and_highlight_html_with_base(&raw_html, terms, path.parent());
     Some(PreviewHtml {
-        html,
+        html: sanitized.html,
         truncated,
         bytes_read,
-        match_count,
-        has_first_hit,
+        match_count: sanitized.match_count,
+        has_first_hit: sanitized.has_first_hit,
+        external_resources_blocked: sanitized.external_resources_blocked,
     })
 }
 
 /// Sanitize raw HTML and wrap folded query term matches in text nodes.
 #[must_use]
 pub fn sanitize_and_highlight_html(raw_html: &str, terms: &[String]) -> (String, u32, bool) {
-    let mut out = String::with_capacity(raw_html.len() + 256);
+    let result = sanitize_and_highlight_html_with_base(raw_html, terms, None);
+    (result.html, result.match_count, result.has_first_hit)
+}
+
+/// Sanitize raw HTML, optionally inlining bounded local sibling CSS stylesheets
+/// and raster images strictly contained within `base_dir`, and wrap folded
+/// query term matches in text nodes (SPEC-0002-R67).
+#[must_use]
+pub fn sanitize_and_highlight_html_with_base(
+    raw_html: &str,
+    terms: &[String],
+    base_dir: Option<&Path>,
+) -> SanitizedHtml {
+    let mut inliner = LocalAssetInliner::new(base_dir);
+    let mut out = String::with_capacity(raw_html.len() + 384);
     let mut match_count: u32 = 0;
     let mut has_first_hit = false;
+    let mut external_resources_blocked = false;
 
     let mut head_injected = false;
     let mut in_head = false;
@@ -71,7 +115,10 @@ pub fn sanitize_and_highlight_html(raw_html: &str, terms: &[String]) -> (String,
             if dropped_tag.is_some() {
                 // Discard content inside script/iframe/object/etc.
             } else if in_style {
-                out.push_str(&sanitize_css(text_chunk));
+                let (cleaned, blocked) =
+                    sanitize_css_with_inliner(text_chunk, base_dir, &mut inliner);
+                external_resources_blocked |= blocked;
+                out.push_str(&cleaned);
             } else if in_title || in_head {
                 out.push_str(&escape_html_text(&decode_html_entities(text_chunk)));
             } else {
@@ -160,7 +207,10 @@ pub fn sanitize_and_highlight_html(raw_html: &str, terms: &[String]) -> (String,
                 .find('<')
                 .map(|rel| i + 1 + rel)
                 .unwrap_or(len);
-            out.push_str(&sanitize_css(&raw_html[i..next]));
+            let (cleaned, blocked) =
+                sanitize_css_with_inliner(&raw_html[i..next], base_dir, &mut inliner);
+            external_resources_blocked |= blocked;
+            out.push_str(&cleaned);
             i = next;
             continue;
         }
@@ -193,13 +243,31 @@ pub fn sanitize_and_highlight_html(raw_html: &str, terms: &[String]) -> (String,
 
         // Opening tag
         if is_dropped_content_tag(tag) {
+            if matches!(tag, "script" | "iframe" | "object" | "applet" | "frameset") {
+                external_resources_blocked = true;
+            }
             if !parsed.self_closing {
                 dropped_tag = Some(parsed.name);
             }
             continue;
         }
 
+        if tag == "link" {
+            if handle_link_tag(
+                &parsed.attrs,
+                &mut inliner,
+                &mut out,
+                &mut external_resources_blocked,
+            ) {
+                continue;
+            }
+            continue;
+        }
+
         if is_dropped_void_tag(tag) {
+            if matches!(tag, "embed" | "frame") {
+                external_resources_blocked = true;
+            }
             continue;
         }
 
@@ -234,7 +302,14 @@ pub fn sanitize_and_highlight_html(raw_html: &str, terms: &[String]) -> (String,
         out.push('<');
         out.push_str(tag);
         for (attr_name, attr_val) in &parsed.attrs {
-            if let Some(clean_val) = sanitize_attribute(tag, attr_name, attr_val.as_deref()) {
+            if let Some(clean_val) = sanitize_attribute(
+                tag,
+                attr_name,
+                attr_val.as_deref(),
+                base_dir,
+                &mut inliner,
+                &mut external_resources_blocked,
+            ) {
                 out.push(' ');
                 out.push_str(attr_name);
                 if let Some(value) = clean_val {
@@ -252,16 +327,26 @@ pub fn sanitize_and_highlight_html(raw_html: &str, terms: &[String]) -> (String,
     }
 
     if !head_injected {
-        let mut wrapped = String::with_capacity(out.len() + 256);
+        let mut wrapped = String::with_capacity(out.len() + 384);
         wrapped.push_str("<!DOCTYPE html><html><head>");
         inject_security_head(&mut wrapped);
         wrapped.push_str("</head><body>");
         wrapped.push_str(&out);
         wrapped.push_str("</body></html>");
-        return (wrapped, match_count, has_first_hit);
+        return SanitizedHtml {
+            html: wrapped,
+            match_count,
+            has_first_hit,
+            external_resources_blocked,
+        };
     }
 
-    (out, match_count, has_first_hit)
+    SanitizedHtml {
+        html: out,
+        match_count,
+        has_first_hit,
+        external_resources_blocked,
+    }
 }
 
 fn inject_security_head(out: &mut String) {
@@ -269,6 +354,7 @@ fn inject_security_head(out: &mut String) {
     out.push_str("<meta http-equiv=\"Content-Security-Policy\" content=\"");
     out.push_str(PREVIEW_HTML_META_CSP);
     out.push_str("\">");
+    out.push_str(BASE_TYPOGRAPHY_STYLE_TAG);
     out.push_str(HIGHLIGHT_STYLE_TAG);
 }
 
@@ -304,7 +390,14 @@ fn is_dangerous_meta(attrs: &[(String, Option<String>)]) -> bool {
 /// - `None` to drop the attribute completely
 /// - `Some(None)` for a boolean attribute
 /// - `Some(Some(clean_value))` for a valued attribute
-fn sanitize_attribute(tag: &str, attr_name: &str, value: Option<&str>) -> Option<Option<String>> {
+fn sanitize_attribute(
+    tag: &str,
+    attr_name: &str,
+    value: Option<&str>,
+    base_dir: Option<&Path>,
+    inliner: &mut LocalAssetInliner,
+    external_resources_blocked: &mut bool,
+) -> Option<Option<String>> {
     // Strip all inline event handlers (onclick, onerror, onload, ...).
     if attr_name.starts_with("on") {
         return None;
@@ -334,7 +427,8 @@ fn sanitize_attribute(tag: &str, attr_name: &str, value: Option<&str>) -> Option
     };
 
     if attr_name == "style" {
-        let cleaned = sanitize_css(&raw_val);
+        let (cleaned, blocked) = sanitize_css_with_inliner(&raw_val, base_dir, inliner);
+        *external_resources_blocked |= blocked;
         if cleaned.trim().is_empty() {
             return None;
         }
@@ -345,30 +439,115 @@ fn sanitize_attribute(tag: &str, attr_name: &str, value: Option<&str>) -> Option
         attr_name,
         "href" | "src" | "poster" | "data" | "cite" | "xlink:href"
     ) {
-        return sanitize_url_attribute(tag, attr_name, &raw_val).map(Some);
+        return sanitize_url_attribute(
+            tag,
+            attr_name,
+            &raw_val,
+            base_dir,
+            inliner,
+            external_resources_blocked,
+        )
+        .map(Some);
     }
 
     Some(Some(raw_val))
 }
 
-fn sanitize_url_attribute(tag: &str, attr_name: &str, raw_url: &str) -> Option<String> {
+fn is_remote_scheme(scheme_check: &str) -> bool {
+    scheme_check.starts_with("http:")
+        || scheme_check.starts_with("https:")
+        || scheme_check.starts_with("//")
+}
+
+fn normalized_scheme_check(raw_url: &str) -> String {
+    raw_url
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_ascii_control() && !ch.is_whitespace())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect()
+}
+
+fn handle_link_tag(
+    attrs: &[(String, Option<String>)],
+    inliner: &mut LocalAssetInliner,
+    out: &mut String,
+    external_resources_blocked: &mut bool,
+) -> bool {
+    let mut rel_tokens: Vec<String> = Vec::new();
+    let mut href: Option<String> = None;
+    for (name, val) in attrs {
+        if name == "rel"
+            && let Some(v) = val
+        {
+            for tok in decode_html_entities(v).split_whitespace() {
+                rel_tokens.push(tok.to_ascii_lowercase());
+            }
+        } else if name == "href"
+            && let Some(v) = val
+        {
+            href = Some(decode_html_entities(v));
+        }
+    }
+    let Some(href_val) = href else {
+        return false;
+    };
+    let is_stylesheet = rel_tokens.iter().any(|t| t == "stylesheet");
+    let scheme_check = normalized_scheme_check(&href_val);
+
+    if is_remote_scheme(&scheme_check) {
+        if is_stylesheet
+            || rel_tokens
+                .iter()
+                .any(|t| matches!(t.as_str(), "preload" | "modulepreload"))
+        {
+            *external_resources_blocked = true;
+        }
+        return false;
+    }
+
+    if is_stylesheet && let Some((css, blocked)) = inliner.inline_stylesheet(&href_val) {
+        *external_resources_blocked |= blocked;
+        if !css.trim().is_empty() {
+            out.push_str("<style data-seeky-inlined-css>");
+            out.push_str(&css);
+            out.push_str("</style>");
+            return true;
+        }
+    }
+
+    false
+}
+
+fn sanitize_url_attribute(
+    tag: &str,
+    attr_name: &str,
+    raw_url: &str,
+    base_dir: Option<&Path>,
+    inliner: &mut LocalAssetInliner,
+    external_resources_blocked: &mut bool,
+) -> Option<String> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return None;
     }
     // Strip ASCII control characters and whitespace when checking the scheme
     // (defeats `java\tscript:` or `\x00javascript:`).
-    let scheme_check: String = trimmed
-        .chars()
-        .filter(|ch| !ch.is_ascii_control() && !ch.is_whitespace())
-        .map(|ch| ch.to_ascii_lowercase())
-        .collect();
+    let scheme_check = normalized_scheme_check(trimmed);
+
+    if is_remote_scheme(&scheme_check) {
+        // Plain outbound `<a href>` / `<area href>` hyperlinks do not affect
+        // visual rendering, so only media/resource attributes flip the flag.
+        if matches!(attr_name, "src" | "poster" | "data")
+            && matches!(tag, "img" | "source" | "video" | "audio" | "track")
+        {
+            *external_resources_blocked = true;
+        }
+        return None;
+    }
 
     if scheme_check.starts_with("javascript:")
         || scheme_check.starts_with("vbscript:")
-        || scheme_check.starts_with("http:")
-        || scheme_check.starts_with("https:")
-        || scheme_check.starts_with("//")
         || scheme_check.starts_with("file:")
         || scheme_check.starts_with("ftp:")
         || scheme_check.starts_with("blob:")
@@ -399,22 +578,47 @@ fn sanitize_url_attribute(tag: &str, attr_name: &str, raw_url: &str) -> Option<S
         return Some(trimmed.to_string());
     }
 
+    // Inline local sibling raster images for `<img>` strictly within `base_dir`.
+    if tag == "img"
+        && attr_name == "src"
+        && let Some(dir) = base_dir
+        && let Some(data_uri) = inliner.inline_raster_image(dir, trimmed)
+    {
+        return Some(data_uri);
+    }
+
     // Any other relative URL could attempt a local/origin fetch; drop it.
     None
 }
 
 /// Sanitize CSS text inside `<style>` or `style="..."` by removing `@import`,
-/// legacy `expression(...)`, and any `url(...)` that is not a safe `data:` URI.
-fn sanitize_css(css: &str) -> String {
+/// legacy `expression(...)`, and any `url(...)` that is not a safe `data:` URI
+/// or a bounded, directory-contained local raster image. Also neutralizes
+/// `</style` breakout sequences.
+fn sanitize_css_with_inliner(
+    css: &str,
+    asset_dir: Option<&Path>,
+    inliner: &mut LocalAssetInliner,
+) -> (String, bool) {
     let mut out = String::with_capacity(css.len());
+    let mut blocked_external = false;
     let lower = css.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let len = css.len();
     let mut i = 0usize;
 
     while i < len {
+        // Neutralize `</` inside CSS so inlined stylesheets can never break out
+        // of `<style>...</style>`.
+        if css[i..].starts_with("</") {
+            out.push_str("<\\/");
+            i += 2;
+            continue;
+        }
+
         // Strip @import ... ; (or until newline/EOF)
         if lower[i..].starts_with("@import") {
+            blocked_external = true;
             if let Some(semi) = css[i..].find(';') {
                 i = i + semi + 1;
             } else if let Some(nl) = css[i..].find('\n') {
@@ -449,6 +653,15 @@ fn sanitize_css(css: &str) -> String {
                 || inner_lower.starts_with("data:application/font-woff");
             if safe_data {
                 out.push_str(&css[i..end]);
+            } else if is_remote_scheme(&normalized_scheme_check(inner)) {
+                blocked_external = true;
+                out.push_str("none");
+            } else if let Some(dir) = asset_dir
+                && let Some(data_uri) = inliner.inline_raster_image(dir, inner)
+            {
+                out.push_str("url(\"");
+                out.push_str(&data_uri);
+                out.push_str("\")");
             } else {
                 out.push_str("none");
             }
@@ -464,6 +677,180 @@ fn sanitize_css(css: &str) -> String {
         i += ch.len_utf8();
     }
 
+    (out, blocked_external)
+}
+
+struct LocalAssetInliner {
+    canonical_root: Option<PathBuf>,
+    css_bytes_remaining: usize,
+    img_bytes_remaining: usize,
+}
+
+impl LocalAssetInliner {
+    fn new(base_dir: Option<&Path>) -> Self {
+        let canonical_root = base_dir.and_then(|dir| std::fs::canonicalize(dir).ok());
+        Self {
+            canonical_root,
+            css_bytes_remaining: MAX_INLINED_CSS_TOTAL_BYTES,
+            img_bytes_remaining: MAX_INLINED_IMAGE_TOTAL_BYTES,
+        }
+    }
+
+    fn resolve_contained(&self, relative_to: &Path, raw_url: &str) -> Option<PathBuf> {
+        let root = self.canonical_root.as_ref()?;
+        let stripped = raw_url.trim().split(['?', '#']).next()?.trim();
+        if stripped.is_empty() {
+            return None;
+        }
+        let decoded = percent_decode_utf8(stripped);
+        let check = normalized_scheme_check(&decoded);
+        // Reject any URL scheme, protocol-relative URL, or root/drive-anchored path.
+        if check.starts_with("//")
+            || check.starts_with('/')
+            || check.starts_with('\\')
+            || check.contains(':')
+        {
+            return None;
+        }
+
+        let mut clean_rel = PathBuf::new();
+        for comp in Path::new(&decoded).components() {
+            match comp {
+                Component::Normal(part) => clean_rel.push(part),
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+            }
+        }
+        if clean_rel.as_os_str().is_empty() {
+            return None;
+        }
+
+        let candidate = relative_to.join(clean_rel);
+        let canonical = std::fs::canonicalize(&candidate).ok()?;
+        if !canonical.starts_with(root) || !canonical.is_file() {
+            return None;
+        }
+        Some(canonical)
+    }
+
+    fn inline_stylesheet(&mut self, href: &str) -> Option<(String, bool)> {
+        if self.css_bytes_remaining == 0 {
+            return None;
+        }
+        let root = self.canonical_root.clone()?;
+        let canonical = self.resolve_contained(&root, href)?;
+        // Only inline `.css` stylesheets.
+        let ext = canonical.extension()?.to_str()?.to_ascii_lowercase();
+        if ext != "css" {
+            return None;
+        }
+        let limit = MAX_INLINED_CSS_FILE_BYTES.min(self.css_bytes_remaining);
+        let bytes = read_file_within_limit(&canonical, limit)?;
+        self.css_bytes_remaining = self.css_bytes_remaining.saturating_sub(bytes.len());
+        let decoded = crate::read::decode(&bytes).ok()?.text;
+        let css_dir = canonical.parent();
+        Some(sanitize_css_with_inliner(&decoded, css_dir, self))
+    }
+
+    fn inline_raster_image(&mut self, relative_to: &Path, raw_src: &str) -> Option<String> {
+        if self.img_bytes_remaining == 0 {
+            return None;
+        }
+        let canonical = self.resolve_contained(relative_to, raw_src)?;
+        let mime = safe_raster_mime_for_path(&canonical)?;
+        let limit = MAX_INLINED_IMAGE_FILE_BYTES.min(self.img_bytes_remaining);
+        let bytes = read_file_within_limit(&canonical, limit)?;
+        self.img_bytes_remaining = self.img_bytes_remaining.saturating_sub(bytes.len());
+        let encoded = encode_base64(&bytes);
+        Some(format!("data:{mime};base64,{encoded}"))
+    }
+}
+
+fn safe_raster_mime_for_path(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "avif" => Some("image/avif"),
+        // SVG and non-raster files are intentionally excluded.
+        _ => None,
+    }
+}
+
+fn read_file_within_limit(path: &Path, limit: usize) -> Option<Vec<u8>> {
+    let file = File::open(path).ok()?;
+    if let Ok(meta) = file.metadata()
+        && meta.len() > limit as u64
+    {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() > limit {
+        return None;
+    }
+    Some(buf)
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let (chunks, remainder) = input.as_chunks::<3>();
+    for &[a, b, c] in chunks {
+        let n = ((a as u32) << 16) | ((b as u32) << 8) | (c as u32);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+    }
+    match remainder {
+        [a] => {
+            let n = (*a as u32) << 16;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        [a, b] => {
+            let n = ((*a as u32) << 16) | ((*b as u32) << 8);
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
     out
 }
 
@@ -921,5 +1308,197 @@ mod tests {
             let (clean, _, _) = sanitize_and_highlight_html(sample, &["hello".to_string()]);
             assert!(clean.contains(PREVIEW_HTML_META_CSP));
         }
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let unique = format!(
+                "seeky_html_preview_{}_{}_{}",
+                name,
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            );
+            let path = std::env::temp_dir().join(unique);
+            std::fs::create_dir_all(&path).expect("create temp test dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // SPEC-0002-R67
+    #[test]
+    fn html_preview_inlines_local_css_and_raster_images_within_parent_dir() {
+        let dir = TestDir::new("inline");
+        let assets = dir.path().join("assets");
+        std::fs::create_dir_all(&assets).expect("mkdir assets");
+
+        // Minimal 1x1 PNG bytes.
+        let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
+        std::fs::write(assets.join("hero.png"), png_bytes).expect("write hero.png");
+        std::fs::write(assets.join("bg.jpg"), b"\xff\xd8\xff\xe0").expect("write bg.jpg");
+
+        // Local stylesheet referencing a sibling raster image and attempting `</style>` breakout.
+        std::fs::write(
+            assets.join("theme.css"),
+            ".hero { color: #b45309; background: url('bg.jpg'); } /* </style><script>x</script> */",
+        )
+        .expect("write theme.css");
+
+        let html_path = dir.path().join("page.html");
+        std::fs::write(
+            &html_path,
+            r#"<!DOCTYPE html>
+            <html>
+            <head>
+              <link rel="stylesheet" href="./assets/theme.css?v=1">
+            </head>
+            <body>
+              <h1 class="hero">Hello Local</h1>
+              <img src="assets/hero.png" alt="Hero">
+            </body>
+            </html>"#,
+        )
+        .expect("write page.html");
+
+        let preview = read_html_preview(&html_path, &["local".to_string()], None)
+            .expect("html preview must succeed");
+        assert!(preview.html.contains("<style data-seeky-inlined-css>"));
+        assert!(preview.html.contains(".hero { color: #b45309;"));
+        assert!(preview.html.contains("data:image/jpeg;base64,"));
+        assert!(preview.html.contains("data:image/png;base64,"));
+        assert!(!preview.html.contains("</style><script>"));
+        assert!(preview.html.contains("<\\/style>"));
+        assert!(!preview.external_resources_blocked);
+        assert_eq!(preview.match_count, 1);
+    }
+
+    // SPEC-0002-R67
+    #[test]
+    fn html_preview_rejects_path_traversal_svg_and_oversized_local_assets() {
+        let outer = TestDir::new("reject");
+        let inner = outer.path().join("doc");
+        std::fs::create_dir_all(&inner).expect("mkdir doc");
+
+        // Sibling files outside `doc/` that must never be readable via `..`.
+        std::fs::write(outer.path().join("secret.css"), "body { color: red; }")
+            .expect("write secret.css");
+        std::fs::write(outer.path().join("secret.png"), b"\x89PNG\r\n\x1a\n")
+            .expect("write secret.png");
+
+        // Local SVG and oversized CSS/image inside `doc/`.
+        std::fs::write(
+            inner.join("vector.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+        )
+        .expect("write vector.svg");
+        std::fs::write(
+            inner.join("huge.css"),
+            "a{}".repeat(MAX_INLINED_CSS_FILE_BYTES / 2),
+        )
+        .expect("write huge.css");
+        std::fs::write(
+            inner.join("huge.png"),
+            vec![0u8; MAX_INLINED_IMAGE_FILE_BYTES + 64],
+        )
+        .expect("write huge.png");
+
+        let html_path = inner.join("index.html");
+        std::fs::write(
+            &html_path,
+            r#"<!DOCTYPE html>
+            <html>
+            <head>
+              <link rel="stylesheet" href="../secret.css">
+              <link rel="stylesheet" href="huge.css">
+            </head>
+            <body>
+              <img src="../secret.png" alt="escape">
+              <img src="vector.svg" alt="svg">
+              <img src="huge.png" alt="huge">
+            </body>
+            </html>"#,
+        )
+        .expect("write index.html");
+
+        let preview = read_html_preview(&html_path, &[], None).expect("preview");
+        assert!(!preview.html.contains("color: red"));
+        assert!(!preview.html.contains("data:image/png"));
+        assert!(!preview.html.contains("data:image/svg"));
+        assert!(!preview.html.contains("<style data-seeky-inlined-css>"));
+        assert!(!preview.external_resources_blocked);
+    }
+
+    // SPEC-0002-R67
+    #[test]
+    fn html_sanitizer_flags_external_resources_without_false_positives_on_links() {
+        // Plain local HTML with an outbound `<a href>` link must NOT set the flag.
+        let plain_with_link = r#"<html><head><link rel="canonical" href="https://example.com/page"></head>
+            <body><p>Read <a href="https://example.com">docs</a>.</p></body></html>"#;
+        let plain = sanitize_and_highlight_html_with_base(plain_with_link, &[], None);
+        assert!(
+            !plain.external_resources_blocked,
+            "plain outbound <a href> and rel=canonical must not flip external_resources_blocked"
+        );
+
+        // External CDN script (e.g. Tailwind Play CDN) sets the flag.
+        let with_script = r#"<html><head><script src="https://cdn.example/tw.js"></script></head><body>Hi</body></html>"#;
+        assert!(
+            sanitize_and_highlight_html_with_base(with_script, &[], None)
+                .external_resources_blocked
+        );
+
+        // External stylesheet sets the flag.
+        let with_remote_css = r#"<html><head><link rel="stylesheet" href="https://fonts.example/css"></head><body>Hi</body></html>"#;
+        assert!(
+            sanitize_and_highlight_html_with_base(with_remote_css, &[], None)
+                .external_resources_blocked
+        );
+
+        // Remote CSS url(...) sets the flag.
+        let with_remote_bg = r#"<html><body><div style="background-image: url('https://cdn.example/bg.png')">Hi</div></body></html>"#;
+        assert!(
+            sanitize_and_highlight_html_with_base(with_remote_bg, &[], None)
+                .external_resources_blocked
+        );
+
+        // Remote <img src> sets the flag.
+        let with_remote_img = r#"<html><body><img src="https://cdn.example/a.png"></body></html>"#;
+        assert!(
+            sanitize_and_highlight_html_with_base(with_remote_img, &[], None)
+                .external_resources_blocked
+        );
+    }
+
+    // SPEC-0002-R67
+    #[test]
+    fn html_sanitizer_injects_low_specificity_typographic_fallback() {
+        let html = r#"<html><head><style>body { font-family: Georgia, serif; }</style></head><body><p>Text</p></body></html>"#;
+        let result = sanitize_and_highlight_html_with_base(html, &[], None);
+        let base_pos = result
+            .html
+            .find("<style data-seeky-base>:where(html,body){")
+            .expect("base fallback style must be injected");
+        let author_pos = result
+            .html
+            .find("font-family: Georgia, serif;")
+            .expect("author style must be preserved");
+        assert!(
+            base_pos < author_pos,
+            "base fallback must appear before author styles"
+        );
     }
 }

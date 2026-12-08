@@ -197,6 +197,8 @@
   "preview.markdown.imageAlt": "[Image: {alt}]",
   "preview.markdown.imagePlaceholder": "[Image]",
   "preview.html.frameTitle": "Preview of {title}",
+  "preview.html.externalBlocked": "External styles or scripts were omitted for privacy.",
+  "preview.html.openInBrowser": "Open",
   "folders.dialog.addTitle": "Add a folder to Seeky",
   "folders.notice.addedWatching": "Folder added. Indexing has started, and the folder stays up to date as files change.",
   "folders.notice.addedWatchFailed": "Folder added and indexing has started, but watching failed: use Reindex to pick up later changes. Check Index health.",
