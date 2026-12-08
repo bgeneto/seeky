@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S1.2: extract shared MIME header/boundary/transfer/charset helpers from `crates/seeky-extract/src/formats/mail.rs` into `crates/seeky-extract/src/formats/mime.rs` with byte-level decoding before charset conversion; keep `mail.rs` behavior and tests green.
+- **Next:** S2.1: register `mhtml` and `mhtm` under `DocumentFormat::Html` (`FileClass::Document`) in `crates/seeky-core/src/extraction.rs` and add extension/limit unit tests.
 - **Work in progress:** none.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
+- **Verify before continuing:** `cargo test -p seeky-extract`
 - **Notes for the next agent:**
   - `SPEC-0008` v0.19 is Accepted (`llm:gemini@revision-unavailable`, 2026-12-08, ADR-0029).
   - Wave gates: `budgets: none` (no S*/I*/R*/D*/O*/V*/Q* benchmark budgets affected across Waves 1–3).
@@ -78,7 +78,7 @@ Simply aliasing `mhtml`/`mhtm` to `DocumentFormat::Html` without MIME unwrapping
 ### Wave 1 — Spec amendment and shared MIME helpers
 
 - [x] S1.1 Amend `docs/specs/SPEC-0008-document-extraction.md` (v0.19) to add `mhtml` and `mhtm` to Appendix A (`Document` -> `Html`) and document MHTML MIME unwrapping in Appendix B; get the spec amendment accepted (ADR-0029).
-- [ ] S1.2 Extract shared MIME header/boundary/transfer/charset helpers from `crates/seeky-extract/src/formats/mail.rs` into `crates/seeky-extract/src/formats/mime.rs` with byte-level `quoted-printable`/`base64` decoding before charset conversion; keep `mail.rs` behavior and tests green.
+- [x] S1.2 Extract shared MIME header/boundary/transfer/charset helpers from `crates/seeky-extract/src/formats/mail.rs` into `crates/seeky-extract/src/formats/mime.rs` with byte-level `quoted-printable`/`base64` decoding before charset conversion; keep `mail.rs` behavior and tests green.
 
 **Acceptance:** `SPEC-0008` v0.19 is accepted; `mail.rs` delegates MIME primitives to `mime.rs` with zero behavioral regressions; Latin-1/Windows-1252 `quoted-printable` bytes decode accurately to UTF-8.
 **Tests:** existing `seeky-extract` mail suite plus unit tests in `mime.rs`: `quoted_printable_utf8_and_latin1_decode_cleanly`, `base64_decodes_to_bytes_before_charset`, `boundary_parser_handles_quoted_and_unquoted_params`.
@@ -148,3 +148,4 @@ None.
 - 2026-12-08 — antigravity — draft plan written at `docs/plans/2026-12-08-mhtml-extraction/plan.md`.
 - 2026-12-08 — antigravity — recorded D2 (keep `SPEC-0014-R87` pill showing `MHTML`/`MHTM` with `neutral` HTML family tone; zero UI changes) and cleared Open Questions.
 - 2026-12-08 — antigravity — plan approved (`llm:gemini@revision-unavailable`, ADR-0029) and `SPEC-0008` v0.19 accepted (`llm:gemini@revision-unavailable`, ADR-0029); completed S1.1 on `plan/mhtml-extraction` (`budgets: none`).
+- 2026-12-08 — antigravity — extracted shared MIME helpers (`mime.rs`, byte-level QP/base64 + UTF-8/ISO-8859-1/Windows-1252 charset decoding) and wired `mail.rs` through them (`S1.2`; `seeky-extract` tests + workspace `clippy -D warnings` green).

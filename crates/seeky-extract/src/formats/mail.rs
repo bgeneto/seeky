@@ -7,6 +7,12 @@
 
 use crate::blocks::Builder;
 use crate::formats::html::build_html;
+use crate::formats::mime::{
+    boundary_of, decode_charset_bytes, decode_transfer, decode_transfer_bytes, header_value,
+    split_headers, split_parts,
+};
+#[cfg(test)]
+use crate::formats::mime::{decode_base64, decode_quoted_printable};
 use crate::read::read_text;
 use seeky_core::{
     BlockKind, CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
@@ -169,8 +175,8 @@ impl Message {
                 _ => {}
             }
         }
-        let decoded = decode_transfer(body, transfer.trim());
         let body = if content_type.starts_with("multipart/") {
+            let decoded = decode_transfer(body, transfer.trim());
             let boundary = boundary_of(&content_type_raw).unwrap_or_default();
             let parts = split_parts(&decoded, &boundary);
             let mut chosen = Body::Empty;
@@ -184,7 +190,6 @@ impl Message {
                 let part_transfer = header_value(&part_headers, "content-transfer-encoding")
                     .unwrap_or_default()
                     .to_ascii_lowercase();
-                let part_body = decode_transfer(part_body, part_transfer.trim());
                 if part_type.starts_with("multipart/") {
                     if let Some(inner) = Message::parse(part)
                         && !matches!(inner.body, Body::Empty)
@@ -200,16 +205,20 @@ impl Message {
                     continue;
                 }
                 if part_type.starts_with("text/plain") && matches!(chosen, Body::Empty) {
-                    chosen = Body::Plain(charset_decode(&part_type, &part_body));
+                    let bytes = decode_transfer_bytes(part_body, part_transfer.trim());
+                    chosen = Body::Plain(decode_charset_bytes(&part_type, &bytes));
                 } else if part_type.starts_with("text/html") && matches!(chosen, Body::Empty) {
-                    chosen = Body::Html(charset_decode(&part_type, &part_body));
+                    let bytes = decode_transfer_bytes(part_body, part_transfer.trim());
+                    chosen = Body::Html(decode_charset_bytes(&part_type, &bytes));
                 }
             }
             chosen
         } else if content_type.starts_with("text/html") {
-            Body::Html(charset_decode(&content_type, &decoded))
+            let bytes = decode_transfer_bytes(body, transfer.trim());
+            Body::Html(decode_charset_bytes(&content_type, &bytes))
         } else {
-            Body::Plain(charset_decode(&content_type, &decoded))
+            let bytes = decode_transfer_bytes(body, transfer.trim());
+            Body::Plain(decode_charset_bytes(&content_type, &bytes))
         };
         Some(Self {
             subject,
@@ -234,197 +243,6 @@ impl Message {
             }
         }
         lines.join("\n")
-    }
-}
-
-fn split_headers(raw: &str) -> Option<(Vec<(String, String)>, &str)> {
-    if raw.trim().is_empty() {
-        return None;
-    }
-    let mut headers: Vec<(String, String)> = Vec::new();
-    let mut offset = 0usize;
-    let mut current: Option<(String, String)> = None;
-    for line in raw.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches(['\n', '\r']);
-        if trimmed.is_empty() {
-            offset += line.len();
-            if let Some((name, value)) = current.take() {
-                headers.push((name, value.trim().to_string()));
-            }
-            return Some((headers, &raw[offset..]));
-        }
-        if trimmed.starts_with([' ', '\t']) {
-            if let Some((_, value)) = current.as_mut() {
-                value.push(' ');
-                value.push_str(trimmed.trim());
-            }
-            offset += line.len();
-            continue;
-        }
-        if let Some((name, value)) = current.take() {
-            headers.push((name, value.trim().to_string()));
-        }
-        match trimmed.split_once(':') {
-            Some((name, value)) => {
-                current = Some((name.trim().to_ascii_lowercase(), value.to_string()));
-            }
-            None => {
-                // A line that is neither a header nor a continuation: the
-                // record is malformed.
-                return None;
-            }
-        }
-        offset += line.len();
-    }
-    // No blank line: header-only message.
-    if let Some((name, value)) = current.take() {
-        headers.push((name, value.trim().to_string()));
-    }
-    Some((headers, ""))
-}
-
-fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    headers
-        .iter()
-        .find(|(candidate, _)| candidate == name)
-        .map(|(_, value)| value.as_str())
-}
-
-fn boundary_of(content_type: &str) -> Option<String> {
-    let position = content_type.find("boundary=")?;
-    let value = content_type[position + "boundary=".len()..].trim();
-    let value = value.strip_prefix('"').unwrap_or(value);
-    let end = value.find(['"', ';']).unwrap_or(value.len());
-    Some(value[..end].to_string())
-}
-
-fn split_parts<'a>(body: &'a str, boundary: &str) -> Vec<&'a str> {
-    if boundary.is_empty() {
-        return Vec::new();
-    }
-    let marker = format!("--{boundary}");
-    let mut parts: Vec<&str> = Vec::new();
-    let mut start: Option<usize> = None;
-    let mut offset = 0usize;
-    for line in body.split_inclusive('\n') {
-        if line.trim_end().starts_with(&marker) {
-            if let Some(previous) = start {
-                parts.push(&body[previous..offset]);
-            }
-            start = Some(offset + line.len());
-        }
-        offset += line.len();
-    }
-    if let Some(previous) = start
-        && previous < body.len()
-    {
-        parts.push(&body[previous..]);
-    }
-    parts
-}
-
-fn decode_transfer(body: &str, encoding: &str) -> String {
-    match encoding {
-        "base64" => decode_base64(body),
-        "quoted-printable" => decode_quoted_printable(body),
-        _ => body.to_string(),
-    }
-}
-
-fn charset_decode(content_type: &str, body: &str) -> String {
-    if content_type.contains("charset=iso-8859-1")
-        || content_type.contains("charset=latin1")
-        || content_type.contains("charset=windows-1252")
-    {
-        // Latin-1 survives a lossy UTF-8 decode as replacement noise, so map
-        // the bytes back explicitly when they are not already UTF-8.
-        if std::str::from_utf8(body.as_bytes()).is_ok() && !body.contains('\u{FFFD}') {
-            return body.to_string();
-        }
-        return body
-            .chars()
-            .map(|character| {
-                let code = u32::from(character);
-                if code <= 0xFF {
-                    char::from_u32(code).unwrap_or(character)
-                } else {
-                    character
-                }
-            })
-            .collect();
-    }
-    body.to_string()
-}
-
-/// Decode base64, ignoring whitespace and stopping at the padding.
-pub(crate) fn decode_base64(input: &str) -> String {
-    let mut bytes: Vec<u8> = Vec::with_capacity(input.len() * 3 / 4);
-    let mut buffer: u32 = 0;
-    let mut bits = 0u32;
-    for character in input.bytes() {
-        let value = match character {
-            b'A'..=b'Z' => character - b'A',
-            b'a'..=b'z' => character - b'a' + 26,
-            b'0'..=b'9' => character - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            _ => continue,
-        };
-        buffer = (buffer << 6) | u32::from(value);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            bytes.push(u8::try_from((buffer >> bits) & 0xFF).unwrap_or(0));
-        }
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// Decode quoted-printable, dropping soft line breaks.
-pub(crate) fn decode_quoted_printable(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if bytes[index] != b'=' {
-            out.push(bytes[index]);
-            index += 1;
-            continue;
-        }
-        // A soft break: "=" at the end of a line.
-        if matches!(bytes.get(index + 1), Some(b'\n')) {
-            index += 2;
-            continue;
-        }
-        if matches!(bytes.get(index + 1), Some(b'\r'))
-            && matches!(bytes.get(index + 2), Some(b'\n'))
-        {
-            index += 3;
-            continue;
-        }
-        let high = bytes.get(index + 1).copied().map(hex_value);
-        let low = bytes.get(index + 2).copied().map(hex_value);
-        match (high, low) {
-            (Some(high), Some(low)) if high < 16 && low < 16 => {
-                out.push((high << 4) | low);
-                index += 3;
-            }
-            _ => {
-                out.push(b'=');
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_value(byte: u8) -> u8 {
-    match byte {
-        b'0'..=b'9' => byte - b'0',
-        b'a'..=b'f' => byte - b'a' + 10,
-        b'A'..=b'F' => byte - b'A' + 10,
-        _ => 255,
     }
 }
 
