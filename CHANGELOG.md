@@ -54,6 +54,7 @@ lines, the oldest released versions move to
 - The Markdown/HTML preview shows its raised panels, strong borders, and accent links again in both themes: it named three colors with kebab-case variables the themes do not define, and `npm run theme:check` now rejects any undefined `--color-*` reference.
 - A file whose XML holds a long run of bare `&` characters no longer keeps a CPU core busy for minutes or hours: entity decoding in the Office, OpenDocument, EPUB, and HTML extractors and previews is now linear (a 4-million-character run went from 279 s to under a second).
 - Words in `.ods` and `.odp` files no longer run together where LibreOffice separates two differently formatted words with a bare space (`Quarterly Revenue` was indexed as `QuarterlyRevenue`, so a search for `revenue` missed it); runs of white space in their text collapse to one space.
+- An `.odp` paragraph or `.ods` cell that holds a nested paragraph (a footnote) no longer loses its own text: only the footnote was indexed before.
 
 ## 0.7.3 — 2026-12-06
 

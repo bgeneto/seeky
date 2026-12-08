@@ -162,7 +162,9 @@ struct OdsCell {
     display_text: String,
     typed_value: Option<String>,
     col_repeat: u64,
-    in_text_p: bool,
+    /// Open `text:p`/`text:h` elements: a paragraph can hold another one (a
+    /// note body, a text box), and the outer one goes on after it closes.
+    paragraph_depth: usize,
     had_paragraph: bool,
 }
 
@@ -172,8 +174,31 @@ impl OdsCell {
             display_text: String::new(),
             typed_value: cell_typed_value(attrs),
             col_repeat: parse_repeat(attrs, "number-columns-repeated"),
-            in_text_p: false,
+            paragraph_depth: 0,
             had_paragraph: false,
+        }
+    }
+
+    const fn in_paragraph(&self) -> bool {
+        self.paragraph_depth > 0
+    }
+
+    fn open_paragraph(&mut self) {
+        if self.paragraph_depth == 0 {
+            if self.had_paragraph && !self.display_text.is_empty() {
+                self.display_text.push(' ');
+            }
+            self.had_paragraph = true;
+        } else {
+            push_odf_text(&mut self.display_text, " ");
+        }
+        self.paragraph_depth = self.paragraph_depth.saturating_add(1);
+    }
+
+    fn close_paragraph(&mut self) {
+        self.paragraph_depth = self.paragraph_depth.saturating_sub(1);
+        if self.paragraph_depth > 0 {
+            push_odf_text(&mut self.display_text, " ");
         }
     }
 
@@ -319,16 +344,12 @@ fn build_ods(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
                         if let Some(current_cell) = cell.as_mut()
                             && !self_closing
                         {
-                            if current_cell.had_paragraph && !current_cell.display_text.is_empty() {
-                                current_cell.display_text.push(' ');
-                            }
-                            current_cell.in_text_p = true;
-                            current_cell.had_paragraph = true;
+                            current_cell.open_paragraph();
                         }
                     }
                     "s" => {
                         if let Some(current_cell) = cell.as_mut()
-                            && current_cell.in_text_p
+                            && current_cell.in_paragraph()
                         {
                             let count = attribute(attrs, "c")
                                 .and_then(|value| value.parse::<usize>().ok())
@@ -341,14 +362,14 @@ fn build_ods(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
                     }
                     "tab" => {
                         if let Some(current_cell) = cell.as_mut()
-                            && current_cell.in_text_p
+                            && current_cell.in_paragraph()
                         {
                             current_cell.display_text.push('\t');
                         }
                     }
                     "line-break" => {
                         if let Some(current_cell) = cell.as_mut()
-                            && current_cell.in_text_p
+                            && current_cell.in_paragraph()
                         {
                             current_cell.display_text.push(' ');
                         }
@@ -377,7 +398,7 @@ fn build_ods(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
                 match local_name(name) {
                     "p" | "h" => {
                         if let Some(current_cell) = cell.as_mut() {
-                            current_cell.in_text_p = false;
+                            current_cell.close_paragraph();
                         }
                     }
                     "table-cell" if table_depth == 1 => {
@@ -415,7 +436,7 @@ fn build_ods(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
             Event::Text(text) => {
                 if ignored_depth == 0
                     && let Some(current_cell) = cell.as_mut()
-                    && current_cell.in_text_p
+                    && current_cell.in_paragraph()
                 {
                     push_odf_text(&mut current_cell.display_text, text.as_ref());
                 }
@@ -541,7 +562,10 @@ fn build_odp(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
     let mut frame_stack: Vec<OdpFrameRole> = Vec::new();
     let mut list_depth = 0usize;
     let mut cell_depth = 0usize;
-    let mut in_paragraph = false;
+    // Open `text:p`/`text:h` elements: a paragraph can hold another one (a
+    // note body, a text box), and the outer one goes on after it closes, so
+    // the whole nest is one block.
+    let mut paragraph_depth = 0usize;
     let mut paragraph_buf = String::new();
 
     for event in Events::new_preserving_whitespace(xml) {
@@ -670,11 +694,15 @@ fn build_odp(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
                     }
                     "p" | "h" if page_depth == 1 => {
                         if !self_closing {
-                            in_paragraph = true;
-                            paragraph_buf.clear();
+                            if paragraph_depth == 0 {
+                                paragraph_buf.clear();
+                            } else {
+                                push_odf_text(&mut paragraph_buf, " ");
+                            }
+                            paragraph_depth = paragraph_depth.saturating_add(1);
                         }
                     }
-                    "s" if in_paragraph => {
+                    "s" if paragraph_depth > 0 => {
                         let count = attribute(attrs, "c")
                             .and_then(|value| value.parse::<usize>().ok())
                             .unwrap_or(1)
@@ -683,8 +711,8 @@ fn build_odp(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
                             paragraph_buf.push(' ');
                         }
                     }
-                    "tab" if in_paragraph => paragraph_buf.push('\t'),
-                    "line-break" if in_paragraph => paragraph_buf.push(' '),
+                    "tab" if paragraph_depth > 0 => paragraph_buf.push('\t'),
+                    "line-break" if paragraph_depth > 0 => paragraph_buf.push(' '),
                     _ => {}
                 }
             }
@@ -707,8 +735,13 @@ fn build_odp(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
                     continue;
                 }
                 match local_name(name) {
-                    "p" | "h" if in_paragraph => {
-                        in_paragraph = false;
+                    "p" | "h" if paragraph_depth > 0 => {
+                        paragraph_depth = paragraph_depth.saturating_sub(1);
+                        if paragraph_depth > 0 {
+                            // A nested paragraph closed; the outer one goes on.
+                            push_odf_text(&mut paragraph_buf, " ");
+                            continue;
+                        }
                         let text = paragraph_buf.trim();
                         if !text.is_empty() {
                             if let Some(notes) = notes_buffer.as_mut() {
@@ -762,7 +795,7 @@ fn build_odp(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
                             frame_stack.clear();
                             list_depth = 0;
                             cell_depth = 0;
-                            in_paragraph = false;
+                            paragraph_depth = 0;
                             paragraph_buf.clear();
                         }
                     }
@@ -770,7 +803,7 @@ fn build_odp(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
                 }
             }
             Event::Text(text) => {
-                if ignored_depth == 0 && in_paragraph {
+                if ignored_depth == 0 && paragraph_depth > 0 {
                     push_odf_text(&mut paragraph_buf, text.as_ref());
                 }
             }
@@ -1437,5 +1470,52 @@ mod tests {
         let path = odp_zip(&scratch, "runs.odp", xml);
         let doc = extract_odp(&path, &CancelToken::new()).expect("extracted");
         assert_eq!(doc.text, "Quarterly Revenue Report");
+    }
+
+    // Regression: a paragraph that holds another one (a footnote body) used to
+    // lose its own text: the inner paragraph cleared the buffer, and its end
+    // closed the outer one. The whole nest is now one block.
+    #[test]
+    fn odp_paragraph_with_a_nested_paragraph_keeps_all_its_text() {
+        let scratch = Scratch::new("odp-nested-p");
+        let xml = concat!(
+            "<office:document-content><office:body><office:presentation>",
+            "<draw:page><draw:frame><draw:text-box><text:p>Before the note",
+            "<text:note><text:note-body><text:p>Footnote text</text:p></text:note-body></text:note>",
+            "after the note.</text:p><text:p>Next paragraph</text:p>",
+            "</draw:text-box></draw:frame></draw:page>",
+            "</office:presentation></office:body></office:document-content>"
+        );
+        let path = odp_zip(&scratch, "nested.odp", xml);
+        let doc = extract_odp(&path, &CancelToken::new()).expect("extracted");
+        assert_eq!(doc.blocks.len(), 2, "blocks={:?}", doc.blocks);
+        assert_eq!(
+            doc.text,
+            "Before the note Footnote text after the note.\nNext paragraph"
+        );
+    }
+
+    // Regression: the same nest inside a spreadsheet cell keeps the text after
+    // the inner paragraph.
+    #[test]
+    fn ods_cell_with_a_nested_paragraph_keeps_all_its_text() {
+        let scratch = Scratch::new("ods-nested-p");
+        let xml = concat!(
+            "<office:document-content><office:body><office:spreadsheet>",
+            r#"<table:table table:name="S"><table:table-row><table:table-cell>"#,
+            "<text:p>Before the note",
+            "<text:note><text:note-body><text:p>Footnote text</text:p></text:note-body></text:note>",
+            "after the note.</text:p>",
+            "</table:table-cell></table:table-row></table:table>",
+            "</office:spreadsheet></office:body></office:document-content>"
+        );
+        let path = ods_zip(&scratch, "nested.ods", xml);
+        let doc = extract_ods(&path, &CancelToken::new()).expect("extracted");
+        assert!(
+            doc.text
+                .contains("Before the note Footnote text after the note."),
+            "text={:?}",
+            doc.text
+        );
     }
 }
