@@ -13,7 +13,8 @@
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
-  - Models A and B are chosen (D1). Before S2.2 the maintainer starts model A's local OpenAI-compatible server and gives its URL. Before S3.1 the maintainer sets `SEEKY_DRAFT_API_KEY` and `SEEKY_DRAFT_BASE_URL` for model B's endpoint in the environment. The key never goes in argv, a file, or a commit.
+  - Models A and B are chosen (D1) and both are called through the maintainer's LAN LiteLLM proxy (D2). Before S2.2 the maintainer sets `SEEKY_DRAFT_API_KEY` and `SEEKY_DRAFT_BASE_URL` in the environment. Neither the key nor the proxy address goes in argv, a file, or a commit.
+  - Call the models only through `pool_drafter` (or the `tools/pool-drafter/scripts/*.ps1` wrappers). Never add a reasoning or effort parameter to a request (D2).
   - Never open or score anything on the `test` split of any set.
 
 ## Context and goal
@@ -214,6 +215,13 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 | Q2 | Remove the `excluded_queries` once a later set supersedes them? | Keep them; drop them | Keep, as `sdc-v3` does | none |
 
 ## Decisions
+
+### D2 — How the models are called (2026-12-08)
+
+- By: maintainer (bgeneto), recorded by claude-opus-5-5.
+- Both models are reached through the maintainer's LiteLLM proxy on the local network, an OpenAI-compatible endpoint that needs a key. Its address and key live only in `SEEKY_DRAFT_BASE_URL` and `SEEKY_DRAFT_API_KEY`.
+- Every request goes through `pool_drafter`'s `OpenAICompatibleClient`, which never sends `reasoning_effort`, `reasoning`, or `effort`, so each endpoint keeps its own reasoning budget (D-0130; `test_reasoning_effort_is_never_sent`). Raise `--max-tokens` instead if a reply runs out of budget, as the `sdc-v2` review did.
+- Revert: a new decision naming another endpoint.
 
 ### D1 — Models A and B (2026-12-08)
 
