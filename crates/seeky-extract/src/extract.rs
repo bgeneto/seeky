@@ -100,11 +100,22 @@ fn extract_text(path: &Path) -> Result<String> {
     if bytes.is_empty() {
         return Ok(String::new());
     }
-    let nul = bytes.iter().filter(|b| **b == 0).count();
-    if nul * 100 / bytes.len() > 2 {
-        return Err(error!("binary file skipped"));
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let hint = match ext.as_str() {
+        "html" | "htm" | "xhtml" => crate::read::EncodingHint::Html,
+        "xml" => crate::read::EncodingHint::Xml,
+        "tex" | "latex" | "ltx" | "sty" | "cls" | "bib" => crate::read::EncodingHint::Latex,
+        _ => crate::read::EncodingHint::None,
+    };
+    match crate::read::decode_with_hint(&bytes, hint) {
+        Ok(decoded) => Ok(decoded.text),
+        Err(seeky_core::ExtractError::Binary) => Err(error!("binary file skipped")),
+        Err(err) => Err(error!("decode text {}: {err}", path.display())),
     }
-    Ok(String::from_utf8_lossy(&bytes).to_string())
 }
 
 fn extract_pdf(path: &Path, pdfium_dll: &Path) -> Result<String> {

@@ -30,7 +30,6 @@ const HINT_PROBE_MAX_BYTES: usize = 4096;
 const DETECTOR_SAMPLE_MAX_BYTES: usize = 64 * 1024;
 
 /// Format-specific charset header hint passed by text-class extractors.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum EncodingHint {
     /// No format-specific header probe.
@@ -153,7 +152,7 @@ pub(crate) fn read_text_with_hint(
 
 /// Test the raw bytes for binary content and decode them to Unicode without a
 /// format-specific hint.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded, ExtractError> {
     decode_with_hint(bytes, EncodingHint::None)
 }
