@@ -1,0 +1,148 @@
+{
+  "candidate": {
+    "dense": 200,
+    "filename": 40,
+    "lexical": 200,
+    "visual": 0
+  },
+  "dedupe": {
+    "boilerplate_df_threshold": 8,
+    "boilerplate_factor": 0.5,
+    "enabled": true,
+    "max_size_ratio": 1.5,
+    "passage_cosine_threshold": null,
+    "simhash_hamming_threshold": null
+  },
+  "diversity": {
+    "enabled": false,
+    "fallback_similarity": "jaccard_shingles",
+    "lambda": 0.8,
+    "min_rel_ratio": 0.25,
+    "passages_per_document": 3
+  },
+  "document": {
+    "enabled": true,
+    "passages_per_document": 8,
+    "topk_k": 3,
+    "weights": {
+      "consensus": 1,
+      "coverage": 1,
+      "length": 0,
+      "p_max": 1,
+      "p_topk": 1,
+      "title": 1
+    }
+  },
+  "fusion": {
+    "class_weights": {
+      "conceptual": {
+        "dense": 3,
+        "filename": 0.1,
+        "lexical": 1,
+        "visual": 1
+      },
+      "identifier": {
+        "dense": 1.0,
+        "filename": 0.1,
+        "lexical": 2.0,
+        "visual": 1
+      },
+      "mixed": {
+        "dense": 1,
+        "filename": 1,
+        "lexical": 1,
+        "visual": 1
+      },
+      "navigational": {
+        "dense": 1,
+        "filename": 8.0,
+        "lexical": 1,
+        "visual": 1
+      }
+    },
+    "k": 60,
+    "kind": "query_class_weighted",
+    "weights": {
+      "dense": 1,
+      "filename": 1,
+      "lexical": 1,
+      "visual": 1
+    }
+  },
+  "length": {
+    "bm25_b": 0.75,
+    "bm25_k1": 1.2,
+    "buckets": [
+      {
+        "factor": 1,
+        "tokens": 32
+      },
+      {
+        "factor": 1,
+        "tokens": 64
+      },
+      {
+        "factor": 1,
+        "tokens": 128
+      },
+      {
+        "factor": 1,
+        "tokens": 256
+      },
+      {
+        "factor": 1,
+        "tokens": 512
+      },
+      {
+        "factor": 1,
+        "tokens": 1024
+      },
+      {
+        "factor": 1,
+        "tokens": 2048
+      }
+    ],
+    "dense_min_tokens": null,
+    "prior_gamma": 0.1,
+    "reference_tokens": 1000
+  },
+  "query": {
+    "class_rules": {
+      "conceptual_min_terms": 4,
+      "identifier_requires_no_phrase": true,
+      "navigational_max_phrase_terms": 3
+    },
+    "date_locales": [
+      "pt",
+      "en"
+    ],
+    "filters_enabled": true,
+    "identifier_context": "scored"
+  },
+  "rerank": {
+    "cache_capacity": 1024,
+    "documents": 10,
+    "enabled": true,
+    "latency_budget_ms": null,
+    "max_pairs": 10,
+    "micro_batch": 4,
+    "passages_per_document": 1,
+    "skip_margin": null,
+    "token_budget": 512
+  },
+  "snippets": {
+    "cache_capacity": 1024,
+    "enabled": true,
+    "engine": "heuristic",
+    "highlight_folded": true,
+    "max_results": 50,
+    "max_results_cap": 1000,
+    "max_sentences_examined": 60,
+    "query_batch_limit": 8,
+    "scorer_time_budget_ms": 20,
+    "window_max_chars": 320,
+    "window_min_chars": 200
+  },
+  "version": 2,
+  "filename_scoring": "scored"
+}
