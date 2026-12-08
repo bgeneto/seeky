@@ -27,6 +27,7 @@ lines, the oldest released versions move to
 
 ### Changed
 
+- Improved search relevance for filenames and identifier queries in the progressive default ([ADR-0083](docs/adr/0083-relevance-funnel-filename-scoring-and-identifier-clause.md), `SPEC-0006-R57`, `SPEC-0010-R70`): token-boundary IDF-scored filename retrieval over root-relative paths with a snapshot-pinned folded table cache, non-filtering BM25-scored identifier context clauses with short-identifier FTS5 phrases (`E-3123` → `"e 3123"`), and Identifier RRF `lexical = 2.0`. Lifts `sdc-v3` dev progressive nDCG@10 from `62.77` to `70.48` (`+7.71 [+4.62, +11.26]`, `exact_identifier` `100.00`), while keeping the frozen v1 API and goldens unchanged.
 - Developer `cargo` builds keep line tables for workspace crates but no debug info for dependencies, so the Windows PDBs no longer duplicate the whole dependency graph into every test binary (`target/debug` PDBs dropped from ~40 GB to a few GB). Release and profiling profiles are unchanged.
 - Search history now deduplicates entries by exact query and canonical filters ([ADR-0080](docs/adr/0080-search-history-deduplication.md), `SPEC-0002-R53`, `SPEC-0014-R74`): repeating or replaying a search refreshes its timestamp and promotes it to the top instead of adding duplicate rows, and existing duplicate rows are cleaned up automatically on startup with secure deletion.
 - Settings groups controls in Preferences and adds Diagnostics and About pages.
