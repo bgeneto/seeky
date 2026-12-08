@@ -1,15 +1,15 @@
 # Single-digit filename terms and the Navigational weight re-run
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** claude-opus-5-5
+- **Approved:** maintainer, 2026-12-08
 - **Updated:** 2026-12-08
 - **Branch:** `plan/filename-digit-terms`
 - **Records:** `SPEC-0006` v0.16 (R57 amended: a one-character numeric query term is kept and matches only an equal whole token); `ADR-0086` (new; pre-registers the correctness fix and a re-run of the ADR-0085 `Navigational` weight grid; if an arm passes, supersedes the `ADR-0054` `Navigational` row only)
 
 ## Current state
 
-- **Next:** S1.1, after approval.
+- **Next:** S1.2: write `filename_scorer_keeps_single_digit_terms_as_whole_tokens` and `filename_scorer_still_drops_single_letter_terms` in `crates/seeky-store/src/db.rs` (they must fail), then change `collect_scored_terms`; amend SPEC-0006-R57 (v0.16) in the same commit (D1).
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-store filename_scorer`
 - **Notes for the next agent:**
@@ -72,8 +72,8 @@ ADR-0085 forbids reinterpreting its own run; this is a new pre-registration, wri
 
 ### Wave 1 — One-character numeric filename terms
 
-- [ ] S1.1 ADR-0086 `Proposed`, with the pre-registration of both waves copied from this plan. SPEC-0006 v0.16 amends R57 and names the new test. No code.
-- [ ] S1.2 Tests first, then the change in `collect_scored_terms`:
+- [x] S1.1 ADR-0086 `Proposed`, with the pre-registration of both waves copied from this plan. The SPEC-0006 v0.16 R57 amendment moves to S1.2 (D1). No code.
+- [ ] S1.2 Tests first, then the change in `collect_scored_terms`, and the SPEC-0006 v0.16 R57 amendment naming the new tests (D1):
   - `filename_scorer_keeps_single_digit_terms_as_whole_tokens`: `helper 2` ranks above newer `helper 7`, `helper 12`, and `helper 20` for `helper 2`; the term matches neither `12` nor `20`;
   - `filename_scorer_still_drops_single_letter_terms`: `a`, `e`, and `o` add no term;
   - the existing R57 tests unchanged;
@@ -128,6 +128,14 @@ ADR-0085 forbids reinterpreting its own run; this is a new pre-registration, wri
 
 ## Decisions
 
+### D1 — The R57 amendment lands with the code (2026-12-08)
+
+- By: claude-opus-5-5
+- Options: amend R57 in S1.1 (docs only); amend it in S1.2 with the tests and the code
+- Chosen: S1.2. `spec_tests.py --check` requires every test named by an `Implemented` requirement to exist, so naming the new tests before they exist would break the green suite. If S1.4 rejects the fix, reverting S1.2 reverts the amendment with it.
+- Revert: n/a
+
 ## Log
 
 - 2026-12-08 — claude-opus-5-5 — plan written from ADR-0085's consequences and the G5 mechanism (two queries, `helper 2` / `module 5`, recorded in the diagnosis report §3).
+- 2026-12-08 — claude-opus-5-5 — approved by the maintainer; S1.1 done: ADR-0086 `Proposed` (0086 free on `main` and every remote branch), pre-registering Decision 1 (adoption rule D1-Q2, D1-Δ, D1-L; mechanism precondition) and Decision 2 (ADR-0085 protocol on `E1d`). D1 moves the R57 amendment to S1.2.
