@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S2.1: register `mhtml` and `mhtm` under `DocumentFormat::Html` (`FileClass::Document`) in `crates/seeky-core/src/extraction.rs` and add extension/limit unit tests.
+- **Next:** S2.2: implement RFC 2557 MHTML detection and unwrapping in `crates/seeky-extract/src/formats/html.rs` (plus `decode_rfc2047` in `mime.rs` for `Subject` title fallback) and add all 7 required unit tests.
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-extract`
+- **Verify before continuing:** `cargo test -p seeky-core && cargo test -p seeky-extract`
 - **Notes for the next agent:**
   - `SPEC-0008` v0.19 is Accepted (`llm:gemini@revision-unavailable`, 2026-12-08, ADR-0029).
   - Wave gates: `budgets: none` (no S*/I*/R*/D*/O*/V*/Q* benchmark budgets affected across Waves 1–3).
@@ -85,7 +85,7 @@ Simply aliasing `mhtml`/`mhtm` to `DocumentFormat::Html` without MIME unwrapping
 
 ### Wave 2 — Extension registration and MHTML extraction in `HtmlExtractor`
 
-- [ ] S2.1 Register `mhtml` and `mhtm` under `DocumentFormat::Html` (`FileClass::Document`) in `crates/seeky-core/src/extraction.rs` and add extension/limit tests.
+- [x] S2.1 Register `mhtml` and `mhtm` under `DocumentFormat::Html` (`FileClass::Document`) in `crates/seeky-core/src/extraction.rs` and add extension/limit tests.
 - [ ] S2.2 Implement RFC 2557 MHTML detection and unwrapping in `crates/seeky-extract/src/formats/html.rs` (skipping non-HTML parts before decoding, `start` Content-ID ordering, `Subject` title fallback, `Malformed` on broken/HTML-less MHTML, `ImageOnly` on textless HTML, 32 MiB cap via `read_text`).
 
 **Acceptance:** `.mhtml` and `.mhtm` classify as `DocumentFormat::Html` with the 32 MiB cap; Chrome/Edge-style `multipart/related` MHTML extracts clean structured blocks (headings, paragraphs, lists, tables, title) with zero MIME header or base64 leakage; malformed/truncated/oversized MHTML returns typed errors without panicking.
@@ -149,3 +149,4 @@ None.
 - 2026-12-08 — antigravity — recorded D2 (keep `SPEC-0014-R87` pill showing `MHTML`/`MHTM` with `neutral` HTML family tone; zero UI changes) and cleared Open Questions.
 - 2026-12-08 — antigravity — plan approved (`llm:gemini@revision-unavailable`, ADR-0029) and `SPEC-0008` v0.19 accepted (`llm:gemini@revision-unavailable`, ADR-0029); completed S1.1 on `plan/mhtml-extraction` (`budgets: none`).
 - 2026-12-08 — antigravity — extracted shared MIME helpers (`mime.rs`, byte-level QP/base64 + UTF-8/ISO-8859-1/Windows-1252 charset decoding) and wired `mail.rs` through them (`S1.2`; `seeky-extract` tests + workspace `clippy -D warnings` green).
+- 2026-12-08 — antigravity — registered `mhtml` and `mhtm` in `SUPPORTED_EXTENSIONS` (`DocumentFormat::Html`, `FileClass::Document`, 32 MiB cap) with unit test `mhtml_and_mhtm_classify_as_html_with_32mib_cap` (`S2.1`; `seeky-core` + `seeky-extract` + `clippy` green).

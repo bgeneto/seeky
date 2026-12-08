@@ -592,6 +592,16 @@ pub const SUPPORTED_EXTENSIONS: &[ExtensionEntry] = &[
         class: FileClass::Document,
     },
     ExtensionEntry {
+        extension: "mhtml",
+        format: DocumentFormat::Html,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "mhtm",
+        format: DocumentFormat::Html,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
         extension: "rss",
         format: DocumentFormat::Xml,
         class: FileClass::Document,
@@ -1985,6 +1995,23 @@ mod tests {
                 "extension {extension}"
             );
         }
+    }
+
+    // SPEC-0008 Appendix A v0.19: `.mhtml` and `.mhtm` classify under Html
+    // with the existing 32 MiB input cap.
+    #[test]
+    fn mhtml_and_mhtm_classify_as_html_with_32mib_cap() {
+        for extension in ["mhtml", "mhtm", "MHTML", "MHTM", ".mhtml"] {
+            assert_eq!(
+                classify_extension(extension),
+                Some((DocumentFormat::Html, FileClass::Document)),
+                "extension {extension}"
+            );
+        }
+        assert_eq!(
+            ExtractLimits::for_format(DocumentFormat::Html).max_input_bytes,
+            32 * 1024 * 1024
+        );
     }
 
     // SPEC-0008-R6, Appendix A v0.16 (ADR-0075): expanded code extensions
