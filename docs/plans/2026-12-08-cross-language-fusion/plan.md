@@ -1,21 +1,19 @@
 # Cross-language fusion: stop the lexical channel from burying cross-language hits
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** done
+- **Owner:** claude-opus-5-5
+- **Approved:** maintainer (bgeneto), 2026-12-08
 - **Updated:** 2026-12-08
 - **Branch:** `plan/cross-language-fusion`
 - **Records:** ADR-0089 (new, only if a candidate passes); a fusion spec amendment with it if the rule changes specified fusion behavior
 
 ## Current state
 
-- **Next:** approval. Then S1.1: the offline gate study on existing run files.
+- **Done, no winner.** `docs/benchmarks/results/2026-12-08-cross-language-gate-study/report.md`:
+  - No candidate met the selection rule (D3). The best, C1, gains +13.31 on half A but costs `sdc-v3` 5.64 and `sdc-v1` 3.76 points.
+  - The default (ADR-0086) is unchanged and no ADR-0089 is written. Half B of `sdc-xlang-dev-v1` was never read and stays fresh for a later plan.
 - **Work in progress:** none.
-- **Verify before continuing:** `seeky-bench eval --corpus sdc-s --split dev --judgment-set sdc-xlang-dev-v1 ...` reproduces the baseline (fused 21.38, dense 40.32 nDCG@10).
-- **Notes for the next agent:**
-  - Depends on `sdc-xlang-dev-v1`, PR bgeneto/seeky#209. Start only after it merges.
-  - Select on half A, confirm on half B (the set README defines the halves). Never look at half B while tuning.
-  - Never open or score the `test` split of any set.
+- **Verify:** `python docs/plans/2026-12-08-cross-language-fusion/gate_study.py --runs <dir> --output <json>` reproduces the report from the eval outputs.
 
 ## Context and goal
 
@@ -73,12 +71,12 @@ The best candidate that passes is confirmed once on half B, with the same thresh
 
 ### Wave 1 — Offline gate study (no engine change)
 
-- [ ] S1.1 Collect the inputs:
+- [x] S1.1 Collect the inputs:
   - lexical, dense, and fused `run.trec` for half A and for each monolingual dev set, at the ADR-0086 config;
   - each document's language from the corpus manifests;
   - the query language from the same heuristic identifier the engine uses (`seeky-extract` `HeuristicLanguageIdentifier`), called through a small `seeky-bench` subcommand or a test-only binary. Decide which in D1.
-- [ ] S1.2 Simulate C1–C4 by re-fusing the saved rankings (same k=60 and class weights), score them with `seeky-eval`'s metrics, and apply the selection rule on half A and the monolingual sets.
-- [ ] S1.3 Write the study report at `docs/benchmarks/results/<date>-cross-language-gate-study/report.md`, naming the winner or stating that none passes.
+- [x] S1.2 Simulate C1–C4 by re-fusing the saved rankings (same k=60 and class weights), score them with `seeky-eval`'s metrics, and apply the selection rule on half A and the monolingual sets.
+- [x] S1.3 Write the study report at `docs/benchmarks/results/<date>-cross-language-gate-study/report.md`, naming the winner or stating that none passes.
 
 **Acceptance:**
 - every candidate is reported with the CIs on half A and on each monolingual set;
@@ -90,11 +88,11 @@ The best candidate that passes is confirmed once on half B, with the same thresh
 
 ### Wave 2 — Engine change behind a config switch (only if Wave 1 has a winner)
 
-- [ ] S2.1 ADR-0089 (draft): the rule, its thresholds, the evidence, and the off switch. It goes to review.
-- [ ] S2.2 Implement the winner in `seeky-search` behind a fusion config field, off by default.
+- [-] S2.1 ADR-0089 (draft): the rule, its thresholds, the evidence, and the off switch. It goes to review.
+- [-] S2.2 Implement the winner in `seeky-search` behind a fusion config field, off by default.
   - It uses the document language stored at indexing.
   - No new lock or I/O on the query path; no per-hit allocation in the fusion loop.
-- [ ] S2.3 A microbenchmark of the fusion step with the switch on and off.
+- [-] S2.3 A microbenchmark of the fusion step with the switch on and off.
 
 **Acceptance:**
 - with the switch off, every existing golden and fusion test is unchanged;
@@ -110,9 +108,9 @@ The best candidate that passes is confirmed once on half B, with the same thresh
 
 ### Wave 3 — Confirm and adopt
 
-- [ ] S3.1 Confirm on half B and re-run the monolingual sets with the engine build, switch on. The report goes to `docs/benchmarks/results/<date>-cross-language-fusion-confirm/report.md`.
-- [ ] S3.2 If confirmed: ADR-0089 accepted, the switch on by default, and a CHANGELOG line proposed in the PR. If not: ADR-0089 rejected and the switch stays off. Record the decision in the plan.
-- [ ] S3.3 Close the plan.
+- [-] S3.1 Confirm on half B and re-run the monolingual sets with the engine build, switch on. The report goes to `docs/benchmarks/results/<date>-cross-language-fusion-confirm/report.md`.
+- [-] S3.2 If confirmed: ADR-0089 accepted, the switch on by default, and a CHANGELOG line proposed in the PR. If not: ADR-0089 rejected and the switch stays off. Record the decision in the plan.
+- [x] S3.3 Close the plan.
 
 **Acceptance:**
 - the half-B gain meets the selection rule, and no monolingual set regresses beyond it;
@@ -141,10 +139,31 @@ The best candidate that passes is confirmed once on half B, with the same thresh
 
 | # | Question | Options | Recommendation | Blocks |
 |---|---|---|---|---|
-| 1 | Query-language identifier for the study | `seeky-bench` subcommand; test-only binary | `seeky-bench` subcommand: reusable in Wave 3 | S1.1 |
+| 1 | Query-language identifier for the study | `seeky-bench` subcommand; test-only binary | Settled by D1: the declared language (upper bound); no subcommand | — |
 
 ## Decisions
+
+### D3 — No candidate passes; close after Wave 1 (2026-12-08)
+
+- By: claude-opus-5-5, applying the approved selection rule.
+- C1 and C1L gain +13.31 on half A (CI 9.53 to 17.43), but cost `sdc-v3` −5.64 and `sdc-v1` −3.76, both CIs below 0. C3, C2, and C4 fail too.
+- The one stricter variant, C5, gains +9.66 (below 10) and still costs `sdc-v1` −2.30 (CI −4.16 to −0.66).
+- Waves 2–3 are dropped: no engine change, no ADR. A query-term language signal is named as a follow-up in the report, not started.
+
+### D2 — At most one stricter gate after the first scoring (2026-12-08)
+
+- By: claude-opus-5-5.
+- After C1–C4 failed on the monolingual sets, one variant (C5) was fixed in the script before it was scored, and no other. This keeps the selection from becoming a search over gates on the dev sets.
+
+### D1 — Exact candidates through a `nolex` engine run; declared query language (2026-12-08)
+
+- By: claude-opus-5-5.
+- `seeky-bench` saves no per-channel ranking, so a re-fusion of the saved runs cannot reproduce the fused ranking: the filename channel is missing. The query-level candidates therefore choose per query between two real engine runs, `fused` and `nolex` (lexical weight 0, on its own index, since the index records the config hash). The document-level candidates C2 and C4 are approximations over the fused run.
+- The study uses the query file's declared language, an upper bound for any identifier, instead of a new `seeky-bench` subcommand. C1L, which needs no identifier, scores the same as C1. This settles open question 1.
 
 ## Log
 
 - 2026-12-08 — claude-opus-5-5 — plan written (draft), after the `sdc-xlang-dev-v1` baseline.
+- 2026-12-08 — claude-opus-5-5 — approved by the maintainer; in progress.
+- 2026-12-08 — claude-opus-5-5 — S1.1/S1.2: lexical, dense, fused, and `nolex` runs on half A of `sdc-xlang-dev-v1` and on `sdc-v3`, `sdc-v1`, `sdc-smoke-v1`, and `sdc-context-dev-v1` (dev); `gate_study.py` reproduces `seeky-eval` exactly. C1 +13.31 on half A, but −5.64 on `sdc-v3` and −3.76 on `sdc-v1`; the one stricter variant C5 fails too (D2, D3).
+- 2026-12-08 — claude-opus-5-5 — S1.3/S3.3: gate-study report; no candidate passes; Waves 2–3 dropped; plan done with the default unchanged.
