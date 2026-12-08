@@ -13,7 +13,7 @@
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
-  - The reviewer models are not named yet (open question Q1). Waves 1 and 2 do not need them. Wave 3 is blocked until Q1 is answered.
+  - Models A and B are chosen (D1). Before S2.2 the maintainer starts model A's local OpenAI-compatible server and gives its URL. Before S3.1 the maintainer sets `SEEKY_DRAFT_API_KEY` and `SEEKY_DRAFT_BASE_URL` for model B's endpoint in the environment. The key never goes in argv, a file, or a commit.
   - Never open or score anything on the `test` split of any set.
 
 ## Context and goal
@@ -71,13 +71,13 @@ The remedy itself is a later plan.
 | Role | Identity | Records |
 |---|---|---|
 | Query and target-judgment drafter | `llm:claude-opus-5-5@claude-opus-5-5`, following [`query-drafting-brief.md`](../../benchmarks/query-drafting-brief.md) v1 | queries, target document and passage judgments |
-| Pool-judgment drafter (model A) | a local model, pinned by weight hash (Q1) | judgments of pooled pairs not judged at drafting, via `pool_drafter draft` with [`pool-judgment-brief.md`](../../benchmarks/pool-judgment-brief.md) |
-| Reviewer (model B) | a second local model from another family (Q1) | every record, via `pool_drafter review` with [`judgment-review-prompt.md`](../../benchmarks/judgment-review-prompt.md) v1 |
+| Pool-judgment drafter (model A) | `llm:qwen4-35b-a3b-ud-iq4_xs@252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c`, local (D1) | judgments of pooled pairs not judged at drafting, via `pool_drafter draft` with [`pool-judgment-brief.md`](../../benchmarks/pool-judgment-brief.md) |
+| Reviewer (model B) | `llm:deepseek-v4.1-flash@<run date>`, hosted (D1) | every record, via `pool_drafter review` with [`judgment-review-prompt.md`](../../benchmarks/judgment-review-prompt.md) v1 |
 | Adjudicator | the reviewer that is not the record's drafter | disputes between B and A (Claude adjudicates) or B and Claude (model A adjudicates) |
 
 - No model verifies or adjudicates its own draft (ADR-0026 decisions 2 and 3).
-- The local models reach `pool_drafter` through an OpenAI-compatible endpoint (llama.cpp server, LM Studio, or Ollama `/v1`).
-- They are development tooling only. Nothing they produce ships (ADR-0021).
+- Model A reaches `pool_drafter` through a local OpenAI-compatible endpoint (llama.cpp server, LM Studio, or Ollama `/v1`). Model B reaches it through its hosted endpoint, which ADR-0026 decision 5 allows because SDC is synthetic and public.
+- Both are development tooling only. Nothing they produce ships (ADR-0021).
 
 **Drafting rules beyond the brief.**
 
@@ -201,7 +201,7 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 | The two halves are too small to separate a gate | CIs per half wider than about ±6 points | Draft more targets in new steps before freezing; 120 is a floor, not a ceiling |
 | Same-language relevant documents slip through | Lexical scores well on the set; the reviewer flags a query-language relevant document | Absence check at drafting, plus the exclusion at S3.3 |
 | Shared bias between Claude-drafted queries and dense retrieval | Dense scores near perfect | Report it; queries are drafted from the target text, not from any run, and before pooling |
-| The local models are too weak for pt ↔ en grading | High dispute rate in S3.1, or adjudication overturning most of model B | Q1 asks for ≥ 14B instruct models of two families; a dispute rate above 30 % stops Wave 3 for a model change |
+| Model A (a 4-bit 35B MoE with 3B active) grades pt ↔ en pairs poorly | Model B disputes many of its judgments in S3.1 | A dispute rate above 30 % on model A's records stops Wave 3 for a model change, recorded in Decisions |
 | `pool_drafter` assumes a frozen input set | S2.1 fails | Fallback recorded in Decisions (Wave 2) |
 
 **Rollback:** the set is new and nothing depends on it, so the rollback is deleting its directories. No engine state, index, or other set is touched.
@@ -210,10 +210,23 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 
 | # | Question | Options | Recommendation | Blocks |
 |---|---|---|---|---|
-| Q1 | Which local models are A and B? | Any two instruct models of different families with good Portuguese, each with a pinned weight hash, a license, and an OpenAI-compatible endpoint | ≥ 14B; for example one Qwen-family and one Gemma- or Mistral-family model | S2.2, Wave 3 |
+| Q1 | Which models are A and B? | — | Answered by the maintainer on 2026-12-08: see D1 | — |
 | Q2 | Remove the `excluded_queries` once a later set supersedes them? | Keep them; drop them | Keep, as `sdc-v3` does | none |
 
 ## Decisions
+
+### D1 — Models A and B (2026-12-08)
+
+- By: maintainer (bgeneto), recorded by claude-opus-5-5.
+- **Model A (pool-judgment drafter, local):** `unsloth/Qwen4-35B-A3B-GGUF`, quantization `UD-IQ4_XS`, Apache-2.0, base model `Qwen/Qwen4-35B-A3B`.
+  - Repository revision `252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c`.
+  - Shard SHA-256: `-00001-of-00002.gguf` `9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832`; `-00002-of-00002.gguf` `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4`.
+  - Identity `llm:qwen4-35b-a3b-ud-iq4_xs@252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c`.
+- **Model B (reviewer, hosted):** DeepSeek V4.1 Flash through the maintainer's `commandcode/deepseek-v4.1-flash-fast` endpoint alias.
+  - The identity pins the run date, as the `sdc-v3` review did: `llm:deepseek-v4.1-flash@<YYYY-MM-DD>` (ADR-0026 decision 1; `pool_drafter` refuses the alias as a revision).
+- Three families (Anthropic, Qwen, DeepSeek), so no record is ever verified or adjudicated by its drafter.
+- Neither model ships or reads user data. The license only matters for tooling use, and Apache-2.0 allows it (ADR-0022).
+- Revert: a new decision naming another model; records already reviewed keep their reviewer identity.
 
 ## Log
 
