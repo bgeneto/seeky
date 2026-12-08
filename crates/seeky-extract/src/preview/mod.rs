@@ -1,6 +1,9 @@
-//! Preview rendering helpers for PDFs and standalone images (SPEC-0002 §13, ADR-0084).
+//! Preview rendering helpers for PDFs, standalone images, Markdown, and HTML
+//! (SPEC-0002 §13, ADR-0084, ADR-0088).
 
+pub mod html;
 pub mod image;
+pub mod markdown;
 pub mod pdf;
 
 use seeky_core::PreviewKind;
