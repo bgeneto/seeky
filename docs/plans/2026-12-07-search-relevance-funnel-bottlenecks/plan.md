@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** Wave 4 — `S3.2` (opt-in rerank depth `(documents, max_pairs) ∈ {(10, 10), (15, 15), (20, 20)}` on `rr512` with uncached T1-emulated S6 latency and budget-cut share, plus tests `rerank_depth_moves_documents_and_max_pairs_together` and `rerank_depth_respects_configured_document_limit_and_band_order`). `S3.3` (Conceptual lexical weight sweep) is done and **not adopted (D16)**: `lexical = 0.5` won `sdc-v3` (`70.48 → 71.24`, `cross_language 27.62 → 36.85`) but failed the held-out `sdc-context-dev` confirmation gate (`82.84 → 81.78`, `−1.06 < 0`), so the ADR-0054 Conceptual row (`dense 3.0, lexical 1.0, filename 0.1`) stays unchanged.
-- **Work in progress:** none. `S3.3` committed green (not adopted, D16); starting `S3.2`.
+- **Next:** Wave 4 — `S3.4` (optional arm: non-reranked emissions ordered by `document.score` with `p_max 10 : title 1`, behind a config switch defaulting to off + test `non_reranked_emission_orders_by_document_score_when_enabled`, adopted only by the tuning-lever rule), then Wave 5 (`S5.1` final combined confirmation). `S3.2` (opt-in rerank depth) is done and **not adopted (D17)**: `(15, 15)` and `(20, 20)` are statistical ties on `sdc-v3` dev (`+0.20 [−0.36, +0.83]` with Q2 fail on `exploratory`, and `+0.43 [−0.53, +1.47]`) and exceed both the T1-emulated cold S6 budget (`574.79–620.06 ms` p95 > 500 ms) and the budget-cut gate (`88.9% > 5%`).
+- **Work in progress:** none. `S3.2` committed green (not adopted, D17); starting `S3.4`.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:**
   - `S1.4` (`docs/benchmarks/results/2026-12-07-relevance-funnel-baseline/report.md` §6, raw JSON in `raw-results/s14/`) is now the B0 (`v1`) and `prog` reference for every Wave 2–5 gate (`sdc-v3` dev `prog` 62.77 / weighted 59.12, `v1` 51.80 / weighted 47.49; `sdc-smoke-v1` `prog` 58.71, `v1` 56.17; `sdc-context-dev` `prog` 82.71, `v1` 59.02; T1-emulated cold Instant p95 10.99 ms, Hybrid p95 144.10 ms, Reranked cold p95 839.37 ms with 21/189 eligible emitted).
@@ -248,11 +248,11 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 
 - [-] S3.1 Benchmark `QueryClass::Mixed` weights and `conceptual_min_terms` — dropped: 1 of 256 dev queries is `Mixed` (D8).
 - [x] S3.3 Sweep the Conceptual row (`lexical ∈ {0.5, 0.75, 1.0}`, `dense 3.0`, `filename 0.1`), with the no-rerank arm primary. Test first: `conceptual_class_fusion_promotes_dense_over_single_lexical_noise` (`crates/seeky-search/src/fuse.rs`, SPEC-0010-R42). Record the result. (Not adopted, D16; ADR-0054 Conceptual row unchanged.)
-- [ ] S3.2 Rerank depth `(documents, max_pairs) ∈ {(10, 10), (15, 15), (20, 20)}` on the rerank-512 arm, with uncached T1-emulated latency and the budget-cut share. Tests first:
+- [x] S3.2 Rerank depth `(documents, max_pairs) ∈ {(10, 10), (15, 15), (20, 20)}` on the rerank-512 arm, with uncached T1-emulated latency and the budget-cut share. Tests first:
   - `rerank_depth_moves_documents_and_max_pairs_together` (`crates/seeky-search/src/rerank.rs`: `20×1` selects 20 pairs only when `max_pairs ≥ 20`; SPEC-0010-R44);
   - `rerank_depth_respects_configured_document_limit_and_band_order` (`crates/seeky-search/tests/pipeline.rs`, SPEC-0010-R49).
 
-  Record the result.
+  Record the result. (Not adopted, D17; ADR-0081 `(10, 10)` default unchanged.)
 - [ ] S3.4 Optional arm: non-reranked emissions ordered by `document.score` (`p_max 10 : title 1`), behind a switch that defaults to off. Test first: `non_reranked_emission_orders_by_document_score_when_enabled`; the existing order tests stay green with the switch off. Adopt only by the tuning-lever rule.
 
 **Acceptance:**
@@ -351,6 +351,15 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 | 1 | ADR-0031 §3(a) asked for Stage B on a physical T1 before a scored filename index is adopted. May ADR-0083 adopt defaults on labeled T1-emulated S1/S6 evidence, with physical-T1 confirmation queued in `maintainer-queue.md`? | A: T1-emulated now, physical T1 queued; B: wait for a physical T1 run | A: methodology §4 allows labeled T1-emulated runs until a T1 device exists, and ADR-0081 adopted its S6 default on T2 | `S5.2` adoption only |
 
 ## Decisions
+
+### D17 — Do not adopt deeper opt-in rerank depth (`S3.2`); keep `(10, 10)` (2026-12-07)
+
+- By: antigravity (`S3.2`, [report](../../benchmarks/results/2026-12-07-rerank-depth/report.md))
+- Evidence (on top of Waves 2–3 winners `rr512-s22-l2-f0p1`; decided on `dev` only, ADR-0047):
+  - Quality on `sdc-v3` dev (`rr512` primary): `(15, 15)` `71.16 → 71.37` (`+0.20 [−0.36, +0.83]`, weighted `+0.59 [−0.33, +1.62]`, Q2 FAIL `exploratory −2.16`); `(20, 20)` `71.16 → 71.59` (`+0.43 [−0.53, +1.47]`, weighted `+0.89 [−0.70, +2.62]`, `cross_language 31.86 → 36.62` `+4.75 [−4.26, +14.82]`, MRR `79.28 → 78.92`). Both are statistical ties whose CIs include 0.
+  - Cold S6 latency & budget-cut share on T1-emulated CPU (`sdc-s`, 504 executions, 189 eligible, `-SkipPowerPlan`, exploratory): `21 / 189` eligible emitted (`88.9%` budget-skipped, > 5% gate) at all three depths, with cold S6 p95 `591.81 ms` at `(10, 10)`, `574.79 ms` at `(15, 15)`, and `620.06 ms` at `(20, 20)` (> 500 ms gate).
+- Chosen: do not adopt; keep ADR-0081 `(documents = 10, max_pairs = 10)` opt-in default unchanged.
+- Revert: none needed (ADR-0081 and SPEC-0010-R44/R49 untouched).
 
 ### D16 — Do not adopt `S3.3` Conceptual lexical weight reduction (failed held-out `sdc-context-dev` confirmation gate) (2026-12-07)
 
@@ -519,3 +528,4 @@ The same backend serves the frozen v1 API (`Engine::search` → `search_first_st
 - 2026-12-07 — antigravity — `S2.4`: benchmarked `Required` vs `Dropped` vs `Scored` (with `S2.3` short-identifier phrase) on top of `FilenameScoring::Scored` across all three sets and both arms. Both `Dropped` and `Scored` lift `sdc-v3` `prog` `63.93 → 68.72` (`+4.79 [+2.11, +7.89]`, weighted `60.23 → 63.39`), `exact_identifier 84.05 → 92.62` (Hit@1 `25/35 → 28/35`), `known_item 81.73 → 94.68`, `needle_in_haystack 80.81 → 80.81`, `non_latin 66.16 → 100.00`, Q2 PASS (0 regressions), confirmation sets `+0.00`. Exact tie between `Dropped` and `Scored` broken to `IdentifierContext::Scored` per ADR-0083 Decision 4 + D3 (D14). Committed `docs/benchmarks/results/2026-12-07-identifier-clause/report.md`.
 - 2026-12-07 — antigravity — `S2.2`: added end-to-end fake-`VectorIndex` test `identifier_lexical_match_outranks_dense_plus_filename_noise` to `crates/seeky-search/tests/identifier_fusion.rs`, swept `lexical ∈ {2, 3, 4} × filename ∈ {0.1, 0.25, 0.5}` on `sdc-v3` dev, and confirmed `l=2.0, d=1.0, f=0.10` on `sdc-smoke-v1`, `sdc-context-dev`, and `rr512`. Passes the tuning-lever rule (D15): `sdc-v3` `prog` `68.72 → 70.48` (`+1.76 [+0.66, +3.08]`, weighted `63.39 → 64.95`), `exact_identifier 92.62 → 100.00` (35/35 Hit@1), Q2 PASS (0 regressions), confirmation sets `+0.00`. Committed `docs/benchmarks/results/2026-12-07-identifier-weights/report.md`. Wave 3 complete.
 - 2026-12-07 — antigravity — `S3.3`: added unit test `conceptual_class_fusion_promotes_dense_over_single_lexical_noise` to `crates/seeky-search/src/fuse.rs` and swept Conceptual `lexical ∈ {0.5, 0.75, 1.0}` on `sdc-v3` dev. `lexical = 0.5` won `sdc-v3` (`70.48 → 71.24`, `+0.76 [+0.10, +1.54]`, `cross_language 27.62 → 36.85`) and beat `0.75` (`+0.39 [+0.01, +0.83]`), but failed held-out confirmation on `sdc-context-dev` (`82.84 → 81.78`, `−1.06 < 0`). Not adopted (D16; no back-fitting on confirmation sets per ADR-0047 §5); ADR-0054 Conceptual row unchanged. Committed `docs/benchmarks/results/2026-12-07-conceptual-weights/report.md`.
+- 2026-12-07 — antigravity — `S3.2`: added `rerank_depth_moves_documents_and_max_pairs_together` (`rerank.rs`) and `rerank_depth_respects_configured_document_limit_and_band_order` (`tests/pipeline.rs`), evaluated `(15, 15)` and `(20, 20)` vs `(10, 10)` on `sdc-v3` dev (`rr512`), and measured uncached T1-emulated cold S6 latency + budget-cut share. Both depths are statistical ties (`+0.20 [−0.36, +0.83]` with Q2 fail on `exploratory`, and `+0.43 [−0.53, +1.47]`) and breach cold S6 (`574.79–620.06 ms` p95 > 500 ms, `88.9%` budget-skipped > 5%). Not adopted (D17); ADR-0081 `(10, 10)` default unchanged. Committed `docs/benchmarks/results/2026-12-07-rerank-depth/report.md`.

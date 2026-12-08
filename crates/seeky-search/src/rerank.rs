@@ -997,6 +997,46 @@ mod tests {
     }
 
     #[test]
+    fn rerank_depth_moves_documents_and_max_pairs_together() {
+        // SPEC-0010-R44 (ADR-0083 S3.2): raising `documents` without raising
+        // `max_pairs` truncates at `max_pairs`; `20x1` selects 20 pairs only
+        // when `max_pairs >= 20`.
+        let (documents, _) = corpus(25, 1);
+
+        let capped = RerankConfig {
+            documents: 20,
+            passages_per_document: 1,
+            max_pairs: 10,
+            ..RerankConfig::default()
+        };
+        assert_eq!(
+            select_pairs(&documents, &capped).len(),
+            10,
+            "documents=20 with max_pairs=10 stays capped at 10 pairs"
+        );
+
+        let depth15 = RerankConfig {
+            documents: 15,
+            passages_per_document: 1,
+            max_pairs: 15,
+            ..RerankConfig::default()
+        };
+        let pairs15 = select_pairs(&documents, &depth15);
+        assert_eq!(pairs15.len(), 15);
+        assert_eq!(pairs15.last().map(|p| p.document_rank), Some(14));
+
+        let depth20 = RerankConfig {
+            documents: 20,
+            passages_per_document: 1,
+            max_pairs: 20,
+            ..RerankConfig::default()
+        };
+        let pairs20 = select_pairs(&documents, &depth20);
+        assert_eq!(pairs20.len(), 20);
+        assert_eq!(pairs20.last().map(|p| p.document_rank), Some(19));
+    }
+
+    #[test]
     fn pair_count_respects_max_and_floor() {
         // SPEC-0010-R44 + property: over generated inputs the selection never
         // exceeds `max_pairs`, never exceeds `documents * passages`, keeps at

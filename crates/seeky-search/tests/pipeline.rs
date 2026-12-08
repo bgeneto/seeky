@@ -4110,6 +4110,102 @@ fn reranked_prefix_strictly_outranks_unreranked_tail_property() {
 }
 
 #[test]
+fn rerank_depth_respects_configured_document_limit_and_band_order() {
+    // SPEC-0010-R49 (ADR-0083 S3.2): moving `(documents, max_pairs)` together
+    // to `(15, 15)` or `(20, 20)` reranks exactly that prefix (even promoting
+    // the last document of the reranked prefix to rank 1) and stitches the
+    // reranked prefix strictly above the unreranked tail.
+    struct PromoteLastReranker {
+        descriptor: ActiveModelDescriptor,
+        target_marker: String,
+    }
+    impl CrossEncoderReranker for PromoteLastReranker {
+        fn descriptor(&self) -> &ActiveModelDescriptor {
+            &self.descriptor
+        }
+        fn score_pairs(
+            &self,
+            _query: &str,
+            passages: &[&str],
+            _options: RerankOptions,
+            _cancel: &CancelToken,
+        ) -> std::result::Result<Vec<f32>, InferError> {
+            Ok(passages
+                .iter()
+                .map(|text| {
+                    if text.contains(&self.target_marker) {
+                        5.0
+                    } else {
+                        -2.0
+                    }
+                })
+                .collect())
+        }
+    }
+
+    for depth in [15_usize, 20] {
+        let total = 25_usize;
+        let mut chunks = Vec::new();
+        let mut lexical = Vec::new();
+        let mut dense = Vec::new();
+        for i in 0..total as i64 {
+            let mut ctx = context(i + 1, &format!("d-{i:02}"), 0, 30, "txt");
+            ctx.text = format!("conceptual query doc-{i:02}");
+            chunks.push(ctx);
+            lexical.push((i + 1, (50 - i) as f64));
+            dense.push((i + 1, vec![1.0 - (i as f32 * 0.01), 0.1, 0.0, 0.0]));
+        }
+        let store = FakeStore::new(chunks, lexical, vec![], dense, true);
+        let mut config = RankingConfig::default();
+        config.rerank.enabled = true;
+        config.rerank.documents = depth;
+        config.rerank.passages_per_document = 1;
+        config.rerank.max_pairs = depth;
+        let promoted_marker = format!("doc-{:02}", depth - 1);
+        let reranker = PromoteLastReranker {
+            descriptor: OrdinalReranker::new().descriptor,
+            target_marker: promoted_marker,
+        };
+        let outcome = run_ranking_reranked(
+            &store,
+            "conceptual query about long documents",
+            Some(&[1.0, 0.1, 0.0, 0.0]),
+            total,
+            &config,
+            &RerankWiring {
+                reranker: Some(&reranker),
+                cache: None,
+                per_pair_ms: None,
+                clock: None,
+                cost_sink: None,
+            },
+        )
+        .expect("reranked");
+        assert_eq!(outcome.hits.len(), total, "depth {depth}");
+        // The last document inside the configured rerank prefix (`depth - 1`)
+        // was promoted to rank 1 by the cross-encoder.
+        assert_eq!(
+            outcome.hits[0].doc_id,
+            format!("d-{:02}", depth - 1),
+            "depth {depth}: document at fused rank {depth} must be reranked to #1"
+        );
+        // Every reranked prefix document stays strictly above the unreranked tail.
+        assert!(
+            outcome.hits[depth - 1].score > outcome.hits[depth].score,
+            "depth {depth}: band boundary violated ({} <= {})",
+            outcome.hits[depth - 1].score,
+            outcome.hits[depth].score
+        );
+        // Tail order starts with the first unreranked document (`d-{depth}`).
+        assert_eq!(
+            outcome.hits[depth].doc_id,
+            format!("d-{depth:02}"),
+            "depth {depth}: first tail document must remain at index {depth}"
+        );
+    }
+}
+
+#[test]
 fn reranked_cross_language_hit_is_not_overruled_by_lexical_coverage_or_consensus() {
     // SPEC-0010-R49 / ADR-0081 (Wave 4 sdc-v3 sweep): a cross-language document
     // with zero literal term overlap (coverage=0, title=0, dense-only consensus)
