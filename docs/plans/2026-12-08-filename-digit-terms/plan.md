@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.2: when the `e1db` and `d-nav-w{2,4,8,16,32}` runs finish, run the determinism control (`e1d` vs `e1db`), gates G1–G5 against `e1d`, the Holm `compare`, then G6 and `rr512` on the selected arm only; write `2026-12-08-navigational-filename-weight-rerun/report.md`.
+- **Next:** S2.3: adopt `w = 4` — `FusionConfig::default()` Navigational row `filename = 4.0`, test `default_fusion_navigational_row_matches_adr_0086`, `DEFAULT_CONFIG_HASH` update, SPEC-0010 R42 text, ADR-0086 `Accepted` with the outcome; maintainer-queue item for the physical-T1 G6 check; the PR needs `smoke-rebaseline: ADR-0086`.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-store filename_scorer`
 - **Notes for the next agent:**
@@ -91,7 +91,7 @@ ADR-0085 forbids reinterpreting its own run; this is a new pre-registration, wri
 ### Wave 2 — `Navigational` weight re-run (ADR-0085 protocol, new pre-registration)
 
 - [x] S2.1 Class TSVs from the new E1 indexes; configs for `w ∈ {2, 4, 8, 16, 32}` and `rr512`; `commands.md`.
-- [ ] S2.2 Determinism control (`e1`, `e1b`); five arms; gates G1–G5; Holm; G6 on the selected arm; `rr512` informational. Report `<date>-navigational-filename-weight-rerun/report.md`.
+- [x] S2.2 Determinism control (`e1`, `e1b`); five arms; gates G1–G5; Holm; G6 on the selected arm; `rr512` informational. Report `<date>-navigational-filename-weight-rerun/report.md`.
 - [ ] S2.3 Adopt the selected arm (it supersedes the `ADR-0054` `Navigational` row; `FusionConfig::default()`, config hash, smoke rebaseline, and SPEC-0010 R42 text) or record "not adopted". ADR-0086 `Accepted` with the outcome.
 - [ ] S2.4 Close the plan; propose the shared-file edits in the PR description.
 
@@ -143,3 +143,4 @@ ADR-0085 forbids reinterpreting its own run; this is a new pre-registration, wri
 - 2026-12-08 — claude-opus-5-5 — S1.3 done: report `2026-12-08-filename-digit-terms`. `E1d` equals `E1` in all nine metrics on all six sets (0 differing pairs); D1-Q2 and D1-Δ pass; mechanism check passes (`doc-code-002` and `doc-code-005` rank 1 in the filename channel alone, were 3); D1-L passes (100k p95 10.97 / 10.95 ms vs `E1` 18.81 / 17.93 ms, interleaved on T2).
 - 2026-12-08 — claude-opus-5-5 — S1.4 done: Decision 1 adopted by rule and recorded in ADR-0086 (status stays `Proposed` until Decision 2); no default, config-hash, or smoke-baseline change. Wave 1 accepted.
 - 2026-12-08 — claude-opus-5-5 — S2.1 done: class TSVs from the six `E1d` indexes, identical to ADR-0085's (29, 7, 8, 3, 4, 0 `Navigational`); configs copied unchanged; `commands.md` (labels `e1d`, `e1db`, `d-nav-w<w>`). Arms started after these were fixed.
+- 2026-12-08 — claude-opus-5-5 — S2.2 done: `e1d` = `e1db` on all six sets; all five arms pass G1–G5 (Holm p ≤ 0.0076; the two ADR-0085 G5 queries keep 1.000 / Success@1 at every weight); selection rule → `w = 4` (b = `w32`, `b − w4` CI [−1.54, +10.60]); G6 pass (S2 p95 26.60 vs 26.66 ms, T1-emulated, not budget-eligible); `rr512` +0.30 [−0.08, +0.79]. Report `2026-12-08-navigational-filename-weight-rerun`.
