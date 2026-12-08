@@ -188,3 +188,44 @@ fn scored_identifier_context_keeps_recall_and_ranks_context_bearing_document_fir
     engine.shutdown()?;
     Ok(())
 }
+
+/// SPEC-0010-R70: a short identifier with a single-letter segment (`E-3123`)
+/// becomes an FTS5 phrase (`"e 3123"`) in `Dropped` and `Scored` modes, so it
+/// matches only the adjacent code and never a document holding `e` and `3123`
+/// apart or a different prefix like `F-3123`.
+#[test]
+fn single_letter_identifier_phrase_matches_only_the_adjacent_code() -> TestResult {
+    let test_dir = TestDir::new("identifier-clause-short-phrase")?;
+    let files = [
+        (
+            "adjacent.txt",
+            "Startup diagnostic log reported fault E-3123 on channel beta.",
+        ),
+        (
+            "separated.txt",
+            "Nota técnica e relatório 3123 sobre manutenção preventiva.",
+        ),
+        (
+            "wrong-prefix.txt",
+            "Startup diagnostic log reported fault F-3123 on channel beta.",
+        ),
+    ];
+    let engine = index_corpus(&test_dir, &files)?;
+
+    for mode in [IdentifierContext::Dropped, IdentifierContext::Scored] {
+        engine.set_ranking_config(lexical_only_config(mode))?;
+        assert_eq!(
+            search_titles(&engine, "E-3123", 10)?,
+            vec!["adjacent".to_string()],
+            "{mode:?} bare E-3123 must match only adjacent code"
+        );
+        assert_eq!(
+            search_titles(&engine, "erro E-3123", 10)?,
+            vec!["adjacent".to_string()],
+            "{mode:?} contextual E-3123 must match only adjacent code"
+        );
+    }
+
+    engine.shutdown()?;
+    Ok(())
+}
