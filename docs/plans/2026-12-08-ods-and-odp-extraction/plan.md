@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S4.2: add `ods_golden` and `odp_golden` to `crates/seeky-extract/tests/format_goldens.rs` and extend `crates/seeky-extract/tests/malformed_inputs.rs` (`Ods`/`Odp` in broken-container loop + `odf_wrong_root_is_malformed`).
+- **Next:** S4.3: add end-to-end ODS/ODP search & locator assertions in `crates/seeky-engine/tests/extraction_wiring.rs`, update bilingual user docs (`docs/user/getting-started.md`, `docs/user/pt/getting-started.md`), desktop i18n labels (`en.json`, `pt.json`), `CHANGELOG.md`, verify `docs/specs/README.md`, and close plan (`Status: done`).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-08-ods-and-odp-extraction`
 - **Notes for the next agent:**
@@ -223,7 +223,7 @@ green.
 ### Wave 4 — Classification, goldens, fuzzing, wiring, and docs
 
 - [x] S4.1 Add `ods` and `odp` to `SUPPORTED_EXTENSIONS` (Appendix A, `FileClass::Document`), replace the `classify_extension("ods") == None` assertion with the positive mapping, add the classification/limit tests, update the `// formats:` line and `FORMATS` array of `fuzz/fuzz_targets/sheets.rs` (`Ods`) and `office.rs` (`Odp`), add one valid seed per new format, and add `budget.ods`/`deck.odp` fixtures to `crates/seeky-engine/tests/extraction_wiring.rs` (D7) so `assert_fixture_table_covers_appendix_a` stays green.
-- [ ] S4.2 Add `ods_golden` and `odp_golden` to `crates/seeky-extract/tests/format_goldens.rs` (inline ZIP fixtures, like `odt_golden`) and extend `crates/seeky-extract/tests/malformed_inputs.rs` with `Ods`/`Odp` in the broken-container loop and a wrong-root case.
+- [x] S4.2 Add `ods_golden` and `odp_golden` to `crates/seeky-extract/tests/format_goldens.rs` (inline ZIP fixtures, like `odt_golden`) and extend `crates/seeky-extract/tests/malformed_inputs.rs` with `Ods`/`Odp` in the broken-container loop and a wrong-root case.
 - [ ] S4.3 Add end-to-end ODS/ODP search and locator assertions to `crates/seeky-engine/tests/extraction_wiring.rs`, move `ods`/`odp` out of "Not supported" in `docs/user/getting-started.md` and `docs/user/pt/getting-started.md`, update the Folders labels in `apps/desktop/src/i18n/locales/{en,pt}.json` (`spreadsheets` -> `XLSX / XLS / ODS / CSV`, `presentations` -> `PPTX / ODP`), add the `CHANGELOG.md` entry, verify `docs/specs/README.md`, and close the plan (`Status: done`).
 
 **Acceptance:** `.ods` and `.odp` classify as office documents with the 128 MiB cap; the registry coverage and fuzz-family tests pass with both new formats; goldens assert block kinds, spans, and locators; engine wiring proves discovery, indexing, and search for both; `npm run i18n:check`, `npm run format:check`, and the full §5 suite are green; the user docs list both formats in both languages.
@@ -329,3 +329,4 @@ No item needs the maintainer queue: the work needs no license decision, no new d
 - 2026-12-08 — antigravity — S2.1: implemented `OdsExtractor` in `crates/seeky-extract/src/formats/odf.rs`, registered in `formats/mod.rs` and `registry.rs`, with all 8 unit tests passing.
 - 2026-12-08 — antigravity — S3.1: implemented `OdpExtractor` in `crates/seeky-extract/src/formats/odf.rs`, registered in `formats/mod.rs` and `registry.rs`, with all 8 unit tests passing.
 - 2026-12-08 — antigravity — S4.1: added `ods`/`odp` to `SUPPORTED_EXTENSIONS` with core classification/limit tests, updated `sheets.rs`/`office.rs` fuzz targets + valid seeds, and added `budget.ods`/`deck.odp` fixtures to `extraction_wiring.rs`.
+- 2026-12-08 — antigravity — S4.2: added `ods_golden` and `odp_golden` in `format_goldens.rs` and extended `malformed_inputs.rs` with `Ods`/`Odp` broken-container and `odf_wrong_root_is_malformed` tests.

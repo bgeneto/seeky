@@ -148,6 +148,137 @@ fn odt_golden() {
     assert!(document.text.contains("O contrato renova automaticamente."));
 }
 
+// SPEC-0008-R2 v0.21: ODS reads content.xml sheets into a level-1 heading,
+// header TableCells, and SheetRow blocks with SheetCell locators.
+#[test]
+fn ods_golden() {
+    let scratch = Scratch::new("ods");
+    let content = r#"<office:document-content><office:body><office:spreadsheet>
+        <table:table table:name="Budget">
+            <table:table-row>
+                <table:table-cell><text:p>Item</text:p></table:table-cell>
+                <table:table-cell><text:p>Value</text:p></table:table-cell>
+            </table:table-row>
+            <table:table-row>
+                <table:table-cell><text:p>Rent</text:p></table:table-cell>
+                <table:table-cell office:value-type="float" office:value="1200"/>
+            </table:table-row>
+            <table:table-row table:number-rows-repeated="1000000">
+                <table:table-cell table:number-columns-repeated="16384"/>
+            </table:table-row>
+        </table:table>
+        </office:spreadsheet></office:body></office:document-content>"#
+        .as_bytes();
+    let path = scratch.zip(
+        "budget.ods",
+        &[
+            (
+                "mimetype",
+                b"application/vnd.oasis.opendocument.spreadsheet",
+            ),
+            ("content.xml", content),
+        ],
+    );
+    let document = extract(&path, DocumentFormat::Ods);
+    assert_spans(&document);
+    let found = kinds(&document);
+    assert_eq!(found[0], BlockKind::Heading { level: 1 });
+    assert_eq!(found[1], BlockKind::TableCell);
+    assert_eq!(found[2], BlockKind::TableCell);
+    assert_eq!(found[3], BlockKind::SheetRow);
+    assert_eq!(document.blocks.len(), 4);
+    assert_eq!(
+        document.blocks[0].locator,
+        Some(Locator::SheetCell {
+            sheet: 1,
+            row: 0,
+            col: 0
+        })
+    );
+    assert_eq!(
+        document.blocks[3].locator,
+        Some(Locator::SheetCell {
+            sheet: 1,
+            row: 1,
+            col: 0
+        })
+    );
+    assert!(
+        document.text.contains("Rent | 1200"),
+        "text={:?}",
+        document.text
+    );
+}
+
+// SPEC-0008-R2 v0.21: ODP slides keep SlideTitle, SlideBody, ListItem,
+// TableCell, and Caption notes with 1-based Slide locators.
+#[test]
+fn odp_golden() {
+    let scratch = Scratch::new("odp");
+    let content = r#"<office:document-content><office:body><office:presentation>
+        <draw:page draw:name="page1">
+            <draw:frame presentation:class="title"><draw:text-box>
+                <text:p>Renewal</text:p>
+            </draw:text-box></draw:frame>
+            <draw:frame presentation:class="outline"><draw:text-box>
+                <text:p>Thirty days of notice</text:p>
+                <text:list><text:list-item><text:p>Review annex</text:p></text:list-item></text:list>
+            </draw:text-box></draw:frame>
+            <draw:frame>
+                <table:table><table:table-row>
+                    <table:table-cell><text:p>Owner</text:p></table:table-cell>
+                </table:table-row></table:table>
+            </draw:frame>
+            <presentation:notes>
+                <draw:page-thumbnail draw:page-number="1"/>
+                <draw:frame presentation:class="notes"><draw:text-box>
+                    <text:p>Remember the two slides in the annex</text:p>
+                </draw:text-box></draw:frame>
+            </presentation:notes>
+        </draw:page>
+        <draw:page draw:name="page2">
+            <draw:frame presentation:class="title"><draw:text-box>
+                <text:p>Closing</text:p>
+            </draw:text-box></draw:frame>
+        </draw:page>
+        </office:presentation></office:body></office:document-content>"#
+        .as_bytes();
+    let path = scratch.zip(
+        "deck.odp",
+        &[
+            (
+                "mimetype",
+                b"application/vnd.oasis.opendocument.presentation",
+            ),
+            ("content.xml", content),
+        ],
+    );
+    let document = extract(&path, DocumentFormat::Odp);
+    assert_spans(&document);
+    let found = kinds(&document);
+    assert_eq!(found[0], BlockKind::SlideTitle);
+    assert_eq!(found[1], BlockKind::SlideBody);
+    assert_eq!(found[2], BlockKind::ListItem);
+    assert_eq!(found[3], BlockKind::TableCell);
+    assert_eq!(found[4], BlockKind::Caption);
+    assert_eq!(found[5], BlockKind::SlideTitle);
+    assert_eq!(
+        document.blocks[4].locator,
+        Some(Locator::Slide { slide: 1 })
+    );
+    assert_eq!(
+        document.blocks[5].locator,
+        Some(Locator::Slide { slide: 2 })
+    );
+    for block in &document.blocks {
+        assert!(
+            matches!(block.locator, Some(Locator::Slide { .. })),
+            "missing slide locator on {:?}",
+            block.kind
+        );
+    }
+}
+
 // SPEC-0008-R2: PPTX slides are numbered, titles and bodies are separate
 // kinds, notes are captions, and every block carries a slide locator.
 #[test]
