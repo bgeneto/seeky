@@ -203,6 +203,11 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
     assert.equal(toggle.getAttribute("aria-expanded"), "true");
     const panel = container.querySelector(".preview-details-panel");
     assert.ok(panel, "expanded details panel renders full metadata");
+    assert.equal(
+      panel.parentElement?.className,
+      "preview-details",
+      "the panel opens inside the same flat disclosure as its summary row",
+    );
     assert.match(panel.textContent ?? "", /report\.pdf/);
     assert.match(panel.textContent ?? "", /Relevance/);
 

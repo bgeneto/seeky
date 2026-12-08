@@ -291,7 +291,7 @@ export function PreviewPane({
         </button>
       </div>
 
-      <div className="preview-details-bar">
+      <div className="preview-details">
         <button
           type="button"
           className="preview-details-toggle"
@@ -311,8 +311,8 @@ export function PreviewPane({
               <span>{i18n.date(documentView.modified)}</span>
             )}
           </span>
-          <span className="preview-details-chevron">
-            <Icon name={detailsExpanded ? "chevronUp" : "chevronDown"} />
+          <span className="preview-details-chevron" aria-hidden="true">
+            <Icon name="chevronDown" />
           </span>
         </button>
         {partialDetail !== null && (
@@ -320,41 +320,31 @@ export function PreviewPane({
             {partialDetail}
           </div>
         )}
-      </div>
-
-      {detailsExpanded && (
-        <div className="preview-details-panel">
-          <div className="preview-path" title={cleanPath(hit.path)}>
-            <span className="preview-file">{basename(hit.path)}</span>
-            <span className="preview-dir">{parentPath(hit.path)}</span>
-          </div>
-          <div className="preview-meta">
-            <span>{hit.ext.toUpperCase()}</span>
-            {documentView !== null && (
-              <span>{i18n.bytes(documentView.size)}</span>
-            )}
-            {documentView !== null && (
-              <span>{i18n.date(documentView.modified)}</span>
-            )}
-            {place !== null && <span>{t(place.key, place.values)}</span>}
-            {partialDetail !== null && (
-              <span className="preview-partial">{partialDetail}</span>
-            )}
-            {relevance !== null && (
-              <span>{t("preview.meta.relevance", { percent: relevance })}</span>
-            )}
-          </div>
-          {matchTags(hit).length > 0 && (
-            <div className="preview-modes">
-              {t("preview.meta.matched", {
-                modes: matchTags(hit)
-                  .map((tag) => t(tag.key))
-                  .join(" · "),
-              })}
+        {detailsExpanded && (
+          <div className="preview-details-panel">
+            <div className="preview-path" title={cleanPath(hit.path)}>
+              <span className="preview-file">{basename(hit.path)}</span>
+              <span className="preview-dir">{parentPath(hit.path)}</span>
             </div>
-          )}
-        </div>
-      )}
+            <div className="preview-meta">
+              {relevance !== null && (
+                <span>
+                  {t("preview.meta.relevance", { percent: relevance })}
+                </span>
+              )}
+            </div>
+            {matchTags(hit).length > 0 && (
+              <div className="preview-modes">
+                {t("preview.meta.matched", {
+                  modes: matchTags(hit)
+                    .map((tag) => t(tag.key))
+                    .join(" · "),
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {supportsPageMode && (
         <div
