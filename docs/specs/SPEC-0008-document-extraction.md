@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.20 amends `R7` and adds `R34` (layered text encoding detection with format-aware header hints and `chardetng` + `encoding_rs`, ADR-0087, Implemented in Wave 2 of plan `2026-12-08-text-encoding-detection-and-backfill`). v0.19 adds `mhtml` and `mhtm` to Appendix A (`Document` -> `Html`) and documents RFC 2557 MHTML MIME unwrapping in Appendix B (Accepted, delegated: llm:gemini@revision-unavailable, 2026-12-08, ADR-0029). v0.18 removes `vhd` from Appendix A `Code` extensions (keeping `vhdl`) to eliminate Windows Virtual Hard Disk collisions (ADR-0079). v0.17 marks `R31` Implemented with its six named tests (Wave 3). v0.16 adds structured 5-family code extraction, expanded opt-in `Code` extensions (Appendix A/B), and `R31` code semantic distillation (ADR-0075, Open until Wave 3). v0.15 keeps the PoC `1200/200` window deployed until the chunking bake-off and smoke gate authorize the switch (ADR-0069); `structure-384-48` remains implemented and selectable, and `passages.heading_path` persists it when that profile is used. v0.14 selected `structure-384-48` as the target and recorded the heading path (ADR-0068); R25-R30 are Implemented. v0.13 moves R29's per-reason health breakdown into Settings › Advanced diagnostics (SPEC-0014-R36 v0.17, D-0220). v0.12 completes R29's health half for not-indexed files and makes OCR completion clear a stale partial row (D-0217) |
-| Version | 0.20 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.21 adds OpenDocument Spreadsheet (`ods` -> `Ods`) and Presentation (`odp` -> `Odp`) to Appendix A/B, §2, §4.1, §5.1–§5.2, R2, R4, and Q5 (Accepted, maintainer, 2026-12-08, plan `2026-12-08-ods-and-odp-extraction`). v0.20 amends `R7` and adds `R34` (layered text encoding detection with format-aware header hints and `chardetng` + `encoding_rs`, ADR-0087, Implemented in Wave 2 of plan `2026-12-08-text-encoding-detection-and-backfill`). v0.19 adds `mhtml` and `mhtm` to Appendix A (`Document` -> `Html`) and documents RFC 2557 MHTML MIME unwrapping in Appendix B (Accepted, delegated: llm:gemini@revision-unavailable, 2026-12-08, ADR-0029). v0.18 removes `vhd` from Appendix A `Code` extensions (keeping `vhdl`) to eliminate Windows Virtual Hard Disk collisions (ADR-0079). v0.17 marks `R31` Implemented with its six named tests (Wave 3). v0.16 adds structured 5-family code extraction, expanded opt-in `Code` extensions (Appendix A/B), and `R31` code semantic distillation (ADR-0075, Open until Wave 3). v0.15 keeps the PoC `1200/200` window deployed until the chunking bake-off and smoke gate authorize the switch (ADR-0069); `structure-384-48` remains implemented and selectable, and `passages.heading_path` persists it when that profile is used. v0.14 selected `structure-384-48` as the target and recorded the heading path (ADR-0068); R25-R30 are Implemented. v0.13 moves R29's per-reason health breakdown into Settings › Advanced diagnostics (SPEC-0014-R36 v0.17, D-0220). v0.12 completes R29's health half for not-indexed files and makes OCR completion clear a stale partial row (D-0217) |
+| Version | 0.21 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.4, WP-3.5, WP-3.9, WP-3.10 |
 | Crates touched | `seeky-extract` (extractors, normalization, language ID, chunker, OCR adapter contract), `seeky-core` (block, locator, chunk and error types), `seeky-store` (the `file_coverage` projection), `seeky-engine` (file classes, the code-indexing setting, pipeline integration), `seeky-desktop` (the partial label). **Not** `seeky-infer`: OCR transcription is WP-3.8/SPEC-0009's, and this spec only defines the value that wiring records. |
@@ -43,8 +43,8 @@ versioned chunking key.
 ## 2. Scope
 
 - **In:** format detection and routing; structured extraction for TXT/MD/HTML/
-  PDF/DOCX/XLSX/XLS/PPTX/ODT/RTF/EPUB/EML/MBOX plus the data and markup formats
-  classified as documents (Appendix A); normalization and offset mapping;
+  PDF/DOCX/XLSX/XLS/PPTX/ODT/ODS/ODP/RTF/EPUB/EML/MBOX plus the data and markup
+  formats classified as documents (Appendix A); normalization and offset mapping;
   boilerplate marking; scanned-page detection, the OCR *provenance value*, the
   candidate threshold, and the re-OCR comparison rule; language identification
   and the language metadata that evaluation and query analysis use; the chunker
@@ -73,9 +73,9 @@ their acceptance is a config change, never a spec edit.
 |---|---|---|---|
 | | **Structured extraction (WP-3.4)** | | |
 | SPEC-0008-R1 | When an extractor reads a supported document, it shall return an ordered list of blocks, each carrying a kind, its text span in the extracted text, and a locator where the format has one, such that the spans are non-overlapping, strictly increasing, and inside the extracted text, and every non-whitespace character of the extracted text belongs to at most one block. | golden `blocks_have_ordered_disjoint_spans`; property `block_spans_are_monotonic_and_in_bounds` | Implemented (WP-3.4) |
-| SPEC-0008-R2 | The extractor set shall produce blocks, locators and block kinds exactly as Appendix B specifies for TXT, MD, HTML, PDF, DOCX, XLSX/XLS, PPTX, ODT, RTF, EPUB, EML, MBOX, and the document-class data and markup formats of Appendix A. | golden `format_goldens` (one fixture per format, Appendix B assertions; the PDF case runs under `hw-tests`); property `every_supported_format_has_an_extractor` (Appendix A × registry) | Implemented (WP-3.4) |
+| SPEC-0008-R2 | The extractor set shall produce blocks, locators and block kinds exactly as Appendix B specifies for TXT, MD, HTML, PDF, DOCX, XLSX/XLS, PPTX, ODT, ODS, ODP, RTF, EPUB, EML, MBOX, and the document-class data and markup formats of Appendix A. | golden `format_goldens` (one fixture per format, Appendix B assertions; the PDF case runs under `hw-tests`); property `every_supported_format_has_an_extractor` (Appendix A × registry) | Implemented (WP-3.4; ODS/ODP v0.21) |
 | SPEC-0008-R3 | The engine shall determine a file's format from its extension and, when the container is ambiguous or contradicts the extension, from its content; a mislabeled file shall be extracted with the detected format or refused with a typed `Unsupported`/`Malformed` error, and shall never be handed to the wrong parser. | unit `mislabeled_container_is_detected_or_refused_with_typed_error`; unit `pdf_renamed_to_docx_is_not_parsed_as_docx` | Implemented (WP-3.4) |
-| SPEC-0008-R4 | If a document is malformed, encrypted, or truncated, then the extractor shall return either a typed error or a partial result, and a partial result shall be allowed only where Appendix B allows it: page-level for a paginated PDF (failed pages listed in `PartialInfo::failed_pages`, kept only below `max_failed_page_ratio`) and record-level for MBOX (a malformed message counted in `PartialInfo::failed_messages`, the remaining messages kept, up to `max_failed_records`); an archive-container format (DOCX, XLSX, PPTX, ODT, EPUB) shall fail atomically rather than yield a partial document, and no case shall panic. | unit `malformed_pdf_keeps_readable_pages_and_lists_failed_ones`; unit `malformed_mbox_record_is_counted_and_the_file_continues`; unit `mbox_partial_is_refused_above_max_failed_records`; unit `broken_zip_container_is_a_hard_typed_error`; unit `encrypted_pdf_is_encrypted_not_empty`; fuzz corpus `malformed_*` | Implemented (WP-3.4) |
+| SPEC-0008-R4 | If a document is malformed, encrypted, or truncated, then the extractor shall return either a typed error or a partial result, and a partial result shall be allowed only where Appendix B allows it: page-level for a paginated PDF (failed pages listed in `PartialInfo::failed_pages`, kept only below `max_failed_page_ratio`) and record-level for MBOX (a malformed message counted in `PartialInfo::failed_messages`, the remaining messages kept, up to `max_failed_records`); an archive-container format (DOCX, XLSX, PPTX, ODT, ODS, ODP, EPUB) shall fail atomically rather than yield a partial document, and no case shall panic. | unit `malformed_pdf_keeps_readable_pages_and_lists_failed_ones`; unit `malformed_mbox_record_is_counted_and_the_file_continues`; unit `mbox_partial_is_refused_above_max_failed_records`; unit `broken_zip_container_is_a_hard_typed_error`; unit `encrypted_pdf_is_encrypted_not_empty`; fuzz corpus `malformed_*` | Implemented (WP-3.4; ODS/ODP v0.21) |
 | SPEC-0008-R5 | The normalizer shall apply Unicode NFC, collapse whitespace per the documented rules, rejoin words hyphenated across a PDF line break, and mark repeated page headers and footers as boilerplate, while keeping each block span and locator pointing at the original position; it shall never drop text silently: every non-whitespace character is either present in the normalized text or recorded in the normalization's offset map as an explicit deletion, and the only allowed modifications of characters are NFC recomposition and the hyphen join of §5.3, both of which are recorded in the map. | unit `normalization_preserves_the_raw_to_normalized_offset_map`; unit `pdf_line_break_hyphenation_is_rejoined_with_valid_offsets`; unit `repeated_page_header_is_marked_not_dropped`; property `every_character_is_preserved_or_recorded_as_a_deletion` | Implemented (WP-3.4) |
 | SPEC-0008-R6 | The engine shall classify every supported file as a document or as source code using Appendix A as the single authoritative list; while the source-code setting is off (the default) it shall not extract, chunk, embed, or index a source file at all; turning the setting on shall enqueue the existing source files at background priority, and turning it off shall remove their entries. | integration `code_files_are_not_indexed_when_the_setting_is_off` (counting extractor: zero calls); integration `enabling_code_indexing_enqueues_background_jobs`; integration `disabling_code_indexing_removes_the_entries`; integration `code_job_claimed_after_disabling_creates_no_row`; inspection: Appendix A is the only list | Implemented (WP-3.4 classification and the off-gate in `crates/seeky-engine/tests/extraction_wiring.rs`; WP-7.6 toggles and the lane gate in `crates/seeky-engine/tests/settings_surfaces.rs`). Removal reaches what the disable path can see: a row under an unreadable directory or in an unavailable root stays until a later reconcile sees it (SPEC-0007 §7 Q11) |
 | SPEC-0008-R7 | The extractor shall enforce a per-format input-size cap before reading past it — the engine shall apply that format's cap from §4.5 and no separate global byte guard — shall detect binary content before decoding it, and shall return `TooLarge` or `Binary` respectively; non-UTF-8 text shall be detected and decoded through the layered pipeline of `R34` (ADR-0087) before any lossy replacement, and any remaining unmappable sequences shall have their replacement count recorded in `ExtractionStats.lossy_replacements`, while a file that fails the binary test (NUL ratio or decoded C0/C1 control ratio) shall never become text. | unit `oversized_file_is_skipped_before_reading_past_the_cap`; unit `per_format_cap_replaces_the_global_guard`; unit `binary_content_is_rejected_not_lossily_decoded`; unit `mostly_text_with_few_bad_bytes_is_decoded_and_counted` | Implemented (ADR-0058 Phase 1; amended v0.20, ADR-0087) |
@@ -163,8 +163,9 @@ pub struct Block {
 }
 
 pub enum DocumentFormat {
-    PlainText, Markdown, Html, Pdf, Docx, Xlsx, Xls, Pptx, Odt, Rtf, Epub,
-    Eml, Mbox, Csv, Json, Jsonl, Xml, Yaml, Toml, Rst, Log, CodeText,
+    PlainText, Markdown, Html, Pdf, Docx, Xlsx, Xls, Pptx, Odt, Ods, Odp, Rtf,
+    Epub, Eml, Mbox, Csv, Json, Jsonl, Xml, Yaml, Toml, Rst, Log, CodeText,
+    Image,
 }
 pub enum FileClass { Document, Code }        // persisted in SPEC-0006 `files.file_class`
 
@@ -377,7 +378,13 @@ change one.
 
 1. Lowercase the extension; look it up in Appendix A.
 2. Known signature check: `%PDF-` → PDF; `PK\x03\x04` → a ZIP container, then
-   `[Content_Types].xml`/`mimetype` distinguishes DOCX/XLSX/PPTX/ODT/EPUB;
+   `[Content_Types].xml`/`mimetype` distinguishes DOCX/XLSX/PPTX/ODT/ODS/ODP/EPUB
+   (ODF `mimetype` maps `application/vnd.oasis.opendocument.text` → ODT,
+   `application/vnd.oasis.opendocument.spreadsheet` → ODS, and
+   `application/vnd.oasis.opendocument.presentation` → ODP; when `mimetype` is
+   absent, a bounded 4 KiB probe of `content.xml` checks for `<office:text>`,
+   `<office:spreadsheet>`, or `<office:presentation>`, returning `Malformed` at
+   the open stage if still ambiguous);
    `{\rtf` → RTF; `From ` at a record start with `\nFrom ` records → MBOX;
    `\xD0\xCF\x11\xE0` (OLE2) → legacy XLS.
 3. If the extension and the signature disagree, the signature wins when it
@@ -400,13 +407,24 @@ limits. The rules that are not obvious from the table:
   cells, and code-styled runs are separate blocks; the document body order is the
   OOXML/ODF body order, not the regex order of the as-built extractor. Headers and
   footers are `Boilerplate` at the start of their page, not interleaved.
-- **XLSX/XLS.** One block per non-empty row (`SheetRow`), locator
-  `SheetCell { sheet, row, col: 0 }`; the sheet name is a `Heading { level: 1 }`
-  at the top of the sheet and therefore the first element of the heading path;
-  cached values are indexed, formulas' source text is not; hidden sheets are
-  indexed and marked in the heading path (§7 Q11).
-- **PPTX.** Per slide: title, body, notes (`Caption`); locator `Slide`. Hidden
-  slides are indexed and marked (§7 Q11).
+- **XLSX/XLS/ODS.** One block per non-empty row (`SheetRow`) and `TableCell`
+  blocks for the header row (row 0), locator `SheetCell { sheet, row, col: 0 }`;
+  the sheet name is a `Heading { level: 1 }` at the top of the sheet and
+  therefore the first element of the heading path; cached values are indexed,
+  formulas' source text is not; hidden sheets are indexed (§7 Q11). For ODS,
+  cell text comes from `text:p` display text with fallback to typed value
+  attributes (`office:value`, `office:date-value`, `office:boolean-value`,
+  `office:string-value`), and `table:number-columns-repeated` /
+  `table:number-rows-repeated` advance bounded counters without materializing
+  trailing or filler repeats.
+- **PPTX/ODP.** Per slide: title (`SlideTitle`), body (`SlideBody`), list items
+  (`ListItem`), inline tables (`TableCell`), and speaker notes (`Caption`);
+  locator `Slide`. Hidden slides are indexed (§7 Q11). For ODP, `draw:page`
+  elements in content order are slides numbered `1..n` (handout pages skipped),
+  `draw:frame` with `presentation:class="title"` emits `SlideTitle`, and notes
+  pages (`presentation:class="notes"`) attach `Caption` blocks to the slide
+  named by `draw:page-thumbnail` page number (falling back to the notes page's
+  ordinal when absent); a deck with no text returns `Empty` (matching PPTX).
 - **HTML.** Visible text only: `script`, `style`, `noscript`, and comments are
   removed; headings become `Heading`, list items `ListItem`, table cells
   `TableCell`; `<title>` is `Title`.
@@ -774,7 +792,7 @@ briefs.
 | Q2 | **In-process vs worker-process extraction.** Plan §13 defers this to "WP-3.5 fuzz evidence + ADR". A worker contains a native-library crash that `catch_unwind` cannot, at the cost of IPC, startup, memory, and a second process to supervise; `indexing.md` §2.3 permits a same-binary worker under a dedicated ADR, while ADR-0008 forbids a sidecar *service*. | **Resolved (D-0017):** ship **in-process** for WP-3.4/WP-3.5 behind the `ExtractionService` seam (R11), with deadline, memory cap, panic containment and per-format fuzzing; adopt a same-binary worker only if the WP-3.5 fuzz evidence shows an uncontainable crash, decided by ADR. | WP-3.5 report + ADR | Resolved (D-0017) |
 | Q3 | **Partial-extraction policy.** A partial PDF can index unreadable or half-scanned documents; an atomic policy can lose a 400-page report to one broken page. SPEC-0006 §4.2 delegates the `locator`/`heading_path` payloads to this spec. | **Resolved (D-0017):** page-level partial for PDF below `max_failed_page_ratio` (0.2) **and record-level partial for MBOX** below `max_failed_records`, both via `PartialInfo` (R4); archive containers fail atomically. Locator JSON keys are Appendix B's; `heading_path` is `[{level, text}]`. | Acceptance reviewer; implemented WP-3.4 | Resolved (D-0017) |
 | Q4 | **Block and locator taxonomy ownership.** New types in `seeky-core` must not drift from SPEC-0006's storage comment, and a `Message` locator (for MBOX) would be an additive variant. | **Resolved (D-0017):** types in `seeky-core`, taxonomy in Appendix B, additive changes are spec changes (R-d). v1 uses `Line` for non-paginated formats including EML/MBOX, so no `Locator` variant is added now; the SPEC-0006 §4.2 comment update is a follow-up, not a v1 change. | Acceptance reviewer; SPEC-0006 owner for the comment | Resolved (D-0017) |
-| Q5 | **Parser and crate choices for the new formats (ODT, RTF, EPUB, EML, MBOX) and for structured DOCX/PPTX/XLSX.** The as-built code uses regexes over XML and `zip`/`calamine`/`pdfium-render`. | Prefer the existing permissive crates (`zip`, `calamine`, `pdfium-render`) plus hand-written OOXML/ODF/RTF subset parsers; no GPL/AGPL/NC parser. **The WP-3.4 brief must pin every added crate (MIME parser included) with its licence, a `deny.toml` review, and a `docs/benchmarks/candidates.md` entry before work starts** — "if its licence is confirmed" cannot survive into implementation (ADR-0022). | WP-3.4 brief / orchestrator (ADR-0022) | No (deferral is explicit) |
+| Q5 | **Parser and crate choices for the new formats (ODT, ODS, ODP, RTF, EPUB, EML, MBOX) and for structured DOCX/PPTX/XLSX.** The as-built code uses regexes over XML and `zip`/`calamine`/`pdfium-render`. | Prefer the existing permissive crates (`zip`, `calamine`, `pdfium-render`) plus hand-written OOXML/ODF/RTF subset parsers; no GPL/AGPL/NC parser. **v0.21:** the hand-written ODF subset parser (`formats/odf.rs` over `zip_support` + `xml`) now covers spreadsheets (`ODS`) and presentations (`ODP`) alongside `ODT`, with no new dependency. **The WP-3.4 brief must pin every added crate (MIME parser included) with its licence, a `deny.toml` review, and a `docs/benchmarks/candidates.md` entry before work starts** — "if its licence is confirmed" cannot survive into implementation (ADR-0022). | WP-3.4 brief / orchestrator (ADR-0022) | No (deferral is explicit) |
 | Q6 | **Chunking parameters** (target/overlap/min) and their interaction with NPU static buckets. | **Resolved in v0.15:** `structure-384-48` (384/48/24, heading header on) is the selected target, but the deployed default remains the PoC `1200/200` window until the dense bake-off and smoke gate pass ([ADR-0068](../adr/0068-structure-aware-chunking-default.md), [ADR-0069](../adr/0069-defer-structure-chunking-default.md)); the estimator's conservatism keeps static-bucket truncation rare and counted. | Maintainer; ADR-0069 | Resolved (deferred switch) |
 | Q7 | **Language-identifier library.** Candidates differ in accuracy on short text, size, and licence. | A native, permissive library chosen at WP-3.9 with a small accuracy check on the SDC pt/en slices, a size review, and the same licence/`candidates.md` pin the brief must record before work (Q5 rule). `Unknown` whenever confidence is low (R14). | WP-3.9 | No |
 | Q8 | **EML/MBOX semantics:** which headers, body preference, attachments. | `Subject`/`From`/`To`/`Date` as one `MessageHeader` block; `text/plain` preferred, `text/html` converted; attachments never opened and counted as skipped. | WP-3.4 | No |
@@ -867,6 +885,7 @@ were confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.21 | 2026-12-08 | **ODS and ODP extraction (plan `2026-12-08-ods-and-odp-extraction`, step S1.1).** Adds `ods` (`Document` -> `Ods`) and `odp` (`Document` -> `Odp`) to Appendix A/B, §2, §4.1, §5.1–§5.2, R2, R4, and Q5 with the 128 MiB office input cap, atomic archive-container failure, content-first ODF mimetype/root detection, and hand-written ODF subset parsers over `zip_support` + `xml` (no new dependency). |
 | 0.20 | 2026-12-08 | **ADR-0087 accepted (plan `2026-12-08-text-encoding-detection-and-backfill`, step S1.1).** Amends R7 and adds R34 (`Open` until Wave 2; renumbered from plan draft R32 because R32/R33 were already assigned to ADR-0077/ADR-0078): layered text encoding detection with explicit BOMs, UTF-16-without-BOM probe, zero-overhead UTF-8 fast path, bounded format-aware header hints (HTML/XML/LaTeX/coding cookies), `chardetng` + `encoding_rs` fallback with hint validation, and preserved binary rejection. |
 | 0.19 | 2026-12-08 | **MHTML/MHTM extraction (plan `2026-12-08-mhtml-extraction`, step S1.1).** Adds `mhtml` and `mhtm` to Appendix A (`Document` -> `Html`, keeping the 32 MiB cap) and documents RFC 2557 MHTML MIME unwrapping in Appendix B (skipping non-HTML subresources before transfer decoding; `Subject` title fallback). |
 | 0.18 | 2026-12-07 | **ADR-0079 accepted (plan `2026-12-07-indexing-exclusions-and-hidden-files`, step S1.2).** Removes `vhd` from Appendix A's opt-in `Code` extensions to avoid colliding with Windows Virtual Hard Disk images; `vhdl` remains supported for VHDL source files. |
@@ -908,6 +927,8 @@ authoritative list; adding an entry is a spec change.
 | Document | `xls` | `Xls` |
 | Document | `pptx` | `Pptx` |
 | Document | `odt` | `Odt` |
+| Document | `ods` | `Ods` |
+| Document | `odp` | `Odp` |
 | Document | `rtf` | `Rtf` |
 | Document | `epub` | `Epub` |
 | Document | `eml` | `Eml` |
@@ -945,8 +966,8 @@ Notes:
   spreadsheets only, and no permissive binary-Word parser is selected yet
   (§7 Q5). A `.doc` file is therefore outside this table: never enqueued, never
   misparsed.
-- `ods` and `odp` are out of v1 scope for the same reason (structure-aware ODF
-  parsers are not selected yet). Adding them is an additive spec change.
+- `ods` and `odp` were added in v0.21 via the hand-written ODF subset parser
+  (`formats/odf.rs` over `zip_support` + `xml`, no new dependency).
 - A file with an extension outside this table is never enqueued (SPEC-0007-R40);
   deleting the entry is how a type is retired. `vhd` was retired in v0.18
   (ADR-0079) because it collides with Windows Virtual Hard Disk images; `vhdl`
@@ -964,8 +985,10 @@ Notes:
 | `Docx` | `Heading{level}`, `Paragraph`, `ListItem`, `TableCell`, `Code` | `Line` | atomic | body order; headers/footers `Boilerplate` |
 | `Odt` | as `Docx` | `Line` | atomic | `content.xml`, body order |
 | `Rtf` | `Heading{level}`, `Paragraph`, `ListItem`, `TableCell` | `Line` | atomic | documented control-word subset |
-| `Xlsx`, `Xls` | `SheetRow`, `TableCell` (header row), `Heading{level:1}` (sheet name) | `SheetCell { sheet, row, col }` | atomic | cached values only; hidden sheets marked |
-| `Pptx` | `SlideTitle`, `SlideBody`, `Caption` (notes), `ListItem`, `TableCell` | `Slide` | atomic | hidden slides marked |
+| `Xlsx`, `Xls` | `SheetRow`, `TableCell` (header row), `Heading{level:1}` (sheet name) | `SheetCell { sheet, row, col }` | atomic | cached values only; hidden sheets indexed |
+| `Ods` | `SheetRow`, `TableCell` (header row), `Heading{level:1}` (sheet name) | `SheetCell { sheet, row, col }` | atomic | `content.xml`, display text with typed-value fallback; bounded repeat counters (filler repeats never materialized); cached values only |
+| `Pptx` | `SlideTitle`, `SlideBody`, `Caption` (notes), `ListItem`, `TableCell` | `Slide` | atomic | hidden slides indexed |
+| `Odp` | `SlideTitle`, `SlideBody`, `Caption` (notes), `ListItem`, `TableCell` | `Slide` | atomic | `content.xml`, `draw:page` slides in content order (handout pages skipped); notes mapped by `draw:page-thumbnail` page number with ordinal fallback; textless deck is `Empty` |
 | `Epub` | as `Html`, per spine item | `Line` | atomic | nav/NCX excluded; heading stack per spine item |
 | `Eml` | `MessageHeader`, then body blocks as `Html`/`PlainText` | `Line` | atomic | attachments never opened |
 | `Mbox` | per message: `MessageHeader`, then body blocks | `Line` | per message: a malformed record is counted, the file continues | `From ` record split |
