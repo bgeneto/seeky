@@ -214,6 +214,21 @@ impl<'a> Iterator for Events<'a> {
     }
 }
 
+/// Furthest byte offset, from the `&`, at which an entity reference's `;` may
+/// sit (`&#1114111;` puts it at byte 9).
+const MAX_ENTITY_SEMICOLON: usize = 10;
+
+/// Byte offset of the `;` closing the entity reference that starts `rest`.
+///
+/// Only the next [`MAX_ENTITY_SEMICOLON`] bytes are searched, so a run of bare
+/// `&` characters decodes in linear time: an unbounded search made each `&`
+/// scan the rest of the text, and a few kilobytes of zipped XML could keep a
+/// core busy for hours.
+fn entity_semicolon(rest: &str) -> Option<usize> {
+    let window = &rest.as_bytes()[..rest.len().min(MAX_ENTITY_SEMICOLON + 1)];
+    window.iter().position(|byte| *byte == b';')
+}
+
 /// Decode the predefined and numeric XML entities.
 #[must_use]
 pub(crate) fn decode_entities(text: &str) -> Cow<'_, str> {
@@ -225,7 +240,7 @@ pub(crate) fn decode_entities(text: &str) -> Cow<'_, str> {
     while let Some(position) = rest.find('&') {
         out.push_str(&rest[..position]);
         rest = &rest[position..];
-        let Some(semicolon) = rest.find(';').filter(|end| *end <= 10) else {
+        let Some(semicolon) = entity_semicolon(rest) else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -313,5 +328,38 @@ mod tests {
     #[test]
     fn numeric_entities_decode() {
         assert_eq!(decode_entities("A&#233;B&#x41;C").as_ref(), "AéBAC");
+    }
+
+    // An entity's `;` is only looked for within reach of the longest entity, so
+    // a distant `;` never turns a bare `&` into a reference, and the longest
+    // numeric references still decode.
+    #[test]
+    fn entity_references_end_within_a_bounded_window() {
+        assert_eq!(
+            decode_entities("&#x10FFFF;&#1114111;").as_ref(),
+            "\u{10FFFF}\u{10FFFF}"
+        );
+        assert_eq!(
+            decode_entities("AT&T sells phones; ok").as_ref(),
+            "AT&T sells phones; ok"
+        );
+        assert_eq!(decode_entities("é&é;&amp;").as_ref(), "é&é;&");
+    }
+
+    // Regression: each bare `&` used to search the whole remaining text for a
+    // `;`, so decoding was quadratic: four million bare ampersands (a few
+    // kilobytes once zipped) took minutes. Linear decoding takes milliseconds,
+    // so the generous bound below fails only on the quadratic behaviour.
+    #[test]
+    fn bare_ampersand_runs_decode_in_linear_time() {
+        let input = "&".repeat(4_000_000);
+        let started = std::time::Instant::now();
+        let decoded = decode_entities(&input);
+        let elapsed = started.elapsed();
+        assert_eq!(decoded.len(), input.len());
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "decoding took {elapsed:?}"
+        );
     }
 }

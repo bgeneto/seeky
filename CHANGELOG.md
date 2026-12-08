@@ -52,6 +52,7 @@ lines, the oldest released versions move to
 - Opt-in reranking no longer switches itself off for the rest of a session after one slow pass (`SPEC-0010-R67`): a pass skipped by the latency budget measured nothing, so a stale cost estimate could skip every later pass; after eight passes without a fresh measurement, one pass now re-measures the reranker.
 - Removing a folder in Local Files now immediately marks its card as removing with a live spinner and hides its Watch/Reindex/Remove controls until deletion finishes, preventing duplicate remove clicks on large folders.
 - The Markdown/HTML preview shows its raised panels, strong borders, and accent links again in both themes: it named three colors with kebab-case variables the themes do not define, and `npm run theme:check` now rejects any undefined `--color-*` reference.
+- A file whose XML holds a long run of bare `&` characters no longer keeps a CPU core busy for minutes or hours: entity decoding in the Office, OpenDocument, EPUB, and HTML extractors and previews is now linear (a 4-million-character run went from 279 s to under a second).
 
 ## 0.7.3 — 2026-12-06
 
