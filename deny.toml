@@ -122,6 +122,8 @@ deny = [
     { crate = "zstd", wrappers = ["seeky-store", "zip"] },
     { crate = "pdfium-render", wrappers = ["seeky-extract"] },
     { crate = "calamine", wrappers = ["seeky-extract"] },
+    { crate = "chardetng", wrappers = ["seeky-extract"] },
+    { crate = "encoding_rs", wrappers = ["seeky-extract", "chardetng", "calamine", "codepage", "quick-xml"] },
     { crate = "zip", wrappers = ["seeky-extract", "calamine"] },
     { crate = "notify", wrappers = ["seeky-engine"] },
     # `walkdir` is not banned: Tauri's build crates and `notify` depend on it,

@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** start `S1.2` (add `encoding_rs` and `chardetng` to workspace `Cargo.toml`, `crates/seeky-extract/Cargo.toml`, and `deny.toml`; verify `cargo deny check`).
+- **Next:** start `S2.1` (implement `EncodingHint` header probes and `chardetng` + `encoding_rs` decoding in `crates/seeky-extract/src/read.rs` with tests first).
 - **Work in progress:** none.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
+- **Verify before continuing:** `cargo deny check && cargo test -p seeky-extract`
 - **Notes for the next agent:**
   - `crates/seeky-extract/src/read.rs` currently decodes only UTF-16 LE/BE with BOM and UTF-8; all other encodings fall through to `String::from_utf8_lossy`, replacing accented bytes (e.g., Windows-1252 / ISO-8859-1 Portuguese `.tex` / `.txt` / `.html` files) with `U+FFFD`.
   - Both `encoding_rs` and `chardetng` are dual-licensed `Apache-2.0 OR MIT` (allowed by ADR-0022; verify transitive graph with `cargo deny check`).
@@ -97,7 +97,7 @@ Key edge cases handled explicitly:
 ### Wave 1 — ADR, specs, and dependencies
 
 - [x] S1.1 Write ADR-0087 and amend `SPEC-0008` (R7, R34) and `SPEC-0006` (v13 schema, R58); update ADR and spec indexes.
-- [ ] S1.2 Add `encoding_rs` and `chardetng` to workspace `Cargo.toml`, `crates/seeky-extract/Cargo.toml`, and `deny.toml` (`wrappers = ["seeky-extract"]`); verify `cargo deny check` passes cleanly.
+- [x] S1.2 Add `encoding_rs` and `chardetng` to workspace `Cargo.toml`, `crates/seeky-extract/Cargo.toml`, and `deny.toml` (`wrappers = ["seeky-extract"]`); verify `cargo deny check` passes cleanly.
 
 **Acceptance:** ADR-0087 accepted; `cargo deny check` and `python tools/spec-tests/spec_tests.py --check` pass; binary-size delta is noted.
 **Tests:** `cargo deny check`; `python tools/plan-status/plan_status.py --check`.
@@ -180,3 +180,4 @@ Key edge cases handled explicitly:
 - 2026-12-08 — antigravity — plan drafted following maintainer report of `U+FFFD` corruption on Windows-1252 `.tex` files and approval of SOTA encoding detection + `lossy_replacements > 0` backfill.
 - 2026-12-08 — maintainer — plan approved (including D1 async backfill); ready for implementation on `plan/2026-12-08-text-encoding-detection-and-backfill`.
 - 2026-12-08 — antigravity-encoding — S1.1 complete: wrote `docs/adr/0087-text-encoding-detection-and-backfill.md`, amended `SPEC-0008` (R7 + R34, v0.20) and `SPEC-0006` (R58 + schema step 13, v0.17), updated ADR/spec indexes, recorded D2 numbering resolution.
+- 2026-12-08 — antigravity-encoding — S1.2 complete: added `chardetng = "0.1.17"` and pinned existing `encoding_rs = "0.8.44"` in workspace `Cargo.toml`, `crates/seeky-extract/Cargo.toml`, and `deny.toml` (zero duplicate versions; `cargo deny check` green).
