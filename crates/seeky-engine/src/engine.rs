@@ -5600,7 +5600,12 @@ impl Engine {
         let info = match kind {
             seeky_core::PreviewKind::Text
             | seeky_core::PreviewKind::Markdown
-            | seeky_core::PreviewKind::Html => Some(seeky_core::PreviewInfo { kind, pages: None }),
+            | seeky_core::PreviewKind::Html
+            | seeky_core::PreviewKind::Document
+            | seeky_core::PreviewKind::Spreadsheet
+            | seeky_core::PreviewKind::Presentation => {
+                Some(seeky_core::PreviewInfo { kind, pages: None })
+            }
             seeky_core::PreviewKind::Image => Some(seeky_core::PreviewInfo {
                 kind,
                 pages: Some(1),
@@ -5646,7 +5651,10 @@ impl Engine {
         let rendered = match kind {
             seeky_core::PreviewKind::Text
             | seeky_core::PreviewKind::Markdown
-            | seeky_core::PreviewKind::Html => None,
+            | seeky_core::PreviewKind::Html
+            | seeky_core::PreviewKind::Document
+            | seeky_core::PreviewKind::Spreadsheet
+            | seeky_core::PreviewKind::Presentation => None,
             seeky_core::PreviewKind::Image => {
                 self.inner
                     .preview

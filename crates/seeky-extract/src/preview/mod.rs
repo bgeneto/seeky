@@ -1,14 +1,17 @@
-//! Preview rendering helpers for PDFs, standalone images, Markdown, and HTML
-//! (SPEC-0002 §13, ADR-0084, ADR-0088).
+//! Preview rendering helpers for PDFs, standalone images, Markdown, HTML,
+//! and structured Office/OpenDocument files (SPEC-0002 §13, ADR-0084, ADR-0088, ADR-0089).
 
 pub mod html;
 pub mod image;
 pub mod markdown;
+pub mod office;
 pub mod pdf;
 
 use seeky_core::PreviewKind;
 
-/// Map a file extension to its preview kind (aligned with ADR-0078, ADR-0084, and ADR-0088).
+pub use office::read_office_preview;
+
+/// Map a file extension to its preview kind (aligned with ADR-0078, ADR-0084, ADR-0088, and ADR-0089).
 #[must_use]
 pub fn preview_kind_for_ext(ext: &str) -> PreviewKind {
     let normalized = ext.trim().trim_start_matches('.').to_ascii_lowercase();
@@ -17,6 +20,9 @@ pub fn preview_kind_for_ext(ext: &str) -> PreviewKind {
         "png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff" | "bmp" => PreviewKind::Image,
         "md" | "markdown" => PreviewKind::Markdown,
         "html" | "htm" => PreviewKind::Html,
+        "docx" | "odt" => PreviewKind::Document,
+        "xlsx" | "xls" | "ods" => PreviewKind::Spreadsheet,
+        "pptx" | "odp" => PreviewKind::Presentation,
         _ => PreviewKind::Text,
     }
 }

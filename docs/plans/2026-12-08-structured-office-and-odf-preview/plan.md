@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S2.1 — add `PreviewKind::{Document, Spreadsheet, Presentation}` and redacted `PreviewOffice` DTOs to `crates/seeky-core/src/preview.rs`, and implement bounded Office/ODF preview extractors in `crates/seeky-extract/src/preview/office.rs`.
+- **Next:** S3.1 — wire `Engine::preview_office` and re-exports in `seeky-engine`, add engine integration/redaction tests, and expose `get_preview_office` in `apps/desktop/src-tauri`.
 - **Work in progress:** none
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check && python tools/spec-tests/spec_tests.py --check`
+- **Verify before continuing:** `cargo test -p seeky-core -p seeky-extract preview::office`
 - **Notes for the next agent:** Front 1 (`plan/ods-and-odp-extraction`) runs in parallel and owns `DocumentFormat`, `SUPPORTED_EXTENSIONS`, `detect.rs`, `formats/odf.rs`, and `SPEC-0008`. Do not touch those files; dispatch preview extraction strictly by lowercase file extension (`docx`, `odt`, `xlsx`, `xls`, `ods`, `pptx`, `odp`).
 
 ## Context and goal
@@ -51,7 +51,7 @@ Changes to binding documents: amends ADR-0084 decision 5 via [ADR-0089](../../ad
 
 ### Wave 2 — Core DTOs and Office/ODF Preview Extractors
 
-- [ ] S2.1 Add `PreviewKind::{Document, Spreadsheet, Presentation}` and redacted `PreviewOffice` DTOs in `seeky-core` and implement bounded Office/ODF extractors in `crates/seeky-extract/src/preview/office.rs`
+- [x] S2.1 Add `PreviewKind::{Document, Spreadsheet, Presentation}` and redacted `PreviewOffice` DTOs in `seeky-core` and implement bounded Office/ODF extractors in `crates/seeky-extract/src/preview/office.rs`
 
 **Acceptance:** All 7 extensions (`docx`, `odt`, `xlsx`, `xls`, `ods`, `pptx`, `odp`) produce bounded structured `PreviewOffice` payloads with zip-bomb/size/block/row/col/slide/image caps, never inline SVG, never panic on malformed/truncated/encrypted containers, and redact content in `Debug`.
 **Tests:** `office_preview_extracts_docx_structure_and_bounded_raster_images`, `office_preview_extracts_odt_structure_and_blocks_svg_images`, `office_preview_extracts_xlsx_and_ods_sheets_with_row_hint_windowing`, `office_preview_extracts_pptx_and_odp_slides_notes_and_thumbnail`, `office_preview_rejects_zip_bomb_malformed_and_oversized_containers`.
@@ -108,3 +108,4 @@ Changes to binding documents: amends ADR-0084 decision 5 via [ADR-0089](../../ad
 ## Log
 
 - 2026-12-08 — antigravity — S1.1 plan, ADR-0089, and SPEC-0002 v0.18 / SPEC-0014 v0.29 amendments written.
+- 2026-12-08 — antigravity — S2.1 added `PreviewKind::{Document, Spreadsheet, Presentation}`, redacted `PreviewOffice` DTOs, and bounded `.docx`/`.odt`/`.xlsx`/`.xls`/`.ods`/`.pptx`/`.odp` preview extractors with 5 unit tests passing.

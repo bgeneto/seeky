@@ -94,4 +94,5 @@ pub use ocr::{
     pixels_for_points, probe_image_dimensions, rasterize_candidates, run_bounded_raster,
     scan_candidates,
 };
+pub use preview::read_office_preview;
 pub use registry::{InProcessExtraction, no_text_reason};
