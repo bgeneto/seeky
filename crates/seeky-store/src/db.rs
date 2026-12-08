@@ -63,6 +63,9 @@ pub struct FileRecord {
     /// ADR-0077, SPEC-0006-R56). Indexed into contentless FTS5 on passage 0
     /// and never surfaced in snippets.
     pub doc_context: Option<String>,
+    /// Count of replacement characters (`U+FFFD`) emitted during text decoding
+    /// (SPEC-0008-R7, ADR-0087, SPEC-0006-R58).
+    pub lossy_replacements: u32,
     /// Document text (the `file_contents` view).
     pub content: String,
 }
@@ -3223,6 +3226,114 @@ pub(crate) fn file_doc_context(conn: &Connection, file_id: i64) -> Result<Option
     .optional()
     .map_err(sqlite_to_store_error)
     .map(Option::flatten)
+}
+
+/// `store_meta` key marking that the one-time startup encoding backfill has
+/// enqueued its candidates (ADR-0087, SPEC-0006-R58).
+pub const ENCODING_BACKFILL_META_KEY: &str = "encoding_backfill_v1";
+
+/// Persisted `lossy_replacements` count for `file_id` (ADR-0087, SPEC-0006-R58).
+pub(crate) fn file_lossy_replacements(conn: &Connection, file_id: i64) -> Result<Option<u32>> {
+    conn.query_row(
+        "SELECT lossy_replacements FROM files WHERE id = ?1",
+        params![file_id],
+        |row| row.get::<_, i64>(0),
+    )
+    .optional()
+    .map_err(sqlite_to_store_error)
+    .map(|opt| opt.map(|v| u32::try_from(v.max(0)).unwrap_or(u32::MAX)))
+}
+
+/// Whether the one-time startup encoding backfill has not yet run (ADR-0087).
+pub(crate) fn encoding_backfill_needed(conn: &Connection) -> Result<bool> {
+    let val: Option<String> = conn
+        .prepare_cached("SELECT value FROM store_meta WHERE key = ?1")
+        .map_err(sqlite_to_store_error)?
+        .query_row(params![ENCODING_BACKFILL_META_KEY], |row| row.get(0))
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    Ok(val.as_deref() != Some("1"))
+}
+
+/// Record that the one-time startup encoding backfill has completed (ADR-0087).
+pub(crate) fn mark_encoding_backfill_done(conn: &Connection) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO store_meta(key, value) VALUES (?1, '1')
+         ON CONFLICT(key) DO UPDATE SET value = '1'",
+    )
+    .map_err(sqlite_to_store_error)?
+    .execute(params![ENCODING_BACKFILL_META_KEY])
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// Return up to `limit` indexed text-class `(root_id, rel_path)` files whose
+/// persisted `lossy_replacements > 0` or whose stored passages contain
+/// `U+FFFD`, filtering by `text_exts` in SQL before decompressing passages and
+/// short-circuiting on the first `U+FFFD` per file (ADR-0087, SPEC-0006-R58).
+pub(crate) fn encoding_backfill_candidates(
+    conn: &Connection,
+    text_exts: &[&str],
+    limit: usize,
+) -> Result<Vec<(String, String)>> {
+    if text_exts.is_empty() || limit == 0 {
+        return Ok(Vec::new());
+    }
+    let placeholders: String = (1..=text_exts.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT id, root_id, rel_path, lossy_replacements
+           FROM files
+          WHERE status = 'indexed'
+            AND ext IN ({placeholders})
+          ORDER BY id"
+    );
+    let mut file_stmt = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let params_vec: Vec<&dyn rusqlite::ToSql> = text_exts
+        .iter()
+        .map(|ext| ext as &dyn rusqlite::ToSql)
+        .collect();
+    let files: Vec<(i64, String, String, i64)> = file_stmt
+        .query_map(params_vec.as_slice(), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    drop(file_stmt);
+
+    let mut passage_stmt = conn
+        .prepare_cached("SELECT text_zstd FROM passages WHERE file_id = ?1 ORDER BY ordinal")
+        .map_err(sqlite_to_store_error)?;
+
+    let mut candidates = Vec::new();
+    for (file_id, root_id, rel_path, lossy) in files {
+        if candidates.len() >= limit {
+            break;
+        }
+        if lossy > 0 {
+            candidates.push((root_id, rel_path));
+            continue;
+        }
+        let mut rows = passage_stmt
+            .query(params![file_id])
+            .map_err(sqlite_to_store_error)?;
+        let mut has_replacement = false;
+        while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+            let compressed: Vec<u8> = row.get(0).map_err(sqlite_to_store_error)?;
+            let text = crate::codec::decompress_passage(&compressed)?;
+            if text.contains('\u{FFFD}') {
+                has_replacement = true;
+                break;
+            }
+        }
+        if has_replacement {
+            candidates.push((root_id, rel_path));
+        }
+    }
+    Ok(candidates)
 }
 
 /// The passages of one file in ordinal order.

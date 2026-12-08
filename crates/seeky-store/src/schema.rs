@@ -19,8 +19,11 @@ pub(crate) const COMPACT_STORAGE_SCHEMA: u32 = 11;
 /// `user_version` at which `files.doc_context` exists (ADR-0077, SPEC-0006-R56).
 pub(crate) const DOC_CONTEXT_SCHEMA: u32 = 12;
 
+/// `user_version` at which `files.lossy_replacements` exists (ADR-0087, SPEC-0006-R58).
+pub(crate) const LOSSY_REPLACEMENTS_SCHEMA: u32 = 13;
+
 /// Newest schema version this build writes.
-pub(crate) const LATEST_SCHEMA: u32 = DOC_CONTEXT_SCHEMA;
+pub(crate) const LATEST_SCHEMA: u32 = LOSSY_REPLACEMENTS_SCHEMA;
 
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
@@ -84,6 +87,7 @@ CREATE TABLE files (
   simhash INTEGER,
   language TEXT,
   doc_context TEXT,
+  lossy_replacements INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'indexed',
   indexed_at INTEGER NOT NULL,
   UNIQUE (root_id, rel_path)
@@ -382,6 +386,41 @@ pub(crate) fn migrate_v11_to_v12(conn: &mut Connection) -> Result<()> {
                 .map_err(sqlite_to_store_error)?;
         }
         set_user_version(conn, DOC_CONTEXT_SCHEMA)?;
+        Ok(())
+    })();
+    match applied {
+        Ok(()) => conn.execute_batch("COMMIT").map_err(sqlite_to_store_error),
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
+/// Forward-migrate a v12 store to v13 in place, adding `files.lossy_replacements`
+/// idempotently (ADR-0087, SPEC-0006-R58).
+pub(crate) fn migrate_v12_to_v13(conn: &mut Connection) -> Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(sqlite_to_store_error)?;
+    let applied = (|| -> Result<()> {
+        let mut statement = conn
+            .prepare("PRAGMA table_info(files)")
+            .map_err(sqlite_to_store_error)?;
+        let has_column = statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+            .iter()
+            .any(|name| name == "lossy_replacements");
+        drop(statement);
+        if !has_column {
+            conn.execute_batch(
+                "ALTER TABLE files ADD COLUMN lossy_replacements INTEGER NOT NULL DEFAULT 0;",
+            )
+            .map_err(sqlite_to_store_error)?;
+        }
+        set_user_version(conn, LOSSY_REPLACEMENTS_SCHEMA)?;
         Ok(())
     })();
     match applied {
@@ -852,9 +891,9 @@ mod tests {
     }
 
     #[test]
-    fn latest_schema_is_v12() {
-        assert_eq!(LATEST_SCHEMA, 12);
-        assert_eq!(DOC_CONTEXT_SCHEMA, LATEST_SCHEMA);
+    fn latest_schema_is_v13() {
+        assert_eq!(LATEST_SCHEMA, 13);
+        assert_eq!(LOSSY_REPLACEMENTS_SCHEMA, LATEST_SCHEMA);
     }
 
     // SPEC-0006-R56
@@ -897,7 +936,7 @@ mod tests {
         drop(store);
 
         let conn = Connection::open(data_dir.join("seeky.db")).unwrap();
-        assert_eq!(read_user_version(&conn).unwrap(), DOC_CONTEXT_SCHEMA);
+        assert_eq!(read_user_version(&conn).unwrap(), LATEST_SCHEMA);
         let kept: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM files WHERE doc_id = 'd1'",
@@ -907,7 +946,60 @@ mod tests {
             .unwrap();
         assert_eq!(
             kept, 1,
-            "existing v11 file rows must survive v11 -> v12 upgrade"
+            "existing v11 file rows must survive v11 -> v12 -> v13 upgrade"
+        );
+    }
+
+    // SPEC-0006-R58
+    #[test]
+    fn schema_v12_migrates_cleanly_to_v13_and_is_idempotent() {
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        {
+            // Build a realistic v12 database (`files.lossy_replacements` absent, `user_version = 12`).
+            let mut conn = Connection::open(data_dir.join("seeky.db")).unwrap();
+            create_latest_schema(&mut conn, &crate::BackendDefaults::default()).unwrap();
+            conn.execute_batch("ALTER TABLE files DROP COLUMN lossy_replacements;")
+                .unwrap();
+            set_user_version(&conn, DOC_CONTEXT_SCHEMA).unwrap();
+            conn.execute(
+                "INSERT INTO roots(id, path, created_at) VALUES ('r1', '/tmp/r1', 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO files(doc_id, root_id, rel_path, path, title, ext, size, modified, indexed_at)
+                 VALUES ('d1', 'r1', 'tese.tex', '/tmp/r1/tese.tex', 'tese', 'tex', 42, 1, 1)",
+                [],
+            )
+            .unwrap();
+            // Direct helper idempotence.
+            migrate_v12_to_v13(&mut conn).unwrap();
+            migrate_v12_to_v13(&mut conn).unwrap();
+            // Reset user_version back to 12 (column already exists) to verify Store::open idempotence.
+            set_user_version(&conn, DOC_CONTEXT_SCHEMA).unwrap();
+        }
+
+        let store = crate::Store::open(
+            crate::StoreConfig::new(&data_dir),
+            std::sync::Arc::new(PlentyDisk) as std::sync::Arc<dyn crate::DiskSpace>,
+        )
+        .unwrap();
+        drop(store);
+
+        let conn = Connection::open(data_dir.join("seeky.db")).unwrap();
+        assert_eq!(read_user_version(&conn).unwrap(), LOSSY_REPLACEMENTS_SCHEMA);
+        let lossy: i64 = conn
+            .query_row(
+                "SELECT lossy_replacements FROM files WHERE doc_id = 'd1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            lossy, 0,
+            "existing v12 file rows default lossy_replacements to 0"
         );
     }
 

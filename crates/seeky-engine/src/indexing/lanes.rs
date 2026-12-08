@@ -1606,6 +1606,7 @@ pub fn file_record_of(root_id: &str, prepared: &crate::indexer::PreparedFile) ->
         file_key: prepared.file_key.clone(),
         language: prepared.language.clone(),
         doc_context: prepared.doc_context.clone(),
+        lossy_replacements: prepared.lossy_replacements,
         content: prepared.content.clone(),
     }
 }

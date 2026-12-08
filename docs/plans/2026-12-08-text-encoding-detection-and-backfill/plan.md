@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** start `S3.1` (schema v12 → v13 migration in `crates/seeky-store/src/schema.rs`, persist `lossy_replacements` on file commit in `writer.rs`, and add bounded candidate query).
+- **Next:** start `S3.2` (wire one-time async startup backfill `encoding_backfill_v1` in `crates/seeky-engine`, write the two backfill integration tests, and mark `SPEC-0006-R58` Implemented).
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-extract && cargo test -p seeky-store`
+- **Verify before continuing:** `cargo test -p seeky-store && cargo test -p seeky-engine`
 - **Notes for the next agent:**
   - `crates/seeky-extract/src/read.rs` currently decodes only UTF-16 LE/BE with BOM and UTF-8; all other encodings fall through to `String::from_utf8_lossy`, replacing accented bytes (e.g., Windows-1252 / ISO-8859-1 Portuguese `.tex` / `.txt` / `.html` files) with `U+FFFD`.
   - Both `encoding_rs` and `chardetng` are dual-licensed `Apache-2.0 OR MIT` (allowed by ADR-0022; verify transitive graph with `cargo deny check`).
@@ -121,7 +121,7 @@ Key edge cases handled explicitly:
 
 ### Wave 3 — Schema v13 persistence and targeted `U+FFFD` backfill
 
-- [ ] S3.1 Add schema v12 → v13 migration in `crates/seeky-store/src/schema.rs` (`ALTER TABLE files ADD COLUMN lossy_replacements INTEGER NOT NULL DEFAULT 0`), persist `lossy_replacements` on file commit (`writer.rs`), and add a bounded query returning indexed text-class files whose passages contain `\u{FFFD}` or have `lossy_replacements > 0`.
+- [x] S3.1 Add schema v12 → v13 migration in `crates/seeky-store/src/schema.rs` (`ALTER TABLE files ADD COLUMN lossy_replacements INTEGER NOT NULL DEFAULT 0`), persist `lossy_replacements` on file commit (`writer.rs`), and add a bounded query returning indexed text-class files whose passages contain `\u{FFFD}` or have `lossy_replacements > 0`.
 - [ ] S3.2 Wire one-time startup backfill (`scheduler.reenqueue_encoding_candidates`) in `crates/seeky-engine`, gated by `store_meta['encoding_backfill_v1']`, so existing databases automatically re-extract previously corrupted text/TeX/HTML/code files once without touching PDFs, Office docs, images, or clean UTF-8 files.
 - [ ] S3.3 Verify full workspace green suite (`cargo test --workspace`, `cargo clippy`, `cargo deny check`, `spec_tests.py --check`, `CHANGELOG.md` entry) and record release binary size delta.
 
@@ -184,3 +184,4 @@ Key edge cases handled explicitly:
 - 2026-12-08 — antigravity-encoding — S2.1 complete: implemented layered decoding (`EncodingHint`, BOMs, UTF-16-without-BOM probe, UTF-8 fast path, HTML/XML/LaTeX/coding-cookie header probes, `chardetng` + `encoding_rs` fallback with hint validation, and binary control gate) in `crates/seeky-extract/src/read.rs` with all 8 `SPEC-0008-R34` tests passing.
 - 2026-12-08 — antigravity-encoding — S2.2 complete: wired `EncodingHint` (`Latex`, `Xml`, `Html`, `Code`) through `formats/text.rs`, `formats/html.rs`, `formats/code.rs`, and `extract.rs` (`markdown.rs`, `mail.rs`, `rtf.rs` route through `read_text` → `decode_with_hint`), marked `SPEC-0008-R34` Implemented.
 - 2026-12-08 — antigravity-encoding — S2.3 complete: added 1 MiB decode regression test + release microbenchmark (`decode_latency_microbenchmark`, 25-run mean on 1 MiB: `utf8_fast_path=1.271 ms`, `win1252_latex_hint=1.318 ms`, `win1252_chardetng=4.942 ms`).
+- 2026-12-08 — antigravity-encoding — S3.1 complete: added schema v12 → v13 migration (`files.lossy_replacements`), persisted `lossy_replacements` on `CommitFile`, added `encoding_backfill_needed`/`encoding_backfill_candidates`/`MarkEncodingBackfillDone`, with `schema_v12_migrates_cleanly_to_v13_and_is_idempotent` and `file_commit_persists_lossy_replacements_count` passing.

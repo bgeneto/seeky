@@ -105,6 +105,9 @@ pub enum WriteCommand {
     /// One-shot idempotent backfill of `files.doc_context` and ordinal-0 FTS5
     /// for existing OCR-transcribed files (ADR-0081, SPEC-0006-R56).
     BackfillOcrDocContext(Vec<(i64, String)>),
+    /// Mark the one-time startup encoding backfill (`encoding_backfill_v1`) as
+    /// completed in `store_meta` (ADR-0087, SPEC-0006-R58).
+    MarkEncodingBackfillDone,
     /// Delete one file and every derived unit.
     DeleteFile(FileId),
     /// Finish every job and delete every file row for one root-relative path in
@@ -1008,6 +1011,7 @@ fn apply_one(
                 .collect();
             crate::ocr::backfill_doc_context(conn, updates, &lexical, touched_vectors)
         }
+        WriteCommand::MarkEncodingBackfillDone => db::mark_encoding_backfill_done(conn),
         WriteCommand::DeleteFile(id) => {
             delete_file(conn, id.0, touched, touched_vectors, outbox, delta)
         }
@@ -1920,8 +1924,9 @@ fn commit_file(
     conn.execute(
         "INSERT INTO files(
            doc_id, root_id, rel_path, path, title, ext, file_class, size, modified,
-           modified_ns, file_key, content_hash, simhash, language, doc_context, status, indexed_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'indexed', ?15)",
+           modified_ns, file_key, content_hash, simhash, language, doc_context,
+           lossy_replacements, status, indexed_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 'indexed', ?16)",
         params![
             doc_id,
             file.root_id,
@@ -1937,6 +1942,7 @@ fn commit_file(
             document_simhash(&file.content) as i64,
             file.language,
             file.doc_context,
+            i64::from(file.lossy_replacements),
             db::now_secs()
         ],
     )
@@ -2742,6 +2748,7 @@ mod tests {
                 file_key: None,
                 language: None,
                 doc_context: None,
+                lossy_replacements: 0,
                 content: String::new(),
             },
             passages: records,

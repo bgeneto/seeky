@@ -36,6 +36,9 @@ pub struct PreparedFile {
     /// Hidden deterministic document context (bilingual normalized dates,
     /// ADR-0077, SPEC-0007-R60). `None` for `FileClass::Code`.
     pub doc_context: Option<String>,
+    /// Count of replacement characters (`U+FFFD`) emitted during text decoding
+    /// (SPEC-0008-R7, ADR-0087, SPEC-0006-R58).
+    pub lossy_replacements: u32,
     /// Extracted document text.
     pub content: String,
     /// Chunks as `(text, start, end)`.
@@ -281,6 +284,7 @@ pub fn prepare_file(
     } else {
         seeky_extract::extract_bilingual_date_context(&content, prepared.language.as_deref())
     };
+    prepared.lossy_replacements = document.stats.lossy_replacements;
     prepared.content = content;
     prepared.chunks = chunks;
     prepared.chunk_headings = chunk_headings;
@@ -348,6 +352,7 @@ pub fn file_row(path: &Path, metadata: &std::fs::Metadata) -> PreparedFile {
         file_key,
         language: None,
         doc_context: None,
+        lossy_replacements: 0,
         content: String::new(),
         chunks: Vec::new(),
         chunk_headings: Vec::new(),

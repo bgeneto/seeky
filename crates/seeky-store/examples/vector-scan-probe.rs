@@ -287,6 +287,7 @@ mod probe {
                         file_key: None,
                         language: None,
                         doc_context: None,
+                        lossy_replacements: 0,
                         content: String::new(),
                     },
                     passages: vec![PassageRecord {
