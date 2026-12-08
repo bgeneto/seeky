@@ -142,6 +142,10 @@ pub struct PreviewHtml {
     pub bytes_read: u64,
     pub match_count: u32,
     pub has_first_hit: bool,
+    /// True when scripts or remote visual assets (stylesheets, fonts, images,
+    /// frames, CSS `@import`/`url(...)`) were stripped during sanitization.
+    /// Plain outbound `<a href>` hyperlinks do not set this flag.
+    pub external_resources_blocked: bool,
 }
 
 impl std::fmt::Debug for PreviewHtml {
@@ -153,6 +157,10 @@ impl std::fmt::Debug for PreviewHtml {
             .field("bytes_read", &self.bytes_read)
             .field("match_count", &self.match_count)
             .field("has_first_hit", &self.has_first_hit)
+            .field(
+                "external_resources_blocked",
+                &self.external_resources_blocked,
+            )
             .finish()
     }
 }

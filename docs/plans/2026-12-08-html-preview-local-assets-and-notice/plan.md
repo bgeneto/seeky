@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** `S2.1`: add `external_resources_blocked` to `PreviewHtml` and implement bounded local CSS/raster inlining, typographic fallback, and external-resource tracking in `crates/seeky-extract/src/preview/html.rs`.
+- **Next:** `S3.1`: add `external_resources_blocked` to desktop `PreviewHtml`, render subtle external-resources notice with Open button in `HtmlPreview.tsx`, add `en`/`pt` i18n strings and CSS, update `CHANGELOG.md` and `maintainer-queue.md`, and run the full green suite.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** Strictly zero network requests and zero script execution (`sandbox=""`, `default-src 'none'`, P3). Local asset inlining must enforce canonicalized parent-directory containment so `..`, absolute paths, and symlinks cannot escape the HTML document's directory.
@@ -58,7 +58,7 @@
 
 ### Wave 2 — Backend local asset inlining, fallback CSS, and `external_resources_blocked`
 
-- [ ] S2.1 Add `external_resources_blocked: bool` to `seeky_core::PreviewHtml` and implement bounded, directory-contained local CSS & raster image inlining, low-specificity typographic fallback, and accurate `external_resources_blocked` tracking in `crates/seeky-extract/src/preview/html.rs` (zero new dependencies).
+- [x] S2.1 Add `external_resources_blocked: bool` to `seeky_core::PreviewHtml` and implement bounded, directory-contained local CSS & raster image inlining, low-specificity typographic fallback, and accurate `external_resources_blocked` tracking in `crates/seeky-extract/src/preview/html.rs` (zero new dependencies).
 
 **Acceptance:** Local sibling CSS and raster images render inline; `..`/absolute/symlink paths outside the HTML's directory are rejected; SVG and scripts are never inlined; `external_resources_blocked` is true for scripts/remote assets and false for plain `<a href="https://...">` links; `cargo test --workspace` and `clippy -D warnings` pass.
 **Tests:** `html_preview_inlines_local_css_and_raster_images_within_parent_dir`; `html_preview_rejects_path_traversal_svg_and_oversized_local_assets`; `html_sanitizer_flags_external_resources_without_false_positives_on_links`; `html_sanitizer_injects_low_specificity_typographic_fallback` (all `SPEC-0002-R67`).
@@ -114,3 +114,4 @@
 
 - 2026-12-08 — antigravity — plan written.
 - 2026-12-08 — antigravity — S1.1 amended `SPEC-0002-R67` (v0.17) and `SPEC-0014-R121` (v0.28); next `S2.1`.
+- 2026-12-08 — antigravity — S2.1 implemented local CSS/raster inlining, low-specificity typographic fallback, and `PreviewHtml.external_resources_blocked` (8/8 HTML preview tests pass); next `S3.1`.
