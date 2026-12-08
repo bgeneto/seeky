@@ -150,7 +150,8 @@ pub struct FusionConfig {
 
 impl Default for FusionConfig {
     fn default() -> Self {
-        // ADR-0054 (2026-12-01): 1.0 progressive fusion default (`u0b-cand-b`).
+        // ADR-0054 (2026-12-01): 1.0 progressive fusion default (`u0b-cand-b`);
+        // ADR-0083 (2026-12-07): Identifier class `lexical = 2.0` (D15).
         Self {
             kind: FusionKind::QueryClassWeighted,
             k: 60.0,

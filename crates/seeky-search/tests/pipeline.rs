@@ -4218,16 +4218,10 @@ fn non_reranked_emission_orders_by_document_score_when_enabled() {
     let mut c3 = context(3, "doc-c", 0, 30, "txt");
     c3.text = "outra nota arquivo".into();
 
-    // `doc-a` is lexical #1 + dense #1; `doc-b` is lexical #2 + dense #2 +
-    // filename #1 (weight 0.1 in Conceptual so raw fused score of `doc-a` is
-    // slightly ahead of `doc-b`? Let's make `doc-a` lexical #1 + dense #1
-    // (`1/61 + 3/61 = 0.06557`), `doc-b` lexical #2 + dense #2 + filename #1
-    // (`1/62 + 3/62 + 0.1/61 = 0.06616` -> wait: make `doc-b` lexical #3 +
-    // dense #2 + filename #1 = `1/63 + 3/62 + 0.1/61 = 0.06590` vs `doc-a`
-    // lexical #1 + dense #1 = `0.06557`, OR make `doc-a` dense #1 + lexical #1
-    // and `doc-b` dense #3 + lexical #2 + filename #1, anchored by `doc-c` at
-    // dense #10 + lexical #10 so `doc-a` > `doc-b` on fused `best.score`,
-    // while `p_max 10 : title 1` flips `doc-b` above `doc-a`!).
+    // `doc-a` is lexical #1 + dense #1; `doc-b` is lexical #8 + dense #2 +
+    // filename #1, anchored by `doc-c` at lexical #7 (lexical-only min anchor)
+    // so `doc-a` leads on raw fused `best.score` while `p_max 10 : title 1`
+    // promotes `doc-b` above `doc-a`.
     let mut chunks = vec![c1, c2, c3];
     for i in 4..=8_i64 {
         let mut filler = context(i, &format!("doc-z{i}"), 0, 30, "txt");

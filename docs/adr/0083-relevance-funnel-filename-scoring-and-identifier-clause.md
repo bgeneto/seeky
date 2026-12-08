@@ -1,8 +1,8 @@
 # ADR-0083 — Relevance funnel: scored filename mode, identifier clause modes, and pre-registered class-weight and rerank-depth gates
 
-- **Status:** Proposed (Waves 1–5 gates passed on 2026-12-07; awaiting maintainer / ADR-0029 delegated reviewer acceptance on merge)
+- **Status:** Accepted (delegated: llm:antigravity@revision-unavailable, 2026-12-08, ADR-0029; same-model-family limitation)
 - **Date:** 2026-12-07
-- **Amends / Supersedes (effective on acceptance; see Decision 7):**
+- **Amends / Supersedes (see Decision 7):**
   - Supersedes [ADR-0031](0031-filename-index.md) decision 2 for the progressive default's filename ordering (`FilenameScoring::Scored`, adopted D12). ADR-0031 decisions 1, 3, 4, and 5 stay in force for external filename components.
   - Supersedes the **Identifier** row of the [ADR-0054](0054-query-class-weighted-fusion-default.md) class-weight table (`lexical = 2.0, dense = 1.0, filename = 0.1`, adopted D15). The **Conceptual** row (`dense = 3.0, lexical = 1.0, filename = 0.1`) is **not** superseded (`S3.3` not adopted, D16).
   - [ADR-0081](0081-rerank-reaggregation-s6-budget-and-ocr-context.md) decision 2 is **not** amended (`S3.2` rerank depth not adopted, D17; `S3.4` non-reranked `document.score` ordering not adopted, D18).
