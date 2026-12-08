@@ -92,6 +92,26 @@ fn file_len(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// Append paragraph character data with ODF white-space processing (ODF 1.2
+/// Part 1 §6.1.2): each run of XML white space becomes one space, and no
+/// space opens the buffer or doubles one already there.
+///
+/// The scanner must keep white-space-only text for this: the single space
+/// LibreOffice writes between two formatted runs
+/// (`<text:span>A</text:span> <text:span>B</text:span>`) is its own text
+/// node, and dropping it glued the words together.
+fn push_odf_text(buffer: &mut String, text: &str) {
+    for character in text.chars() {
+        if matches!(character, ' ' | '\t' | '\r' | '\n') {
+            if !buffer.is_empty() && !buffer.ends_with(' ') {
+                buffer.push(' ');
+            }
+        } else {
+            buffer.push(character);
+        }
+    }
+}
+
 fn parse_repeat(attrs: &str, name: &str) -> u64 {
     attribute(attrs, name)
         .and_then(|value| value.parse::<u64>().ok())
@@ -193,7 +213,7 @@ fn build_ods(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
     let mut row: Option<OdsRow> = None;
     let mut cell: Option<OdsCell> = None;
 
-    for event in Events::new(xml) {
+    for event in Events::new_preserving_whitespace(xml) {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
         }
@@ -397,7 +417,7 @@ fn build_ods(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
                     && let Some(current_cell) = cell.as_mut()
                     && current_cell.in_text_p
                 {
-                    current_cell.display_text.push_str(text.as_ref());
+                    push_odf_text(&mut current_cell.display_text, text.as_ref());
                 }
             }
         }
@@ -524,7 +544,7 @@ fn build_odp(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
     let mut in_paragraph = false;
     let mut paragraph_buf = String::new();
 
-    for event in Events::new(xml) {
+    for event in Events::new_preserving_whitespace(xml) {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
         }
@@ -751,7 +771,7 @@ fn build_odp(builder: &mut Builder, xml: &str, cancel: &CancelToken) -> Result<(
             }
             Event::Text(text) => {
                 if ignored_depth == 0 && in_paragraph {
-                    paragraph_buf.push_str(text.as_ref());
+                    push_odf_text(&mut paragraph_buf, text.as_ref());
                 }
             }
         }
@@ -1373,5 +1393,49 @@ mod tests {
                 doc.text
             );
         }
+    }
+
+    // Regression: the space LibreOffice writes between two formatted runs is a
+    // white-space-only text node; dropping it indexed "QuarterlyRevenue", so a
+    // search for "revenue" missed the cell. Runs of white space collapse to one
+    // space (ODF 1.2 Part 1 §6.1.2).
+    #[test]
+    fn ods_keeps_the_space_between_formatted_runs() {
+        let scratch = Scratch::new("ods-run-spaces");
+        let xml = concat!(
+            "<office:document-content><office:body><office:spreadsheet>",
+            r#"<table:table table:name="S"><table:table-row>"#,
+            "<table:table-cell><text:p><text:span>Quarterly</text:span> ",
+            r#"<text:span text:style-name="T1">Revenue</text:span></text:p></table:table-cell>"#,
+            "<table:table-cell><text:p>Line\n   wrapped</text:p></table:table-cell>",
+            "</table:table-row></table:table>",
+            "</office:spreadsheet></office:body></office:document-content>"
+        );
+        let path = ods_zip(&scratch, "runs.ods", xml);
+        let doc = extract_ods(&path, &CancelToken::new()).expect("extracted");
+        assert!(
+            doc.text.contains("Quarterly Revenue"),
+            "text={:?}",
+            doc.text
+        );
+        assert!(doc.text.contains("Line wrapped"), "text={:?}", doc.text);
+    }
+
+    // Regression: as for ODS, the space between formatted runs and links on a
+    // slide is kept.
+    #[test]
+    fn odp_keeps_the_space_between_formatted_runs() {
+        let scratch = Scratch::new("odp-run-spaces");
+        let xml = concat!(
+            "<office:document-content><office:body><office:presentation>",
+            "<draw:page><draw:frame><draw:text-box><text:p>",
+            "<text:span>Quarterly</text:span> <text:span>Revenue</text:span> ",
+            r#"<text:a xlink:href="https://example.invalid">Report</text:a>"#,
+            "</text:p></draw:text-box></draw:frame></draw:page>",
+            "</office:presentation></office:body></office:document-content>"
+        );
+        let path = odp_zip(&scratch, "runs.odp", xml);
+        let doc = extract_odp(&path, &CancelToken::new()).expect("extracted");
+        assert_eq!(doc.text, "Quarterly Revenue Report");
     }
 }
