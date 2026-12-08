@@ -27,7 +27,6 @@ describe("preview adapters (SPEC-0014 R114)", () => {
 
     for (const ext of [
       "txt",
-      "md",
       "docx",
       "xlsx",
       "pptx",
@@ -39,6 +38,16 @@ describe("preview adapters (SPEC-0014 R114)", () => {
       "",
     ]) {
       assert.equal(previewMode(ext), "text", `${ext} falls back to text`);
+    }
+  });
+
+  // SPEC-0014-R114, R120
+  test("preview_adapter_maps_markdown_and_html_extensions", () => {
+    for (const ext of ["md", ".MD", "markdown", " .Markdown "]) {
+      assert.equal(previewMode(ext), "markdown", `${ext} maps to markdown`);
+    }
+    for (const ext of ["html", ".HTML", "htm", " .Htm "]) {
+      assert.equal(previewMode(ext), "html", `${ext} maps to html`);
     }
   });
 });
