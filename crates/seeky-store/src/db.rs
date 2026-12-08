@@ -1336,7 +1336,12 @@ fn split_trailing_extension(trimmed: &str) -> (&str, Option<String>) {
 fn collect_scored_terms(folded: &str) -> Vec<ScoredQueryTerm> {
     let mut terms: Vec<ScoredQueryTerm> = Vec::new();
     for token in folded.split(|character: char| !character.is_alphanumeric()) {
-        if token.is_empty() || token.chars().count() < 2 {
+        // One-character tokens are dropped, except a single decimal digit: it
+        // tells numbered siblings apart (`helper 2` vs `helper 12`) and, as a
+        // numeric term, matches only an equal whole token (SPEC-0006-R57,
+        // ADR-0086).
+        let single_digit = token.len() == 1 && token.as_bytes()[0].is_ascii_digit();
+        if token.is_empty() || (token.chars().count() < 2 && !single_digit) {
             continue;
         }
         if terms.iter().any(|seen| seen.text == token) {
@@ -4060,6 +4065,82 @@ mod tests {
     }
 
     #[test]
+    fn filename_scorer_keeps_single_digit_terms_as_whole_tokens() {
+        // SPEC-0006-R57 (v0.16, ADR-0086): a one-character numeric query term
+        // is kept and matches only an equal whole token, so `helper 2` ranks
+        // above newer numbered siblings instead of tying with them.
+        let conn = seed_scored_db(&[
+            (
+                1,
+                "Extraction pipeline helper 2",
+                "go/Extraction pipeline helper 2.go",
+                "/r/go/1.go",
+                "go",
+                100,
+            ),
+            (
+                2,
+                "Extraction pipeline helper 7",
+                "go/Extraction pipeline helper 7.go",
+                "/r/go/2.go",
+                "go",
+                700,
+            ),
+            (
+                3,
+                "Extraction pipeline helper 12",
+                "go/Extraction pipeline helper 12.go",
+                "/r/go/3.go",
+                "go",
+                900,
+            ),
+            (
+                4,
+                "Extraction pipeline helper 20",
+                "go/Extraction pipeline helper 20.go",
+                "/r/go/4.go",
+                "go",
+                800,
+            ),
+        ]);
+        let hits = super::filename_files_scored(
+            &conn,
+            "go package main func extraction_pipeline_helper_2_002Sum",
+            10,
+            None,
+        )
+        .unwrap();
+        assert_eq!(hits.first().map(|(id, _)| *id), Some(1));
+        assert!(hits[0].1 > hits[1].1, "the digit must break the tie");
+
+        // The digit alone matches only the equal whole token: not `12`, not `20`.
+        let digit_only = super::filename_files_scored(&conn, "2", 10, None).unwrap();
+        let ids: Vec<i64> = digit_only.into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, vec![1]);
+    }
+
+    #[test]
+    fn filename_scorer_still_drops_single_letter_terms() {
+        // SPEC-0006-R57 (v0.16, ADR-0086): one-character non-digit terms stay
+        // dropped, so pt function words add no term and match nothing.
+        let conn = seed_scored_db(&[
+            (1, "a e o", "a e o.txt", "/r/1.txt", "txt", 100),
+            (2, "relatorio", "relatorio.txt", "/r/2.txt", "txt", 200),
+        ]);
+        for query in ["a", "e", "o", "a e o"] {
+            assert!(
+                super::filename_files_scored(&conn, query, 10, None)
+                    .unwrap()
+                    .is_empty(),
+                "{query:?} must add no term"
+            );
+        }
+        let hits = super::filename_files_scored(&conn, "o relatorio", 10, None).unwrap();
+        let ids: Vec<i64> = hits.into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, vec![2]);
+    }
+
+    #[test]
     fn filename_scorer_ignores_root_and_user_path_components() {
         // SPEC-0006-R57: absolute path components outside `rel_path` never match.
         let conn = seed_scored_db(&[(
@@ -4394,6 +4475,7 @@ mod tests {
             "report",
             "契約書",
             "users alice",
+            "report 3 alpha",
             "",
         ] {
             let direct = super::filename_files_scored(&conn, query, 40, None).unwrap();

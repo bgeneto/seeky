@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.2: write `filename_scorer_keeps_single_digit_terms_as_whole_tokens` and `filename_scorer_still_drops_single_letter_terms` in `crates/seeky-store/src/db.rs` (they must fail), then change `collect_scored_terms`; amend SPEC-0006-R57 (v0.16) in the same commit (D1).
+- **Next:** S1.3: build `seeky-bench` before (`main`) and after (this branch), give each its own fresh index on the stamped trees, and evaluate `E1` and `E1d` with `configs/base.json` of the declared-mtime baseline on the six sets; run the channel-only check of the two G5 queries and the 100k `filename-screen` scale run for both binaries.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-store filename_scorer`
 - **Notes for the next agent:**
@@ -73,7 +73,7 @@ ADR-0085 forbids reinterpreting its own run; this is a new pre-registration, wri
 ### Wave 1 — One-character numeric filename terms
 
 - [x] S1.1 ADR-0086 `Proposed`, with the pre-registration of both waves copied from this plan. The SPEC-0006 v0.16 R57 amendment moves to S1.2 (D1). No code.
-- [ ] S1.2 Tests first, then the change in `collect_scored_terms`, and the SPEC-0006 v0.16 R57 amendment naming the new tests (D1):
+- [x] S1.2 Tests first, then the change in `collect_scored_terms`, and the SPEC-0006 v0.16 R57 amendment naming the new tests (D1):
   - `filename_scorer_keeps_single_digit_terms_as_whole_tokens`: `helper 2` ranks above newer `helper 7`, `helper 12`, and `helper 20` for `helper 2`; the term matches neither `12` nor `20`;
   - `filename_scorer_still_drops_single_letter_terms`: `a`, `e`, and `o` add no term;
   - the existing R57 tests unchanged;
@@ -139,3 +139,4 @@ ADR-0085 forbids reinterpreting its own run; this is a new pre-registration, wri
 
 - 2026-12-08 — claude-opus-5-5 — plan written from ADR-0085's consequences and the G5 mechanism (two queries, `helper 2` / `module 5`, recorded in the diagnosis report §3).
 - 2026-12-08 — claude-opus-5-5 — approved by the maintainer; S1.1 done: ADR-0086 `Proposed` (0086 free on `main` and every remote branch), pre-registering Decision 1 (adoption rule D1-Q2, D1-Δ, D1-L; mechanism precondition) and Decision 2 (ADR-0085 protocol on `E1d`). D1 moves the R57 amendment to S1.2.
+- 2026-12-08 — claude-opus-5-5 — S1.2 done: `filename_scorer_keeps_single_digit_terms_as_whole_tokens` failed first (newest sibling `helper 12` ranked first), then passed with the `collect_scored_terms` change; `filename_scorer_still_drops_single_letter_terms` and the folded-table parity test (new query `report 3 alpha`) pass; SPEC-0006 v0.16 amends R57.
