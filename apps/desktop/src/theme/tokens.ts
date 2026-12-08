@@ -45,7 +45,9 @@ export const light = {
   info: "#5b3cc4",
   infoBg: "rgba(109, 90, 230, 0.1)",
   // Highlight and disabled
-  mark: "rgba(44, 91, 204, 0.16)",
+  // A marker-yellow highlight (R14): the same pair carries the query terms in
+  // result snippets, in the text preview, and in the PDF page overlay.
+  mark: "rgba(255, 214, 51, 0.5)",
   disabled: "#e3e7ec",
   onDisabled: "#525c69",
   // Effects (exempt from contrast ratios)
@@ -73,7 +75,7 @@ export const dark: Record<keyof typeof light, string> = {
   subtle: "#8794a5",
   placeholder: "#8692a3",
   onAccent: "#0b0e12",
-  onMark: "#eef3ff",
+  onMark: "#141a22",
   // Accent and action
   accent: "#6d9bff",
   accentHover: "#86adff",
@@ -89,7 +91,9 @@ export const dark: Record<keyof typeof light, string> = {
   info: "#c9c1ff",
   infoBg: "rgba(160, 150, 255, 0.1)",
   // Highlight and disabled
-  mark: "rgba(109, 155, 255, 0.3)",
+  // The dark theme keeps a light marker fill with dark text, so a match reads
+  // as a highlighter stroke instead of a dim blue tint.
+  mark: "rgba(255, 226, 110, 0.9)",
   disabled: "#161c24",
   onDisabled: "#9aa5b3",
   // Effects (exempt from contrast ratios)
