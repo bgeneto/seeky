@@ -1,15 +1,15 @@
 # Declared-mtime benchmark integrity and Navigational filename fusion weight
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** claude-opus-5-5
+- **Approved:** delegated: `llm:claude-opus-5-5@revision-unavailable`, 2026-12-08 (ADR-0029; second review after D1; same model family)
 - **Updated:** 2026-12-08
 - **Branch:** `plan/declared-mtimes-and-navigational-fusion`
 - **Records:** `SPEC-0003` (new R40: `index` refuses an SDC tree whose files do not carry their declared `modified_at`); `ADR-0084` (new; pre-registers the `Navigational` class-weight sweep and, if a candidate passes, supersedes the `ADR-0054` `Navigational` row only); `SPEC-0010` (R42 text names ADR-0084)
 
 ## Current state
 
-- **Next:** approval (AGENTS.md §4.3 step 2). After approval, `S1.1`.
+- **Next:** `S1.1`: `SPEC-0003-R40` (Open) and `python -m sdc_generator stamp-mtimes`, tests first in `tools/sdc-generator/tests/test_mtime.py`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
@@ -22,7 +22,7 @@
 
 ### 1. The benchmark measured date-filtered queries on a corpus with no dates
 
-The engine answers date filters from the filesystem mtime it indexes. The SDC generator stamps each rendered file with its declared `metadata.modified_at` (SPEC-0004, D-0095), and its README warns that a tree copied without mtimes "makes every date-windowed query unanswerable".
+The engine answers date filters from the filesystem mtime it indexes. The SDC generator stamps each rendered file with its declared `metadata.modified_at` (decision D-0095), and its README warns that a tree copied without mtimes "makes every date-windowed query unanswerable".
 
 On the development machine every file of `sdc-s` (10,000), `sdc-smoke` (200), `sdc-context-dev` (72), and `code-semantic-distill` (35) had the same mtime, `2020-01-01T00:00:00Z`, the instant the smoke-gate workflow pins (checked with `os.stat` against `corpus.jsonl`: 10,000 of 10,000 mismatched). Every benchmark of plan `2026-12-07-search-relevance-funnel-bottlenecks` (ADR-0083) ran on that tree.
 
@@ -90,8 +90,8 @@ One factor: the `Navigational` row's `filename` weight `w`, with `lexical = 1`, 
 - **Confirmation set, never tuned on:** `sdc-smoke-v1` dev, default configuration (40; 10 `Navigational`: 5 `filename_partial`, 5 `mixed_semantic_metadata`).
 - **Guard sets (risk population; not independent confirmation):** the `code_enabled` configuration of `sdc-v3` dev (shares the tuning corpus and qrels), of `sdc-smoke-v1` dev, and `code-semantic-distill-v1` dev. Their `Navigational` queries are snake_case or camelCase code terms: `Navigational` by token shape, not by intent, exactly where a large filename weight can let weak name matches outrank strong content matches.
 - **Invariance set:** `sdc-context-dev` (48; 0 `Navigational`), and every non-`Navigational` query of every set, must be identical in every metric, because the change is a class row.
-- **Determinism control:** E1 runs twice from two fresh indexes (`e1`, `e1b`) before any arm. Any metric that differs between them is reported, and G3 then compares arms against `e1` with that metric's E1/E1b differences excluded.
-- **Selection rule:** among arms passing G1–G5, the smallest `w` whose `sdc-v3` dev `Navigational`-subset nDCG@10 is within 1.0 point of the best passing arm. G6 is then measured on the selected arm only; if it fails, the next-smallest arm that passes G1–G5 is measured, and if none passes G6, nothing is adopted. If no arm passes G1–G5, nothing is adopted; the report says so, and the alternatives below become the next plan.
+- **Determinism control:** E1 runs twice from two fresh indexes (`e1`, `e1b`) before any arm. Every (query, metric) pair that differs between them is reported, and G3 excludes exactly those pairs when it compares an arm with `e1`. If nDCG@10 or Success@1 differs for any query between `e1` and `e1b`, S2.2 stops and the cause is investigated before any arm counts, because G1, G2, G4, and G5 rest on those metrics.
+- **Selection rule:** among arms passing G1–G5, the smallest `w` whose `sdc-v3` dev `Navigational`-subset nDCG@10 is within 1.0 point of the best passing arm. G6 is then measured on the selected arm only; if it fails, the next arm by increasing `w` among those that pass G1–G5 **and** are within 1.0 point of the best passing arm is measured, and if none passes G6, nothing is adopted. If no arm passes G1–G5, nothing is adopted; the report says so, and the alternatives below become the next plan.
 
 **Gates** (paired bootstrap, 10,000 resamples, seed `20261208`, against E1 with declared mtimes):
 
@@ -100,7 +100,7 @@ One factor: the `Navigational` row's `filename` weight `w`, with `lexical = 1`, 
 | G1 | `sdc-v3` dev `Navigational` subset (29) | Δ nDCG@10 > 0 with the 95% CI lower bound > 0 |
 | G2 | `sdc-v3` dev, all 168 | Δ macro nDCG@10 ≥ 0; no category **or language slice** drops more than 2.0 points (methodology §5.5 Q2, as applied in ADR-0083 §4) |
 | G3 | every set and configuration | 0 non-`Navigational` queries change (any metric, after the determinism control) |
-| G4 | `sdc-smoke-v1` dev, default | Δ macro nDCG@10 ≥ 0; `filename_partial` and `mixed_semantic_metadata` each drop at most 2.0 |
+| G4 | `sdc-smoke-v1` dev, default | Δ macro nDCG@10 ≥ 0; `filename_partial` and `mixed_semantic_metadata` each drop at most 2.0 (5 queries each: deliberately stricter than ADR-0083, which only reported smoke deltas; ADR-0084 states the departure) |
 | G5 | `Navigational` subset of each guard set (`sdc-v3` `code_enabled` 7, `sdc-smoke-v1` `code_enabled` 3, `code-semantic-distill-v1` 4) | per set, subset Δ nDCG@10 ≥ −2.0; and per query, no subset query loses Success@1 or more than 0.10 nDCG@10 |
 | G6 | `sdc-s` Hybrid latency, CPU, cold query cache, selected arm only | p95 not worse than E1 by more than 10 % (dev-machine run-to-run noise; the change adds no work, this checks that) |
 
@@ -157,6 +157,13 @@ Rejected for now: (a) a separate RRF `k` per retriever (small `k` for filename i
 
 ## Decisions
 
+### D2 — Approval and its non-blocking clarifications (2026-12-08)
+
+- By: claude-opus-5-5
+- Options: approve as resubmitted; approve with the reviewer's four clarifications
+- Chosen: with them: the determinism exclusion is per (query, metric) pair and an nDCG@10 or Success@1 difference between `e1` and `e1b` stops S2.2; the G6 fallback stays inside the 1.0-point band; Context cites D-0095 only; G4's departure from ADR-0083 is stated.
+- Revert: n/a
+
 ### D1 — Acceptance review findings (2026-12-08)
 
 - By: claude-opus-5-5 (author), after review by `llm:claude-opus-5-5@revision-unavailable` (separate session, ADR-0029; same model family, no other family available)
@@ -168,3 +175,4 @@ Rejected for now: (a) a separate RRF `k` per retriever (small `k` for filename i
 
 - 2026-12-08 — claude-opus-5-5 — plan written from the E0/E1 and per-retriever measurements in §Context (raw runs on the dev machine; committed with S1.4).
 - 2026-12-08 — claude-opus-5-5 — acceptance review 1 rejected the draft (4 blocking findings); all applied (D1), resubmitted.
+- 2026-12-08 — claude-opus-5-5 — approved by delegated review 2 (`llm:claude-opus-5-5@revision-unavailable`, ADR-0029); clarifications applied (D2); status `in progress`, starting S1.1.
