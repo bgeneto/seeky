@@ -6,16 +6,17 @@ complete, verified sibling build succeeds.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from . import GENERATOR_VERSION
 from .canonical import Document, sort_key_truth
 from .derive import parse_iso_utc
-from .errors import IO_ERROR, PROFILE_INVALID, SdcError
+from .errors import IO_ERROR, PROFILE_INVALID, SCHEMA_INVALID, SdcError
 from .jsonio import (
     canonical_json_sha256,
     load_json_file,
@@ -78,6 +79,97 @@ def materialize_modified_at(path: Path, modified_at: str) -> None:
             f"cannot set the declared mtime: {exc}",
             file=path.name,
         ) from exc
+
+
+def stamp_mtimes(output: Path) -> dict[str, Any]:
+    """Restore every document's declared ``modified_at`` on an existing tree.
+
+    Git and plain copies do not keep mtimes, so a checked-out or copied SDC
+    tree carries the checkout clock (or a pinned instant), and every
+    date-windowed query becomes unanswerable (SPEC-0003-R40, D-0095). Every
+    ``corpus.jsonl`` row is validated before any file is touched; a malformed
+    row raises ``SCHEMA_INVALID`` and leaves the tree unchanged. A row whose
+    file is missing is reported in ``missing`` and never created.
+    """
+
+    try:
+        text = (output / "corpus.jsonl").read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SdcError(
+            IO_ERROR, f"cannot read corpus.jsonl: {exc}", file="corpus.jsonl"
+        ) from exc
+
+    def invalid(message: str, number: int, field: str) -> SdcError:
+        return SdcError(
+            SCHEMA_INVALID, message, file="corpus.jsonl", line=number, field=field
+        )
+
+    planned: list[tuple[str, int]] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            metadata = json.loads(line)["metadata"]
+            relative = metadata["relative_path"]
+            modified_at = metadata["modified_at"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise invalid(
+                f"row lacks metadata.relative_path or metadata.modified_at: {exc}",
+                number,
+                "metadata.modified_at",
+            ) from exc
+        parts = PurePosixPath(relative).parts if isinstance(relative, str) else ()
+        if (
+            not parts
+            or relative.startswith("/")
+            or "\\" in relative
+            or ":" in parts[0]
+            or ".." in parts
+        ):
+            raise invalid(
+                "metadata.relative_path must be a relative POSIX path inside the tree",
+                number,
+                "metadata.relative_path",
+            )
+        if not isinstance(modified_at, str):
+            raise invalid(
+                "metadata.modified_at must be a string", number, "metadata.modified_at"
+            )
+        try:
+            stamp = _epoch_ns(modified_at)
+        except SdcError as exc:
+            raise invalid(exc.message, number, "metadata.modified_at") from exc
+        planned.append((relative, stamp))
+
+    stamped = already = 0
+    missing: list[str] = []
+    for relative, stamp in planned:
+        path = output.joinpath(*PurePosixPath(relative).parts)
+        try:
+            current = os.stat(path).st_mtime_ns
+        except FileNotFoundError:
+            missing.append(relative)
+            continue
+        except OSError as exc:
+            raise SdcError(
+                IO_ERROR, f"cannot stat a corpus file: {exc}", file=relative
+            ) from exc
+        if current == stamp:
+            already += 1
+            continue
+        try:
+            os.utime(path, ns=(stamp, stamp))
+        except OSError as exc:
+            raise SdcError(
+                IO_ERROR, f"cannot set the declared mtime: {exc}", file=relative
+            ) from exc
+        stamped += 1
+    return {
+        "rows": len(planned),
+        "stamped": stamped,
+        "already_declared": already,
+        "missing": sorted(missing),
+    }
 
 
 def source_set_sha256(source_sets: dict[str, SourceSet]) -> str:

@@ -31,6 +31,19 @@ python -m sdc_generator build `
 python -m sdc_generator verify --output bench/corpora/sdc/sdc-smoke
 ```
 
+Git does not keep file mtimes, and the engine answers date filters from them.
+After a checkout, a copy, or any `touch`, restore each file's declared
+`modified_at` before indexing (`seeky-bench index` refuses the tree otherwise,
+with `CORPUS_MTIME_MISMATCH`, SPEC-0003-R40):
+
+```powershell
+$env:PYTHONPATH = "tools/sdc-generator"
+python -m sdc_generator stamp-mtimes --output bench/corpora/sdc/sdc-smoke
+```
+
+The same command applies to `code-semantic-distill`, `sdc-context-dev`, and a
+generated `sdc-s` or `sdc-m` tree.
+
 The build is byte-identical for the same seed, profile, source cache, and
 renderer lock. It needs no network: every source in v1 is a committed synthetic
 template. `fetch` exists for future external source sets.

@@ -32,6 +32,7 @@ python -m sdc_generator fetch --sources <sources> --cache <cache>
 python -m sdc_generator build --profile <profile.json> --seed <seed> \
   --sources <sources> --cache <cache> --output <corpus-dir>
 python -m sdc_generator verify --output <corpus-dir>
+python -m sdc_generator stamp-mtimes --output <corpus-dir>
 python -m sdc_generator judgments validate --set <set-dir> \
   --corpus <corpus-dir> [--allow-draft]
 python -m sdc_generator judgments freeze-split --draft <draft-dir>
@@ -39,8 +40,8 @@ python -m sdc_generator judgments publish --draft <draft-dir> \
   --output <frozen-dir>
 ```
 
-Only `fetch` may open a network connection. `build`, `verify`, and every
-`judgments` command read pinned cache objects, committed files, or local draft
+Only `fetch` may open a network connection. `build`, `verify`, `stamp-mtimes`,
+and every `judgments` command read pinned cache objects, committed files, or local draft
 data; a missing cache object is `CACHE_MISS`, not a download. A failed build
 writes only into a sibling `.<name>.tmp` directory and leaves an existing
 corpus untouched; `publish` likewise refuses an existing output directory and
@@ -71,6 +72,23 @@ before this behavior (or one whose files were copied without preserving
 mtimes) makes every date-windowed query unanswerable. Fixing it changes no file
 content and no `corpus_hash`, but it does change `file_key`/`modified_ns`, so
 any existing index built from that tree must be rebuilt.
+
+A git checkout, a plain copy, or a `touch` (the old CI smoke-gate pin) loses
+those dates. `stamp-mtimes` restores them on an existing tree from its
+`corpus.jsonl`, without rebuilding:
+
+```powershell
+$env:PYTHONPATH = "tools/sdc-generator"
+python -m sdc_generator stamp-mtimes --output bench/corpora/sdc/sdc-smoke
+```
+
+It validates every row before touching any file (a missing or unparseable
+`modified_at`, or a path outside the tree, is `SCHEMA_INVALID` and changes
+nothing), prints a JSON summary (`rows`, `stamped`, `already_declared`,
+`missing`), never creates a file, and exits 1 with `IO_ERROR` when a declared
+file is missing. Running it twice is a no-op. `seeky-bench index` refuses an
+SDC tree whose files do not carry their declared dates (`CORPUS_MTIME_MISMATCH`,
+SPEC-0003-R40).
 
 ## Judgment sets
 

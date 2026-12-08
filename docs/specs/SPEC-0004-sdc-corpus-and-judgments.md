@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.8 (text corpus v1; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.9 (text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -71,7 +71,7 @@ All requirements are open. The WP column is the implementation owner.
 | SPEC-0004-R11 | WP-1.3 | When boilerplate injection is enabled, the generator shall insert the configured shared headers, footers, disclaimers, and navigation blocks and shall mark every injected passage and its source family without marking unique body text as boilerplate. | `boilerplate_counts_and_families_match_profile`; property test `only_injected_spans_are_boilerplate` | Implemented (WP-1.3) |
 | SPEC-0004-R12 | WP-1.3 | Where a profile contains source code, the generator shall label it `file_class = "source_code"`, place it under a disjoint code root, and emit `default` and `code_enabled` roots such that `default` excludes all source code and `code_enabled` includes it, consistent with ADR-0024 and the conflict recorded in §7. | `default_root_contains_no_source_code`; `code_enabled_root_adds_only_code`; `code_queries_require_code_enabled_configuration` | Implemented (WP-1.3) |
 | SPEC-0004-R13 | WP-1.3 | If a source manifest, cached source, profile, canonical document, or output sidecar is malformed, then the generator shall stop with a typed, location-bearing error and no panic, shall not silently skip the item, and shall leave any pre-existing output tree unchanged. | malformed-input matrix; `failed_build_is_atomic`; fuzz targets for JSON/JSONL and source-cache readers | Implemented (WP-1.3) |
-| SPEC-0004-R14 | WP-1.3 | The generator shall be development-only tooling under `tools/sdc-generator/`, with the command interface in §4.1; only `fetch` may use the network, and `build`, `verify`, and judgment validation shall work with networking disabled. | `build_and_verify_never_access_network`; command smoke tests; dependency/license inspection | Implemented (WP-1.3) |
+| SPEC-0004-R14 | WP-1.3 | The generator shall be development-only tooling under `tools/sdc-generator/`, with the command interface in §4.1; only `fetch` may use the network, and `build`, `verify`, `stamp-mtimes`, and judgment validation shall work with networking disabled. | `build_and_verify_never_access_network`; command smoke tests; dependency/license inspection | Implemented (WP-1.3) |
 | SPEC-0004-R15 | WP-1.4 | The query set shall represent exactly the nine category values in §4.5 in the query schema, and each query shall carry language, target-language, split, evaluation-configuration, and provenance fields; mixed metadata queries shall additionally carry structured filters rather than encoding them only in prose. | `query_schema_accepts_all_nine_categories`; `mixed_metadata_queries_have_structured_filters`; malformed-query tests | Implemented (WP-1.4) |
 | SPEC-0004-R16 | WP-1.4 | The full `sdc-v1` judgment set shall contain at least 600 distinct queries, at least 300 in each of `dev` and `test`, and at least 30 queries per category per split, assigned by the frozen stratified procedure in §5.4 before any system output is inspected. | `full_query_set_meets_category_and_split_minima`; `split_assignment_is_stratified_deterministic_and_predates_pools` | Implemented (WP-1.4) |
 | SPEC-0004-R17 | WP-1.4 | The full query set shall contain at least 100 Portuguese and 100 English monolingual queries overall and at least 40 of each per split, at least 30 cross-language queries per split, at least 20 queries each for Spanish, French, and German overall, and at least 10 non-Latin non-regression queries. | `language_and_cross_lingual_slices_meet_minima`; `non_latin_queries_are_non_regression_only` | Implemented (WP-1.4) |
@@ -118,6 +118,9 @@ python -m sdc_generator build \
 python -m sdc_generator verify \
   --output bench/corpora/sdc/sdc-smoke
 
+python -m sdc_generator stamp-mtimes \
+  --output bench/corpora/sdc/sdc-smoke
+
 python -m sdc_generator judgments validate \
   --set bench/qrels/sdc/sdc-v1 \
   --corpus bench/corpora/sdc/sdc-s
@@ -137,7 +140,11 @@ python -m sdc_generator judgments publish \
 
 `fetch` downloads only public source and license URLs into a content-addressed
 cache. `build` never downloads; a cache miss is an error. `verify` recalculates
-all output hashes and validates cross-references. `judgments validate` checks
+all output hashes and validates cross-references. `stamp-mtimes` restores each
+file's declared `metadata.modified_at` as its mtime on an existing tree (a
+checkout or copy loses it; decision D-0095), validating every `corpus.jsonl`
+row before touching any file, never creating a file, and exiting nonzero when a
+declared file is missing. `judgments validate` checks
 the schemas, cardinalities, target hashes, pool coverage, and provenance. It
 rejects a frozen set containing drafts. `--allow-draft` is valid only under
 `bench/qrels/sdc/drafts/` and never makes the set benchmark-eligible.
@@ -1047,6 +1054,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.9 | 2026-12-08 | Plan `2026-12-08-declared-mtimes-and-navigational-fusion` step S1.1: §4.1 and R14 add the offline `stamp-mtimes` command, which restores declared `modified_at` mtimes on an existing tree (decision D-0095; SPEC-0003-R40 makes `seeky-bench index` require them). No requirement status changes; reviewed under ADR-0029 with the plan. |
 | 0.8 | 2026-11-28 | Maintainer decision 2026-11-28: `sdc-v1` is published before run pooling (§5.6) so engine work is not held by it; second H6 pass by `llm:deepseek-flash@2026-11-28` and Opus, then `bench/qrels/sdc/sdc-v1/` (720 queries, 360 dev / 360 test, empty pools, panel `b0-poc-cpu` and `b0-poc-lexical`). The depth-20 top-up (R24) ships as `sdc-v2` |
 | 0.7 | 2026-11-28 | Maintainer decision 2026-11-28 (WP-1.4 C3): optional profile field `needle_mode` (§4.2); `sdc-s` and `sdc-m` use `per_document`, so each long report carries a unique needle code. `sdc-s` rebuilt: same IDs, 85 long-report documents and 85 needle passages changed, corpus hash `3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4`; `sdc-smoke` unchanged |
 | 0.6 | 2026-11-28 | R26 implemented: `sdc-smoke-v1` verified by two model reviewers (ADR-0026), frozen, and published at `bench/qrels/sdc/sdc-smoke-v1/` (45 dev queries, 246 document and 269 passage judgments) |
