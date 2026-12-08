@@ -1,0 +1,25 @@
+{
+  "compatible_corpus_hashes": [
+    "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4"
+  ],
+  "file_sha256": {
+    "pools.dev.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "qrels.dev.documents.jsonl": "1fdae5ed9f9646b5170f449b60d0afc7793851f86e4dcebf6ef7cc9b91472cd2",
+    "qrels.dev.passages.jsonl": "4c3ef6d636e497f18a0975a22d6e67102d61c842b1ad0a07d2a5bd325446e920",
+    "queries.dev.jsonl": "7bff08ddfe8a50032c0fb01416fdcee12a2a39bca8a4c461405d616c968f8eef"
+  },
+  "judgment_set_id": "sdc-xlang-dev-v1",
+  "query_counts": {
+    "dev": 156,
+    "test": 0
+  },
+  "query_file_sha256": {
+    "dev": "7bff08ddfe8a50032c0fb01416fdcee12a2a39bca8a4c461405d616c968f8eef"
+  },
+  "schema_version": 1,
+  "split_seed": "sdc-xlang-dev-v1-split-v1",
+  "state": "frozen",
+  "supersedes": null,
+  "test_exposure": "not-applicable",
+  "test_pool_system_ids": []
+}

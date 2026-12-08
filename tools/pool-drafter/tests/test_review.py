@@ -288,6 +288,17 @@ class PromptTests(ReviewFixture):
         self.assertEqual(self.prompt.version, "v1")
         self.assertTrue(self.prompt.text.startswith("ROLE\nYou are an independent relevance assessor"))
 
+    def test_rubric_note_is_sent_only_when_given(self):
+        # A plan decision's reading of the rubric reaches the reviewer only on request.
+        self.assertNotIn("set_rubric", json.loads(self.evidence("q1").message))
+        draft = next(item for item in self.plan.queries if item.query_id == "q1")
+        noted = build_evidence(
+            query=QUERIES["q1"], draft=draft, documents=self.documents, corpus_ids=self.corpus_ids,
+            set_id="sdc-v2", base_set_id="sdc-v1", split="dev", limits=ReviewLimits(),
+            rubric_note=("The anchor city is part of the intent.",),
+        )
+        self.assertEqual(json.loads(noted.message)["set_rubric"], ["The anchor city is part of the intent."])
+
     def test_prompt_holds_only_that_querys_drafts_text_and_evidence(self):
         # SPEC-0004-R21: the reviewer verifies against the corpus text.
         message = self.evidence("q1").message

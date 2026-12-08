@@ -55,6 +55,9 @@ class OpenAICompatibleClient:
     timeout: float = 180.0
     retries: int = 5
     json_mode: bool = True
+    # Off by default: the endpoint keeps its own reasoning budget (D-0130).
+    # Only an explicit opt-out sends reasoning_effort "none".
+    disable_reasoning: bool = False
 
     def complete(self, messages: list[dict]) -> Completion:
         body = {
@@ -65,6 +68,8 @@ class OpenAICompatibleClient:
         }
         if self.json_mode:
             body["response_format"] = {"type": "json_object"}
+        if self.disable_reasoning:
+            body["reasoning_effort"] = "none"
         data = json.dumps(body).encode("utf-8")
         url = self.base_url.rstrip("/") + "/chat/completions"
         delay = 2.0

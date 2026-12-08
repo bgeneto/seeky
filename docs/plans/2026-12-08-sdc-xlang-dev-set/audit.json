@@ -1,0 +1,52 @@
+{
+  "audit": {
+    "failures": 0,
+    "queries": 156
+  },
+  "document_grades_per_direction": {
+    "en-US->pt-BR": {
+      "0": 157,
+      "1": 263,
+      "3": 1306
+    },
+    "pt-BR->en-US": {
+      "0": 175,
+      "1": 222,
+      "3": 1447
+    }
+  },
+  "file_sha256": {
+    "qrels.draft.documents.jsonl": "55ca697d06e029ce751de9625ba3ddae98895cef52539b33d751d155a76b471e",
+    "qrels.draft.passages.jsonl": "9ef1f19b412edd5f2df52cac27d33ce150fdc51e45abcb7332ec0e2ce6bf0c66",
+    "queries.draft.jsonl": "8462b3cf8a10706ed935639086a7c4c15dd58d7727bc52c5ae02075e44e94d25"
+  },
+  "grade3_per_query": {
+    "max": 33,
+    "median": 18,
+    "min": 1
+  },
+  "queries_per_direction": {
+    "en-US->pt-BR": 78,
+    "pt-BR->en-US": 78
+  },
+  "queries_without_grade3": 0,
+  "skipped_targets": [
+    "t-pt2en-047",
+    "t-pt2en-048",
+    "t-en2pt-010",
+    "t-en2pt-026"
+  ],
+  "validate": {
+    "documents": 3570,
+    "judgment_set_id": "sdc-xlang-dev-v1",
+    "passages": 3570,
+    "pool_unjudged": 0,
+    "pools": 0,
+    "queries": 156,
+    "splits": {
+      "dev": 156,
+      "test": 0
+    },
+    "state": "draft"
+  }
+}

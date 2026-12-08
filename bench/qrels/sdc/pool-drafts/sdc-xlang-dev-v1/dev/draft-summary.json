@@ -1,0 +1,56 @@
+{
+  "brief": {
+    "llm_prompt_sha256": "018811ed4d42e520f98280af5531cce4d3b683ed9a9f576ced7bb0616013eb75",
+    "version": "v1"
+  },
+  "complete": true,
+  "depth": 20,
+  "drafted_by": "llm:qwen4-35b-a3b-ud-iq4_xs@252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c",
+  "drafted_pairs": 810,
+  "endpoint_model_alias": "qwen4-35b-a3b",
+  "grade_counts": {
+    "0": 34,
+    "1": 416,
+    "2": 306,
+    "3": 54
+  },
+  "judgment_set_id": "sdc-xlang-dev-v1",
+  "missing_pairs": 0,
+  "missing_sample": [],
+  "passage_judgments": 2482,
+  "pool": {
+    "already_judged_pairs": 5145,
+    "pairs_to_draft": 810,
+    "pool_rows": 9360,
+    "queries_with_targets": 126,
+    "rows_per_system": {
+      "xl-dense": 3120,
+      "xl-fused-w4": 3120,
+      "xl-lexical": 3120
+    },
+    "unique_pairs": 5955
+  },
+  "runs": [
+    {
+      "file": "run.trec",
+      "run_id": "xl-lexical",
+      "sha256": "f0e58643ed0330f3638723c02a371483e101f44496e6a5140a6ecb92c60e7f0f",
+      "system_id": "xl-lexical"
+    },
+    {
+      "file": "run.trec",
+      "run_id": "xl-dense",
+      "sha256": "6c5ee5c5b7cfdaf6ec9351f82c49f4f3401c8ba9c23bdaeb41c2728d831a0133",
+      "system_id": "xl-dense"
+    },
+    {
+      "file": "run.trec",
+      "run_id": "xl-fused-w4",
+      "sha256": "96a2a5d753df259285ba3c485be40e654401c4012caeb2d5f05c44d03c41dbc5",
+      "system_id": "xl-fused-w4"
+    }
+  ],
+  "schema_version": 1,
+  "split": "dev",
+  "system_fingerprints": []
+}

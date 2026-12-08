@@ -1,0 +1,6 @@
+This judgment set reads the SPEC-0004 rubric as follows (plan decision D4, kept by the maintainer).
+Every query names an anchor city, such as Lisbon (Lisboa), Porto, Seattle, or Boston. The city is part of the main intent: the user wants that city's document.
+Grade 3: the document states the fact the query asks for, and it is the anchor city's document.
+Grade 1: the document states the fact but is not the anchor city's document (it names another city, or none). Grade 1 too: the anchor city's document of the same kind that does not state the fact. Neither satisfies the main intent, so neither is a 2.
+Grade 2 only for the anchor city's document that states part of the asked fact.
+Whether a city named only as a court venue or jurisdiction makes the document that city's is yours to judge from the text.

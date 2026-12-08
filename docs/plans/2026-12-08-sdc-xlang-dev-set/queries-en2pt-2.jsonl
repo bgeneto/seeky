@@ -1,0 +1,40 @@
+{"target_id": "t-en2pt-041", "text": "penalty for delays over ten business days in the Braga contract"}
+{"target_id": "t-en2pt-042", "text": "extra work requests must be confirmed in writing, Coimbra contract"}
+{"target_id": "t-en2pt-043", "text": "Faro contract late penalty after ten working days"}
+{"target_id": "t-en2pt-044", "text": "Lisbon contract requires logging access to premises and technical rooms"}
+{"target_id": "t-en2pt-045", "text": "written approval before extraordinary work under the Porto contract"}
+{"target_id": "t-en2pt-046", "text": "Braga invoice listing consulting hours and what was done"}
+{"target_id": "t-en2pt-047", "text": "Atlantic Technology declares the services followed the approved proposal, Coimbra invoices", "near_grade": 1}
+{"target_id": "t-en2pt-048", "text": "Faro invoice summary showing a seven percent operating cost reduction"}
+{"target_id": "t-en2pt-049", "text": "Meridian Services confirms delivery per approved proposal in Lisbon", "near_grade": 1}
+{"target_id": "t-en2pt-050", "text": "how many days to report a billing discrepancy, Porto invoice", "near_grade": 1}
+{"target_id": "t-en2pt-051", "text": "run a full test operation after setup, Braga equipment"}
+{"target_id": "t-en2pt-052", "text": "check that all mounting screws are tight, Coimbra installation"}
+{"target_id": "t-en2pt-053", "text": "check mains voltage before switching on the Lisbon equipment"}
+{"target_id": "t-en2pt-054", "text": "mount the bracket on the wall and check it is vertical, Porto equipment"}
+{"target_id": "t-en2pt-055", "text": "how long are digital documents kept under the Coimbra policy"}
+{"target_id": "t-en2pt-056", "text": "Lisbon policy requires one central system for access and review records"}
+{"target_id": "t-en2pt-057", "text": "test business continuity plans at least yearly, Porto policy"}
+{"target_id": "t-en2pt-058", "text": "Braga study sample of twelve synthetic scenarios with three replicates"}
+{"target_id": "t-en2pt-059", "text": "run to run variability under two percent in a controlled environment, Coimbra research"}
+{"target_id": "t-en2pt-060", "text": "Lisbon study advice to always compare with a simple baseline"}
+{"target_id": "t-en2pt-061", "text": "Braga contract is the whole agreement and overrides prior communications"}
+{"target_id": "t-en2pt-062", "text": "confidentiality of information exchanged between the parties, Coimbra contract"}
+{"target_id": "t-en2pt-063", "text": "Client Alpha names a contract manager to approve deliverables in Faro", "near_grade": 1}
+{"target_id": "t-en2pt-064", "text": "Lisbon agreement confidentiality of shared information"}
+{"target_id": "t-en2pt-065", "text": "Central Workshop commits to a certified technical team and weekday support in Porto", "near_grade": 1}
+{"target_id": "t-en2pt-066", "text": "documented travel and per diem costs on Braga invoices"}
+{"target_id": "t-en2pt-067", "text": "Horizon Supplier states services matched the approved proposal, Coimbra", "near_grade": 1}
+{"target_id": "t-en2pt-068", "text": "Horizon Supplier declaration of delivery per proposal on Faro invoices", "near_grade": 1}
+{"target_id": "t-en2pt-069", "text": "Lisbon invoice reporting seven percent lower operating costs"}
+{"target_id": "t-en2pt-070", "text": "Porto invoice payment by bank transfer within thirty days"}
+{"target_id": "t-en2pt-071", "text": "keep the instructions next to the Braga equipment for later reference"}
+{"target_id": "t-en2pt-072", "text": "who may replace parts on the Coimbra equipment, authorised technicians", "manual_grades": [{"document_id": "doc-manuals-pt-04179", "grade": 3, "passage_id": "doc-manuals-pt-04179:p:b-0004", "passage_grade": 3}]}
+{"target_id": "t-en2pt-073", "text": "cleaning the Lisbon equipment without harsh solvents or water spray"}
+{"target_id": "t-en2pt-074", "text": "red blinking indicator on the Porto equipment, what to do before restarting"}
+{"target_id": "t-en2pt-075", "text": "Coimbra policy on keeping access and review logs in a central system"}
+{"target_id": "t-en2pt-076", "text": "report any incident to the internal contact within twenty four hours, Lisbon policy"}
+{"target_id": "t-en2pt-077", "text": "mandatory yearly training for staff with critical system access in Porto"}
+{"target_id": "t-en2pt-078", "text": "methods annex with inclusion and exclusion criteria, Braga study"}
+{"target_id": "t-en2pt-079", "text": "Coimbra research recommends comparing against a simple baseline"}
+{"target_id": "t-en2pt-080", "text": "main goal of the Lisbon study on how configurations affect performance in realistic conditions"}
