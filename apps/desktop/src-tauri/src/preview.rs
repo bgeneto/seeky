@@ -6,7 +6,8 @@
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
 use seeky_engine::{
-    PreviewHtml, PreviewInfo, PreviewPage, PreviewPageHighlights, PreviewSource, TextContextWindow,
+    PreviewHtml, PreviewInfo, PreviewOffice, PreviewPage, PreviewPageHighlights, PreviewSource,
+    TextContextWindow,
 };
 use tauri::State;
 use tauri::ipc::Response;
@@ -112,6 +113,23 @@ pub(crate) async fn get_preview_html(
     run_blocking("get_preview_html", move || {
         engine
             .preview_html(&id, &terms, max_bytes)
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn get_preview_office(
+    state: State<'_, Engine>,
+    id: String,
+    sheet_hint: Option<u32>,
+    row_hint: Option<u32>,
+    slide_hint: Option<u32>,
+) -> Result<Option<PreviewOffice>, String> {
+    let engine = state.inner().clone();
+    run_blocking("get_preview_office", move || {
+        engine
+            .preview_office(&id, sheet_hint, row_hint, slide_hint)
             .map_err(|error| error.to_string())
     })
     .await
