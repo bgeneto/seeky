@@ -83,6 +83,33 @@ class FatalStatusTests(unittest.TestCase):
         self.assertNotIn("reasoning", calls[0])
         self.assertNotIn("effort", calls[0])
 
+    def test_disable_reasoning_sends_effort_none(self):
+        # The opt-out is the only way a reasoning parameter reaches the endpoint.
+        calls = []
+
+        def capture(request, timeout=None):
+            calls.append(json.loads(request.data.decode("utf-8")))
+            return _Response(completion_payload())
+
+        with mock.patch("urllib.request.urlopen", side_effect=capture):
+            OpenAICompatibleClient(
+                "https://example.invalid/v1", "m", "k", disable_reasoning=True
+            ).complete([{"role": "user", "content": "x"}])
+        self.assertEqual(calls[0]["reasoning_effort"], "none")
+        self.assertNotIn("reasoning", calls[0])
+
+    def test_review_cli_keeps_reasoning_unless_disabled(self):
+        import argparse
+
+        from pool_drafter import cli
+
+        parser = argparse.ArgumentParser()
+        cli._review_args(parser)
+        required = ["--judgment-set", "j", "--pool", "p", "--corpus", "c", "--output", "o",
+                    "--model", "m", "--reviewed-by", "r"]
+        self.assertFalse(parser.parse_args(required).disable_reasoning)
+        self.assertTrue(parser.parse_args(required + ["--disable-reasoning"]).disable_reasoning)
+
     def test_json_mode_off_sends_no_response_format(self):
         # vLLM's xgrammar can fail to advance its FSM on Qwen replies; without
         # response_format the server applies no grammar at all.

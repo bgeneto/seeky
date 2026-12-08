@@ -152,6 +152,11 @@ def _review_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--evidence-chars", type=int, default=160000, help="whole evidence block sent per query")
     parser.add_argument("--max-tokens", type=int, default=8192)
     parser.add_argument("--timeout", type=float, default=300.0)
+    parser.add_argument(
+        "--disable-reasoning",
+        action="store_true",
+        help='send reasoning_effort "none"; by default no reasoning parameter is sent and the endpoint reasons as it would',
+    )
 
 
 def _review(args) -> int:
@@ -208,7 +213,9 @@ def _review(args) -> int:
             raise ReviewError("--limit must be 1 or higher")
         evidences = evidences[: args.limit]
     prompt = load_review_prompt(args.prompt)
-    client = OpenAICompatibleClient(url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout)
+    client = OpenAICompatibleClient(
+        url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout, disable_reasoning=args.disable_reasoning
+    )
     context = ReviewContext(prompt, client, args.model, args.reviewed_by, set_id, base_set_id, args.split)
     cache = args.cache or (args.pool / REVIEW_CACHE)
     stats = run_reviews(context, evidences, cache, workers=args.workers, progress=sys.stderr)

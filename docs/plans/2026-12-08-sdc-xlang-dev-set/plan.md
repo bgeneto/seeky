@@ -9,9 +9,10 @@
 
 ## Current state
 
-- **Next:** S3.1: model B reviews every record with prompt v1.
-  - The pool directory `bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/dev/` holds only model A's 810 drafts. The drafter's 7,938 records (D4, D7) are in `bench/qrels/sdc/drafts/sdc-xlang-dev-v1/`. Model B must review both, so first assemble a review pool that holds all of them: one `qrels.draft.*` pair with every record, plus `pools.draft.jsonl`. Check how `pool_drafter review` groups a query's records before choosing the layout.
-  - Run `pool_drafter review --model commandcode/deepseek-v4.1-flash-fast --reviewed-by llm:deepseek-v4.1-flash@<run date> --max-tokens 32768`, first with `--limit 5`.
+- **Next:** S3.1, the full review run (the 5-query trial is done, D8).
+  - The review pool `bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/review/` is not committed: it is the two committed drafts concatenated (8,748 document and 10,420 passage records, no overlapping pair). Rebuild it with, for `k` in `documents passages`: `cat bench/qrels/sdc/drafts/sdc-xlang-dev-v1/qrels.draft.$k.jsonl bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/dev/qrels.draft.$k.jsonl > bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/review/qrels.draft.$k.jsonl`.
+  - `--judgment-set` is a scratch copy holding `queries.dev.jsonl` and `judgment-set.json` (`make_scratch.py`, D6); review checks only the queries and the corpus hash.
+  - Run, with the two variables loaded from the user environment: `python -m pool_drafter review --judgment-set <scratch copy> --split dev --pool bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/review --corpus bench/corpora/sdc/sdc-s --output bench/qrels/sdc/reviews/sdc-xlang-dev-v1.deepseek-v4.1-flash.prompt-v1.jsonl --model mistral-vibe/deepseek-v4-1-flash-1017 --reviewed-by llm:deepseek-v4.1-flash@<run date> --disable-reasoning --max-tokens 32768 --evidence-chars 240000 --workers 2`. The resumable cache `review/review-responses.jsonl` (gitignored) already holds the five trial replies.
   - Expect disputes. Model A graded 2 or 3 on 284 documents that do not name the anchor city, against the D4 rubric (D4 gives the fact without the city 1). Adjudication (S3.2) settles them under D4.
 - **Work in progress:** none. The S2.1 scratch frozen copy (D6) is deleted; `make_scratch.py` recreates it if a run must be repeated.
 - **Verify before continuing:**
@@ -20,8 +21,8 @@
   - `PYTHONPATH=tools/qrels-drafter python docs/plans/2026-12-08-sdc-xlang-dev-set/audit_draft.py --set bench/qrels/sdc/drafts/sdc-xlang-dev-v1 --corpus bench/corpora/sdc/sdc-s` reports 0 failures.
 - **Notes for the next agent:**
   - Models A and B are chosen (D1) and both are called through the maintainer's LAN LiteLLM proxy (D2). Before S2.2 the maintainer sets `SEEKY_DRAFT_API_KEY` and `SEEKY_DRAFT_BASE_URL` in the environment. Neither the key nor the proxy address goes in argv, a file, or a commit.
-  - Endpoint model names (`--model`): model A `qwen4-35b-a3b`, model B `commandcode/deepseek-v4.1-flash-fast`. The record identities stay as D1 pins them. The two variables are set in the maintainer's user environment; load them into the `pool_drafter` process from there, never print them.
-  - Call the models only through `pool_drafter` (or the `tools/pool-drafter/scripts/*.ps1` wrappers). Never add a reasoning or effort parameter to a request (D2).
+  - Endpoint model names (`--model`): model A `qwen4-35b-a3b`, model B `mistral-vibe/deepseek-v4-1-flash-1017` (D8; was `commandcode/deepseek-v4.1-flash-fast`). The record identities stay as D1 pins them. The two variables are set in the maintainer's user environment; load them into the `pool_drafter` process from there, never print them.
+  - Call the models only through `pool_drafter` (or the `tools/pool-drafter/scripts/*.ps1` wrappers). Never add a reasoning or effort parameter to a request (D2), except the model B review's `--disable-reasoning` (D8).
   - Never open or score anything on the `test` split of any set.
 
 ## Context and goal
@@ -209,6 +210,7 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 - `bench/qrels/sdc/drafts/sdc-xlang-dev-v1/`, `bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/`, and `bench/qrels/sdc/sdc-xlang-dev-v1/`: new.
 - `bench/qrels/sdc/reviews/sdc-xlang-dev-v1.*`: new.
 - `docs/benchmarks/results/<date>-sdc-xlang-dev-baseline/`: new.
+- `tools/pool-drafter/pool_drafter/client.py`, `cli.py`, and `tests/test_client.py`: the opt-in `review --disable-reasoning` flag (D8).
 - No crate, engine, settings, or public contract changes. The `seeky-bench` CLI is used as it is.
 - Shared files (`CHANGELOG.md`) are proposed in the PR description.
 
@@ -232,6 +234,16 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 | Q2 | Remove the `excluded_queries` once a later set supersedes them? | Keep them; drop them | Keep, as `sdc-v3` does | none |
 
 ## Decisions
+
+### D8 — Model B reviews through another alias, with reasoning off (2026-12-08)
+
+- By: maintainer (bgeneto), recorded by claude-opus-5-5. Amends D1 (endpoint alias) and D2 (reasoning parameter) for the S3.1 review only.
+- The endpoint alias becomes `mistral-vibe/deepseek-v4-1-flash-1017`, where the maintainer has more credits. The record identity stays `llm:deepseek-v4.1-flash@<run date>`.
+- The review runs with reasoning off, for speed and cost: `pool_drafter review --disable-reasoning` sends `reasoning_effort: "none"`. The flag is new and opt-in. Without it nothing changes: no reasoning parameter is sent (D-0130 and `test_reasoning_effort_is_never_sent` still hold), and `test_disable_reasoning_sends_effort_none` covers the flag.
+- `--evidence-chars 240000`: at the 160,000 default, four queries lost 23 documents to the size limit; at 240,000, none do. Requests are 111k–179k characters (median 144k, about 50k–59k prompt tokens).
+- Trial, `--limit 5`, two workers: 157 s; verdicts 4 accept and 1 fix_grades (query 000005: three of model A's grade-2 documents lowered to 1 under the D4 reading, with reasons). Four of the five replies needed a second or third attempt after a schema error, which the run absorbs. One accept keeps a grade 2 that D4 would make 1 (000001, `doc-contracts-en-01217`, same city without the fact); S3.2 adjudication applies D4 to such grades.
+- Estimate for the 156 queries: about 80 minutes at two workers, about 8.5M prompt tokens.
+- Revert: a new decision; rerun S3.1 without the flag.
 
 ### D7 — Grade pooled documents outside the target language 0 without a model (2026-12-08)
 
@@ -317,3 +329,4 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 - 2026-12-08 — claude-opus-5-5 — S1.6: `audit.json` records the Wave 1 gate: 156 draft queries (78 per direction, four D5 skips), every query with grade-3 documents (1–33, median 18), 3,570 document and passage judgments, `judgments validate --allow-draft` and `audit_draft.py` clean; `tools/sdc-generator` tests pass. Wave 1 accepted.
 - 2026-12-08 — claude-opus-5-5 — S2.1: `seeky-bench` built at `377767da`; `sdc-s` indexed three times (lexical only, dense only, `nav-w4.json` = ADR-0086 default); 156 queries × 100 hits per run, through the D6 scratch copy. Runs, config snapshots, and environments are in `bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/runs/`. `pool_drafter plan` at depth 20: 9,360 pool rows, 5,955 unique pairs, 777 already judged, 5,178 to draft (`plan-summary.json`).
 - 2026-12-08 — claude-opus-5-5 — S2.2: D7 grades the 4,368 pooled out-of-language pairs 0 in the drafter's records (`draft_records.py --pool-run`; 7,938 drafter document judgments). Model A (`qwen4-35b-a3b`, two workers: four were slower on the maintainer's server) drafted the 810 target-language pairs, complete with 0 failures: grades 0/1/2/3 = 34/416/306/54. Of its 2/3 grades, 284 are on documents without the anchor city, which S3 will dispute under D4. D4 amended: same-city documents without the fact are 1.
+- 2026-12-08 — claude-opus-5-5 — S3.1 started: D8 (alias `mistral-vibe/deepseek-v4-1-flash-1017`, `--disable-reasoning`, the new opt-in flag in `pool_drafter`); review pool assembled; 5-query trial 4 accept / 1 fix_grades in 157 s.
