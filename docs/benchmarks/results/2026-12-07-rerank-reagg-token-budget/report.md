@@ -1,5 +1,7 @@
 # 2026-12-07 — ADR-0081 Wave 4: Post-Fix Rerank Reaggregation & `token_budget` Bake-Off (`192` vs `384` vs `512`) under `S6 ≤ 500 ms`
 
+> **Erratum (2026-12-08, text only; no number below is changed).** The SDC trees this report evaluated on the development machine carried one pinned file mtime, `2020-01-01T00:00:00Z`, instead of each file's declared `modified_at`. Date-windowed queries (`mixed_semantic_metadata`) were therefore unanswerable for every arm, except the few whose window contains that instant, and filename-score ties ordered by `modified` were decided by a constant. Comparisons between arms measured on the same tree remain like-for-like, but absolute values and the `mixed_semantic_metadata` slice do not describe the engine. Corrected baseline: [`2026-12-08-declared-mtime-baseline`](../2026-12-08-declared-mtime-baseline/report.md) (`sdc-v3` dev, shipped default: `70.48` pinned → `80.09` declared).
+
 | Field | Value |
 |---|---|
 | Work package / spec | ADR-0081 / SPEC-0010 (R44–R49, R69, §4.2) / SPEC-0006 (R56) / SPEC-0007 (R60) |

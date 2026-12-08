@@ -338,6 +338,8 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
 
     // The corpus must validate before the engine is opened.
     let corpus_hash = corpus::corpus_hash_for_index(&corpus)?;
+    // SPEC-0003-R40: an SDC tree must carry its declared dates.
+    corpus::check_sdc_declared_mtimes(&corpus)?;
 
     // Refuse to reuse an incompatible data directory before creating anything.
     let sidecar_path = engine::sidecar_path(&data_dir);

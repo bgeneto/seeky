@@ -1,7 +1,7 @@
 """Command-line interface (SPEC-0004 section 4.1).
 
-Only ``fetch`` may use the network; ``build``, ``verify``, and every
-``judgments`` command work offline.
+Only ``fetch`` may use the network; ``build``, ``verify``, ``stamp-mtimes``,
+and every ``judgments`` command work offline.
 """
 
 from __future__ import annotations
@@ -62,6 +62,22 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_stamp_mtimes(args: argparse.Namespace) -> int:
+    from .build import stamp_mtimes
+    from .errors import IO_ERROR
+
+    summary = stamp_mtimes(Path(args.output))
+    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+    if summary["missing"]:
+        count = len(summary["missing"])
+        raise SdcError(
+            IO_ERROR,
+            f"{count} declared file(s) are missing; the others were stamped",
+            file="corpus.jsonl",
+        )
+    return 0
+
+
 def _cmd_judgments_validate(args: argparse.Namespace) -> int:
     from .judgments import validate_judgment_set
 
@@ -113,6 +129,13 @@ def build_parser() -> argparse.ArgumentParser:
     verify = subparsers.add_parser("verify", help="verify a generated corpus")
     verify.add_argument("--output", required=True)
     verify.set_defaults(handler=_cmd_verify)
+
+    stamp = subparsers.add_parser(
+        "stamp-mtimes",
+        help="restore each file's declared modified_at on an existing corpus tree",
+    )
+    stamp.add_argument("--output", required=True)
+    stamp.set_defaults(handler=_cmd_stamp_mtimes)
 
     judgments = subparsers.add_parser(
         "judgments", help="validate, freeze, and publish relevance judgments"
