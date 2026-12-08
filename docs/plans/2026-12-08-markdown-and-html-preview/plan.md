@@ -1,6 +1,6 @@
 # Markdown and HTML Visual Preview with Highlights
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** antigravity-preview
 - **Approved:** maintainer (2026-12-08)
 - **Updated:** 2026-12-08
@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** start `S5.1` (flip `SPEC-0002-R67` and `SPEC-0014-R120..R122` to `Implemented`, add `CHANGELOG.md` entry, queue manual check in `docs/plans/maintainer-queue.md`, run full §5 hardware-free verification suite, and mark plan `done`).
+- **Next:** none — all waves (`S1.1`–`S5.1`) are complete and verified on `plan/2026-12-08-markdown-and-html-preview`; manual light/dark × en/pt visual check queued in `docs/plans/maintainer-queue.md`.
 - **Work in progress:** none.
-- **Verify before continuing:** `cd apps/desktop; npm run build; npm run theme:check; npm run i18n:check; npm run test:unit`
+- **Verify before continuing:** `cargo test --workspace; python tools/spec-tests/spec_tests.py --check; python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:**
   - Builds directly on the preview architecture from `2026-12-06-preview-rendering-and-highlights` (ADR-0084).
   - Depends cleanly on, and benefits from, `2026-12-08-text-encoding-detection-and-backfill` (so legacy Latin-1 `.html` / `.md` files decode cleanly before previewing), though the backend preview reader calls `seeky_extract::read::decode` directly and automatically inherits the upgrade once merged.
@@ -148,7 +148,7 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 
 ### Wave 5 — Measurements, green suite, and maintainer queue
 
-- [ ] S5.1 Measure frontend gzip delta (`npm run build`) and release binary delta against the budgets; update `SPEC-0002` / `SPEC-0014` requirement statuses to Implemented; add `CHANGELOG.md` entry; run full green suite (§5); queue manual light/dark × en/pt visual check for Markdown (GFM + Alerts + Obsidian Callouts) and HTML (`iframe sandbox`) in `docs/plans/maintainer-queue.md`.
+- [x] S5.1 Measure frontend gzip delta (`npm run build`) and release binary delta against the budgets; update `SPEC-0002` / `SPEC-0014` requirement statuses to Implemented; add `CHANGELOG.md` entry; run full green suite (§5); queue manual light/dark × en/pt visual check for Markdown (GFM + Alerts + Obsidian Callouts) and HTML (`iframe sandbox`) in `docs/plans/maintainer-queue.md`.
 
 **Acceptance:** Every hardware-free check in `AGENTS.md` §5 passes; frontend gzip delta ≤ 50 KiB; installer growth ≤ 1,000,000 B; manual check queued.
 **Tests:** Full §5 suite (`cargo test --workspace`, `cargo clippy` with and without `hw-tests`, `cargo deny check`, `spec_tests.py --check`, `plan_status.py --check`, `npm run build`, `npm run test:unit`, `npm run theme:check`, `npm run i18n:check`, `npm run format:check`).
@@ -210,3 +210,4 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 - 2026-12-08 — antigravity-preview — S4.1: added `frame-src blob:` only to `tauri.conf.json` (`csp` and `devCsp`) and added `preview_csp_adds_only_blob_frame_src_and_no_capabilities` in `csp.test.ts`.
 - 2026-12-08 — antigravity-preview — S4.2: implemented `HtmlPreview.tsx` (`<iframe sandbox="" referrerpolicy="no-referrer">`, Blob URL with `#seeky-first-hit`, immediate revocation, fallback) with both Wave 4 HTML tests green.
 - 2026-12-08 — antigravity-preview — S4.3: wired `MarkdownPreview` and `HtmlPreview` into `PreviewPane.tsx` and `App.tsx`, added theme-native styles in `App.css` (`theme:check` + `i18n:check` green), and added `markdown_and_html_modes_switch_to_text_without_losing_hit` and `markdown_and_html_preview_strings_exist_in_en_and_pt`. Frontend gzip delta: +21.95 kB (168.24 kB → 190.19 kB, budget ≤ 50 KiB).
+- 2026-12-08 — antigravity-preview — S5.1: flipped SPEC-0002-R67 and SPEC-0014-R120–R122 to Implemented, updated `docs/specs/README.md` and `CHANGELOG.md`, queued manual visual check in `docs/plans/maintainer-queue.md`, verified full §5 hardware-free suite green (frontend gzip delta +21.95 kB ≤ 50 KiB; zero new Rust crates), and marked plan done.
