@@ -14,8 +14,10 @@ Grades (plan D3 and query-drafting-brief v1 rules 5-9), target languages only:
   passage that states the fact is the evidence (passage grade 3).
 - 1: the document states the fact but names another city (a related
   statement, wrong place); passage grade 1 on that passage. Two per query.
-- 0: same family and same city, without the fact (a hard negative); passage
-  grade 0 on the passage that names the city. Two per query.
+- 1 as well (D4 amendment): same family and same city, without the fact,
+  the related document a person might open first; passage grade 1 on the
+  passage that names the city. Two per query. Grade 0 documents come from the
+  pool (query-language documents and other families).
 Duplicate-cluster members and versions of a grade-3 document are judged on
 their own text: they are grade 3 only when they hold the fact themselves.
 A target-language document that names the city and holds a passage close to
@@ -23,6 +25,13 @@ the fact but not equal to it is not graded here; it is listed in the notes
 for the drafter, who grades it in the query file: `near_grade` (one grade,
 passage grade equal, for every near paraphrase of that query, after reading
 them) or `manual_grades` (per document).
+
+Pool rule 3 (plan D7): with `--pool-run` files, every document in the top
+`--pool-depth` of any run whose languages are not the query's
+target_languages is graded 0 (brief v1 rule 6, pool-judgment brief rule 3),
+with a passage grade 0 on its first paragraph. With a city anchor these
+documents never name the city, so the grade is also right on the merits.
+Only target-language pooled documents are left for the pool drafter.
 
 Rebuilds the whole draft from every query file each time (idempotent).
 """
@@ -97,6 +106,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--plan-dir", type=Path, default=here)
+    parser.add_argument("--pool-run", type=Path, action="append", default=[])
+    parser.add_argument("--pool-depth", type=int, default=20)
     args = parser.parse_args(argv)
 
     targets = {t["target_id"]: t for t in read_jsonl(args.plan_dir / "targets.jsonl")}
@@ -144,6 +155,15 @@ def main(argv: list[str]) -> int:
         return None
 
     patterns = {c: city_pattern(c) for cs in CITIES.values() for c in cs}
+
+    pooled: dict[str, set[str]] = collections.defaultdict(set)
+    for run in args.pool_run:
+        with run.open(encoding="utf-8") as handle:
+            for line in handle:
+                fields = line.split()
+                if len(fields) >= 4 and int(fields[3]) <= args.pool_depth:
+                    # seeky-bench writes TREC query ids with an upper-case Q.
+                    pooled[fields[0].lower()].add(fields[2])
 
     queries, doc_rows, passage_rows, notes = [], [], [], []
     for number, target_id in enumerate(order, start=1):
@@ -242,7 +262,20 @@ def main(argv: list[str]) -> int:
             )
             if city_passage is None:
                 continue
-            grades[doc_id] = (0, [(city_passage["_id"], 0)])
+            grades[doc_id] = (1, [(city_passage["_id"], 1)])
+
+        rule3 = 0
+        for doc_id in sorted(pooled.get(query_id, ())):
+            if doc_id in grades or language(doc_id) == target_lang:
+                continue
+            first = next(
+                (p for p in passages[doc_id] if p["kind"] in ("paragraph", "list_item")),
+                passages[doc_id][0] if passages[doc_id] else None,
+            )
+            if first is None:
+                raise SystemExit(f"{query_id}: {doc_id} has no passage")
+            grades[doc_id] = (0, [(first["_id"], 0)])
+            rule3 += 1
 
         queries.append({
             "_id": query_id,
@@ -286,6 +319,7 @@ def main(argv: list[str]) -> int:
             "city": city,
             "absence_check": {"query_language_documents_naming_city": 0},
             "grades": {str(k): counts[k] for k in sorted(counts)},
+            "pool_rule3_zeros": rule3,
             "review": [r for r in review if r["document_id"] not in manual],
         })
 

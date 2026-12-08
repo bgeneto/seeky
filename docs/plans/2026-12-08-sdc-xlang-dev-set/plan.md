@@ -9,9 +9,10 @@
 
 ## Current state
 
-- **Next:** S2.2: model A drafts the 5,178 unjudged pooled pairs.
-  - Recreate the pool input: copy `bench/qrels/sdc/drafts/sdc-xlang-dev-v1/` to a scratch directory, renaming `queries.draft.jsonl`, `qrels.draft.documents.jsonl`, and `qrels.draft.passages.jsonl` to `queries.dev.jsonl`, `qrels.dev.documents.jsonl`, and `qrels.dev.passages.jsonl`. Provenance stays draft, because `pool_drafter` reads those names and checks only the corpus hash.
-  - Run `pool_drafter draft --judgment-set <that dir> --split dev --corpus bench/corpora/sdc/sdc-s --output bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/dev --run xl-lexical:xl-lexical=…/runs/lexical/run.trec --run xl-dense:xl-dense=…/runs/dense/run.trec --run xl-fused-w4:xl-fused-w4=…/runs/fused/run.trec --depth 20 --new-set-id sdc-xlang-dev-v1 --model qwen4-35b-a3b --drafted-by llm:qwen4-35b-a3b-ud-iq4_xs@252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c`, first with `--limit 40` as a trial, then in full.
+- **Next:** S3.1: model B reviews every record with prompt v1.
+  - The pool directory `bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/dev/` holds only model A's 810 drafts. The drafter's 7,938 records (D4, D7) are in `bench/qrels/sdc/drafts/sdc-xlang-dev-v1/`. Model B must review both, so first assemble a review pool that holds all of them: one `qrels.draft.*` pair with every record, plus `pools.draft.jsonl`. Check how `pool_drafter review` groups a query's records before choosing the layout.
+  - Run `pool_drafter review --model commandcode/deepseek-v4.1-flash-fast --reviewed-by llm:deepseek-v4.1-flash@<run date> --max-tokens 32768`, first with `--limit 5`.
+  - Expect disputes. Model A graded 2 or 3 on 284 documents that do not name the anchor city, against the D4 rubric (D4 gives the fact without the city 1). Adjudication (S3.2) settles them under D4.
 - **Work in progress:** none. The S2.1 scratch frozen copy (D6) is deleted; `make_scratch.py` recreates it if a run must be repeated.
 - **Verify before continuing:**
   - `python docs/plans/2026-12-08-sdc-xlang-dev-set/draft_records.py --corpus bench/corpora/sdc/sdc-s --output bench/qrels/sdc/drafts/sdc-xlang-dev-v1` leaves the draft unchanged (`git status`) with 0 open review items.
@@ -99,7 +100,8 @@ The remedy itself is a later plan.
 - **Grades** (D4). Only target-language documents are judged:
   - 3: names the anchor city and states the fact, including a version or near duplicate that appends a revision note to it;
   - 1: states the fact for another city, or, when the query names an organization, the same statement by another organization in the anchor city;
-  - 0: two hard negatives per query, same family and city, without the fact.
+  - 1 (D4 amendment): two documents per query from the same family and city, without the fact;
+  - 0: every pooled document outside the target language (D7), plus the zeros of the pool drafter.
   - `draft_records.py` applies the mechanical part. Anything else it finds near the fact in the anchor city is listed in `drafting-notes.jsonl`, and the drafter grades it by hand in the query file.
 - **Wording.** A query is natural in its own language. It shares no 5-token verbatim span with its target, which is the `qrels-drafter` copy guard applied to the translation.
 - **Re-check at assembly.** After review, any query with a relevant query-language document graded ≥ 1 is excluded from the set. Its reason goes in `excluded_queries`, as in `sdc-v3`.
@@ -155,7 +157,7 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 
 - [x] S2.1 Produce the three depth-20 TREC runs on `sdc-s` dev against the draft set, and commit the runs and the `pool_drafter plan` counts.
   - If `pool_drafter` or `seeky-bench` refuses a draft-state set, record the fallback in Decisions before changing anything. The fallback is a scratch-frozen copy that is never published.
-- [ ] S2.2 Model A drafts the unjudged pooled pairs with `pool_drafter draft`, then `emit`. Commit the drafts and `draft-summary.json`.
+- [x] S2.2 Model A drafts the unjudged pooled pairs with `pool_drafter draft`, then `emit`. Commit the drafts and `draft-summary.json`.
 
 **Acceptance:**
 
@@ -231,6 +233,19 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 
 ## Decisions
 
+### D7 — Grade pooled documents outside the target language 0 without a model (2026-12-08)
+
+- By: maintainer (bgeneto), on the drafter's proposal.
+- Of the 5,178 unjudged pooled pairs, 4,368 (84 %) are documents outside the query's `target_languages`, nearly all in the query language, pulled in by the lexical and fused runs. Brief v1 rule 6 and pool-judgment-brief rule 3 grade them 0. With a city anchor they never name the city, so 0 is also right on the merits.
+- Evidence: model A had graded 722 such pairs before the run was stopped, and gave every one 0.
+- `draft_records.py --pool-run` writes these 4,368 judgments as drafter records (grade 0, passage grade 0 on the first paragraph). Model B reviews them like any other record. Model A drafts only the 810 target-language pairs. Its 722 cached replies on out-of-language pairs are not emitted.
+- Revert: run `pool_drafter draft` without the rule-3 judgments in the pool input.
+
+### D4 amendment — same-city documents without the fact are 1 (2026-12-08)
+
+- By: claude-opus-5-5.
+- The 40-pair model A trial graded same-city, same-family documents without the fact 1 ("relates to the Boston contract, no access-log clause"); D4 had them at 0. Keeping 0 would leave hundreds of disputes that are only a convention, so the drafter's records follow: these documents, and the near paraphrases of `t-pt2en-071` and `t-en2pt-050`, are now 1.
+
 ### D6 — Pooling runs through a scratch frozen copy (2026-12-08)
 
 - By: claude-opus-5-5.
@@ -301,3 +316,4 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 - 2026-12-08 — claude-opus-5-5 — S1.5: 40 en-US → pt-BR queries (`queries-en2pt-2.jsonl`; 78 in this direction, 156 in all). Other-organization paraphrases graded 1 (`047`, `049`, `063`, `065`, `067`, `068`); the unrelated incident-deadline line graded 0 (`050`); `072` names no organization, so the Fornecedora Horizonte variant is graded 3 by hand. 3,570 document and passage judgments; validate passes; audit 0 failures.
 - 2026-12-08 — claude-opus-5-5 — S1.6: `audit.json` records the Wave 1 gate: 156 draft queries (78 per direction, four D5 skips), every query with grade-3 documents (1–33, median 18), 3,570 document and passage judgments, `judgments validate --allow-draft` and `audit_draft.py` clean; `tools/sdc-generator` tests pass. Wave 1 accepted.
 - 2026-12-08 — claude-opus-5-5 — S2.1: `seeky-bench` built at `377767da`; `sdc-s` indexed three times (lexical only, dense only, `nav-w4.json` = ADR-0086 default); 156 queries × 100 hits per run, through the D6 scratch copy. Runs, config snapshots, and environments are in `bench/qrels/sdc/pool-drafts/sdc-xlang-dev-v1/runs/`. `pool_drafter plan` at depth 20: 9,360 pool rows, 5,955 unique pairs, 777 already judged, 5,178 to draft (`plan-summary.json`).
+- 2026-12-08 — claude-opus-5-5 — S2.2: D7 grades the 4,368 pooled out-of-language pairs 0 in the drafter's records (`draft_records.py --pool-run`; 7,938 drafter document judgments). Model A (`qwen4-35b-a3b`, two workers: four were slower on the maintainer's server) drafted the 810 target-language pairs, complete with 0 failures: grades 0/1/2/3 = 34/416/306/54. Of its 2/3 grades, 284 are on documents without the anchor city, which S3 will dispute under D4. D4 amended: same-city documents without the fact are 1.
