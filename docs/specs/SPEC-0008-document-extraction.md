@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.18 removes `vhd` from Appendix A `Code` extensions (keeping `vhdl`) to eliminate Windows Virtual Hard Disk collisions (ADR-0079). v0.17 marks `R31` Implemented with its six named tests (Wave 3). v0.16 adds structured 5-family code extraction, expanded opt-in `Code` extensions (Appendix A/B), and `R31` code semantic distillation (ADR-0075, Open until Wave 3). v0.15 keeps the PoC `1200/200` window deployed until the chunking bake-off and smoke gate authorize the switch (ADR-0069); `structure-384-48` remains implemented and selectable, and `passages.heading_path` persists it when that profile is used. v0.14 selected `structure-384-48` as the target and recorded the heading path (ADR-0068); R25-R30 are Implemented. v0.13 moves R29's per-reason health breakdown into Settings › Advanced diagnostics (SPEC-0014-R36 v0.17, D-0220). v0.12 completes R29's health half for not-indexed files and makes OCR completion clear a stale partial row (D-0217) |
-| Version | 0.18 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.19 adds `mhtml` and `mhtm` to Appendix A (`Document` -> `Html`) and documents RFC 2557 MHTML MIME unwrapping in Appendix B (Accepted, delegated: llm:gemini@revision-unavailable, 2026-12-08, ADR-0029). v0.18 removes `vhd` from Appendix A `Code` extensions (keeping `vhdl`) to eliminate Windows Virtual Hard Disk collisions (ADR-0079). v0.17 marks `R31` Implemented with its six named tests (Wave 3). v0.16 adds structured 5-family code extraction, expanded opt-in `Code` extensions (Appendix A/B), and `R31` code semantic distillation (ADR-0075, Open until Wave 3). v0.15 keeps the PoC `1200/200` window deployed until the chunking bake-off and smoke gate authorize the switch (ADR-0069); `structure-384-48` remains implemented and selectable, and `passages.heading_path` persists it when that profile is used. v0.14 selected `structure-384-48` as the target and recorded the heading path (ADR-0068); R25-R30 are Implemented. v0.13 moves R29's per-reason health breakdown into Settings › Advanced diagnostics (SPEC-0014-R36 v0.17, D-0220). v0.12 completes R29's health half for not-indexed files and makes OCR completion clear a stale partial row (D-0217) |
+| Version | 0.19 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.4, WP-3.5, WP-3.9, WP-3.10 |
 | Crates touched | `seeky-extract` (extractors, normalization, language ID, chunker, OCR adapter contract), `seeky-core` (block, locator, chunk and error types), `seeky-store` (the `file_coverage` projection), `seeky-engine` (file classes, the code-indexing setting, pipeline integration), `seeky-desktop` (the partial label). **Not** `seeky-infer`: OCR transcription is WP-3.8/SPEC-0009's, and this spec only defines the value that wiring records. |
@@ -864,6 +864,7 @@ were confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.19 | 2026-12-08 | **MHTML/MHTM extraction (plan `2026-12-08-mhtml-extraction`, step S1.1).** Adds `mhtml` and `mhtm` to Appendix A (`Document` -> `Html`, keeping the 32 MiB cap) and documents RFC 2557 MHTML MIME unwrapping in Appendix B (skipping non-HTML subresources before transfer decoding; `Subject` title fallback). |
 | 0.18 | 2026-12-07 | **ADR-0079 accepted (plan `2026-12-07-indexing-exclusions-and-hidden-files`, step S1.2).** Removes `vhd` from Appendix A's opt-in `Code` extensions to avoid colliding with Windows Virtual Hard Disk images; `vhdl` remains supported for VHDL source files. |
 | 0.17 | 2026-12-06 | **R31 implemented (plan `2026-12-06-code-extraction-and-semantic-distillation`, Wave 3).** Deterministic `distill_code_embedding_input` and `split_identifiers` in `seeky-extract`; the semantic lane embeds only comments/docstrings, declarations, and the in-document heading path, skips pure-body passages without marking the file partial, applies the passage-0 fallback for an uncommented file, and the backfill/coverage queries treat a completed code file as complete. `FileClass::Document` inputs and vectors are unchanged. |
 | 0.16 | 2026-12-06 | **ADR-0075 accepted (plan `2026-12-06-code-extraction-and-semantic-distillation`).** Expands Appendix A's opt-in `Code` extension list with common languages fitting the five lightweight lexical families (including `.m` with a first-line Objective-C vs MATLAB/Octave heuristic and `.mm`); updates Appendix B's `CodeText` row to emit `Heading{level}`, `Paragraph`, and `Code` blocks; adds `SPEC-0008-R31` (Open until Wave 3) for deterministic code semantic distillation with passage-0 fallback. `FileClass::Document` is unchanged. |
@@ -915,7 +916,7 @@ authoritative list; adding an entry is a spec change.
 | Document | `adoc` `asciidoc` `typ` `tex` `latex` `ltx` `bib` `texi` `texinfo` `org` `textile` `wiki` `mediawiki` `creole` `pod` `rdoc` `t2t` `fountain` `nfo` `srt` `vtt` `sbv` `ass` `ssa` `tsv` `ics` `vcf` | `PlainText` |
 | Document | `mkd` `mkdn` `mdown` `mdwn` `mkdown` `markdn` `mdtxt` `mdtext` `mdx` `rmd` `qmd` `livemd` | `Markdown` |
 | Document | `rest` | `Rst` |
-| Document | `xhtml` `xhtm` `xht` `shtml` `shtm` | `Html` |
+| Document | `xhtml` `xhtm` `xht` `shtml` `shtm` `mhtml` `mhtm` | `Html` |
 | Document | `rss` `atom` `opml` `xlf` `xliff` `dita` `ditamap` `dbk` `fb2` | `Xml` |
 | Document | `geojson` `json5` `jsonc` `jsonld` | `Json` |
 | Document | `ndjson` | `Jsonl` |
@@ -954,7 +955,7 @@ Notes:
 | `PlainText`, `Log`, `Rst` | `Paragraph`, `Heading{level}`, `ListItem`, `Code` | `Line` | atomic | text only; binary test first |
 | `Csv` | `TableCell` | `Line` | atomic | text only; binary test first |
 | `Markdown` | `Heading{level}`, `Paragraph`, `ListItem`, `Code`, `TableCell` | `Line` | atomic | ATX + setext |
-| `Html` | `Title`, `Heading{level}`, `Paragraph`, `ListItem`, `TableCell`, `Code` | `Line` of the extracted text | atomic | script/style/noscript/comments removed |
+| `Html` | `Title`, `Heading{level}`, `Paragraph`, `ListItem`, `TableCell`, `Code` | `Line` of the extracted text | atomic | script/style/noscript/comments removed; RFC 2557 MHTML/MHTM MIME envelopes unwrapped (non-HTML subresources skipped before transfer decoding; `Subject` fallback title) |
 | `Pdf` | `Paragraph`, `Heading` (only when tagged), `TableCell` (best effort), `Boilerplate` | `Page` | **page-level partial** ≤ `max_failed_page_ratio` | pages with little text are OCR candidates |
 | `Docx` | `Heading{level}`, `Paragraph`, `ListItem`, `TableCell`, `Code` | `Line` | atomic | body order; headers/footers `Boilerplate` |
 | `Odt` | as `Docx` | `Line` | atomic | `content.xml`, body order |
