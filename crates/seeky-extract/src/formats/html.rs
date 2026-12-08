@@ -9,7 +9,7 @@
 
 use crate::blocks::Builder;
 use crate::formats::mime;
-use crate::read::read_text;
+use crate::read::{EncodingHint, read_text_with_hint};
 use crate::xml::{Event, Events, local_name};
 use seeky_core::{
     BlockKind, CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
@@ -34,7 +34,7 @@ impl Extractor for HtmlExtractor {
         limits: &ExtractLimits,
         cancel: &CancelToken,
     ) -> Result<ExtractedDocument, ExtractError> {
-        let decoded = read_text(input.path, limits, cancel)?;
+        let decoded = read_text_with_hint(input.path, limits, cancel, EncodingHint::Html)?;
         let mut builder = Builder::new(DocumentFormat::Html, limits.max_chars);
         builder.set_bytes_read(decoded.bytes_read);
         builder.add_lossy_replacements(decoded.lossy_replacements);

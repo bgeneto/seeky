@@ -539,6 +539,7 @@ variants:
                             modified_ns: 1_700_000_000_000_000_000,
                             file_key: None,
                             doc_context: None,
+                            lossy_replacements: 0,
                             content: String::new(),
                         },
                         passages: vec![PassageRecord {

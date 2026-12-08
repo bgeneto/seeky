@@ -136,6 +136,59 @@ fn fast_commit_writes_signature_hash_simhash_and_language() -> TestResult {
     Ok(())
 }
 
+// SPEC-0006-R58
+#[test]
+fn file_commit_persists_lossy_replacements_count() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+
+    let path = corpus.join("legacy.tex");
+    let mut record = file_record(
+        &root_id,
+        &path,
+        "legacy",
+        "F\u{FFFD}sica em Bras\u{FFFD}lia",
+    );
+    record.lossy_replacements = 7;
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: record,
+            passages: passages("F\u{FFFD}sica em Bras\u{FFFD}lia"),
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+
+    let snapshot = store.read()?;
+    let file_id = *snapshot
+        .file_ids_under_path(&root_id, &path)?
+        .first()
+        .expect("committed file");
+    assert_eq!(snapshot.file_lossy_replacements(file_id)?, Some(7));
+
+    // Candidate query finds it via lossy_replacements > 0, and respects ext filter.
+    let found = snapshot.encoding_backfill_candidates(&["tex", "txt"], 100)?;
+    assert_eq!(
+        found,
+        vec![(file_id, root_id.clone(), "legacy.tex".to_string())]
+    );
+    let pdf_only = snapshot.encoding_backfill_candidates(&["pdf"], 100)?;
+    assert!(pdf_only.is_empty());
+
+    // Mark done flips encoding_backfill_needed from true to false.
+    assert!(snapshot.encoding_backfill_needed()?);
+    drop(snapshot);
+    store
+        .writer()
+        .submit(WriteCommand::MarkEncodingBackfillDone)?
+        .wait()?;
+    assert!(!store.read()?.encoding_backfill_needed()?);
+    Ok(())
+}
+
 #[test]
 fn writes_before_pause_are_durable_and_later_ones_rejected() -> TestResult {
     // SPEC-0006-R15 (the pause flag, without a fault)
@@ -378,6 +431,7 @@ fn writer_api_takes_prepared_data_only() {
         file_key: None,
         language: None,
         doc_context: None,
+        lossy_replacements: 0,
         content: "alpha".into(),
     };
     let _ = seeky_store::PassageRecord {

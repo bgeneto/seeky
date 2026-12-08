@@ -1082,6 +1082,30 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::file_doc_context(connection, file.0))
     }
 
+    /// Persisted `lossy_replacements` count of `file` (ADR-0087, SPEC-0006-R58).
+    pub fn file_lossy_replacements(&self, file: FileId) -> Result<Option<u32>> {
+        self.with(|connection| crate::db::file_lossy_replacements(connection, file.0))
+    }
+
+    /// Whether the one-time startup encoding backfill (`encoding_backfill_v1`)
+    /// is still pending (ADR-0087, SPEC-0006-R58).
+    pub fn encoding_backfill_needed(&self) -> Result<bool> {
+        self.with(crate::db::encoding_backfill_needed)
+    }
+
+    /// Indexed text-class `(file_id, root_id, rel_path)` candidates whose stored
+    /// passages contain `U+FFFD` or whose `lossy_replacements > 0` (ADR-0087,
+    /// SPEC-0006-R58).
+    pub fn encoding_backfill_candidates(
+        &self,
+        text_exts: &[&str],
+        limit: usize,
+    ) -> Result<Vec<(FileId, String, String)>> {
+        self.with(|connection| {
+            crate::db::encoding_backfill_candidates(connection, text_exts, limit)
+        })
+    }
+
     /// Whether the one-shot existing-DB OCR `doc_context` backfill is pending (ADR-0081).
     pub fn ocr_doc_context_backfill_needed(&self) -> Result<bool> {
         self.with(crate::ocr::doc_context_backfill_needed)

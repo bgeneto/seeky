@@ -676,10 +676,16 @@ impl Store {
                 apply_pragmas(&connection)?;
                 schema_state = schema::SchemaState::Current;
             }
-            schema::SchemaState::Older(version) if version == schema::COMPACT_STORAGE_SCHEMA => {
-                // ADR-0077 / SPEC-0006-R56: forward-migrate v11 -> v12 in place
-                // without quarantining or dropping user index rows.
-                schema::migrate_v11_to_v12(&mut connection)?;
+            schema::SchemaState::Older(version) if version >= schema::COMPACT_STORAGE_SCHEMA => {
+                // ADR-0077 / SPEC-0006-R56 and ADR-0087 / SPEC-0006-R58:
+                // forward-migrate v11+ stores in place without quarantining or
+                // dropping user index rows.
+                if version < schema::DOC_CONTEXT_SCHEMA {
+                    schema::migrate_v11_to_v12(&mut connection)?;
+                }
+                if version < schema::LOSSY_REPLACEMENTS_SCHEMA {
+                    schema::migrate_v12_to_v13(&mut connection)?;
+                }
                 apply_pragmas(&connection)?;
                 schema_state = schema::SchemaState::Current;
                 tracing::info!(
@@ -1707,6 +1713,7 @@ mod memory_relief_tests {
                 file_key: None,
                 language: None,
                 doc_context: None,
+                lossy_replacements: 0,
                 content: String::new(),
             };
             let passage = PassageRecord {

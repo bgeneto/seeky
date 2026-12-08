@@ -2,7 +2,7 @@
 //! markup text views (SPEC-0008 Appendix A and B).
 
 use crate::blocks::Builder;
-use crate::read::read_text;
+use crate::read::{EncodingHint, read_text_with_hint};
 use seeky_core::{
     BlockKind, CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
     ExtractedDocument, Extractor,
@@ -45,7 +45,8 @@ impl Extractor for TextExtractor {
         limits: &ExtractLimits,
         cancel: &CancelToken,
     ) -> Result<ExtractedDocument, ExtractError> {
-        let decoded = read_text(input.path, limits, cancel)?;
+        let hint = encoding_hint_for_text(input);
+        let decoded = read_text_with_hint(input.path, limits, cancel, hint)?;
         let total_chars = u64::try_from(decoded.text.chars().count()).unwrap_or(u64::MAX);
         let start = usize::try_from(limits.start_char).unwrap_or(usize::MAX);
         let (text, line_offset) = if start > 0 {
@@ -89,6 +90,24 @@ impl Extractor for TextExtractor {
 
         crate::registry::finish(builder, limits, cancel)
     }
+}
+
+fn encoding_hint_for_text(input: &ExtractInput<'_>) -> EncodingHint {
+    if input.format == DocumentFormat::Xml {
+        return EncodingHint::Xml;
+    }
+    let ext = input
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    if matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "tex" | "latex" | "ltx" | "sty" | "cls" | "bib" | "texi" | "texinfo"
+    ) {
+        return EncodingHint::Latex;
+    }
+    EncodingHint::None
 }
 
 pub(crate) fn strip_line_ending(raw_line: &str) -> &str {

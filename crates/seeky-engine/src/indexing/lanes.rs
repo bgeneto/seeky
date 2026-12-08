@@ -317,7 +317,7 @@ impl FileLaneExecutor {
             return JobExecution::interrupted();
         }
         maybe_abort("fast-commit");
-        let (root_path, path, committed_sig, coverage) = {
+        let (root_path, path, committed_sig, coverage, lossy_replacements) = {
             let Ok(snapshot) = self.store.read() else {
                 return JobExecution::uncommitted(JobOutcome::Skipped {
                     reason: JobErrorKind::Vanished,
@@ -335,12 +335,21 @@ impl FileLaneExecutor {
                 }
             }
             let sig = snapshot.document_signature(&path).ok().flatten();
-            let coverage = snapshot
+            let (coverage, lossy) = snapshot
                 .file_id_by_rel_path(&job.root_id, job.rel_path.as_str())
                 .ok()
                 .flatten()
-                .and_then(|file| snapshot.file_coverage(file).ok().flatten());
-            (root_path, path, sig, coverage)
+                .map(|file| {
+                    let coverage = snapshot.file_coverage(file).ok().flatten();
+                    let lossy = snapshot
+                        .file_lossy_replacements(file)
+                        .ok()
+                        .flatten()
+                        .unwrap_or(0);
+                    (coverage, lossy)
+                })
+                .unwrap_or((None, 0));
+            (root_path, path, sig, coverage, lossy)
         };
         let metadata = match crate::indexer::local_metadata(&root_path, &path) {
             Ok(metadata) if metadata.is_file() => metadata,
@@ -370,8 +379,13 @@ impl FileLaneExecutor {
         let same_version = matches!(committed_sig, Some(committed) if committed == observed);
         // The committed signature is the replay guard: nothing to write, and the
         // scheduler records the completion (SPEC-0007-R10, §5.2). A partial
-        // coverage row means this signature is not finished yet (ADR-0058).
-        if same_version && coverage.as_ref().is_none_or(|coverage| coverage.complete) {
+        // coverage row (ADR-0058) or a non-zero `lossy_replacements` count
+        // (ADR-0087 encoding backfill) bypasses the replay guard so the file is
+        // re-extracted.
+        if same_version
+            && coverage.as_ref().is_none_or(|coverage| coverage.complete)
+            && lossy_replacements == 0
+        {
             return JobExecution::uncommitted(JobOutcome::Done {
                 passages: 0,
                 embedded: 0,
@@ -1606,6 +1620,7 @@ pub fn file_record_of(root_id: &str, prepared: &crate::indexer::PreparedFile) ->
         file_key: prepared.file_key.clone(),
         language: prepared.language.clone(),
         doc_context: prepared.doc_context.clone(),
+        lossy_replacements: prepared.lossy_replacements,
         content: prepared.content.clone(),
     }
 }

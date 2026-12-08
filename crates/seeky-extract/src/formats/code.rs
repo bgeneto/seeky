@@ -9,7 +9,7 @@
 
 use crate::blocks::Builder;
 use crate::formats::text::{accepted_chars, partial_line_advance, strip_line_ending};
-use crate::read::read_text;
+use crate::read::{EncodingHint, read_text_with_hint};
 use seeky_core::{
     BlockKind, CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
     ExtractedDocument, Extractor, Locator,
@@ -212,7 +212,7 @@ impl Extractor for CodeExtractor {
         limits: &ExtractLimits,
         cancel: &CancelToken,
     ) -> Result<ExtractedDocument, ExtractError> {
-        let decoded = read_text(input.path, limits, cancel)?;
+        let decoded = read_text_with_hint(input.path, limits, cancel, EncodingHint::Code)?;
         let total_chars = u64::try_from(decoded.text.chars().count()).unwrap_or(u64::MAX);
         let start = usize::try_from(limits.start_char).unwrap_or(usize::MAX);
         let (text, line_offset) = if start > 0 {

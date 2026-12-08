@@ -500,6 +500,7 @@ fn index_store(
                     file_key: None,
                     language: None,
                     doc_context: None,
+                    lossy_replacements: 0,
                     content: String::new(),
                 },
                 passages: records,
