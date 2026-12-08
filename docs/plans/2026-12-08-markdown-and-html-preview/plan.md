@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** start `S3.2` (build pure token-to-view helpers in `apps/desktop/src/preview/markdown.ts` supporting GFM, GitHub Alerts, Obsidian Callouts, escaped raw HTML, safe alt-only images, and folded highlight segmentation).
+- **Next:** start `S3.3` (build `MarkdownPreview.tsx` with pure React rendering, auto-scroll to first `<mark>`, light/dark theme tokens, and localized truncation notice).
 - **Work in progress:** none.
-- **Verify before continuing:** `cd apps/desktop; npm run build; npm run test:unit`
+- **Verify before continuing:** `cd apps/desktop; npm run build; node --import ./tests/support/setup.mjs --test tests/unit/preview-markdown.test.ts`
 - **Notes for the next agent:**
   - Builds directly on the preview architecture from `2026-12-06-preview-rendering-and-highlights` (ADR-0084).
   - Depends cleanly on, and benefits from, `2026-12-08-text-encoding-detection-and-backfill` (so legacy Latin-1 `.html` / `.md` files decode cleanly before previewing), though the backend preview reader calls `seeky_extract::read::decode` directly and automatically inherits the upgrade once merged.
@@ -121,7 +121,7 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 ### Wave 3 — Frontend Markdown preview (`marked` + GFM + Alerts/Callouts)
 
 - [x] S3.1 Add `marked` (MIT) to `apps/desktop/package.json`, extend `apps/desktop/src/preview/adapters.ts` (`markdown` / `html`), and add typed wrappers in `apps/desktop/src/api/{desktop,tauri,types}.ts`.
-- [ ] S3.2 Build pure token-to-view helpers (`apps/desktop/src/preview/markdown.ts`) supporting GFM, GitHub Alerts (`[!NOTE]`..`[!CAUTION]`), Obsidian Callouts (`[!type][+-] Title`), escaped raw HTML, safe alt-only images, and folded highlight segmentation.
+- [x] S3.2 Build pure token-to-view helpers (`apps/desktop/src/preview/markdown.ts`) supporting GFM, GitHub Alerts (`[!NOTE]`..`[!CAUTION]`), Obsidian Callouts (`[!type][+-] Title`), escaped raw HTML, safe alt-only images, and folded highlight segmentation.
 - [ ] S3.3 Build `MarkdownPreview.tsx` with auto-scroll to first `<mark>`, light/dark theme tokens, and localized truncation notice.
 
 **Acceptance:** Markdown files render headings, tables, task lists, code blocks, GitHub Alerts, and Obsidian Callouts in both light and dark themes with zero `dangerouslySetInnerHTML`; query matches are highlighted in marker yellow and scrolled into view; raw `<script>` in `.md` renders harmlessly as text.
@@ -205,3 +205,4 @@ Today, `.md`, `.markdown`, `.html`, and `.htm` files fall into `"text"` mode in 
 - 2026-12-08 — antigravity-preview — S2.2: implemented bounded Markdown source reader (`crates/seeky-extract/src/preview/markdown.rs`) and zero-dependency streaming HTML sanitizer + folded text-node highlighter (`crates/seeky-extract/src/preview/html.rs`) with all 5 unit tests green.
 - 2026-12-08 — antigravity-preview — S2.3: exposed `Engine::preview_markdown_source`/`Engine::preview_html` and narrow Tauri commands `get_preview_markdown`/`get_preview_html` with `preview_markdown_and_html_never_log_paths_terms_or_content` green.
 - 2026-12-08 — antigravity-preview — S3.1: added `marked` (MIT), extended `PreviewMode`/`PreviewKind` with `markdown`/`html`, added `getPreviewMarkdown`/`getPreviewHtml` typed wrappers, and added `preview_adapter_maps_markdown_and_html_extensions` (564/564 frontend tests green).
+- 2026-12-08 — antigravity-preview — S3.2: implemented pure Markdown AST and folded highlight helpers (`apps/desktop/src/preview/markdown.ts`) supporting GFM, GitHub Alerts, Obsidian Callouts, escaped raw HTML, and alt-only images.
