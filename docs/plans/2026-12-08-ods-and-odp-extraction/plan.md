@@ -1,22 +1,22 @@
 # OpenDocument Spreadsheet (`.ods`) and Presentation (`.odp`) Extraction
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** antigravity
+- **Approved:** maintainer, 2026-12-08
 - **Updated:** 2026-12-08
 - **Branch:** `plan/ods-and-odp-extraction`
-- **Records:** SPEC-0008 (v0.20 — Appendix A/B, R2, R4, §2, §5.1–§5.2, Q5); no ADR
+- **Records:** SPEC-0008 (v0.21 — Appendix A/B, R2, R4, §2, §4.1, §5.1–§5.2, Q5); no ADR
 
 ## Current state
 
-- **Next:** S1.1: review and approve this plan, then amend `docs/specs/SPEC-0008-document-extraction.md` to add `ods`/`odp` to Appendix A (`Document` -> `Ods`/`Odp`), add the Appendix B rows and the §5.2 rules below, extend the R2 and R4 format lists, and note the ODF scope in Q5. Get the amendment accepted (ADR-0029).
-- **Work in progress:** none. This is a draft plan only.
+- **Next:** S1.1: amend `docs/specs/SPEC-0008-document-extraction.md` to v0.21 (Appendix A/B, §2, §4.1, §5.1–§5.2, R2, R4, Q5, changelog, header status) and update `docs/specs/README.md`.
+- **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-08-ods-and-odp-extraction`
 - **Notes for the next agent:**
-  - **Order matters.** Appendix A and `SUPPORTED_EXTENSIONS` must not gain `ods`/`odp` until the extractors exist: `every_supported_format_has_an_extractor` (`crates/seeky-extract/src/registry.rs:350`) and `fuzz_targets_cover_every_format_family` (`crates/seeky-extract/tests/fuzz_targets.rs:148`) fail the moment a format is listed without an extractor or fuzz target. Add the enum variants (S1.2) and the extractors (S2.1, S3.1) first; list the extensions in S4.1.
+  - **Order matters.** Appendix A (`SUPPORTED_EXTENSIONS`) must not gain `ods`/`odp` until the extractors exist: `every_supported_format_has_an_extractor` (`crates/seeky-extract/src/registry.rs:350`), `fuzz_targets_cover_every_format_family` (`crates/seeky-extract/tests/fuzz_targets.rs:148`), and `assert_fixture_table_covers_appendix_a` (`crates/seeky-engine/tests/extraction_wiring.rs:265`) fail the moment a `Document` format is listed without an extractor, fuzz target, and engine wiring fixture. Add the enum variants (S1.2) and the extractors (S2.1, S3.1) first; list the extensions, fuzz targets/seeds, and engine wiring fixtures together in S4.1.
   - **The detection trap.** `zip_kind` (`crates/seeky-extract/src/detect.rs:102`) returns `Odt` for *any* ZIP that contains `content.xml`. Registering `ods`/`odp` without fixing it routes a spreadsheet or presentation into `OdtExtractor`, which flattens cells/slides into paragraphs — exactly the structure loss SPEC-0008 R2 forbids. S1.3 fixes detection before any extension is listed.
   - **No persisted format.** There is no `files.format` column; `DocumentFormat` appears in extraction stats, coverage, and `ExtractInput` only. The enum change is additive with no migration.
-  - **Shared file.** `2026-12-08-mhtml-extraction` also amends SPEC-0008 Appendix A/B and proposes v0.19. Whichever plan merges second takes the next free version and rebases; do not reuse its version number (D5).
+  - **SPEC-0008 version.** `origin/main` is at SPEC-0008 v0.20 (v0.19 added MHTML/MHTM; v0.20 added ADR-0087 layered text encoding detection), so this plan takes **v0.21** (D5).
   - **Locators stay as they are.** `.ods` uses `Locator::SheetCell { sheet, row, col: 0 }` and `.odp` uses `Locator::Slide`, both already consumed by the store, snippet engine, and preview (SPEC-0014 §4.18 already tones `ods`/`odp`). No `Locator` variant, schema, or UI badge change.
 
 ## Context and goal
@@ -27,9 +27,9 @@ only described:
 
 - Appendix A of SPEC-0008 says so: "`ods` and `odp` are out of v1 scope for the
   same reason (structure-aware ODF parsers are not selected yet). Adding them is
-  an additive spec change." (`docs/specs/SPEC-0008-document-extraction.md:943`).
+  an additive spec change." (`docs/specs/SPEC-0008-document-extraction.md:948`).
 - `classify_extension("ods")` returning `None` is an asserted regression test
-  (`crates/seeky-core/src/extraction.rs:1912`), and `SUPPORTED_EXTENSIONS` has no
+  (`crates/seeky-core/src/extraction.rs:1922`), and `SUPPORTED_EXTENSIONS` has no
   `ods`/`odp` entry, so the indexer never enqueues those files
   (SPEC-0007-R40; `docs/user/getting-started.md:125`).
 - `DocumentFormat` has no `Ods`/`Odp` variant, and `SheetExtractor` covers only
@@ -178,14 +178,14 @@ green.
 
 ### Spec and ADR impact
 
-- `docs/specs/SPEC-0008-document-extraction.md` (proposed v0.20; version
-  assigned at merge order, D5): Appendix A adds `ods` -> `Ods` and
-  `odp` -> `Odp` as `Document`; Appendix B adds the two rows; §2 and §5.2 add
-  the formats and their block rules; §5.1 step 2 names the ODF mimetype values
-  and the bounded root probe; R2 and R4 extend their format lists to ODS/ODP;
-  Q5 records that the ODF subset parser now covers spreadsheets and
+- `docs/specs/SPEC-0008-document-extraction.md` (v0.21; v0.19 was MHTML and
+  v0.20 was ADR-0087 encoding detection, D5): Appendix A adds `ods` -> `Ods` and
+  `odp` -> `Odp` as `Document`; Appendix B adds the two rows; §2, §4.1, and §5.2
+  add the formats and their block rules; §5.1 step 2 names the ODF mimetype
+  values and the bounded root probe; R2 and R4 extend their format lists to
+  ODS/ODP; Q5 records that the ODF subset parser now covers spreadsheets and
   presentations, still with no new dependency. `docs/specs/README.md` index row
-  follows in the same commit (shared file: propose it in the PR, AGENTS.md §4.6).
+  follows in the same commit.
 - **No ADR.** The change adds two supported document formats; it adds no new
   dependency, default, budget, rule, or architectural boundary. The extractor
   seam already exists, and the closest precedent is SPEC-0008 v0.6, which added
@@ -199,7 +199,7 @@ green.
 
 ### Wave 1 — Spec amendment and core format plumbing
 
-- [ ] S1.1 Amend `docs/specs/SPEC-0008-document-extraction.md` per the "Spec and ADR impact" section (Appendix A/B, §2, §5.1–§5.2, R2, R4, Q5, changelog, header status) and the `docs/specs/README.md` index row; get the amendment accepted (ADR-0029). Reconcile the version with `2026-12-08-mhtml-extraction` at merge order (D5).
+- [ ] S1.1 Amend `docs/specs/SPEC-0008-document-extraction.md` to v0.21 per the "Spec and ADR impact" section (Appendix A/B, §2, §4.1, §5.1–§5.2, R2, R4, Q5, changelog, header status) and update `docs/specs/README.md`.
 - [ ] S1.2 Add `DocumentFormat::Ods` and `DocumentFormat::Odp` in `crates/seeky-core/src/extraction.rs`: variants, `label()` (`"ods"`, `"odp"`), `is_archive_container()` membership, and the office arm of `ExtractLimits::for_format` (134_217_728 bytes, 512 MiB memory). Add no Appendix A entry yet.
 - [ ] S1.3 Teach `crates/seeky-extract/src/detect.rs` the ODF subtypes: map the two `mimetype` values, add the bounded `content.xml` root probe for a missing `mimetype`, add `Ods`/`Odp` to `requires_signature`, and keep `Odt` detection for `<office:text>`.
 
@@ -222,16 +222,17 @@ green.
 
 ### Wave 4 — Classification, goldens, fuzzing, wiring, and docs
 
-- [ ] S4.1 Add `ods` and `odp` to `SUPPORTED_EXTENSIONS` (Appendix A, `FileClass::Document`), replace the `classify_extension("ods") == None` assertion with the positive mapping, add the classification/limit tests, update the `// formats:` line and `FORMATS` array of `fuzz/fuzz_targets/sheets.rs` (`Ods`) and `office.rs` (`Odp`), and add one valid seed per new format.
+- [ ] S4.1 Add `ods` and `odp` to `SUPPORTED_EXTENSIONS` (Appendix A, `FileClass::Document`), replace the `classify_extension("ods") == None` assertion with the positive mapping, add the classification/limit tests, update the `// formats:` line and `FORMATS` array of `fuzz/fuzz_targets/sheets.rs` (`Ods`) and `office.rs` (`Odp`), add one valid seed per new format, and add `budget.ods`/`deck.odp` fixtures to `crates/seeky-engine/tests/extraction_wiring.rs` (D7) so `assert_fixture_table_covers_appendix_a` stays green.
 - [ ] S4.2 Add `ods_golden` and `odp_golden` to `crates/seeky-extract/tests/format_goldens.rs` (inline ZIP fixtures, like `odt_golden`) and extend `crates/seeky-extract/tests/malformed_inputs.rs` with `Ods`/`Odp` in the broken-container loop and a wrong-root case.
-- [ ] S4.3 Add `.ods`/`.odp` markers to `crates/seeky-engine/tests/extraction_wiring.rs`, move `ods`/`odp` out of "Not supported" in `docs/user/getting-started.md` and `docs/user/pt/getting-started.md`, update the Folders labels in `apps/desktop/src/i18n/locales/{en,pt}.json` (`spreadsheets` -> `XLSX / XLS / ODS / CSV`, `presentations` -> `PPTX / ODP`), and propose the `CHANGELOG.md` entry in the PR body.
+- [ ] S4.3 Add end-to-end ODS/ODP search and locator assertions to `crates/seeky-engine/tests/extraction_wiring.rs`, move `ods`/`odp` out of "Not supported" in `docs/user/getting-started.md` and `docs/user/pt/getting-started.md`, update the Folders labels in `apps/desktop/src/i18n/locales/{en,pt}.json` (`spreadsheets` -> `XLSX / XLS / ODS / CSV`, `presentations` -> `PPTX / ODP`), add the `CHANGELOG.md` entry, verify `docs/specs/README.md`, and close the plan (`Status: done`).
 
 **Acceptance:** `.ods` and `.odp` classify as office documents with the 128 MiB cap; the registry coverage and fuzz-family tests pass with both new formats; goldens assert block kinds, spans, and locators; engine wiring proves discovery, indexing, and search for both; `npm run i18n:check`, `npm run format:check`, and the full §5 suite are green; the user docs list both formats in both languages.
 **Tests:** core `ods_and_odp_classify_as_office_documents`, `ods_and_odp_share_the_office_size_cap`; goldens `format_goldens::ods_golden`, `format_goldens::odp_golden`; `malformed_inputs::broken_zip_container_is_a_hard_typed_error` (extended), `malformed_inputs::odf_wrong_root_is_malformed`; `extraction_wiring` `.ods`/`.odp` cases; `every_supported_format_has_an_extractor`; `fuzz_targets_cover_every_format_family`; `committed_seeds_produce_typed_outcomes`.
 
 ## Affected files and modules
 
-- `docs/specs/SPEC-0008-document-extraction.md` (v0.20 amendment)
+- `docs/specs/SPEC-0008-document-extraction.md` (v0.21 amendment)
+- `docs/specs/README.md` (SPEC-0008 v0.21 index row)
 - `crates/seeky-core/src/extraction.rs` (enum, labels, archive flag, limits, Appendix A, tests)
 - `crates/seeky-extract/src/formats/odf.rs` (new: ODS + ODP parsers)
 - `crates/seeky-extract/src/formats/mod.rs` (module registration)
@@ -239,10 +240,10 @@ green.
 - `crates/seeky-extract/src/detect.rs` (ODF mimetype/root detection)
 - `crates/seeky-extract/fuzz/fuzz_targets/{office.rs,sheets.rs}` and `fuzz/corpus/{office,sheets}/` (formats + seeds)
 - `crates/seeky-extract/tests/{format_goldens.rs,malformed_inputs.rs}`
-- `crates/seeky-engine/tests/extraction_wiring.rs`
+- `crates/seeky-engine/tests/extraction_wiring.rs` and `crates/seeky-engine/tests/fixtures/formats/{budget.ods,deck.odp}`
 - `docs/user/getting-started.md`, `docs/user/pt/getting-started.md`
 - `apps/desktop/src/i18n/locales/{en,pt}.json`
-- Shared files proposed in the PR description on merge (AGENTS.md §4.6): `CHANGELOG.md`, `docs/specs/README.md`, and `docs/plans/maintainer-queue.md` only if a hard stop appears.
+- `CHANGELOG.md` (Unreleased entry)
 
 **Public contracts (AGENTS.md §4.2):**
 - `DocumentFormat` gains two variants and two serde labels (`ods`, `odp`) — additive; `SUPPORTED_EXTENSIONS` gains two `Document` entries.
@@ -297,12 +298,12 @@ No item needs the maintainer queue: the work needs no license decision, no new d
 - Chosen: (A), because changing only the new format would leave two presentations with different typed reasons for the same situation; the R8/PPTX gap is recorded in Q1 and D6 for a follow-up that fixes both.
 - Revert: implement `ImageOnly` in both extractors under a new plan that amends SPEC-0008's Appendix B notes.
 
-### D5 — SPEC-0008 version is assigned at merge order (2026-12-08)
+### D5 — SPEC-0008 version is assigned at merge order -> v0.21 (2026-12-08)
 
-- By: plan author
-- Options: (A) claim v0.20 now; (B) assign the next free version when the plan merges.
-- Chosen: (B), because `2026-12-08-mhtml-extraction` proposes v0.19 for the same Appendix A/B section; whichever PR merges second rebases to the next number and updates the header, changelog, and index row in the same commit (AGENTS.md §4.6).
-- Revert: none; the version line is corrected in the rebase.
+- By: plan author (updated by antigravity during rebase audit)
+- Options: (A) claim v0.20 now; (B) assign the next free version after rebasing onto `origin/main`.
+- Chosen: (B) -> **v0.21**, because `2026-12-08-mhtml-extraction` took v0.19 and `2026-12-08-text-encoding-detection-and-backfill` (ADR-0087) took v0.20 on `origin/main`.
+- Revert: none; the version line is corrected in any future rebase.
 
 ### D6 — Hidden sheets/slides are indexed but not marked (2026-12-08)
 
@@ -311,6 +312,14 @@ No item needs the maintainer queue: the work needs no license decision, no new d
 - Chosen: (A), because §5.2 already states hidden content is indexed and the marker is a pre-existing gap in both OOXML extractors; adding it only to the new formats would make Appendix B false for the old ones. A follow-up can add the marker to all four.
 - Revert: add the marker to XLSX/PPTX/ODS/ODP together and amend §5.2.
 
+### D7 — Add engine wiring fixtures in S4.1 alongside `SUPPORTED_EXTENSIONS` (2026-12-08)
+
+- By: antigravity
+- Options: (A) add `ods`/`odp` to `SUPPORTED_EXTENSIONS` in S4.1 and defer `extraction_wiring.rs` fixtures to S4.3; (B) add the `budget.ods`/`deck.odp` fixture table entries in S4.1 so `assert_fixture_table_covers_appendix_a` stays green on every commit, and add dedicated locator assertions in S4.3.
+- Chosen: (B), because `crates/seeky-engine/tests/extraction_wiring.rs:265` fails `cargo test --workspace` whenever `supported_formats()` contains a `Document` format without a fixture entry, and AGENTS.md §9 requires every commit to be green.
+- Revert: none; additive test organization only.
+
 ## Log
 
 - 2026-12-08 — plan author — draft plan written at `docs/plans/2026-12-08-ods-and-odp-extraction/plan.md`.
+- 2026-12-08 — antigravity — rebased onto `origin/main` (`0a66d3e7`), audited all paths/line numbers/spec versions (bumped SPEC-0008 target from v0.20 to v0.21 after v0.19 MHTML and v0.20 ADR-0087; updated `:948` and `:1922`; recorded D7 for `extraction_wiring` green-commit invariant), approved (`maintainer, 2026-12-08`), and moved status to `in progress`.
