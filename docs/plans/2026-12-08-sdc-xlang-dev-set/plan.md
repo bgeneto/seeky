@@ -211,6 +211,7 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 - `bench/qrels/sdc/reviews/sdc-xlang-dev-v1.*`: new.
 - `docs/benchmarks/results/<date>-sdc-xlang-dev-baseline/`: new.
 - `tools/pool-drafter/pool_drafter/client.py`, `cli.py`, and `tests/test_client.py`: the opt-in `review --disable-reasoning` flag (D8).
+- `tools/pool-drafter/pool_drafter/review.py`, `adjudicate.py`, `cli.py`, and their tests: the opt-in `--rubric-note` (D9).
 - No crate, engine, settings, or public contract changes. The `seeky-bench` CLI is used as it is.
 - Shared files (`CHANGELOG.md`) are proposed in the PR description.
 
@@ -234,6 +235,19 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 | Q2 | Remove the `excluded_queries` once a later set supersedes them? | Keep them; drop them | Keep, as `sdc-v3` does | none |
 
 ## Decisions
+
+### D9 — Keep D4 through the review and adjudication with a rubric note (2026-12-08)
+
+- By: maintainer (bgeneto) kept D4; the mechanics are by claude-opus-5-5.
+- Model B's review graded "fact present, anchor city missing" 2 (prompt v1 has only the SPEC-0004 rubric), and D4 makes it 1. Applied as is, the same case would be 1 or 2 depending on the drafter: 62 of Claude's 1s were raised to 2, and 146 of model A's 2s on documents without the city were accepted. The maintainer kept D4.
+- `pool_drafter review` and `adjudicate` get an opt-in `--rubric-note <file>`. Its lines go into the request as `set_rubric`. Without the flag nothing changes. The note is `rubric-d4.txt` in this folder. It states D4 and leaves the court-venue-only city (21 of model B's 3→1 changes) to the judge.
+- The review pool splits by drafter, because `adjudicate` refuses a pool its adjudicator's family drafted any record of:
+  - **Claude's 7,938 records:** model B's existing review stands. Its 131 changed grades go to model A, adjudicating with the note.
+  - **Model A's 810 records:** model B reviews them again with the note. This replaces their part of the first review, which ran without D4, so the 146 become ordinary disputes, not overrides of verified records. Claude adjudicates the changed grades with the note.
+- Rejected:
+  - Overriding the 146 verified records after review: `apply-adjudication` refuses non-draft records, rightly.
+  - Changing D4 to 2: about 480 of Claude's 1s would rise, and documents of the wrong city would count as useful answers to a city-anchored query.
+- Revert: drop the note and the split; apply the first review as it is.
 
 ### D8 — Model B reviews through another alias, with reasoning off (2026-12-08)
 
@@ -331,3 +345,4 @@ Each drafting step writes into the quarantined `bench/qrels/sdc/drafts/sdc-xlang
 - 2026-12-08 — claude-opus-5-5 — S2.2: D7 grades the 4,368 pooled out-of-language pairs 0 in the drafter's records (`draft_records.py --pool-run`; 7,938 drafter document judgments). Model A (`qwen4-35b-a3b`, two workers: four were slower on the maintainer's server) drafted the 810 target-language pairs, complete with 0 failures: grades 0/1/2/3 = 34/416/306/54. Of its 2/3 grades, 284 are on documents without the anchor city, which S3 will dispute under D4. D4 amended: same-city documents without the fact are 1.
 - 2026-12-08 — claude-opus-5-5 — S3.1 started: D8 (alias `mistral-vibe/deepseek-v4-1-flash-1017`, `--disable-reasoning`, the new opt-in flag in `pool_drafter`); review pool assembled; 5-query trial 4 accept / 1 fix_grades in 157 s.
 - 2026-12-08 — claude-opus-5-5 — S3.1: model B (`mistral-vibe/deepseek-v4-1-flash-1017`, `--disable-reasoning`, two workers) reviewed all 156 queries in about 90 minutes. Two queries failed the reply schema three times and passed on a rerun. 66 accept / 90 fix_grades. 131 of Claude's and 222 of model A's document grades changed. The fact-without-city grade (D4: 1, model B: 2) is open for S3.2.
+- 2026-12-08 — claude-opus-5-5 — D9: the maintainer kept D4. `--rubric-note` added to `pool_drafter review` and `adjudicate`; `rubric-d4.txt` states D4. The review pool is split by drafter: model A's records are reviewed again with the note, and Claude's records go to model A's adjudication with the note.

@@ -153,10 +153,30 @@ def _review_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-tokens", type=int, default=8192)
     parser.add_argument("--timeout", type=float, default=300.0)
     parser.add_argument(
+        "--rubric-note",
+        type=Path,
+        help="text file whose non-empty lines are sent as set_rubric: a set-specific reading of the "
+        "SPEC-0004 rubric that a plan decision fixed; by default nothing is sent",
+    )
+    parser.add_argument(
         "--disable-reasoning",
         action="store_true",
         help='send reasoning_effort "none"; by default no reasoning parameter is sent and the endpoint reasons as it would',
     )
+
+
+def _rubric_note(path: Path | None) -> tuple[str, ...]:
+    """The --rubric-note lines, or nothing; an empty or unreadable note is an error."""
+
+    if path is None:
+        return ()
+    try:
+        lines = tuple(line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+    except OSError as exc:
+        raise ReviewError(f"cannot read --rubric-note {path}: {exc}") from exc
+    if not lines:
+        raise ReviewError(f"--rubric-note {path} is empty")
+    return lines
 
 
 def _review(args) -> int:
@@ -205,6 +225,7 @@ def _review(args) -> int:
             base_set_id=base_set_id,
             split=args.split,
             limits=limits,
+            rubric_note=_rubric_note(args.rubric_note),
         )
         for query in plan.queries
     ]
@@ -267,6 +288,12 @@ def _adjudication_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--passage-chars", type=int, default=1200, help="per-passage text sent to the adjudicator")
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--timeout", type=float, default=300.0)
+    parser.add_argument(
+        "--rubric-note",
+        type=Path,
+        help="text file whose non-empty lines are sent as set_rubric: a set-specific reading of the "
+        "SPEC-0004 rubric that a plan decision fixed; by default nothing is sent",
+    )
     parser.add_argument(
         "--no-json-mode",
         dest="json_mode",
@@ -346,6 +373,7 @@ def _adjudicate(args) -> int:
             base_set_id=base_set_id,
             split=args.split,
             limits=limits,
+            rubric_note=_rubric_note(args.rubric_note),
         )
         for dispute in plan.disputes
     ]
@@ -382,6 +410,7 @@ def _adjudicate(args) -> int:
                 split=args.split,
                 limits=limits,
                 include_filename=True,
+                rubric_note=_rubric_note(args.rubric_note),
             )
             for dispute in plan.disputes
             if (dispute.query_id, dispute.document_id) in wanted
@@ -453,6 +482,7 @@ def _adjudicate(args) -> int:
                     split=args.split,
                     limits=limits,
                     require_evidence=True,
+                    rubric_note=_rubric_note(args.rubric_note),
                 )
                 for dispute in plan.disputes
                 if (dispute.query_id, dispute.document_id) in wanted_set

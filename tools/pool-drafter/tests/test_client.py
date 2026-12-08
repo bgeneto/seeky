@@ -110,6 +110,21 @@ class FatalStatusTests(unittest.TestCase):
         self.assertFalse(parser.parse_args(required).disable_reasoning)
         self.assertTrue(parser.parse_args(required + ["--disable-reasoning"]).disable_reasoning)
 
+    def test_rubric_note_reads_lines_and_refuses_an_empty_file(self):
+        import tempfile
+
+        from pool_drafter import cli
+        from pool_drafter.review import ReviewError
+
+        self.assertEqual(cli._rubric_note(None), ())
+        with tempfile.TemporaryDirectory() as root:
+            note = Path(root) / "note.txt"
+            note.write_text("first rule\n\n  second rule  \n", encoding="utf-8")
+            self.assertEqual(cli._rubric_note(note), ("first rule", "second rule"))
+            note.write_text("\n \n", encoding="utf-8")
+            with self.assertRaises(ReviewError):
+                cli._rubric_note(note)
+
     def test_json_mode_off_sends_no_response_format(self):
         # vLLM's xgrammar can fail to advance its FSM on Qwen replies; without
         # response_format the server applies no grammar at all.

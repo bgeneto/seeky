@@ -364,6 +364,7 @@ def build_evidence(
     base_set_id: str,
     split: str,
     limits: ReviewLimits,
+    rubric_note: tuple[str, ...] = (),
 ) -> QueryEvidence:
     """One self-contained request for one query (deterministic and bounded)."""
 
@@ -409,6 +410,9 @@ def build_evidence(
         payload_documents.append(entry)
     payload = {
         "scope": _scope_note(),
+        # A set-specific reading of the rubric (for example a maintainer
+        # decision on how a facet of every query is graded); only with --rubric-note.
+        **({"set_rubric": list(rubric_note)} if rubric_note else {}),
         "prompt_version": PROMPT_VERSION,
         "judgment_set": {"id": set_id, "base_set_id": base_set_id, "split": split},
         "query": {

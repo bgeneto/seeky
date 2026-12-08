@@ -556,6 +556,7 @@ def build_evidence(
     limits: ReviewLimits,
     include_filename: bool = False,
     require_evidence: bool = False,
+    rubric_note: tuple[str, ...] = (),
 ) -> DisputeEvidence:
     """One self-contained request for one disputed pair (deterministic and bounded)."""
 
@@ -573,6 +574,7 @@ def build_evidence(
         }
     payload = {
         "scope": _scope_note(),
+        **({"set_rubric": list(rubric_note)} if rubric_note else {}),
         "prompt_version": PROMPT_VERSION,
         "judgment_set": {"id": set_id, "base_set_id": base_set_id, "split": split},
         "dispute": {"kind": dispute.kind, "query_id": dispute.query_id, "document_id": dispute.document_id},

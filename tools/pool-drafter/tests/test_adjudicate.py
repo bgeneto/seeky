@@ -365,6 +365,17 @@ class PromptTests(AdjudicationFixture):
         self.assertIn("SPEC-0004", self.prompt.text)
         self.assertIn("unjudgeable", self.prompt.text)
 
+    def test_rubric_note_is_sent_only_when_given(self):
+        self.assertNotIn("set_rubric", json.loads(self.evidence("q3", "doc-a").message))
+        dispute = next(item for item in self.plan().disputes
+                       if item.query_id == "q3" and item.document_id == "doc-a")
+        noted = build_evidence(
+            dispute=dispute, query=QUERIES["q3"], document=self.documents["doc-a"],
+            passage_rows=[], set_id="sdc-v2", base_set_id="sdc-v1", split="dev",
+            limits=ReviewLimits(), rubric_note=("A fact without the city is 1.",),
+        )
+        self.assertEqual(json.loads(noted.message)["set_rubric"], ["A fact without the city is 1."])
+
     def test_changed_grade_prompt_carries_both_grades_and_the_review_evidence(self):
         # SPEC-0004 §5.5: the adjudicator decides between the draft and the review.
         payload = json.loads(self.evidence("q3", "doc-a").message)
