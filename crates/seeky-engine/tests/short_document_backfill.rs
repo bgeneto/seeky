@@ -233,17 +233,20 @@ fn short_document_backfill_reindexes_previously_empty_files_once() {
     store.shutdown().unwrap();
 
     // Control: the same old install whose key is already set stays as it was,
-    // so the backfill, not the startup reconcile, does the work.
+    // so the backfill, not the startup reconcile, does the work. The control
+    // watches `note.txt`: plain text is still at recipe version 1, so the
+    // ADR-0091 recipe sweep leaves its unstamped row alone, whereas it
+    // legitimately re-extracts the unstamped `deck.pptx` (pptx is at 2).
     let control_dir = TestDir::new("short-doc-backfill-control").unwrap();
     let (_root, control_root) = seed_old_install(&control_dir, true);
     let engine = lexical_engine(&control_dir, Arc::new(NoopEvents)).unwrap();
     assert!(wait_idle(&engine));
-    assert!(!finds(&engine, "zephyrquill", "deck.pptx"));
+    assert!(!finds(&engine, "brindlewick", "note.txt"));
     engine.shutdown().unwrap();
     let store = open_store(&config(&control_dir).data_dir);
-    let deck = fast_job(&store, &control_root, "deck.pptx");
-    assert_eq!(deck.state, JobState::Skipped);
-    assert_eq!(deck.trigger, JobTrigger::BulkScan);
+    let note = fast_job(&store, &control_root, "note.txt");
+    assert_eq!(note.state, JobState::Skipped);
+    assert_eq!(note.trigger, JobTrigger::BulkScan);
     store.shutdown().unwrap();
 }
 
