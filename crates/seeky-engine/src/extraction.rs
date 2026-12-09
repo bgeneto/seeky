@@ -27,9 +27,10 @@
 //!   bytes may never exceed the cap, so a parser that returns a giant document is
 //!   stopped even where no resident gauge exists.
 //! - **Panic.** `catch_unwind` on the supervised thread maps any panic to
-//!   `PanicContained`. This is effective while the profile unwinds: the release
-//!   profile sets `panic = "abort"` (SPEC-0001-R8), where a panic aborts the
-//!   process instead, and that is the second half of the Q2 evidence.
+//!   `PanicContained`. This needs an unwinding profile, and release builds
+//!   unwind too: ADR-0032 moved the release profile to `panic = "unwind"`
+//!   (SPEC-0001-R8) for exactly this isolation, so a parser panic skips one
+//!   file in the shipped app as it does in tests.
 //!
 //! # The extraction the pipeline runs
 //!
