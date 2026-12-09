@@ -294,7 +294,15 @@ impl FileLaneExecutor {
         path: &Path,
         metadata: &std::fs::Metadata,
     ) -> Result<(), seeky_store::StoreError> {
-        let file = file_record_of(&job.root_id, &crate::indexer::file_row(path, metadata));
+        let mut row = crate::indexer::file_row(path, metadata);
+        // SPEC-0007-R62: a skip row carries its format's recipe, so a later
+        // bump retries it once and an unchanged recipe does not.
+        row.extract_recipe = crate::indexer::format_of(path).and_then(|format| {
+            self.extraction
+                .recipe_version(format)
+                .map(|version| seeky_core::ExtractRecipe { format, version })
+        });
+        let file = file_record_of(&job.root_id, &row);
         self.store
             .writer()
             .submit(WriteCommand::CommitFileWithCoverage {
@@ -317,7 +325,7 @@ impl FileLaneExecutor {
             return JobExecution::interrupted();
         }
         maybe_abort("fast-commit");
-        let (root_path, path, committed_sig, coverage, lossy_replacements) = {
+        let (root_path, path, committed_sig, coverage, lossy_replacements, stored_recipe) = {
             let Ok(snapshot) = self.store.read() else {
                 return JobExecution::uncommitted(JobOutcome::Skipped {
                     reason: JobErrorKind::Vanished,
@@ -335,7 +343,7 @@ impl FileLaneExecutor {
                 }
             }
             let sig = snapshot.document_signature(&path).ok().flatten();
-            let (coverage, lossy) = snapshot
+            let (coverage, lossy, recipe) = snapshot
                 .file_id_by_rel_path(&job.root_id, job.rel_path.as_str())
                 .ok()
                 .flatten()
@@ -346,10 +354,11 @@ impl FileLaneExecutor {
                         .ok()
                         .flatten()
                         .unwrap_or(0);
-                    (coverage, lossy)
+                    let recipe = snapshot.file_extract_recipe(file).ok().flatten();
+                    (coverage, lossy, recipe)
                 })
-                .unwrap_or((None, 0));
-            (root_path, path, sig, coverage, lossy)
+                .unwrap_or((None, 0, None));
+            (root_path, path, sig, coverage, lossy, recipe)
         };
         let metadata = match crate::indexer::local_metadata(&root_path, &path) {
             Ok(metadata) if metadata.is_file() => metadata,
@@ -377,6 +386,18 @@ impl FileLaneExecutor {
         };
         let observed = FileSignature::from_metadata(&metadata);
         let same_version = matches!(committed_sig, Some(committed) if committed == observed);
+        // SPEC-0007-R62, ADR-0091: a stored stamp older than the build's recipe
+        // for its format makes an unchanged file stale. A legacy row (no stamp)
+        // is version 1 of its extension's format.
+        let recipe_stale = same_version && {
+            let format = stored_recipe
+                .map(|recipe| recipe.format)
+                .or_else(|| crate::indexer::format_of(&path));
+            let stored_version = stored_recipe.map_or(1, |recipe| recipe.version);
+            format
+                .and_then(|format| self.extraction.recipe_version(format))
+                .is_some_and(|current| current > stored_version)
+        };
         // The committed signature is the replay guard: nothing to write, and the
         // scheduler records the completion (SPEC-0007-R10, §5.2). A partial
         // coverage row (ADR-0058) or a non-zero `lossy_replacements` count
@@ -385,6 +406,7 @@ impl FileLaneExecutor {
         if same_version
             && coverage.as_ref().is_none_or(|coverage| coverage.complete)
             && lossy_replacements == 0
+            && !recipe_stale
         {
             return JobExecution::uncommitted(JobOutcome::Done {
                 passages: 0,
@@ -395,7 +417,10 @@ impl FileLaneExecutor {
         let mut limits = ExtractLimits::for_format(
             crate::indexer::format_of(&path).unwrap_or(seeky_core::DocumentFormat::PlainText),
         );
+        // A stale partial file restarts at offset 0, so one file's passages
+        // never mix two recipes (SPEC-0007-R62).
         if same_version
+            && !recipe_stale
             && let Some(coverage) = coverage.as_ref().filter(|coverage| !coverage.complete)
         {
             limits.start_char = coverage.next_char.unwrap_or(0);
@@ -1621,7 +1646,7 @@ pub fn file_record_of(root_id: &str, prepared: &crate::indexer::PreparedFile) ->
         language: prepared.language.clone(),
         doc_context: prepared.doc_context.clone(),
         lossy_replacements: prepared.lossy_replacements,
-        extract_recipe: None,
+        extract_recipe: prepared.extract_recipe,
         content: prepared.content.clone(),
     }
 }
@@ -1958,6 +1983,325 @@ mod tests {
         assert!(!budget_semantic_misses(&mut second));
         assert!(first.iter().all(|index| !second.contains(index)));
         assert_eq!(second, vec![4_000]);
+    }
+
+    /// The text a newer recipe extracts: long enough to chunk on a build
+    /// without the ADR-0090 short-document floor.
+    const REEXTRACTED: &str = "Quarterly Revenue grows every quarter across every region, and the         finance team reports the figures in the board memo that this test re-extracts with the         newer recipe of its format.";
+
+    /// A fake extractor at one recipe version that records each pass's
+    /// start offset and returns `text` (or a malformed-input error).
+    struct RecipeExtraction {
+        version: u32,
+        text: &'static str,
+        malformed: bool,
+        starts: Arc<std::sync::Mutex<Vec<u64>>>,
+    }
+
+    impl RecipeExtraction {
+        fn new(version: u32, text: &'static str) -> Self {
+            Self {
+                version,
+                text,
+                malformed: false,
+                starts: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    impl ExtractionService for RecipeExtraction {
+        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
+            Some(self.version)
+        }
+
+        fn extract(
+            &self,
+            _input: &seeky_core::ExtractInput<'_>,
+            limits: &seeky_core::ExtractLimits,
+            _cancel: &seeky_core::CancelToken,
+        ) -> Result<seeky_core::ExtractedDocument, seeky_core::ExtractError> {
+            self.starts.lock().unwrap().push(limits.start_char);
+            if self.malformed {
+                return Err(seeky_core::ExtractError::Malformed {
+                    format: seeky_core::DocumentFormat::PlainText,
+                    stage: seeky_core::ParseStage::Parse,
+                });
+            }
+            let chars = u32::try_from(self.text.chars().count()).unwrap_or(u32::MAX);
+            let mut document =
+                seeky_core::ExtractedDocument::empty(seeky_core::DocumentFormat::PlainText);
+            document.text = self.text.to_string();
+            if chars > 0 {
+                document.blocks = vec![seeky_core::Block {
+                    kind: seeky_core::BlockKind::Paragraph,
+                    span: seeky_core::TextSpan::new(0, chars),
+                    locator: None,
+                    language: None,
+                }];
+            }
+            Ok(document)
+        }
+    }
+
+    /// A store with one root over a fresh directory.
+    fn recipe_store(name: &str) -> (PathBuf, Store, String) {
+        let dir = std::env::temp_dir().join(format!(
+            "seeky-recipe-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.join("data")),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .unwrap();
+        let corpus = dir.join("corpus");
+        std::fs::create_dir_all(&corpus).unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: corpus.to_string_lossy().to_string(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        let root = store.read().unwrap().list_roots().unwrap()[0].id.clone();
+        (dir, store, root)
+    }
+
+    /// Commit `old.txt` as an earlier pass left it: its real signature, one
+    /// passage, `coverage`, and the stamp `stored` (`None`: a legacy row).
+    fn commit_indexed(
+        store: &Store,
+        root: &str,
+        dir: &Path,
+        stored: Option<u32>,
+        coverage: Coverage,
+    ) -> PathBuf {
+        let path = dir.join("corpus").join("old.txt");
+        std::fs::write(&path, "QuarterlyRevenue grows every quarter\n").unwrap();
+        let metadata = std::fs::metadata(&path).unwrap();
+        let mut prepared = crate::indexer::file_row(&path, &metadata);
+        prepared.content = "QuarterlyRevenue grows every quarter".to_string();
+        prepared.extract_recipe = stored.map(|version| seeky_core::ExtractRecipe {
+            format: seeky_core::DocumentFormat::PlainText,
+            version,
+        });
+        store
+            .writer()
+            .submit(WriteCommand::CommitFileWithCoverage {
+                file: file_record_of(root, &prepared),
+                passages: vec![seeky_store::PassageRecord {
+                    ordinal: 0,
+                    text: "QuarterlyRevenue grows every quarter".to_string(),
+                    page: None,
+                    start: 0,
+                    end: 36,
+                    token_len: None,
+                    locator: None,
+                    heading_path: None,
+                }],
+                coverage,
+                pending_job: None,
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        path
+    }
+
+    fn recipe_executor(store: &Store, extraction: Arc<dyn ExtractionService>) -> FileLaneExecutor {
+        let control = Control::new();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        FileLaneExecutor::new(
+            store.clone(),
+            Arc::new(|| None),
+            governor,
+            Arc::new(IndexMetrics::default()),
+            extraction,
+            true,
+            None,
+            control,
+            None,
+        )
+    }
+
+    /// Enqueue a real pending fast job for `rel_path`, as the scheduler would.
+    fn recipe_job(store: &Store, root: &str, rel_path: &str) -> IndexJob {
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+                root_id: root.to_string(),
+                rel_path: seeky_core::RelPath(rel_path.into()),
+                lane: Lane::Fast,
+                generation: GenerationId(0),
+                priority: seeky_core::BAND_RECONCILE,
+                trigger: seeky_core::JobTrigger::Reconcile,
+                enqueued_at_ms: 0,
+            }]))
+            .unwrap()
+            .wait()
+            .unwrap();
+        store
+            .read()
+            .unwrap()
+            .job_row(root, rel_path, Lane::Fast, GenerationId(0))
+            .unwrap()
+            .unwrap()
+    }
+
+    fn stored_state(store: &Store, root: &str, rel: &str) -> (Vec<String>, Option<u32>) {
+        let snapshot = store.read().unwrap();
+        let file = snapshot.file_id_by_rel_path(root, rel).unwrap().unwrap();
+        let texts = snapshot
+            .passages_for_file(file)
+            .unwrap()
+            .into_iter()
+            .map(|passage| passage.text)
+            .collect();
+        let version = snapshot
+            .file_extract_recipe(file)
+            .unwrap()
+            .map(|recipe| recipe.version);
+        (texts, version)
+    }
+
+    // SPEC-0007-R62: an unchanged file stamped below the build's recipe is
+    // re-extracted and restamped; a legacy row counts as version 1.
+    #[test]
+    fn stale_recipe_bypasses_the_unchanged_signature_guard() {
+        for stored in [Some(1), None] {
+            let (dir, store, root) = recipe_store("stale");
+            commit_indexed(&store, &root, &dir, stored, Coverage::complete());
+            let fake = Arc::new(RecipeExtraction::new(2, REEXTRACTED));
+            let executor = recipe_executor(&store, fake.clone());
+            let execution = executor.fast(&recipe_job(&store, &root, "old.txt"));
+            assert!(
+                matches!(execution.outcome, JobOutcome::Done { passages: 1, .. }),
+                "{stored:?}: {:?}",
+                execution.outcome
+            );
+            assert_eq!(fake.starts.lock().unwrap().len(), 1, "{stored:?}");
+            let (texts, version) = stored_state(&store, &root, "old.txt");
+            assert_eq!(texts, vec![REEXTRACTED]);
+            assert_eq!(version, Some(2));
+            let _ = store.shutdown();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    // SPEC-0007-R10, SPEC-0007-R62: a current stamp, or a legacy row while the
+    // recipe is still 1, keeps the replay guard: nothing is extracted.
+    #[test]
+    fn current_recipe_keeps_the_replay_guard() {
+        for (stored, current) in [(Some(2), 2), (None, 1), (Some(3), 2)] {
+            let (dir, store, root) = recipe_store("current");
+            commit_indexed(&store, &root, &dir, stored, Coverage::complete());
+            let fake = Arc::new(RecipeExtraction::new(current, "never read"));
+            let executor = recipe_executor(&store, fake.clone());
+            let execution = executor.fast(&recipe_job(&store, &root, "old.txt"));
+            assert!(matches!(
+                execution.outcome,
+                JobOutcome::Done { passages: 0, .. }
+            ));
+            assert!(
+                fake.starts.lock().unwrap().is_empty(),
+                "{stored:?} at {current}"
+            );
+            let _ = store.shutdown();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    // SPEC-0007-R62: a partial file under a stale recipe restarts at 0; under
+    // the current recipe it resumes at its stored offset (ADR-0058).
+    #[test]
+    fn stale_recipe_partial_file_restarts_from_the_beginning() {
+        for (stored, expected_start) in [(1, 0), (2, 20)] {
+            let (dir, store, root) = recipe_store("partial");
+            let mut coverage = Coverage::partial(seeky_core::PartialReason::CharBudget);
+            coverage.chars_indexed = 20;
+            coverage.next_char = Some(20);
+            commit_indexed(&store, &root, &dir, Some(stored), coverage);
+            let fake = Arc::new(RecipeExtraction::new(2, REEXTRACTED));
+            let executor = recipe_executor(&store, fake.clone());
+            let _ = executor.fast(&recipe_job(&store, &root, "old.txt"));
+            assert_eq!(
+                *fake.starts.lock().unwrap(),
+                vec![expected_start],
+                "stamp {stored}"
+            );
+            let _ = store.shutdown();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    // SPEC-0007-R62: a new file skipped as `Empty` keeps a row stamped with its
+    // format's current recipe.
+    #[test]
+    fn skip_row_is_stamped_with_its_format_recipe() {
+        let (dir, store, root) = recipe_store("skip");
+        std::fs::write(dir.join("corpus").join("blank.txt"), "- • …\n").unwrap();
+        let fake = Arc::new(RecipeExtraction::new(4, "- • …"));
+        let executor = recipe_executor(&store, fake);
+        let execution = executor.fast(&recipe_job(&store, &root, "blank.txt"));
+        assert!(matches!(
+            execution.outcome,
+            JobOutcome::Skipped {
+                reason: JobErrorKind::Empty
+            }
+        ));
+        let snapshot = store.read().unwrap();
+        let file = snapshot
+            .file_id_by_rel_path(&root, "blank.txt")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            snapshot.file_extract_recipe(file).unwrap(),
+            Some(seeky_core::ExtractRecipe {
+                format: seeky_core::DocumentFormat::PlainText,
+                version: 4,
+            })
+        );
+        drop(snapshot);
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0007-R62, SPEC-0008-R10/R13: a stale re-extraction that fails keeps
+    // the stored version and its old stamp.
+    #[test]
+    fn failed_reextraction_keeps_the_stored_version_and_stamp() {
+        let (dir, store, root) = recipe_store("failed");
+        commit_indexed(&store, &root, &dir, Some(1), Coverage::complete());
+        let mut fake = RecipeExtraction::new(2, "");
+        fake.malformed = true;
+        let executor = recipe_executor(&store, Arc::new(fake));
+        let execution = executor.fast(&recipe_job(&store, &root, "old.txt"));
+        assert!(
+            !matches!(execution.outcome, JobOutcome::Done { .. }),
+            "{:?}",
+            execution.outcome
+        );
+        let (texts, version) = stored_state(&store, &root, "old.txt");
+        assert_eq!(texts, vec!["QuarterlyRevenue grows every quarter"]);
+        assert_eq!(version, Some(1));
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     struct LowerCoverageExtraction;
