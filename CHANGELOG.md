@@ -59,6 +59,7 @@ lines, the oldest released versions move to
 - A password-protected `.odt`, `.ods`, or `.odp` is now skipped as encrypted, as for PDF: before, its encrypted content was parsed, so the file was reported as corrupt or, for `.odt`, could be indexed as garbage text.
 - Previewing an `.ods` with many repeated rows no longer takes tens of seconds: each repeat of a non-empty row used to be copied into the preview (a 63 KB sheet took 28 s); repeated rows are now kept as one run.
 - Words in `.docx`, `.pptx`, and `.odt` files no longer run together where Word, PowerPoint, or LibreOffice keep the space between two differently formatted words in a run of its own (`Quarterly Revenue` was indexed as `QuarterlyRevenue`), and a line break inside a PowerPoint paragraph now separates the words around it. Files indexed before this fix keep the old text until they change.
+- A file whose extraction runs past its 20 s limit no longer keeps a background thread parsing it after the job is skipped as timed out: the abandoned parse is now cancelled and stops at its next check, so a slow file no longer keeps using CPU next to the following jobs.
 
 ## 0.7.3 — 2026-12-06
 
