@@ -10,6 +10,7 @@ use seeky_core::{
     BlockKind, CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
     ExtractedDocument, Extractor, Locator, ParseStage,
 };
+use std::time::Instant;
 
 /// The spreadsheet extractor; it serves both `.xlsx` and `.xls`.
 pub(crate) struct SheetExtractor {
@@ -41,6 +42,7 @@ impl Extractor for SheetExtractor {
             });
         }
         let mut builder = Builder::new(input.format, limits.max_chars);
+        builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
         builder.set_bytes_read(bytes);
         let mut workbook = open_workbook_auto(input.path).map_err(|_| ExtractError::Malformed {
             format: input.format,
@@ -50,6 +52,11 @@ impl Extractor for SheetExtractor {
         for (index, name) in names.iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err(ExtractError::Cancelled);
+            }
+            // A spent deadline or character budget ends the pass here: no
+            // further sheet is loaded for a builder that writes nothing.
+            if builder.is_truncated() {
+                break;
             }
             let sheet = i64::try_from(index).unwrap_or(0) + 1;
             let range = workbook
@@ -69,6 +76,9 @@ impl Extractor for SheetExtractor {
                 name,
             )?;
             for (row_index, row) in range.rows().enumerate() {
+                if builder.is_truncated() {
+                    break;
+                }
                 let row_number = i64::try_from(row_index).unwrap_or(0);
                 let values: Vec<String> = row
                     .iter()

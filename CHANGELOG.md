@@ -61,6 +61,7 @@ lines, the oldest released versions move to
 - Words in `.docx`, `.pptx`, and `.odt` files no longer run together where Word, PowerPoint, or LibreOffice keep the space between two differently formatted words in a run of its own (`Quarterly Revenue` was indexed as `QuarterlyRevenue`), and a line break inside a PowerPoint paragraph now separates the words around it. Files indexed before this fix keep the old text until they change.
 - A file whose extraction runs past its 20 s limit no longer keeps a background thread parsing it after the job is skipped as timed out: the abandoned parse is now cancelled and stops at its next check, so a slow file no longer keeps using CPU next to the following jobs.
 - A text, code, or PDF file whose pass ran out of time before reading any text is now skipped as timed out and keeps its previously indexed text; before, it was recorded as empty, a permanent verdict on a file that was never read.
+- A very large `.docx`, `.pptx`, `.odt`, `.ods`, `.odp`, or `.xlsx` file whose pass runs out of time is now indexed up to where the pass got and marked partial, as text and PDF files already were, instead of being skipped as timed out with nothing indexed.
 
 ## 0.7.3 — 2026-12-06
 

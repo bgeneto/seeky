@@ -13,6 +13,7 @@ use seeky_core::{
     ExtractedDocument, Extractor, Locator,
 };
 use std::path::Path;
+use std::time::Instant;
 
 /// The DOCX extractor.
 pub(crate) struct DocxExtractor;
@@ -29,6 +30,7 @@ impl Extractor for DocxExtractor {
         cancel: &CancelToken,
     ) -> Result<ExtractedDocument, ExtractError> {
         let mut builder = Builder::new(DocumentFormat::Docx, limits.max_chars);
+        builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
         builder.set_bytes_read(file_len(input.path));
         let mut archive = zip_support::open(input.path, DocumentFormat::Docx, limits)?;
         let body = zip_support::read_entry(
@@ -49,6 +51,9 @@ impl Extractor for DocxExtractor {
             .collect();
         headers.sort();
         for name in headers {
+            if builder.is_truncated() {
+                break;
+            }
             let Ok(part) =
                 zip_support::read_entry(&mut archive, &name, DocumentFormat::Docx, limits)
             else {
@@ -116,6 +121,9 @@ fn build_body(
     for event in Events::new_preserving_whitespace(xml) {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
+        }
+        if builder.is_truncated() {
+            break;
         }
         match event {
             Event::Start {
@@ -223,6 +231,7 @@ impl Extractor for OdtExtractor {
         cancel: &CancelToken,
     ) -> Result<ExtractedDocument, ExtractError> {
         let mut builder = Builder::new(DocumentFormat::Odt, limits.max_chars);
+        builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
         builder.set_bytes_read(file_len(input.path));
         let mut archive = zip_support::open(input.path, DocumentFormat::Odt, limits)?;
         zip_support::refuse_encrypted_odf(&mut archive, DocumentFormat::Odt, limits)?;
@@ -263,6 +272,9 @@ fn build_content(
     for event in Events::new_preserving_whitespace(xml) {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
+        }
+        if builder.is_truncated() {
+            break;
         }
         match event {
             Event::Start {
@@ -348,6 +360,7 @@ impl Extractor for PptxExtractor {
         cancel: &CancelToken,
     ) -> Result<ExtractedDocument, ExtractError> {
         let mut builder = Builder::new(DocumentFormat::Pptx, limits.max_chars);
+        builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
         builder.set_bytes_read(file_len(input.path));
         let mut archive = zip_support::open(input.path, DocumentFormat::Pptx, limits)?;
         let slides = numbered_parts(&archive, "ppt/slides/slide", ".xml");
@@ -358,6 +371,9 @@ impl Extractor for PptxExtractor {
             ));
         }
         for (number, name) in &slides {
+            if builder.is_truncated() {
+                break;
+            }
             let xml = zip_support::read_entry(&mut archive, name, DocumentFormat::Pptx, limits)?;
             let locator = Some(Locator::Slide {
                 slide: i64::from(*number),
@@ -366,6 +382,9 @@ impl Extractor for PptxExtractor {
         }
         let notes = numbered_parts(&archive, "ppt/notesSlides/notesSlide", ".xml");
         for (number, name) in &notes {
+            if builder.is_truncated() {
+                break;
+            }
             let Ok(xml) = zip_support::read_entry(&mut archive, name, DocumentFormat::Pptx, limits)
             else {
                 continue;
@@ -419,6 +438,9 @@ fn build_slide(
     for event in Events::new_preserving_whitespace(xml) {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
+        }
+        if builder.is_truncated() {
+            break;
         }
         match event {
             Event::Start {
@@ -475,6 +497,9 @@ fn build_notes(
     for event in Events::new_preserving_whitespace(xml) {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
+        }
+        if builder.is_truncated() {
+            break;
         }
         match event {
             Event::Start {

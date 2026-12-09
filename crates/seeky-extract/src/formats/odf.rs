@@ -14,6 +14,7 @@ use seeky_core::{
     ExtractedDocument, Extractor, Locator, ParseStage,
 };
 use std::path::Path;
+use std::time::Instant;
 
 /// Upper bound applied to `table:number-rows-repeated` and
 /// `table:number-columns-repeated` counters so adversarial repeat values never
@@ -41,6 +42,7 @@ impl Extractor for OdsExtractor {
             });
         }
         let mut builder = Builder::new(DocumentFormat::Ods, limits.max_chars);
+        builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
         builder.set_bytes_read(bytes);
         let mut archive = zip_support::open(input.path, DocumentFormat::Ods, limits)?;
         zip_support::refuse_encrypted_odf(&mut archive, DocumentFormat::Ods, limits)?;
@@ -75,6 +77,7 @@ impl Extractor for OdpExtractor {
             });
         }
         let mut builder = Builder::new(DocumentFormat::Odp, limits.max_chars);
+        builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
         builder.set_bytes_read(bytes);
         let mut archive = zip_support::open(input.path, DocumentFormat::Odp, limits)?;
         zip_support::refuse_encrypted_odf(&mut archive, DocumentFormat::Odp, limits)?;
