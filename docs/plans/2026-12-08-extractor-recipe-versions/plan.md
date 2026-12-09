@@ -1,7 +1,7 @@
 # Extractor recipe versions: re-extract indexed files when an extractor's output changes
 
-- **Status:** in progress
-- **Owner:** claude-opus-5.5 (session local_06ca8178)
+- **Status:** done
+- **Owner:** unassigned
 - **Approved:** maintainer, in chat, 2026-12-09 (taking the recommended answers to Q1–Q4; see D1)
 - **Updated:** 2026-12-09
 - **Branch:** `plan/2026-12-08-extractor-recipe-versions`
@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S5.1: microbenchmarks `stale_extraction_query_microbenchmark_at_100k_files` and `unchanged_recipe_check_microbenchmark`; then S5.2 (mark R59/R62/R36 Implemented, close the plan, open the PR).
+- **Next:** nothing: the plan is done. The PR waits for review and the maintainer's merge.
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-engine --test extractor_upgrade`.
+- **Verify before continuing:** `cargo test -p seeky-engine --test extractor_upgrade`; `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
   - Numbering is settled in D1: ADR-0091, SPEC-0008-R36, SPEC-0008 v0.23. PR bgeneto/seeky#211 (short-document plan) adds ADR-0090, R35 and v0.22 to the same index and changelog rows; the PR that merges second resolves them.
   - Schema v14 and SPEC-0006-R59 / SPEC-0007-R62 were free on `main` at `e552dfec`. Check again before S1.2.
@@ -183,8 +183,8 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 
 **Gate:** the full §5 green suite; numbers recorded in the Log.
 
-- [ ] S5.1 Add the microbenchmarks `stale_extraction_query_microbenchmark_at_100k_files` (seeky-store; a synthetic store with 100k files, 20k of them stale, mixed legacy and stamped) and `unchanged_recipe_check_microbenchmark` (one root row read). Record p50/p95 in the Log and confirm that `Engine::open` does no added work (R5).
-- [ ] S5.2 Mark R59, R62, and R36 `Implemented` and check that `spec_tests.py --check` passes. Propose in the PR description (shared files, AGENTS.md §4.6) a CHANGELOG entry and a rewrite of the `e552dfec` entry's last sentence: files indexed by 0.7.3 are now re-extracted once after the upgrade. Set the plan `done`.
+- [x] S5.1 Add the microbenchmarks `stale_extraction_query_microbenchmark_at_100k_files` (seeky-store; a synthetic store with 100k files, 20k of them stale, mixed legacy and stamped) and `unchanged_recipe_check_microbenchmark` (one root row read). Record p50/p95 in the Log and confirm that `Engine::open` does no added work (R5).
+- [x] S5.2 Mark R59, R62, and R36 `Implemented` and check that `spec_tests.py --check` passes. Propose in the PR description (shared files, AGENTS.md §4.6) a CHANGELOG entry and a rewrite of the `e552dfec` entry's last sentence: files indexed by 0.7.3 are now re-extracted once after the upgrade. Set the plan `done`.
 
 **Acceptance:** the sweep query on 100k files takes well under a second and runs off the open path; the steady-state check is one indexed row read per root; every check is green.
 **Tests:** the two microbenchmarks; the full suite.
@@ -272,3 +272,4 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 - 2026-12-09 — claude-opus-5.5 — S4.1 done: `PreparedFile.extract_recipe` set by `prepare_file` from the content-detected format (segments carry it through `file_record_of`), skip rows stamped from the extension's format; the replay guard re-extracts an unchanged file whose stamp (legacy NULL = 1) is below the build's recipe, and a stale partial file restarts at 0. The five lane tests pass; two fail with stale detection disabled. Fixture text is long because this branch predates the ADR-0090 floor.
 - 2026-12-09 — claude-opus-5.5 — S4.2 done: `JobTrigger::ExtractorUpgrade` (persisted `ExtractorUpgrade`, band 5, aging floor 4; the aged ready-window query is generated from `ALL`). Like `OcrBackfill` it is the weakest trigger when rows coalesce: onto a pending row it changes nothing, so a sweep never escalates or clears another job's backoff (D3); a finished row is re-armed. Store test `extractor_upgrade_leaves_pending_rows_and_rearms_done_rows` fails without the rule.
 - 2026-12-09 — claude-opus-5.5 — S4.3–S4.4 done in one commit (the sweep's tests are the S4.4 file): `ReconcileCoordinator::sweep_stale_extractions` runs after each available root's successful reconcile, compares the stored table with the build's canonical JSON table, enqueues stale rows with `ExtractorUpgrade` in batches, then stores the table (D4). Six integration tests in `extractor_upgrade.rs` pass; all six fail with the sweep disabled.
+- 2026-12-09 — claude-opus-5.5 — S5.1–S5.2 done; plan done. Microbenchmarks (release, this machine): `stale_extractions` over 100,000 files with 20,000 stale (mixed stamped and legacy, all 25 format selectors) p50 14.83 ms, p95 15.28 ms; the unchanged-recipe check (one root row read) p50 0.0012 ms, p95 0.0014 ms. The sweep runs on the reconcile thread after each root's walk, never in `Engine::open` (R5 unchanged). SPEC-0006-R59, SPEC-0007-R62 and SPEC-0008-R36 are `Implemented`; `spec_tests.py --check` passes. CHANGELOG entry proposed in the PR description.

@@ -1256,3 +1256,123 @@ fn rolled_back_savepoint_does_not_leak_outbox_or_events() -> TestResult {
     );
     Ok(())
 }
+
+fn recipe_percentiles(samples: &mut [std::time::Duration]) -> (f64, f64) {
+    samples.sort_unstable();
+    (
+        samples[samples.len() / 2].as_secs_f64() * 1000.0,
+        samples[(samples.len() - 1) * 95 / 100].as_secs_f64() * 1000.0,
+    )
+}
+
+/// A store with one root and 100,000 synthetic files: 10k `.docx` stamped at
+/// version 1 and 10k legacy `.docx` (both stale at docx 2), 30k current
+/// `.docx`, and 50k legacy `.txt` (current at 1, never stale).
+fn recipe_store_100k(test_dir: &TestDir) -> (seeky_store::Store, String) {
+    let store = open(test_dir).unwrap();
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus).unwrap();
+    let root_id = seed_root(&store, &corpus);
+    raw(test_dir)
+        .execute(
+            "INSERT INTO files (doc_id, root_id, rel_path, path, title, ext, size, modified,
+                                indexed_at, extract_format, extract_version)
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 99999)
+             SELECT 'doc-' || i, ?1, 'f' || i || CASE WHEN i % 10 < 5 THEN '.docx' ELSE '.txt' END,
+                    'p/f' || i, 'f' || i, CASE WHEN i % 10 < 5 THEN 'docx' ELSE 'txt' END,
+                    1, 0, 0,
+                    CASE WHEN i % 10 = 0 THEN 'docx' WHEN i % 10 < 5 AND i % 10 > 1 THEN 'docx' END,
+                    CASE WHEN i % 10 = 0 THEN 1 WHEN i % 10 < 5 AND i % 10 > 1 THEN 2 END
+             FROM n",
+            [&root_id],
+        )
+        .unwrap();
+    (store, root_id)
+}
+
+/// The build-shaped selector table: every format, docx/pptx/odt at 2.
+fn build_selectors() -> Vec<(seeky_core::DocumentFormat, u32, Vec<&'static str>)> {
+    use seeky_core::DocumentFormat::{Docx, Odt, Pptx};
+    seeky_core::DocumentFormat::ALL
+        .iter()
+        .map(|&format| {
+            let version = if matches!(format, Docx | Pptx | Odt) {
+                2
+            } else {
+                1
+            };
+            let extensions = seeky_core::SUPPORTED_EXTENSIONS
+                .iter()
+                .filter(|entry| entry.format == format)
+                .map(|entry| entry.extension)
+                .collect();
+            (format, version, extensions)
+        })
+        .collect()
+}
+
+// SPEC-0006-R59, ADR-0091: the sweep's stale-row query over 100,000 files,
+// 20,000 of them stale (mixed stamped and legacy).
+#[test]
+#[ignore = "SPEC-0006-R59 stale_extractions microbenchmark; run with --release --ignored --nocapture"]
+#[allow(clippy::print_stdout)] // the benchmark's report line
+fn stale_extraction_query_microbenchmark_at_100k_files() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, root_id) = recipe_store_100k(&test_dir);
+    let formats = build_selectors();
+    let selectors: Vec<seeky_store::StaleSelector<'_>> = formats
+        .iter()
+        .map(|(format, version, extensions)| seeky_store::StaleSelector {
+            label: format.label(),
+            extensions,
+            current: *version,
+        })
+        .collect();
+    let mut samples = Vec::new();
+    for index in 0..23 {
+        let snapshot = store.read().unwrap();
+        let start = std::time::Instant::now();
+        let rows = snapshot
+            .stale_extractions(&root_id, &selectors, usize::MAX)
+            .unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(rows.len(), 20_000);
+        if index >= 3 {
+            samples.push(elapsed);
+        }
+    }
+    let (p50, p95) = recipe_percentiles(&mut samples);
+    println!("stale_extractions_100000_files_20000_stale p50_ms={p50:.3} p95_ms={p95:.3}");
+}
+
+// SPEC-0007-R62: the steady-state check is one root row read.
+#[test]
+#[ignore = "SPEC-0007-R62 unchanged-recipe check microbenchmark; run with --release --ignored --nocapture"]
+#[allow(clippy::print_stdout)] // the benchmark's report line
+fn unchanged_recipe_check_microbenchmark() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, root_id) = recipe_store_100k(&test_dir);
+    let table = r#"{"docx":2,"odt":2,"pptx":2}"#;
+    store
+        .writer()
+        .submit(WriteCommand::RecordRootExtractRecipes {
+            root_id: root_id.clone(),
+            recipes: table.to_string(),
+        })
+        .unwrap()
+        .wait()
+        .unwrap();
+    let mut samples = Vec::new();
+    for index in 0..1_003 {
+        let snapshot = store.read().unwrap();
+        let start = std::time::Instant::now();
+        let stored = snapshot.root_extract_recipes(&root_id).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(stored.as_deref(), Some(table));
+        if index >= 3 {
+            samples.push(elapsed);
+        }
+    }
+    let (p50, p95) = recipe_percentiles(&mut samples);
+    println!("unchanged_recipe_check p50_ms={p50:.4} p95_ms={p95:.4}");
+}
