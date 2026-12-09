@@ -1106,6 +1106,22 @@ impl ReadSnapshot {
         })
     }
 
+    /// Whether the one-time startup short-document backfill
+    /// (`short_document_backfill_v1`) is still pending (ADR-0090,
+    /// SPEC-0008-R35).
+    pub fn short_document_backfill_needed(&self) -> Result<bool> {
+        self.with(crate::db::short_document_backfill_needed)
+    }
+
+    /// `(file_id, root_id, rel_path)` of the files whose fast job was skipped as
+    /// `Empty` with no passage, restricted to `exts` (ADR-0090, SPEC-0008-R35).
+    pub fn short_document_backfill_candidates(
+        &self,
+        exts: &[&str],
+    ) -> Result<Vec<(FileId, String, String)>> {
+        self.with(|connection| crate::db::short_document_backfill_candidates(connection, exts))
+    }
+
     /// Whether the one-shot existing-DB OCR `doc_context` backfill is pending (ADR-0081).
     pub fn ocr_doc_context_backfill_needed(&self) -> Result<bool> {
         self.with(crate::ocr::doc_context_backfill_needed)

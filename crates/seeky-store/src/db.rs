@@ -3336,6 +3336,71 @@ pub(crate) fn encoding_backfill_candidates(
     Ok(candidates)
 }
 
+/// `store_meta` key marking that the one-time startup short-document backfill
+/// has enqueued its candidates (ADR-0090, SPEC-0008-R35).
+pub const SHORT_DOCUMENT_BACKFILL_META_KEY: &str = "short_document_backfill_v1";
+
+/// Whether the one-time startup short-document backfill has not yet run
+/// (ADR-0090).
+pub(crate) fn short_document_backfill_needed(conn: &Connection) -> Result<bool> {
+    let val: Option<String> = conn
+        .prepare_cached("SELECT value FROM store_meta WHERE key = ?1")
+        .map_err(sqlite_to_store_error)?
+        .query_row(params![SHORT_DOCUMENT_BACKFILL_META_KEY], |row| row.get(0))
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    Ok(val.as_deref() != Some("1"))
+}
+
+/// Record that the one-time startup short-document backfill has run (ADR-0090).
+pub(crate) fn mark_short_document_backfill_done(conn: &Connection) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO store_meta(key, value) VALUES (?1, '1')
+         ON CONFLICT(key) DO UPDATE SET value = '1'",
+    )
+    .map_err(sqlite_to_store_error)?
+    .execute(params![SHORT_DOCUMENT_BACKFILL_META_KEY])
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// `(file_id, root_id, rel_path)` of every file whose generation-0 fast job is
+/// `Skipped` with `Empty`, that has no passage, and whose extension is in
+/// `exts` (ADR-0090, SPEC-0008-R35). The caller passes the document and code
+/// extensions, so images are never selected.
+pub(crate) fn short_document_backfill_candidates(
+    conn: &Connection,
+    exts: &[&str],
+) -> Result<Vec<(FileId, String, String)>> {
+    if exts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders: String = (1..=exts.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT f.id, f.root_id, f.rel_path
+           FROM jobs j
+           JOIN files f ON f.root_id = j.root_id AND f.rel_path = j.rel_path
+          WHERE j.lane = 'fast' AND j.generation_id = 0
+            AND j.state = 'skipped' AND j.last_error_kind = 'empty'
+            AND f.ext IN ({placeholders})
+            AND NOT EXISTS(SELECT 1 FROM passages p WHERE p.file_id = f.id)
+          ORDER BY f.id"
+    );
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let params_vec: Vec<&dyn rusqlite::ToSql> =
+        exts.iter().map(|ext| ext as &dyn rusqlite::ToSql).collect();
+    statement
+        .query_map(params_vec.as_slice(), |row| {
+            Ok((FileId(row.get(0)?), row.get(1)?, row.get(2)?))
+        })
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
 /// Mark candidate files with `lossy_replacements = 1` when currently `0` so the
 /// fast lane's unchanged-signature replay guard re-extracts them (ADR-0087).
 pub(crate) fn mark_files_need_encoding_repair(
