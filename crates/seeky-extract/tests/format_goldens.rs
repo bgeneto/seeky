@@ -388,6 +388,44 @@ fn pptx_keeps_the_space_between_formatted_runs_and_line_breaks() {
     );
 }
 
+// SPEC-0008-R2: the slide-number and date placeholders hold generated field
+// values, not the author's words; a notes page is not indexed as "1".
+#[test]
+fn pptx_skips_slide_number_and_date_placeholders() {
+    let scratch = Scratch::new("pptx-fields");
+    let slide = br#"<p:sld><p:cSld><p:spTree>
+        <p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>
+            <p:txBody><a:p><a:r><a:t>Quarterly plan</a:t></a:r></a:p></p:txBody></p:sp>
+        <p:sp><p:nvSpPr><p:nvPr><p:ph type="dt" sz="half" idx="10"/></p:nvPr></p:nvSpPr>
+            <p:txBody><a:p><a:fld type="datetime1"><a:t>12/9/2026</a:t></a:fld></a:p></p:txBody></p:sp>
+        <p:sp><p:nvSpPr><p:nvPr><p:ph type="sldNum" sz="quarter" idx="12"/></p:nvPr></p:nvSpPr>
+            <p:txBody><a:p><a:fld type="slidenum"><a:t>7</a:t></a:fld></a:p></p:txBody></p:sp>
+        <p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr>
+            <p:txBody><a:p><a:r><a:t>Owner review</a:t></a:r></a:p></p:txBody></p:sp>
+        </p:spTree></p:cSld></p:sld>"#;
+    let notes = br#"<p:notes><p:cSld><p:spTree>
+        <p:sp><p:nvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr></p:sp>
+        <p:sp><p:nvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>
+            <p:txBody><a:p><a:r><a:t>Mention margins first</a:t></a:r></a:p></p:txBody></p:sp>
+        <p:sp><p:nvSpPr><p:nvPr><p:ph type="sldNum" sz="quarter" idx="5"/></p:nvPr></p:nvSpPr>
+            <p:txBody><a:p><a:fld type="slidenum"><a:t>1</a:t></a:fld></a:p></p:txBody></p:sp>
+        </p:spTree></p:cSld></p:notes>"#;
+    let path = scratch.zip(
+        "fields.pptx",
+        &[
+            ("[Content_Types].xml", b"<Types/>"),
+            ("ppt/slides/slide1.xml", slide),
+            ("ppt/notesSlides/notesSlide1.xml", notes),
+        ],
+    );
+    let document = extract(&path, DocumentFormat::Pptx);
+    assert_spans(&document);
+    assert_eq!(
+        document.text,
+        "Quarterly plan\nOwner review\nMention margins first"
+    );
+}
+
 // SPEC-0008-R2: ODT applies ODF white-space processing: the space between two
 // formatted spans is kept, a run of white space (a source line wrap included)
 // is one space, and text:s and text:line-break separate the words around them.

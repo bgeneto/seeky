@@ -13,6 +13,7 @@ use seeky_core::{
     ExtractedDocument, Extractor, Locator,
 };
 use std::path::Path;
+use std::time::Instant;
 
 /// The DOCX extractor.
 pub(crate) struct DocxExtractor;
@@ -29,6 +30,7 @@ impl Extractor for DocxExtractor {
         cancel: &CancelToken,
     ) -> Result<ExtractedDocument, ExtractError> {
         let mut builder = Builder::new(DocumentFormat::Docx, limits.max_chars);
+        builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
         builder.set_bytes_read(file_len(input.path));
         let mut archive = zip_support::open(input.path, DocumentFormat::Docx, limits)?;
         let body = zip_support::read_entry(
@@ -49,6 +51,9 @@ impl Extractor for DocxExtractor {
             .collect();
         headers.sort();
         for name in headers {
+            if builder.is_truncated() {
+                break;
+            }
             let Ok(part) =
                 zip_support::read_entry(&mut archive, &name, DocumentFormat::Docx, limits)
             else {
@@ -116,6 +121,9 @@ fn build_body(
     for event in Events::new_preserving_whitespace(xml) {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
+        }
+        if builder.is_truncated() {
+            break;
         }
         match event {
             Event::Start {
@@ -223,6 +231,7 @@ impl Extractor for OdtExtractor {
         cancel: &CancelToken,
     ) -> Result<ExtractedDocument, ExtractError> {
         let mut builder = Builder::new(DocumentFormat::Odt, limits.max_chars);
+        builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
         builder.set_bytes_read(file_len(input.path));
         let mut archive = zip_support::open(input.path, DocumentFormat::Odt, limits)?;
         zip_support::refuse_encrypted_odf(&mut archive, DocumentFormat::Odt, limits)?;
@@ -263,6 +272,9 @@ fn build_content(
     for event in Events::new_preserving_whitespace(xml) {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
+        }
+        if builder.is_truncated() {
+            break;
         }
         match event {
             Event::Start {
@@ -348,6 +360,7 @@ impl Extractor for PptxExtractor {
         cancel: &CancelToken,
     ) -> Result<ExtractedDocument, ExtractError> {
         let mut builder = Builder::new(DocumentFormat::Pptx, limits.max_chars);
+        builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
         builder.set_bytes_read(file_len(input.path));
         let mut archive = zip_support::open(input.path, DocumentFormat::Pptx, limits)?;
         let slides = numbered_parts(&archive, "ppt/slides/slide", ".xml");
@@ -358,6 +371,9 @@ impl Extractor for PptxExtractor {
             ));
         }
         for (number, name) in &slides {
+            if builder.is_truncated() {
+                break;
+            }
             let xml = zip_support::read_entry(&mut archive, name, DocumentFormat::Pptx, limits)?;
             let locator = Some(Locator::Slide {
                 slide: i64::from(*number),
@@ -366,6 +382,9 @@ impl Extractor for PptxExtractor {
         }
         let notes = numbered_parts(&archive, "ppt/notesSlides/notesSlide", ".xml");
         for (number, name) in &notes {
+            if builder.is_truncated() {
+                break;
+            }
             let Ok(xml) = zip_support::read_entry(&mut archive, name, DocumentFormat::Pptx, limits)
             else {
                 continue;
@@ -413,6 +432,7 @@ fn build_slide(
     cancel: &CancelToken,
 ) -> Result<(), ExtractError> {
     let mut placeholder = BlockKind::SlideBody;
+    let mut generated = false;
     let mut in_paragraph = false;
     let mut in_text = false;
     let mut buffer = String::new();
@@ -420,18 +440,25 @@ fn build_slide(
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
         }
+        if builder.is_truncated() {
+            break;
+        }
         match event {
             Event::Start {
                 name,
                 attrs,
                 self_closing,
             } => match local_name(name) {
-                "sp" => placeholder = BlockKind::SlideBody,
+                "sp" => {
+                    placeholder = BlockKind::SlideBody;
+                    generated = false;
+                }
                 "ph" => {
                     placeholder = match attribute(attrs, "type") {
                         Some("title" | "ctrTitle") => BlockKind::SlideTitle,
                         _ => BlockKind::SlideBody,
                     };
+                    generated = is_generated_placeholder(attrs);
                 }
                 "p" => {
                     in_paragraph = true;
@@ -446,7 +473,7 @@ fn build_slide(
                 "p" if in_paragraph => {
                     in_paragraph = false;
                     let text = buffer.trim();
-                    if !text.is_empty() {
+                    if !text.is_empty() && !generated {
                         builder.block(placeholder, locator, page, text)?;
                     }
                     buffer.clear();
@@ -463,6 +490,15 @@ fn build_slide(
     Ok(())
 }
 
+/// Whether a placeholder (`p:ph`) holds a value PowerPoint generates: the
+/// slide number or the date. Its text is a field, not the author's words, so
+/// indexing it only adds noise (a notes page indexed as "1").
+fn is_generated_placeholder(attrs: &str) -> bool {
+    matches!(attribute(attrs, "type"), Some("sldNum" | "dt"))
+}
+
+/// Parse the text of one notes part; the slide-number and date placeholders
+/// are skipped as on slides.
 fn build_notes(
     builder: &mut Builder,
     xml: &str,
@@ -470,16 +506,24 @@ fn build_notes(
     page: Option<u32>,
     cancel: &CancelToken,
 ) -> Result<(), ExtractError> {
+    let mut generated = false;
     let mut in_text = false;
     let mut buffer = String::new();
     for event in Events::new_preserving_whitespace(xml) {
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
         }
+        if builder.is_truncated() {
+            break;
+        }
         match event {
             Event::Start {
-                name, self_closing, ..
+                name,
+                attrs,
+                self_closing,
             } => match local_name(name) {
+                "sp" => generated = false,
+                "ph" => generated = is_generated_placeholder(attrs),
                 "t" => in_text = !self_closing,
                 "p" => buffer.clear(),
                 "br" => buffer.push(' '),
@@ -489,7 +533,7 @@ fn build_notes(
                 "t" => in_text = false,
                 "p" => {
                     let text = buffer.trim();
-                    if !text.is_empty() {
+                    if !text.is_empty() && !generated {
                         builder.block(BlockKind::Caption, locator, page, text)?;
                     }
                     buffer.clear();

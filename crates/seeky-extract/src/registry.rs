@@ -174,20 +174,24 @@ pub(crate) fn finish(
     }
     let raw = builder.finish()?;
     let image_only = raw.image_only;
+    // §5.8, R10: a cooperative deadline that stopped the pass before any text
+    // produced no partial result, so the pass is a `Timeout`, which keeps the
+    // previous version; `Empty` would be a verdict on a file never read.
+    let no_text = if image_only {
+        ExtractError::ImageOnly
+    } else if raw.partial_reason == Some(PartialReason::Deadline) {
+        ExtractError::Timeout {
+            stage: ParseStage::Parse,
+        }
+    } else {
+        ExtractError::Empty
+    };
     if raw.text.trim().is_empty() {
-        return Err(if image_only {
-            ExtractError::ImageOnly
-        } else {
-            ExtractError::Empty
-        });
+        return Err(no_text);
     }
     let normalized = normalize::normalize(&raw, limits.max_chars)?;
     if normalized.text.trim().is_empty() {
-        return Err(if image_only {
-            ExtractError::ImageOnly
-        } else {
-            ExtractError::Empty
-        });
+        return Err(no_text);
     }
     let mut blocks = normalized.blocks;
     assign_line_locators(&mut blocks, &normalized.text, raw.line_offset);
@@ -353,6 +357,188 @@ mod tests {
         let service = InProcessExtraction::with_pdfium(PathBuf::from("pdfium"));
         for (format, covered) in service.coverage() {
             assert!(covered, "no extractor for {format:?}");
+        }
+    }
+
+    // SPEC-0008 §5.8, R10: a cooperative deadline that stops a pass before it
+    // reads any text is a `Timeout` (the previous version stays), never an
+    // `Empty` verdict on a file that was not read.
+    #[test]
+    fn deadline_before_any_text_is_a_timeout_not_empty() {
+        let service = InProcessExtraction::new();
+        let path = fixture("renewal.txt");
+        let input = ExtractInput {
+            path: &path,
+            format: DocumentFormat::PlainText,
+            class: FileClass::Document,
+        };
+        let limits = ExtractLimits {
+            deadline: std::time::Duration::ZERO,
+            ..ExtractLimits::for_format(DocumentFormat::PlainText)
+        };
+        assert_eq!(
+            service
+                .extract(&input, &limits, &CancelToken::new())
+                .expect_err("the deadline passed before any text"),
+            ExtractError::Timeout {
+                stage: ParseStage::Parse
+            }
+        );
+    }
+
+    /// A ZIP container of `entries` in a fresh temporary file.
+    fn zip_fixture(name: &str, entries: &[(&str, &[u8])]) -> PathBuf {
+        use std::io::Write;
+        let directory =
+            std::env::temp_dir().join(format!("seeky-registry-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join(name);
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).expect("create"));
+        for (entry, bytes) in entries {
+            writer
+                .start_file(*entry, zip::write::SimpleFileOptions::default())
+                .expect("entry");
+            writer.write_all(bytes).expect("write entry");
+        }
+        writer.finish().expect("finish");
+        path
+    }
+
+    // SPEC-0008 §5.8: every Office extractor runs under the cooperative
+    // deadline, so a spent deadline stops the builder; with no text read yet
+    // the pass is a `Timeout`. The extractor is called directly, so the
+    // registry's own after-the-fact elapsed check cannot stand in for it.
+    #[test]
+    fn office_extractors_stop_at_the_cooperative_deadline() {
+        let content_types: &[u8] = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+            <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+            <Default Extension="xml" ContentType="application/xml"/>
+            <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+            <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+            </Types>"#;
+        let fixtures: Vec<(DocumentFormat, PathBuf)> = vec![
+            (
+                DocumentFormat::Docx,
+                zip_fixture(
+                    "deadline.docx",
+                    &[
+                        ("[Content_Types].xml", b"<Types/>"),
+                        (
+                            "word/document.xml",
+                            b"<w:document><w:body><w:p><w:r><w:t>Renewal terms</w:t></w:r></w:p></w:body></w:document>",
+                        ),
+                    ],
+                ),
+            ),
+            (
+                DocumentFormat::Odt,
+                zip_fixture(
+                    "deadline.odt",
+                    &[
+                        ("mimetype", b"application/vnd.oasis.opendocument.text"),
+                        (
+                            "content.xml",
+                            b"<office:document-content><office:body><office:text><text:p>Renewal terms</text:p></office:text></office:body></office:document-content>",
+                        ),
+                    ],
+                ),
+            ),
+            (
+                DocumentFormat::Pptx,
+                zip_fixture(
+                    "deadline.pptx",
+                    &[
+                        ("[Content_Types].xml", b"<Types/>"),
+                        (
+                            "ppt/slides/slide1.xml",
+                            b"<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Renewal terms</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>",
+                        ),
+                    ],
+                ),
+            ),
+            (
+                DocumentFormat::Ods,
+                zip_fixture(
+                    "deadline.ods",
+                    &[
+                        ("mimetype", b"application/vnd.oasis.opendocument.spreadsheet"),
+                        (
+                            "content.xml",
+                            b"<office:document-content><office:body><office:spreadsheet><table:table table:name=\"Budget\"><table:table-row><table:table-cell><text:p>Rent</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>",
+                        ),
+                    ],
+                ),
+            ),
+            (
+                DocumentFormat::Odp,
+                zip_fixture(
+                    "deadline.odp",
+                    &[
+                        ("mimetype", b"application/vnd.oasis.opendocument.presentation"),
+                        (
+                            "content.xml",
+                            b"<office:document-content><office:body><office:presentation><draw:page draw:name=\"page1\"><draw:frame><draw:text-box><text:p>Renewal terms</text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document-content>",
+                        ),
+                    ],
+                ),
+            ),
+            (
+                DocumentFormat::Xlsx,
+                zip_fixture(
+                    "deadline.xlsx",
+                    &[
+                        ("[Content_Types].xml", content_types),
+                        (
+                            "_rels/.rels",
+                            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
+                        ),
+                        (
+                            "xl/workbook.xml",
+                            br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Budget" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+                        ),
+                        (
+                            "xl/_rels/workbook.xml.rels",
+                            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+                        ),
+                        (
+                            "xl/worksheets/sheet1.xml",
+                            br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Rent</t></is></c></row></sheetData></worksheet>"#,
+                        ),
+                    ],
+                ),
+            ),
+        ];
+        let service = InProcessExtraction::new();
+        for (format, path) in &fixtures {
+            let extractor = service.find(*format).expect("an extractor");
+            let input = ExtractInput {
+                path,
+                format: *format,
+                class: FileClass::Document,
+            };
+            let generous = ExtractLimits::for_format(*format);
+            assert!(
+                extractor
+                    .extract(&input, &generous, &CancelToken::new())
+                    .is_ok(),
+                "{format:?} fixture extracts within its budget"
+            );
+            let spent = ExtractLimits {
+                deadline: std::time::Duration::ZERO,
+                ..generous
+            };
+            assert_eq!(
+                extractor.extract(&input, &spent, &CancelToken::new()).err(),
+                Some(ExtractError::Timeout {
+                    stage: ParseStage::Parse
+                }),
+                "{format:?} ignored a spent cooperative deadline"
+            );
+        }
+        for (_, path) in fixtures {
+            if let Some(directory) = path.parent() {
+                let _ = std::fs::remove_dir_all(directory);
+            }
         }
     }
 

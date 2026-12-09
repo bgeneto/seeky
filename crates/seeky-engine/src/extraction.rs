@@ -13,9 +13,13 @@
 //! - **Deadline.** The request runs on a supervised thread and the caller stops
 //!   waiting at `ExtractLimits::deadline`; the injected [`Clock`] decides whether
 //!   the budget was spent, so a fake clock makes the outcome deterministic. The
-//!   thread cannot be killed — no in-process parser can — so a runaway parse
-//!   keeps burning its own CPU until it returns. That residual cost is the
-//!   evidence SPEC-0008 §7 Q2 asks for and the WP-3.5 report records.
+//!   thread cannot be killed — no in-process parser can — so it runs under a
+//!   token of its own: the guard cancels it when the deadline fires, which stops
+//!   a parser that checks its token (every built-in parser does, per block or
+//!   event), and passes the caller's cancellation on to it. A parse that never
+//!   checks its token keeps burning its own CPU until it returns; that residual
+//!   cost is the evidence SPEC-0008 §7 Q2 asks for and the WP-3.5 report
+//!   records.
 //! - **Memory.** The gauge reports the process's resident bytes; the guard
 //!   attributes the growth across one extraction to that extraction and returns
 //!   `MemoryLimit` when it crosses `ExtractLimits::max_memory_bytes`. A boolean
@@ -23,9 +27,10 @@
 //!   bytes may never exceed the cap, so a parser that returns a giant document is
 //!   stopped even where no resident gauge exists.
 //! - **Panic.** `catch_unwind` on the supervised thread maps any panic to
-//!   `PanicContained`. This is effective while the profile unwinds: the release
-//!   profile sets `panic = "abort"` (SPEC-0001-R8), where a panic aborts the
-//!   process instead, and that is the second half of the Q2 evidence.
+//!   `PanicContained`. This needs an unwinding profile, and release builds
+//!   unwind too: ADR-0032 moved the release profile to `panic = "unwind"`
+//!   (SPEC-0001-R8) for exactly this isolation, so a parser panic skips one
+//!   file in the shipped app as it does in tests.
 //!
 //! # The extraction the pipeline runs
 //!
@@ -44,6 +49,11 @@ use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// How often the guard passes the caller's cancellation on to the parser while
+/// it waits for the deadline.
+const CANCEL_POLL: Duration = Duration::from_millis(10);
 
 /// The largest accepted document, in bytes, before the memory cap refuses it.
 ///
@@ -224,7 +234,11 @@ impl GuardedExtraction {
         let class = input.class;
         let limits = *limits;
         let service = Arc::clone(&self.inner);
-        let token = cancel.clone();
+        // The parser's own token: the caller's token belongs to the job and is
+        // not cancelled when the job ends, so a parser holding it would outlive
+        // a timed-out job.
+        let worker = CancelToken::new();
+        let token = worker.clone();
         let (sender, receiver) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("seeky-extract".to_string())
@@ -245,14 +259,7 @@ impl GuardedExtraction {
             return Err(ExtractError::Io { kind: error.kind() });
         }
 
-        let outcome = match receiver.recv_timeout(limits.deadline) {
-            Ok(outcome) => outcome,
-            // A panic inside the thread drops the sender before sending.
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ExtractError::PanicContained),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(ExtractError::Timeout {
-                stage: ParseStage::Parse,
-            }),
-        };
+        let outcome = wait_for_parser(&receiver, &worker, cancel, limits.deadline);
 
         // The injected clock is the authority, so a fake clock can prove the
         // deadline without sleeping. A typed failure is never demoted: only a
@@ -289,6 +296,44 @@ impl GuardedExtraction {
             document.partial.coverage.reason = Some(PartialReason::MemoryBudget);
         }
         Ok(document)
+    }
+}
+
+/// Wait for the supervised parser until `deadline`, passing the caller's
+/// cancellation on to the parser's token, and cancel that token when the
+/// deadline fires so the abandoned parse stops at its next check.
+fn wait_for_parser(
+    receiver: &mpsc::Receiver<Result<ExtractedDocument, ExtractError>>,
+    worker: &CancelToken,
+    caller: &CancelToken,
+    deadline: Duration,
+) -> Result<ExtractedDocument, ExtractError> {
+    let until = Instant::now().checked_add(deadline);
+    loop {
+        if caller.is_cancelled() {
+            worker.cancel();
+        }
+        let slice = match until {
+            Some(until) => {
+                let remaining = until.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    worker.cancel();
+                    return Err(ExtractError::Timeout {
+                        stage: ParseStage::Parse,
+                    });
+                }
+                remaining.min(CANCEL_POLL)
+            }
+            None => CANCEL_POLL,
+        };
+        match receiver.recv_timeout(slice) {
+            Ok(outcome) => return outcome,
+            // A panic inside the thread drops the sender before sending.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(ExtractError::PanicContained);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
     }
 }
 
@@ -930,6 +975,134 @@ mod tests {
         assert!(!JobErrorKind::Panic.is_transient());
         assert!(JobErrorKind::Io.is_transient());
         assert!(job_error_kind(ExtractError::Cancelled).is_transient());
+    }
+
+    /// A parser that runs until its token is cancelled (or a generous bound
+    /// passes, so a broken guard cannot hang the test run) and reports which.
+    struct UntilCancelled {
+        started: std::sync::Mutex<Option<mpsc::Sender<()>>>,
+        stopped: std::sync::Mutex<Option<mpsc::Sender<bool>>>,
+    }
+
+    impl UntilCancelled {
+        /// The parser, then the receivers of its start and of its stop (`true`
+        /// when its token was cancelled).
+        fn new() -> (Self, mpsc::Receiver<()>, mpsc::Receiver<bool>) {
+            let (started, on_start) = mpsc::channel();
+            let (stopped, on_stop) = mpsc::channel();
+            (
+                Self {
+                    started: std::sync::Mutex::new(Some(started)),
+                    stopped: std::sync::Mutex::new(Some(stopped)),
+                },
+                on_start,
+                on_stop,
+            )
+        }
+    }
+
+    impl ExtractionService for UntilCancelled {
+        fn extract(
+            &self,
+            _input: &ExtractInput<'_>,
+            _limits: &ExtractLimits,
+            cancel: &CancelToken,
+        ) -> Result<ExtractedDocument, ExtractError> {
+            if let Some(sender) = self.started.lock().ok().and_then(|mut slot| slot.take()) {
+                let _ = sender.send(());
+            }
+            let started = Instant::now();
+            while !cancel.is_cancelled() && started.elapsed() < Duration::from_secs(30) {
+                std::thread::yield_now();
+            }
+            let cancelled = cancel.is_cancelled();
+            if let Some(sender) = self.stopped.lock().ok().and_then(|mut slot| slot.take()) {
+                let _ = sender.send(cancelled);
+            }
+            Err(ExtractError::Cancelled)
+        }
+    }
+
+    // SPEC-0008-R10, §5.8: when the deadline fires, the abandoned parse is
+    // cancelled, so it stops instead of running on after its job has ended.
+    #[test]
+    fn timed_out_extraction_cancels_the_abandoned_parse() {
+        let scratch = Scratch::new("runaway");
+        let path = scratch.write("runaway.txt", "never finishes\n");
+        let (parser, _started, stopped) = UntilCancelled::new();
+        let service = GuardedExtraction::new(
+            Arc::new(parser),
+            Arc::new(FakeClock::new(0)),
+            Arc::new(FakeGauge::default()),
+        );
+        let job = CancelToken::new();
+        let input = ExtractInput {
+            path: &path,
+            format: DocumentFormat::PlainText,
+            class: FileClass::Document,
+        };
+        let outcome = service.extract(&input, &limits(50, u64::MAX), &job);
+        assert_eq!(
+            outcome.expect_err("past the deadline"),
+            ExtractError::Timeout {
+                stage: ParseStage::Parse
+            }
+        );
+        assert!(
+            !job.is_cancelled(),
+            "a timeout must not cancel the caller's own token"
+        );
+        assert_eq!(
+            stopped.recv_timeout(Duration::from_secs(20)),
+            Ok(true),
+            "the abandoned parse was never cancelled"
+        );
+    }
+
+    // SPEC-0008 §5.8, SPEC-0007-R12: a job cancelled while its parse runs still
+    // reaches the parser, which returns `Cancelled`.
+    #[test]
+    fn cancelling_the_job_reaches_a_running_parse() {
+        let scratch = Scratch::new("cancel-running");
+        let path = scratch.write("running.txt", "still parsing\n");
+        let (parser, started, stopped) = UntilCancelled::new();
+        let service = Arc::new(GuardedExtraction::new(
+            Arc::new(parser),
+            Arc::new(FakeClock::new(0)),
+            Arc::new(FakeGauge::default()),
+        ));
+        let job = CancelToken::new();
+        let (done, outcome) = mpsc::channel();
+        let runner = {
+            let service = Arc::clone(&service);
+            let job = job.clone();
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let input = ExtractInput {
+                    path: &path,
+                    format: DocumentFormat::PlainText,
+                    class: FileClass::Document,
+                };
+                let _ = done.send(service.extract(&input, &limits(60_000, u64::MAX), &job));
+            })
+        };
+        started
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the parse started");
+        job.cancel();
+        assert_eq!(
+            stopped.recv_timeout(Duration::from_secs(20)),
+            Ok(true),
+            "the job's cancellation never reached the parser"
+        );
+        assert_eq!(
+            outcome
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the guard returned")
+                .expect_err("cancelled"),
+            ExtractError::Cancelled
+        );
+        runner.join().expect("runner thread");
     }
 
     // SPEC-0008-R10 + SPEC-0007-R12: cancellation is typed and is not a failure.
