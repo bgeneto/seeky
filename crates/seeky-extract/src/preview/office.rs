@@ -2091,6 +2091,14 @@ fn parse_pptx_notes(xml: &str) -> Option<String> {
 // ODP preview extractor (zip_support + xml)
 // ---------------------------------------------------------------------------
 
+/// What one `draw:page` of an ODP `content.xml` is (SPEC-0008 §5.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OdpPreviewPage {
+    Slide,
+    Notes,
+    Ignored,
+}
+
 fn read_odp_preview(
     path: &Path,
     bytes_read: u64,
@@ -2113,6 +2121,12 @@ fn read_odp_preview(
     let mut all_slides: Vec<OfficeSlide> = Vec::new();
     let mut in_presentation = false;
     let mut in_page = false;
+    let mut page_depth = 0usize;
+    let mut page_kind = OdpPreviewPage::Slide;
+    let mut notes_pages = 0u32;
+    let mut notes_thumbnail: Option<u32> = None;
+    // Standalone notes pages: (slide number, paragraphs), attached after the scan.
+    let mut standalone_notes: Vec<(u32, Vec<String>)> = Vec::new();
     let mut in_notes = false;
     let mut in_title_frame = false;
     let mut list_depth = 0usize;
@@ -2124,7 +2138,10 @@ fn read_odp_preview(
     let mut slide_title: Option<String> = None;
     let mut slide_items: Vec<OfficeSlideItem> = Vec::new();
     let mut slide_notes: Vec<String> = Vec::new();
-    let mut in_p = false;
+    // Paragraph depth: a paragraph can nest another (`text:note-body`), whose
+    // text belongs to the outer paragraph.
+    let mut p_depth = 0usize;
+    let mut nested_p = false;
     let mut p_buf = String::new();
     let mut truncated = false;
     let mut total_text_bytes = 0usize;
@@ -2145,15 +2162,63 @@ fn read_odp_preview(
                     continue;
                 }
                 match local {
-                    "page" if !self_closing => {
-                        in_page = true;
-                        in_notes = false;
+                    "page" => {
+                        if page_depth > 0 {
+                            if !self_closing {
+                                page_depth = page_depth.saturating_add(1);
+                            }
+                            continue;
+                        }
+                        // SPEC-0008 §5.2: as the extractor does, a handout page is
+                        // not a slide, and a notes page belongs to the slide its
+                        // thumbnail names (else the slide at its position).
+                        let kind = match attribute(attrs, "class") {
+                            Some(class)
+                                if class.eq_ignore_ascii_case("handout")
+                                    || class.eq_ignore_ascii_case("handout-master") =>
+                            {
+                                OdpPreviewPage::Ignored
+                            }
+                            Some(class) if class.eq_ignore_ascii_case("notes") => {
+                                OdpPreviewPage::Notes
+                            }
+                            _ => OdpPreviewPage::Slide,
+                        };
+                        if kind == OdpPreviewPage::Notes {
+                            notes_pages = notes_pages.saturating_add(1);
+                            notes_thumbnail = None;
+                        }
+                        if self_closing {
+                            if kind == OdpPreviewPage::Slide {
+                                // An empty slide still takes its number.
+                                let number =
+                                    u32::try_from(all_slides.len() + 1).unwrap_or(u32::MAX);
+                                all_slides.push(OfficeSlide {
+                                    number,
+                                    title: None,
+                                    items: Vec::new(),
+                                    notes: None,
+                                });
+                            }
+                            continue;
+                        }
+                        page_depth = 1;
+                        page_kind = kind;
+                        in_page = kind != OdpPreviewPage::Ignored;
+                        in_notes = kind == OdpPreviewPage::Notes;
                         in_title_frame = false;
                         list_depth = 0;
                         in_table = false;
                         slide_title = None;
                         slide_items.clear();
                         slide_notes.clear();
+                        p_depth = 0;
+                        p_buf.clear();
+                    }
+                    "page-thumbnail" if in_page && page_kind == OdpPreviewPage::Notes => {
+                        notes_thumbnail = attribute(attrs, "page-number")
+                            .and_then(|value| value.parse::<u32>().ok())
+                            .filter(|value| *value > 0);
                     }
                     "notes" if in_page && !self_closing => {
                         in_notes = true;
@@ -2199,11 +2264,17 @@ fn read_odp_preview(
                                 cell.push(' ');
                             }
                         } else {
-                            in_p = true;
-                            p_buf.clear();
+                            if p_depth == 0 {
+                                p_buf.clear();
+                                nested_p = false;
+                            } else {
+                                p_buf.push(' ');
+                                nested_p = true;
+                            }
+                            p_depth = p_depth.saturating_add(1);
                         }
                     }
-                    "s" if in_p => {
+                    "s" if p_depth > 0 => {
                         let count = attribute(attrs, "c")
                             .and_then(|v| v.parse::<usize>().ok())
                             .unwrap_or(1)
@@ -2212,7 +2283,7 @@ fn read_odp_preview(
                             p_buf.push(' ');
                         }
                     }
-                    "tab" | "line-break" if in_p => p_buf.push(' '),
+                    "tab" | "line-break" if p_depth > 0 => p_buf.push(' '),
                     _ => {}
                 }
             }
@@ -2222,16 +2293,58 @@ fn read_odp_preview(
                     in_presentation = false;
                     continue;
                 }
-                if !in_presentation || !in_page {
+                if !in_presentation || page_depth == 0 {
+                    continue;
+                }
+                if local == "page" {
+                    page_depth -= 1;
+                    if page_depth > 0 {
+                        continue;
+                    }
+                    match page_kind {
+                        OdpPreviewPage::Slide => {
+                            let number = u32::try_from(all_slides.len() + 1).unwrap_or(u32::MAX);
+                            let notes = (!slide_notes.is_empty())
+                                .then(|| truncate_chars(&slide_notes.join("\n"), 4_096));
+                            all_slides.push(OfficeSlide {
+                                number,
+                                title: slide_title.take(),
+                                items: std::mem::take(&mut slide_items),
+                                notes,
+                            });
+                        }
+                        OdpPreviewPage::Notes => {
+                            standalone_notes.push((
+                                notes_thumbnail.unwrap_or(notes_pages),
+                                std::mem::take(&mut slide_notes),
+                            ));
+                        }
+                        OdpPreviewPage::Ignored => {}
+                    }
+                    in_page = false;
+                    in_notes = false;
+                    continue;
+                }
+                if !in_page {
                     continue;
                 }
                 match local {
-                    "notes" => in_notes = false,
+                    "notes" if page_kind == OdpPreviewPage::Slide => in_notes = false,
                     "frame" => in_title_frame = false,
                     "list" => list_depth = list_depth.saturating_sub(1),
-                    "p" if !in_table && in_p => {
-                        in_p = false;
-                        let cleaned = p_buf.trim();
+                    "p" if !in_table && p_depth > 1 => {
+                        p_depth -= 1;
+                        p_buf.push(' ');
+                    }
+                    "p" if !in_table && p_depth == 1 => {
+                        p_depth = 0;
+                        let collapsed;
+                        let cleaned = if nested_p {
+                            collapsed = p_buf.split_whitespace().collect::<Vec<_>>().join(" ");
+                            collapsed.as_str()
+                        } else {
+                            p_buf.trim()
+                        };
                         if !cleaned.is_empty() {
                             if in_notes {
                                 slide_notes.push(cleaned.to_string());
@@ -2279,18 +2392,6 @@ fn read_odp_preview(
                             }
                         }
                     }
-                    "page" => {
-                        in_page = false;
-                        let number = (all_slides.len() + 1) as u32;
-                        let notes = (!slide_notes.is_empty())
-                            .then(|| truncate_chars(&slide_notes.join("\n"), 4_096));
-                        all_slides.push(OfficeSlide {
-                            number,
-                            title: slide_title.take(),
-                            items: std::mem::take(&mut slide_items),
-                            notes,
-                        });
-                    }
                     _ => {}
                 }
             }
@@ -2304,11 +2405,28 @@ fn read_odp_preview(
                     {
                         cell.push_str(text.as_ref());
                     }
-                } else if in_p {
+                } else if p_depth > 0 {
                     p_buf.push_str(text.as_ref());
                 }
             }
         }
+    }
+
+    for (slide, paragraphs) in standalone_notes {
+        if paragraphs.is_empty() {
+            continue;
+        }
+        let Some(target) = slide
+            .checked_sub(1)
+            .and_then(|index| all_slides.get_mut(usize::try_from(index).ok()?))
+        else {
+            continue;
+        };
+        let joined = match target.notes.take() {
+            Some(existing) => format!("{existing}\n{}", paragraphs.join("\n")),
+            None => paragraphs.join("\n"),
+        };
+        target.notes = Some(truncate_chars(&joined, 4_096));
     }
 
     if all_slides.is_empty() {
@@ -2837,6 +2955,61 @@ mod tests {
             OfficeSlideItem::Bullet { depth: 0, text } if text == "Ponto principal"
         ));
         let _ = std::fs::remove_file(&odp_path);
+    }
+
+    // SPEC-0008 §5.2: the preview pages an ODP as the extractor does: a handout
+    // page is no slide, a standalone notes page joins the slide its thumbnail
+    // names, and a paragraph that nests another (a footnote) keeps all its text.
+    #[test]
+    fn odp_preview_skips_handouts_and_attaches_notes_pages() {
+        let path = temp_path("pages.odp");
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+  <office:body><office:presentation>
+    <draw:page draw:name="page1">
+      <draw:frame presentation:class="title"><draw:text-box><text:p>Slide Um</text:p></draw:text-box></draw:frame>
+      <draw:frame presentation:class="outline"><draw:text-box><text:p>Before<text:note><text:note-body><text:p>Footnote</text:p></text:note-body></text:note> after.</text:p></draw:text-box></draw:frame>
+    </draw:page>
+    <draw:page presentation:class="handout"><draw:frame><draw:text-box><text:p>Handout text</text:p></draw:text-box></draw:frame></draw:page>
+    <draw:page draw:name="page2">
+      <draw:frame presentation:class="title"><draw:text-box><text:p>Slide Dois</text:p></draw:text-box></draw:frame>
+    </draw:page>
+    <draw:page presentation:class="notes">
+      <draw:page-thumbnail draw:page-number="2"/>
+      <draw:frame presentation:class="notes"><draw:text-box><text:p>Notes for two</text:p></draw:text-box></draw:frame>
+    </draw:page>
+  </office:presentation></office:body>
+</office:document-content>"#;
+        write_zip(
+            &path,
+            &[
+                (
+                    "mimetype",
+                    b"application/vnd.oasis.opendocument.presentation",
+                ),
+                ("content.xml", xml),
+            ],
+        );
+        let preview = read_office_preview(&path, None, None, Some(1)).expect("odp");
+        let PreviewOffice::Presentation { slides, .. } = preview else {
+            panic!("expected Presentation");
+        };
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            slides.iter().map(|slide| slide.number).collect::<Vec<_>>(),
+            vec![1, 2],
+            "the handout and notes pages are not slides"
+        );
+        assert_eq!(slides[0].title.as_deref(), Some("Slide Um"));
+        assert!(matches!(
+            &slides[0].items[0],
+            OfficeSlideItem::Paragraph { text } if text == "Before Footnote after."
+        ));
+        assert_eq!(slides[1].title.as_deref(), Some("Slide Dois"));
+        assert_eq!(slides[1].notes.as_deref(), Some("Notes for two"));
     }
 
     // SPEC-0002-R68

@@ -63,6 +63,7 @@ lines, the oldest released versions move to
 - A text, code, or PDF file whose pass ran out of time before reading any text is now skipped as timed out and keeps its previously indexed text; before, it was recorded as empty, a permanent verdict on a file that was never read.
 - A very large `.docx`, `.pptx`, `.odt`, `.ods`, `.odp`, or `.xlsx` file whose pass runs out of time is now indexed up to where the pass got and marked partial, as text and PDF files already were, instead of being skipped as timed out with nothing indexed.
 - `.pptx` slides and speaker notes no longer index the slide number and date placeholders as text (a notes page was indexed with a stray "1").
+- The `.odp` preview no longer shows handout and speaker-notes pages as extra slides: notes pages now appear as the notes of their slide, and a paragraph holding a footnote keeps all its text.
 
 ## 0.7.3 — 2026-12-06
 
