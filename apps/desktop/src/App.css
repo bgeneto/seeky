@@ -1676,6 +1676,17 @@ body.resizing {
   font-size: 11px;
 }
 
+.coverage-detail-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.coverage-download {
+  flex: none;
+}
+
 .lane-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2984,6 +2995,29 @@ body.resizing {
 .setup-card-main p {
   margin: 4px 0 0;
   font-size: 12px;
+}
+
+/* Same tile as a folder card's icon, in the warning tone of the
+   "semantic not ready" label it answers, so the card is easy to spot. */
+.setup-card-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: 10px;
+  background: var(--color-warningBg);
+  color: var(--color-warning);
+}
+
+.setup-card-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.setup-card-text {
+  flex: 1;
+  min-width: 0;
 }
 
 .setup-card .secondary {

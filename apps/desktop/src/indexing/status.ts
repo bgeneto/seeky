@@ -906,3 +906,44 @@ export function statusBarView(input: StatusBarInput): StatusBarView {
     barPercent: null,
   };
 }
+
+export type NotReadyHint = {
+  detailKey: MessageKey;
+  /** Offer the model download beside the coverage line. */
+  offerDownload: boolean;
+};
+
+/**
+ * What a "semantic not ready" folder row tells the user. "Starts by itself"
+ * is only true while the model is installed or downloading; when the user
+ * skipped the download, the row says so and offers it, instead of promising
+ * something that never happens.
+ */
+export function notReadyHint(input: {
+  /** The search set is installed. */
+  ready: boolean;
+  /** A model download is running. */
+  busy: boolean;
+  /** A first-run plan with something left to fetch is known. */
+  canDownload: boolean;
+}): NotReadyHint {
+  if (input.ready) {
+    return {
+      detailKey: "folders.coverage.notReadyDetail",
+      offerDownload: false,
+    };
+  }
+  if (input.busy) {
+    return {
+      detailKey: "folders.coverage.notReadyDownloading",
+      offerDownload: false,
+    };
+  }
+  if (input.canDownload) {
+    return {
+      detailKey: "folders.coverage.notReadyMissing",
+      offerDownload: true,
+    };
+  }
+  return { detailKey: "folders.coverage.notReadyDetail", offerDownload: false };
+}

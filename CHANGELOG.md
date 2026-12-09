@@ -48,6 +48,7 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- **Semantic model download after a skipped first run**: a folder that says "semantic not ready" no longer promises that semantic search starts by itself when the model was never downloaded; it says so and offers a **Download model** button, and the "Set up semantic search" card now carries an icon tile so it is easy to spot.
 - A document with only a few words, such as a one-slide deck or a one-line note, is now indexed and found by its words instead of being skipped as empty ([ADR-0090](docs/adr/0090-short-document-passage-floor.md), `SPEC-0008-R35`). Files skipped that way before are re-indexed once at startup.
 - Files indexed before an extractor fix are now re-extracted once after the upgrade, in the background, instead of keeping the old text until they change ([ADR-0091](docs/adr/0091-extractor-recipe-versions.md), `SPEC-0007-R62`, [plan](docs/plans/2026-12-08-extractor-recipe-versions/plan.md)). Existing `.docx`, `.pptx` and `.odt` files pick up the word-spacing and placeholder fixes this way; other formats see no work.
 - Searching by file or folder name now ignores case and accents beyond ASCII (`SPEC-0006-R45`): `prestação` finds `PRESTAÇÃO DE CONTAS.pdf`, and `relatorio` finds `Relatório Técnico.docx`. Before, SQLite's `lower()` lowercased only ASCII letters, so accented upper-case names never matched.

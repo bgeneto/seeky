@@ -2,6 +2,7 @@
 // missing (SPEC-0013 §5.1, R6, R43; ADR-0018): one sentence, one button, one
 // progress bar. The components and their licences stay one click away in a
 // disclosure. It never blocks and never hides the screen.
+import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider";
 import type { DownloadView } from "../onboarding/onboarding.ts";
 import type { FirstRunPlanView } from "./first-run.ts";
@@ -20,7 +21,10 @@ export function FirstRunPanel({ plan, download, onApply }: FirstRunPanelProps) {
   return (
     <div className="setup-card">
       <div className="setup-card-main">
-        <div>
+        <div className="setup-card-icon">
+          <Icon name="alertCircle" />
+        </div>
+        <div className="setup-card-text">
           <strong>{t("provisioning.firstRun.title")}</strong>
           {plan !== null && (
             <p className="muted">{t("provisioning.firstRun.optional")}</p>

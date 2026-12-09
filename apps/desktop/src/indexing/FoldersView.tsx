@@ -14,7 +14,12 @@ import {
 } from "../provisioning/status.ts";
 import { downloadView } from "../onboarding/onboarding.ts";
 import { etaText } from "./eta.ts";
-import { laneActivityText, type CoverageView } from "./status.ts";
+import {
+  laneActivityText,
+  notReadyHint,
+  type CoverageView,
+  type NotReadyHint,
+} from "./status.ts";
 import type { FoldersView } from "./folders.ts";
 
 const SUPPORTED_TYPES: readonly [MessageKey, MessageKey][] = [
@@ -51,7 +56,15 @@ export type FoldersViewProps = {
   onIndexDiagnostics?(): void;
 };
 
-function CoverageBlock({ coverage }: { coverage: CoverageView }) {
+function CoverageBlock({
+  coverage,
+  hint,
+  onDownload,
+}: {
+  coverage: CoverageView;
+  hint: NotReadyHint;
+  onDownload?: () => void;
+}) {
   const { i18n } = useI18n();
   const { t } = i18n;
   if (coverage.state === "unknown") return null;
@@ -100,9 +113,18 @@ function CoverageBlock({ coverage }: { coverage: CoverageView }) {
         )}
       </div>
       {coverage.state === "not_ready" && (
-        <p className="coverage-detail">
-          {t("folders.coverage.notReadyDetail")}
-        </p>
+        <div className="coverage-detail-line">
+          <p className="coverage-detail">{t(hint.detailKey)}</p>
+          {hint.offerDownload && onDownload && (
+            <button
+              type="button"
+              className="ghost-button coverage-download"
+              onClick={onDownload}
+            >
+              {t("folders.coverage.download")}
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -213,6 +235,12 @@ export function FoldersView({
     // A provisioning failure is shown once, in the repair panel below.
     provisioning: { ...view.provisioning, failure: null },
   });
+  const plan = view.firstRun?.plan ?? null;
+  const hint = notReadyHint({
+    ready: download.ready,
+    busy: download.busy,
+    canDownload: plan !== null && !plan.complete,
+  });
 
   return (
     <div className="page">
@@ -273,7 +301,11 @@ export function FoldersView({
                     ? t("folders.root.status.indexed")
                     : t("folders.root.status.readyToIndex")}
               </div>
-              <CoverageBlock coverage={row.coverage} />
+              <CoverageBlock
+                coverage={row.coverage}
+                hint={hint}
+                onDownload={onApplyFirstRun}
+              />
             </div>
             <div className="root-actions">
               {row.removing ? (
