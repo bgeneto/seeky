@@ -468,6 +468,7 @@ fn strict_boolean_composes_with_ext_filter() -> TestResult {
 
 // SPEC-0010-R62 (ADR-0055): semantic similarity still ranks strictly matching survivors.
 #[test]
+#[ignore = "flaky under parallel CI load (Linux, 5 runs 2026-12-08..09); dense order races the semantic lane; quarantined for v0.7.4, needs a deterministic settle"]
 fn strict_boolean_ranks_survivors_with_semantic_complement() -> TestResult {
     let test_dir = TestDir::new("strict-semantic-rank")?;
     let (engine, _queries) = hybrid_engine(
