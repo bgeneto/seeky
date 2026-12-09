@@ -2267,6 +2267,24 @@ impl Engine {
         Self::open_resolved(resolved, events, true, None)
     }
 
+    /// Open a lexical-only engine over an injected extraction service, for
+    /// hardware-free tests that count extractions or vary recipe versions
+    /// (SPEC-0007-R62). Everything else is the `open_lexical` engine.
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_lexical_with_extraction_for_test(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+        extraction: Arc<dyn ExtractionService>,
+    ) -> Result<Engine> {
+        let mut resolved = config.resolve()?;
+        resolved.model_dir = None;
+        resolved.ort_lib = None;
+        resolved.webgpu_lib = None;
+        resolved.pdfium_dll = None;
+        Self::open_resolved_with_ocr(resolved, events, true, None, None, Some(extraction))
+    }
+
     /// Inject a deterministic embedder for hardware-free tests.
     ///
     /// The embedder and its semantic generation are installed **before** the
@@ -2297,7 +2315,14 @@ impl Engine {
         embedder: Arc<dyn TextEmbedder>,
         ocr: Arc<crate::indexing::OcrLane>,
     ) -> Result<Engine> {
-        Self::open_resolved_with_ocr(config.resolve()?, events, false, Some(embedder), Some(ocr))
+        Self::open_resolved_with_ocr(
+            config.resolve()?,
+            events,
+            false,
+            Some(embedder),
+            Some(ocr),
+            None,
+        )
     }
 
     /// Install the OCR engine a capability transition made available
@@ -2372,7 +2397,7 @@ impl Engine {
         test_lexical: bool,
         injected_embedder: Option<Arc<dyn TextEmbedder>>,
     ) -> Result<Engine> {
-        Self::open_resolved_with_ocr(config, events, test_lexical, injected_embedder, None)
+        Self::open_resolved_with_ocr(config, events, test_lexical, injected_embedder, None, None)
     }
 
     fn open_resolved_with_ocr(
@@ -2381,6 +2406,7 @@ impl Engine {
         test_lexical: bool,
         injected_embedder: Option<Arc<dyn TextEmbedder>>,
         injected_ocr: Option<Arc<crate::indexing::OcrLane>>,
+        injected_extraction: Option<Arc<dyn ExtractionService>>,
     ) -> Result<Engine> {
         let open_started = Instant::now();
         std::fs::create_dir_all(&config.data_dir).ok();
@@ -2502,9 +2528,11 @@ impl Engine {
         // The OCR step rasterizes through the same PDFium library (R16), so the
         // path is read before the executor takes it.
         let config_pdfium = config.pdfium_dll.clone();
-        let extraction: Arc<dyn ExtractionService> = Arc::new(match config.pdfium_dll.clone() {
-            Some(pdfium) => seeky_extract::InProcessExtraction::with_pdfium(pdfium),
-            None => seeky_extract::InProcessExtraction::new(),
+        let extraction: Arc<dyn ExtractionService> = injected_extraction.unwrap_or_else(|| {
+            Arc::new(match config.pdfium_dll.clone() {
+                Some(pdfium) => seeky_extract::InProcessExtraction::with_pdfium(pdfium),
+                None => seeky_extract::InProcessExtraction::new(),
+            })
         });
         let governor = Governor::new(
             GovernorCeilings::default(),
@@ -2618,6 +2646,9 @@ impl Engine {
                 },
             ))
         });
+        // SPEC-0007-R62: the reconcile sweeps each root against the build's
+        // extraction recipes.
+        reconcile.set_recipe_source(extraction.clone());
         let scheduler = Arc::new(Scheduler::new_unstarted(
             store.clone(),
             governor.clone(),

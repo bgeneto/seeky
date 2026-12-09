@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S4.3: per-root upgrade sweep after each successful root reconcile; S4.4 end-to-end tests in `crates/seeky-engine/tests/extractor_upgrade.rs`.
+- **Next:** S5.1: microbenchmarks `stale_extraction_query_microbenchmark_at_100k_files` and `unchanged_recipe_check_microbenchmark`; then S5.2 (mark R59/R62/R36 Implemented, close the plan, open the PR).
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-core extractor_upgrade`; `cargo test -p seeky-store --test ocr_backfill_enqueue`.
+- **Verify before continuing:** `cargo test -p seeky-engine --test extractor_upgrade`.
 - **Notes for the next agent:**
   - Numbering is settled in D1: ADR-0091, SPEC-0008-R36, SPEC-0008 v0.23. PR bgeneto/seeky#211 (short-document plan) adds ADR-0090, R35 and v0.22 to the same index and changelog rows; the PR that merges second resolves them.
   - Schema v14 and SPEC-0006-R59 / SPEC-0007-R62 were free on `main` at `e552dfec`. Check again before S1.2.
@@ -169,8 +169,8 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 
 - [x] S4.1 Stamp in `file_record_of` and `commit_empty_skip_row`. Add the stale-recipe exception to the replay guard and the restart-at-0 rule for stale partial files.
 - [x] S4.2 Add `JobTrigger::ExtractorUpgrade` to `ALL`, `as_str`/`parse`, band 5, aging floor 4, and to the store's aged ready-window query (SPEC-0007-R48).
-- [ ] S4.3 Add `Scheduler::sweep_stale_extractions(root)`, run after each successful root reconcile. It skips unavailable roots, enqueues in batches, wakes the lanes, writes the root stamp, and logs counts.
-- [ ] S4.4 Add the end-to-end upgrade test file `crates/seeky-engine/tests/extractor_upgrade.rs`.
+- [x] S4.3 Add `Scheduler::sweep_stale_extractions(root)`, run after each successful root reconcile. It skips unavailable roots, enqueues in batches, wakes the lanes, writes the root stamp, and logs counts.
+- [x] S4.4 Add the end-to-end upgrade test file `crates/seeky-engine/tests/extractor_upgrade.rs`.
 
 **Acceptance:** with a counting extractor, a bump re-extracts only the bumped formats' files, once; unchanged recipes cause zero extractions and zero jobs; a query during the sweep returns without waiting; an offline root is swept when it returns; the trigger fixture finds `revenue` after the upgrade.
 **Tests (written first, SPEC-0007-R62):**
@@ -252,6 +252,13 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 - By: claude-opus-5.5 (implementer)
 - SPEC-0007-R62 sets the band and aging floor but not the coalescing rule. A sweep enqueued onto a row that is already pending would otherwise reset its attempts and clear its backoff, so a recipe bump could retry a failing file early. `ExtractorUpgrade` therefore joins `OcrBackfill` as the weakest trigger (SPEC-0007-R46): onto a pending row it changes nothing; a finished row is re-armed as usual. The pending row still runs, and the replay guard then re-extracts the file because its stamp is stale.
 
+### D4 — The sweep lives in the reconcile coordinator; a test-only extraction opener (2026-12-09)
+
+- By: claude-opus-5.5 (implementer)
+- S4.3 named `Scheduler::sweep_stale_extractions`. The sweep must run after each root's successful reconcile and inside the same run, so the run's report and its `wait_for_reconcile` cover it; it therefore lives in `ReconcileCoordinator::sweep_stale_extractions`, fed by `set_recipe_source` from the engine's extraction service. Behaviour is as specified.
+- The integration tests need a counting extractor with chosen recipe versions, which no engine opener accepted. `Engine::open_lexical_with_extraction_for_test` is added beside the existing `#[doc(hidden)]` `*_for_test` openers; it is test-only and changes no production path.
+- `upgraded_0_7_3_store_reextracts_glued_docx_words_once` seeds a current store with NULL stamps and no root table, which is exactly what the v11 → v14 migration leaves (S3.1's `schema_v11_store_migrates_through_v12_and_v13_to_v14` proves that step). The lexical engine has no vectors, so "keeps its vector entries" is shown by the `.txt` not being extracted and keeping its seeded passage.
+
 ## Log
 
 - 2026-12-08 — claude-opus-5-5 (side session of the `e552dfec` fix) — plan drafted after `e552dfec` left 0.7.3-indexed `.docx`/`.pptx`/`.odt` text stale; status draft, awaiting approval.
@@ -264,3 +271,4 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 - 2026-12-09 — claude-opus-5.5 — S3.2–S3.3 done in one commit (shared files): `FileRecord.extract_recipe` written by the INSERT and the OCR-preserving UPDATE, kept by renames, read by `file_extract_recipe`; `StaleSelector` + `stale_extractions` (`<` only, legacy NULL rows by extension when current > 1, one root, limit), `root_extract_recipes` and `RecordRootExtractRecipes`. Note for S4.1: `CommitFileSegment` re-commits the row from the segment's `FileRecord`, so the lane must stamp segments too or the stamp resets to NULL. Every `FileRecord` literal gains `extract_recipe: None` until S4.1.
 - 2026-12-09 — claude-opus-5.5 — S4.1 done: `PreparedFile.extract_recipe` set by `prepare_file` from the content-detected format (segments carry it through `file_record_of`), skip rows stamped from the extension's format; the replay guard re-extracts an unchanged file whose stamp (legacy NULL = 1) is below the build's recipe, and a stale partial file restarts at 0. The five lane tests pass; two fail with stale detection disabled. Fixture text is long because this branch predates the ADR-0090 floor.
 - 2026-12-09 — claude-opus-5.5 — S4.2 done: `JobTrigger::ExtractorUpgrade` (persisted `ExtractorUpgrade`, band 5, aging floor 4; the aged ready-window query is generated from `ALL`). Like `OcrBackfill` it is the weakest trigger when rows coalesce: onto a pending row it changes nothing, so a sweep never escalates or clears another job's backoff (D3); a finished row is re-armed. Store test `extractor_upgrade_leaves_pending_rows_and_rearms_done_rows` fails without the rule.
+- 2026-12-09 — claude-opus-5.5 — S4.3–S4.4 done in one commit (the sweep's tests are the S4.4 file): `ReconcileCoordinator::sweep_stale_extractions` runs after each available root's successful reconcile, compares the stored table with the build's canonical JSON table, enqueues stale rows with `ExtractorUpgrade` in batches, then stores the table (D4). Six integration tests in `extractor_upgrade.rs` pass; all six fail with the sweep disabled.

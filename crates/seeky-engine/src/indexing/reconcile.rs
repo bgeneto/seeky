@@ -226,6 +226,9 @@ pub(crate) struct ReconcileCoordinator {
     /// Runs finished in this process; the cache sweep runs after each one
     /// (SPEC-0007-R51, ADR-0065 decision 3).
     finished_runs: AtomicU64,
+    /// The build's extraction recipes for the per-root upgrade sweep
+    /// (SPEC-0007-R62, ADR-0091); unset, the sweep is off.
+    recipes: std::sync::OnceLock<Arc<dyn seeky_core::ExtractionService>>,
 }
 
 impl ReconcileCoordinator {
@@ -252,7 +255,14 @@ impl ReconcileCoordinator {
             pause: PauseGate::default(),
             walked: Mutex::new(HashSet::new()),
             finished_runs: AtomicU64::new(0),
+            recipes: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Give the coordinator the build's recipe source so each successful root
+    /// reconcile runs the upgrade sweep (SPEC-0007-R62). The first call wins.
+    pub(crate) fn set_recipe_source(&self, source: Arc<dyn seeky_core::ExtractionService>) {
+        let _ = self.recipes.set(source);
     }
 
     /// Update the live `index.image_ocr` setting (ADR-0078).
@@ -534,11 +544,112 @@ impl ReconcileCoordinator {
             }
             if applied.is_ok() {
                 self.mark_walked(&root.id);
+                // SPEC-0007-R62: only an available, fully reconciled root is
+                // swept; an offline root keeps its old table until it returns.
+                if self
+                    .sweep_stale_extractions(&root, generation, &cancel, &mut report)
+                    .is_err()
+                {
+                    report.failed = Some(JobErrorKind::Store);
+                    report.degraded = true;
+                }
+                if cancel.load(Ordering::SeqCst) {
+                    report.cancelled = true;
+                    break 'roots;
+                }
             }
         }
         report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.finish(report);
         report
+    }
+
+    /// The per-root extractor upgrade sweep (SPEC-0007-R62, ADR-0091).
+    ///
+    /// Compares the root's stored recipe table with the build's. Equal tables
+    /// cost one row read and no job. Otherwise every stale row of the root is
+    /// enqueued with `ExtractorUpgrade` in batches, and only then is the root's
+    /// table stored, so an interrupted sweep runs again at the next reconcile;
+    /// its pending rows coalesce without change.
+    fn sweep_stale_extractions(
+        &self,
+        root: &Root,
+        generation: Option<GenerationId>,
+        cancel: &AtomicBool,
+        report: &mut ReconcileReport,
+    ) -> Result<(), IndexerError> {
+        let Some(source) = self.recipes.get() else {
+            return Ok(());
+        };
+        let formats: Vec<(seeky_core::DocumentFormat, u32, Vec<&'static str>)> =
+            seeky_core::DocumentFormat::ALL
+                .iter()
+                .filter_map(|&format| {
+                    let version = source.recipe_version(format)?;
+                    let extensions = seeky_core::SUPPORTED_EXTENSIONS
+                        .iter()
+                        .filter(|entry| entry.format == format)
+                        .map(|entry| entry.extension)
+                        .collect();
+                    Some((format, version, extensions))
+                })
+                .collect();
+        let table: std::collections::BTreeMap<&str, u32> = formats
+            .iter()
+            .map(|(format, version, _)| (format.label(), *version))
+            .collect();
+        let table = serde_json::to_string(&table).unwrap_or_default();
+        let stale = {
+            let snapshot = self.store.read()?;
+            if snapshot.root_extract_recipes(&root.id)?.as_deref() == Some(table.as_str()) {
+                return Ok(());
+            }
+            let selectors: Vec<seeky_store::StaleSelector<'_>> = formats
+                .iter()
+                .map(|(format, version, extensions)| seeky_store::StaleSelector {
+                    label: format.label(),
+                    extensions,
+                    current: *version,
+                })
+                .collect();
+            snapshot.stale_extractions(&root.id, &selectors, usize::MAX)?
+        };
+        let now = self.clock.now_ms();
+        let mut jobs: Vec<NewJob> = Vec::with_capacity(stale.len() * 2);
+        for (_, rel_path) in &stale {
+            jobs.extend(jobs_for(
+                &root.id,
+                &RelPath(rel_path.clone()),
+                JobTrigger::ExtractorUpgrade,
+                seeky_core::BAND_OCR_BACKFILL,
+                generation,
+                now,
+            ));
+        }
+        for batch in jobs.chunks(self.config.batch_size.max(1)) {
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            self.store
+                .writer()
+                .submit(WriteCommand::EnqueueJobs(batch.to_vec()))?
+                .wait()?;
+            report.enqueued += u64::try_from(batch.len()).unwrap_or(u64::MAX);
+            std::thread::yield_now();
+        }
+        self.store
+            .writer()
+            .submit(WriteCommand::RecordRootExtractRecipes {
+                root_id: root.id.clone(),
+                recipes: table,
+            })?
+            .wait()?;
+        tracing::info!(
+            files = stale.len(),
+            jobs = jobs.len(),
+            "index.extractor_upgrade.sweep"
+        );
+        Ok(())
     }
 
     fn roots_for(&self, scope: &ReconcileScope) -> Vec<Root> {
