@@ -381,19 +381,32 @@ fn the_per_file_cap_is_counted_for_every_strategy() {
     }
 }
 
-// WP-2.10: the as-built chunker drops every window shorter than 40 characters,
-// which loses a whole short document; the same window policy through this API
-// keeps it.
+// WP-2.10, SPEC-0008-R35: a document shorter than the 40-character fragment
+// floor is one whole chunk, through the as-built chunker (ADR-0090's fallback)
+// and through the same window policy in this API, over the same span.
 #[test]
-fn char_window_keeps_a_document_the_as_built_chunker_drops_entirely() {
+fn char_window_keeps_a_short_document_as_the_as_built_chunker_does() {
     let doc = document(&[(BlockKind::Paragraph, "Short note.".to_string(), None)]);
-    assert!(
-        crate::chunk_text(&doc.text).is_empty(),
-        "the as-built chunker drops a document under 40 characters"
-    );
+    let as_built: Vec<(usize, usize)> = crate::chunk_text(&doc.text)
+        .into_iter()
+        .map(|(_, start, end)| (start, end))
+        .collect();
     let plan = ChunkPlan::CHARS_BASELINE;
     let windows = spans(&plan, &doc);
     assert_eq!(windows, vec![(0, doc.char_len())]);
+    let as_built: Vec<(u32, u32)> = as_built
+        .into_iter()
+        .map(|(start, end)| {
+            (
+                u32::try_from(start).unwrap_or(u32::MAX),
+                u32::try_from(end).unwrap_or(u32::MAX),
+            )
+        })
+        .collect();
+    assert_eq!(
+        as_built, windows,
+        "the as-built chunker keeps the short document whole"
+    );
 }
 
 // WP-2.10: profiles are parsed strictly, so a mistyped benchmark run fails.

@@ -267,9 +267,16 @@ fn quoted_phrase_excludes_non_matching_documents() -> TestResult {
     let progressive = progressive_names(&engine, "\"general relativity\"")?;
     assert_eq!(progressive, vec!["exact.txt"]);
 
-    // Negated phrase excludes exact match.
+    // Negated phrase excludes exact match. The bare term `relativity` is soft
+    // (SPEC-0010-R61 makes only AND/OR/+/- and phrases strict), so the dense
+    // decoy `unrelated.txt` may be recalled now that a document under 40
+    // characters is indexed (SPEC-0008-R35); the exclusion is the invariant.
     let negated = ranked_names(&engine, "relativity -\"general relativity\"")?;
-    assert_eq!(negated, vec!["split.txt"]);
+    assert!(
+        !negated.contains(&"exact.txt".to_string()),
+        "the negated phrase must exclude its exact match: {negated:?}"
+    );
+    assert_eq!(negated.first().map(String::as_str), Some("split.txt"));
 
     engine.shutdown()?;
     Ok(())
