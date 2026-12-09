@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S2.1: `ExtractRecipe`, `DocumentFormat::parse`, `ExtractionService::recipe_version`, `seeky-extract/src/recipe.rs` with the initial table; update every test fake. Tests first (SPEC-0008-R36).
+- **Next:** S2.2: the recipe pin `crates/seeky-extract/tests/recipe_pins.rs` (BLAKE3 of a canonical serialization of each format's fixture output against a `(format, version, hash)` table), tests first.
 - **Work in progress:** none.
-- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`; `cargo test -p seeky-core -p seeky-extract`.
+- **Verify before continuing:** `cargo test -p seeky-core -p seeky-extract -p seeky-engine --lib`.
 - **Notes for the next agent:**
   - Numbering is settled in D1: ADR-0091, SPEC-0008-R36, SPEC-0008 v0.23. PR bgeneto/seeky#211 (short-document plan) adds ADR-0090, R35 and v0.22 to the same index and changelog rows; the PR that merges second resolves them.
   - Schema v14 and SPEC-0006-R59 / SPEC-0007-R62 were free on `main` at `e552dfec`. Check again before S1.2.
@@ -133,7 +133,7 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 
 **Gate:** `cargo test -p seeky-core -p seeky-extract -p seeky-engine`, clippy `-D warnings` with and without `hw-tests`, and the full §5 green suite. No runtime behavior changes yet.
 
-- [ ] S2.1 Add `ExtractRecipe`, `DocumentFormat::parse`, and `ExtractionService::recipe_version`. Add `crates/seeky-extract/src/recipe.rs` with the initial table and wire `InProcessExtraction` (`None` for a format with no extractor) and `GuardedExtraction` (delegates). Update every test fake: `seeky-engine` `indexer.rs`, `lanes.rs`, `extraction.rs`, `examples/extraction_panic_gate.rs`, and `seeky-extract/tests/extraction_conformance.rs`.
+- [x] S2.1 Add `ExtractRecipe`, `DocumentFormat::parse`, and `ExtractionService::recipe_version`. Add `crates/seeky-extract/src/recipe.rs` with the initial table and wire `InProcessExtraction` (`None` for a format with no extractor) and `GuardedExtraction` (delegates). Update every test fake: `seeky-engine` `indexer.rs`, `lanes.rs`, `extraction.rs`, `examples/extraction_panic_gate.rs`, and `seeky-extract/tests/extraction_conformance.rs`.
 - [ ] S2.2 Add the recipe pin, `crates/seeky-extract/tests/recipe_pins.rs`. For each non-PDF format, take one synthetic fixture (reuse the `format_goldens.rs` builders, moved to `tests/common/` if needed), hash a canonical serialization of the `ExtractedDocument` (text, block kinds and spans, locators, language, partial) with BLAKE3, and compare against a `(format, version, hash)` table. A hash change with an unchanged version fails, and the message names the format and says to bump it or justify the change in the table. The PDF pin runs under `hw-tests`.
 
 **Acceptance:** every `DocumentFormat` has a version ≥ 1; only `docx`, `pptx`, `odt` are 2; a deliberate output change on a fixture without a bump fails the pin test; no indexing behavior changes.
@@ -247,3 +247,4 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 - 2026-12-09 — claude-opus-5.5 — approved by the maintainer in chat with the recommended Q1–Q4 answers (D1); branch merged with `main`; ADR number 0091; owner taken.
 - 2026-12-09 — claude-opus-5.5 — S1.1 done: audit confirmed against `git log v0.7.3..main` (new since the draft: `ba7eb5fb` covered by the pptx bump; `a0da9d3d`/`d7abe816` deadline-only, no bump; `24774ef0` removed extension, reconcile handles it; `8ca974e1` engine-side doc_context). ADR-0091 written, Accepted on the maintainer's approval, indexed.
 - 2026-12-09 — claude-opus-5.5 — S1.2 done: SPEC-0006 v0.18 (R59 Open, schema step 14), SPEC-0007 v0.22 (R62 Open, R10/R27 recipe exception, band table and `JobTrigger` sketch gain `ExtractorUpgrade`), SPEC-0008 v0.23 (R36 Open), spec index, and the AGENTS.md §6 line.
+- 2026-12-09 — claude-opus-5.5 — S2.1 done: `DocumentFormat::ALL`/`parse`, `ExtractRecipe`, required `ExtractionService::recipe_version`; `seeky-extract` `recipe.rs` (docx/pptx/odt = 2, rest 1); `InProcessExtraction` answers only for formats it has an extractor for (PDF needs PDFium); `GuardedExtraction` delegates; every in-repo fake returns `Some(1)`. No runtime behavior change.

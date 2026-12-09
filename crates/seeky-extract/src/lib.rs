@@ -61,6 +61,7 @@ mod normalize;
 mod ocr;
 pub mod preview;
 mod read;
+mod recipe;
 mod registry;
 mod unicode;
 mod xml;
@@ -95,4 +96,5 @@ pub use ocr::{
     scan_candidates,
 };
 pub use preview::read_office_preview;
+pub use recipe::recipe_version;
 pub use registry::{InProcessExtraction, no_text_reason};

@@ -1688,6 +1688,10 @@ mod tests {
     struct ShortExtractionPasses<F>(F);
 
     impl<F: Fn() + Send + Sync> ExtractionService for ShortExtractionPasses<F> {
+        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
+            Some(1)
+        }
+
         fn extract(
             &self,
             _input: &seeky_core::ExtractInput<'_>,
@@ -1958,6 +1962,10 @@ mod tests {
     struct LowerCoverageExtraction;
 
     impl ExtractionService for LowerCoverageExtraction {
+        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
+            Some(1)
+        }
+
         fn extract(
             &self,
             _input: &seeky_core::ExtractInput<'_>,

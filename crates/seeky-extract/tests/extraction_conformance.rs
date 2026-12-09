@@ -108,6 +108,10 @@ impl Drop for FakeWorker {
 }
 
 impl ExtractionService for FakeWorker {
+    fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
+        Some(1)
+    }
+
     fn extract(
         &self,
         input: &ExtractInput<'_>,

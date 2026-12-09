@@ -160,6 +160,11 @@ impl ExtractionService for InProcessExtraction {
             Err(_) => Err(ExtractError::PanicContained),
         }
     }
+
+    fn recipe_version(&self, format: DocumentFormat) -> Option<u32> {
+        self.find(format)
+            .map(|_| crate::recipe::recipe_version(format))
+    }
 }
 
 /// Turn a parsed document into the normalized, located, language-tagged result
@@ -363,6 +368,18 @@ mod tests {
     // SPEC-0008 §5.8, R10: a cooperative deadline that stops a pass before it
     // reads any text is a `Timeout` (the previous version stays), never an
     // `Empty` verdict on a file that was not read.
+    // SPEC-0008-R36: the service reports a recipe only for a format it can
+    // extract in this build; PDF needs PDFium.
+    #[test]
+    fn recipe_version_is_none_for_a_format_the_service_cannot_extract() {
+        let service = InProcessExtraction::new();
+        assert_eq!(service.recipe_version(DocumentFormat::Pdf), None);
+        assert_eq!(service.recipe_version(DocumentFormat::Docx), Some(2));
+        assert_eq!(service.recipe_version(DocumentFormat::PlainText), Some(1));
+        let with_pdfium = InProcessExtraction::with_pdfium(PathBuf::from("pdfium-not-loaded"));
+        assert_eq!(with_pdfium.recipe_version(DocumentFormat::Pdf), Some(1));
+    }
+
     #[test]
     fn deadline_before_any_text_is_a_timeout_not_empty() {
         let service = InProcessExtraction::new();

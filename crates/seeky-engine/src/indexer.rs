@@ -1116,6 +1116,10 @@ mod tests {
     struct FakeExtraction;
 
     impl ExtractionService for FakeExtraction {
+        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
+            Some(1)
+        }
+
         fn extract(
             &self,
             _input: &ExtractInput<'_>,
@@ -1139,6 +1143,10 @@ mod tests {
     struct HeadingExtraction;
 
     impl ExtractionService for HeadingExtraction {
+        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
+            Some(1)
+        }
+
         fn extract(
             &self,
             _input: &ExtractInput<'_>,

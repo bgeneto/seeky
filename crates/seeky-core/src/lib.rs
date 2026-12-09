@@ -27,10 +27,11 @@ pub use evaluation::{
 };
 pub use extraction::{
     Block, BlockKind, Chunk, ChunkRecipe, ChunkSource, ChunkStats, Coverage, DocumentFormat,
-    EstimatorId, ExtensionEntry, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
-    ExtractionService, ExtractionStats, Extractor, FileClass, HeadingRef, ImageOcrFilterConfig,
-    LanguageGuess, LanguageIdentifier, OcrPageRecord, OcrProvenance, ParseStage, PartialInfo,
-    PartialReason, SUPPORTED_EXTENSIONS, TextSpan, classify_extension, supported_formats,
+    EstimatorId, ExtensionEntry, ExtractError, ExtractInput, ExtractLimits, ExtractRecipe,
+    ExtractedDocument, ExtractionService, ExtractionStats, Extractor, FileClass, HeadingRef,
+    ImageOcrFilterConfig, LanguageGuess, LanguageIdentifier, OcrPageRecord, OcrProvenance,
+    ParseStage, PartialInfo, PartialReason, SUPPORTED_EXTENSIONS, TextSpan, classify_extension,
+    supported_formats,
 };
 pub use indexing::{
     BAND_BULK, BAND_OCR_BACKFILL, BAND_RECENT, BAND_RECONCILE, BAND_USER_OPEN, BAND_WATCHER,
