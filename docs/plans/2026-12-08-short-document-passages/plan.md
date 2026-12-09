@@ -1,6 +1,6 @@
 # Short documents: index every text-bearing file, however short
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** claude-opus-5.5 (session local_06ca8178)
 - **Approved:** maintainer, in chat, 2026-12-09 (with the recommended answers to Q1 and Q2)
 - **Updated:** 2026-12-09
@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S4.1: once the PR's CI smoke gate is green, mark SPEC-0008-R35 Implemented (spec, index), record the gate result, set Status done; CHANGELOG line is proposed in the PR description (AGENTS.md §4.6).
+- **Next:** none: plan done. The PR (bgeneto/seeky#211) waits for the maintainer's merge; its description carries the CHANGELOG line.
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-store --test writer short_document`; `cargo test -p seeky-engine --test short_document_backfill`.
+- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
   - The bug is not PPTX-specific. Every format behaves the same at the boundary (table below). Do not touch the PPTX or ODP extractors.
   - Keep `poc-v1` output byte-identical for every document the old code already chunked (D1). The property test in S2.1 is what proves it; without it the plan needs a chunking-key bump and a full re-index.
@@ -113,7 +113,7 @@ Rejected:
 
 ### Wave 4 — Close
 
-- [ ] S4.1 Mark SPEC-0008-R35 Implemented, add the CHANGELOG `Unreleased` entry ("Short documents, such as a one-slide deck or a one-line note, are now found by their words"), and close the plan with the gate evidence.
+- [x] S4.1 Mark SPEC-0008-R35 Implemented, add the CHANGELOG `Unreleased` entry ("Short documents, such as a one-slide deck or a one-line note, are now found by their words"), and close the plan with the gate evidence.
 
 **Acceptance:** §5 green; `spec_tests.py --check` and `plan_status.py --check` pass.
 **Tests:** none new.
@@ -181,3 +181,4 @@ Rejected:
 - 2026-12-09 — claude-opus-5.5 — S1.1 done: ADR-0090 written (Accepted on the maintainer's plan approval) and indexed; SPEC-0008 v0.22 adds R35 (Open), clarifies R8 and the `extract.chunk.*` row; spec index updated.
 - 2026-12-09 — claude-opus-5.5 — S2.1–S2.3 done in one commit (D3): `chunk_text` whole-text fallback (property test proves byte-identity), `prepare_file` alphanumeric floor, end-to-end test over PPTX/ODP/DOCX/XLSX/TXT one-liners (fails on the old chunker: all five skipped). Smoke gate pending in CI on the PR.
 - 2026-12-09 — claude-opus-5.5 — S3.1–S3.2 done: store meta key `short_document_backfill_v1` + candidate query (fast gen-0 job Skipped/Empty, no passage, non-image extensions); startup backfill re-enqueues them at the reconcile band. A skipped file's HardSkip coverage already bypasses the replay guard, so no signature change is needed. Both engine tests fail with the backfill call disabled. `backfill_does_not_requeue_textless_files_forever` is an integration test (SPEC-0008 R35 calls it unit; fixed in S4.1).
+- 2026-12-09 — claude-opus-5.5 — S4.1 done, plan closed: CI on bgeneto/seeky#211 green, including the WP-1.8 smoke gate (sdc-smoke-v1, lexical) — the floor change held the gate. SPEC-0008-R35 Implemented (its last named test relabelled integration); spec index 34/35. CHANGELOG entry proposed in the PR description (AGENTS.md §4.6).
