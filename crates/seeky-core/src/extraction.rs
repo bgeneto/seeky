@@ -170,6 +170,43 @@ pub enum DocumentFormat {
 }
 
 impl DocumentFormat {
+    /// Every format, in declaration order (ADR-0091: the recipe table and the
+    /// store's stamps are keyed by [`Self::label`]).
+    pub const ALL: [Self; 25] = [
+        Self::PlainText,
+        Self::Markdown,
+        Self::Html,
+        Self::Pdf,
+        Self::Docx,
+        Self::Xlsx,
+        Self::Xls,
+        Self::Pptx,
+        Self::Odt,
+        Self::Ods,
+        Self::Odp,
+        Self::Rtf,
+        Self::Epub,
+        Self::Eml,
+        Self::Mbox,
+        Self::Csv,
+        Self::Json,
+        Self::Jsonl,
+        Self::Xml,
+        Self::Yaml,
+        Self::Toml,
+        Self::Rst,
+        Self::Log,
+        Self::CodeText,
+        Self::Image,
+    ];
+
+    /// The format whose [`Self::label`] is `label`, the inverse of `label`
+    /// (ADR-0091: a stored recipe stamp names its format by label).
+    #[must_use]
+    pub fn parse(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|format| format.label() == label)
+    }
+
     /// Short lowercase label for logs and statistics (never a path).
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -1760,6 +1797,21 @@ pub trait ExtractionService: Send + Sync {
         limits: &ExtractLimits,
         cancel: &crate::CancelToken,
     ) -> Result<ExtractedDocument, ExtractError>;
+
+    /// The extraction recipe version this service applies to `format`, or
+    /// `None` when it cannot extract that format in this build, such as PDF
+    /// without PDFium (SPEC-0008-R36, ADR-0091).
+    fn recipe_version(&self, format: DocumentFormat) -> Option<u32>;
+}
+
+/// Which extraction recipe produced a file's stored text (SPEC-0008-R36,
+/// ADR-0091). Version 1 is the output of 0.7.3 and earlier builds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct ExtractRecipe {
+    /// The content-detected format that produced the text.
+    pub format: DocumentFormat,
+    /// That format's recipe version.
+    pub version: u32,
 }
 
 /// Identifier of a versioned token estimator (SPEC-0008 §4.4).
@@ -1895,6 +1947,54 @@ pub struct ChunkStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // SPEC-0008-R36, ADR-0091: a stored stamp names its format by label, so
+    // every format's label parses back to it and labels are unique.
+    #[test]
+    fn document_format_label_round_trips_through_parse() {
+        for format in DocumentFormat::ALL {
+            assert_eq!(DocumentFormat::parse(format.label()), Some(format));
+        }
+        for format in supported_formats() {
+            assert!(
+                DocumentFormat::ALL.contains(&format),
+                "{format:?} missing from ALL"
+            );
+        }
+        assert_eq!(DocumentFormat::parse("not-a-format"), None);
+        // A new variant must be added to ALL: this match has no wildcard arm.
+        let count = DocumentFormat::ALL
+            .iter()
+            .filter(|format| match format {
+                DocumentFormat::PlainText
+                | DocumentFormat::Markdown
+                | DocumentFormat::Html
+                | DocumentFormat::Pdf
+                | DocumentFormat::Docx
+                | DocumentFormat::Xlsx
+                | DocumentFormat::Xls
+                | DocumentFormat::Pptx
+                | DocumentFormat::Odt
+                | DocumentFormat::Ods
+                | DocumentFormat::Odp
+                | DocumentFormat::Rtf
+                | DocumentFormat::Epub
+                | DocumentFormat::Eml
+                | DocumentFormat::Mbox
+                | DocumentFormat::Csv
+                | DocumentFormat::Json
+                | DocumentFormat::Jsonl
+                | DocumentFormat::Xml
+                | DocumentFormat::Yaml
+                | DocumentFormat::Toml
+                | DocumentFormat::Rst
+                | DocumentFormat::Log
+                | DocumentFormat::CodeText
+                | DocumentFormat::Image => true,
+            })
+            .count();
+        assert_eq!(count, 25);
+    }
 
     // SPEC-0008-R7, ADR-0058: the PDF input cap covers the measured 259.1 MiB
     // document, and PDF gets the larger PDFium memory budget.

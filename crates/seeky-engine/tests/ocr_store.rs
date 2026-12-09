@@ -125,6 +125,7 @@ fn seeded(name: &str) -> (TestDir, Store, i64) {
                 language: Some("en".into()),
                 doc_context: None,
                 lossy_replacements: 0,
+                extract_recipe: None,
                 content: "typed line".into(),
             },
             passages: vec![PassageRecord {

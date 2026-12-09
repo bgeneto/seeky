@@ -57,6 +57,7 @@ fn seed_empty_skip(store: &Store, root_id: &str, root: &Path, name: &str) {
                 language: None,
                 doc_context: None,
                 lossy_replacements: 0,
+                extract_recipe: None,
                 content: String::new(),
             },
             passages: Vec::new(),

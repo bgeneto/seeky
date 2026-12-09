@@ -39,6 +39,9 @@ pub struct PreparedFile {
     /// Count of replacement characters (`U+FFFD`) emitted during text decoding
     /// (SPEC-0008-R7, ADR-0087, SPEC-0006-R58).
     pub lossy_replacements: u32,
+    /// The extraction recipe that produced `content` (ADR-0091,
+    /// SPEC-0007-R62); `None` before extraction.
+    pub extract_recipe: Option<seeky_core::ExtractRecipe>,
     /// Extracted document text.
     pub content: String,
     /// Chunks as `(text, start, end)`.
@@ -288,6 +291,14 @@ pub fn prepare_file(
         seeky_extract::extract_bilingual_date_context(&content, prepared.language.as_deref())
     };
     prepared.lossy_replacements = document.stats.lossy_replacements;
+    // SPEC-0007-R62, ADR-0091: the stamp names the content-detected format.
+    prepared.extract_recipe =
+        extraction
+            .recipe_version(document.format)
+            .map(|version| seeky_core::ExtractRecipe {
+                format: document.format,
+                version,
+            });
     prepared.content = content;
     prepared.chunks = chunks;
     prepared.chunk_headings = chunk_headings;
@@ -356,6 +367,7 @@ pub fn file_row(path: &Path, metadata: &std::fs::Metadata) -> PreparedFile {
         language: None,
         doc_context: None,
         lossy_replacements: 0,
+        extract_recipe: None,
         content: String::new(),
         chunks: Vec::new(),
         chunk_headings: Vec::new(),
@@ -1119,6 +1131,10 @@ mod tests {
     struct FakeExtraction;
 
     impl ExtractionService for FakeExtraction {
+        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
+            Some(1)
+        }
+
         fn extract(
             &self,
             _input: &ExtractInput<'_>,
@@ -1142,6 +1158,10 @@ mod tests {
     struct HeadingExtraction;
 
     impl ExtractionService for HeadingExtraction {
+        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
+            Some(1)
+        }
+
         fn extract(
             &self,
             _input: &ExtractInput<'_>,

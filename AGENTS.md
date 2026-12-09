@@ -378,6 +378,8 @@ precondition for every commit (§9).
 
 ### Models and benchmarks
 
+- An extractor change that alters output for unchanged input bumps the
+  format's recipe version (ADR-0091).
 - Behavior comes from the model manifest; never hardcode dimensions, prompts,
   pooling, padding, or output names.
 - Shortlist from leaderboards, decide by bake-off on Seeky's protocol; check

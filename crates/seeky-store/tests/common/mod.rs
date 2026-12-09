@@ -94,6 +94,7 @@ pub fn file_record(root_id: &str, path: &Path, title: &str, content: &str) -> Fi
         language: None,
         doc_context: None,
         lossy_replacements: 0,
+        extract_recipe: None,
         content: content.to_string(),
     }
 }

@@ -783,6 +783,7 @@ fn seed_semantic_job(
                 language: Some("pt".into()),
                 doc_context: None,
                 lossy_replacements: 0,
+                extract_recipe: None,
                 content: content.to_string(),
             },
             passages,

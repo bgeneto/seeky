@@ -248,6 +248,7 @@ fn reconcile_prunes_previously_indexed_files_under_newly_excluded_paths() -> com
             language: Some("en".to_string()),
             doc_context: None,
             lossy_replacements: 0,
+            extract_recipe: None,
             content: text.clone(),
         };
         let passages = vec![PassageRecord {

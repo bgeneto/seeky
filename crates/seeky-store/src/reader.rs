@@ -1082,6 +1082,29 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::file_doc_context(connection, file.0))
     }
 
+    /// `(root_id, rel_path)` of up to `limit` files of `root_id` whose
+    /// extraction recipe is older than the build's (ADR-0091,
+    /// SPEC-0006-R59).
+    pub fn stale_extractions(
+        &self,
+        root_id: &str,
+        selectors: &[crate::StaleSelector<'_>],
+        limit: usize,
+    ) -> Result<Vec<(String, String)>> {
+        self.with(|connection| crate::db::stale_extractions(connection, root_id, selectors, limit))
+    }
+
+    /// The recipe table `root_id` was last swept against (ADR-0091).
+    pub fn root_extract_recipes(&self, root_id: &str) -> Result<Option<String>> {
+        self.with(|connection| crate::db::root_extract_recipes(connection, root_id))
+    }
+
+    /// The stored extraction recipe stamp of `file` (ADR-0091,
+    /// SPEC-0006-R59); `None` for a legacy row, read as recipe version 1.
+    pub fn file_extract_recipe(&self, file: FileId) -> Result<Option<seeky_core::ExtractRecipe>> {
+        self.with(|connection| crate::db::file_extract_recipe(connection, file.0))
+    }
+
     /// Persisted `lossy_replacements` count of `file` (ADR-0087, SPEC-0006-R58).
     pub fn file_lossy_replacements(&self, file: FileId) -> Result<Option<u32>> {
         self.with(|connection| crate::db::file_lossy_replacements(connection, file.0))

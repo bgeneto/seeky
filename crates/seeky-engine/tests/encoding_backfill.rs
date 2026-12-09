@@ -49,6 +49,7 @@ fn commit_seeded_file(
         language: Some("pt".to_string()),
         doc_context: None,
         lossy_replacements: 0,
+        extract_recipe: None,
         content: text.to_string(),
     };
     let passage = PassageRecord {

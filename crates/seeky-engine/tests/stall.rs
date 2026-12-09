@@ -185,6 +185,7 @@ fn commit_keyword_only(
                 language: Some("en".into()),
                 doc_context: None,
                 lossy_replacements: 0,
+                extract_recipe: None,
                 content,
             },
             passages,

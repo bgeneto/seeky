@@ -338,6 +338,10 @@ fn wait_for_parser(
 }
 
 impl ExtractionService for GuardedExtraction {
+    fn recipe_version(&self, format: seeky_core::DocumentFormat) -> Option<u32> {
+        self.inner.recipe_version(format)
+    }
+
     fn extract(
         &self,
         input: &ExtractInput<'_>,
@@ -642,6 +646,42 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    /// A service whose only answer is its recipe table.
+    struct RecipeOnly;
+
+    impl ExtractionService for RecipeOnly {
+        fn recipe_version(&self, format: seeky_core::DocumentFormat) -> Option<u32> {
+            (format == seeky_core::DocumentFormat::Odt).then_some(7)
+        }
+
+        fn extract(
+            &self,
+            _input: &ExtractInput<'_>,
+            _limits: &ExtractLimits,
+            _cancel: &CancelToken,
+        ) -> Result<ExtractedDocument, ExtractError> {
+            Err(ExtractError::Cancelled)
+        }
+    }
+
+    // SPEC-0008-R36: the guard reports its transport's recipe table unchanged.
+    #[test]
+    fn guarded_extraction_delegates_recipe_versions() {
+        let service = GuardedExtraction::new(
+            Arc::new(RecipeOnly),
+            Arc::new(FakeClock::new(0)),
+            Arc::new(FakeGauge::default()),
+        );
+        assert_eq!(
+            service.recipe_version(seeky_core::DocumentFormat::Odt),
+            Some(7)
+        );
+        assert_eq!(
+            service.recipe_version(seeky_core::DocumentFormat::Pdf),
+            None
+        );
+    }
+
     /// A gauge a test can move, standing in for the process's resident bytes.
     #[derive(Debug, Default)]
     struct FakeGauge {
@@ -685,6 +725,10 @@ mod tests {
     }
 
     impl ExtractionService for Scripted {
+        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
+            Some(1)
+        }
+
         fn extract(
             &self,
             input: &ExtractInput<'_>,
@@ -1002,6 +1046,10 @@ mod tests {
     }
 
     impl ExtractionService for UntilCancelled {
+        fn recipe_version(&self, _format: seeky_core::DocumentFormat) -> Option<u32> {
+            Some(1)
+        }
+
         fn extract(
             &self,
             _input: &ExtractInput<'_>,

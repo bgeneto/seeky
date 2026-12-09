@@ -368,6 +368,7 @@ variants:
                 language: None,
                 doc_context: None,
                 lossy_replacements: 0,
+                extract_recipe: None,
                 content: String::new(),
             };
             let passage = PassageRecord {

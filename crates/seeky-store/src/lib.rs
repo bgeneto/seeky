@@ -49,7 +49,7 @@ pub use analyzer::{
 };
 pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
-    PassageRecord, PassageView, UnitKind,
+    PassageRecord, PassageView, StaleSelector, UnitKind,
 };
 
 /// Fold a filename or filename query term with the store's shared R45 fold
@@ -685,6 +685,10 @@ impl Store {
                 }
                 if version < schema::LOSSY_REPLACEMENTS_SCHEMA {
                     schema::migrate_v12_to_v13(&mut connection)?;
+                }
+                // ADR-0091 / SPEC-0006-R59: extraction recipe stamps.
+                if version < schema::EXTRACT_RECIPE_SCHEMA {
+                    schema::migrate_v13_to_v14(&mut connection)?;
                 }
                 apply_pragmas(&connection)?;
                 schema_state = schema::SchemaState::Current;
@@ -1714,6 +1718,7 @@ mod memory_relief_tests {
                 language: None,
                 doc_context: None,
                 lossy_replacements: 0,
+                extract_recipe: None,
                 content: String::new(),
             };
             let passage = PassageRecord {

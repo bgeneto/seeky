@@ -210,6 +210,14 @@ pub enum WriteCommand {
         /// Absolute path of the folder.
         path: String,
     },
+    /// Record the canonical recipe table a root was swept against (ADR-0091,
+    /// SPEC-0006-R59).
+    RecordRootExtractRecipes {
+        /// Root identifier.
+        root_id: String,
+        /// Canonical JSON `{label: version}` table.
+        recipes: String,
+    },
     /// Unregister a root.
     RemoveRoot {
         /// Root identifier.
@@ -1031,6 +1039,9 @@ fn apply_one(
         }
         WriteCommand::MarkEncodingBackfillDone => db::mark_encoding_backfill_done(conn),
         WriteCommand::MarkShortDocumentBackfillDone => db::mark_short_document_backfill_done(conn),
+        WriteCommand::RecordRootExtractRecipes { root_id, recipes } => {
+            db::record_root_extract_recipes(conn, root_id, recipes)
+        }
         WriteCommand::DeleteFile(id) => {
             delete_file(conn, id.0, touched, touched_vectors, outbox, delta)
         }
@@ -1674,6 +1685,17 @@ fn require_pending_jobs(conn: &Connection, jobs_done: &[JobId]) -> Result<()> {
     Ok(())
 }
 
+/// The stamp's format label, NULL when the commit carries no recipe
+/// (ADR-0091, SPEC-0006-R59).
+fn recipe_format(file: &FileRecord) -> Option<&'static str> {
+    file.extract_recipe.map(|recipe| recipe.format.label())
+}
+
+/// The stamp's recipe version, NULL when the commit carries no recipe.
+fn recipe_version(file: &FileRecord) -> Option<i64> {
+    file.extract_recipe.map(|recipe| i64::from(recipe.version))
+}
+
 /// Append one extraction range to an existing partial file (ADR-0058).
 ///
 /// The range's passages carry offsets relative to its own text. This function
@@ -1899,7 +1921,8 @@ fn commit_file(
                 "UPDATE files
                     SET title = ?2, ext = ?3, size = ?4, modified = ?5,
                         modified_ns = ?6, file_key = ?7, content_hash = ?8,
-                        simhash = ?9, language = ?10, indexed_at = ?11
+                        simhash = ?9, language = ?10, indexed_at = ?11,
+                        extract_format = ?12, extract_version = ?13
                   WHERE id = ?1",
                 params![
                     id,
@@ -1913,6 +1936,8 @@ fn commit_file(
                     document_simhash(&file.content) as i64,
                     file.language,
                     db::now_secs(),
+                    recipe_format(file),
+                    recipe_version(file),
                 ],
             )
             .map_err(sqlite_to_store_error)?;
@@ -1944,8 +1969,9 @@ fn commit_file(
         "INSERT INTO files(
            doc_id, root_id, rel_path, path, title, ext, file_class, size, modified,
            modified_ns, file_key, content_hash, simhash, language, doc_context,
-           lossy_replacements, status, indexed_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 'indexed', ?16)",
+           lossy_replacements, status, indexed_at, extract_format, extract_version
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 'indexed', ?16,
+                   ?17, ?18)",
         params![
             doc_id,
             file.root_id,
@@ -1962,7 +1988,9 @@ fn commit_file(
             file.language,
             file.doc_context,
             i64::from(file.lossy_replacements),
-            db::now_secs()
+            db::now_secs(),
+            recipe_format(file),
+            recipe_version(file)
         ],
     )
     .map_err(sqlite_to_store_error)?;
@@ -2768,6 +2796,7 @@ mod tests {
                 language: None,
                 doc_context: None,
                 lossy_replacements: 0,
+                extract_recipe: None,
                 content: String::new(),
             },
             passages: records,

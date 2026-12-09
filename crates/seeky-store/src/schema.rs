@@ -22,8 +22,13 @@ pub(crate) const DOC_CONTEXT_SCHEMA: u32 = 12;
 /// `user_version` at which `files.lossy_replacements` exists (ADR-0087, SPEC-0006-R58).
 pub(crate) const LOSSY_REPLACEMENTS_SCHEMA: u32 = 13;
 
+/// `user_version` at which the extraction recipe stamps exist
+/// (`files.extract_format`, `files.extract_version`, `roots.extract_recipes`;
+/// ADR-0091, SPEC-0006-R59).
+pub(crate) const EXTRACT_RECIPE_SCHEMA: u32 = 14;
+
 /// Newest schema version this build writes.
-pub(crate) const LATEST_SCHEMA: u32 = LOSSY_REPLACEMENTS_SCHEMA;
+pub(crate) const LATEST_SCHEMA: u32 = EXTRACT_RECIPE_SCHEMA;
 
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
@@ -67,7 +72,8 @@ CREATE TABLE roots (
   path TEXT NOT NULL UNIQUE,
   created_at INTEGER NOT NULL,
   watch_enabled INTEGER NOT NULL DEFAULT 1,
-  exclusions TEXT
+  exclusions TEXT,
+  extract_recipes TEXT
 );
 
 CREATE TABLE files (
@@ -90,9 +96,12 @@ CREATE TABLE files (
   lossy_replacements INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'indexed',
   indexed_at INTEGER NOT NULL,
+  extract_format TEXT,
+  extract_version INTEGER,
   UNIQUE (root_id, rel_path)
 );
 CREATE INDEX idx_files_root ON files(root_id);
+CREATE INDEX idx_files_extract_recipe ON files(root_id, extract_format, extract_version);
 CREATE INDEX idx_files_ext ON files(ext);
 CREATE INDEX idx_files_modified ON files(modified_ns);
 CREATE INDEX idx_files_size ON files(size);
@@ -421,6 +430,59 @@ pub(crate) fn migrate_v12_to_v13(conn: &mut Connection) -> Result<()> {
             .map_err(sqlite_to_store_error)?;
         }
         set_user_version(conn, LOSSY_REPLACEMENTS_SCHEMA)?;
+        Ok(())
+    })();
+    match applied {
+        Ok(()) => conn.execute_batch("COMMIT").map_err(sqlite_to_store_error),
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
+/// Column names of `table`.
+fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
+    let mut statement = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(sqlite_to_store_error)?;
+    statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
+/// Forward-migrate a v13 store to v14 in place, adding the extraction recipe
+/// stamps idempotently (ADR-0091, SPEC-0006-R59). Legacy rows keep NULL
+/// stamps, which mean recipe version 1. A failed step leaves the store at v13
+/// (SPEC-0006-R3).
+pub(crate) fn migrate_v13_to_v14(conn: &mut Connection) -> Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(sqlite_to_store_error)?;
+    let applied = (|| -> Result<()> {
+        let files = table_columns(conn, "files")?;
+        if !files.iter().any(|name| name == "extract_format") {
+            conn.execute_batch("ALTER TABLE files ADD COLUMN extract_format TEXT;")
+                .map_err(sqlite_to_store_error)?;
+        }
+        if !files.iter().any(|name| name == "extract_version") {
+            conn.execute_batch("ALTER TABLE files ADD COLUMN extract_version INTEGER;")
+                .map_err(sqlite_to_store_error)?;
+        }
+        if !table_columns(conn, "roots")?
+            .iter()
+            .any(|name| name == "extract_recipes")
+        {
+            conn.execute_batch("ALTER TABLE roots ADD COLUMN extract_recipes TEXT;")
+                .map_err(sqlite_to_store_error)?;
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_files_extract_recipe
+               ON files(root_id, extract_format, extract_version);",
+        )
+        .map_err(sqlite_to_store_error)?;
+        set_user_version(conn, EXTRACT_RECIPE_SCHEMA)?;
         Ok(())
     })();
     match applied {
@@ -891,9 +953,179 @@ mod tests {
     }
 
     #[test]
-    fn latest_schema_is_v13() {
-        assert_eq!(LATEST_SCHEMA, 13);
-        assert_eq!(LOSSY_REPLACEMENTS_SCHEMA, LATEST_SCHEMA);
+    fn latest_schema_is_v14() {
+        assert_eq!(LATEST_SCHEMA, 14);
+        assert_eq!(EXTRACT_RECIPE_SCHEMA, LATEST_SCHEMA);
+    }
+
+    fn open_store(data_dir: &std::path::Path) -> crate::Result<crate::Store> {
+        crate::Store::open(
+            crate::StoreConfig::new(data_dir),
+            std::sync::Arc::new(PlentyDisk) as std::sync::Arc<dyn crate::DiskSpace>,
+        )
+    }
+
+    fn has_index(conn: &Connection, name: &str) -> bool {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [name],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+            == 1
+    }
+
+    /// Turn a fresh v14 database into the v13 layout: no recipe columns, no
+    /// recipe index, `user_version = 13`, one root and one file row.
+    fn downgrade_to_v13(conn: &Connection) {
+        conn.execute_batch(
+            "DROP INDEX idx_files_extract_recipe;
+             ALTER TABLE files DROP COLUMN extract_format;
+             ALTER TABLE files DROP COLUMN extract_version;
+             ALTER TABLE roots DROP COLUMN extract_recipes;",
+        )
+        .unwrap();
+        set_user_version(conn, LOSSY_REPLACEMENTS_SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO roots(id, path, created_at) VALUES ('r1', '/tmp/r1', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO files(doc_id, root_id, rel_path, path, title, ext, size, modified, indexed_at)
+             VALUES ('d1', 'r1', 'memo.docx', '/tmp/r1/memo.docx', 'memo', 'docx', 42, 1, 1)",
+            [],
+        )
+        .unwrap();
+    }
+
+    fn assert_v14_with_legacy_row(data_dir: &std::path::Path) {
+        let conn = Connection::open(data_dir.join("seeky.db")).unwrap();
+        assert_eq!(read_user_version(&conn).unwrap(), EXTRACT_RECIPE_SCHEMA);
+        let (format, version): (Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT extract_format, extract_version FROM files WHERE doc_id = 'd1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (format, version),
+            (None, None),
+            "legacy rows keep NULL stamps"
+        );
+        let recipes: Option<String> = conn
+            .query_row(
+                "SELECT extract_recipes FROM roots WHERE id = 'r1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(recipes, None, "an existing root was never swept");
+        assert!(has_index(&conn, "idx_files_extract_recipe"));
+    }
+
+    // SPEC-0006-R59
+    #[test]
+    fn schema_v13_migrates_to_v14_and_is_idempotent() {
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        {
+            let mut conn = Connection::open(data_dir.join("seeky.db")).unwrap();
+            create_latest_schema(&mut conn, &crate::BackendDefaults::default()).unwrap();
+            downgrade_to_v13(&conn);
+            migrate_v13_to_v14(&mut conn).unwrap();
+            migrate_v13_to_v14(&mut conn).unwrap();
+            // The columns exist; the open path must still accept a v13 header.
+            set_user_version(&conn, LOSSY_REPLACEMENTS_SCHEMA).unwrap();
+        }
+        drop(open_store(&data_dir).unwrap());
+        assert_v14_with_legacy_row(&data_dir);
+        // A second open runs no migration and changes nothing.
+        drop(open_store(&data_dir).unwrap());
+        assert_v14_with_legacy_row(&data_dir);
+    }
+
+    // SPEC-0006-R59: the schema 0.7.3 shipped (v11) runs v12, v13 and v14.
+    #[test]
+    fn schema_v11_store_migrates_through_v12_and_v13_to_v14() {
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        {
+            let mut conn = Connection::open(data_dir.join("seeky.db")).unwrap();
+            create_latest_schema(&mut conn, &crate::BackendDefaults::default()).unwrap();
+            downgrade_to_v13(&conn);
+            conn.execute_batch(
+                "ALTER TABLE files DROP COLUMN lossy_replacements;
+                 ALTER TABLE files DROP COLUMN doc_context;",
+            )
+            .unwrap();
+            set_user_version(&conn, COMPACT_STORAGE_SCHEMA).unwrap();
+        }
+        drop(open_store(&data_dir).unwrap());
+        assert_v14_with_legacy_row(&data_dir);
+        let conn = Connection::open(data_dir.join("seeky.db")).unwrap();
+        let columns = table_columns(&conn, "files").unwrap();
+        for column in [
+            "doc_context",
+            "lossy_replacements",
+            "extract_format",
+            "extract_version",
+        ] {
+            assert!(columns.iter().any(|name| name == column), "{column}");
+        }
+    }
+
+    // SPEC-0006-R59, SPEC-0006-R3: a failed v14 step rolls back to v13.
+    #[test]
+    fn failed_v14_step_leaves_the_v13_store_unchanged() {
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let mut conn = Connection::open(data_dir.join("seeky.db")).unwrap();
+        create_latest_schema(&mut conn, &crate::BackendDefaults::default()).unwrap();
+        downgrade_to_v13(&conn);
+        // A table that owns the index's name makes the last DDL statement fail.
+        conn.execute_batch("CREATE TABLE idx_files_extract_recipe (x INTEGER);")
+            .unwrap();
+        assert!(migrate_v13_to_v14(&mut conn).is_err());
+        assert_eq!(read_user_version(&conn).unwrap(), LOSSY_REPLACEMENTS_SCHEMA);
+        let files = table_columns(&conn, "files").unwrap();
+        assert!(!files.iter().any(|name| name == "extract_format"));
+        assert!(!files.iter().any(|name| name == "extract_version"));
+        assert!(
+            !table_columns(&conn, "roots")
+                .unwrap()
+                .iter()
+                .any(|name| name == "extract_recipes")
+        );
+        let kept: i64 = conn
+            .query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(kept, 1);
+    }
+
+    // SPEC-0006-R59
+    #[test]
+    fn fresh_store_is_created_at_v14_with_extract_recipe_columns() {
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        drop(open_store(&data_dir).unwrap());
+        let conn = Connection::open(data_dir.join("seeky.db")).unwrap();
+        assert_eq!(read_user_version(&conn).unwrap(), EXTRACT_RECIPE_SCHEMA);
+        let files = table_columns(&conn, "files").unwrap();
+        assert!(files.iter().any(|name| name == "extract_format"));
+        assert!(files.iter().any(|name| name == "extract_version"));
+        assert!(
+            table_columns(&conn, "roots")
+                .unwrap()
+                .iter()
+                .any(|name| name == "extract_recipes")
+        );
+        assert!(has_index(&conn, "idx_files_extract_recipe"));
     }
 
     // SPEC-0006-R56
@@ -989,7 +1221,7 @@ mod tests {
         drop(store);
 
         let conn = Connection::open(data_dir.join("seeky.db")).unwrap();
-        assert_eq!(read_user_version(&conn).unwrap(), LOSSY_REPLACEMENTS_SCHEMA);
+        assert_eq!(read_user_version(&conn).unwrap(), LATEST_SCHEMA);
         let lossy: i64 = conn
             .query_row(
                 "SELECT lossy_replacements FROM files WHERE doc_id = 'd1'",
