@@ -1,15 +1,15 @@
 # Short documents: index every text-bearing file, however short
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
-- **Updated:** 2026-12-08
+- **Status:** in progress
+- **Owner:** claude-opus-5.5 (session local_06ca8178)
+- **Approved:** maintainer, in chat, 2026-12-09 (with the recommended answers to Q1 and Q2)
+- **Updated:** 2026-12-09
 - **Branch:** `plan/2026-12-08-short-document-passages`
 - **Records:** a new ADR (next free number; partially supersedes ADR-0069 decision 1 for the short-document floor only); SPEC-0008 amendment (new R35, R8 wording, §4.5 `extract.chunk.*` row)
 
 ## Current state
 
-- **Next:** approval. Then S1.1: write the ADR and the SPEC-0008 amendment.
+- **Next:** S1.1: write ADR-0090 and the SPEC-0008 amendment.
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-engine --lib indexer::tests::short_well_formed_document_is_empty_not_corrupt` (passes today; it pins the behavior this plan changes, and S2.2 rewrites it).
 - **Notes for the next agent:**
@@ -157,6 +157,14 @@ Rejected:
 - Chosen: the fallback. Existing passages stay byte-identical, so no generation or re-embedding is needed (ADR-0069 decision 4: the generation is keyed by `poc-v1`). Pending reviewer confirmation as Q1.
 - Revert: bump the key in a superseding ADR.
 
+### D2 — Answers to the open questions (2026-12-09)
+
+- By: maintainer (approval in chat, taking the plan's recommendations)
+- Q1: keep `poc-v1`; D1 holds, proven by the S2.1 property test.
+- Q2: the floor is "at least one alphanumeric character" (`char::is_alphanumeric`).
+- ADR number: ADR-0090. The draft `2026-12-08-extractor-recipe-versions` named 0090 provisionally and takes the next free number when its S1.1 lands.
+
 ## Log
 
 - 2026-12-08 — Claude Opus 5.5 session — root cause traced (two PoC length floors, format-agnostic; 39 vs 40 characters reproduced on PPTX/ODP/DOCX through `Engine::index_path`); plan written as a draft.
+- 2026-12-09 — claude-opus-5.5 — approved by the maintainer in chat with the Q1/Q2 recommendations (D2); owner taken; next S1.1.
