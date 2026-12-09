@@ -174,20 +174,24 @@ pub(crate) fn finish(
     }
     let raw = builder.finish()?;
     let image_only = raw.image_only;
+    // §5.8, R10: a cooperative deadline that stopped the pass before any text
+    // produced no partial result, so the pass is a `Timeout`, which keeps the
+    // previous version; `Empty` would be a verdict on a file never read.
+    let no_text = if image_only {
+        ExtractError::ImageOnly
+    } else if raw.partial_reason == Some(PartialReason::Deadline) {
+        ExtractError::Timeout {
+            stage: ParseStage::Parse,
+        }
+    } else {
+        ExtractError::Empty
+    };
     if raw.text.trim().is_empty() {
-        return Err(if image_only {
-            ExtractError::ImageOnly
-        } else {
-            ExtractError::Empty
-        });
+        return Err(no_text);
     }
     let normalized = normalize::normalize(&raw, limits.max_chars)?;
     if normalized.text.trim().is_empty() {
-        return Err(if image_only {
-            ExtractError::ImageOnly
-        } else {
-            ExtractError::Empty
-        });
+        return Err(no_text);
     }
     let mut blocks = normalized.blocks;
     assign_line_locators(&mut blocks, &normalized.text, raw.line_offset);
@@ -354,6 +358,32 @@ mod tests {
         for (format, covered) in service.coverage() {
             assert!(covered, "no extractor for {format:?}");
         }
+    }
+
+    // SPEC-0008 §5.8, R10: a cooperative deadline that stops a pass before it
+    // reads any text is a `Timeout` (the previous version stays), never an
+    // `Empty` verdict on a file that was not read.
+    #[test]
+    fn deadline_before_any_text_is_a_timeout_not_empty() {
+        let service = InProcessExtraction::new();
+        let path = fixture("renewal.txt");
+        let input = ExtractInput {
+            path: &path,
+            format: DocumentFormat::PlainText,
+            class: FileClass::Document,
+        };
+        let limits = ExtractLimits {
+            deadline: std::time::Duration::ZERO,
+            ..ExtractLimits::for_format(DocumentFormat::PlainText)
+        };
+        assert_eq!(
+            service
+                .extract(&input, &limits, &CancelToken::new())
+                .expect_err("the deadline passed before any text"),
+            ExtractError::Timeout {
+                stage: ParseStage::Parse
+            }
+        );
     }
 
     // SPEC-0008-R1: extracted blocks are ordered, disjoint, and in bounds.
