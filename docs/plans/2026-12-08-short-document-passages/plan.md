@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S2.1: the `chunk_text` whole-text fallback, tests first (unit + the byte-identity property test against a copy of the old function).
+- **Next:** S3.1: store `short_document_backfill_v1` meta key and the candidate query (files whose fast job is Skipped/Empty, document class, images excluded), test first.
 - **Work in progress:** none.
-- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`; `cargo test -p seeky-extract --lib chunk`.
+- **Verify before continuing:** `cargo test -p seeky-extract --lib chunk`; `cargo test -p seeky-engine --test extraction_wiring one_line`.
 - **Notes for the next agent:**
   - The bug is not PPTX-specific. Every format behaves the same at the boundary (table below). Do not touch the PPTX or ODP extractors.
   - Keep `poc-v1` output byte-identical for every document the old code already chunked (D1). The property test in S2.1 is what proves it; without it the plan needs a chunking-key bump and a full re-index.
@@ -86,9 +86,9 @@ Rejected:
 
 ### Wave 2 — Floors
 
-- [ ] S2.1 `chunk_text` fallback (seeky-extract).
-- [ ] S2.2 `prepare_file` alphanumeric floor; rewrite the short-file test (seeky-engine).
-- [ ] S2.3 Engine integration: one-line Office/ODF documents are findable by their words.
+- [x] S2.1 `chunk_text` fallback (seeky-extract).
+- [x] S2.2 `prepare_file` alphanumeric floor; rewrite the short-file test (seeky-engine).
+- [x] S2.3 Engine integration: one-line Office/ODF documents are findable by their words.
 
 **Acceptance:** each table row above ends `Done` with one passage and a search hit; whitespace- and punctuation-only files stay `Skipped(Empty)` with their filename entry; every existing chunking test and golden passes unchanged.
 **Tests (written first, `// SPEC-0008-R35`):**
@@ -164,8 +164,19 @@ Rejected:
 - Q2: the floor is "at least one alphanumeric character" (`char::is_alphanumeric`).
 - ADR number: ADR-0090. The draft `2026-12-08-extractor-recipe-versions` named 0090 provisionally and takes the next free number when its S1.1 lands.
 
+### D3 — S2.1–S2.3 in one commit; two test adjustments; OCR risk does not apply (2026-12-09)
+
+- By: claude-opus-5.5 (implementer)
+- S2.1 alone breaks the S2.2 test it replaces (`short_well_formed_document_is_empty_not_corrupt` asserted the old `NoChunks`), and `main` never gets a red commit, so S2.1–S2.3 land together.
+- `chunking::strategy::tests::char_window_keeps_a_document_the_as_built_chunker_drops_entirely` documented the bug; it becomes `char_window_keeps_a_short_document_as_the_as_built_chunker_does` (both chunkers keep the same whole span).
+- `strict_boolean::quoted_phrase_excludes_non_matching_documents` asserted that the bare (soft) term `relativity` returned exactly one file; its 30-character dense decoy was simply never indexed. The invariant SPEC-0010-R14/R61 make strict is the phrase exclusion, which the test now asserts, plus the top hit.
+- PDF risk (Risks): OCR is scheduled only for a fast job that ended `ImageOnly` (`lanes.rs` `ocr_candidate_in`). A PDF with a tiny text layer was `Empty` before (no OCR) and is now indexed (no OCR), so OCR scheduling is unchanged; no test case needed.
+- The stored-ZIP test writer moved from `tests/preview_api.rs` to `tests/common/mod.rs` so S2.3 reuses it (no new dependency).
+- Smoke gate: runs in CI on the PR (`smoke-gate.yml`); the result goes in the closing Log line.
+
 ## Log
 
 - 2026-12-08 — Claude Opus 5.5 session — root cause traced (two PoC length floors, format-agnostic; 39 vs 40 characters reproduced on PPTX/ODP/DOCX through `Engine::index_path`); plan written as a draft.
 - 2026-12-09 — claude-opus-5.5 — approved by the maintainer in chat with the Q1/Q2 recommendations (D2); owner taken; next S1.1.
 - 2026-12-09 — claude-opus-5.5 — S1.1 done: ADR-0090 written (Accepted on the maintainer's plan approval) and indexed; SPEC-0008 v0.22 adds R35 (Open), clarifies R8 and the `extract.chunk.*` row; spec index updated.
+- 2026-12-09 — claude-opus-5.5 — S2.1–S2.3 done in one commit (D3): `chunk_text` whole-text fallback (property test proves byte-identity), `prepare_file` alphanumeric floor, end-to-end test over PPTX/ODP/DOCX/XLSX/TXT one-liners (fails on the old chunker: all five skipped). Smoke gate pending in CI on the PR.
