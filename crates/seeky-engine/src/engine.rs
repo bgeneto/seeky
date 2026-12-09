@@ -2877,6 +2877,9 @@ impl Engine {
             .spawn(move || {
                 Self::run_ocr_doc_context_backfill(&backfill_store);
                 let _ = backfill_scheduler.reenqueue_encoding_candidates();
+                // ADR-0090: one-shot re-enqueue of files skipped as `Empty`
+                // under the old short-document floor (SPEC-0008-R35).
+                let _ = backfill_scheduler.reenqueue_short_document_candidates();
             });
         tracing::info!(
             target: "seeky::startup",

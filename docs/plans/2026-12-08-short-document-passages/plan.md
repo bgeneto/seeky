@@ -1,17 +1,17 @@
 # Short documents: index every text-bearing file, however short
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
-- **Updated:** 2026-12-08
+- **Status:** done
+- **Owner:** claude-opus-5.5 (session local_06ca8178)
+- **Approved:** maintainer, in chat, 2026-12-09 (with the recommended answers to Q1 and Q2)
+- **Updated:** 2026-12-09
 - **Branch:** `plan/2026-12-08-short-document-passages`
 - **Records:** a new ADR (next free number; partially supersedes ADR-0069 decision 1 for the short-document floor only); SPEC-0008 amendment (new R35, R8 wording, §4.5 `extract.chunk.*` row)
 
 ## Current state
 
-- **Next:** approval. Then S1.1: write the ADR and the SPEC-0008 amendment.
+- **Next:** none: plan done. The PR (bgeneto/seeky#211) waits for the maintainer's merge; its description carries the CHANGELOG line.
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-engine --lib indexer::tests::short_well_formed_document_is_empty_not_corrupt` (passes today; it pins the behavior this plan changes, and S2.2 rewrites it).
+- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
   - The bug is not PPTX-specific. Every format behaves the same at the boundary (table below). Do not touch the PPTX or ODP extractors.
   - Keep `poc-v1` output byte-identical for every document the old code already chunked (D1). The property test in S2.1 is what proves it; without it the plan needs a chunking-key bump and a full re-index.
@@ -79,16 +79,16 @@ Rejected:
 
 ### Wave 1 — Records
 
-- [ ] S1.1 Write the ADR (rule, partial supersession of ADR-0069 decision 1, D1, backfill) and the SPEC-0008 amendment: R35 `Open`, R8 wording, §4.5 row, changelog, version 0.22. Update the ADR index and the spec index. Accepted by the maintainer or a delegated reviewer (ADR-0029) before S2.1 merges.
+- [x] S1.1 Write the ADR (rule, partial supersession of ADR-0069 decision 1, D1, backfill) and the SPEC-0008 amendment: R35 `Open`, R8 wording, §4.5 row, changelog, version 0.22. Update the ADR index and the spec index. Accepted by the maintainer or a delegated reviewer (ADR-0029) before S2.1 merges.
 
 **Acceptance:** ADR Accepted; R35 present with its §6.1 test names; `python tools/spec-tests/spec_tests.py --check` passes (R35 is `Open`, so its tests may not exist yet).
 **Tests:** docs only.
 
 ### Wave 2 — Floors
 
-- [ ] S2.1 `chunk_text` fallback (seeky-extract).
-- [ ] S2.2 `prepare_file` alphanumeric floor; rewrite the short-file test (seeky-engine).
-- [ ] S2.3 Engine integration: one-line Office/ODF documents are findable by their words.
+- [x] S2.1 `chunk_text` fallback (seeky-extract).
+- [x] S2.2 `prepare_file` alphanumeric floor; rewrite the short-file test (seeky-engine).
+- [x] S2.3 Engine integration: one-line Office/ODF documents are findable by their words.
 
 **Acceptance:** each table row above ends `Done` with one passage and a search hit; whitespace- and punctuation-only files stay `Skipped(Empty)` with their filename entry; every existing chunking test and golden passes unchanged.
 **Tests (written first, `// SPEC-0008-R35`):**
@@ -102,8 +102,8 @@ Rejected:
 
 ### Wave 3 — Existing installs
 
-- [ ] S3.1 Store: `short_document_backfill_v1` meta key, `needed`/`mark_done`, and a candidate query over `Empty`-skipped document-class files (seeky-store).
-- [ ] S3.2 Engine: run the backfill once at startup through the normal fast-lane enqueue (background priority, governor-respecting), then mark done (seeky-engine).
+- [x] S3.1 Store: `short_document_backfill_v1` meta key, `needed`/`mark_done`, and a candidate query over `Empty`-skipped document-class files (seeky-store).
+- [x] S3.2 Engine: run the backfill once at startup through the normal fast-lane enqueue (background priority, governor-respecting), then mark done (seeky-engine).
 
 **Acceptance:** a store seeded with a pre-change `Empty` short PPTX and a pre-change `Empty` image finds the PPTX by its word after one restart; the image stays skipped; a second restart enqueues nothing.
 **Tests:**
@@ -113,7 +113,7 @@ Rejected:
 
 ### Wave 4 — Close
 
-- [ ] S4.1 Mark SPEC-0008-R35 Implemented, add the CHANGELOG `Unreleased` entry ("Short documents, such as a one-slide deck or a one-line note, are now found by their words"), and close the plan with the gate evidence.
+- [x] S4.1 Mark SPEC-0008-R35 Implemented, add the CHANGELOG `Unreleased` entry ("Short documents, such as a one-slide deck or a one-line note, are now found by their words"), and close the plan with the gate evidence.
 
 **Acceptance:** §5 green; `spec_tests.py --check` and `plan_status.py --check` pass.
 **Tests:** none new.
@@ -157,6 +157,28 @@ Rejected:
 - Chosen: the fallback. Existing passages stay byte-identical, so no generation or re-embedding is needed (ADR-0069 decision 4: the generation is keyed by `poc-v1`). Pending reviewer confirmation as Q1.
 - Revert: bump the key in a superseding ADR.
 
+### D2 — Answers to the open questions (2026-12-09)
+
+- By: maintainer (approval in chat, taking the plan's recommendations)
+- Q1: keep `poc-v1`; D1 holds, proven by the S2.1 property test.
+- Q2: the floor is "at least one alphanumeric character" (`char::is_alphanumeric`).
+- ADR number: ADR-0090. The draft `2026-12-08-extractor-recipe-versions` named 0090 provisionally and takes the next free number when its S1.1 lands.
+
+### D3 — S2.1–S2.3 in one commit; two test adjustments; OCR risk does not apply (2026-12-09)
+
+- By: claude-opus-5.5 (implementer)
+- S2.1 alone breaks the S2.2 test it replaces (`short_well_formed_document_is_empty_not_corrupt` asserted the old `NoChunks`), and `main` never gets a red commit, so S2.1–S2.3 land together.
+- `chunking::strategy::tests::char_window_keeps_a_document_the_as_built_chunker_drops_entirely` documented the bug; it becomes `char_window_keeps_a_short_document_as_the_as_built_chunker_does` (both chunkers keep the same whole span).
+- `strict_boolean::quoted_phrase_excludes_non_matching_documents` asserted that the bare (soft) term `relativity` returned exactly one file; its 30-character dense decoy was simply never indexed. The invariant SPEC-0010-R14/R61 make strict is the phrase exclusion, which the test now asserts, plus the top hit.
+- PDF risk (Risks): OCR is scheduled only for a fast job that ended `ImageOnly` (`lanes.rs` `ocr_candidate_in`). A PDF with a tiny text layer was `Empty` before (no OCR) and is now indexed (no OCR), so OCR scheduling is unchanged; no test case needed.
+- The stored-ZIP test writer moved from `tests/preview_api.rs` to `tests/common/mod.rs` so S2.3 reuses it (no new dependency).
+- Smoke gate: runs in CI on the PR (`smoke-gate.yml`); the result goes in the closing Log line.
+
 ## Log
 
 - 2026-12-08 — Claude Opus 5.5 session — root cause traced (two PoC length floors, format-agnostic; 39 vs 40 characters reproduced on PPTX/ODP/DOCX through `Engine::index_path`); plan written as a draft.
+- 2026-12-09 — claude-opus-5.5 — approved by the maintainer in chat with the Q1/Q2 recommendations (D2); owner taken; next S1.1.
+- 2026-12-09 — claude-opus-5.5 — S1.1 done: ADR-0090 written (Accepted on the maintainer's plan approval) and indexed; SPEC-0008 v0.22 adds R35 (Open), clarifies R8 and the `extract.chunk.*` row; spec index updated.
+- 2026-12-09 — claude-opus-5.5 — S2.1–S2.3 done in one commit (D3): `chunk_text` whole-text fallback (property test proves byte-identity), `prepare_file` alphanumeric floor, end-to-end test over PPTX/ODP/DOCX/XLSX/TXT one-liners (fails on the old chunker: all five skipped). Smoke gate pending in CI on the PR.
+- 2026-12-09 — claude-opus-5.5 — S3.1–S3.2 done: store meta key `short_document_backfill_v1` + candidate query (fast gen-0 job Skipped/Empty, no passage, non-image extensions); startup backfill re-enqueues them at the reconcile band. A skipped file's HardSkip coverage already bypasses the replay guard, so no signature change is needed. Both engine tests fail with the backfill call disabled. `backfill_does_not_requeue_textless_files_forever` is an integration test (SPEC-0008 R35 calls it unit; fixed in S4.1).
+- 2026-12-09 — claude-opus-5.5 — S4.1 done, plan closed: CI on bgeneto/seeky#211 green, including the WP-1.8 smoke gate (sdc-smoke-v1, lexical) — the floor change held the gate. SPEC-0008-R35 Implemented (its last named test relabelled integration); spec index 34/35. CHANGELOG entry proposed in the PR description (AGENTS.md §4.6).

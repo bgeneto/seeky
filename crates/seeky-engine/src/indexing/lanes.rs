@@ -1985,8 +1985,7 @@ mod tests {
         assert_eq!(second, vec![4_000]);
     }
 
-    /// The text a newer recipe extracts: long enough to chunk on a build
-    /// without the ADR-0090 short-document floor.
+    /// The text a newer recipe extracts.
     const REEXTRACTED: &str = "Quarterly Revenue grows every quarter across every region, and the         finance team reports the figures in the board memo that this test re-extracts with the         newer recipe of its format.";
 
     /// A fake extractor at one recipe version that records each pass's

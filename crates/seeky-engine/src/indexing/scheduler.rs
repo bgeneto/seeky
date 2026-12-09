@@ -905,6 +905,70 @@ impl Scheduler {
         Ok(enqueued)
     }
 
+    /// One-time startup backfill (ADR-0090, SPEC-0008-R35): re-enqueues, at
+    /// the reconcile band, every document- or code-class file whose fast job
+    /// was skipped as `Empty` with no passage, so a short document the old
+    /// floor dropped is indexed without a full re-index. Images are never
+    /// selected. A skipped file keeps a partial (`HardSkip`) coverage row, which
+    /// already bypasses the unchanged-signature replay guard, so the re-armed
+    /// job re-extracts it; a file that is still textless re-skips as `Empty`.
+    /// Sets `store_meta['short_document_backfill_v1'] = '1'` so later startups
+    /// do no backfill work.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn reenqueue_short_document_candidates(&self) -> Result<usize, IndexerError> {
+        let candidates = {
+            let snapshot = self.inner.store.read()?;
+            if !snapshot.short_document_backfill_needed()? {
+                return Ok(0);
+            }
+            let exts: Vec<&str> = seeky_core::SUPPORTED_EXTENSIONS
+                .iter()
+                .filter(|entry| entry.class != seeky_core::FileClass::Image)
+                .map(|entry| entry.extension)
+                .collect();
+            snapshot.short_document_backfill_candidates(&exts)?
+        };
+
+        let enqueued = candidates.len();
+        if !candidates.is_empty() {
+            let now_ms = self.inner.clock.now_ms();
+            for chunk in candidates.chunks(500) {
+                let jobs = chunk
+                    .iter()
+                    .map(|(_, root_id, rel_path)| NewJob {
+                        root_id: root_id.clone(),
+                        rel_path: seeky_core::RelPath(rel_path.clone()),
+                        lane: Lane::Fast,
+                        generation: GenerationId(0),
+                        priority: seeky_core::BAND_RECONCILE,
+                        trigger: JobTrigger::Reconcile,
+                        enqueued_at_ms: now_ms,
+                    })
+                    .collect();
+                self.inner
+                    .store
+                    .writer()
+                    .submit(WriteCommand::EnqueueJobs(jobs))?
+                    .wait()?;
+            }
+            self.inner.control.wake();
+        }
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::MarkShortDocumentBackfillDone)?
+            .wait()?;
+        tracing::info!(
+            target: "seeky::startup",
+            step = "short_document_backfill",
+            enqueued,
+        );
+        Ok(enqueued)
+    }
+
     /// Settle any `ScopeTracker` keys belonging to a removed root so callers
     /// blocked on [`JobHandle::wait`] unblock cleanly.
     pub(crate) fn on_root_removed(&self, root_id: &str) {

@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config};
+use common::{NoopEvents, TestDir, config, write_stored_zip};
 use seeky_core::{
     CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractRecipe,
     ExtractedDocument, ExtractionService, FileSignature,
@@ -515,67 +515,4 @@ fn write_docx(path: &Path, paragraphs: &[&str]) {
             ("word/document.xml", document.as_bytes()),
         ],
     );
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
-}
-
-/// Minimal stored-entry ZIP writer, as in `preview_api.rs`.
-fn write_stored_zip(path: &Path, entries: &[(&str, &[u8])]) {
-    let mut out = Vec::new();
-    let mut central = Vec::new();
-    for (name, data) in entries {
-        let name_bytes = name.as_bytes();
-        let offset = u32::try_from(out.len()).unwrap();
-        let checksum = crc32(data);
-        let len = u32::try_from(data.len()).unwrap();
-        let name_len = u16::try_from(name_bytes.len()).unwrap();
-        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        for value in [20u16, 0, 0, 0, 0] {
-            out.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in [checksum, len, len] {
-            out.extend_from_slice(&value.to_le_bytes());
-        }
-        out.extend_from_slice(&name_len.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(name_bytes);
-        out.extend_from_slice(data);
-
-        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-        for value in [20u16, 20, 0, 0, 0, 0] {
-            central.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in [checksum, len, len] {
-            central.extend_from_slice(&value.to_le_bytes());
-        }
-        central.extend_from_slice(&name_len.to_le_bytes());
-        for value in [0u16, 0, 0, 0] {
-            central.extend_from_slice(&value.to_le_bytes());
-        }
-        central.extend_from_slice(&0u32.to_le_bytes());
-        central.extend_from_slice(&offset.to_le_bytes());
-        central.extend_from_slice(name_bytes);
-    }
-    let cd_offset = u32::try_from(out.len()).unwrap();
-    let cd_size = u32::try_from(central.len()).unwrap();
-    let count = u16::try_from(entries.len()).unwrap();
-    out.extend_from_slice(&central);
-    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-    for value in [0u16, 0, count, count] {
-        out.extend_from_slice(&value.to_le_bytes());
-    }
-    out.extend_from_slice(&cd_size.to_le_bytes());
-    out.extend_from_slice(&cd_offset.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    std::fs::write(path, out).unwrap();
 }

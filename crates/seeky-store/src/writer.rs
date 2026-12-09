@@ -117,6 +117,10 @@ pub enum WriteCommand {
     /// Mark the one-time startup encoding backfill (`encoding_backfill_v1`) as
     /// completed in `store_meta` (ADR-0087, SPEC-0006-R58).
     MarkEncodingBackfillDone,
+    /// Mark the one-time startup short-document backfill
+    /// (`short_document_backfill_v1`) as completed in `store_meta`
+    /// (ADR-0090, SPEC-0008-R35).
+    MarkShortDocumentBackfillDone,
     /// Delete one file and every derived unit.
     DeleteFile(FileId),
     /// Finish every job and delete every file row for one root-relative path in
@@ -1034,6 +1038,7 @@ fn apply_one(
             jobs::enqueue(conn, jobs).map(|_| ())
         }
         WriteCommand::MarkEncodingBackfillDone => db::mark_encoding_backfill_done(conn),
+        WriteCommand::MarkShortDocumentBackfillDone => db::mark_short_document_backfill_done(conn),
         WriteCommand::RecordRootExtractRecipes { root_id, recipes } => {
             db::record_root_extract_recipes(conn, root_id, recipes)
         }

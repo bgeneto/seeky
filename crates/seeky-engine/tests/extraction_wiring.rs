@@ -14,7 +14,7 @@
 
 mod common;
 
-use common::{TestDir, lexical_engine};
+use common::{TestDir, lexical_engine, write_stored_zip};
 use seeky_core::{
     DocumentFormat, FileClass, GenerationId, IndexSummary, Lane, SearchRequest, classify_extension,
     supported_formats,
@@ -362,6 +362,129 @@ fn empty_and_image_only_documents_keep_a_filename_entry() -> common::TestResult 
         assert_eq!(job.state, seeky_core::JobState::Skipped, "{name}");
         assert_eq!(job.last_error, Some(reason), "{name}");
     }
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0008-R35, SPEC-0007-R15 (ADR-0090): a one-line document under the
+// 40-character fragment floor is indexed with one passage and found by its
+// word, in every container format; a textless file stays `Empty`.
+#[test]
+fn one_line_office_documents_are_findable_by_their_words() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-short")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write_stored_zip(
+        &corpus.join("deck.pptx"),
+        &[
+            ("[Content_Types].xml", b"<Types/>"),
+            (
+                "ppt/slides/slide1.xml",
+                br#"<p:sld><p:cSld><p:spTree>
+                <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Strategy</a:t></a:r></a:p></p:txBody></p:sp>
+                <p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>zephyrquill</a:t></a:r></a:p></p:txBody></p:sp>
+                </p:spTree></p:cSld></p:sld>"#,
+            ),
+        ],
+    );
+    write_stored_zip(
+        &corpus.join("slides.odp"),
+        &[
+            ("mimetype", b"application/vnd.oasis.opendocument.presentation"),
+            (
+                "content.xml",
+                br#"<office:document-content><office:body><office:presentation><draw:page draw:name="page1">
+                <draw:frame presentation:class="title"><draw:text-box><text:p>Strategy</text:p></draw:text-box></draw:frame>
+                <draw:frame><draw:text-box><text:p>marrowfinch</text:p></draw:text-box></draw:frame>
+                </draw:page></office:presentation></office:body></office:document-content>"#,
+            ),
+        ],
+    );
+    write_stored_zip(
+        &corpus.join("memo.docx"),
+        &[
+            ("[Content_Types].xml", b"<Types/>"),
+            (
+                "word/document.xml",
+                br#"<w:document><w:body><w:p><w:r><w:t>Call glimmerfox today</w:t></w:r></w:p></w:body></w:document>"#,
+            ),
+        ],
+    );
+    write_stored_zip(
+        &corpus.join("budget.xlsx"),
+        &[
+            (
+                "[Content_Types].xml",
+                br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#,
+            ),
+            (
+                "_rels/.rels",
+                br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/workbook.xml",
+                br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Q1" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>quokkaledger</t></is></c></row></sheetData></worksheet>"#,
+            ),
+        ],
+    );
+    std::fs::write(corpus.join("note.txt"), "brindlewick\n")?;
+    std::fs::write(corpus.join("bullets.txt"), "- • … —\n")?;
+
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let summary = engine.index_path(&corpus)?;
+    let findable = [
+        ("deck.pptx", "zephyrquill"),
+        ("slides.odp", "marrowfinch"),
+        ("memo.docx", "glimmerfox"),
+        ("budget.xlsx", "quokkaledger"),
+        ("note.txt", "brindlewick"),
+    ];
+    let mut missing = Vec::new();
+    for (name, word) in findable {
+        let response = engine.search(&SearchRequest {
+            query: word.to_string(),
+            limit: Some(10),
+        })?;
+        if !response.hits.iter().any(|hit| hit.path.ends_with(name)) {
+            missing.push(name);
+        }
+    }
+    assert!(missing.is_empty(), "not findable: {missing:?}; {summary:?}");
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    let root = snapshot
+        .list_roots()?
+        .into_iter()
+        .next()
+        .ok_or("root row")?;
+    for (name, _) in findable {
+        let job = snapshot
+            .job_row(&root.id, name, Lane::Fast, GenerationId(0))?
+            .ok_or("the job row")?;
+        assert_eq!(job.state, seeky_core::JobState::Done, "{name}");
+        let path = std::fs::canonicalize(corpus.join(name))?;
+        let file = snapshot
+            .file_ids_under_path(&root.id, &path)?
+            .first()
+            .copied()
+            .ok_or("the file row")?;
+        assert_eq!(snapshot.passages_for_file(file)?.len(), 1, "{name}");
+    }
+    let textless = snapshot
+        .job_row(&root.id, "bullets.txt", Lane::Fast, GenerationId(0))?
+        .ok_or("the textless job row")?;
+    assert_eq!(textless.state, seeky_core::JobState::Skipped);
+    assert_eq!(textless.last_error, Some(seeky_core::JobErrorKind::Empty));
     store.shutdown()?;
     Ok(())
 }

@@ -63,9 +63,11 @@ pub enum PrepareError {
     Unsupported,
     /// The file is over the pipeline's own size cap.
     TooLarge,
-    /// The extracted text is below the pipeline's floor.
+    /// The extracted text has no alphanumeric character (SPEC-0008-R35).
     TooShort,
-    /// The chunker produced nothing.
+    /// The chunker produced nothing. The deployed chunker always keeps text
+    /// with an alphanumeric character (ADR-0090), so this is a benchmark
+    /// profile's outcome.
     NoChunks,
     /// The extraction seam's typed failure (SPEC-0008 §4.2).
     Extraction(ExtractError),
@@ -79,9 +81,8 @@ impl PrepareError {
             Self::Unsupported => JobErrorKind::Unsupported,
             Self::TooLarge => JobErrorKind::TooLarge,
             Self::TooShort => JobErrorKind::Empty,
-            // 20–39 characters clears the text floor and misses the
-            // chunker's 40-character floor, so the file is empty of chunks,
-            // not malformed. `Corrupt` stays the extraction `Malformed` mapping.
+            // A file empty of chunks is empty, not malformed. `Corrupt` stays
+            // the extraction `Malformed` mapping.
             Self::NoChunks => JobErrorKind::Empty,
             Self::Extraction(error) => crate::extraction::job_error_kind(error),
         }
@@ -190,7 +191,9 @@ pub fn prepare_file(
             .extract(&input, limits, cancel)
             .map_err(PrepareError::Extraction)?
     };
-    if document.text.trim().chars().count() < 20 {
+    // SPEC-0008-R35, ADR-0090: `Empty` means no alphanumeric text. Any text
+    // with one is indexed, however short.
+    if !document.text.chars().any(char::is_alphanumeric) {
         return Err(PrepareError::TooShort);
     }
     let (content, chunks, chunk_locators, chunk_headings) = match plan {
@@ -1397,12 +1400,11 @@ mod tests {
         assert!(!is_supported_file(Path::new("a.doc")));
     }
 
-    // A well-formed file of 20–39 characters clears the 20-character text
-    // floor and misses the deployed character window's 40-character floor, so
-    // `prepare_file` returns `NoChunks`. That outcome is `Empty`; the malformed
-    // mapping below is `Corrupt`. ADR-0069 keeps this behavior deployed.
+    // SPEC-0008-R35 (ADR-0090): a well-formed document with any alphanumeric
+    // text is indexed as one passage however short; text with no alphanumeric
+    // character is `Empty`; malformed input stays `Corrupt`.
     #[test]
-    fn short_well_formed_document_is_empty_not_corrupt() {
+    fn short_well_formed_document_is_indexed_and_textless_is_empty() {
         assert_eq!(
             PrepareError::Extraction(ExtractError::Malformed {
                 format: DocumentFormat::PlainText,
@@ -1425,13 +1427,11 @@ mod tests {
         let _cleanup = RemoveOnDrop(root.clone());
         let extraction = seeky_extract::InProcessExtraction::new();
         let limits = ExtractLimits::for_format(DocumentFormat::PlainText);
-
-        for chars in [20_usize, 39] {
-            let text: String = ('a'..='z').cycle().take(chars).collect();
-            let path = root.join(format!("note-{chars}.txt"));
-            std::fs::write(&path, &text).expect("the short fixture is written");
-            let metadata = std::fs::metadata(&path).expect("the short fixture is readable");
-            let error = prepare_file(
+        let prepare = |name: &str, text: &str| {
+            let path = root.join(name);
+            std::fs::write(&path, text).expect("the fixture is written");
+            let metadata = std::fs::metadata(&path).expect("the fixture is readable");
+            prepare_file(
                 &path,
                 &metadata,
                 &extraction,
@@ -1439,29 +1439,23 @@ mod tests {
                 &CancelToken::new(),
                 None,
             )
-            .expect_err("20-39 characters stay below the 40-character chunk floor");
-            assert_eq!(error, PrepareError::NoChunks, "{chars} characters");
-            assert_eq!(
-                error.job_error_kind(),
-                JobErrorKind::Empty,
-                "{chars} characters must not be reported as Corrupt"
-            );
+        };
+
+        for chars in [1_usize, 20, 39, 40] {
+            let text: String = ('a'..='z').cycle().take(chars).collect();
+            let prepared = prepare(&format!("note-{chars}.txt"), &text)
+                .unwrap_or_else(|error| panic!("{chars} characters: {error:?}"));
+            assert_eq!(prepared.chunks.len(), 1, "{chars} characters");
         }
 
-        let text: String = ('a'..='z').cycle().take(40).collect();
-        let path = root.join("note-40.txt");
-        std::fs::write(&path, &text).expect("the 40-character fixture is written");
-        let metadata = std::fs::metadata(&path).expect("the 40-character fixture is readable");
-        let prepared = prepare_file(
-            &path,
-            &metadata,
-            &extraction,
-            &limits,
-            &CancelToken::new(),
-            None,
-        )
-        .expect("40 characters still clears the chunk floor");
-        assert_eq!(prepared.chunks.len(), 1);
+        for (name, text) in [("blank.txt", "   \n\t  \n"), ("bullets.txt", "- • … —\n")] {
+            let error = prepare(name, text).expect_err("no alphanumeric text");
+            assert_eq!(error.job_error_kind(), JobErrorKind::Empty, "{name}");
+        }
+        assert_eq!(
+            prepare("bullets-only.txt", "- • … —\n").expect_err("no alphanumeric text"),
+            PrepareError::TooShort
+        );
     }
 
     #[test]

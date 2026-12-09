@@ -540,6 +540,75 @@ fn root_extract_recipes_round_trip_and_go_with_the_root() -> TestResult {
     Ok(())
 }
 
+// SPEC-0008-R35 (ADR-0090): the candidates are the files whose fast job was
+// skipped as `Empty` with no passage, in the given extensions; a file skipped
+// for another reason, an indexed file, and an excluded extension are not.
+#[test]
+fn short_document_backfill_candidates_select_empty_documents_only() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+
+    let empty_row = |name: &str| file_record(&root_id, &corpus.join(name), name, "");
+    for name in ["deck.pptx", "scan.png", "locked.docx"] {
+        store
+            .writer()
+            .submit(WriteCommand::CommitFileWithCoverage {
+                file: empty_row(name),
+                passages: Vec::new(),
+                coverage: Coverage::partial(PartialReason::HardSkip),
+                pending_job: None,
+                jobs_done: Vec::new(),
+            })?
+            .wait()?;
+    }
+    write_file(
+        &store,
+        &root_id,
+        &corpus.join("notes.txt"),
+        "notes",
+        "alpha beta gamma",
+    )?;
+    let connection = raw(&test_dir);
+    for (name, state, error) in [
+        ("deck.pptx", "skipped", Some("empty")),
+        ("scan.png", "skipped", Some("empty")),
+        ("locked.docx", "skipped", Some("encrypted")),
+        ("notes.txt", "done", None),
+    ] {
+        connection.execute(
+            "INSERT INTO jobs(root_id, rel_path, lane, generation_id, state, trigger,
+                              priority, attempts, last_error_kind, enqueued_at, updated_seq)
+             VALUES (?1, ?2, 'fast', 0, ?3, 'BulkScan', 0, 0, ?4, 0, 0)",
+            rusqlite::params![root_id, name, state, error],
+        )?;
+    }
+    drop(connection);
+
+    let snapshot = store.read()?;
+    let deck = *snapshot
+        .file_ids_under_path(&root_id, &corpus.join("deck.pptx"))?
+        .first()
+        .expect("the deck row");
+    assert_eq!(
+        snapshot.short_document_backfill_candidates(&["pptx", "docx", "txt"])?,
+        vec![(deck, root_id.clone(), "deck.pptx".to_string())],
+        "only the Empty-skipped document in the given extensions"
+    );
+    assert!(snapshot.short_document_backfill_candidates(&[])?.is_empty());
+
+    assert!(snapshot.short_document_backfill_needed()?);
+    drop(snapshot);
+    store
+        .writer()
+        .submit(WriteCommand::MarkShortDocumentBackfillDone)?
+        .wait()?;
+    assert!(!store.read()?.short_document_backfill_needed()?);
+    Ok(())
+}
+
 #[test]
 fn writes_before_pause_are_durable_and_later_ones_rejected() -> TestResult {
     // SPEC-0006-R15 (the pause flag, without a fault)
