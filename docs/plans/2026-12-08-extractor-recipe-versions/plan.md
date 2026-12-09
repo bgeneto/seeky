@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S3.1: schema v13 → v14 migration (`files.extract_format`, `files.extract_version`, `roots.extract_recipes`, `idx_files_extract_recipe`, `LATEST_SCHEMA = 14`), upgrade tests from v13 and v11 first.
+- **Next:** S3.2: `FileRecord.extract_recipe`, written by `commit_file` (INSERT and OCR-preserving UPDATE), kept by `CommitFileSegment` and renames; reader `file_extract_recipe`. Tests first.
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-extract --test recipe_pins`; `cargo test -p seeky-store`.
+- **Verify before continuing:** `cargo test -p seeky-store`.
 - **Notes for the next agent:**
   - Numbering is settled in D1: ADR-0091, SPEC-0008-R36, SPEC-0008 v0.23. PR bgeneto/seeky#211 (short-document plan) adds ADR-0090, R35 and v0.22 to the same index and changelog rows; the PR that merges second resolves them.
   - Schema v14 and SPEC-0006-R59 / SPEC-0007-R62 were free on `main` at `e552dfec`. Check again before S1.2.
@@ -149,7 +149,7 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 
 **Gate:** `cargo test -p seeky-store` plus the full green suite. Store-only behavior.
 
-- [ ] S3.1 Add the v13 → v14 migration: `files.extract_format`, `files.extract_version`, `roots.extract_recipes`, `idx_files_extract_recipe`, and `LATEST_SCHEMA = 14`. The fresh-store DDL includes them, and the open path runs v11 → v12 → v13 → v14.
+- [x] S3.1 Add the v13 → v14 migration: `files.extract_format`, `files.extract_version`, `roots.extract_recipes`, `idx_files_extract_recipe`, and `LATEST_SCHEMA = 14`. The fresh-store DDL includes them, and the open path runs v11 → v12 → v13 → v14.
 - [ ] S3.2 Add `FileRecord.extract_recipe: Option<ExtractRecipe>`. `commit_file` writes it in the `INSERT` and in the OCR-preserving `UPDATE`. `CommitFileSegment` keeps the stored stamp. Add the reader `file_extract_recipe(file_id)`. Rename and move keep the stamp.
 - [ ] S3.3 Add `stale_extractions(root_id, selectors, limit)`, the reader `root_extract_recipes(root_id)`, and `WriteCommand::RecordRootExtractRecipes { root_id, recipes }`.
 
@@ -255,3 +255,4 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 - 2026-12-09 — claude-opus-5.5 — S1.2 done: SPEC-0006 v0.18 (R59 Open, schema step 14), SPEC-0007 v0.22 (R62 Open, R10/R27 recipe exception, band table and `JobTrigger` sketch gain `ExtractorUpgrade`), SPEC-0008 v0.23 (R36 Open), spec index, and the AGENTS.md §6 line.
 - 2026-12-09 — claude-opus-5.5 — S2.1 done: `DocumentFormat::ALL`/`parse`, `ExtractRecipe`, required `ExtractionService::recipe_version`; `seeky-extract` `recipe.rs` (docx/pptx/odt = 2, rest 1); `InProcessExtraction` answers only for formats it has an extractor for (PDF needs PDFium); `GuardedExtraction` delegates; every in-repo fake returns `Some(1)`. No runtime behavior change.
 - 2026-12-09 — claude-opus-5.5 — S2.2 done: `recipe_pins.rs` pins 23 formats (BLAKE3 of the canonical output, timings excluded); PDF and xls unpinned with reasons (D2). Wave 2 accepted: every format has a version ≥ 1, only docx/pptx/odt are 2, an output change without a bump fails.
+- 2026-12-09 — claude-opus-5.5 — S3.1 done: `migrate_v13_to_v14` (guarded ALTERs, `CREATE INDEX IF NOT EXISTS`, one IMMEDIATE transaction), fresh DDL at v14, open path chains v11 → v12 → v13 → v14. Tests: v13 and v11 upgrades with legacy NULL stamps and an idempotent second open, rollback to v13 on a failed step, fresh store at v14.
