@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S1.1: write ADR-0090 and the SPEC-0008 amendment.
+- **Next:** S2.1: the `chunk_text` whole-text fallback, tests first (unit + the byte-identity property test against a copy of the old function).
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-engine --lib indexer::tests::short_well_formed_document_is_empty_not_corrupt` (passes today; it pins the behavior this plan changes, and S2.2 rewrites it).
+- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`; `cargo test -p seeky-extract --lib chunk`.
 - **Notes for the next agent:**
   - The bug is not PPTX-specific. Every format behaves the same at the boundary (table below). Do not touch the PPTX or ODP extractors.
   - Keep `poc-v1` output byte-identical for every document the old code already chunked (D1). The property test in S2.1 is what proves it; without it the plan needs a chunking-key bump and a full re-index.
@@ -79,7 +79,7 @@ Rejected:
 
 ### Wave 1 — Records
 
-- [ ] S1.1 Write the ADR (rule, partial supersession of ADR-0069 decision 1, D1, backfill) and the SPEC-0008 amendment: R35 `Open`, R8 wording, §4.5 row, changelog, version 0.22. Update the ADR index and the spec index. Accepted by the maintainer or a delegated reviewer (ADR-0029) before S2.1 merges.
+- [x] S1.1 Write the ADR (rule, partial supersession of ADR-0069 decision 1, D1, backfill) and the SPEC-0008 amendment: R35 `Open`, R8 wording, §4.5 row, changelog, version 0.22. Update the ADR index and the spec index. Accepted by the maintainer or a delegated reviewer (ADR-0029) before S2.1 merges.
 
 **Acceptance:** ADR Accepted; R35 present with its §6.1 test names; `python tools/spec-tests/spec_tests.py --check` passes (R35 is `Open`, so its tests may not exist yet).
 **Tests:** docs only.
@@ -168,3 +168,4 @@ Rejected:
 
 - 2026-12-08 — Claude Opus 5.5 session — root cause traced (two PoC length floors, format-agnostic; 39 vs 40 characters reproduced on PPTX/ODP/DOCX through `Engine::index_path`); plan written as a draft.
 - 2026-12-09 — claude-opus-5.5 — approved by the maintainer in chat with the Q1/Q2 recommendations (D2); owner taken; next S1.1.
+- 2026-12-09 — claude-opus-5.5 — S1.1 done: ADR-0090 written (Accepted on the maintainer's plan approval) and indexed; SPEC-0008 v0.22 adds R35 (Open), clarifies R8 and the `extract.chunk.*` row; spec index updated.
