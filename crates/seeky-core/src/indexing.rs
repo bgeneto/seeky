@@ -181,13 +181,18 @@ pub enum JobTrigger {
     /// Band [`BAND_OCR_BACKFILL`], aging floor [`BAND_BULK`]: it runs behind
     /// every pending text job and is the weakest trigger when rows coalesce.
     OcrBackfill,
+    /// Re-extraction of an unchanged file whose stored extraction recipe is
+    /// older than the build's (SPEC-0007-R62, ADR-0091). Band
+    /// [`BAND_OCR_BACKFILL`], aging floor [`BAND_BULK`], and as weak as
+    /// [`Self::OcrBackfill`] when rows coalesce.
+    ExtractorUpgrade,
 }
 
 impl JobTrigger {
     /// Every trigger, in declaration order. The store generates its aged
     /// ready-window query from this list and [`Self::aging_floor`]
     /// (SPEC-0007-R48), so a new trigger must be added here.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::UserOpened,
         Self::UserReindex,
         Self::Watcher,
@@ -196,6 +201,7 @@ impl JobTrigger {
         Self::GenerationBuild,
         Self::CapabilityReady,
         Self::OcrBackfill,
+        Self::ExtractorUpgrade,
     ];
 
     /// Store representation.
@@ -210,6 +216,7 @@ impl JobTrigger {
             Self::GenerationBuild => "GenerationBuild",
             Self::CapabilityReady => "CapabilityReady",
             Self::OcrBackfill => "OcrBackfill",
+            Self::ExtractorUpgrade => "ExtractorUpgrade",
         }
     }
 
@@ -225,6 +232,7 @@ impl JobTrigger {
             "GenerationBuild" => Some(Self::GenerationBuild),
             "CapabilityReady" => Some(Self::CapabilityReady),
             "OcrBackfill" => Some(Self::OcrBackfill),
+            "ExtractorUpgrade" => Some(Self::ExtractorUpgrade),
             _ => None,
         }
     }
@@ -238,7 +246,9 @@ impl JobTrigger {
             Self::BulkScan | Self::GenerationBuild => BAND_RECENT,
             // OCR backfill ages among its own rows and never past bulk text
             // (SPEC-0007-R46).
-            Self::OcrBackfill => BAND_BULK,
+            // Recipe upgrades too: they never age past text work
+            // (SPEC-0007-R62).
+            Self::OcrBackfill | Self::ExtractorUpgrade => BAND_BULK,
             Self::UserOpened
             | Self::UserReindex
             | Self::Watcher
@@ -294,7 +304,7 @@ pub fn band_for_change(
         // not a new bulk discovery, so it ranks with a reconcile.
         JobTrigger::Reconcile | JobTrigger::CapabilityReady => BAND_RECONCILE,
         JobTrigger::BulkScan | JobTrigger::GenerationBuild => BAND_BULK,
-        JobTrigger::OcrBackfill => BAND_OCR_BACKFILL,
+        JobTrigger::OcrBackfill | JobTrigger::ExtractorUpgrade => BAND_OCR_BACKFILL,
     }
 }
 
@@ -1559,6 +1569,50 @@ mod tests {
         );
     }
 
+    // SPEC-0007-R62: the upgrade trigger is persisted by its string form,
+    // starts in band 5 behind every text band, and never ages past bulk text.
+    #[test]
+    fn extractor_upgrade_trigger_round_trips_and_ranks_behind_text_work() {
+        assert_eq!(JobTrigger::ExtractorUpgrade.as_str(), "ExtractorUpgrade");
+        assert_eq!(
+            JobTrigger::parse("ExtractorUpgrade"),
+            Some(JobTrigger::ExtractorUpgrade)
+        );
+        let json = serde_json::to_string(&JobTrigger::ExtractorUpgrade).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<JobTrigger>(&json).expect("deserialize"),
+            JobTrigger::ExtractorUpgrade
+        );
+        let now = 10_000_000;
+        let aging = 60_000;
+        assert_eq!(
+            band_for_change(JobTrigger::ExtractorUpgrade, now, None, None),
+            BAND_OCR_BACKFILL
+        );
+        assert_eq!(JobTrigger::ExtractorUpgrade.aging_floor(), BAND_BULK);
+        for text in [
+            JobTrigger::UserOpened,
+            JobTrigger::UserReindex,
+            JobTrigger::Watcher,
+            JobTrigger::Reconcile,
+            JobTrigger::BulkScan,
+            JobTrigger::GenerationBuild,
+            JobTrigger::CapabilityReady,
+        ] {
+            assert!(band_for_change(text, now, None, None) < BAND_OCR_BACKFILL);
+        }
+        for waited_steps in [0_i64, 1, 100, 1_000_000] {
+            let upgrade = aged_priority(
+                BAND_OCR_BACKFILL,
+                JobTrigger::ExtractorUpgrade,
+                now - waited_steps * aging,
+                now,
+                aging,
+            );
+            assert!(upgrade >= BAND_BULK, "never ages past bulk text");
+        }
+    }
+
     #[test]
     fn job_trigger_all_lists_every_trigger_once() {
         // The match fails to compile when a variant is added, as a reminder
@@ -1572,6 +1626,7 @@ mod tests {
             JobTrigger::GenerationBuild => 5,
             JobTrigger::CapabilityReady => 6,
             JobTrigger::OcrBackfill => 7,
+            JobTrigger::ExtractorUpgrade => 8,
         };
         for (position, trigger) in JobTrigger::ALL.into_iter().enumerate() {
             assert_eq!(index(trigger), position);

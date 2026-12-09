@@ -271,3 +271,65 @@ fn partial_ocred_only_reenqueues_when_unattempted_pages_remain() {
     );
     store.shutdown().unwrap();
 }
+
+// SPEC-0007-R62: a recipe sweep is as weak as OCR backfill. Onto a pending
+// row it changes nothing; a finished row is re-armed with the upgrade trigger.
+#[test]
+fn extractor_upgrade_leaves_pending_rows_and_rearms_done_rows() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, root_id) = image_only_store(&test_dir, &["done.docx"]);
+    let connection = raw(&test_dir);
+    insert_job(
+        &connection,
+        &root_id,
+        "pending.docx",
+        "fast",
+        0,
+        "pending",
+        None,
+    );
+    connection
+        .execute(
+            "UPDATE jobs SET attempts = 2, not_before = 99 WHERE rel_path = 'pending.docx'",
+            [],
+        )
+        .unwrap();
+    let job = |rel_path: &str| NewJob {
+        root_id: root_id.clone(),
+        rel_path: RelPath(rel_path.into()),
+        lane: Lane::Fast,
+        generation: GenerationId(0),
+        priority: BAND_OCR_BACKFILL,
+        trigger: JobTrigger::ExtractorUpgrade,
+        enqueued_at_ms: 5,
+    };
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(vec![
+            job("pending.docx"),
+            job("done.docx"),
+        ]))
+        .unwrap()
+        .wait()
+        .unwrap();
+    let row = |rel_path: &str| -> (String, String, i64, i64) {
+        connection
+            .query_row(
+                "SELECT state, trigger, priority, attempts FROM jobs
+                  WHERE root_id = ?1 AND rel_path = ?2 AND lane = 'fast'",
+                rusqlite::params![root_id, rel_path],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        row("pending.docx"),
+        ("pending".to_string(), "BulkScan".to_string(), 4, 2),
+        "the pending row is untouched"
+    );
+    let (state, trigger, priority, _) = row("done.docx");
+    assert_eq!(
+        (state.as_str(), trigger.as_str(), priority),
+        ("pending", "ExtractorUpgrade", i64::from(BAND_OCR_BACKFILL))
+    );
+}

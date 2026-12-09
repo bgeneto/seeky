@@ -34,7 +34,8 @@ fn next_seq_sql() -> &'static str {
 ///
 /// `OcrBackfill` is the weakest trigger (SPEC-0007-R46): enqueued onto a
 /// pending row it changes nothing at all, so an OCR re-enqueue never escalates
-/// a row or clears another failure's backoff.
+/// a row or clears another failure's backoff. `ExtractorUpgrade` is as weak
+/// (SPEC-0007-R62): a recipe sweep never disturbs pending work.
 ///
 /// Whether a `done` row should be re-armed at all is the caller's decision: the
 /// observed signature must differ from the committed one (SPEC-0007 §5.2).
@@ -63,7 +64,10 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
         match existing {
             Some((id, state, _, _))
                 if state == JobState::Pending.as_str()
-                    && job.trigger == JobTrigger::OcrBackfill =>
+                    && matches!(
+                        job.trigger,
+                        JobTrigger::OcrBackfill | JobTrigger::ExtractorUpgrade
+                    ) =>
             {
                 ids.push(JobId(id));
             }

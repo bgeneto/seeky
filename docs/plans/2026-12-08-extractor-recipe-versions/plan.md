@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S4.2: `JobTrigger::ExtractorUpgrade` (ALL, as_str/parse, band 5, aging floor 4, aged ready-window query). Test first: `extractor_upgrade_trigger_round_trips_and_ranks_behind_text_work`.
+- **Next:** S4.3: per-root upgrade sweep after each successful root reconcile; S4.4 end-to-end tests in `crates/seeky-engine/tests/extractor_upgrade.rs`.
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-engine --lib recipe`; `cargo test -p seeky-store`.
+- **Verify before continuing:** `cargo test -p seeky-core extractor_upgrade`; `cargo test -p seeky-store --test ocr_backfill_enqueue`.
 - **Notes for the next agent:**
   - Numbering is settled in D1: ADR-0091, SPEC-0008-R36, SPEC-0008 v0.23. PR bgeneto/seeky#211 (short-document plan) adds ADR-0090, R35 and v0.22 to the same index and changelog rows; the PR that merges second resolves them.
   - Schema v14 and SPEC-0006-R59 / SPEC-0007-R62 were free on `main` at `e552dfec`. Check again before S1.2.
@@ -168,7 +168,7 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 **Gate:** `cargo test -p seeky-engine` plus the full green suite. Budgets it can affect: R5 (cold start; the sweep is off the open path), I1 (band ordering keeps watcher changes first), I4 (the reconcile walk is unchanged), S5 (interference: the same lanes yield to queries).
 
 - [x] S4.1 Stamp in `file_record_of` and `commit_empty_skip_row`. Add the stale-recipe exception to the replay guard and the restart-at-0 rule for stale partial files.
-- [ ] S4.2 Add `JobTrigger::ExtractorUpgrade` to `ALL`, `as_str`/`parse`, band 5, aging floor 4, and to the store's aged ready-window query (SPEC-0007-R48).
+- [x] S4.2 Add `JobTrigger::ExtractorUpgrade` to `ALL`, `as_str`/`parse`, band 5, aging floor 4, and to the store's aged ready-window query (SPEC-0007-R48).
 - [ ] S4.3 Add `Scheduler::sweep_stale_extractions(root)`, run after each successful root reconcile. It skips unavailable roots, enqueues in batches, wakes the lanes, writes the root stamp, and logs counts.
 - [ ] S4.4 Add the end-to-end upgrade test file `crates/seeky-engine/tests/extractor_upgrade.rs`.
 
@@ -247,6 +247,11 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 - The plan put the PDF pin under `hw-tests`. A pin that needs the provisioned PDFium library cannot run in CI and would only check a hash recorded on one machine, so PDF is listed in `UNPINNED` with its reason, like `xls` (a binary BIFF workbook no test here synthesizes). Both formats keep version 1 and the AGENTS.md rule still binds them; a later plan can add a PDF fixture pin when PDF output is next changed.
 - The pin was proven: disabling the PPTX placeholder skip (`ba7eb5fb`) fails `extract_recipe_pins_match_fixture_output` with the bump message.
 
+### D3 — `ExtractorUpgrade` coalesces like `OcrBackfill` (2026-12-09)
+
+- By: claude-opus-5.5 (implementer)
+- SPEC-0007-R62 sets the band and aging floor but not the coalescing rule. A sweep enqueued onto a row that is already pending would otherwise reset its attempts and clear its backoff, so a recipe bump could retry a failing file early. `ExtractorUpgrade` therefore joins `OcrBackfill` as the weakest trigger (SPEC-0007-R46): onto a pending row it changes nothing; a finished row is re-armed as usual. The pending row still runs, and the replay guard then re-extracts the file because its stamp is stale.
+
 ## Log
 
 - 2026-12-08 — claude-opus-5-5 (side session of the `e552dfec` fix) — plan drafted after `e552dfec` left 0.7.3-indexed `.docx`/`.pptx`/`.odt` text stale; status draft, awaiting approval.
@@ -258,3 +263,4 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 - 2026-12-09 — claude-opus-5.5 — S3.1 done: `migrate_v13_to_v14` (guarded ALTERs, `CREATE INDEX IF NOT EXISTS`, one IMMEDIATE transaction), fresh DDL at v14, open path chains v11 → v12 → v13 → v14. Tests: v13 and v11 upgrades with legacy NULL stamps and an idempotent second open, rollback to v13 on a failed step, fresh store at v14.
 - 2026-12-09 — claude-opus-5.5 — S3.2–S3.3 done in one commit (shared files): `FileRecord.extract_recipe` written by the INSERT and the OCR-preserving UPDATE, kept by renames, read by `file_extract_recipe`; `StaleSelector` + `stale_extractions` (`<` only, legacy NULL rows by extension when current > 1, one root, limit), `root_extract_recipes` and `RecordRootExtractRecipes`. Note for S4.1: `CommitFileSegment` re-commits the row from the segment's `FileRecord`, so the lane must stamp segments too or the stamp resets to NULL. Every `FileRecord` literal gains `extract_recipe: None` until S4.1.
 - 2026-12-09 — claude-opus-5.5 — S4.1 done: `PreparedFile.extract_recipe` set by `prepare_file` from the content-detected format (segments carry it through `file_record_of`), skip rows stamped from the extension's format; the replay guard re-extracts an unchanged file whose stamp (legacy NULL = 1) is below the build's recipe, and a stale partial file restarts at 0. The five lane tests pass; two fail with stale detection disabled. Fixture text is long because this branch predates the ADR-0090 floor.
+- 2026-12-09 — claude-opus-5.5 — S4.2 done: `JobTrigger::ExtractorUpgrade` (persisted `ExtractorUpgrade`, band 5, aging floor 4; the aged ready-window query is generated from `ALL`). Like `OcrBackfill` it is the weakest trigger when rows coalesce: onto a pending row it changes nothing, so a sweep never escalates or clears another job's backoff (D3); a finished row is re-armed. Store test `extractor_upgrade_leaves_pending_rows_and_rearms_done_rows` fails without the rule.
