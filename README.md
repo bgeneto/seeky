@@ -46,8 +46,8 @@ and by meaning as background embedding catches up. See
 
 ## Status
 
-**Working toward 1.0; the repository is at 0.7.3, and
-[0.7.3](https://github.com/bgeneto/seeky/releases) is the latest Windows and
+**Working toward 1.0; the repository is at 0.7.4, and
+[0.7.4](https://github.com/bgeneto/seeky/releases) is the latest Windows and
 Linux release.** The engine crates implement the store and its generations, the
 extraction pipeline with OCR for scanned PDFs, model-agnostic inference over
 ONNX Runtime, the progressive ranking stages, and the two-speed indexer. The

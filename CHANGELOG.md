@@ -18,6 +18,8 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+## 0.7.4 — 2026-12-09
+
 ### Added
 
 - **Structured Office and OpenDocument preview** ([ADR-0089](docs/adr/0089-structured-office-and-odf-preview.md), `SPEC-0002-R68`, `SPEC-0014-R123`, [plan](docs/plans/2026-12-08-structured-office-and-odf-preview/plan.md)): the Preview pane renders `.docx`/`.odt` documents (headings, bold/italic/code, lists, tables, embedded raster images), `.xlsx`/`.xls`/`.ods` workbooks (sheet tabs and a scrollable grid that opens on the matched sheet and row), and `.pptx`/`.odp` decks (cover thumbnail, slide cards, collapsible speaker notes), with highlighted matches, a Rendered/Text switch, and fallback to Text — offline, with no new dependency, capability, or CSP change.
