@@ -189,6 +189,357 @@ fn file_commit_persists_lossy_replacements_count() -> TestResult {
     Ok(())
 }
 
+fn docx_v2() -> seeky_core::ExtractRecipe {
+    seeky_core::ExtractRecipe {
+        format: seeky_core::DocumentFormat::Docx,
+        version: 2,
+    }
+}
+
+// SPEC-0006-R59: a commit stores its recipe stamp, a commit without one
+// stores NULL (read back as `None`, recipe version 1), and a re-commit of the
+// same path replaces the stamp.
+#[test]
+fn file_commit_persists_extract_recipe() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+
+    let path = corpus.join("memo.docx");
+    let mut record = file_record(&root_id, &path, "memo", "Quarterly Revenue grows");
+    record.extract_recipe = Some(docx_v2());
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: record,
+            passages: passages("Quarterly Revenue grows"),
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    write_file(
+        &store,
+        &root_id,
+        &corpus.join("notes.txt"),
+        "notes",
+        "alpha beta",
+    )?;
+
+    let snapshot = store.read()?;
+    let memo = *snapshot
+        .file_ids_under_path(&root_id, &path)?
+        .first()
+        .expect("memo");
+    let notes = *snapshot
+        .file_ids_under_path(&root_id, &corpus.join("notes.txt"))?
+        .first()
+        .expect("notes");
+    assert_eq!(snapshot.file_extract_recipe(memo)?, Some(docx_v2()));
+    assert_eq!(
+        snapshot.file_extract_recipe(notes)?,
+        None,
+        "no stamp is NULL"
+    );
+    drop(snapshot);
+
+    let mut again = file_record(&root_id, &path, "memo", "Quarterly Revenue grows again");
+    again.extract_recipe = Some(seeky_core::ExtractRecipe {
+        format: seeky_core::DocumentFormat::Docx,
+        version: 3,
+    });
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: again,
+            passages: passages("Quarterly Revenue grows again"),
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    let snapshot = store.read()?;
+    let memo = *snapshot
+        .file_ids_under_path(&root_id, &path)?
+        .first()
+        .expect("memo");
+    assert_eq!(
+        snapshot
+            .file_extract_recipe(memo)?
+            .map(|recipe| recipe.version),
+        Some(3)
+    );
+    Ok(())
+}
+
+// SPEC-0006-R59, SPEC-0009-R20: the OCR-preserving metadata update keeps the
+// row and its OCR provenance and writes the new stamp.
+#[test]
+fn ocr_preserving_update_restamps_extract_recipe() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    let path = corpus.join("scan.pdf");
+    let pdf = |version| seeky_core::ExtractRecipe {
+        format: seeky_core::DocumentFormat::Pdf,
+        version,
+    };
+
+    let mut record = file_record(&root_id, &path, "scan", "");
+    record.extract_recipe = Some(pdf(1));
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: record,
+            passages: Vec::new(),
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    let file = *store
+        .read()?
+        .file_ids_under_path(&root_id, &path)?
+        .first()
+        .expect("scan");
+    raw(&test_dir).execute(
+        "INSERT INTO ocr_files(file_id, engine_id, engine_revision, preprocessing_version,
+                               outcome, pages_total, pages_ocred, updated_at)
+         VALUES (?1, 'engine', 'r1', 1, 'ocred', 1, 1, 0)",
+        rusqlite::params![file.0],
+    )?;
+
+    let mut update = file_record(&root_id, &path, "scan", "");
+    update.extract_recipe = Some(pdf(2));
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: update,
+            passages: Vec::new(),
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    let snapshot = store.read()?;
+    let after = *snapshot
+        .file_ids_under_path(&root_id, &path)?
+        .first()
+        .expect("scan");
+    assert_eq!(after, file, "the OCR-preserving update keeps the row");
+    assert_eq!(snapshot.file_extract_recipe(after)?, Some(pdf(2)));
+    Ok(())
+}
+
+// SPEC-0006-R59: a rename keeps the file's identity and its stamp.
+#[test]
+fn renamed_file_keeps_its_extract_recipe() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    let path = corpus.join("memo.docx");
+    let mut record = file_record(&root_id, &path, "memo", "Quarterly Revenue grows");
+    record.extract_recipe = Some(docx_v2());
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: record,
+            passages: passages("Quarterly Revenue grows"),
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    let file = *store
+        .read()?
+        .file_ids_under_path(&root_id, &path)?
+        .first()
+        .expect("memo");
+    let renamed = corpus.join("renamed.docx");
+    store
+        .writer()
+        .submit(WriteCommand::RenameFile {
+            id: file,
+            rel_path: "renamed.docx".to_string(),
+            path: renamed.to_string_lossy().into_owned(),
+        })?
+        .wait()?;
+    let snapshot = store.read()?;
+    assert_eq!(
+        snapshot
+            .file_ids_under_path(&root_id, &renamed)?
+            .first()
+            .copied(),
+        Some(file)
+    );
+    assert_eq!(snapshot.file_extract_recipe(file)?, Some(docx_v2()));
+    Ok(())
+}
+
+/// Commit `name` under `root_id` with `recipe` (`None`: a legacy row).
+fn commit_stamped(
+    store: &seeky_store::Store,
+    root_id: &str,
+    corpus: &std::path::Path,
+    name: &str,
+    recipe: Option<(seeky_core::DocumentFormat, u32)>,
+) -> TestResult {
+    let mut record = file_record(root_id, &corpus.join(name), name, "alpha beta gamma");
+    record.ext = name.rsplit_once('.').unwrap().1.to_string();
+    record.extract_recipe =
+        recipe.map(|(format, version)| seeky_core::ExtractRecipe { format, version });
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: record,
+            passages: passages("alpha beta gamma"),
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    Ok(())
+}
+
+const DOCX_EXTS: &[&str] = &["docx"];
+const ODT_EXTS: &[&str] = &["odt"];
+const TXT_EXTS: &[&str] = &["txt"];
+
+fn selectors(docx: u32, odt: u32, txt: u32) -> Vec<seeky_store::StaleSelector<'static>> {
+    vec![
+        seeky_store::StaleSelector {
+            label: "docx",
+            extensions: DOCX_EXTS,
+            current: docx,
+        },
+        seeky_store::StaleSelector {
+            label: "odt",
+            extensions: ODT_EXTS,
+            current: odt,
+        },
+        seeky_store::StaleSelector {
+            label: "plain-text",
+            extensions: TXT_EXTS,
+            current: txt,
+        },
+    ]
+}
+
+fn sorted(mut rows: Vec<(String, String)>) -> Vec<String> {
+    rows.sort();
+    rows.into_iter().map(|(_, rel)| rel).collect()
+}
+
+// SPEC-0006-R59: stamped rows below the current version and legacy rows of a
+// bumped format's extensions are stale; current rows and legacy rows of an
+// unbumped format are not.
+#[test]
+fn stale_extractions_match_old_and_legacy_rows_of_bumped_formats_only() -> TestResult {
+    use seeky_core::DocumentFormat::{Docx, PlainText};
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    commit_stamped(&store, &root_id, &corpus, "old.docx", Some((Docx, 1)))?;
+    commit_stamped(&store, &root_id, &corpus, "legacy.docx", None)?;
+    commit_stamped(&store, &root_id, &corpus, "current.docx", Some((Docx, 2)))?;
+    commit_stamped(&store, &root_id, &corpus, "legacy.odt", None)?;
+    commit_stamped(&store, &root_id, &corpus, "legacy.txt", None)?;
+    commit_stamped(
+        &store,
+        &root_id,
+        &corpus,
+        "stamped.txt",
+        Some((PlainText, 1)),
+    )?;
+
+    let snapshot = store.read()?;
+    assert_eq!(
+        sorted(snapshot.stale_extractions(&root_id, &selectors(2, 2, 1), 100)?),
+        vec!["legacy.docx", "legacy.odt", "old.docx"]
+    );
+    assert!(
+        snapshot
+            .stale_extractions(&root_id, &selectors(1, 1, 1), 100)?
+            .is_empty(),
+        "nothing is stale at version 1"
+    );
+    assert_eq!(
+        snapshot
+            .stale_extractions(&root_id, &selectors(2, 2, 1), 2)?
+            .len(),
+        2
+    );
+    Ok(())
+}
+
+// SPEC-0006-R59, ADR-0091 decision 4: a row a newer build stamped is not
+// stale for an older one.
+#[test]
+fn stale_extractions_ignore_newer_versions() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    commit_stamped(
+        &store,
+        &root_id,
+        &corpus,
+        "newer.docx",
+        Some((seeky_core::DocumentFormat::Docx, 5)),
+    )?;
+    assert!(
+        store
+            .read()?
+            .stale_extractions(&root_id, &selectors(2, 1, 1), 100)?
+            .is_empty()
+    );
+    Ok(())
+}
+
+// SPEC-0006-R59: the query reads one root only.
+#[test]
+fn stale_extractions_are_scoped_to_one_root() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let first = test_dir.join("first");
+    let second = test_dir.join("second");
+    std::fs::create_dir_all(&first)?;
+    std::fs::create_dir_all(&second)?;
+    let first_id = seed_root(&store, &first);
+    let second_id = seed_root(&store, &second);
+    commit_stamped(&store, &first_id, &first, "a.docx", None)?;
+    commit_stamped(&store, &second_id, &second, "b.docx", None)?;
+    let snapshot = store.read()?;
+    let rows = snapshot.stale_extractions(&first_id, &selectors(2, 1, 1), 100)?;
+    assert_eq!(rows, vec![(first_id.clone(), "a.docx".to_string())]);
+    Ok(())
+}
+
+// SPEC-0006-R59: the root's swept table round-trips and goes with the root.
+#[test]
+fn root_extract_recipes_round_trip_and_go_with_the_root() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    assert_eq!(store.read()?.root_extract_recipes(&root_id)?, None);
+    let table = r#"{"docx":2,"odt":2}"#.to_string();
+    store
+        .writer()
+        .submit(WriteCommand::RecordRootExtractRecipes {
+            root_id: root_id.clone(),
+            recipes: table.clone(),
+        })?
+        .wait()?;
+    assert_eq!(store.read()?.root_extract_recipes(&root_id)?, Some(table));
+    store
+        .writer()
+        .submit(WriteCommand::RemoveRoot {
+            id: root_id.clone(),
+        })?
+        .wait()?;
+    assert_eq!(store.read()?.root_extract_recipes(&root_id)?, None);
+    Ok(())
+}
+
 #[test]
 fn writes_before_pause_are_durable_and_later_ones_rejected() -> TestResult {
     // SPEC-0006-R15 (the pause flag, without a fault)
@@ -432,6 +783,7 @@ fn writer_api_takes_prepared_data_only() {
         language: None,
         doc_context: None,
         lossy_replacements: 0,
+        extract_recipe: None,
         content: "alpha".into(),
     };
     let _ = seeky_store::PassageRecord {

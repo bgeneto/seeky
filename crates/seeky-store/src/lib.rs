@@ -49,7 +49,7 @@ pub use analyzer::{
 };
 pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
-    PassageRecord, PassageView, UnitKind,
+    PassageRecord, PassageView, StaleSelector, UnitKind,
 };
 
 /// Fold a filename or filename query term with the store's shared R45 fold
@@ -1718,6 +1718,7 @@ mod memory_relief_tests {
                 language: None,
                 doc_context: None,
                 lossy_replacements: 0,
+                extract_recipe: None,
                 content: String::new(),
             };
             let passage = PassageRecord {

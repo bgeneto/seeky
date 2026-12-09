@@ -384,6 +384,7 @@ fn flat_int8_mmap_rebuild_streams_20k_vectors() -> Result<(), Box<dyn std::error
                 language: Some("en".into()),
                 doc_context: None,
                 lossy_replacements: 0,
+                extract_recipe: None,
                 content: content.into(),
             },
             passages,

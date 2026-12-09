@@ -67,6 +67,9 @@ pub struct FileRecord {
     /// (SPEC-0008-R7, ADR-0087, SPEC-0006-R58).
     pub lossy_replacements: u32,
     /// Document text (the `file_contents` view).
+    /// The extraction recipe that produced `content` (ADR-0091,
+    /// SPEC-0006-R59). `None` writes NULL, read as recipe version 1.
+    pub extract_recipe: Option<seeky_core::ExtractRecipe>,
     pub content: String,
 }
 
@@ -3231,6 +3234,134 @@ pub(crate) fn file_doc_context(conn: &Connection, file_id: i64) -> Result<Option
 /// `store_meta` key marking that the one-time startup encoding backfill has
 /// enqueued its candidates (ADR-0087, SPEC-0006-R58).
 pub const ENCODING_BACKFILL_META_KEY: &str = "encoding_backfill_v1";
+
+/// One format's current extraction recipe, as the engine asks the store for
+/// stale rows (ADR-0091, SPEC-0006-R59). The store never interprets versions
+/// beyond the `<` comparison.
+#[derive(Clone, Copy, Debug)]
+pub struct StaleSelector<'a> {
+    /// `DocumentFormat::label()` of the format.
+    pub label: &'a str,
+    /// The format's Appendix A extensions, for legacy rows with no stamp.
+    pub extensions: &'a [&'a str],
+    /// The build's current recipe version of the format.
+    pub current: u32,
+}
+
+/// `(root_id, rel_path)` of up to `limit` files of `root_id` whose stamp is
+/// older than the current recipe of their format: a stamped row whose version
+/// is lower, or a legacy NULL row (version 1) of one of the format's
+/// extensions when the current version is above 1. A row stamped by a newer
+/// build is never stale (ADR-0091 decision 4).
+pub(crate) fn stale_extractions(
+    conn: &Connection,
+    root_id: &str,
+    selectors: &[StaleSelector<'_>],
+    limit: usize,
+) -> Result<Vec<(String, String)>> {
+    let mut rows = Vec::new();
+    for selector in selectors {
+        if rows.len() >= limit {
+            break;
+        }
+        let remaining = i64::try_from(limit - rows.len()).unwrap_or(i64::MAX);
+        let current = i64::from(selector.current);
+        let mut stamped = conn
+            .prepare_cached(
+                "SELECT root_id, rel_path FROM files
+                  WHERE root_id = ?1 AND extract_format = ?2 AND extract_version < ?3
+                  ORDER BY id LIMIT ?4",
+            )
+            .map_err(sqlite_to_store_error)?;
+        let found = stamped
+            .query_map(
+                params![root_id, selector.label, current, remaining],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<(String, String)>>>()
+            .map_err(sqlite_to_store_error)?;
+        rows.extend(found);
+        if selector.current <= 1 || selector.extensions.is_empty() || rows.len() >= limit {
+            continue;
+        }
+        let remaining = i64::try_from(limit - rows.len()).unwrap_or(i64::MAX);
+        let placeholders: String = (0..selector.extensions.len())
+            .map(|i| format!("?{}", i + 3))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT root_id, rel_path FROM files
+              WHERE root_id = ?1 AND extract_format IS NULL AND ext IN ({placeholders})
+              ORDER BY id LIMIT ?2"
+        );
+        let mut legacy = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+        let mut values: Vec<&dyn rusqlite::ToSql> = vec![&root_id, &remaining];
+        values.extend(
+            selector
+                .extensions
+                .iter()
+                .map(|ext| ext as &dyn rusqlite::ToSql),
+        );
+        let found = legacy
+            .query_map(values.as_slice(), |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<(String, String)>>>()
+            .map_err(sqlite_to_store_error)?;
+        rows.extend(found);
+    }
+    Ok(rows)
+}
+
+/// The canonical recipe table `root_id` was last swept against; `None` when
+/// it was never swept or the root is gone (ADR-0091, SPEC-0006-R59).
+pub(crate) fn root_extract_recipes(conn: &Connection, root_id: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT extract_recipes FROM roots WHERE id = ?1",
+        params![root_id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .map_err(sqlite_to_store_error)
+    .map(Option::flatten)
+}
+
+/// Record the recipe table `root_id` was swept against (ADR-0091).
+pub(crate) fn record_root_extract_recipes(
+    conn: &Connection,
+    root_id: &str,
+    recipes: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE roots SET extract_recipes = ?2 WHERE id = ?1",
+        params![root_id, recipes],
+    )
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// The stored extraction recipe stamp of `file_id` (ADR-0091, SPEC-0006-R59):
+/// `None` for a missing file, a legacy row (NULL stamp, read as version 1), or
+/// a format label this build does not know.
+pub(crate) fn file_extract_recipe(
+    conn: &Connection,
+    file_id: i64,
+) -> Result<Option<seeky_core::ExtractRecipe>> {
+    let row: Option<(Option<String>, Option<i64>)> = conn
+        .query_row(
+            "SELECT extract_format, extract_version FROM files WHERE id = ?1",
+            params![file_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    Ok(row.and_then(|(format, version)| {
+        Some(seeky_core::ExtractRecipe {
+            format: seeky_core::DocumentFormat::parse(&format?)?,
+            version: u32::try_from(version?).ok()?,
+        })
+    }))
+}
 
 /// Persisted `lossy_replacements` count for `file_id` (ADR-0087, SPEC-0006-R58).
 pub(crate) fn file_lossy_replacements(conn: &Connection, file_id: i64) -> Result<Option<u32>> {

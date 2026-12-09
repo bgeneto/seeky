@@ -540,6 +540,7 @@ variants:
                             file_key: None,
                             doc_context: None,
                             lossy_replacements: 0,
+                            extract_recipe: None,
                             content: String::new(),
                         },
                         passages: vec![PassageRecord {
