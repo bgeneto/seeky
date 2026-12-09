@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S2.2: the recipe pin `crates/seeky-extract/tests/recipe_pins.rs` (BLAKE3 of a canonical serialization of each format's fixture output against a `(format, version, hash)` table), tests first.
+- **Next:** S3.1: schema v13 → v14 migration (`files.extract_format`, `files.extract_version`, `roots.extract_recipes`, `idx_files_extract_recipe`, `LATEST_SCHEMA = 14`), upgrade tests from v13 and v11 first.
 - **Work in progress:** none.
-- **Verify before continuing:** `cargo test -p seeky-core -p seeky-extract -p seeky-engine --lib`.
+- **Verify before continuing:** `cargo test -p seeky-extract --test recipe_pins`; `cargo test -p seeky-store`.
 - **Notes for the next agent:**
   - Numbering is settled in D1: ADR-0091, SPEC-0008-R36, SPEC-0008 v0.23. PR bgeneto/seeky#211 (short-document plan) adds ADR-0090, R35 and v0.22 to the same index and changelog rows; the PR that merges second resolves them.
   - Schema v14 and SPEC-0006-R59 / SPEC-0007-R62 were free on `main` at `e552dfec`. Check again before S1.2.
@@ -134,7 +134,7 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 **Gate:** `cargo test -p seeky-core -p seeky-extract -p seeky-engine`, clippy `-D warnings` with and without `hw-tests`, and the full §5 green suite. No runtime behavior changes yet.
 
 - [x] S2.1 Add `ExtractRecipe`, `DocumentFormat::parse`, and `ExtractionService::recipe_version`. Add `crates/seeky-extract/src/recipe.rs` with the initial table and wire `InProcessExtraction` (`None` for a format with no extractor) and `GuardedExtraction` (delegates). Update every test fake: `seeky-engine` `indexer.rs`, `lanes.rs`, `extraction.rs`, `examples/extraction_panic_gate.rs`, and `seeky-extract/tests/extraction_conformance.rs`.
-- [ ] S2.2 Add the recipe pin, `crates/seeky-extract/tests/recipe_pins.rs`. For each non-PDF format, take one synthetic fixture (reuse the `format_goldens.rs` builders, moved to `tests/common/` if needed), hash a canonical serialization of the `ExtractedDocument` (text, block kinds and spans, locators, language, partial) with BLAKE3, and compare against a `(format, version, hash)` table. A hash change with an unchanged version fails, and the message names the format and says to bump it or justify the change in the table. The PDF pin runs under `hw-tests`.
+- [x] S2.2 Add the recipe pin, `crates/seeky-extract/tests/recipe_pins.rs`. For each non-PDF format, take one synthetic fixture (reuse the `format_goldens.rs` builders, moved to `tests/common/` if needed), hash a canonical serialization of the `ExtractedDocument` (text, block kinds and spans, locators, language, partial) with BLAKE3, and compare against a `(format, version, hash)` table. A hash change with an unchanged version fails, and the message names the format and says to bump it or justify the change in the table. The PDF pin runs under `hw-tests`.
 
 **Acceptance:** every `DocumentFormat` has a version ≥ 1; only `docx`, `pptx`, `odt` are 2; a deliberate output change on a fixture without a bump fails the pin test; no indexing behavior changes.
 **Tests (written first, SPEC-0008-R36):**
@@ -241,6 +241,12 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 - Numbering: the short-document plan took ADR-0090, SPEC-0008-R35 and SPEC-0008 v0.22 (PR bgeneto/seeky#211). This plan takes ADR-0091, SPEC-0008-R36 and v0.23. Whichever PR merges second resolves the SPEC-0008 changelog and index rows.
 - The `pptx` bump to 2 also covers `ba7eb5fb` (slide-number and date placeholders no longer indexed, on `main` since 2026-12-09); the `odp` preview change `645d30b3` is preview-only and needs no bump.
 
+### D2 — PDF and xls have no recipe pin yet (2026-12-09)
+
+- By: claude-opus-5.5 (implementer)
+- The plan put the PDF pin under `hw-tests`. A pin that needs the provisioned PDFium library cannot run in CI and would only check a hash recorded on one machine, so PDF is listed in `UNPINNED` with its reason, like `xls` (a binary BIFF workbook no test here synthesizes). Both formats keep version 1 and the AGENTS.md rule still binds them; a later plan can add a PDF fixture pin when PDF output is next changed.
+- The pin was proven: disabling the PPTX placeholder skip (`ba7eb5fb`) fails `extract_recipe_pins_match_fixture_output` with the bump message.
+
 ## Log
 
 - 2026-12-08 — claude-opus-5-5 (side session of the `e552dfec` fix) — plan drafted after `e552dfec` left 0.7.3-indexed `.docx`/`.pptx`/`.odt` text stale; status draft, awaiting approval.
@@ -248,3 +254,4 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 - 2026-12-09 — claude-opus-5.5 — S1.1 done: audit confirmed against `git log v0.7.3..main` (new since the draft: `ba7eb5fb` covered by the pptx bump; `a0da9d3d`/`d7abe816` deadline-only, no bump; `24774ef0` removed extension, reconcile handles it; `8ca974e1` engine-side doc_context). ADR-0091 written, Accepted on the maintainer's approval, indexed.
 - 2026-12-09 — claude-opus-5.5 — S1.2 done: SPEC-0006 v0.18 (R59 Open, schema step 14), SPEC-0007 v0.22 (R62 Open, R10/R27 recipe exception, band table and `JobTrigger` sketch gain `ExtractorUpgrade`), SPEC-0008 v0.23 (R36 Open), spec index, and the AGENTS.md §6 line.
 - 2026-12-09 — claude-opus-5.5 — S2.1 done: `DocumentFormat::ALL`/`parse`, `ExtractRecipe`, required `ExtractionService::recipe_version`; `seeky-extract` `recipe.rs` (docx/pptx/odt = 2, rest 1); `InProcessExtraction` answers only for formats it has an extractor for (PDF needs PDFium); `GuardedExtraction` delegates; every in-repo fake returns `Some(1)`. No runtime behavior change.
+- 2026-12-09 — claude-opus-5.5 — S2.2 done: `recipe_pins.rs` pins 23 formats (BLAKE3 of the canonical output, timings excluded); PDF and xls unpinned with reasons (D2). Wave 2 accepted: every format has a version ≥ 1, only docx/pptx/odt are 2, an output change without a bump fails.
