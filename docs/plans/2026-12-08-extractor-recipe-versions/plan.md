@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S1.2: amend SPEC-0006 (R59 Open, step 14, DDL, v0.18), SPEC-0007 (R62 Open, R10/R27 wording, trigger table, v0.22), SPEC-0008 (R36 Open, v0.23); spec index; the AGENTS.md §6 line.
+- **Next:** S2.1: `ExtractRecipe`, `DocumentFormat::parse`, `ExtractionService::recipe_version`, `seeky-extract/src/recipe.rs` with the initial table; update every test fake. Tests first (SPEC-0008-R36).
 - **Work in progress:** none.
-- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`; `python tools/plan-status/plan_status.py --check`.
+- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`; `cargo test -p seeky-core -p seeky-extract`.
 - **Notes for the next agent:**
   - Numbering is settled in D1: ADR-0091, SPEC-0008-R36, SPEC-0008 v0.23. PR bgeneto/seeky#211 (short-document plan) adds ADR-0090, R35 and v0.22 to the same index and changelog rows; the PR that merges second resolves them.
   - Schema v14 and SPEC-0006-R59 / SPEC-0007-R62 were free on `main` at `e552dfec`. Check again before S1.2.
@@ -124,7 +124,7 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 **Gate:** docs only. `python tools/spec-tests/spec_tests.py --check` and `python tools/plan-status/plan_status.py --check`.
 
 - [x] S1.1 Write the ADR (ADR-0091) from `docs/adr/_template.md`, status Proposed. Confirm the preliminary audit table, put the initial version table in the ADR, and update `docs/adr/README.md`. It is accepted by the maintainer or a delegated reviewer (ADR-0029) before any Wave 2 code merges.
-- [ ] S1.2 Amend SPEC-0006 (R59 `Open`, step 14, DDL, changelog, v0.18), SPEC-0007 (R62 `Open`, R10 and R27 wording, trigger table, changelog, v0.22), and SPEC-0008 (R36 `Open`, changelog, next version). Update `docs/specs/README.md`. Add one line to AGENTS.md §6 (Rust or Models): "An extractor change that alters output for unchanged input bumps the format's recipe version (ADR-0091)."
+- [x] S1.2 Amend SPEC-0006 (R59 `Open`, step 14, DDL, changelog, v0.18), SPEC-0007 (R62 `Open`, R10 and R27 wording, trigger table, changelog, v0.22), and SPEC-0008 (R36 `Open`, changelog, next version). Update `docs/specs/README.md`. Add one line to AGENTS.md §6 (Rust or Models): "An extractor change that alters output for unchanged input bumps the format's recipe version (ADR-0091)."
 
 **Acceptance:** the ADR is Accepted; the new requirements are listed with named tests and status `Open`; both checks pass.
 **Tests:** none (docs).
@@ -246,3 +246,4 @@ The per-file stamp is the truth, and the per-root stamp is only a "nothing left 
 - 2026-12-08 — claude-opus-5-5 (side session of the `e552dfec` fix) — plan drafted after `e552dfec` left 0.7.3-indexed `.docx`/`.pptx`/`.odt` text stale; status draft, awaiting approval.
 - 2026-12-09 — claude-opus-5.5 — approved by the maintainer in chat with the recommended Q1–Q4 answers (D1); branch merged with `main`; ADR number 0091; owner taken.
 - 2026-12-09 — claude-opus-5.5 — S1.1 done: audit confirmed against `git log v0.7.3..main` (new since the draft: `ba7eb5fb` covered by the pptx bump; `a0da9d3d`/`d7abe816` deadline-only, no bump; `24774ef0` removed extension, reconcile handles it; `8ca974e1` engine-side doc_context). ADR-0091 written, Accepted on the maintainer's approval, indexed.
+- 2026-12-09 — claude-opus-5.5 — S1.2 done: SPEC-0006 v0.18 (R59 Open, schema step 14), SPEC-0007 v0.22 (R62 Open, R10/R27 recipe exception, band table and `JobTrigger` sketch gain `ExtractorUpgrade`), SPEC-0008 v0.23 (R36 Open), spec index, and the AGENTS.md §6 line.
