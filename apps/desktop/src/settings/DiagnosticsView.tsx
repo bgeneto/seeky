@@ -10,6 +10,7 @@ import {
   diagnosticsSupported,
   diagnosticsView,
   energyKey,
+  healthIssueRows,
   indexHealthRows,
   latencyKey,
   latencyMs,
@@ -105,6 +106,7 @@ export function DiagnosticsView({
   }
 
   const healthRows = section === "index" ? indexHealthRows(health) : [];
+  const issueRows = section === "index" ? healthIssueRows(health) : [];
   const providerDiagnostics =
     section === "providers" ? state.diagnostics : null;
   const detail = diagnosticsView(providerDiagnostics);
@@ -217,6 +219,35 @@ export function DiagnosticsView({
                         {t(row.label)}
                       </dt>
                       <dd>{t("common.count.files", { count: row.files })}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </>
+            )}
+
+            {issueRows.length > 0 && (
+              <>
+                <h4>{t("settings.diagnostics.healthIssuesTitle")}</h4>
+                <p className="diagnostics-note">
+                  {t("settings.diagnostics.healthIssuesNote")}
+                </p>
+                <dl className="diagnostics-table">
+                  {issueRows.map((row, index) => (
+                    <div
+                      key={`${row.label}-${row.folder ?? ""}-${index}`}
+                      className="diagnostics-field"
+                    >
+                      <dt>
+                        {t(row.label)} ·{" "}
+                        {row.folder ??
+                          t("settings.diagnostics.issueAllFolders")}
+                      </dt>
+                      <dd>
+                        {t("settings.diagnostics.issueOccurrences", {
+                          count: row.occurrences,
+                          time: i18n.dateTime(row.lastAt),
+                        })}
+                      </dd>
                     </div>
                   ))}
                 </dl>

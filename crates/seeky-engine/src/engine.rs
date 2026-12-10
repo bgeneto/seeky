@@ -13,6 +13,10 @@ use crate::provider::{
     session_decision,
 };
 use crate::session::{SearchSession, SessionError, SessionOutcome, SessionRegistry, SessionState};
+use crate::watcher::{
+    RecoveryAction, Transition, WORKER_RESTART_BACKOFF, WatchErrorClass, WatchRecovery, backoff,
+    classify,
+};
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
@@ -46,7 +50,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 macro_rules! internal {
@@ -844,15 +848,78 @@ struct WatchChange {
 }
 
 enum WatchMessage {
-    Fs { root_id: String, event: Event },
-    Error { root_id: String, message: String },
+    Fs {
+        root_id: String,
+        event: Event,
+    },
+    Error {
+        root_id: String,
+        error: notify::Error,
+    },
+    /// Test synchronization: acknowledged once the batch holding it, and the
+    /// recovery work due after it, are done.
+    Barrier(Sender<()>),
     Shutdown,
+}
+
+/// One synthetic watcher failure for the test hooks (SPEC-0007-R63).
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub enum TestWatchError {
+    /// `notify`'s symlink-loop error under this path.
+    SymlinkLoop(PathBuf),
+    /// A path that vanished.
+    PathNotFound(PathBuf),
+    /// Permission denied under this path.
+    PermissionDenied(PathBuf),
+    /// The OS watch limit.
+    WatchLimit,
+    /// The backend could not start.
+    StartFailed,
+    /// An unexpected backend failure.
+    Internal,
+}
+
+impl TestWatchError {
+    fn to_notify(&self) -> notify::Error {
+        match self {
+            Self::SymlinkLoop(path) => {
+                notify::Error::generic("symbolic link loop").add_path(path.clone())
+            }
+            Self::PathNotFound(path) => notify::Error::path_not_found().add_path(path.clone()),
+            Self::PermissionDenied(path) => {
+                notify::Error::io(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+                    .add_path(path.clone())
+            }
+            Self::WatchLimit => notify::Error::new(notify::ErrorKind::MaxFilesWatch),
+            Self::StartFailed => notify::Error::new(notify::ErrorKind::WatchStartFailed),
+            Self::Internal => notify::Error::generic("synthetic backend failure"),
+        }
+    }
+}
+
+/// Why a root's watch could not start (ADR-0092 §2).
+#[derive(Clone, Copy, Debug)]
+struct WatchStartFailure {
+    class: WatchErrorClass,
 }
 
 struct WatchManager {
     watchers: Mutex<HashMap<String, RecommendedWatcher>>,
     tx: Sender<WatchMessage>,
     pending: Arc<AtomicUsize>,
+    /// Runtime state of degraded roots; `Root.watch_enabled` stays the
+    /// user's preference (ADR-0092 §3).
+    recovery: Mutex<WatchRecovery>,
+    log_throttle: Mutex<crate::diagnostics::LogThrottle>,
+    shutting_down: AtomicBool,
+    worker_restarts: AtomicU32,
+    /// Test hook: added to the monotonic clock the recovery schedule reads.
+    clock_offset_ms: AtomicU64,
+    /// Test hook: the next watch starts fail with these errors.
+    test_start_failures: Mutex<std::collections::VecDeque<TestWatchError>>,
+    /// Test hook: the worker panics after its next batch.
+    panic_next_batch: AtomicBool,
 }
 
 impl WatchManager {
@@ -861,47 +928,110 @@ impl WatchManager {
             watchers: Mutex::new(HashMap::new()),
             tx,
             pending: Arc::new(AtomicUsize::new(0)),
+            recovery: Mutex::new(WatchRecovery::default()),
+            log_throttle: Mutex::new(crate::diagnostics::LogThrottle::default()),
+            shutting_down: AtomicBool::new(false),
+            worker_restarts: AtomicU32::new(0),
+            clock_offset_ms: AtomicU64::new(0),
+            test_start_failures: Mutex::new(std::collections::VecDeque::new()),
+            panic_next_batch: AtomicBool::new(false),
         }
     }
 
-    fn start(&self, root: &Root) -> Result<()> {
+    /// The recovery schedule's clock.
+    fn now(&self) -> Instant {
+        Instant::now() + Duration::from_millis(self.clock_offset_ms.load(Ordering::Relaxed))
+    }
+
+    /// Wall-clock seconds on the same (offset) clock, for the health payload.
+    fn now_unix_s(&self) -> i64 {
+        let offset_s = self.clock_offset_ms.load(Ordering::Relaxed) / 1000;
+        seeky_core::now_secs().saturating_add(i64::try_from(offset_s).unwrap_or(i64::MAX))
+    }
+
+    /// The wall-clock second of a recovery deadline.
+    fn unix_at(&self, at: Instant) -> i64 {
+        let ahead = at.saturating_duration_since(self.now()).as_secs();
+        self.now_unix_s()
+            .saturating_add(i64::try_from(ahead).unwrap_or(i64::MAX))
+    }
+
+    fn recovery(&self) -> std::sync::MutexGuard<'_, WatchRecovery> {
+        self.recovery.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a throttled event may be logged now (SPEC-0017-R17).
+    fn throttle(&self, event: &'static str, root_id: &str) -> bool {
+        let now = self.now();
+        self.log_throttle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .allow(event, root_id, now)
+    }
+
+    /// Install the root's recursive watcher (ADR-0005), built from
+    /// [`crate::watcher::watcher_config`] (ADR-0092 §1).
+    fn start(&self, root: &Root) -> std::result::Result<(), WatchStartFailure> {
         if !root.watch_enabled {
             return Ok(());
         }
-        let mut watchers = self
-            .watchers
-            .lock()
-            .map_err(|_| internal!("watcher lock poisoned"))?;
+        let mut watchers = self.watchers.lock().map_err(|_| WatchStartFailure {
+            class: WatchErrorClass::InternalTransient,
+        })?;
         if watchers.contains_key(&root.id) {
             return Ok(());
+        }
+        let root_path = Path::new(&root.path);
+        let fail = |error: &notify::Error| WatchStartFailure {
+            class: classify(error, root_path, true),
+        };
+        let injected = self
+            .test_start_failures
+            .lock()
+            .ok()
+            .and_then(|mut failures| failures.pop_front());
+        if let Some(failure) = injected {
+            return Err(fail(&failure.to_notify()));
         }
 
         let tx = self.tx.clone();
         let pending = self.pending.clone();
         let root_id = root.id.clone();
-        let root_id_for_error = root_id.clone();
-        let mut watcher =
-            notify::recommended_watcher(move |result: notify::Result<Event>| match result {
-                Ok(event) => {
-                    pending.fetch_add(1, Ordering::Relaxed);
-                    let _ = tx.send(WatchMessage::Fs {
-                        root_id: root_id.clone(),
-                        event,
-                    });
-                }
-                Err(err) => {
-                    let _ = tx.send(WatchMessage::Error {
-                        root_id: root_id_for_error.clone(),
-                        message: err.to_string(),
-                    });
-                }
-            })
-            .map_err(|error| EngineError::Watcher(format!("create filesystem watcher: {error}")))?;
+        let handler = move |result: notify::Result<Event>| match result {
+            Ok(event) => {
+                pending.fetch_add(1, Ordering::Relaxed);
+                let _ = tx.send(WatchMessage::Fs {
+                    root_id: root_id.clone(),
+                    event,
+                });
+            }
+            Err(error) => {
+                let _ = tx.send(WatchMessage::Error {
+                    root_id: root_id.clone(),
+                    error,
+                });
+            }
+        };
+        let mut watcher = RecommendedWatcher::new(handler, crate::watcher::watcher_config())
+            .map_err(|error| fail(&error))?;
         watcher
-            .watch(Path::new(&root.path), RecursiveMode::Recursive)
-            .map_err(|error| EngineError::Watcher(format!("watch {}: {error}", root.path)))?;
+            .watch(root_path, RecursiveMode::Recursive)
+            .map_err(|error| fail(&error))?;
         watchers.insert(root.id.clone(), watcher);
         Ok(())
+    }
+
+    /// Re-install a root's watcher: a Retry of a partial root (ADR-0092 §3).
+    fn restart(&self, root: &Root) -> std::result::Result<(), WatchStartFailure> {
+        self.stop(&root.id);
+        self.start(root)
+    }
+
+    fn is_watching(&self, root_id: &str) -> bool {
+        self.watchers
+            .lock()
+            .map(|watchers| watchers.contains_key(root_id))
+            .unwrap_or(false)
     }
 
     fn stop(&self, root_id: &str) {
@@ -1953,16 +2083,177 @@ fn engine_info(embedder: &dyn TextEmbedder) -> EngineInfo {
     }
 }
 
-fn disable_watching(state: &Inner, root_id: &str) -> Result<()> {
-    state
-        .store
-        .writer()
-        .submit(WriteCommand::SetRootWatching {
-            id: root_id.to_string(),
-            enabled: false,
-        })?
-        .wait()?;
-    Ok(())
+/// Record a watcher failure of one root (ADR-0092, SPEC-0007-R63). It never
+/// writes `watch_enabled`; the root's runtime state and typed issue carry it.
+fn note_watch_failure(state: &Inner, root_id: &str, root_path: &str, class: WatchErrorClass) {
+    let Some(kind) = class.issue_kind() else {
+        crate::diagnostics::watcher_error_ignored(root_id, class.label());
+        return;
+    };
+    if class.drops_watcher() {
+        state.watcher.stop(root_id);
+    }
+    let now = state.watcher.now();
+    let (transition, retry_at) = {
+        let mut recovery = state.watcher.recovery();
+        let transition = recovery.degrade(root_id, class, now);
+        (transition, recovery.retry_at(root_id))
+    };
+    let changed = transition != Transition::Repeated;
+    record_watch_issue(
+        state,
+        &WatchIssue {
+            root_id,
+            root_path: Some(root_path),
+            kind,
+            retry_at,
+            class,
+        },
+        changed,
+    );
+    if changed {
+        // Changes between the failure and now may be lost: catch up once.
+        state
+            .scheduler
+            .start_reconcile(crate::indexing::ReconcileScope::Root(root_id.to_string()));
+    }
+}
+
+/// One watcher issue to raise or repeat.
+struct WatchIssue<'a> {
+    root_id: &'a str,
+    root_path: Option<&'a str>,
+    kind: seeky_core::HealthIssueKind,
+    retry_at: Option<Instant>,
+    class: WatchErrorClass,
+}
+
+/// Raise or repeat a root's watcher issue and log it (SPEC-0017-R17).
+fn record_watch_issue(state: &Inner, issue: &WatchIssue<'_>, changed: bool) {
+    let now_unix = state.watcher.now_unix_s();
+    let retry_unix = issue.retry_at.map(|at| state.watcher.unix_at(at));
+    let mut raised = crate::health::Raised::Repeated;
+    let mut occurrences = 0;
+    update_health(state, |health| {
+        raised = crate::health::set_watcher_issue(
+            &mut health.issues,
+            issue.kind,
+            Some(issue.root_id),
+            issue.root_path,
+            now_unix,
+            retry_unix,
+        );
+        occurrences = crate::health::watcher_occurrences(&health.issues, Some(issue.root_id));
+    });
+    if changed || raised == crate::health::Raised::New {
+        crate::diagnostics::watcher_state_changed(
+            issue.root_id,
+            issue.class.label(),
+            issue.class == WatchErrorClass::Partial,
+            occurrences,
+        );
+    } else {
+        crate::diagnostics::watcher_error_repeated(issue.root_id, issue.class.label(), occurrences);
+    }
+}
+
+/// A root's watcher runs again: forget its degraded state, clear its issue.
+fn note_watch_recovered(state: &Inner, root_id: &str) {
+    let previous = state.watcher.recovery().recover(root_id);
+    update_health(state, |health| {
+        crate::health::clear_watcher_issue(&mut health.issues, Some(root_id));
+    });
+    if let Some(class) = previous {
+        crate::diagnostics::watcher_recovered(root_id, class.label());
+    }
+}
+
+/// A root stops being watched by the user's choice: nothing to recover.
+fn forget_watch_state(state: &Inner, root_id: &str) {
+    state.watcher.recovery().recover(root_id);
+    update_health(state, |health| {
+        crate::health::clear_watcher_issue(&mut health.issues, Some(root_id));
+    });
+}
+
+/// Start (or, for a degraded root, re-install) a root's watcher and record
+/// the outcome (ADR-0092 §3). A success reconciles the root (SPEC-0007-R27).
+fn try_watch(state: &Inner, root: &Root, restart: bool) -> bool {
+    let result = if restart {
+        state.watcher.restart(root)
+    } else {
+        state.watcher.start(root)
+    };
+    match result {
+        Ok(()) => {
+            note_watch_recovered(state, &root.id);
+            state
+                .scheduler
+                .start_reconcile(crate::indexing::ReconcileScope::Root(root.id.clone()));
+            true
+        }
+        Err(failure) => {
+            let degraded = state.watcher.recovery().is_degraded(&root.id);
+            if degraded {
+                let now = state.watcher.now();
+                let retry_at = {
+                    let mut recovery = state.watcher.recovery();
+                    recovery.retry_failed(&root.id, failure.class, now);
+                    recovery.retry_at(&root.id)
+                };
+                if let Some(kind) = failure.class.issue_kind() {
+                    record_watch_issue(
+                        state,
+                        &WatchIssue {
+                            root_id: &root.id,
+                            root_path: Some(&root.path),
+                            kind,
+                            retry_at,
+                            class: failure.class,
+                        },
+                        false,
+                    );
+                }
+            } else {
+                note_watch_failure(state, &root.id, &root.path, failure.class);
+            }
+            false
+        }
+    }
+}
+
+/// Run the retries and fallback reconciles that are due (ADR-0092 §3, §4).
+fn service_watchers(state: &Inner) {
+    let now = state.watcher.now();
+    let actions = state.watcher.recovery().due(now);
+    for action in actions {
+        match action {
+            RecoveryAction::Retry(root_id) => {
+                let root = state
+                    .store
+                    .read()
+                    .ok()
+                    .and_then(|snapshot| snapshot.get_root(&root_id).ok().flatten());
+                match root {
+                    Some(root) if root.watch_enabled => {
+                        try_watch(state, &root, false);
+                    }
+                    _ => forget_watch_state(state, &root_id),
+                }
+            }
+            RecoveryAction::Reconcile(root_id) => {
+                if state
+                    .watcher
+                    .throttle("watcher.fallback_reconcile", &root_id)
+                {
+                    crate::diagnostics::watcher_fallback_reconcile(&root_id);
+                }
+                state
+                    .scheduler
+                    .start_reconcile(crate::indexing::ReconcileScope::Root(root_id));
+            }
+        }
+    }
 }
 
 /// Whether any lane has work it can start or is running now. A paused lane
@@ -1975,9 +2266,8 @@ fn lanes_active(status: &IndexStatus) -> bool {
 }
 
 fn update_health(state: &Inner, update: impl FnOnce(&mut IndexHealth)) {
-    let Ok(mut health) = state.health.lock() else {
-        return;
-    };
+    // A panic in the watch worker must not freeze the health (ADR-0092 §7).
+    let mut health = state.health.lock().unwrap_or_else(PoisonError::into_inner);
     update(&mut health);
     // R14 projection: the health counters come from the scheduler status, never
     // from a second bookkeeping path.
@@ -2827,16 +3117,16 @@ impl Engine {
         // finishes keep the refined ordering (SPEC-0010-R48).
 
         let step = Instant::now();
-        let mut watcher_errors = Vec::new();
         let mut has_roots = false;
         let root_count = roots.len();
         for root in roots {
             has_roots = true;
+            // ADR-0092 §3: a failure leaves the preference alone; the root
+            // retries on its backoff and is reconciled meanwhile.
             if root.watch_enabled
-                && let Err(err) = engine.inner.watcher.start(&root)
+                && let Err(failure) = engine.inner.watcher.start(&root)
             {
-                watcher_errors.push(format!("{}: {err}", root.path));
-                let _ = disable_watching(&engine.inner, &root.id);
+                note_watch_failure(&engine.inner, &root.id, &root.path, failure.class);
             }
         }
         tracing::info!(
@@ -2845,17 +3135,7 @@ impl Engine {
             root_count,
             elapsed_ms = step.elapsed().as_millis() as u64,
         );
-        update_health(&engine.inner, |health| {
-            health.last_message = Some(if watcher_errors.is_empty() {
-                "Watcher ready".into()
-            } else {
-                "Some folders could not be watched".into()
-            });
-            if let Some(error) = watcher_errors.first() {
-                health.last_error = Some(error.clone());
-                health.details = watcher_errors.iter().take(12).cloned().collect();
-            }
-        });
+        update_health(&engine.inner, |_| {});
         // SPEC-0007-R27: reconcile the filesystem against the committed
         // signatures on every open; the walk runs off the caller's thread so
         // `Engine::open` stays cheap. A paused governor defers it to resume.
@@ -4471,6 +4751,114 @@ impl Engine {
         self.inner.store.commit_seq()
     }
 
+    /// Wait until the watch worker processed every message sent before this
+    /// call, and the recovery work due after it (SPEC-0007-R63 tests).
+    ///
+    /// # Errors
+    ///
+    /// The worker stopped or did not answer in time.
+    #[doc(hidden)]
+    pub fn flush_watcher_for_test(&self) -> Result<()> {
+        let (ack, done) = mpsc::channel();
+        self.inner
+            .watcher
+            .tx
+            .send(WatchMessage::Barrier(ack))
+            .map_err(|_| internal!("watch worker stopped"))?;
+        done.recv_timeout(Duration::from_secs(30))
+            .map_err(|_| internal!("watch worker did not answer"))
+    }
+
+    /// Deliver a watcher error for `root_id` as the backend would, then
+    /// [`Engine::flush_watcher_for_test`].
+    ///
+    /// # Errors
+    ///
+    /// The worker stopped.
+    #[doc(hidden)]
+    pub fn inject_watch_error_for_test(&self, root_id: &str, error: &TestWatchError) -> Result<()> {
+        self.inner
+            .watcher
+            .tx
+            .send(WatchMessage::Error {
+                root_id: root_id.to_string(),
+                error: error.to_notify(),
+            })
+            .map_err(|_| internal!("watch worker stopped"))?;
+        self.flush_watcher_for_test()
+    }
+
+    /// Deliver a lost-events (rescan) notification for `root_id`, then flush.
+    ///
+    /// # Errors
+    ///
+    /// The worker stopped.
+    #[doc(hidden)]
+    pub fn inject_watch_rescan_for_test(&self, root_id: &str) -> Result<()> {
+        let event = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        self.inner
+            .watcher
+            .tx
+            .send(WatchMessage::Fs {
+                root_id: root_id.to_string(),
+                event,
+            })
+            .map_err(|_| internal!("watch worker stopped"))?;
+        self.flush_watcher_for_test()
+    }
+
+    /// Make the next watch starts fail with these errors, in order.
+    #[doc(hidden)]
+    pub fn fail_next_watch_starts_for_test(&self, failures: &[TestWatchError]) {
+        if let Ok(mut queue) = self.inner.watcher.test_start_failures.lock() {
+            queue.extend(failures.iter().cloned());
+        }
+    }
+
+    /// Move the recovery clock forward and run what became due.
+    ///
+    /// # Errors
+    ///
+    /// The worker stopped.
+    #[doc(hidden)]
+    pub fn advance_watch_clock_for_test(&self, by: Duration) -> Result<()> {
+        self.inner.watcher.clock_offset_ms.fetch_add(
+            u64::try_from(by.as_millis()).unwrap_or(u64::MAX),
+            Ordering::SeqCst,
+        );
+        self.flush_watcher_for_test()
+    }
+
+    /// Make the watch worker panic after its next batch (ADR-0092 §7).
+    #[doc(hidden)]
+    pub fn panic_next_watch_batch_for_test(&self) {
+        self.inner
+            .watcher
+            .panic_next_batch
+            .store(true, Ordering::SeqCst);
+    }
+
+    /// How often the watch worker restarted.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn watch_worker_restarts_for_test(&self) -> u32 {
+        self.inner.watcher.worker_restarts.load(Ordering::SeqCst)
+    }
+
+    /// Whether a watcher runs for `root_id` now.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_watching_root_for_test(&self, root_id: &str) -> bool {
+        self.inner.watcher.is_watching(root_id)
+    }
+
+    /// How many reconcile runs finished.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn reconcile_runs_for_test(&self) -> u64 {
+        self.inner.scheduler.reconcile_runs()
+    }
+
     pub fn add_root(&self, path: &Path) -> Result<Root> {
         let canonical = canonical_local_root(path)?;
         let path = canonical
@@ -4483,7 +4871,7 @@ impl Engine {
                 path: path.to_string(),
             })?
             .wait()?;
-        let mut root = {
+        let root = {
             let snapshot = self.inner.store.read()?;
             snapshot
                 .get_root_by_path(path)?
@@ -4491,18 +4879,9 @@ impl Engine {
         };
 
         if root.watch_enabled
-            && let Err(err) = self.inner.watcher.start(&root)
+            && let Err(failure) = self.inner.watcher.start(&root)
         {
-            tracing::warn!(
-                root_id = %root.id,
-                error_kind = crate::diagnostics::error_kind(&err),
-                "folder watcher unavailable"
-            );
-            let _ = disable_watching(&self.inner, &root.id);
-            root.watch_enabled = false;
-            update_health(&self.inner, |health| {
-                health.last_error = Some("folder watcher unavailable".to_string());
-            });
+            note_watch_failure(&self.inner, &root.id, &root.path, failure.class);
         }
         update_health(&self.inner, |_| {});
         Ok(root)
@@ -4510,6 +4889,11 @@ impl Engine {
 
     pub fn remove_root(&self, id: &RootId) -> Result<()> {
         self.inner.watcher.stop(id);
+        // ADR-0092 §5: a removed root keeps no issue of either domain.
+        self.inner.watcher.recovery().recover(id);
+        update_health(&self.inner, |health| {
+            crate::health::clear_root(&mut health.issues, id);
+        });
         self.inner
             .store
             .writer()
@@ -4542,19 +4926,14 @@ impl Engine {
         };
 
         if enabled {
-            if let Err(err) = self.inner.watcher.start(&root) {
-                let _ = disable_watching(&self.inner, id);
-                update_health(&self.inner, |health| {
-                    health.last_error = Some(format!("watching {}: {err}", root.path));
-                });
-                return Err(err);
-            }
-            // SPEC-0007-R27: a watched root that resumes reconciles.
-            self.inner
-                .scheduler
-                .start_reconcile(crate::indexing::ReconcileScope::Root(id.clone()));
+            // The Retry action (ADR-0092 §3): a degraded root is re-installed,
+            // and a failure stays a typed issue; the preference stays on. A
+            // success reconciles the root (SPEC-0007-R27).
+            let degraded = self.inner.watcher.recovery().is_degraded(id);
+            try_watch(&self.inner, &root, degraded);
         } else {
             self.inner.watcher.stop(id);
+            forget_watch_state(&self.inner, id);
         }
         update_health(&self.inner, |_| {});
         let snapshot = self.inner.store.read()?;
@@ -4688,12 +5067,19 @@ impl Engine {
                 .ok_or_else(|| EngineError::NotFound("folder not found".into()))?
         };
         // R41: start watching when the root's setting is enabled.
-        if root.watch_enabled
-            && let Err(err) = self.inner.watcher.start(&root)
-        {
-            update_health(&self.inner, |health| {
-                health.last_error = Some(format!("watching {}: {err}", root.path));
-            });
+        if root.watch_enabled {
+            // A partial root keeps its running watcher and its issue; a root
+            // whose watcher was dropped recovers when this start succeeds.
+            let was_watching = self.inner.watcher.is_watching(&root.id);
+            match self.inner.watcher.start(&root) {
+                Ok(()) if !was_watching && self.inner.watcher.recovery().is_degraded(&root.id) => {
+                    note_watch_recovered(&self.inner, &root.id);
+                }
+                Ok(()) => {}
+                Err(failure) => {
+                    note_watch_failure(&self.inner, &root.id, &root.path, failure.class);
+                }
+            }
         }
 
         // Single flight: a second call waits; it never starts a second pipeline.
@@ -4706,8 +5092,8 @@ impl Engine {
         update_health(&self.inner, |health| {
             health.indexing = true;
             health.current_file = None;
-            health.last_error = None;
-            health.last_message = Some("Queued the root reindex".into());
+            // S3.3: the run's issues clear when it starts; watcher issues stay.
+            crate::health::begin_index_run(health, Some(&root.id));
         });
         let result = match self
             .inner
@@ -4736,23 +5122,16 @@ impl Engine {
                     health.indexing = false;
                     health.current_file = None;
                     health.last_indexed_at = Some(seeky_core::now_secs());
-                    health.last_message = Some(if summary.cancelled {
-                        format!(
-                            "Index cancelled after {} files / {} chunks",
-                            summary.files, summary.chunks
-                        )
-                    } else {
-                        format!(
-                            "Indexed {} files / {} unchanged / {} chunks / {} removed",
-                            summary.files, summary.unchanged, summary.chunks, summary.removed
-                        )
-                    });
-                    health.skipped = summary.skipped;
-                    health.errors = summary.errors;
-                    health.details = summary.details.iter().take(12).cloned().collect();
-                    if health.errors > 0 {
-                        health.last_error = summary.details.first().cloned();
-                    }
+                    crate::health::finish_index_run(
+                        health,
+                        Some(&root.id),
+                        Some(&root.path),
+                        crate::health::IndexRunOutcome::Completed {
+                            errors: summary.errors,
+                            skipped: summary.skipped,
+                        },
+                        seeky_core::now_secs(),
+                    );
                 });
                 self.inner.events.index_progress(&IndexProgress {
                     phase: "done".into(),
@@ -4766,12 +5145,17 @@ impl Engine {
                     },
                 });
             }
-            Err(err) => {
+            Err(_) => {
                 update_health(&self.inner, |health| {
                     health.indexing = false;
                     health.current_file = None;
-                    health.last_error = Some(err.to_string());
-                    health.last_message = Some("Index failed".into());
+                    crate::health::finish_index_run(
+                        health,
+                        Some(&root.id),
+                        Some(&root.path),
+                        crate::health::IndexRunOutcome::Failed,
+                        seeky_core::now_secs(),
+                    );
                 });
             }
         }
@@ -5904,6 +6288,10 @@ impl Engine {
         // Stop the filesystem watcher and join `watch_worker` before shutting
         // down the scheduler and SQLite store so no watcher callback can touch
         // a closed store or submit jobs after teardown begins.
+        self.inner
+            .watcher
+            .shutting_down
+            .store(true, Ordering::SeqCst);
         self.inner.watcher.stop_all();
         let _ = self.inner.watcher.tx.send(WatchMessage::Shutdown);
         let worker = self
@@ -7060,15 +7448,26 @@ impl WatchCoalescer {
     }
 }
 
-fn collect_watch_changes(messages: Vec<WatchMessage>) -> (Vec<WatchChange>, Vec<String>) {
+/// The changes, typed watcher errors, and rescan roots of one batch.
+type CollectedWatch = (Vec<WatchChange>, Vec<(String, notify::Error)>, Vec<String>);
+
+fn collect_watch_changes(messages: Vec<WatchMessage>) -> CollectedWatch {
     let mut coalescer = WatchCoalescer::default();
     let mut errors = Vec::new();
+    let mut rescans: Vec<String> = Vec::new();
     for message in messages {
         match message {
-            WatchMessage::Error { root_id, message } => {
-                errors.push(format!("{root_id}: {message}"));
+            WatchMessage::Error { root_id, error } => {
+                errors.push((root_id, error));
             }
-            WatchMessage::Shutdown => {}
+            WatchMessage::Shutdown | WatchMessage::Barrier(_) => {}
+            // SPEC-0007-R63: lost events (queue overflow, ERROR_NOTIFY_ENUM_DIR,
+            // MustScanSubDirs) are a reconcile of the root, not an update.
+            WatchMessage::Fs { root_id, event } if event.need_rescan() => {
+                if !rescans.contains(&root_id) {
+                    rescans.push(root_id);
+                }
+            }
             WatchMessage::Fs { root_id, event } => {
                 let root = root_id.as_str();
                 let tracker = event.attrs.tracker();
@@ -7125,7 +7524,7 @@ fn collect_watch_changes(messages: Vec<WatchMessage>) -> (Vec<WatchChange>, Vec<
             }
         }
     }
-    (coalescer.finish(), errors)
+    (coalescer.finish(), errors, rescans)
 }
 
 /// How one paired rename reaches the scheduler (SPEC-0007-R52).
@@ -7264,19 +7663,29 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
     )
     .entered();
     let pending = state.watcher.pending.swap(0, Ordering::Relaxed);
-    let (changes, watch_errors) = collect_watch_changes(messages);
+    let (changes, watch_errors, rescans) = collect_watch_changes(messages);
     tracing::Span::current().record("changes", changes.len());
-    if !watch_errors.is_empty() {
-        update_health(state, |health| {
-            health.last_error = watch_errors.first().cloned();
-            health.errors += watch_errors.len();
-            health.details.extend(watch_errors.iter().take(6).cloned());
-            health.details.truncate(12);
-        });
-        // Self-heal missed events after a watcher overflow or OS error.
+    // ADR-0092 §2: a watcher error is a typed watcher issue of its root, never
+    // an indexing error; only a class that loses events reconciles, and only
+    // its own root.
+    for (root_id, error) in watch_errors {
+        let root = state.store.read()?.get_root(&root_id)?;
+        let Some(root) = root else {
+            continue;
+        };
+        if !root.watch_enabled {
+            continue;
+        }
+        let class = classify(&error, Path::new(&root.path), false);
+        note_watch_failure(state, &root.id, &root.path, class);
+    }
+    for root_id in rescans {
+        if state.watcher.throttle("watcher.rescan", &root_id) {
+            crate::diagnostics::watcher_rescan(&root_id);
+        }
         state
             .scheduler
-            .start_reconcile(crate::indexing::ReconcileScope::All);
+            .start_reconcile(crate::indexing::ReconcileScope::Root(root_id));
     }
     if changes.is_empty() {
         return Ok(());
@@ -7378,8 +7787,11 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
     }
     state.scheduler.submit_batch(&events);
     update_health(state, |health| {
-        health.last_message = Some(format!("Queued {} watched changes", events.len()));
         health.pending = pending;
+        crate::health::clear_indexing_kind(
+            &mut health.issues,
+            seeky_core::HealthIssueKind::StoreFailed,
+        );
     });
     Ok(())
 }
@@ -7415,36 +7827,199 @@ fn spawn_watch_worker(
 ) -> Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("seeky-watcher".into())
-        .spawn(move || {
-            loop {
-                let first = match receiver.recv() {
-                    Ok(WatchMessage::Shutdown) | Err(_) => break,
-                    Ok(message) => message,
-                };
-                let mut messages = vec![first];
-                let deadline = Instant::now() + Duration::from_millis(600);
-                loop {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        break;
-                    }
-                    match receiver.recv_timeout(deadline - now) {
-                        Ok(WatchMessage::Shutdown) => return,
-                        Ok(message) => messages.push(message),
-                        Err(RecvTimeoutError::Timeout) => break,
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    }
-                }
-                if let Err(err) = process_watch_batch(&state, messages) {
-                    update_health(&state, |health| {
-                        health.indexing = false;
-                        health.last_error = Some(err.to_string());
-                        health.last_message = Some("Watcher batch failed".into());
-                    });
-                }
-            }
-        })
+        .spawn(move || supervise_watch_worker(&state, &receiver))
         .map_err(Into::into)
+}
+
+/// Run the watch worker, restarting it after a panic (ADR-0092 §7): log it,
+/// reconcile every root, and resume after a capped backoff, keeping the
+/// messages that arrive meanwhile. Shutdown is never followed by a restart.
+fn supervise_watch_worker(state: &Inner, receiver: &Receiver<WatchMessage>) {
+    let mut carry = Vec::new();
+    let mut recovering = false;
+    let mut consecutive = 0_u32;
+    loop {
+        let batch = std::mem::take(&mut carry);
+        let started = Instant::now();
+        let run = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            run_watch_worker(state, receiver, batch, recovering);
+        }));
+        if run.is_ok() || state.watcher.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            consecutive = 0;
+        }
+        let delay = backoff(&WORKER_RESTART_BACKOFF, consecutive);
+        consecutive = consecutive.saturating_add(1);
+        let restarts = state
+            .watcher
+            .worker_restarts
+            .fetch_add(1, Ordering::SeqCst)
+            .saturating_add(1);
+        crate::diagnostics::watcher_worker_restarted(
+            restarts,
+            u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+        );
+        let now_unix = state.watcher.now_unix_s();
+        update_health(state, |health| {
+            crate::health::set_watcher_issue(
+                &mut health.issues,
+                seeky_core::HealthIssueKind::Internal,
+                None,
+                None,
+                now_unix,
+                None,
+            );
+        });
+        // The batch in flight is lost: the index catches up.
+        state
+            .scheduler
+            .start_reconcile(crate::indexing::ReconcileScope::All);
+        let deadline = Instant::now() + delay;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            match receiver.recv_timeout(deadline - now) {
+                Ok(WatchMessage::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
+                Ok(message) => carry.push(message),
+                Err(RecvTimeoutError::Timeout) => break,
+            }
+        }
+        recovering = true;
+    }
+}
+
+/// How long the worker may block before recovery work is due.
+fn watch_wait(state: &Inner, recovering: bool) -> Option<Duration> {
+    let now = state.watcher.now();
+    let next = state
+        .watcher
+        .recovery()
+        .next_deadline()
+        .map(|at| at.saturating_duration_since(now));
+    let recovering = recovering.then_some(Duration::from_secs(1));
+    match (next, recovering) {
+        (Some(next), Some(recovering)) => Some(next.min(recovering)),
+        (next, recovering) => next.or(recovering),
+    }
+}
+
+/// A restarted worker is healthy again: clear the worker's issue.
+fn watch_worker_recovered(state: &Inner) {
+    update_health(state, |health| {
+        crate::health::clear_watcher_issue(&mut health.issues, None);
+    });
+    crate::diagnostics::watcher_recovered("worker", "internal");
+}
+
+/// A batch of watched changes could not be applied: an indexing-domain
+/// store issue, never a watcher one (ADR-0092 §2).
+fn note_watch_batch_failure(state: &Inner, error: &EngineError) {
+    tracing::warn!(
+        event = "watcher.batch_failed",
+        error_kind = crate::diagnostics::error_kind(error),
+        "applying watched changes failed"
+    );
+    let now_unix = state.watcher.now_unix_s();
+    update_health(state, |health| {
+        health.indexing = false;
+        crate::health::raise(
+            &mut health.issues,
+            crate::health::IssueInput {
+                domain: seeky_core::HealthIssueDomain::Indexing,
+                kind: seeky_core::HealthIssueKind::StoreFailed,
+                root_id: None,
+                root_path: None,
+                now_unix_s: now_unix,
+                retry_at_unix_s: None,
+            },
+        );
+    });
+}
+
+/// The watch worker: debounce events into batches (ADR-0005), apply them,
+/// and run the recovery work that is due (ADR-0092 §3, §4).
+fn run_watch_worker(
+    state: &Inner,
+    receiver: &Receiver<WatchMessage>,
+    carry: Vec<WatchMessage>,
+    recovering: bool,
+) {
+    let mut carry = carry;
+    let mut recovering = recovering;
+    loop {
+        let mut messages = std::mem::take(&mut carry);
+        if messages.is_empty() {
+            let received = match watch_wait(state, recovering) {
+                Some(wait) => receiver.recv_timeout(wait),
+                None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match received {
+                Ok(message) => messages.push(message),
+                Err(RecvTimeoutError::Timeout) => {
+                    if recovering {
+                        watch_worker_recovered(state);
+                        recovering = false;
+                    }
+                    service_watchers(state);
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        let deadline = Instant::now() + Duration::from_millis(600);
+        while !messages
+            .iter()
+            .any(|message| matches!(message, WatchMessage::Barrier(_) | WatchMessage::Shutdown))
+        {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            match receiver.recv_timeout(deadline - now) {
+                Ok(message) => messages.push(message),
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        if messages
+            .iter()
+            .any(|message| matches!(message, WatchMessage::Shutdown))
+        {
+            return;
+        }
+        let mut barriers = Vec::new();
+        messages.retain(|message| {
+            if let WatchMessage::Barrier(ack) = message {
+                barriers.push(ack.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let applied = messages.is_empty()
+            || match process_watch_batch(state, messages) {
+                Ok(()) => true,
+                Err(err) => {
+                    note_watch_batch_failure(state, &err);
+                    false
+                }
+            };
+        if applied && recovering {
+            watch_worker_recovered(state);
+            recovering = false;
+        }
+        service_watchers(state);
+        for ack in barriers {
+            let _ = ack.send(());
+        }
+        if state.watcher.panic_next_batch.swap(false, Ordering::SeqCst) {
+            std::panic::panic_any("synthetic watch worker panic (test hook)");
+        }
+    }
 }
 
 fn not_installed_routing(role: seeky_core::ComponentRole) -> seeky_core::ComponentRoutingEntry {
@@ -7577,6 +8152,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("scratch dir");
         directory
+    }
+
+    // SPEC-0017-R17, SPEC-0007-R63: one WARN per transition into a degraded
+    // state, debug for repeats and ignored errors, and never a path.
+    #[test]
+    fn watcher_issue_logs_once_without_paths() {
+        use crate::diagnostics::capture::{capture, named};
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let dir = scratch_dir("watch-log-once");
+        let folder = dir.join("private-folder-name");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).expect("engine");
+        let root = engine.add_root(&folder).expect("root");
+        let events = capture(|| {
+            for _ in 0..3 {
+                note_watch_failure(
+                    &engine.inner,
+                    &root.id,
+                    &root.path,
+                    WatchErrorClass::ResourceLimit,
+                );
+            }
+            note_watch_failure(&engine.inner, &root.id, &root.path, WatchErrorClass::Benign);
+            note_watch_recovered(&engine.inner, &root.id);
+        });
+        let warned = named(&events, "watcher.state_changed");
+        assert_eq!(warned.len(), 1, "one WARN per transition");
+        assert_eq!(warned[0].level, tracing::Level::WARN);
+        assert_eq!(warned[0].get("root"), Some(root.id.as_str()));
+        assert_eq!(warned[0].get("kind"), Some("resource_limit"));
+        assert_eq!(named(&events, "watcher.error_repeated").len(), 2);
+        assert_eq!(named(&events, "watcher.error_ignored").len(), 1);
+        assert_eq!(named(&events, "watcher.recovered").len(), 1);
+        for event in &events {
+            for (_, value) in &event.fields {
+                assert!(!value.contains("private-folder-name"), "{value}");
+            }
+        }
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // SPEC-0007-R57, plan S4.4: the engine gives the OCR lane the factory that
@@ -8166,7 +8789,7 @@ mod tests {
                 &["C:/docs/old-any.txt", "C:/docs/new-any.txt"],
             ),
         ];
-        let (changes, errors) = collect_watch_changes(messages);
+        let (changes, errors, _) = collect_watch_changes(messages);
         assert!(errors.is_empty());
         let find = |path: &str| {
             changes
@@ -8236,7 +8859,7 @@ mod tests {
     #[test]
     fn watcher_rename_pair_maps_to_renamed() {
         // Windows: adjacent `From` then `To`, no tracker.
-        let (changes, _) = collect_watch_changes(vec![
+        let (changes, _, _) = collect_watch_changes(vec![
             fs(name(RenameMode::From), &["/r/a.txt"], None),
             fs(name(RenameMode::To), &["/r/b.txt"], None),
         ]);
@@ -8244,7 +8867,7 @@ mod tests {
         assert_eq!(kind_of(&changes, "/r/a.txt"), None, "{changes:?}");
 
         // inotify: `From`/`To` with a cookie, then `Both` for the same pair.
-        let (changes, _) = collect_watch_changes(vec![
+        let (changes, _, _) = collect_watch_changes(vec![
             fs(name(RenameMode::From), &["/r/a.txt"], Some(7)),
             fs(name(RenameMode::To), &["/r/sub/a.txt"], Some(7)),
             fs(
@@ -8257,7 +8880,7 @@ mod tests {
         assert_eq!(kind_of(&changes, "/r/sub/a.txt"), renamed_from("/r/a.txt"));
 
         // Trackers keep interleaved pairs apart.
-        let (changes, _) = collect_watch_changes(vec![
+        let (changes, _, _) = collect_watch_changes(vec![
             fs(name(RenameMode::From), &["/r/a.txt"], Some(1)),
             fs(name(RenameMode::From), &["/r/b.txt"], Some(2)),
             fs(name(RenameMode::To), &["/r/a2.txt"], Some(1)),
@@ -8267,7 +8890,7 @@ mod tests {
         assert_eq!(kind_of(&changes, "/r/b2.txt"), renamed_from("/r/b.txt"));
 
         // A rename over an existing file: Windows reports the removal first.
-        let (changes, _) = collect_watch_changes(vec![
+        let (changes, _, _) = collect_watch_changes(vec![
             fs(
                 EventKind::Remove(notify::event::RemoveKind::File),
                 &["/r/b.txt"],
@@ -8280,7 +8903,7 @@ mod tests {
 
         // Renamed twice in one batch: the chain collapses to the origin, and
         // the intermediate path is only removed.
-        let (changes, _) = collect_watch_changes(vec![
+        let (changes, _, _) = collect_watch_changes(vec![
             fs(name(RenameMode::From), &["/r/a.txt"], None),
             fs(name(RenameMode::To), &["/r/b.txt"], None),
             fs(name(RenameMode::From), &["/r/b.txt"], None),
@@ -8295,11 +8918,11 @@ mod tests {
     // the root) is a removal; a destination with no source is a create.
     #[test]
     fn unpaired_rename_from_falls_back_to_remove() {
-        let (changes, _) =
+        let (changes, _, _) =
             collect_watch_changes(vec![fs(name(RenameMode::From), &["/r/gone.txt"], None)]);
         assert_eq!(kind_of(&changes, "/r/gone.txt"), Some(ChangeKind::Remove));
 
-        let (changes, _) =
+        let (changes, _, _) =
             collect_watch_changes(vec![fs(name(RenameMode::To), &["/r/new.txt"], None)]);
         assert_eq!(
             kind_of(&changes, "/r/new.txt"),
@@ -8307,7 +8930,7 @@ mod tests {
         );
 
         // Different trackers never pair.
-        let (changes, _) = collect_watch_changes(vec![
+        let (changes, _, _) = collect_watch_changes(vec![
             fs(name(RenameMode::From), &["/r/a.txt"], Some(1)),
             fs(name(RenameMode::To), &["/r/b.txt"], Some(2)),
         ]);
@@ -8322,7 +8945,7 @@ mod tests {
     // both fall back to a removal and a create.
     #[test]
     fn later_remove_cancels_rename_pairing() {
-        let (changes, _) = collect_watch_changes(vec![
+        let (changes, _, _) = collect_watch_changes(vec![
             fs(name(RenameMode::From), &["/r/a.txt"], None),
             fs(name(RenameMode::To), &["/r/b.txt"], None),
             fs(
@@ -8334,7 +8957,7 @@ mod tests {
         assert_eq!(kind_of(&changes, "/r/a.txt"), Some(ChangeKind::Remove));
         assert_eq!(kind_of(&changes, "/r/b.txt"), Some(ChangeKind::Remove));
 
-        let (changes, _) = collect_watch_changes(vec![
+        let (changes, _, _) = collect_watch_changes(vec![
             fs(name(RenameMode::From), &["/r/a.txt"], None),
             fs(name(RenameMode::To), &["/r/b.txt"], None),
             fs(
@@ -8431,7 +9054,7 @@ mod tests {
         let messages = vec![
             WatchMessage::Error {
                 root_id: "r1".into(),
-                message: "buffer overflow".into(),
+                error: notify::Error::generic("buffer overflow"),
             },
             WatchMessage::Fs {
                 root_id: "r1".into(),
@@ -8452,7 +9075,7 @@ mod tests {
                 },
             },
         ];
-        let (changes, errors) = collect_watch_changes(messages);
+        let (changes, errors, _) = collect_watch_changes(messages);
         assert_eq!(errors.len(), 1);
         assert!(
             changes

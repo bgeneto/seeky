@@ -700,6 +700,11 @@ impl Scheduler {
         self.inner.executor.on_idle(Lane::Semantic)
     }
 
+    /// How many reconcile runs finished (tests).
+    pub(crate) fn reconcile_runs(&self) -> u64 {
+        self.inner.reconcile.finished_runs()
+    }
+
     /// Start a startup or watcher-resume reconcile (SPEC-0007-R27).
     pub(crate) fn start_reconcile(&self, scope: super::ReconcileScope) {
         self.inner.reconcile.spawn(scope);

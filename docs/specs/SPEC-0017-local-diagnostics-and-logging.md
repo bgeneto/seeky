@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer direction, 2026-12-03, ADR-0029). v0.4 Settings navigation accepted by the maintainer on 2026-12-07. |
-| Version | 0.4 |
+| Version | 0.5 |
 | Owner | maintainer |
 | Phase / work packages | Phase 8 — WP-8.6 |
 | Crates touched | `apps/desktop/src-tauri` (subscriber, file writer, panic hook, commands); `seeky-engine` (startup record, periodic summaries, stall warnings — events only, no subscriber); `seeky-core` (record types); frontend (Settings diagnostics actions, en/pt) |
@@ -56,6 +56,7 @@ and warns when it stalls. Nothing is ever sent anywhere (P3).
 | SPEC-0017-R14 | The shell shall offer a command `log_ui_event(level, key)` that accepts only a known stable error key (the en catalog's `errors.*` and `folders.notice.*` keys) and writes it; any other key is rejected and nothing is written. | unit `ui_event_accepts_only_catalog_keys` | Implemented (WP-8.6) |
 | SPEC-0017-R15 | Settings › Diagnostics shall expose at the top of the page "Open logs folder" (reveal only, SPEC-0014-R52 rules) and "Copy diagnostics", which copies to the clipboard the latest startup record, the latest summaries, and the last 200 `warn`/`error` lines, all already redacted; both strings in en and pt. | component `logs_block_renders_switch_and_actions_en`, `logs_block_renders_switch_and_actions_pt`, `open_logs_folder_failure_shows_an_alert`; manual check both themes | Implemented (WP-8.6; component tests in `apps/desktop/tests/unit/settings-logs.test.ts`, unit `diagnostics_text_carries_the_latest_records_and_last_warnings`; the manual both-theme check is owed) |
 | SPEC-0017-R16 | No Seeky code shall send a log, crash file, or diagnostics text over the network. | inspection (§6.3) | Implemented (WP-8.6; inspected 2026-12-03: the only network code is `seeky-provision`'s GET-only download transport, which sends no body; the UI makes no network call; logs leave only through "Copy diagnostics" to the local clipboard) |
+| SPEC-0017-R17 | When a root's watcher becomes degraded, the engine shall emit one `warn` `watcher.state_changed` event per transition with the root id, the typed kind, the partial flag, and the occurrence count; repeated errors of the same kind log at `debug`; recovery emits `info` `watcher.recovered`; a scheduled fallback reconcile emits `info` `watcher.fallback_reconcile` and a rescan emits `info` `watcher.rescan`, each at most once a minute per root; a restarted watch worker emits `warn` `watcher.worker_restarted`. None of these events carries a path (R4). | unit `watcher_issue_logs_once_without_paths`, `watcher_events_carry_no_paths`, `watcher_log_throttle_allows_one_event_per_minute_per_root` | Implemented (ADR-0092 Proposed, plan `2026-12-09-watcher-safety-and-health-issues`) |
 
 ## 4. Interfaces
 
@@ -107,8 +108,9 @@ already in the lock (MIT OR Apache-2.0 / CC0). No crate new to the lock.
   line, then the line is queued. R4 is the primary rule (nothing sensitive is
   emitted); R5 catches mistakes.
 - Health and progress payloads sent to the UI are unchanged by this spec;
-  "Copy diagnostics" reads only log lines, never `IndexHealth.last_error`
-  text, which may hold a path.
+  "Copy diagnostics" reads only log lines, never health payload text. Since
+  v0.5 the health payload carries typed issues (SPEC-0014-R36), not raw
+  error strings.
 - A failure to create the log directory or file leaves the app running with
   logging off and one stderr line; it never blocks startup.
 - Shutdown flushes the writer within the existing shutdown budget.
@@ -124,6 +126,10 @@ the real subscriber and file writer into a temporary directory.
 The desktop component tests open Settings › Diagnostics in both locales and
 exercise the session logging switch and log actions with mocked IPC. The
 actions are reachable without expanding a technical section.
+
+| Test | Layer | Requirements |
+|---|---|---|
+| `watcher_issue_logs_once_without_paths`, `watcher_events_carry_no_paths`, `watcher_log_throttle_allows_one_event_per_minute_per_root` | unit | R17 |
 
 ### 6.2 Benchmark gates
 
@@ -160,3 +166,4 @@ sentinel test over every event and R5's writer-side redaction.
 | 0.3 | 2026-12-05 | **ADR-0071 (plan `2026-12-05-memory-footprint-and-pressure-liveness`, S1.2):** adds redacted `memory_pressure.entered`, `memory_pressure.relief`, and `memory_pressure.resumed` structured diagnostic events (counts, MB, stage, and reason only — zero paths or document content). |
 | 0.2 | 2026-12-03 | R7 evidence only: `fc1636c1` reads basic hardware before ONNX Runtime provisioning and records unavailable adapter probes as `unknown`; the requirement stays open. |
 | 0.4 | 2026-12-07 | R6 and R15 locate the session logging switch and local log actions on Settings › Diagnostics. The actions use the existing redaction and clipboard contract. |
+| 0.5 | 2026-12-09 | **ADR-0092 (plan `2026-12-09-watcher-safety-and-health-issues`, S1.2):** adds R17 (Implemented), the path-free `watcher.state_changed`, `watcher.recovered`, `watcher.rescan`, `watcher.fallback_reconcile`, and `watcher.worker_restarted` events. |

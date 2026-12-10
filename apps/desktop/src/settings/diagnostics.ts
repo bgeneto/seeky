@@ -855,6 +855,39 @@ export function indexHealthRows(health: HealthView): IndexHealthRow[] {
   return rows;
 }
 
+/** One typed health issue row of Settings › Diagnostics › Index (R36 v0.30). */
+export type HealthIssueRow = {
+  label: MessageKey;
+  /** The folder's display name; null for an engine-wide issue. */
+  folder: string | null;
+  occurrences: number;
+  /** Epoch seconds. */
+  lastAt: number;
+};
+
+const ISSUE_KIND_KEYS: Record<string, MessageKey> = {
+  partial: "settings.diagnostics.issueKind.partial",
+  unavailable: "settings.diagnostics.issueKind.unavailable",
+  resource_limit: "settings.diagnostics.issueKind.resourceLimit",
+  internal: "settings.diagnostics.issueKind.internal",
+  index_failed: "settings.diagnostics.issueKind.indexFailed",
+  index_completed_with_errors:
+    "settings.diagnostics.issueKind.indexCompletedWithErrors",
+  store_failed: "settings.diagnostics.issueKind.storeFailed",
+};
+
+/** The typed issues as localized rows; an unknown kind stays generic. */
+export function healthIssueRows(health: HealthView): HealthIssueRow[] {
+  return health.issues.map((issue) => ({
+    label: Object.hasOwn(ISSUE_KIND_KEYS, issue.kind)
+      ? ISSUE_KIND_KEYS[issue.kind]
+      : "settings.diagnostics.issueKind.unknown",
+    folder: issue.folder,
+    occurrences: issue.occurrences,
+    lastAt: issue.lastAt,
+  }));
+}
+
 // ------------------------------------------------------- configuration snapshot
 
 /** One labeled value of the schema-2 snapshot; the value stays raw data. */

@@ -234,9 +234,11 @@ fn reindex_updates_health_without_a_restart() -> common::TestResult {
         "a fresh engine has indexed nothing"
     );
 
+    // ADR-0092: a reindex leaves a watcher issue alone.
+    engine.inject_watch_error_for_test(&root.id, &seeky_engine::TestWatchError::WatchLimit)?;
     let handle = engine
         .index_control()
-        .reindex(ReindexScope::Root(root.id))?;
+        .reindex(ReindexScope::Root(root.id.clone()))?;
     handle.wait();
     assert!(
         wait_until(|| {
@@ -259,6 +261,15 @@ fn reindex_updates_health_without_a_restart() -> common::TestResult {
         "the v2 reindex is visible without a restart"
     );
     assert!(!status.health.indexing, "the drain ended");
+    assert!(
+        status.health.issues.iter().any(|issue| {
+            issue.domain == seeky_engine::HealthIssueDomain::Watcher
+                && issue.root_id.as_deref() == Some(root.id.as_str())
+        }),
+        "the reindex did not clear the watcher issue: {:?}",
+        status.health.issues
+    );
+    assert_eq!(status.health.errors, 0);
     engine.shutdown()?;
     Ok(())
 }

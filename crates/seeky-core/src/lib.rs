@@ -287,6 +287,11 @@ pub struct IndexSummary {
     pub details: Vec<String>,
 }
 
+/// The in-memory health the Folders panel, the status bar, and Diagnostics
+/// read (SPEC-0014-R36, ADR-0092).
+///
+/// It carries typed facts only: counts, timestamps, and [`HealthIssue`]s. Raw
+/// engine messages never cross into it, so no translated copy can echo one.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct IndexHealth {
     pub indexing: bool,
@@ -294,12 +299,57 @@ pub struct IndexHealth {
     pub watched_roots: usize,
     pub pending: usize,
     pub last_indexed_at: Option<i64>,
-    pub last_message: Option<String>,
-    pub last_error: Option<String>,
     pub current_file: Option<String>,
     pub skipped: usize,
+    /// Failures of the last index run only; watcher occurrences never count.
     pub errors: usize,
-    pub details: Vec<String>,
+    /// Open issues, deduplicated by `(domain, root_id, kind)` and bounded.
+    pub issues: Vec<HealthIssue>,
+}
+
+/// Which part of the engine an issue belongs to (ADR-0092).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthIssueDomain {
+    /// Live updates: the filesystem watcher. The index stays correct.
+    Watcher,
+    /// An index run or the store behind it.
+    Indexing,
+}
+
+/// The typed reason of a [`HealthIssue`] (ADR-0092).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthIssueKind {
+    /// Watching continues, but part of the root could not be watched.
+    Partial,
+    /// The root's watcher could not start or stopped.
+    Unavailable,
+    /// The OS watch limit was reached.
+    ResourceLimit,
+    /// An unexpected watcher failure.
+    Internal,
+    /// The last index run failed.
+    IndexFailed,
+    /// The last index run finished with file errors.
+    IndexCompletedWithErrors,
+    /// Applying watched changes to the store failed.
+    StoreFailed,
+}
+
+/// One open issue (ADR-0092). The root path is for the UI and Diagnostics
+/// only; logs carry the root id, never the path (SPEC-0017-R4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HealthIssue {
+    pub domain: HealthIssueDomain,
+    pub kind: HealthIssueKind,
+    pub root_id: Option<String>,
+    pub root_path: Option<String>,
+    pub occurrences: u32,
+    pub first_at_unix_s: i64,
+    pub last_at_unix_s: i64,
+    /// When the engine retries automatically, if it does.
+    pub retry_at_unix_s: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]

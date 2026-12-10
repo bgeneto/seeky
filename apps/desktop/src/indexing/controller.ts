@@ -75,6 +75,8 @@ export interface IndexingController {
   addRoot(path: string): Promise<void>;
   removeRoot(root: Root): Promise<void>;
   setWatching(root: Root): Promise<void>;
+  /** Retry live updates for a root with a watcher issue (ADR-0092). */
+  retryWatching(id: string): Promise<void>;
   reindex(scope: string): Promise<void>;
   reindexAll(): Promise<void>;
   cancelIndex(): Promise<void>;
@@ -575,6 +577,26 @@ export function createIndexingController(
     }
   }
 
+  async function retryWatching(id: string): Promise<void> {
+    if (state.removingRootIds.includes(id)) return;
+    try {
+      // Turning watching on re-installs the watcher and clears the issue on
+      // success; a failure stays a typed issue in the next health snapshot.
+      const updated = await api.setRootWatching(id, true);
+      publish({
+        ...state,
+        roots: state.roots.map((candidate) =>
+          candidate.id === updated.id ? updated : candidate,
+        ),
+        error: null,
+      });
+      await refresh();
+    } catch {
+      publish({ ...state, error: OPERATION_ERROR_KEYS.watch });
+      await refresh();
+    }
+  }
+
   async function setWatching(root: Root): Promise<void> {
     if (state.removingRootIds.includes(root.id)) return;
     try {
@@ -658,6 +680,7 @@ export function createIndexingController(
     addRoot,
     removeRoot,
     setWatching,
+    retryWatching,
     reindex,
     reindexAll: () => reindex("all"),
     cancelIndex,

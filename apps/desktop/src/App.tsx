@@ -997,6 +997,7 @@ function App({ api }: { api: DesktopApi }) {
                 onAdd={() => void addFolder()}
                 onRemove={removeRoot}
                 onToggleWatch={toggleWatch}
+                onRetryWatch={(id) => void indexingController.retryWatching(id)}
                 onReindexRoot={(id) => void indexingController.reindex(id)}
                 onReindexAll={() => void indexingController.reindexAll()}
                 onCancel={() => void indexingController.cancelIndex()}

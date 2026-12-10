@@ -40,12 +40,10 @@ export function defaultHealth(
     watched_roots: 0,
     pending: 0,
     last_indexed_at: null,
-    last_message: null,
-    last_error: null,
     current_file: null,
     skipped: 0,
     errors: 0,
-    details: [],
+    issues: [],
     ...overrides,
   };
 }
