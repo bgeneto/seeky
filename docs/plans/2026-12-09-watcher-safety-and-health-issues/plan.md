@@ -9,11 +9,15 @@
 
 ## Current state
 
-- **Next:** S2.1: add `watcher_config()` (symlinks off, `EventKindMask::CORE`)
-  in `crates/seeky-engine/src/watcher.rs` and use it in `WatchManager::start`.
+- **Next:** S3.4 and Wave 4: the desktop view model (`types.ts`,
+  `indexing/status.ts`), the Folders card copy and Retry action, Diagnostics
+  rows, the status bar, and en/pt keys. The engine no longer sends
+  `last_error`, `last_message`, or `details`; the UI still reads them and so
+  shows no banner at all until Wave 4 lands.
 - **Work in progress:** none.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`;
-  `python tools/spec-tests/spec_tests.py --check`; `cargo test -p seeky-engine`.
+- **Verify before continuing:** `cargo test -p seeky-engine --test watcher_safety`;
+  `python tools/spec-tests/spec_tests.py --check`; then `npm run test:unit` in
+  `apps/desktop`.
 - **Notes for the next agent:**
   - The bug is a **watcher** error, not an indexing error. `notify` 9 follows
     symlinks by default (`Config::follow_symlinks = true`), while the indexer
@@ -276,25 +280,25 @@ the periodic reconcile fallback is scheduled, and one `INFO` (throttled) for a
 
 ### Wave 2 — Watcher safety, taxonomy, and lifecycle
 
-- [ ] S2.1 Add one `watcher_config()` helper returning `follow_symlinks(false)` + `EventKindMask::CORE`, and use it in `WatchManager::start`; unit-test both fields.
-- [ ] S2.2 Add `WatchError`/`WatchErrorKind` and a pure classifier over `notify::ErrorKind`/`paths`; send typed errors through `WatchMessage::Error`; ignore symlink loops and missing paths; log benign errors at debug.
-- [ ] S2.3 Turn setup and async failures into typed watcher issues: resource-limit and start-failure stop the root's watcher, keep `watch_enabled` true, and set the issue; a permission error on an included path keeps the watcher but marks the root partial; permission errors under excluded paths are ignored; `WARN` once per `(root, kind)` with no path.
-- [ ] S2.4 Update the root lifecycle: `remove_root`, `set_root_watching(false)`, and a successful `set_root_watching(true)` clear the root's watcher issue; a reindex does not touch it; the next open retries a failed watch.
-- [ ] S2.5 Handle `Event::need_rescan()` as lost events: schedule an immediate per-root reconcile, log a throttled `watcher.rescan` event, and set no persistent health error.
+- [x] S2.1 Add one `watcher_config()` helper returning `follow_symlinks(false)` + `EventKindMask::CORE`, and use it in `WatchManager::start`; unit-test both fields.
+- [x] S2.2 Add `WatchError`/`WatchErrorKind` and a pure classifier over `notify::ErrorKind`/`paths`; send typed errors through `WatchMessage::Error`; ignore symlink loops and missing paths; log benign errors at debug.
+- [x] S2.3 Turn setup and async failures into typed watcher issues: resource-limit and start-failure stop the root's watcher, keep `watch_enabled` true, and set the issue; a permission error on an included path keeps the watcher but marks the root partial; permission errors under excluded paths are ignored; `WARN` once per `(root, kind)` with no path.
+- [x] S2.4 Update the root lifecycle: `remove_root`, `set_root_watching(false)`, and a successful `set_root_watching(true)` clear the root's watcher issue; a reindex does not touch it; the next open retries a failed watch.
+- [x] S2.5 Handle `Event::need_rescan()` as lost events: schedule an immediate per-root reconcile, log a throttled `watcher.rescan` event, and set no persistent health error.
 
 **Acceptance:** A root with a self-referential symlink watches without an error or health issue; the same holds for a loop in an included, non-pruned subfolder; a fake/real `MaxFilesWatch` produces a typed issue and keeps the preference; no watcher failure is written to `last_error`/`errors`/`details`; a rescan event reconciles without a banner; logs contain no paths.
 **Tests:** `watcher_config_disables_symlink_following`; `watcher_config_drops_access_events`; `symlink_loop_is_not_a_health_issue`; `symlink_loop_in_an_included_non_pruned_subdirectory_is_not_a_health_issue`; `path_not_found_is_ignored`; `permission_error_in_an_included_folder_degrades_watcher_not_index`; `watch_limit_sets_watcher_issue_and_keeps_preference`; `watcher_failure_does_not_persist_watch_enabled_false`; `watcher_issue_clears_on_root_removal`; `watcher_issue_clears_on_successful_watch_toggle`; `watcher_issue_ignores_excluded_paths`; `watcher_issue_logs_once_without_paths`; `rescan_flag_triggers_a_reconcile`; `rescan_does_not_set_a_health_issue`.
 
 ### Wave 3 — Watcher capability, retry/fallback, and typed health
 
-- [ ] S3.1 Add `HealthIssueDomain`, `HealthIssueKind`, and `HealthIssue` to `seeky-core`; extend `IndexHealth` with `issues` and last-run `index_errors`; remove the UI-visible raw `last_error`/`details`/`last_message` coupling (keep only what Diagnostics needs).
-- [ ] S3.2 Implement the watcher-issue state machine: dedupe by `(root, kind)`, bounded list, occurrences/timestamps, set/clear rules; no watcher occurrence touches the index counters.
-- [ ] S3.3 Implement the indexing-issue state machine: failure and completed-with-errors kinds, clear at run start and on a clean run; `errors` is last-run only.
+- [x] S3.1 Add `HealthIssueDomain`, `HealthIssueKind`, and `HealthIssue` to `seeky-core`; extend `IndexHealth` with `issues` and last-run `index_errors`; remove the UI-visible raw `last_error`/`details`/`last_message` coupling (keep only what Diagnostics needs).
+- [x] S3.2 Implement the watcher-issue state machine: dedupe by `(root, kind)`, bounded list, occurrences/timestamps, set/clear rules; no watcher occurrence touches the index counters.
+- [x] S3.3 Implement the indexing-issue state machine: failure and completed-with-errors kinds, clear at run start and on a clean run; `errors` is last-run only.
 - [ ] S3.4 Derive `extractionIssues` from the active text channel's coverage (`files_truncated + files_skipped`) instead of `details.length`; update the health view tests.
-- [ ] S3.5 Keep the shell event/status projections in step and extend the engine event test so a reindex updates health without a restart and without clearing a watcher issue.
-- [ ] S3.6 Add the per-root runtime watch state (`Active`, `DegradedPartial`, `Degraded`) with automatic retry/backoff, retry on app open and on an explicit action, and no persisted watch-off; expose `retry_at` in the issue.
-- [ ] S3.7 Schedule a bounded per-root reconcile fallback while a root is degraded (governor/Pause aware), stop it on recovery or removal, and do not fall back for benign/ignored errors.
-- [ ] S3.8 Supervise the `seeky-watcher` batch thread: detect an exit or poisoned state, mark every root degraded, restart the worker, and schedule a reconcile; do not restart during shutdown.
+- [x] S3.5 Keep the shell event/status projections in step and extend the engine event test so a reindex updates health without a restart and without clearing a watcher issue.
+- [x] S3.6 Add the per-root runtime watch state (`Active`, `DegradedPartial`, `Degraded`) with automatic retry/backoff, retry on app open and on an explicit action, and no persisted watch-off; expose `retry_at` in the issue.
+- [x] S3.7 Schedule a bounded per-root reconcile fallback while a root is degraded (governor/Pause aware), stop it on recovery or removal, and do not fall back for benign/ignored errors.
+- [x] S3.8 Supervise the `seeky-watcher` batch thread: detect an exit or poisoned state, mark every root degraded, restart the worker, and schedule a reconcile; do not restart during shutdown.
 
 **Acceptance:** The health payload contains no raw engine strings; watcher and index issues are distinct; counts and timestamps are correct; a successful reindex clears only the index issue; removing a root clears only its watcher issue; health remains bounded under repeated failures; a degraded watcher retries and recovers without a restart; while degraded, a bounded reconcile still picks up changes; a dead batch worker is detected and recovered.
 **Tests:** `watcher_issue_counts_and_timestamps_dedupe`; `health_issues_are_bounded`; `reindex_does_not_clear_watcher_issue`; `successful_reindex_clears_index_issue`; `failed_reindex_sets_index_issue`; `index_errors_are_last_run_only`; `extraction_issue_count_uses_coverage_not_details`; `reindex_updates_health_without_a_restart`; `degraded_watch_retries_with_backoff_and_recovers`; `partial_watch_keeps_watcher_and_marks_partial`; `unavailable_watch_drops_watcher_and_falls_back`; `degraded_watch_reconciles_periodically`; `reconcile_fallback_stops_after_recovery`; `watch_worker_exit_degrades_and_restarts`; `retry_now_restarts_watching`; `retry_backoff_is_bounded`; `periodic_reconcile_respects_pause_and_governor`; `degraded_watcher_never_reports_an_index_error`; `unresolved_degradation_stays_visible_with_watcher_copy`.
@@ -453,8 +457,29 @@ are additive and path-free.
 - Chosen: the pure parts (watcher config, classifier, backoff and recovery schedule) live in a new `crates/seeky-engine/src/watcher.rs`, and the issue-list operations in `crates/seeky-engine/src/health.rs`, so they are unit-tested without a filesystem; `engine.rs` only wires them. The Retry action reuses the existing `set_root_watching(id, true)` command, so no Tauri command is added. A watch limit gets its own `resource_limit` kind so the UI can show the limit variant S4.2 asks for. A root watch failure at start (`PathNotFound` for the root itself) is *unavailable*, not benign: the root, not a stale child, is missing.
 - Revert: fold the modules back into `engine.rs`; no contract depends on the split.
 
+### D9 — A worker panic raises one worker issue, not one per root (2026-12-09)
+
+- By: claude-opus-5-5
+- Options: mark every root degraded (S3.8 wording); raise one watcher issue with no root.
+- Chosen: one `internal` watcher issue with no root id, raised when the supervisor catches the panic and cleared once the restarted worker applies a batch or idles for a second. The per-root watchers never stopped (only the batch thread died), so marking every root degraded would show a false per-root state and start per-root retries for watchers that work. Every root is still reconciled (the batch in flight is lost), and the restart backs off 0.1 s, 1 s, 5 s, 30 s.
+- Revert: raise per-root issues in `supervise_watch_worker`.
+
+### D10 — Reconcile requests are queued, not dropped (2026-12-09)
+
+- By: claude-opus-5-5
+- Options: keep `ReconcileCoordinator::spawn` returning early while a run is active; queue one merged request.
+- Chosen: queue it. Before this change a rescan or a fallback reconcile requested during any other walk was silently lost, which would undo the S2.5/S3.7 guarantees. One slot holds the merged scope (the same root stays that root; anything else widens to every root), and the running thread takes it without a gap, so `wait_for_reconcile` waits for both. A paused governor turns it into the existing deferred-to-resume run. Test: `reconcile_requested_during_a_run_is_queued_not_dropped`. This touches `crates/seeky-engine/src/indexing/reconcile.rs`, beside the listed `scheduler.rs`.
+- Revert: restore the early return.
+
+### D11 — Retry and lifecycle details (2026-12-09)
+
+- By: claude-opus-5-5
+- Chosen: a watcher error that drops the watcher, and any transition into a degraded state, reconciles that root once immediately (events between the failure and its handling may be lost), then on the fallback backoff. The old "reconcile every root on any watcher error" is gone. `index_path` clears a degraded root's state when its watcher starts there, but leaves a partial root (whose watcher still runs) alone. `set_root_watching(id, true)` re-installs a degraded root's watcher, so Retry also works for a partial root, and returns the root even when the watch fails: the failure is the typed issue, the preference stays on.
+- Revert: per item, in `engine.rs`.
+
 ## Log
 
 - 2026-12-09 — planning agent — plan written after a field investigation: the watcher symlink loop, the silent health write, the misattributed Folders copy, the stale banner, and the persisted watch-off were reproduced and traced to `engine.rs`/`status.ts`/`FoldersView.tsx`. No code changed yet; awaiting ADR/spec review in S1.1–S1.2.
 - 2026-12-09 — Copilot — plan approved by the maintainer in issue #213; implementation begins with S1.1. ADR and spec review remain required.
 - 2026-12-09 — claude-opus-5-5 — approval record corrected (D7); resumed at S1.1. S1.1–S1.2: ADR-0092 (Proposed), SPEC-0007-R63 (v0.23), SPEC-0014-R36 (v0.30), SPEC-0017-R17 (v0.5) with named tests, all `Open`.
+- 2026-12-09 — claude-opus-5-5 — S2.1–S2.5, S3.1–S3.3, S3.5–S3.8: `watcher.rs` (config, classifier, recovery schedule), `health.rs` (typed issues), engine wiring, supervised worker, queued reconciles (D9–D11). SPEC-0007-R63 and SPEC-0017-R17 Implemented: `watcher_safety` 18 integration tests, 16 unit tests, extended `reindex_updates_health_without_a_restart`; `cargo test --workspace` and both clippy runs green.

@@ -287,6 +287,107 @@ pub(crate) fn root_unscanned(root: &str) {
 }
 
 // ---------------------------------------------------------------------------
+// R17: watcher state (ADR-0092). `root` is the opaque root id, never a path.
+
+/// A root's watcher entered a degraded state, or changed kind (R17).
+pub(crate) fn watcher_state_changed(root: &str, kind: &str, partial: bool, occurrences: u32) {
+    tracing::warn!(
+        event = "watcher.state_changed",
+        root = %root,
+        kind = %kind,
+        partial,
+        occurrences,
+        "live updates degraded for a folder"
+    );
+}
+
+/// The same watcher failure again: debug only (R17).
+pub(crate) fn watcher_error_repeated(root: &str, kind: &str, occurrences: u32) {
+    tracing::debug!(
+        event = "watcher.error_repeated",
+        root = %root,
+        kind = %kind,
+        occurrences,
+        "watcher error repeated"
+    );
+}
+
+/// A benign or ignored watcher error: debug only (R17).
+pub(crate) fn watcher_error_ignored(root: &str, kind: &str) {
+    tracing::debug!(
+        event = "watcher.error_ignored",
+        root = %root,
+        kind = %kind,
+        "watcher error ignored"
+    );
+}
+
+/// A degraded root's watcher is back (R17).
+pub(crate) fn watcher_recovered(root: &str, kind: &str) {
+    tracing::info!(
+        event = "watcher.recovered",
+        root = %root,
+        kind = %kind,
+        "live updates restored for a folder"
+    );
+}
+
+/// A degraded root is reconciled instead of watched (R17; throttled).
+pub(crate) fn watcher_fallback_reconcile(root: &str) {
+    tracing::info!(
+        event = "watcher.fallback_reconcile",
+        root = %root,
+        "reconciling a folder whose live updates are degraded"
+    );
+}
+
+/// The OS reported lost events for a root (R17; throttled).
+pub(crate) fn watcher_rescan(root: &str) {
+    tracing::info!(
+        event = "watcher.rescan",
+        root = %root,
+        "watcher lost events; reconciling the folder"
+    );
+}
+
+/// The watch worker panicked and restarts (R17).
+pub(crate) fn watcher_worker_restarted(restarts: u32, delay_ms: u64) {
+    tracing::warn!(
+        event = "watcher.worker_restarted",
+        restarts,
+        delay_ms,
+        "watch worker restarted after a failure"
+    );
+}
+
+/// At most one event per `(event, root)` per minute (R17).
+#[derive(Debug, Default)]
+pub(crate) struct LogThrottle {
+    last: HashMap<(&'static str, String), std::time::Instant>,
+}
+
+impl LogThrottle {
+    const INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// Whether `event` for `root` may be logged at `now`; records it if so.
+    pub(crate) fn allow(
+        &mut self,
+        event: &'static str,
+        root: &str,
+        now: std::time::Instant,
+    ) -> bool {
+        let key = (event, root.to_string());
+        match self.last.get(&key) {
+            Some(at) if now.saturating_duration_since(*at) < Self::INTERVAL => false,
+            _ => {
+                self.last.insert(key, now);
+                true
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // R10: periodic indexing summary
 // ---------------------------------------------------------------------------
 
@@ -1011,5 +1112,64 @@ mod tests {
         assert_eq!(percentile(&[7], 50), 7);
         assert_eq!(percentile(&[7], 95), 7);
         assert_eq!(percentile(&[], 95), 0);
+    }
+
+    // SPEC-0017-R17: every watcher event names the root by id and its kind
+    // by token; none carries a path.
+    #[test]
+    fn watcher_events_carry_no_paths() {
+        let events = capture(|| {
+            watcher_state_changed("root-a", "resource_limit", false, 1);
+            watcher_error_repeated("root-a", "resource_limit", 2);
+            watcher_error_ignored("root-a", "benign");
+            watcher_recovered("root-a", "resource_limit");
+            watcher_fallback_reconcile("root-a");
+            watcher_rescan("root-a");
+            watcher_worker_restarted(1, 100);
+        });
+        assert_eq!(events.len(), 7);
+        for event in &events {
+            for (_, value) in &event.fields {
+                assert!(!value.contains('/') && !value.contains('\\'), "{value}");
+            }
+        }
+        let changed = named(&events, "watcher.state_changed");
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].level, tracing::Level::WARN);
+        assert_eq!(changed[0].get("root"), Some("root-a"));
+        assert_eq!(changed[0].get("kind"), Some("resource_limit"));
+        assert_eq!(
+            named(&events, "watcher.recovered")[0].level,
+            tracing::Level::INFO
+        );
+        assert_eq!(
+            named(&events, "watcher.error_repeated")[0].level,
+            tracing::Level::DEBUG
+        );
+        assert_eq!(
+            named(&events, "watcher.worker_restarted")[0].level,
+            tracing::Level::WARN
+        );
+    }
+
+    // SPEC-0017-R17: the rescan and fallback events log at most once a minute
+    // per root.
+    #[test]
+    fn watcher_log_throttle_allows_one_event_per_minute_per_root() {
+        let start = std::time::Instant::now();
+        let mut throttle = LogThrottle::default();
+        assert!(throttle.allow("watcher.rescan", "r1", start));
+        assert!(!throttle.allow(
+            "watcher.rescan",
+            "r1",
+            start + std::time::Duration::from_secs(59)
+        ));
+        assert!(throttle.allow("watcher.rescan", "r2", start));
+        assert!(throttle.allow("watcher.fallback_reconcile", "r1", start));
+        assert!(throttle.allow(
+            "watcher.rescan",
+            "r1",
+            start + std::time::Duration::from_secs(60)
+        ));
     }
 }

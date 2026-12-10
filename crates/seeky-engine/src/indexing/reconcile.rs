@@ -34,6 +34,18 @@ pub enum ReconcileScope {
     Root(RootId),
 }
 
+/// One scope covering a queued request and a new one: the same root stays
+/// that root, anything else widens to every root.
+fn merge_scope(queued: Option<ReconcileScope>, next: ReconcileScope) -> ReconcileScope {
+    match (queued, next) {
+        (None, next) => next,
+        (Some(ReconcileScope::Root(a)), ReconcileScope::Root(b)) if a == b => {
+            ReconcileScope::Root(a)
+        }
+        _ => ReconcileScope::All,
+    }
+}
+
 /// `indexing.reconcile.journal` (SPEC-0007 §4.7, R29).
 ///
 /// Only `Off` exists: an accelerator needs an accepted ADR with a benchmark
@@ -109,6 +121,10 @@ struct QueueState {
 struct RunState {
     running: bool,
     deferred: bool,
+    /// A request made while a run was active (SPEC-0007-R63).
+    queued: Option<ReconcileScope>,
+    /// Whether a `spawn` thread owns the run and will take `queued`.
+    thread_active: bool,
     cancel: Option<Arc<AtomicBool>>,
     last: Option<ReconcileReport>,
     failed: Option<JobErrorKind>,
@@ -322,32 +338,68 @@ impl ReconcileCoordinator {
     /// `running` is set before the thread starts, so `wait_for_idle` cannot
     /// observe the pre-run gap. A paused governor defers the run to resume
     /// (SPEC-0007 §5.6).
+    ///
+    /// A request made while a run is active is queued, merged with any other
+    /// queued request, and run by the same thread right after the active run
+    /// (SPEC-0007-R63): a rescan or a degraded-watcher reconcile must not be
+    /// dropped because another walk happened to be running.
     pub(crate) fn spawn(self: &Arc<Self>, scope: ReconcileScope) {
-        {
+        let scope = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
             if state.running {
+                state.queued = Some(merge_scope(state.queued.take(), scope));
                 return;
             }
             if self.governor.status().mode == GovernorMode::Paused {
                 state.deferred = true;
                 return;
             }
+            let scope = merge_scope(state.queued.take(), scope);
             state.running = true;
+            state.thread_active = true;
             state.deferred = false;
             state.cancel = Some(Arc::new(AtomicBool::new(false)));
             state.failed = None;
             self.scanned.store(0, Ordering::SeqCst);
-        }
+            scope
+        };
         let coordinator = Arc::clone(self);
         if std::thread::Builder::new()
             .name("seeky-reconcile".to_string())
-            .spawn(move || coordinator.run_locked(&scope))
+            .spawn(move || {
+                let mut scope = scope;
+                loop {
+                    Arc::clone(&coordinator).run_locked(&scope);
+                    match coordinator.claim_queued() {
+                        Some(next) => scope = next,
+                        None => break,
+                    }
+                }
+            })
             .is_err()
         {
+            if let Ok(mut state) = self.state.lock() {
+                state.thread_active = false;
+            }
             self.finish(ReconcileReport::default());
         }
+    }
+
+    /// The queued scope `finish` handed off to this thread, or `None` when the
+    /// thread is done (it then stops owning the coordinator).
+    fn claim_queued(&self) -> Option<ReconcileScope> {
+        let Ok(mut state) = self.state.lock() else {
+            return None;
+        };
+        if state.running
+            && let Some(next) = state.queued.take()
+        {
+            return Some(next);
+        }
+        state.thread_active = false;
+        None
     }
 
     /// Run one reconcile synchronously.
@@ -846,11 +898,24 @@ impl ReconcileCoordinator {
     fn finish(&self, report: ReconcileReport) {
         self.pause.release();
         self.finished_runs.fetch_add(1, Ordering::AcqRel);
+        let paused = self.governor.status().mode == GovernorMode::Paused;
         if let Ok(mut state) = self.state.lock() {
-            state.running = false;
-            state.cancel = None;
             state.failed = report.failed;
             state.last = Some(report);
+            // Hand a queued request to the spawn thread without a gap, so
+            // `wait_for_idle` waits for it too. A paused governor defers it.
+            if state.queued.is_some() && state.thread_active && !paused {
+                state.cancel = Some(Arc::new(AtomicBool::new(false)));
+                state.failed = None;
+                self.scanned.store(0, Ordering::SeqCst);
+            } else {
+                if state.queued.is_some() && paused {
+                    state.queued = None;
+                    state.deferred = true;
+                }
+                state.running = false;
+                state.cancel = None;
+            }
         }
         self.done.notify_all();
         self.events.emit(IndexerEvent::ReconcileFinished {

@@ -12,6 +12,7 @@ mod diagnostics;
 mod engine;
 pub mod extraction;
 mod generations;
+mod health;
 mod history;
 mod indexer;
 pub mod indexing;
@@ -19,6 +20,7 @@ mod preview;
 mod provider;
 pub mod rerank;
 mod session;
+mod watcher;
 
 pub use analyzer::{ANALYZER_POLICY_ENV, resolve_policy};
 pub use capability::{
@@ -30,7 +32,7 @@ pub use chunker::{PROFILE_ENV, resolve_plan};
 pub use config_snapshot::EngineConfigSnapshot;
 pub use engine::{
     ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, Engine, EngineConfig, EngineError, EngineEvents,
-    ResolvedEngineConfig, TestWatchEvent, pdfium_library_name,
+    ResolvedEngineConfig, TestWatchError, TestWatchEvent, pdfium_library_name,
 };
 pub use history::{SearchHistoryEntry, SearchHistoryId};
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
@@ -48,13 +50,14 @@ pub use seeky_core::{
     DEFAULT_PREVIEW_SOURCE_MAX_BYTES, DeliveryStage, DependencyLicense, DepthReport, DocId,
     DocumentView, Emission, EngineInfo, EngineStatus, FileSignature, FilterApplication, FilterKind,
     FilterMode, FilterReport, FilterSupport, FolderFilter, GovernorMode, GovernorStatus, GpuInfo,
-    GpuVendor, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexStatus, IndexSummary,
-    IndexerEvent, IndexerEventReceiver, MAX_PREVIEW_CONTEXT_BYTES, MAX_PREVIEW_SOURCE_BYTES,
-    MIN_PREVIEW_SOURCE_BYTES, MeasurementTable, MetadataFilter, ModelIdentity, NormalizedRect,
-    OfficeDocBlock, OfficeSheet, OfficeSheetRow, OfficeSlide, OfficeSlideItem, OfficeTextRun,
-    PREVIEW_MAX_PIXELS, PREVIEW_MAX_WIDTH, PREVIEW_MIN_WIDTH, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION,
-    PreviewHtml, PreviewInfo, PreviewKind, PreviewOffice, PreviewPage, PreviewPageHighlights,
-    PreviewSource, ProbeCompleteness, ProbeField, ProviderAvailability, ProviderBenchmarkReport,
+    GpuVendor, HardwareProfile, HealthIssue, HealthIssueDomain, HealthIssueKind, HitSnippet,
+    IndexHealth, IndexProgress, IndexStatus, IndexSummary, IndexerEvent, IndexerEventReceiver,
+    MAX_PREVIEW_CONTEXT_BYTES, MAX_PREVIEW_SOURCE_BYTES, MIN_PREVIEW_SOURCE_BYTES,
+    MeasurementTable, MetadataFilter, ModelIdentity, NormalizedRect, OfficeDocBlock, OfficeSheet,
+    OfficeSheetRow, OfficeSlide, OfficeSlideItem, OfficeTextRun, PREVIEW_MAX_PIXELS,
+    PREVIEW_MAX_WIDTH, PREVIEW_MIN_WIDTH, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, PreviewHtml,
+    PreviewInfo, PreviewKind, PreviewOffice, PreviewPage, PreviewPageHighlights, PreviewSource,
+    ProbeCompleteness, ProbeField, ProviderAvailability, ProviderBenchmarkReport,
     ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
     ProviderPolicy, ProviderRefusal, ProviderState, ProvisionCapabilities, QueryCacheConfig,
     QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingDiagnostics, RefusalScope,
