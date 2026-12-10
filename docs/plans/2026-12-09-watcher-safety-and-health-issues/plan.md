@@ -1,19 +1,19 @@
 # Watcher safety, typed health issues, and honest recovery copy
 
-- **Status:** approved
-- **Owner:** unassigned
-- **Approved:** 2026-12-09, maintainer (issue #213)
+- **Status:** in progress
+- **Owner:** claude-opus-5-5 (Claude Code)
+- **Approved:** 2026-12-09, maintainer (in chat, after reviewing PR #214: "implement the plan yourself and amend the PR")
 - **Updated:** 2026-12-09
-- **Branch:** `plan/2026-12-09-watcher-safety-and-health-issues`
-- **Records:** ADR-0092 (new; next free at planning — renumber in S1.1 if another plan takes it); SPEC-0007 amendment (new R63, v0.23); SPEC-0014 amendment (R36, v0.30); SPEC-0017 amendment (watcher events, v0.5)
+- **Branch:** `copilot/fix-watcher-symlink-loops` (the branch of PR #214, at the maintainer's direction; the older `plan/2026-12-09-watcher-safety-and-health-issues` holds only the draft)
+- **Records:** ADR-0092 (Proposed); SPEC-0007 amendment (new R63, v0.23); SPEC-0014 amendment (R36, v0.30); SPEC-0017 amendment (watcher events, v0.5)
 
 ## Current state
 
-- **Next:** S1.1: write `docs/adr/0092-...md` from the template and add it to
-  `docs/adr/README.md`; then S1.2, the SPEC-0007/SPEC-0014/SPEC-0017 amendments.
+- **Next:** S2.1: add `watcher_config()` (symlinks off, `EventKindMask::CORE`)
+  in `crates/seeky-engine/src/watcher.rs` and use it in `WatchManager::start`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`;
-  `python tools/spec-tests/spec_tests.py --check` (after S1.2).
+  `python tools/spec-tests/spec_tests.py --check`; `cargo test -p seeky-engine`.
 - **Notes for the next agent:**
   - The bug is a **watcher** error, not an indexing error. `notify` 9 follows
     symlinks by default (`Config::follow_symlinks = true`), while the indexer
@@ -268,8 +268,8 @@ the periodic reconcile fallback is scheduled, and one `INFO` (throttled) for a
 
 ### Wave 1 — Contracts and decision
 
-- [ ] S1.1 Write `docs/adr/0092-watcher-safety-and-typed-health-issues.md` and add it to `docs/adr/README.md` (next free number at planning: 0092).
-- [ ] S1.2 Amend SPEC-0007 (new R63, v0.23), SPEC-0014 (R36 v0.30), and SPEC-0017 (watcher events, v0.5); add the named tests to §6.1.
+- [x] S1.1 Write `docs/adr/0092-watcher-safety-and-typed-health-issues.md` and add it to `docs/adr/README.md` (next free number at planning: 0092).
+- [x] S1.2 Amend SPEC-0007 (new R63, v0.23), SPEC-0014 (R36 v0.30), and SPEC-0017 (watcher events, v0.5); add the named tests to §6.1.
 
 **Acceptance:** ADR-0092 is Accepted by the maintainer or a delegated reviewer; the three specs name the new behavior and tests; `python tools/spec-tests/spec_tests.py --check` and `python tools/plan-status/plan_status.py --check` pass.
 **Tests:** the spec-named tests below are declared in SPEC-0007 §6.1, SPEC-0014 §6.1, and SPEC-0017 §6.1; no code yet.
@@ -440,7 +440,21 @@ are additive and path-free.
 - Chosen: correctness/state first. Pruning cannot cover loops or errors in included folders, so it cannot be the only fix; bundling a platform-specific watcher rewrite would add risk to a production bug fix. Measure and plan it separately (Q4).
 - Revert: none; no pruning code lands here.
 
+### D7 — Record the approval accurately; shared files go through the PR (2026-12-09)
+
+- By: claude-opus-5-5
+- Options: keep "approved by the maintainer in issue #213"; record the chat approval.
+- Chosen: the review of PR #214 found no approval in issue #213 (it still called the plan a draft). The maintainer then directed implementation in chat, which is recorded as the approval. Per AGENTS.md §4.6, the ADR index row, the CHANGELOG entry, and the maintainer-queue item are shared files: they are proposed in the PR description for the merger to add, not committed here (overrides the "add it to `docs/adr/README.md`" part of S1.1 and S4.5/S5.2).
+- Revert: none.
+
+### D8 — Implementation shape (2026-12-09)
+
+- By: claude-opus-5-5
+- Chosen: the pure parts (watcher config, classifier, backoff and recovery schedule) live in a new `crates/seeky-engine/src/watcher.rs`, and the issue-list operations in `crates/seeky-engine/src/health.rs`, so they are unit-tested without a filesystem; `engine.rs` only wires them. The Retry action reuses the existing `set_root_watching(id, true)` command, so no Tauri command is added. A watch limit gets its own `resource_limit` kind so the UI can show the limit variant S4.2 asks for. A root watch failure at start (`PathNotFound` for the root itself) is *unavailable*, not benign: the root, not a stale child, is missing.
+- Revert: fold the modules back into `engine.rs`; no contract depends on the split.
+
 ## Log
 
 - 2026-12-09 — planning agent — plan written after a field investigation: the watcher symlink loop, the silent health write, the misattributed Folders copy, the stale banner, and the persisted watch-off were reproduced and traced to `engine.rs`/`status.ts`/`FoldersView.tsx`. No code changed yet; awaiting ADR/spec review in S1.1–S1.2.
 - 2026-12-09 — Copilot — plan approved by the maintainer in issue #213; implementation begins with S1.1. ADR and spec review remain required.
+- 2026-12-09 — claude-opus-5-5 — approval record corrected (D7); resumed at S1.1. S1.1–S1.2: ADR-0092 (Proposed), SPEC-0007-R63 (v0.23), SPEC-0014-R36 (v0.30), SPEC-0017-R17 (v0.5) with named tests, all `Open`.
