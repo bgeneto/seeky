@@ -9,10 +9,17 @@ import { createElement } from "react";
 
 import { FoldersView as FoldersScreen } from "../../src/indexing/FoldersView.tsx";
 import { foldersView } from "../../src/indexing/folders.ts";
+import { act, fireEvent, screen } from "@testing-library/react";
+
+import { createIndexingController } from "../../src/indexing/controller.ts";
 import { healthView, progressView } from "../../src/indexing/status.ts";
+import { healthIssueRows } from "../../src/settings/diagnostics.ts";
+import type { HealthIssue, IndexHealth } from "../../src/types.ts";
 import {
+  fakeIndexingApi,
   sampleCapabilities,
   sampleHealth,
+  sampleHealthIssue,
   sampleIndexStatus,
 } from "./folders-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
@@ -262,16 +269,14 @@ describe("index health (SPEC-0014-R36)", () => {
       skipped: 5,
       errors: 3,
       last_indexed_at: 1_700_000_123,
-      last_message: "internal engine detail",
-      last_error: "internal engine error",
       current_file: "C:\\Users\\example\\secret.txt",
-      details: ["detail alpha", "detail beta", "detail gamma", "detail delta"],
+      issues: [sampleHealthIssue()],
     });
     const view = healthView(health);
     assert.equal(view.pending, 7);
     assert.equal(view.skipped, 5);
     assert.equal(view.errors, 3);
-    assert.equal(view.extractionIssues, 4);
+    assert.equal(view.extractionIssues, 0);
     assert.equal(view.lastIndexedAt, 1_700_000_123);
     assert.equal(view.hasRecordedError, true);
 
@@ -303,7 +308,7 @@ describe("index health (SPEC-0014-R36)", () => {
     }
     assert.equal(typeof en["folders.health.extractionIssues"], "object");
 
-    const view = healthView(sampleHealth({ indexing: false, details: [] }));
+    const view = healthView(sampleHealth({ indexing: false }));
     assert.equal(view.extractionIssues, 0);
     assert.equal(view.state, "idle");
     assert.equal(view.stateKey, "folders.health.state.idle");
@@ -348,5 +353,349 @@ describe("index health (SPEC-0014-R36)", () => {
     assert.equal(unknown.phaseKey, "common.state.working");
     assert.equal(unknown.percent, null);
     assert.equal(progressView(null), null);
+  });
+});
+
+// SPEC-0014-R36 v0.30, ADR-0092: typed watcher and indexing issues.
+
+function watcherIssue(overrides: Partial<HealthIssue> = {}): HealthIssue {
+  return sampleHealthIssue({
+    domain: "watcher",
+    kind: "unavailable",
+    root_id: "root-1",
+    root_path: "C:\\Users\\example\\Alpha",
+    occurrences: 2,
+    last_at_unix_s: 1_700_000_100,
+    retry_at_unix_s: 1_700_000_220,
+    ...overrides,
+  });
+}
+
+function renderHealthCard(
+  health: IndexHealth,
+  locale: "en" | "pt" = "en",
+  onRetryWatch: (id: string) => void = () => undefined,
+) {
+  const view = foldersView({
+    roots: [],
+    coverage: [],
+    index: sampleIndexStatus(),
+    health,
+    capabilities: sampleCapabilities(),
+    provisioning: { assets: [], failure: null },
+    pendingScope: null,
+  });
+  const rendered = renderLocalized(
+    createElement(FoldersScreen, {
+      view,
+      busy: false,
+      onAdd: () => undefined,
+      onRemove: () => undefined,
+      onToggleWatch: () => undefined,
+      onRetryWatch,
+      onReindexRoot: () => undefined,
+      onReindexAll: () => undefined,
+      onCancel: () => undefined,
+      onPause: () => undefined,
+      onResume: () => undefined,
+      onFullSpeed: () => undefined,
+    }),
+    locale,
+  );
+  const panel = rendered.container.querySelector(".health-panel");
+  return { rendered, panel, text: panel?.textContent ?? "" };
+}
+
+const CLEAN_HEALTH = { errors: 0, skipped: 0, pending: 0, issues: [] };
+
+describe("typed health issues (SPEC-0014-R36 v0.30)", () => {
+  afterEach(resetDom);
+
+  test("folders_health_watcher_issue_uses_watcher_copy", () => {
+    const cases: [HealthIssue["kind"], string, string][] = [
+      [
+        "unavailable",
+        "Live updates are unavailable",
+        "Seeky can't watch Alpha.",
+      ],
+      ["partial", "Live updates may be incomplete", "some subfolders of Alpha"],
+      [
+        "resource_limit",
+        "Live updates are limited by the system",
+        "reached for Alpha",
+      ],
+    ];
+    for (const [kind, title, body] of cases) {
+      const { rendered, text } = renderHealthCard(
+        sampleHealth({ ...CLEAN_HEALTH, issues: [watcherIssue({ kind })] }),
+      );
+      assert.ok(text.includes(title), `${kind}: ${text}`);
+      assert.ok(text.includes(body), `${kind}: ${text}`);
+      assert.equal(text.includes("indexing run"), false, kind);
+      assert.equal(text.includes("Needs attention"), false, kind);
+      rendered.unmount();
+    }
+    const pt = renderHealthCard(
+      sampleHealth({ ...CLEAN_HEALTH, issues: [watcherIssue()] }),
+      "pt",
+    );
+    assert.ok(pt.text.includes("As atualizações ao vivo estão indisponíveis"));
+    pt.rendered.unmount();
+    // An engine-wide worker issue names no folder and offers no Retry.
+    const engine = renderHealthCard(
+      sampleHealth({
+        ...CLEAN_HEALTH,
+        issues: [
+          watcherIssue({ kind: "internal", root_id: null, root_path: null }),
+        ],
+      }),
+    );
+    assert.ok(engine.text.includes("live-update service"));
+    assert.equal(screen.queryByRole("button", { name: "Retry" }), null);
+    engine.rendered.unmount();
+  });
+
+  test("folders_health_index_issue_uses_index_copy", () => {
+    const { rendered, text, panel } = renderHealthCard(
+      sampleHealth({ ...CLEAN_HEALTH, issues: [sampleHealthIssue()] }),
+    );
+    assert.ok(text.includes("The last indexing run failed"), text);
+    assert.ok(text.includes("Needs attention"));
+    assert.equal(text.includes("Live updates"), false);
+    assert.ok(panel?.querySelector(".health-error"));
+    rendered.unmount();
+  });
+
+  test("degraded_health_state_is_neutral_and_distinct_from_index_issue", () => {
+    const degraded = healthView(
+      sampleHealth({ ...CLEAN_HEALTH, issues: [watcherIssue()] }),
+    );
+    assert.equal(degraded.state, "degraded");
+    assert.equal(degraded.stateKey, "folders.health.state.degraded");
+    assert.equal(degraded.hasRecordedError, false);
+    assert.equal(degraded.indexIssue, null);
+
+    const { rendered, panel, text } = renderHealthCard(
+      sampleHealth({ ...CLEAN_HEALTH, issues: [watcherIssue()] }),
+    );
+    const state = panel?.querySelector(".health-state");
+    assert.equal(state?.textContent, "Live updates limited");
+    assert.equal(state?.classList.contains("busy"), false, "neutral styling");
+    assert.equal(panel?.querySelector(".health-error"), null);
+    assert.ok(text.includes("Live updates are unavailable"));
+    rendered.unmount();
+
+    // An indexing issue alongside wins the state; the watcher copy stays.
+    const both = healthView(
+      sampleHealth({
+        ...CLEAN_HEALTH,
+        issues: [watcherIssue(), sampleHealthIssue()],
+      }),
+    );
+    assert.equal(both.state, "idle");
+    assert.equal(both.hasRecordedError, true);
+    assert.equal(both.watcherIssues.length, 1);
+  });
+
+  test("health_issue_body_names_the_recovery_action", () => {
+    const en = catalog("en");
+    const pt = catalog("pt");
+    for (const key of [
+      "folders.health.watcherIssue.partial.body",
+      "folders.health.watcherIssue.unavailable.body",
+      "folders.health.watcherIssue.limit.body",
+    ]) {
+      assert.match(String(en[key]), /Retry/, key);
+      assert.match(String(pt[key]), /Tentar novamente/, key);
+    }
+    assert.match(
+      String(en["folders.health.watcherIssue.internal.body"]),
+      /retries by itself/,
+    );
+    assert.match(String(en["folders.health.indexIssue.failed"]), /Reindex/);
+    assert.match(String(pt["folders.health.indexIssue.failed"]), /Reindexar/);
+    assert.match(
+      String(en["folders.health.indexIssue.storeFailed"]),
+      /Reindex/,
+    );
+    assert.match(
+      String(en["folders.health.indexIssue.completedWithErrors"]),
+      /index details/,
+    );
+    // The automatic retry time is shown when the engine reports one.
+    const { rendered, text } = renderHealthCard(
+      sampleHealth({ ...CLEAN_HEALTH, issues: [watcherIssue()] }),
+    );
+    assert.ok(text.includes("Next automatic retry:"), text);
+    rendered.unmount();
+  });
+
+  test("health_issue_clears_after_recovery", () => {
+    const before = healthView(
+      sampleHealth({ ...CLEAN_HEALTH, issues: [watcherIssue()] }),
+    );
+    assert.equal(before.watcherIssues.length, 1);
+    const after = healthView(sampleHealth({ ...CLEAN_HEALTH, issues: [] }));
+    assert.equal(after.watcherIssues.length, 0);
+    assert.equal(after.state, "idle");
+    const { rendered, panel } = renderHealthCard(
+      sampleHealth({ ...CLEAN_HEALTH, issues: [] }),
+    );
+    assert.equal(panel?.querySelector(".health-watcher-issue"), null);
+    assert.equal(panel?.querySelector(".health-error"), null);
+    rendered.unmount();
+  });
+
+  test("raw_engine_error_is_not_rendered", () => {
+    // An older or hostile payload: legacy string fields and an issue with an
+    // unknown kind and an extra message never become copy.
+    const health = {
+      ...sampleHealth(CLEAN_HEALTH),
+      last_error: "raw engine error text",
+      last_message: "raw engine message",
+      details: ["raw detail"],
+      issues: [
+        { ...watcherIssue(), message: "raw issue message" },
+        watcherIssue({ kind: "not_a_kind" as HealthIssue["kind"] }),
+      ],
+    } as IndexHealth;
+    const view = healthView(health);
+    assert.equal(view.watcherIssues.length, 1);
+    const { rendered, text } = renderHealthCard(health);
+    for (const leaked of [
+      "raw engine error text",
+      "raw engine message",
+      "raw detail",
+      "raw issue message",
+      "not_a_kind",
+      "Users",
+      "example",
+    ]) {
+      assert.equal(text.includes(leaked), false, `no ${leaked}`);
+      assert.equal(
+        JSON.stringify(view.watcherIssues).includes(leaked),
+        false,
+        `no ${leaked}`,
+      );
+    }
+    // The diagnostics summaries keep only names and counts, no message.
+    assert.equal(JSON.stringify(view.issues).includes("raw issue"), false);
+    assert.equal(JSON.stringify(view.issues).includes("Users"), false);
+    rendered.unmount();
+  });
+
+  test("diagnostics_lists_typed_issues", () => {
+    const rows = healthIssueRows(
+      healthView(
+        sampleHealth({
+          ...CLEAN_HEALTH,
+          issues: [
+            sampleHealthIssue({ kind: "store_failed", last_at_unix_s: 10 }),
+            watcherIssue({ kind: "resource_limit", last_at_unix_s: 20 }),
+            sampleHealthIssue({
+              kind: "mystery" as HealthIssue["kind"],
+              last_at_unix_s: 5,
+            }),
+          ],
+        }),
+      ),
+    );
+    assert.deepEqual(
+      rows.map((row) => [row.label, row.folder]),
+      [
+        ["settings.diagnostics.issueKind.resourceLimit", "Alpha"],
+        ["settings.diagnostics.issueKind.storeFailed", null],
+        ["settings.diagnostics.issueKind.unknown", null],
+      ],
+    );
+    assert.equal(rows[0].occurrences, 2);
+    assert.equal(rows[0].lastAt, 20);
+  });
+
+  test("retry_action_restarts_watching", async () => {
+    const retried: string[] = [];
+    const { rendered } = renderHealthCard(
+      sampleHealth({
+        ...CLEAN_HEALTH,
+        issues: [watcherIssue({ kind: "partial", retry_at_unix_s: null })],
+      }),
+      "en",
+      (id) => retried.push(id),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    assert.deepEqual(retried, ["root-1"]);
+    rendered.unmount();
+
+    // The controller turns Retry into `set_root_watching(id, true)`.
+    const fake = fakeIndexingApi();
+    const controller = createIndexingController(fake.api);
+    await act(async () => {
+      await controller.start();
+      await controller.retryWatching("root-1");
+    });
+    assert.deepEqual(fake.lastCall("set_root_watching")?.args, {
+      id: "root-1",
+      enabled: true,
+    });
+    controller.stop();
+  });
+
+  test("health_issue_keys_exist_in_en_and_pt", () => {
+    const en = catalog("en");
+    const pt = catalog("pt");
+    for (const key of [
+      "folders.health.state.degraded",
+      "folders.health.watcherIssue.partial.title",
+      "folders.health.watcherIssue.partial.body",
+      "folders.health.watcherIssue.unavailable.title",
+      "folders.health.watcherIssue.unavailable.body",
+      "folders.health.watcherIssue.limit.title",
+      "folders.health.watcherIssue.limit.body",
+      "folders.health.watcherIssue.internal.body",
+      "folders.health.watcherIssue.allFolders",
+      "folders.health.watcherIssue.retry",
+      "folders.health.watcherIssue.retryAt",
+      "folders.health.indexIssue.failed",
+      "folders.health.indexIssue.completedWithErrors",
+      "folders.health.indexIssue.storeFailed",
+      "status.liveUpdatesLimited",
+      "status.liveUpdatesOff",
+      "settings.diagnostics.healthIssuesTitle",
+      "settings.diagnostics.healthIssuesNote",
+      "settings.diagnostics.issueKind.partial",
+      "settings.diagnostics.issueKind.unavailable",
+      "settings.diagnostics.issueKind.resourceLimit",
+      "settings.diagnostics.issueKind.internal",
+      "settings.diagnostics.issueKind.indexFailed",
+      "settings.diagnostics.issueKind.indexCompletedWithErrors",
+      "settings.diagnostics.issueKind.storeFailed",
+      "settings.diagnostics.issueKind.unknown",
+      "settings.diagnostics.issueAllFolders",
+      "settings.diagnostics.issueOccurrences",
+    ]) {
+      assert.ok(Object.hasOwn(en, key), `en has ${key}`);
+      assert.ok(Object.hasOwn(pt, key), `pt has ${key}`);
+    }
+    // The old "last indexing run reported an error" copy is gone.
+    assert.equal(Object.hasOwn(en, "folders.health.lastError"), false);
+  });
+
+  test("extraction_issue_count_uses_coverage_not_details", () => {
+    const withDetails = {
+      ...sampleHealth(),
+      details: ["a", "b", "c", "d", "e"],
+    } as IndexHealth;
+    const view = healthView(withDetails, partialStatus().coverage);
+    // files_truncated 3 + files_skipped 0; the legacy details are ignored.
+    assert.equal(view.extractionIssues, 3);
+    const skipped = healthView(sampleHealth(), [
+      {
+        ...partialStatus().coverage[0],
+        files_truncated: 2,
+        files_skipped: 7,
+      },
+    ]);
+    assert.equal(skipped.extractionIssues, 9);
+    assert.equal(healthView(withDetails).extractionIssues, 0);
   });
 });

@@ -7,6 +7,7 @@ import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import { renderApp, resetApp, settle } from "../support/app.tsx";
 import { parentPath } from "../../src/lib/paths.ts";
 import { defaultHealth, defaultStatus } from "./desktop-fixtures.ts";
+import { sampleHealthIssue } from "./folders-fixtures.ts";
 
 afterEach(resetApp);
 
@@ -184,7 +185,7 @@ test("index_status_replaces_progress_when_the_run_finishes", async () => {
   assert.equal(screen.queryByRole("button", { name: /corpus/ }), null);
 
   act(() => {
-    status.health = defaultHealth({ last_error: "synthetic failure" });
+    status.health = defaultHealth({ issues: [sampleHealthIssue()] });
     fake.emitHealth(status.health);
   });
   await settle();

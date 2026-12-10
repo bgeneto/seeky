@@ -19,7 +19,12 @@ import type { MessageKey, MessageValues } from "../i18n/messages.ts";
 import { progressPhaseKey } from "../i18n/operations.ts";
 import { basename, cleanPath } from "../lib/paths.ts";
 import { partialReasonKey } from "../search/partial.ts";
-import type { IndexHealth, IndexProgress, Root } from "../types.ts";
+import type {
+  HealthIssue,
+  IndexHealth,
+  IndexProgress,
+  Root,
+} from "../types.ts";
 
 const MODE_KEYS: Record<GovernorMode | "unknown", MessageKey> = {
   default: "folders.governor.mode.default",
@@ -432,8 +437,37 @@ export function skippedReasonKey(reason: string): MessageKey {
     : "folders.health.skipReason.unknown";
 }
 
+/**
+ * One watcher issue as the health card shows it (SPEC-0014-R36 v0.30): watcher
+ * copy, the folder's display name, and whether Retry applies. Never an engine
+ * message, a path, or "the last indexing run".
+ */
+export type WatcherIssueView = {
+  kind: "partial" | "unavailable" | "resource_limit" | "internal";
+  /** The root to retry; null for an engine-wide issue (no Retry). */
+  rootId: string | null;
+  /** The folder's last path segment; null when the issue names no root. */
+  folder: string | null;
+  titleKey: MessageKey;
+  bodyKey: MessageKey;
+  /** The engine retries by itself at this time (epoch seconds), or null. */
+  retryAt: number | null;
+  occurrences: number;
+  lastAt: number;
+};
+
+/** The indexing issue the card shows, the most severe one first. */
+export type IndexIssueView = {
+  kind: "index_failed" | "index_completed_with_errors" | "store_failed";
+  bodyKey: MessageKey;
+};
+
 export type HealthView = {
-  state: "no_activity" | "indexing" | "idle";
+  /**
+   * `degraded` is a watcher issue with no indexing issue: a neutral state,
+   * never worded or styled as an index error (ADR-0092 decision 5).
+   */
+  state: "no_activity" | "indexing" | "idle" | "degraded";
   stateKey: MessageKey;
   indexing: boolean;
   watching: boolean;
@@ -441,7 +475,10 @@ export type HealthView = {
   pending: number;
   skipped: number;
   errors: number;
-  /** Number of issues the engine recorded; the strings stay in the engine. */
+  /**
+   * Files the active text channel indexed partially or not at all, from the
+   * coverage projection (`files_truncated + files_skipped`).
+   */
   extractionIssues: number;
   /** Files with an incomplete extraction or OCR range. */
   partialFiles: number;
@@ -452,8 +489,142 @@ export type HealthView = {
   /** Per-reason breakdown of `filesSkipped`. */
   skippedReasons: HealthSkippedReason[];
   lastIndexedAt: number | null;
+  /** An indexing-domain issue or a last-run error count. */
   hasRecordedError: boolean;
+  /** The worst indexing issue, or null. */
+  indexIssue: IndexIssueView | null;
+  /** Watcher issues, engine-wide first, then by folder name. */
+  watcherIssues: WatcherIssueView[];
+  /** Every typed issue, for Settings › Diagnostics › Index. */
+  issues: HealthIssueSummary[];
 };
+
+/** A typed issue with its folder's display name instead of its path. */
+export type HealthIssueSummary = {
+  domain: HealthIssue["domain"];
+  kind: string;
+  folder: string | null;
+  occurrences: number;
+  lastAt: number;
+};
+
+/** Every well-formed typed issue, newest first, paths reduced to names. */
+export function healthIssueSummaries(
+  health: IndexHealth | null | undefined,
+): HealthIssueSummary[] {
+  return typedIssues(health)
+    .map((issue) => ({
+      domain: issue.domain,
+      kind: issue.kind,
+      folder:
+        typeof issue.root_id === "string" && issue.root_id !== ""
+          ? rootName(issue.root_path)
+          : null,
+      occurrences: count(issue.occurrences),
+      lastAt:
+        typeof issue.last_at_unix_s === "number" ? issue.last_at_unix_s : 0,
+    }))
+    .sort((a, b) => b.lastAt - a.lastAt);
+}
+
+const WATCHER_ISSUE_KEYS: Record<
+  WatcherIssueView["kind"],
+  { titleKey: MessageKey; bodyKey: MessageKey }
+> = {
+  partial: {
+    titleKey: "folders.health.watcherIssue.partial.title",
+    bodyKey: "folders.health.watcherIssue.partial.body",
+  },
+  unavailable: {
+    titleKey: "folders.health.watcherIssue.unavailable.title",
+    bodyKey: "folders.health.watcherIssue.unavailable.body",
+  },
+  resource_limit: {
+    titleKey: "folders.health.watcherIssue.limit.title",
+    bodyKey: "folders.health.watcherIssue.limit.body",
+  },
+  internal: {
+    titleKey: "folders.health.watcherIssue.unavailable.title",
+    bodyKey: "folders.health.watcherIssue.internal.body",
+  },
+};
+
+const INDEX_ISSUE_ORDER: readonly IndexIssueView["kind"][] = [
+  "store_failed",
+  "index_failed",
+  "index_completed_with_errors",
+];
+
+const INDEX_ISSUE_KEYS: Record<IndexIssueView["kind"], MessageKey> = {
+  store_failed: "folders.health.indexIssue.storeFailed",
+  index_failed: "folders.health.indexIssue.failed",
+  index_completed_with_errors: "folders.health.indexIssue.completedWithErrors",
+};
+
+/** The well-formed typed issues of a payload; anything else is dropped. */
+function typedIssues(health: IndexHealth | null | undefined): HealthIssue[] {
+  const list = Array.isArray(health?.issues) ? health.issues : [];
+  return list.filter(
+    (issue): issue is HealthIssue =>
+      issue !== null &&
+      typeof issue === "object" &&
+      (issue.domain === "watcher" || issue.domain === "indexing") &&
+      typeof issue.kind === "string",
+  );
+}
+
+/** The watcher issues the card shows (SPEC-0014-R36 v0.30). */
+export function watcherIssueViews(
+  health: IndexHealth | null | undefined,
+): WatcherIssueView[] {
+  const views: WatcherIssueView[] = [];
+  for (const issue of typedIssues(health)) {
+    if (issue.domain !== "watcher") continue;
+    if (!Object.hasOwn(WATCHER_ISSUE_KEYS, issue.kind)) continue;
+    const kind = issue.kind as WatcherIssueView["kind"];
+    const rootId =
+      typeof issue.root_id === "string" && issue.root_id !== ""
+        ? issue.root_id
+        : null;
+    views.push({
+      kind,
+      rootId,
+      folder: rootId === null ? null : rootName(issue.root_path),
+      ...WATCHER_ISSUE_KEYS[kind],
+      retryAt:
+        typeof issue.retry_at_unix_s === "number"
+          ? issue.retry_at_unix_s
+          : null,
+      occurrences: count(issue.occurrences),
+      lastAt:
+        typeof issue.last_at_unix_s === "number" ? issue.last_at_unix_s : 0,
+    });
+  }
+  return views.sort((a, b) => {
+    if ((a.rootId === null) !== (b.rootId === null)) {
+      return a.rootId === null ? -1 : 1;
+    }
+    return (a.folder ?? "").localeCompare(b.folder ?? "");
+  });
+}
+
+/** Any indexing-domain issue, a kind this build does not know included. */
+function hasIndexingIssue(health: IndexHealth | null | undefined): boolean {
+  return typedIssues(health).some((issue) => issue.domain === "indexing");
+}
+
+/** The most severe indexing issue, or null. */
+export function indexIssueView(
+  health: IndexHealth | null | undefined,
+): IndexIssueView | null {
+  const kinds = new Set(
+    typedIssues(health)
+      .filter((issue) => issue.domain === "indexing")
+      .map((issue) => issue.kind),
+  );
+  const kind = INDEX_ISSUE_ORDER.find((candidate) => kinds.has(candidate));
+  return kind === undefined ? null : { kind, bodyKey: INDEX_ISSUE_KEYS[kind] };
+}
 
 /**
  * The health counts (SPEC-0014-R36, v1 R8; ADR-0058 decision 9).
@@ -505,6 +676,7 @@ export function healthView(
     typeof extraction?.files_skipped === "number"
       ? extraction.files_skipped
       : skippedReasons.reduce((sum, entry) => sum + entry.files, 0);
+  const extractionIssues = count(partialFiles) + count(filesSkipped);
   if (!health) {
     return {
       state: "no_activity",
@@ -515,43 +687,56 @@ export function healthView(
       pending: 0,
       skipped: 0,
       errors: 0,
-      extractionIssues: 0,
+      extractionIssues,
       partialFiles,
       partialReasons,
       filesSkipped,
       skippedReasons,
       lastIndexedAt: null,
       hasRecordedError: false,
+      indexIssue: null,
+      watcherIssues: [],
+      issues: [],
     };
   }
   const lastIndexedAt =
     typeof health.last_indexed_at === "number" ? health.last_indexed_at : null;
+  const indexIssue = indexIssueView(health);
+  const watcherIssues = watcherIssueViews(health);
+  const hasRecordedError = hasIndexingIssue(health) || count(health.errors) > 0;
   const state = health.indexing
     ? "indexing"
-    : lastIndexedAt === null
-      ? "no_activity"
-      : "idle";
+    : !hasRecordedError && watcherIssues.length > 0
+      ? "degraded"
+      : lastIndexedAt === null
+        ? "no_activity"
+        : "idle";
   return {
     state,
     stateKey:
       state === "indexing"
         ? "common.state.indexing"
-        : state === "idle"
-          ? "folders.health.state.idle"
-          : "folders.health.noActivity",
+        : state === "degraded"
+          ? "folders.health.state.degraded"
+          : state === "idle"
+            ? "folders.health.state.idle"
+            : "folders.health.noActivity",
     indexing: health.indexing,
     watching: health.watching,
     watchedRoots: health.watched_roots,
     pending: health.pending,
     skipped: health.skipped,
     errors: health.errors,
-    extractionIssues: Array.isArray(health.details) ? health.details.length : 0,
+    extractionIssues,
     partialFiles,
     partialReasons,
     filesSkipped,
     skippedReasons,
     lastIndexedAt,
-    hasRecordedError: typeof health.last_error === "string",
+    hasRecordedError,
+    indexIssue,
+    watcherIssues,
+    issues: healthIssueSummaries(health),
   };
 }
 
@@ -608,6 +793,7 @@ export type StatusBarState =
   | "ocr"
   | "embedding"
   | "issue"
+  | "degraded"
   | "ready";
 
 /** The dot's meaning: work in progress, paused, an issue, or caught up. */
@@ -883,13 +1069,29 @@ export function statusBarView(input: StatusBarInput): StatusBarView {
 
   // (7) Idle with an index issue: the issue dot and the existing copy.
   const issue =
-    typeof input.health?.last_error === "string" ||
-    count(input.health?.errors) > 0;
+    hasIndexingIssue(input.health) || count(input.health?.errors) > 0;
   if (issue) {
     return {
       state: "issue",
       dot: "issue",
       key: "status.indexIssue",
+      values: {},
+      percent: null,
+      barPercent: null,
+    };
+  }
+
+  // (7b) A watcher issue: live updates are limited or off, never an index
+  // issue (SPEC-0014-R36 v0.30). The dot stays neutral: search still works.
+  const watcherIssues = watcherIssueViews(input.health);
+  if (watcherIssues.length > 0) {
+    const off = watcherIssues.some(
+      (entry) => entry.kind === "unavailable" || entry.kind === "internal",
+    );
+    return {
+      state: "degraded",
+      dot: "neutral",
+      key: off ? "status.liveUpdatesOff" : "status.liveUpdatesLimited",
       values: {},
       percent: null,
       barPercent: null,

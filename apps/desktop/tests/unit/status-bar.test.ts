@@ -15,10 +15,15 @@ import {
 } from "../../src/indexing/status.ts";
 import { createI18n, type Catalog } from "../../src/i18n/messages.ts";
 import type { LaneStatus } from "../../src/api/types.ts";
-import type { IndexHealth, IndexProgress } from "../../src/types.ts";
+import type {
+  HealthIssue,
+  IndexHealth,
+  IndexProgress,
+} from "../../src/types.ts";
 import {
   sampleCoverage,
   sampleGovernor,
+  sampleHealthIssue,
   sampleIndexStatus,
   sampleRoot,
 } from "./folders-fixtures.ts";
@@ -54,12 +59,10 @@ const CLEAN: IndexHealth = {
   watched_roots: 1,
   pending: 0,
   last_indexed_at: 1_700_000_000,
-  last_message: null,
-  last_error: null,
   current_file: null,
   skipped: 0,
   errors: 0,
-  details: [],
+  issues: [],
 };
 
 function lane(overrides: Partial<LaneStatus>): LaneStatus {
@@ -404,7 +407,7 @@ describe("status bar (SPEC-0014-R101)", () => {
   test("status_bar_idle_shows_issue_or_searchable_count", () => {
     // State 7: an idle index with a recorded issue keeps the issue copy.
     const issue = statusBarView(
-      barInput({ health: { ...CLEAN, last_error: "synthetic failure" } }),
+      barInput({ health: { ...CLEAN, issues: [sampleHealthIssue()] } }),
     );
     assert.equal(issue.state, "issue");
     assert.equal(issue.dot, "issue");
@@ -459,7 +462,7 @@ describe("status bar (SPEC-0014-R101)", () => {
             reconcile: walking,
           }),
           progress,
-          health: { ...CLEAN, last_error: "synthetic failure" },
+          health: { ...CLEAN, issues: [sampleHealthIssue()] },
         }),
       ).state,
       statusBarView(
@@ -469,7 +472,7 @@ describe("status bar (SPEC-0014-R101)", () => {
             lanes: busyLanes,
             reconcile: walking,
           }),
-          health: { ...CLEAN, last_error: "synthetic failure" },
+          health: { ...CLEAN, issues: [sampleHealthIssue()] },
         }),
       ).state,
       statusBarView(
@@ -500,7 +503,7 @@ describe("status bar (SPEC-0014-R101)", () => {
           status: sampleIndexStatus({
             lanes: [lane({ lane: "semantic", pending: 9, in_flight: 1 })],
           }),
-          health: { ...CLEAN, last_error: "synthetic failure" },
+          health: { ...CLEAN, issues: [sampleHealthIssue()] },
         }),
       ).state,
       statusBarView(
@@ -646,4 +649,71 @@ describe("status bar (SPEC-0014-R101)", () => {
     );
     assert.equal(badOcr.state, "embedding");
   });
+});
+
+// SPEC-0014-R36 v0.30, ADR-0092: live updates and indexing are told apart.
+test("status_bar_distinguishes_watcher_and_index_issues", () => {
+  const watcher = (
+    kind: "partial" | "unavailable" | "resource_limit" | "internal",
+  ) =>
+    sampleHealthIssue({
+      domain: "watcher",
+      kind,
+      root_id: "root-1",
+      root_path: "C:\\corpus\\Alpha",
+    });
+  const limited = statusBarView(
+    barInput({ health: { ...CLEAN, issues: [watcher("resource_limit")] } }),
+  );
+  assert.equal(limited.state, "degraded");
+  assert.equal(limited.dot, "neutral");
+  assert.equal(barText(limited), "Live updates limited");
+  assert.equal(barText(limited, "pt"), "Atualizações ao vivo limitadas");
+  assert.equal(
+    barText(
+      statusBarView(
+        barInput({ health: { ...CLEAN, issues: [watcher("partial")] } }),
+      ),
+    ),
+    "Live updates limited",
+  );
+  const off = statusBarView(
+    barInput({ health: { ...CLEAN, issues: [watcher("unavailable")] } }),
+  );
+  assert.equal(barText(off), "Live updates off");
+  assert.equal(
+    barText(
+      statusBarView(
+        barInput({ health: { ...CLEAN, issues: [watcher("internal")] } }),
+      ),
+    ),
+    "Live updates off",
+  );
+  // An indexing issue wins and keeps its own copy.
+  const index = statusBarView(
+    barInput({
+      health: {
+        ...CLEAN,
+        issues: [watcher("unavailable"), sampleHealthIssue()],
+      },
+    }),
+  );
+  assert.equal(index.state, "issue");
+  assert.equal(barText(index), "Indexing needs attention");
+  // An indexing kind this build does not know keeps the generic issue copy.
+  const unknown = statusBarView(
+    barInput({
+      health: {
+        ...CLEAN,
+        issues: [
+          sampleHealthIssue({
+            kind: "future_kind" as HealthIssue["kind"],
+          }),
+        ],
+      },
+    }),
+  );
+  assert.equal(barText(unknown), "Indexing needs attention");
+  // Recovery returns to the searchable count.
+  assert.equal(statusBarView(barInput({ health: CLEAN })).state, "ready");
 });

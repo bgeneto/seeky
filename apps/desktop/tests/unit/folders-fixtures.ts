@@ -14,6 +14,7 @@ import type {
   RootCoverage,
 } from "../../src/api/types.ts";
 import type {
+  HealthIssue,
   IndexHealth,
   IndexProgress,
   IndexSummary,
@@ -145,12 +146,27 @@ export function sampleHealth(
     watched_roots: 1,
     pending: 3,
     last_indexed_at: 1_700_000_000,
-    last_message: "internal engine detail",
-    last_error: null,
     current_file: null,
     skipped: 4,
     errors: 2,
-    details: ["engine detail one", "engine detail two"],
+    issues: [],
+    ...overrides,
+  };
+}
+
+/** One typed health issue (ADR-0092); an indexing failure by default. */
+export function sampleHealthIssue(
+  overrides: Partial<HealthIssue> = {},
+): HealthIssue {
+  return {
+    domain: "indexing",
+    kind: "index_failed",
+    root_id: null,
+    root_path: null,
+    occurrences: 1,
+    first_at_unix_s: 1_700_000_000,
+    last_at_unix_s: 1_700_000_000,
+    retry_at_unix_s: null,
     ...overrides,
   };
 }

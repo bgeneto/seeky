@@ -19,18 +19,46 @@ export type EngineInfo = {
   detail: string;
 };
 
+/** Which subsystem a health issue belongs to (ADR-0092 decision 5). */
+export type HealthIssueDomain = "watcher" | "indexing";
+
+/** The typed kind of a health issue; never an engine message. */
+export type HealthIssueKind =
+  | "partial"
+  | "unavailable"
+  | "resource_limit"
+  | "internal"
+  | "index_failed"
+  | "index_completed_with_errors"
+  | "store_failed";
+
+/** One deduplicated health issue (SPEC-0014-R36 v0.30, ADR-0092). */
+export type HealthIssue = {
+  domain: HealthIssueDomain;
+  kind: HealthIssueKind;
+  /** The root it concerns; null for an engine-wide issue. */
+  root_id: string | null;
+  /** The root's path, for its display name only. */
+  root_path: string | null;
+  occurrences: number;
+  first_at_unix_s: number;
+  last_at_unix_s: number;
+  /** When the engine retries by itself; null when it waits for the user. */
+  retry_at_unix_s: number | null;
+};
+
 export type IndexHealth = {
   indexing: boolean;
   watching: boolean;
   watched_roots: number;
   pending: number;
   last_indexed_at: number | null;
-  last_message: string | null;
-  last_error: string | null;
   current_file: string | null;
   skipped: number;
+  /** Files that failed in the last index run only. */
   errors: number;
-  details: string[];
+  /** Bounded, deduplicated typed issues; an older engine may omit it. */
+  issues?: HealthIssue[];
 };
 
 export type Status = {

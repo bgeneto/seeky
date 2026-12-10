@@ -1522,6 +1522,32 @@ body.resizing {
   color: var(--color-danger);
 }
 
+/* A watcher issue is neutral: live updates are degraded, the index is not
+   (SPEC-0014-R36 v0.30, ADR-0092). */
+.health-watcher-issue {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  background: var(--color-bg);
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+.health-watcher-issue strong {
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.health-watcher-issue p {
+  margin: 4px 0 0;
+}
+
+.health-watcher-issue button {
+  margin-top: 8px;
+}
+
 .health-details {
   margin-top: 8px;
   color: var(--color-muted);

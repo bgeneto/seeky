@@ -14,6 +14,7 @@ import {
   sampleCoverage,
   sampleGovernor,
   sampleHealth,
+  sampleHealthIssue,
   sampleIndexStatus,
   sampleIndexView,
   sampleRoot,
@@ -206,7 +207,7 @@ describe("status bar wiring (SPEC-0014-R101)", () => {
   test("status_bar_mounted_footer_keeps_the_issue_state", async () => {
     const status = defaultStatus({
       counts: { documents: 12, chunks: 240, roots: 1, embeddings: 200 },
-      health: defaultHealth({ last_error: "synthetic failure" }),
+      health: defaultHealth({ issues: [sampleHealthIssue()] }),
     });
     const { fake } = renderApp("en", {
       status,
@@ -226,7 +227,7 @@ describe("status bar wiring (SPEC-0014-R101)", () => {
     act(() => {
       status.health = sampleHealth({
         errors: 0,
-        last_error: null,
+        issues: [],
         indexing: false,
       });
       fake.emitHealth(status.health);

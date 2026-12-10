@@ -1,6 +1,6 @@
 # Watcher safety, typed health issues, and honest recovery copy
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** claude-opus-5-5 (Claude Code)
 - **Approved:** 2026-12-09, maintainer (in chat, after reviewing PR #214: "implement the plan yourself and amend the PR")
 - **Updated:** 2026-12-09
@@ -9,15 +9,13 @@
 
 ## Current state
 
-- **Next:** S3.4 and Wave 4: the desktop view model (`types.ts`,
-  `indexing/status.ts`), the Folders card copy and Retry action, Diagnostics
-  rows, the status bar, and en/pt keys. The engine no longer sends
-  `last_error`, `last_message`, or `details`; the UI still reads them and so
-  shows no banner at all until Wave 4 lands.
+- **Next:** nothing in this plan. Before merge: the maintainer (or a delegated
+  reviewer, ADR-0029) accepts ADR-0092; whoever merges adds the shared-file
+  edits proposed in the PR description (ADR index row, `CHANGELOG.md`, the
+  maintainer-queue manual check in both themes and both locales).
 - **Work in progress:** none.
 - **Verify before continuing:** `cargo test -p seeky-engine --test watcher_safety`;
-  `python tools/spec-tests/spec_tests.py --check`; then `npm run test:unit` in
-  `apps/desktop`.
+  `npm run test:unit` in `apps/desktop`.
 - **Notes for the next agent:**
   - The bug is a **watcher** error, not an indexing error. `notify` 9 follows
     symlinks by default (`Config::follow_symlinks = true`), while the indexer
@@ -294,7 +292,7 @@ the periodic reconcile fallback is scheduled, and one `INFO` (throttled) for a
 - [x] S3.1 Add `HealthIssueDomain`, `HealthIssueKind`, and `HealthIssue` to `seeky-core`; extend `IndexHealth` with `issues` and last-run `index_errors`; remove the UI-visible raw `last_error`/`details`/`last_message` coupling (keep only what Diagnostics needs).
 - [x] S3.2 Implement the watcher-issue state machine: dedupe by `(root, kind)`, bounded list, occurrences/timestamps, set/clear rules; no watcher occurrence touches the index counters.
 - [x] S3.3 Implement the indexing-issue state machine: failure and completed-with-errors kinds, clear at run start and on a clean run; `errors` is last-run only.
-- [ ] S3.4 Derive `extractionIssues` from the active text channel's coverage (`files_truncated + files_skipped`) instead of `details.length`; update the health view tests.
+- [x] S3.4 Derive `extractionIssues` from the active text channel's coverage (`files_truncated + files_skipped`) instead of `details.length`; update the health view tests.
 - [x] S3.5 Keep the shell event/status projections in step and extend the engine event test so a reindex updates health without a restart and without clearing a watcher issue.
 - [x] S3.6 Add the per-root runtime watch state (`Active`, `DegradedPartial`, `Degraded`) with automatic retry/backoff, retry on app open and on an explicit action, and no persisted watch-off; expose `retry_at` in the issue.
 - [x] S3.7 Schedule a bounded per-root reconcile fallback while a root is degraded (governor/Pause aware), stop it on recovery or removal, and do not fall back for benign/ignored errors.
@@ -305,19 +303,19 @@ the periodic reconcile fallback is scheduled, and one `INFO` (throttled) for a
 
 ### Wave 4 — Desktop wording, view model, and diagnostics
 
-- [ ] S4.1 Update `apps/desktop/src/types.ts` and `indexing/status.ts`: typed `HealthIssue` view, no raw fields, and a distinct `degraded` health state (neutral, "Live updates limited") separate from `issue` (index failures). The status dot and card consume the same view.
-- [ ] S4.2 Render the Folders health card by domain/kind: a neutral watcher line ("Live updates are unavailable for 1 folder — changes will appear after the next scan") with a **Retry** action and the existing "View index details" link, a partial variant ("Live updates may be incomplete"), a distinct indexing line ("The last indexing run reported errors/failed"), and a resource-limit variant; en and pt. This is a capability status, not the red index-error banner. Remove `folders.health.lastError` or repurpose it only for an actual index-run failure.
-- [ ] S4.3 Render typed issue rows in Settings › Diagnostics › Index (domain, kind, root path truncated until reveal, partial flag, occurrences, last seen, next retry); no raw engine strings; en and pt.
-- [ ] S4.4 Update the status bar/issue dot to distinguish watcher degradation ("Live updates limited") from indexing issues ("Indexing needs attention"); keep the existing `status.indexIssue` fallback for unknown kinds. A partial watcher uses "Live updates limited"; an unavailable watcher uses "Live updates off".
-- [ ] S4.5 Run `npm run format:check`, `npm run i18n:check`, `npm run theme:check`, `npm run test:unit`; add the two-theme/two-locale manual check to `docs/plans/maintainer-queue.md`.
+- [x] S4.1 Update `apps/desktop/src/types.ts` and `indexing/status.ts`: typed `HealthIssue` view, no raw fields, and a distinct `degraded` health state (neutral, "Live updates limited") separate from `issue` (index failures). The status dot and card consume the same view.
+- [x] S4.2 Render the Folders health card by domain/kind: a neutral watcher line ("Live updates are unavailable for 1 folder — changes will appear after the next scan") with a **Retry** action and the existing "View index details" link, a partial variant ("Live updates may be incomplete"), a distinct indexing line ("The last indexing run reported errors/failed"), and a resource-limit variant; en and pt. This is a capability status, not the red index-error banner. Remove `folders.health.lastError` or repurpose it only for an actual index-run failure.
+- [x] S4.3 Render typed issue rows in Settings › Diagnostics › Index (domain, kind, root path truncated until reveal, partial flag, occurrences, last seen, next retry); no raw engine strings; en and pt.
+- [x] S4.4 Update the status bar/issue dot to distinguish watcher degradation ("Live updates limited") from indexing issues ("Indexing needs attention"); keep the existing `status.indexIssue` fallback for unknown kinds. A partial watcher uses "Live updates limited"; an unavailable watcher uses "Live updates off".
+- [x] S4.5 Run `npm run format:check`, `npm run i18n:check`, `npm run theme:check`, `npm run test:unit`; add the two-theme/two-locale manual check to `docs/plans/maintainer-queue.md`.
 
 **Acceptance:** The Folders card never says "last indexing run" for a watcher failure; a watcher issue clears after removal/recovery; an index issue clears after a clean run; both locales and both themes render; no raw engine error/path crosses into translated copy.
 **Tests:** `folders_health_watcher_issue_uses_watcher_copy`; `folders_health_index_issue_uses_index_copy`; `degraded_health_state_is_neutral_and_distinct_from_index_issue`; `health_issue_body_names_the_recovery_action`; `health_issue_clears_after_recovery`; `raw_engine_error_is_not_rendered`; `diagnostics_lists_typed_issues`; `status_bar_distinguishes_watcher_and_index_issues`; `retry_action_restarts_watching`; `health_issue_keys_exist_in_en_and_pt`; `npm run i18n:check`.
 
 ### Wave 5 — Closeout
 
-- [ ] S5.1 Measure the degraded-reconcile fallback and retry overhead on a broad fixture (watched-directory count, idle wakeups, one reconcile duration), tune the internal intervals, and record the result in the plan.
-- [ ] S5.2 Add the `CHANGELOG.md` entry, run the full hardware-free suite, verify every spec test exists, and close the plan with the evidence.
+- [x] S5.1 Measure the degraded-reconcile fallback and retry overhead on a broad fixture (watched-directory count, idle wakeups, one reconcile duration), tune the internal intervals, and record the result in the plan.
+- [x] S5.2 Add the `CHANGELOG.md` entry, run the full hardware-free suite, verify every spec test exists, and close the plan with the evidence.
 
 **Acceptance:** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; `cargo deny check`; `npm run build`; `npm run test:unit`; `python tools/spec-tests/spec_tests.py --check`; `python tools/plan-status/plan_status.py --check`; all pass. The S5.1 measurement is committed as a note in this plan; no locked budget is claimed unless a report exists.
 **Tests:** the full green suite; the manual check is queued, not claimed. The test matrix must pass with exclusion-aware pruning **not** implemented.
@@ -477,9 +475,23 @@ are additive and path-free.
 - Chosen: a watcher error that drops the watcher, and any transition into a degraded state, reconciles that root once immediately (events between the failure and its handling may be lost), then on the fallback backoff. The old "reconcile every root on any watcher error" is gone. `index_path` clears a degraded root's state when its watcher starts there, but leaves a partial root (whose watcher still runs) alone. `set_root_watching(id, true)` re-installs a degraded root's watcher, so Retry also works for a partial root, and returns the root even when the watch fails: the failure is the typed issue, the preference stays on.
 - Revert: per item, in `engine.rs`.
 
+### D12 — Diagnostics shows the folder name, not the path (2026-12-09)
+
+- By: claude-opus-5-5
+- Options: S4.3's truncated path with a reveal; the folder's last path segment only.
+- Chosen: the last segment, as the status bar already does (SPEC-0014-R101), so no path reaches the view model or a screenshot of Diagnostics; the card shows the next automatic retry time. An unknown indexing kind keeps the generic "Indexing needs attention"; an unknown watcher kind is dropped.
+- Revert: add a reveal control in `DiagnosticsView.tsx`.
+
+### D13 — S5.1 measurement: intervals unchanged (2026-12-09)
+
+- By: claude-opus-5-5
+- Measured (Windows 11, release build, warm cache, lexical engine, one temporary uncommitted test): an unchanged reconcile of one root with 2,041 directories and 4,000 files took 13–15 ms over three runs (on NTFS the reconcile may replay the change journal instead of walking). A healthy root never wakes the watch worker (no deadline: a blocking receive). A degraded root wakes it only at its own deadlines: at most 4 retries in the first 43 minutes, then one every 30 minutes, plus the fallback reconcile at 10 min, 30 min, then every 2 h. That cost is negligible, so the ADR-0092 intervals stay. No budget is claimed.
+- Revert: n/a.
+
 ## Log
 
 - 2026-12-09 — planning agent — plan written after a field investigation: the watcher symlink loop, the silent health write, the misattributed Folders copy, the stale banner, and the persisted watch-off were reproduced and traced to `engine.rs`/`status.ts`/`FoldersView.tsx`. No code changed yet; awaiting ADR/spec review in S1.1–S1.2.
 - 2026-12-09 — Copilot — plan approved by the maintainer in issue #213; implementation begins with S1.1. ADR and spec review remain required.
 - 2026-12-09 — claude-opus-5-5 — approval record corrected (D7); resumed at S1.1. S1.1–S1.2: ADR-0092 (Proposed), SPEC-0007-R63 (v0.23), SPEC-0014-R36 (v0.30), SPEC-0017-R17 (v0.5) with named tests, all `Open`.
 - 2026-12-09 — claude-opus-5-5 — S2.1–S2.5, S3.1–S3.3, S3.5–S3.8: `watcher.rs` (config, classifier, recovery schedule), `health.rs` (typed issues), engine wiring, supervised worker, queued reconciles (D9–D11). SPEC-0007-R63 and SPEC-0017-R17 Implemented: `watcher_safety` 18 integration tests, 16 unit tests, extended `reindex_updates_health_without_a_restart`; `cargo test --workspace` and both clippy runs green.
+- 2026-12-09 — claude-opus-5-5 — S3.4, S4.1–S4.5, S5.1, S5.2: typed issues in the desktop view model, watcher copy and Retry on the Folders card, a neutral degraded state, "Live updates limited/off" in the status bar, typed rows in Diagnostics, en/pt strings; SPEC-0014-R36 Implemented (606 unit tests pass); S5.1 recorded in D13. Full green suite passed. Shared-file edits are proposed in the PR description (D7). Plan done; ADR-0092 awaits acceptance at review.

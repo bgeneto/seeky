@@ -42,6 +42,8 @@ export type FoldersViewProps = {
   onAdd(): void;
   onRemove(id: string): void;
   onToggleWatch(id: string): void;
+  /** Retry live updates for a root with a watcher issue (`set_root_watching(id, true)`). */
+  onRetryWatch?(id: string): void;
   onReindexRoot(id: string): void;
   onReindexAll(): void;
   onCancel(): void;
@@ -205,6 +207,7 @@ export function FoldersView({
   onAdd,
   onRemove,
   onToggleWatch,
+  onRetryWatch,
   onReindexRoot,
   onReindexAll,
   onCancel,
@@ -226,7 +229,7 @@ export function FoldersView({
       ? null
       : (view.rows.find((row) => row.id === removing && !row.removing) ?? null);
   const governor = view.governor;
-  const indexIssue = view.health.hasRecordedError || view.health.errors > 0;
+  const indexIssue = view.health.hasRecordedError;
   // One download figure for the whole first-run set (no row per file).
   const download = downloadView({
     plan: view.firstRun?.plan ?? null,
@@ -432,9 +435,42 @@ export function FoldersView({
             )}
           </div>
         )}
-        {view.health.hasRecordedError && (
-          <div className="health-error">{t("folders.health.lastError")}</div>
+        {view.health.indexIssue !== null && (
+          <div className="health-error">
+            {t(view.health.indexIssue.bodyKey)}
+          </div>
         )}
+        {view.health.watcherIssues.map((issue) => (
+          <div
+            key={`${issue.rootId ?? "engine"}-${issue.kind}`}
+            className="health-watcher-issue"
+            role="status"
+          >
+            <strong>{t(issue.titleKey)}</strong>
+            <p>
+              {t(issue.bodyKey, {
+                folder:
+                  issue.folder ?? t("folders.health.watcherIssue.allFolders"),
+              })}
+            </p>
+            {issue.retryAt !== null && (
+              <p className="health-retry-at">
+                {t("folders.health.watcherIssue.retryAt", {
+                  time: i18n.dateTime(issue.retryAt),
+                })}
+              </p>
+            )}
+            {issue.rootId !== null && onRetryWatch && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => onRetryWatch(issue.rootId as string)}
+              >
+                {t("folders.health.watcherIssue.retry")}
+              </button>
+            )}
+          </div>
+        ))}
         <p className="health-hint">{t("folders.health.hint")}</p>
       </div>
 
