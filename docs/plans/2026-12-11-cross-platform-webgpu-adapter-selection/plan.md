@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** None. The stacked Phase 2 PR is open as [#217](https://github.com/bgeneto/seeky/pull/217) on the Phase 1 branch; retarget it to `main` after #216 merges. The Intel + NVIDIA Linux host check and publication remain maintainer-queued.
-- **Work in progress:** None. The final squash commit is green; the plan/qualification evidence is included.
+- **Next:** None. PRs #216-#218 merged into `main` and `v0.7.5` is published with the pinned assets. The Intel + NVIDIA Linux host check remains maintainer-queued.
+- **Work in progress:** None. The final squash and main landing are complete.
 - **Verify before continuing:** `cargo test -p seeky-infer --lib webgpu`, `cargo test -p seeky-engine --lib gpu`, `cargo test -p seeky-provision`, the two Python pack suites, and `python tools/spec-tests/spec_tests.py --check`; see [`qualification.md`](qualification.md).
-- **Notes for the next agent:** The Windows pack (0.6.0-seeky.2, capability `SeekyD3D12AdapterLuid=2`) is qualified and must not be rebuilt for this plan. The Linux pack is a separate recipe and artifact. The desktop contract is unchanged; do not fork it per platform. Publication is maintainer-queued.
+- **Notes for the next agent:** The Windows pack (0.6.0-seeky.2, capability `SeekyD3D12AdapterLuid=2`) is qualified and must not be rebuilt for this plan. The Linux pack is a separate recipe and artifact. The desktop contract is unchanged; do not fork it per platform. The packs are published at `assets-stable-2026.12.11.1`.
 
 ## Context and goal
 
@@ -336,4 +336,10 @@ engine/pack; the manifest gains a Linux asset.
 - 2026-12-11 - DeepSeek - Final rerun after the last serialization test:
   `phase2-final2-win.log` ends `ALL GREEN`; `phase2-final2-linux.log` has
   143 test binaries and clippy exit 0. No regressions.
+- 2026-12-11 - DeepSeek - Published. #216-#218 merged into `main`; the
+  Release workflow published [Seeky
+  0.7.5](https://github.com/bgeneto/seeky/releases/tag/v0.7.5) and the
+  pinned [assets
+  `stable-2026.12.11.1`](https://github.com/bgeneto/seeky/releases/tag/assets-stable-2026.12.11.1)
+  (36 unique files). The Linux Intel + NVIDIA host check remains queued.
 

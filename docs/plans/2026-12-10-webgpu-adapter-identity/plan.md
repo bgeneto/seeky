@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** None. S4.1 is complete under Decision D5's adapter scope: selection/restart, text-component parity, query latency, indexing/RSS and pack/installer sizes are qualified. The quiet-window R6 rerun, host reorder/removal/CPU-fallback, theme/locale and publication are queued maintainer checks; OCR text parity is a separate product/code follow-up. No code work in this plan waits on the queued manual checks.
+- **Next:** None. S4.1 is complete under Decision D5's adapter scope: selection/restart, text-component parity, query latency, indexing/RSS and pack/installer sizes are qualified. The quiet-window R6 rerun, host reorder/removal/CPU-fallback and theme/locale checks remain queued maintainer checks; OCR text parity is a separate product/code follow-up. The pack and 0.7.5 are published. No code work in this plan waits on the queued manual checks.
 - **Work in progress:** None. The shared changelog and maintainer-queue entries for this plan are proposed in the PR description, not edited on the branch.
 - **Verify before continuing:** `cargo test -p seeky-infer --lib webgpu_adapter`, `cargo test -p seeky-infer --features hw-tests --test webgpu_hw -- --nocapture` with the pack assets, and the [qualification evidence](qualification.md).
 - **Notes for the next agent:** The Windows picker depends on the LUID-binding pack capability. The stock 0.6.0 pack still supports Automatic. Do not describe this plan's picker as cross-platform; the Linux selector is a separate plan.
@@ -182,9 +182,10 @@ the same as accelerator refusal and keep CPU recovery and valid vectors.
 
 The adapter feature is qualified under Decision D5. The queued maintainer
 checks are the quiet-window R6 rerun on `0.6.0-seeky.2`, the host
-reorder/removal/CPU-fallback check, the theme x locale visual check, and
-publication of the pack and 0.7.5 installer. OCR text parity is a separate
-product/code follow-up, not a manual check. They are proposed in the PR
+reorder/removal/CPU-fallback check, and the theme x locale visual check.
+OCR text parity is a separate product/code follow-up, not a manual check.
+The pack and 0.7.5 installer are published (`v0.7.5` and
+`assets-stable-2026.12.11.1`). The remaining checks are proposed in the PR
 description and listed in [`../maintainer-queue.md`](../maintainer-queue.md);
 no code work in this plan waits on the manual checks.
 
@@ -206,3 +207,4 @@ test no longer names an adapter after a CPU-only run.
 - 2026-12-11 - The maintainer handed the plan off from Codex and directed the cross-platform follow-up. DeepSeek resumed at S4.0 and committed the corrected 0.7.5 candidate, capability revision 2 and pack manifest; S4.1 was next.
 - 2026-12-11 - S4.1 qualified the Windows pack on the Intel + RTX 3090 host. Both native selections and the restart flow were confirmed by adapter-scoped speed-test records; the six-test hardware suite passed with the explicit-adapter test skipped, and the two separate one-test runs are the explicit evidence. Text-component parity passed; the OCR role is load/probe only and OCR text parity is a separate product/code follow-up. The candidate pack is 42,703,550 bytes; the installer download is 11,265,148 bytes and the installed app directory is 41,069,325 bytes; the exploratory T2 indexing run measured 1.598x WebGPU/CPU throughput and the search run p95 32.07 ms. Evidence: [qualification](qualification.md). R6 quiet-window rerun, host reorder/removal/CPU fallback, the theme x locale visual check and publication remain maintainer-queued (Decision D5).
 - 2026-12-11 - Acceptance-review findings addressed: added the [raw evidence appendix](qualification-evidence.md), corrected the embedder/reranker parity attribution and the skipped explicit-test note, clarified that OCR is load/probe only and not text-parity, recorded the retained U4 gate in Decisions, added the search p95 and the rollback/upgrade note, corrected the 0.7.5 release-candidate status in README/user docs, moved CHANGELOG and maintainer-queue edits to the PR description, and added the capability-revision regression test. The 60 s fixture deadline in 57b8171a protects slow CI runners; the governed shutdown budget is unchanged.
+- 2026-12-11 - Published. PRs #216-#218 merged into `main`; tag `v0.7.5` points at `a0c00103` and the Release workflow published [Seeky 0.7.5](https://github.com/bgeneto/seeky/releases/tag/v0.7.5) with the Windows NSIS/MSI, Linux AppImage/deb/rpm and `SHA256SUMS.txt` (NSIS 11,154,224 bytes; MSI 15,581,184; deb 16,166,292; rpm 16,172,047; AppImage 93,755,896). The pinned pack and model assets are public at [assets-stable-2026.12.11.1](https://github.com/bgeneto/seeky/releases/tag/assets-stable-2026.12.11.1) (36 unique content-addressed files, 46 manifest entries).

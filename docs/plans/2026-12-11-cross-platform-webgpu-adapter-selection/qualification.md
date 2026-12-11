@@ -130,4 +130,5 @@ remain maintainer actions (AGENTS.md §4.5).
   assumed to match the runtime list (Decision D4).
 - No Linux performance or quality claim is made; the selector is the only
   Linux delta.
-- The manifest points at the staged asset; publication is queued.
+- The manifest points at the public asset release; `v0.7.5` and
+  `assets-stable-2026.12.11.1` are published.
