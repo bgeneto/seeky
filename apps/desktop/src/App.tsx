@@ -1000,7 +1000,6 @@ function App({ api }: { api: DesktopApi }) {
                 onRetryWatch={(id) => void indexingController.retryWatching(id)}
                 onReindexRoot={(id) => void indexingController.reindex(id)}
                 onReindexAll={() => void indexingController.reindexAll()}
-                onCancel={() => void indexingController.cancelIndex()}
                 onPause={() => {
                   void indexingController.pause().then(() => {
                     void settingsController.refreshRouting();

@@ -56,7 +56,6 @@ function renderFolders(
       onToggleWatch: () => undefined,
       onReindexRoot: () => undefined,
       onReindexAll: () => undefined,
-      onCancel: () => undefined,
       onPause: () => undefined,
       onResume: () => undefined,
       onFullSpeed: () => undefined,

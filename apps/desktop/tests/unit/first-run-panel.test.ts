@@ -150,7 +150,6 @@ describe("semantic not ready hint on a folder row", () => {
         onToggleWatch: () => undefined,
         onReindexRoot: () => undefined,
         onReindexAll: () => undefined,
-        onCancel: () => undefined,
         onPause: () => undefined,
         onResume: () => undefined,
         onFullSpeed: () => undefined,

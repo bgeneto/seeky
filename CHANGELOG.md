@@ -18,6 +18,10 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Removed
+
+- Removed **Cancel indexing** from Folders. **Pause** and **Resume** remain available.
+
 ## 0.7.4 — 2026-12-09
 
 ### Added

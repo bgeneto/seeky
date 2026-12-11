@@ -46,7 +46,6 @@ export type FoldersViewProps = {
   onRetryWatch?(id: string): void;
   onReindexRoot(id: string): void;
   onReindexAll(): void;
-  onCancel(): void;
   onPause(): void;
   onResume(): void;
   /** The Full speed toggle: on from another mode, off while it runs. */
@@ -210,7 +209,6 @@ export function FoldersView({
   onRetryWatch,
   onReindexRoot,
   onReindexAll,
-  onCancel,
   onPause,
   onResume,
   onFullSpeed,
@@ -498,14 +496,6 @@ export function FoldersView({
             {governor.canResume && (
               <button className="ghost-button" onClick={onResume}>
                 {t("folders.governor.action.resume")}
-              </button>
-            )}
-            {view.health.indexing && (
-              // One-shot abort of the running reindex, distinct from Pause:
-              // the current file finishes and the remaining work stays queued.
-              // It belongs with the indexing controls, not in the health header.
-              <button className="ghost-button" onClick={onCancel}>
-                {t("folders.governor.action.cancel")}
               </button>
             )}
             {governor.fullSpeedOffered && (

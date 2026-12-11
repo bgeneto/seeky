@@ -79,7 +79,6 @@ export interface IndexingController {
   retryWatching(id: string): Promise<void>;
   reindex(scope: string): Promise<void>;
   reindexAll(): Promise<void>;
-  cancelIndex(): Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;
   /** One Full speed toggle: on from another mode, off from `full_speed` (R35). */
@@ -642,15 +641,6 @@ export function createIndexingController(
     }
   }
 
-  async function cancelIndex(): Promise<void> {
-    try {
-      await api.cancelIndex();
-      setStateNotice({ key: "folders.notice.cancelRequested" });
-    } catch {
-      publish({ ...state, error: OPERATION_ERROR_KEYS.cancelIndex });
-    }
-  }
-
   return {
     getState: () => state,
     subscribe(listener) {
@@ -683,7 +673,6 @@ export function createIndexingController(
     retryWatching,
     reindex,
     reindexAll: () => reindex("all"),
-    cancelIndex,
     applyFirstRun,
     repairAssets,
     pause: () => setMode("paused"),

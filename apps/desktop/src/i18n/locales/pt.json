@@ -218,7 +218,6 @@
   "folders.notice.watchResumed": "Monitorando alterações em {folder}.",
   "folders.notice.watchPaused": "Monitoramento de {folder} pausado.",
   "folders.notice.indexCancelled": "Indexação cancelada após {summary}.",
-  "folders.notice.cancelRequested": "Cancelamento solicitado. O arquivo atual será concluído primeiro.",
   "indexing.progress.scanning": "Verificando…",
   "indexing.progress.extracting": "Extraindo texto…",
   "indexing.summary.updated": {
@@ -290,7 +289,6 @@
   "folders.governor.mode.unknown": "Estado desconhecido",
   "folders.governor.action.pause": "Pausar indexação",
   "folders.governor.action.resume": "Retomar indexação",
-  "folders.governor.action.cancel": "Cancelar indexação",
   "folders.governor.action.fullSpeed": "Velocidade máxima",
   "folders.governor.note.fullSpeedTemporary": "A velocidade máxima é temporária: clique em Velocidade máxima outra vez para voltar à velocidade padrão, ou ela termina quando o índice alcança o atraso ou o carregador é desconectado. Não é mantida após reiniciar.",
   "folders.governor.note.battery": "Na bateria: a indexação fica na velocidade padrão.",

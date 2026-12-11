@@ -8,13 +8,14 @@ import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
 
 import { createElement } from "react";
-import { screen, within } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 
 import { createIndexingController } from "../../src/indexing/controller.ts";
 import { FoldersView as FoldersScreen } from "../../src/indexing/FoldersView.tsx";
 import { foldersView } from "../../src/indexing/folders.ts";
 import { governorView } from "../../src/indexing/status.ts";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
+import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import {
   fakeIndexingApi,
   sampleCapabilities,
@@ -210,7 +211,6 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
         onToggleWatch: () => undefined,
         onReindexRoot: () => undefined,
         onReindexAll: () => undefined,
-        onCancel: () => undefined,
         onPause: () => undefined,
         onResume: () => undefined,
         onFullSpeed: () => undefined,
@@ -328,7 +328,6 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
         onToggleWatch: () => undefined,
         onReindexRoot: () => undefined,
         onReindexAll: () => undefined,
-        onCancel: () => undefined,
         onPause: () => undefined,
         onResume: () => undefined,
         onFullSpeed: () => {
@@ -346,71 +345,55 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
     resetDom();
   });
 
-  test("cancel_indexing_is_grouped_with_the_indexing_controls", () => {
-    // SPEC-0014-R35 (v0.16): the one-shot Cancel indexing action belongs with
-    // the mode controls and appears only while a reindex runs. The health
-    // surface keeps counts and the state badge only (R36).
-    const viewFor = (indexing: boolean) =>
-      foldersView({
-        roots: [],
-        coverage: [],
-        index: sampleIndexStatus(),
-        health: sampleHealth({ indexing }),
-        capabilities: sampleCapabilities(),
-        provisioning: { assets: [], failure: null },
-        pendingScope: null,
-      });
-    let cancels = 0;
-    const renderScreen = (view: ReturnType<typeof foldersView>) =>
-      renderLocalized(
-        createElement(FoldersScreen, {
-          view,
-          busy: false,
-          onAdd: () => undefined,
-          onRemove: () => undefined,
-          onToggleWatch: () => undefined,
-          onReindexRoot: () => undefined,
-          onReindexAll: () => undefined,
-          onCancel: () => {
-            cancels += 1;
-          },
-          onPause: () => undefined,
-          onResume: () => undefined,
-          onFullSpeed: () => undefined,
-        }),
-      );
+  test("indexing_controls_offer_pause_and_resume_without_cancel", () => {
+    // SPEC-0014-R35: active indexing offers Pause or Resume in both locales.
+    for (const [locale, messages, cancelLabel] of [
+      ["en", en, "Cancel indexing"],
+      ["pt", pt, "Cancelar indexação"],
+    ] as const) {
+      for (const mode of ["default", "paused"] as const) {
+        const action = mode === "paused" ? "resume" : "pause";
+        const calls: string[] = [];
+        renderLocalized(
+          createElement(FoldersScreen, {
+            view: foldersView({
+              roots: [],
+              coverage: [],
+              index: sampleIndexStatus({ governor: sampleGovernor({ mode }) }),
+              health: sampleHealth({ indexing: true }),
+              capabilities: sampleCapabilities(),
+              provisioning: { assets: [], failure: null },
+              pendingScope: null,
+            }),
+            busy: false,
+            onAdd: () => undefined,
+            onRemove: () => undefined,
+            onToggleWatch: () => undefined,
+            onReindexRoot: () => undefined,
+            onReindexAll: () => undefined,
+            onPause: () => calls.push("pause"),
+            onResume: () => calls.push("resume"),
+            onFullSpeed: () => undefined,
+          }),
+          locale,
+        );
 
-    const running = renderScreen(viewFor(true));
-    const health = screen
-      .getByText(catalog["folders.health.title"])
-      .closest(".health-panel");
-    assert.ok(health);
-    assert.equal(
-      within(health).queryByRole("button", { name: /cancel/i }),
-      null,
-      "the health surface offers no cancel action",
-    );
-    const governor = screen
-      .getByText(catalog["folders.governor.title"])
-      .closest(".health-panel");
-    assert.ok(governor);
-    const cancel = within(governor).getByRole("button", {
-      name: catalog["folders.governor.action.cancel"],
-    });
-    cancel.click();
-    assert.equal(cancels, 1, "the governor action dispatches onCancel");
-    running.unmount();
-    resetDom();
-
-    // Outside a reindex there is nothing to cancel, so the action is absent.
-    renderScreen(viewFor(false));
-    assert.equal(
-      screen.queryByRole("button", {
-        name: catalog["folders.governor.action.cancel"],
-      }),
-      null,
-    );
-    resetDom();
+        try {
+          assert.ok(
+            !screen.queryByRole("button", { name: cancelLabel }),
+            cancelLabel,
+          );
+          screen
+            .getByRole("button", {
+              name: messages[`folders.governor.action.${action}`],
+            })
+            .click();
+          assert.deepEqual(calls, [action]);
+        } finally {
+          resetDom();
+        }
+      }
+    }
   });
 
   test("full_speed_is_shown_only_while_the_engine_reports_it", () => {

@@ -218,7 +218,6 @@
   "folders.notice.watchResumed": "Watching {folder} for changes.",
   "folders.notice.watchPaused": "Paused watching {folder}.",
   "folders.notice.indexCancelled": "Index cancelled after {summary}.",
-  "folders.notice.cancelRequested": "Cancellation requested. The current file will finish first.",
   "indexing.progress.scanning": "Scanning…",
   "indexing.progress.extracting": "Extracting text…",
   "indexing.summary.updated": {
@@ -290,7 +289,6 @@
   "folders.governor.mode.unknown": "Unknown state",
   "folders.governor.action.pause": "Pause indexing",
   "folders.governor.action.resume": "Resume indexing",
-  "folders.governor.action.cancel": "Cancel indexing",
   "folders.governor.action.fullSpeed": "Full speed",
   "folders.governor.note.fullSpeedTemporary": "Full speed is temporary: click Full speed again to go back to the default speed, or it ends when the index catches up or the charger is disconnected. It is not kept after a restart.",
   "folders.governor.note.battery": "On battery: indexing stays at the default speed.",
