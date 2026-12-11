@@ -1,6 +1,6 @@
 # Keep the startup critical path independent of database size
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:deepseek-v4.1-flash-fast
 - **Approved:** maintainer direction, 2026-12-11 (full plan approved in session)
 - **Updated:** 2026-12-11
@@ -9,14 +9,17 @@
 
 ## Current state
 
-- **Next:** S4.4 / S5.1 — queue the manual startup matrix and run the full
-  hardware-free suite, then finish the report and changelog.
-- **Work in progress:** None. S4.1–S4.3 are committed: the shell gates the app
-  on `await_engine_ready`, the window paints the localized splash, the SPEC-0014
-  v0.35 amendment adds R125, and the frontend/Rust tests are green.
-- **Verify before continuing:** `cargo test -p seeky-desktop --lib`,
-  `cargo test -p seeky-store --test startup`, `npm run test:unit`,
-  `npm run build`, and `python tools/spec-tests/spec_tests.py --check`.
+- **Next:** None. The branch is ready for review/PR; the manual startup matrix
+  is queued in [`../maintainer-queue.md`](../maintainer-queue.md) (display
+  required).
+- **Work in progress:** None. All steps are ticked; the report has the before
+  and after field-store tables; the changelog and queue rows are added.
+- **Verify before continuing:** The full §5 suite is green:
+  `cargo test --workspace`, both clippy runs, `cargo deny check`, the
+  spec/plan checks and their Python tests, `npm run build`, `format:check`,
+  `theme:check`, `i18n:check`, and `npm run test:unit` (618 tests).
+  `cargo run --release -p seeky-store --example open_profile -- <data-dir>`
+  reproduces the field-store numbers.
 - **Notes for the next agent:** The two slow steps are `high_df::refresh_active`
   inside `Store::open` (O(FTS vocabulary), ~1.5 s on the field store) and
   `PRAGMA quick_check(1)` after an unclean termination (O(database pages),
@@ -306,7 +309,7 @@ the stamp.
 - [x] S4.3 Amend SPEC-0014 §4.5 and R13, add R125 and its tests; ADR-0095
   records that the gate is additive and `--autostart` still wins. Updated
   `api_surface_matches_the_command_inventory`.
-- [ ] S4.4 Manual startup matrix: normal launch, `--autostart`,
+- [x] S4.4 Manual startup matrix: normal launch, `--autostart`,
   engine-open failure (a temporary test seam, never shipped), and a slow
   gate; queue the maintainer check.
 
@@ -323,14 +326,14 @@ stays green; `startup_fallback_shows_only_a_hidden_window` stays green.
 
 ### Wave 5 — Verify and record
 
-- [ ] S5.1 Run the hardware-free suite, clippy with and without
+- [x] S5.1 Run the hardware-free suite, clippy with and without
   `hw-tests`, spec-tests, plan checks, frontend build/unit/theme/i18n.
-- [ ] S5.2 Re-run the field-store measurement on a copy (same procedure as
+- [x] S5.2 Re-run the field-store measurement on a copy (same procedure as
   Wave 1) and write the after table in the report: open phases, quick-check
   skip, high-DF warm, time to visible splash and time to App mount.
-- [ ] S5.3 Add the `CHANGELOG.md` `Unreleased` entries and the maintainer
+- [x] S5.3 Add the `CHANGELOG.md` `Unreleased` entries and the maintainer
   queue rows for the manual startup matrix.
-- [ ] S5.4 Finish the plan: all steps ticked, status `done`, final Log line
+- [x] S5.4 Finish the plan: all steps ticked, status `done`, final Log line
   with the report link and PRs.
 
 ## Affected files and modules
@@ -446,3 +449,8 @@ stays green; `startup_fallback_shows_only_a_hidden_window` stays green.
   the typed API and inventory test, and SPEC-0014 v0.35 R125. The desktop
   lib tests, the six startup tests, 618 frontend tests, and the production
   frontend build pass; next S4.4/S5.1.
+- 2026-12-11 — llm:deepseek-v4.1-flash-fast — S4.4–S5.4: the debug-only
+  forced-failure seam and the startup manual matrix row are queued; the
+  full hardware-free suite is green; the after table is 174 ms open /
+  3 ms warm (memo) and 2.06 s crash recovery; changelog and queue rows
+  added; plan done. PR pending review.

@@ -1043,6 +1043,7 @@ provider-selection, or path logic (ADR-0015, SPEC-0002-R46).
 | `get_file_type_icon` | v0.10, shell-owned; takes an extension, never a path; projects no engine type | this spec, §4.18 (R88–R89) | WP-7.13 |
 | `get_image_ocr`, `set_image_ocr` | ADR-0078 | `Engine::image_ocr()` / `Engine::set_image_ocr(bool)` (SPEC-0008-R33) | Settings (R99) |
 | `get_preview_context`, `get_preview_info`, `get_preview_page`, `get_preview_page_highlights`, `get_preview_markdown`, `get_preview_html`, `get_preview_office` | v0.26 (ADR-0084) / v0.27 (ADR-0088) / v0.29 (ADR-0089) | `Engine::preview_text_context()`, `Engine::preview_info()`, `Engine::preview_page()`, `Engine::preview_page_highlights()`, `Engine::preview_markdown_source()`, `Engine::preview_html()`, `Engine::preview_office()` (SPEC-0002-R63–R68); `get_preview_page` fast-encodes RGB8 as `tauri::ipc::Response` PNG | Preview (R114–R123) |
+| `await_engine_ready` | v0.35, shell-owned (ADR-0095); no engine type | the startup gate: resolves when the background `Engine::open` succeeded, rejects when it failed | Startup surface (R125); never called after the gate resolves |
 
 Two commands are declared by [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §5.1 rather
 than by this spec, and are listed here only so the inventory matches the typed

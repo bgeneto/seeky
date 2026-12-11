@@ -781,6 +781,13 @@ fn attach_provisioning(engine: &Engine, opened: OpenedProvisioning) {
 /// existing `provisioning-unavailable` event; only the engine open fails the
 /// gate.
 fn open_engine(app: &AppHandle, data_dir: &Path) -> anyhow::Result<Engine> {
+    // Debug-only seam for the manual startup matrix: prove the localized
+    // failure surface without touching the real data directory. Never
+    // compiled into a release binary.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("SEEKY_FORCE_ENGINE_OPEN_FAILURE").is_some() {
+        anyhow::bail!("forced engine-open failure (debug test seam)");
+    }
     let config = EngineConfig {
         data_dir: data_dir.to_path_buf(),
         resource_dir: app.path().resource_dir().ok(),

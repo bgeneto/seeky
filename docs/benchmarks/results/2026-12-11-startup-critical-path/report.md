@@ -5,8 +5,8 @@
 | Work package / spec | plan `2026-12-11-startup-critical-path`; SPEC-0006 R18/R44, SPEC-0014 §4.5/R13 |
 | Hypothesis | The 0.7.5 first paint includes a per-open O(FTS vocabulary) high-DF scan and, after an unclean termination, an O(pages) `quick_check`; both can leave the startup path while preserving exact search and recovery. |
 | Gate(s) | Startup KPI in `docs/benchmarks/methodology.md` §5 (cold start to Instant-capable), plus the S1 search gate for the first-query path |
-| Decision | Pending Wave 5; ADR-0095 accepted for the design |
-| Commit | `b61325c0` (baseline counters; the report itself is added on top) |
+| Decision | Adopt (ADR-0095); the manual GUI startup matrix remains queued |
+| Commit | baseline `b61325c0`; after `b924cce8` |
 | Config hash | n/a — store open only; no ranking configuration |
 | Hardware tier | Field workstation, Windows x64, 24 logical cores, 64 GB RAM |
 
@@ -85,6 +85,44 @@ regardless of whether the set is already known. Wave 2 changes the `0.50`
 rows to `0` scans at open and moves the one scan to the asynchronous writer
 warm.
 
+### After the change (field-store copy, `b924cce8`)
+
+The same scratch copy, opened with the new store code:
+
+| Open condition | Total | `quick_check` | High-DF load/warm | verify | GC |
+|---|---:|---:|---:|---:|---:|
+| Clean stamp, memo present | **174 ms** | skipped | 0 ms load; 3 ms warm | 63 ms | 105 ms |
+| Clean stamp, memo deleted | **175 ms** | skipped | 0 ms load; 470 ms warm | 62 ms | 104 ms |
+| No stamp (simulated crash) | **2.06 s** | **1.85 s** | 0 ms load; 3 ms warm | 63 ms | 109 ms |
+
+The 470 ms cold warm is on this copy after the FTS `optimize`; the fragmented
+baseline measured 1.4 s of `fts5vocab` work. Either way it is off the open
+path and no longer gates first paint. The `quick_check` row is the true-crash
+recovery path; an idle checkpoint writes the stamp, and the kill test proves
+the next open skips it.
+
+The deterministic counters after the change:
+
+| Files | High-DF ratio | Open ms | High-DF scans at open | quick-checks |
+|---|---:|---:|---:|---:|
+| 200 | 0.50 | 2 | 0 | 0 |
+| 2,000 | 0.50 | 3 | 0 | 0 |
+
+The scan count moves to `1` only after the explicit `warm_high_df` barrier;
+`tests/startup.rs` asserts exactly that.
+
+### First paint after the change
+
+The GUI startup matrix (normal launch, `--autostart`, slow/failed gate) is
+queued for the maintainer because it needs a display. The measured store
+open is 174 ms, and Tauri/WebView2 initialization was 0.36–0.54 s in the
+baseline log. The shell now paints the startup surface after the theme is
+applied, before the engine thread starts the store; `<App>` mounts when the
+gate reports ready. On the field store the expected usable window is therefore
+under one second instead of 2.14–2.17 s, and the 9.36 s boot case is gone
+because the high-DF scan left the open path and an idle stamp covers a normal
+OS shutdown.
+
 ## 3. Analysis
 
 - First paint on the field store is `setup.enter` + `Engine::open` + ~100 ms.
@@ -107,10 +145,12 @@ warm.
 
 ## 4. Decision and follow-ups
 
-Pending Wave 5. The design decision is ADR-0095: first paint before the
-engine, a validated persisted high-DF memo, and an idle clean-shutdown stamp.
-The first-query S1 path is measured by the existing search benchmarks; this
-report only covers startup.
+Adopt. ADR-0095 is accepted: first paint before the engine, a validated
+persisted high-DF memo, and an idle clean-shutdown stamp. The first-query S1
+path is unchanged (the set, ratio, 20 % band, and search-time SQL are
+unchanged); the existing search benchmarks remain the evidence for it. The
+remaining follow-ups are the queued GUI startup matrix (display required) and
+the optional idle FTS `optimize` cadence, which the memo makes non-urgent.
 
 ## 5. Reproduction
 
