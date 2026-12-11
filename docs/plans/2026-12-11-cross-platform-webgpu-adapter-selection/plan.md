@@ -1,6 +1,6 @@
 # Select the physical WebGPU adapter on Windows and Linux
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** DeepSeek
 - **Approved:** maintainer direction, 2026-12-11, ADR-0029
 - **Updated:** 2026-12-11
@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** Squash the WIP commits onto the Phase 1 head and open the stacked Phase 2 PR. S4.4 is complete except for opening the PR; the Intel + NVIDIA Linux host check and publication are maintainer-queued.
-- **Work in progress:** None. The review fixes are committed; the final Windows/Linux suites, frontend suite, hardware suite and pack tests are green. The final squash includes the plan/qualification evidence.
+- **Next:** None. The stacked Phase 2 PR is open as [#217](https://github.com/bgeneto/seeky/pull/217) on the Phase 1 branch; retarget it to `main` after #216 merges. The Intel + NVIDIA Linux host check and publication remain maintainer-queued.
+- **Work in progress:** None. The final squash commit is green; the plan/qualification evidence is included.
 - **Verify before continuing:** `cargo test -p seeky-infer --lib webgpu`, `cargo test -p seeky-engine --lib gpu`, `cargo test -p seeky-provision`, the two Python pack suites, and `python tools/spec-tests/spec_tests.py --check`; see [`qualification.md`](qualification.md).
 - **Notes for the next agent:** The Windows pack (0.6.0-seeky.2, capability `SeekyD3D12AdapterLuid=2`) is qualified and must not be rebuilt for this plan. The Linux pack is a separate recipe and artifact. The desktop contract is unchanged; do not fork it per platform. Publication is maintainer-queued.
 
@@ -149,7 +149,7 @@ identity crosses IPC or logs; the Windows tests and picker are unchanged.
 - [x] S4.1 Add the Linux pack asset to `crates/seeky-provision/manifests/stable.json` with the staged hash, license and notices; update the committed-manifest and pack-surface tests. The existing `legacy_webgpu_pack_offers_only_automatic_selection` UI test stays green; the engine returns no choices when the export is absent. - DeepSeek, 2026-12-11
 - [x] S4.2 Qualify on the available WSL2/Debian Vulkan stack: verify the export, the software filtering and the unit-tested zero-UUID/zero-driver/duplicate refusals. No zero-UUID runtime adapter was available, so that refusal row is unit-tested only. Run the Windows picker/hardware regression. Record the evidence and the Intel+NVIDIA Linux host gate. - DeepSeek, 2026-12-11
 - [x] S4.3 Update the user docs (Linux picker, Windows unchanged) and propose the changelog entry; add the Linux dual-GPU manual check and publication to the maintainer queue (both shared files are proposed in the PR description, not edited on this branch). - DeepSeek, 2026-12-11
-- [~] S4.4 Run the full green suite, the subagent review, address findings, and open the PR. - DeepSeek, 2026-12-11
+- [x] S4.4 Run the full green suite, the subagent review, address findings, and open the PR. - DeepSeek, 2026-12-11
 
 **Acceptance:** the committed Linux pack asset is verifiable and the
 manifest test passes; the WSL evidence shows the export and the software
@@ -327,4 +327,10 @@ engine/pack; the manifest gains a Linux asset.
   plus the RTX 3090 and Intel selections. Linux `.so` SHA-256 `b07f4f96…`,
   notice `739a41ae…`, pack 21,280,700 bytes; the Python recipe and staging
   suites pass 5 + 21. Squash and stacked PR remain.
+- 2026-12-11 - DeepSeek - S4.4 complete. Squashed to one green commit and
+  opened stacked PR #217 (`plan/2026-12-11-cross-platform-webgpu-adapter-selection`
+  on `plan/2026-12-10-webgpu-adapter-identity`); retarget to `main` after
+  #216 merges. R44 platform wording and the final plan/qualification evidence
+  are in. The Linux Intel + NVIDIA host check and publication are
+  maintainer-queued.
 
