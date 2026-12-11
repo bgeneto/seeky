@@ -5,17 +5,18 @@
 - **Approved:** maintainer direction, 2026-12-11 (full plan approved in session)
 - **Updated:** 2026-12-11
 - **Branch:** plan/2026-12-11-startup-critical-path
-- **Records:** ADR-0095 (new), SPEC-0006 R18 and R44 (amendments), SPEC-0014 §4.5 and R13 (amendment)
+- **Records:** ADR-0095 (new), SPEC-0006 R44 and R60 (amendments), SPEC-0014 §4.5 and R13 (amendment)
 
 ## Current state
 
-- **Next:** S3.1 — add `Store::stamp_clean_shutdown()` and
-  `WriteCommand::StampClean`, then the idle scheduler tick in S3.2.
-- **Work in progress:** None. S2.1–S2.4 are committed. The field-copy
-  profile (optimized FTS) opens in 174 ms with a memo and 3 ms warm, versus
-  1.649 s before; the counter tests prove zero scans at open.
-- **Verify before continuing:** `cargo test -p seeky-store`,
-  `cargo check -p seeky-engine`, and
+- **Next:** S3.1–S3.3 — commit the store stamp command, the idle scheduler
+  tick, and the Tauri exit handler that are in the working tree.
+- **Work in progress:** S3.4 is committed (SPEC-0006 v0.20 adds R60 and the
+  §6.1 test names). The code is green locally: the six startup tests, the
+  two scheduler stamp tests, `cargo check -p seeky-desktop`, and
+  `cargo check -p seeky-engine`.
+- **Verify before continuing:** `cargo test -p seeky-store --test startup`,
+  `cargo test -p seeky-engine --lib stamp_`, and
   `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:** The two slow steps are `high_df::refresh_active`
   inside `Store::open` (O(FTS vocabulary), ~1.5 s on the field store) and
@@ -279,9 +280,9 @@ Wave 1 folder.
 - [ ] S3.3 On `tauri::RunEvent::Exit`/`ExitRequested`, call the existing
   `Engine::shutdown` on a clone so a normal process exit also stamps. Keep
   the tray Exit path as is.
-- [ ] S3.4 Amend SPEC-0006-R18/§4.2 and the WP-8.2 recovery text; ADR-0095
-  records the idle-stamp rule. Add the upgrade/idempotence note: an old
-  `.clean-shutdown` file keeps its v2 format; no schema change.
+- [x] S3.4 Amend SPEC-0006 §5.5 and add R60 (the idle-stamp requirement and
+  its tests; ADR-0095 records the rule). Add the upgrade/idempotence note: an
+  old `.clean-shutdown` file keeps its v2 format; no schema change.
 
 **Acceptance:** after an idle stamp, a process that is killed (no
 `Store::shutdown`) reopens without `quick_check` and with `skipped=true`; a
@@ -432,3 +433,6 @@ stays green; `startup_fallback_shows_only_a_hidden_window` stays green.
   engine warm call, retired-instance cleanup, and five tests. Field-copy
   open 1.649 s → 174 ms (warm 3 ms with the memo); `cargo test -p seeky-store`
   and `cargo check -p seeky-engine` green; next S3.1.
+- 2026-12-11 — llm:deepseek-v4.1-flash-fast — S3.4: SPEC-0006 v0.20 adds R60
+  (idle clean-shutdown stamp, the verified quick_check skip, and its tests)
+  and amends §5.5 step 1; next commit S3.1–S3.3 code.
