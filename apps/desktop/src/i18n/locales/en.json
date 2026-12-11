@@ -941,5 +941,8 @@
   "search.tour.folder.body": "Add a folder with your documents. Seeky indexes it in the background and keeps it up to date as files change.",
   "search.tour.folder.existing": "You are already searching {count} folder(s). Add another, or start searching.",
   "search.tour.folder.action": "Add a folder",
-  "search.tour.folder.note": "You can add or remove folders at any time under Local Files."
+  "search.tour.folder.note": "You can add or remove folders at any time under Local Files.",
+  "startup.loading": "Starting Seeky…",
+  "startup.failed": "Seeky could not open the search index.",
+  "startup.failedHint": "The details are in the local log. Close Seeky from the tray and try again; if it keeps failing, open the logs folder."
 }

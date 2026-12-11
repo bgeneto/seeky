@@ -9,15 +9,14 @@
 
 ## Current state
 
-- **Next:** S4.1 — add the `StartupGate`, the `await_engine_ready` command,
-  and the background engine open in the desktop shell.
-- **Work in progress:** None. S3.1–S3.4 are committed. The idle tick queues
-  `StampClean` only when both lanes are drained and no query/walk is active;
-  the writer writes the stamp only after a clean checkpoint. A normal Tauri
-  exit shuts the engine down through the run callback.
-- **Verify before continuing:** `cargo test -p seeky-store --test startup`,
-  `cargo test -p seeky-engine --lib stamp_`, `cargo check -p seeky-desktop`,
-  and `python tools/spec-tests/spec_tests.py --check`.
+- **Next:** S4.4 / S5.1 — queue the manual startup matrix and run the full
+  hardware-free suite, then finish the report and changelog.
+- **Work in progress:** None. S4.1–S4.3 are committed: the shell gates the app
+  on `await_engine_ready`, the window paints the localized splash, the SPEC-0014
+  v0.35 amendment adds R125, and the frontend/Rust tests are green.
+- **Verify before continuing:** `cargo test -p seeky-desktop --lib`,
+  `cargo test -p seeky-store --test startup`, `npm run test:unit`,
+  `npm run build`, and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:** The two slow steps are `high_df::refresh_active`
   inside `Store::open` (O(FTS vocabulary), ~1.5 s on the field store) and
   `PRAGMA quick_check(1)` after an unclean termination (O(database pages),
@@ -295,18 +294,18 @@ the stamp.
 
 ### Wave 4 — First paint before the engine is ready
 
-- [ ] S4.1 Add `StartupGate`, the `await_engine_ready` command, and the
-  `startup.enter`/`startup.ready`/`startup.failed` info events. Move the
+- [x] S4.1 Add `StartupGate`, the `await_engine_ready` command, and the
+  `setup.engine_open`/`setup.engine_ready` info events. Move the
   engine/provisioning open into the gate thread; keep the Tauri plugins,
   tray, shortcut, session registry, and file icons on the setup thread.
   Move post-show model activation to the engine-ready path.
-- [ ] S4.2 Frontend: add `awaitEngineReady` to `src/api/desktop.ts`, a pure
+- [x] S4.2 Frontend: add `awaitEngineReady` to `src/api/desktop.ts`, a pure
   startup view model, and the localized splash/error surface (en + pt).
   Render the splash before `show`; mount `<App>` only after the command
   resolves.
-- [ ] S4.3 Amend SPEC-0014 §4.5 and R13, add the new §3 requirement and
-  tests; ADR-0095 records that the gate is additive and `--autostart` still
-  wins. Update `api_surface_matches_the_command_inventory`.
+- [x] S4.3 Amend SPEC-0014 §4.5 and R13, add R125 and its tests; ADR-0095
+  records that the gate is additive and `--autostart` still wins. Updated
+  `api_surface_matches_the_command_inventory`.
 - [ ] S4.4 Manual startup matrix: normal launch, `--autostart`,
   engine-open failure (a temporary test seam, never shipped), and a slow
   gate; queue the maintainer check.
@@ -442,3 +441,8 @@ stays green; `startup_fallback_shows_only_a_hidden_window` stays green.
   kill and skips quick_check; a write after the stamp still triggers it.
   `cargo test -p seeky-store --test startup` and the scheduler stamp tests
   green; next S4.1.
+- 2026-12-11 — llm:deepseek-v4.1-flash-fast — S4.1–S4.3: the async engine
+  open/gate/`await_engine_ready`, the localized splash and error surface,
+  the typed API and inventory test, and SPEC-0014 v0.35 R125. The desktop
+  lib tests, the six startup tests, 618 frontend tests, and the production
+  frontend build pass; next S4.4/S5.1.

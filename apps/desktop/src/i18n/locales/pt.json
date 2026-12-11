@@ -941,5 +941,8 @@
   "search.tour.folder.body": "Adicione uma pasta com seus documentos. O Seeky a indexa em segundo plano e a mantém atualizada quando os arquivos mudam.",
   "search.tour.folder.existing": "Você já busca em {count} pasta(s). Adicione outra ou comece a buscar.",
   "search.tour.folder.action": "Adicionar pasta",
-  "search.tour.folder.note": "Você pode adicionar ou remover pastas quando quiser, em Arquivos locais."
+  "search.tour.folder.note": "Você pode adicionar ou remover pastas quando quiser, em Arquivos locais.",
+  "startup.loading": "A iniciar o Seeky…",
+  "startup.failed": "O Seeky não conseguiu abrir o índice de pesquisa.",
+  "startup.failedHint": "Os detalhes estão no registro local. Feche o Seeky pela bandeja e tente de novo; se continuar falhando, abra a pasta de registros."
 }

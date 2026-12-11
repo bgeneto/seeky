@@ -4377,3 +4377,40 @@ body.resizing {
     grid-template-columns: 1fr;
   }
 }
+
+/* ADR-0095: the first window paint is the startup surface; the engine opens
+   behind it and the application mounts when await_engine_ready resolves. */
+.startup-splash {
+  display: flex;
+  min-height: 100vh;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  padding: 32px;
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.startup-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--color-muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+.startup-error {
+  display: grid;
+  max-width: 460px;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.startup-error-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}

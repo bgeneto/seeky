@@ -125,6 +125,7 @@ const COMMAND_INVENTORY = new Set([
   "get_autostart",
   "set_autostart",
   "get_started_hidden",
+  "await_engine_ready",
 ]);
 
 const SEARCH_COMMANDS = ["start_search", "cancel_search", "get_capabilities"];
@@ -202,6 +203,7 @@ const METHOD_BY_COMMAND: Record<
   get_autostart: "getAutostart",
   set_autostart: "setAutostart",
   get_started_hidden: "getStartedHidden",
+  await_engine_ready: "awaitEngineReady",
 };
 
 const PURE_MODULES = [

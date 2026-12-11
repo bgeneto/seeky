@@ -158,6 +158,8 @@ export const COMMANDS = {
   getAutostart: "get_autostart",
   setAutostart: "set_autostart",
   getStartedHidden: "get_started_hidden",
+  // ADR-0095: resolves when the background engine open is ready.
+  awaitEngineReady: "await_engine_ready",
 } as const;
 
 /** The events the desktop subscribes to (SPEC-0014 §4.8.2). */
@@ -388,6 +390,11 @@ export interface SettingsApi {
   onShortcutFocusSearch?(listener: () => void): Promise<Unsubscribe>;
   /** SPEC-0014-R110: true when launched with `--autostart` (stay in tray). */
   getStartedHidden?(): Promise<boolean>;
+  /**
+   * ADR-0095: resolves when the shell finished opening the engine; rejects
+   * when the open failed. Safe to call before the engine is managed.
+   */
+  awaitEngineReady(): Promise<void>;
   /** R81: live byte-level progress on `provisioning-progress` (§4.16). */
   onPackProgress?(
     listener: (progress: ProvisioningProgress) => void,
@@ -557,6 +564,9 @@ function isNoticesDocument(value: unknown): value is ThirdPartyNotices {
 export function createDesktopApi(transport: DesktopTransport): DesktopApi {
   return {
     ...createIndexingApi(transport),
+    async awaitEngineReady() {
+      await transport.invoke<void>(COMMANDS.awaitEngineReady);
+    },
     async getStatus() {
       return transport.invoke<Status>(COMMANDS.getStatus);
     },
