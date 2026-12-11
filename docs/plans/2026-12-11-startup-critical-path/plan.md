@@ -9,13 +9,15 @@
 
 ## Current state
 
-- **Next:** S1.2 — add the two-size store-open baseline harness and the
-  report folder; the counters from S1.1 are the regression oracle.
-- **Work in progress:** None. S1.3 landed ADR-0095, the ADR index row, and
-  the ADR-0070 status note; S1.1 added the `high_df_scans`/`quick_checks`
-  seams and `crates/seeky-store/tests/startup.rs`.
+- **Next:** S2.1 — add the `store_meta` high-DF memo read/write and load it
+  in `Store::open`; change `high_df_scan_counter_counts_a_cold_open` to
+  assert zero scans at open.
+- **Work in progress:** None. S1.3 landed ADR-0095; S1.1 added the counter
+  seams and `tests/startup.rs`; S1.2 added the open-profile example, the
+  ignored two-size counter report, and the baseline report.
 - **Verify before continuing:** `cargo test -p seeky-store --test startup`
-  (both counter tests must pass).
+  and the baseline report's commands still produce the recorded baseline
+  numbers (the report is committed evidence, not a CI gate).
 - **Notes for the next agent:** The two slow steps are `high_df::refresh_active`
   inside `Store::open` (O(FTS vocabulary), ~1.5 s on the field store) and
   `PRAGMA quick_check(1)` after an unclean termination (O(database pages),
@@ -219,7 +221,7 @@ engine open must move out of its way instead.
   `TestHooks`, and a `store.open` debug event for `high_df` elapsed (hidden
   under the default filter). Add a `seed_high_df`/persisted-cache fixture
   helper for the tests.
-- [ ] S1.2 Add the baseline harness: a `seeky-store` integration test that
+- [x] S1.2 Add the baseline harness: a `seeky-store` integration test that
   builds two synthetic stores (small and large vocabulary) and records open
   phases in a report; plus a `docs/benchmarks/results/2026-12-11-startup-critical-path/`
   folder with the field-store measurements in the plan (no personal paths).
@@ -418,3 +420,7 @@ stays green; `startup_fallback_shows_only_a_hidden_window` stays green.
 - 2026-12-11 — llm:deepseek-v4.1-flash-fast — S1.1: `high_df_scans` and
   `quick_checks` test seams, the `store.high_df` debug phase, and the two
   counter tests (`crates/seeky-store/tests/startup.rs`); next S1.2.
+- 2026-12-11 — llm:deepseek-v4.1-flash-fast — S1.2: the `open_profile`
+  example, the ignored two-size counter report, and the baseline report
+  under `docs/benchmarks/results/2026-12-11-startup-critical-path/`; next
+  S2.1.
