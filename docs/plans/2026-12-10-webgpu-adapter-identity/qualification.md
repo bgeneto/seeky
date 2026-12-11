@@ -17,6 +17,8 @@ records are in [`qualification-evidence.md`](qualification-evidence.md).
 | Pack payload | 42,703,550 bytes across seven files |
 | Installed app assets | `%APPDATA%\ai.seeky.desktop\assets\execution-provider\ep\webgpu\0.6.0-seeky.2-windows-x64\0.6.0-seeky.2\` |
 | Legacy upgrade test | `webgpu_upgrade_activates_while_windows_holds_the_old_plugin` passed with the old DLL held open |
+| Installer download | 11,265,148 bytes (`Seeky_0.7.5_GPU-picker-fixed_x64-setup.exe`) |
+| Installed app directory | 41,069,325 bytes (`%LOCALAPPDATA%\Seeky`, excluding the `%APPDATA%` asset cache) |
 
 The plugin capability revision is `SeekyD3D12AdapterLuid=2`, and the
 plugin reads the stored ORT option
@@ -65,13 +67,14 @@ one-test runs above are the explicit evidence. The six tests are
 
 Parity results: the reranker reports `max_logit_diff=0.000006` against a
 `< 0.05` threshold; the embedder reports minimum cosine `1.000000000`
-against the 0.99 tolerance; the OCR engine loads on WebGPU and its role is
-parity-gated before the selected-adapter speed test may report a measured
-`webgpu` OCR component. The OCR test itself is a load test, not a
-text-output comparison; the speed test's `webgpu` OCR component with
-`ocr_lines: 24` is the parity-gated measurement. The selected-adapter
-speed test measured all three components on both GPUs, so parity-on-load
-did not fall back for any of them:
+against the 0.99 tolerance. OCR **text** parity is not implemented by the
+current OCR loader (`runtime.rs` records the load and hash verification,
+not a CPU/WebGPU text comparison), so this plan does not claim it; the
+`webgpu_ocr_engine_loads_on_webgpu` test is a load test, and the speed
+test's OCR `webgpu` component is a load/probe measurement. Text-component
+parity (embedder and reranker) is qualified. The selected-adapter speed
+test measured all three components on both GPUs; the text components did
+not fall back:
 
 | Component | RTX 3090 CPU / WebGPU | Intel CPU / WebGPU |
 |---|---|---|
@@ -100,9 +103,20 @@ for the unchanged inference path: R46 1.6455x with 95% CI [1.5397, 1.7071]
 (ADR-0057 floor 1.5), S5 1.21 (95% CI 1.20-1.23), R6 2.63 s
 semantic-capable, peak RSS 0.92 GB, peak VRAM 3,770 MiB. The
 `0.6.0-seeky.2` delta is the D3D12 LUID request/verification and the
-capability revision; it adds no inference work, model, precision, or
-calibration change. Plan Decision D4 records this mapping; a full gate
-rerun on the new pack remains available before release.
+capability revision; it adds no inference, model, precision or calibration
+work when no explicit choice is saved. The new pack's startup suite
+measured 4.8-6.6 s semantic-capable with `os_cache: uncontrolled` and
+`quiet_window.verified = false`, so those runs are not a valid R6 gate; a
+quiet-window R6 rerun is queued. Plan Decision D5 records the S4.1
+qualification scope; a full gate rerun remains available before
+publication.
+
+The reorder/loss and CPU-fallback requirements are covered by the
+hardware-free unit tests (`gpu_preference_resolves_after_inventory_reorder`,
+`unavailable_explicit_gpu_uses_cpu_without_trying_another_adapter`); a
+physical disable/removal on the host is queued as a manual check. The
+Intel run confirms that a non-optimal selected adapter is still bound and
+served correctly, without silently switching devices.
 
 ## Upgrade and rollback
 
@@ -114,20 +128,23 @@ usable, and the provisioner never deletes a DLL the process holds open.
 
 ## Remaining manual checks
 
-The theme x locale visual check of the picker and restart alert is in
-[`../../maintainer-queue.md`](../../maintainer-queue.md). Publication of
-the qualified pack and the 0.7.5 installer is a maintainer release
-action (AGENTS.md §4.5); the assets and manifest are prepared. The
-maintainer queue row for this is proposed in the PR description, not
-edited in this branch.
+The theme x locale visual check of the picker and restart alert is in the
+maintainer queue. The quiet-window R6 rerun on `0.6.0-seeky.2`, the OCR
+text-parity follow-up, the host reorder/removal/CPU-fallback check, and
+publication of the qualified pack and the 0.7.5 installer are proposed in
+the PR description for the maintainer queue (AGENTS.md §4.5); they are
+not edited on this branch.
 
 ## Limitations
 
 - One native host (Intel + RTX 3090) provided the physical device
   evidence; no second Windows host was available.
 - The T2 resource/search/startup runs are exploratory, not
-  budget-eligible (`quiet_window.verified = false`).
+  budget-eligible (`quiet_window.verified = false`); R6 is retained from
+  U4 for the unchanged automatic path and needs a quiet-window rerun.
 - VRAM was not sampled on the new pack; the U4 VRAM figure is retained
   for the unchanged inference path.
+- OCR text parity is not implemented by the current OCR loader; the plan
+  claims only embedder/reranker parity.
 - The public release has not been published; the draft asset was
   verified by the publisher.

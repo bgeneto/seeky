@@ -13,7 +13,7 @@ Each command ran in a fresh process against the installed corrected pack
 selects the adapter while the engine resolves and verifies the private
 identity.
 
-`T:\Temp\opencode\s41-nvidia.log` (excerpt):
+`<temp>/s41-nvidia.log` (excerpt):
 
 ```text
 confirmed WebGPU adapter: NVIDIA GeForce RTX 3090
@@ -21,7 +21,7 @@ selected adapter speed test on NVIDIA GeForce RTX 3090: {"winner":"web_gpu","wei
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 35.46s
 ```
 
-`T:\Temp\opencode\s41-intel.log` (excerpt):
+`<temp>/s41-intel.log` (excerpt):
 
 ```text
 confirmed WebGPU adapter: Intel(R) Graphics
@@ -34,7 +34,7 @@ component medians and verdicts used in the qualification table.
 
 ## Parity suite
 
-`T:\Temp\opencode\s41-parity.log` (excerpt):
+`<temp>/s41-parity.log` (excerpt):
 
 ```text
 skipped: explicit GPU name or WebGPU test assets are missing
@@ -53,10 +53,11 @@ The explicit-adapter test is skipped in this six-test run because
 `SEEKY_TEST_WEBGPU_GPU_NAME` was not set; it reports `ok` as a no-op. The
 two one-test runs above are the explicit selection evidence. The reranker
 uses `max_logit_diff < 0.05` (observed 0.000006); the embedder uses the
-0.99 min-cosine threshold (observed 1.0). The OCR row is a load/parity
-gate, not a text-output comparison; the selected-adapter speed test's
-`webgpu` OCR component with `ocr_lines: 24` is the parity-gated OCR
-measurement.
+0.99 min-cosine threshold (observed 1.0). OCR text parity is **not**
+implemented by the current OCR loader (`runtime.rs` records the load and
+hash verification only); the OCR test is a load test and the speed-test
+OCR component is a load/probe measurement, not a CPU/WebGPU text
+comparison. Only the text components' parity is claimed.
 
 ## Installed-app provider records
 
@@ -64,9 +65,12 @@ The installed app's `%APPDATA%\ai.seeky.desktop\cache\providers\measurements.jso
 contains adapter-scoped records (`windows-x86_64/adapter/v2/…`) for both
 GPUs. The records below are the ones used in the qualification table; the
 small `3-5 items/s` rows are the speed test's indexing probes, while the
-`111-630 items/s` rows are the bulk measurements. The settings store has
-`providers.webgpu_adapter = 701dbe8e…` (masked; the value is the private
-hash, not a device name).
+`111-630 items/s` rows are the bulk measurements. The query records are
+single-sample medians from a one-repetition probe, so their `p50` and
+`p95` are the same value; the search run below provides the distribution.
+The settings store has `providers.webgpu_adapter = 701dbe8e…` (truncated;
+the value is the private hash, not a device name, and the full value is not
+reproduced).
 
 | Adapter fingerprint | Provider | Workload | Driver | Metric | Unix time |
 |---|---|---|---|---|---|
@@ -89,14 +93,15 @@ hash, not a device name).
 
 The driver versions identify the Intel (`32.0.101.9175`) and NVIDIA
 (`32.0.16.1088`) adapters independently of the names in the speed-test
-logs. The maintainer's native Settings screenshot showed the pending
-restart alert while the previous device was in use; the adapter-scoped
-records for both devices are the post-restart evidence.
+logs. The adapter-scoped records for both devices are the post-restart
+evidence. The maintainer's native Settings screenshot showed the pending
+restart alert while the previous device was in use; the screenshot is a
+session observation and the visual check remains queued.
 
 ## Indexing and resource runs
 
-`T:\Temp\opencode\s41-bench-cpu\results.json` and
-`T:\Temp\opencode\s41-bench-webgpu\results.json`, `sdc-smoke`, T2,
+`<temp>/s41-bench-cpu/results.json` and
+`<temp>/s41-bench-webgpu/results.json`, `sdc-smoke`, T2,
 one bulk sample, corrected pack installed (exploratory:
 `qualifies_for_budget = false`):
 
@@ -105,10 +110,14 @@ one bulk sample, corrected pack installed (exploratory:
 | CPU | 28.12 | 30.58 | 1,604,960,256 B | 63,254,528 B |
 | WebGPU (RTX 3090) | 44.93 | 48.88 | 1,125,474,304 B | 217,083,904 B |
 
-`T:\Temp\opencode\s41-bench-webgpu-search\results.json`, `sdc-smoke`,
-warm-idle search, 60 queries x 3 repetitions: p50 29.81 ms, p95 32.07 ms,
-p99 33.08 ms (CI95 p95 31.65-32.86 ms). Startup: instant-capable 1.48 s,
-semantic-capable 6.62 s (OS cache uncontrolled; not the R6 gate).
+`<temp>/s41-bench-webgpu-search/results.json`, `sdc-smoke`,
+warm-idle search, 20 queries x 3 repetitions (60 executions): p50 29.81 ms,
+p95 32.07 ms, p99 33.08 ms (CI95 p95 31.65-32.86 ms). Startup runs:
+instant-capable 0.7-1.5 s; semantic-capable 4.8-6.6 s with
+`os_cache: uncontrolled` and `quiet_window.verified = false` (the OpenCode
+node/cargo processes were present). These startup runs are not the R6
+gate; the U4 2.63 s warm-cache figure is retained for the unchanged
+automatic path, and a quiet-window rerun is queued.
 
 ## Retained U4 gate
 
@@ -125,7 +134,10 @@ The locked R46/S5/R6/VRAM gate for the unchanged inference path is
 
 The `0.6.0-seeky.2` delta is the D3D12 LUID request/verification and the
 capability revision; it adds no inference work, model, precision, or
-calibration change. The new pack's own qualification above confirms the
-selected device, parity-on-load, and the T2 indexing/RSS behavior. This
-mapping is recorded as plan Decision D4; publication and a full gate
-rerun remain maintainer actions.
+calibration change when no explicit choice is saved. The new pack's own
+qualification above confirms the selected device, text-component parity,
+and the T2 indexing/RSS behavior. The OCR text-parity gap predates the
+pack and is queued separately; the R6 startup gate needs a quiet-window
+rerun. This mapping is recorded as plan Decision D4 and the qualification
+scope as D5; publication and the queued gate reruns remain maintainer
+actions.

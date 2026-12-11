@@ -2,7 +2,7 @@
 
 These amendments follow ADR-0093 and cover the Windows x64 picker. They
 were accepted and implemented with the 0.7.5 release candidate; this file
-is kept as the review record. The cross-platform extension is ADR-0094.
+is kept as the review record. A cross-platform extension is a separate plan.
 Existing provider choices, assets, settings, model variants and index
 formats remain compatible.
 
