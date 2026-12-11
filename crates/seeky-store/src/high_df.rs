@@ -16,6 +16,7 @@
 use crate::Result;
 use rusqlite::{Connection, params};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 /// Below this many passages pruning is disabled: a tiny or smoke corpus has no
@@ -40,6 +41,8 @@ pub(crate) struct HighDfCache {
     entries: Arc<RwLock<HashMap<i64, Arc<HighDfTerms>>>>,
     df_ratio: f64,
     min_passages: u64,
+    /// Counts actual `fts5vocab` walks (test seam, `None` in production).
+    scans: Option<Arc<AtomicU64>>,
 }
 
 impl HighDfCache {
@@ -52,7 +55,14 @@ impl HighDfCache {
             entries: Arc::new(RwLock::new(HashMap::new())),
             df_ratio,
             min_passages,
+            scans: None,
         }
+    }
+
+    /// Count real `fts5vocab` walks through `scans` (test seam).
+    pub(crate) fn with_scan_counter(mut self, scans: Option<Arc<AtomicU64>>) -> Self {
+        self.scans = scans;
+        self
     }
 
     /// Whether the configured ratio admits pruning at all.
@@ -118,6 +128,9 @@ impl HighDfCache {
             }
         }
         let threshold = threshold_for(units, self.df_ratio);
+        if let Some(scans) = &self.scans {
+            scans.fetch_add(1, Ordering::Relaxed);
+        }
         let terms = high_df_terms(connection, instance_id, threshold)?;
         let count = terms.len();
         if let Ok(mut entries) = self.entries.write() {

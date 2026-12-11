@@ -383,6 +383,14 @@ pub struct TestHooks {
     /// a test can prove the bounded vacuum is not redundant (SPEC-0007-R54).
     /// Test seam only.
     pub vacuum_statements: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Counts `fts5vocab` high-DF scans the writer performs. A startup test
+    /// asserts that a valid persisted memo needs zero scans.
+    /// Test seam only.
+    pub high_df_scans: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Counts full `PRAGMA quick_check(1)` runs at open. A startup test
+    /// asserts that a valid idle clean-shutdown stamp skips the scan.
+    /// Test seam only.
+    pub quick_checks: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 
 /// The published generation snapshot of every channel.
@@ -652,6 +660,9 @@ impl Store {
         if existed {
             let step = std::time::Instant::now();
             if !clean_shutdown {
+                if let Some(quick_checks) = &hooks.quick_checks {
+                    quick_checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 quick_check(&connection)?;
             }
             tracing::info!(
@@ -819,7 +830,9 @@ impl Store {
             hooks
                 .high_df_min_passages
                 .unwrap_or(high_df::MIN_PASSAGES_FOR_PRUNING),
-        );
+        )
+        .with_scan_counter(hooks.high_df_scans.clone());
+        let high_df_started = std::time::Instant::now();
         if let Err(error) = high_df.refresh_active(&connection) {
             tracing::debug!(
                 target: "seeky::store",
@@ -827,6 +840,14 @@ impl Store {
                 "high-DF term cache could not be warmed at open"
             );
         }
+        // Hidden under the default `warn,seeky=info` filter; enable with
+        // `SEEKY_LOG=seeky=debug` when investigating a slow open.
+        tracing::debug!(
+            target: "seeky::startup",
+            step = "store.high_df",
+            elapsed_ms = high_df_started.elapsed().as_millis() as u64,
+            "high-DF cache built at open"
+        );
         let mut published = reader::build_snapshots(&connection)?;
         published.commit_seq = ChangeSeq(commit_seq);
         tracing::info!(

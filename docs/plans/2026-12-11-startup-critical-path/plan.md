@@ -9,13 +9,13 @@
 
 ## Current state
 
-- **Next:** S1.1 — add the `high_df_scans` and `quick_checks` test seams and
-  the `store.open` `high_df` debug phase, with the failing counter tests.
+- **Next:** S1.2 — add the two-size store-open baseline harness and the
+  report folder; the counters from S1.1 are the regression oracle.
 - **Work in progress:** None. S1.3 landed ADR-0095, the ADR index row, and
-  the ADR-0070 status note.
-- **Verify before continuing:** `cargo test -p seeky-store high_df`,
-  `cargo test -p seeky-store clean_shutdown`, and
-  `cargo test -p seeky-desktop startup`.
+  the ADR-0070 status note; S1.1 added the `high_df_scans`/`quick_checks`
+  seams and `crates/seeky-store/tests/startup.rs`.
+- **Verify before continuing:** `cargo test -p seeky-store --test startup`
+  (both counter tests must pass).
 - **Notes for the next agent:** The two slow steps are `high_df::refresh_active`
   inside `Store::open` (O(FTS vocabulary), ~1.5 s on the field store) and
   `PRAGMA quick_check(1)` after an unclean termination (O(database pages),
@@ -214,7 +214,7 @@ engine open must move out of its way instead.
 
 ### Wave 1 — Measure the open path and lock the budget
 
-- [ ] S1.1 Add store test seams that count the two O(size) operations:
+- [x] S1.1 Add store test seams that count the two O(size) operations:
   `high_df_scans: Arc<AtomicU64>` and `quick_checks: Arc<AtomicU64>` in
   `TestHooks`, and a `store.open` debug event for `high_df` elapsed (hidden
   under the default filter). Add a `seed_high_df`/persisted-cache fixture
@@ -415,3 +415,6 @@ stays green; `startup_fallback_shows_only_a_hidden_window` stays green.
   evidence and the store-level reproduction; no product code changed.
 - 2026-12-11 — llm:deepseek-v4.1-flash-fast — plan approved, ownership
   taken, ADR-0095 accepted (S1.3); next S1.1.
+- 2026-12-11 — llm:deepseek-v4.1-flash-fast — S1.1: `high_df_scans` and
+  `quick_checks` test seams, the `store.high_df` debug phase, and the two
+  counter tests (`crates/seeky-store/tests/startup.rs`); next S1.2.
