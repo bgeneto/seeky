@@ -466,3 +466,6 @@ stays green; `startup_fallback_shows_only_a_hidden_window` stays green.
   open during `--autostart` shows the window with the localized failure
   instead of leaving it hidden in the tray (R125); the manual matrix row
   covers that combination.
+- 2026-12-11 — llm:deepseek-v4.1-flash-fast — S5.3 follow-up: the specs
+  index (`docs/specs/README.md`) now records SPEC-0006 v0.20 and SPEC-0014
+  v0.35.
