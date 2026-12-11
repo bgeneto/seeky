@@ -22,8 +22,12 @@ use std::time::{Duration, Instant};
 
 /// Wait for a condition the scheduler reaches asynchronously. Yields between
 /// checks instead of sleeping; fails after a generous deadline.
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(10);
+fn wait_until(condition: impl FnMut() -> bool) -> bool {
+    wait_until_timeout(Duration::from_secs(10), condition)
+}
+
+fn wait_until_timeout(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if condition() {
             return true;
@@ -693,7 +697,9 @@ fn shutdown_finishes_or_requeues_within_budget() -> common::TestResult {
     let _ = reopened
         .index_control()
         .wait_for_reconcile(Duration::from_secs(60));
-    let converged = wait_until(|| {
+    // Replaying hundreds of files includes per-file writes on the CI runner.
+    // The shutdown budget above is independent of this fixture's drain time.
+    let converged = wait_until_timeout(Duration::from_secs(60), || {
         let status = reopened.index_control().status();
         status
             .coverage

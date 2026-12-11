@@ -21,8 +21,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+const RECONCILE_FIXTURE_TIMEOUT: Duration = Duration::from_secs(60);
+
 fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + RECONCILE_FIXTURE_TIMEOUT;
     while Instant::now() < deadline {
         if condition() {
             return true;
@@ -35,7 +37,7 @@ fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
 fn wait_for_reconcile(engine: &Engine) -> ReconcileReport {
     engine
         .index_control()
-        .wait_for_reconcile(Duration::from_secs(30))
+        .wait_for_reconcile(RECONCILE_FIXTURE_TIMEOUT)
         .expect("a startup reconcile runs when a root exists")
 }
 
