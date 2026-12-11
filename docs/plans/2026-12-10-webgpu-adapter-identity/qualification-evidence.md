@@ -30,7 +30,11 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; fini
 ```
 
 The full one-line JSON is in the source logs; the excerpts keep the
-component medians and verdicts used in the qualification table.
+component medians and verdicts used in the qualification table. The local
+candidate installer is `<temp>/Seeky_0.7.5_GPU-picker-fixed_x64-setup.exe`
+(11,265,148 bytes); the installed app directory measurement is
+`%LOCALAPPDATA%\Seeky` (41,069,325 bytes, excluding the `%APPDATA%` asset
+cache).
 
 ## Parity suite
 
@@ -115,9 +119,12 @@ warm-idle search, 20 queries x 3 repetitions (60 executions): p50 29.81 ms,
 p95 32.07 ms, p99 33.08 ms (CI95 p95 31.65-32.86 ms). Startup runs:
 instant-capable 0.7-1.5 s; semantic-capable 4.8-6.6 s with
 `os_cache: uncontrolled` and `quiet_window.verified = false` (the OpenCode
-node/cargo processes were present). These startup runs are not the R6
-gate; the U4 2.63 s warm-cache figure is retained for the unchanged
-automatic path, and a quiet-window rerun is queued.
+node/cargo processes were present). Observed in `<temp>/s41-startup-1`
+(5.06 s), `<temp>/s41-startup-2` (5.27 s), `<temp>/s41-bench-webgpu-search`
+(6.62 s) and `<temp>/s41-startup-quiet` (4.82 s; the quiet window still
+reported cargo/node). These startup runs are not the R6 gate; the U4
+2.63 s warm-cache figure is retained for the unchanged automatic path, and
+a quiet-window rerun is queued.
 
 ## Retained U4 gate
 

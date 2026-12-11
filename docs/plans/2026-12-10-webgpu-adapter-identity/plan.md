@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** None. S4.1 is complete under Decision D5's adapter scope: selection/restart, text-component parity, query latency, indexing/RSS and pack/installer sizes are qualified. The quiet-window R6 rerun, OCR text parity, host reorder/removal/CPU-fallback and publication are queued maintainer checks; no code work waits on them.
+- **Next:** None. S4.1 is complete under Decision D5's adapter scope: selection/restart, text-component parity, query latency, indexing/RSS and pack/installer sizes are qualified. The quiet-window R6 rerun, host reorder/removal/CPU-fallback, theme/locale and publication are queued maintainer checks; OCR text parity is a separate product/code follow-up. No code work in this plan waits on the queued manual checks.
 - **Work in progress:** None. The shared changelog and maintainer-queue entries for this plan are proposed in the PR description, not edited on the branch.
 - **Verify before continuing:** `cargo test -p seeky-infer --lib webgpu_adapter`, `cargo test -p seeky-infer --features hw-tests --test webgpu_hw -- --nocapture` with the pack assets, and the [qualification evidence](qualification.md).
 - **Notes for the next agent:** The Windows picker depends on the LUID-binding pack capability. The stock 0.6.0 pack still supports Automatic. Do not describe this plan's picker as cross-platform; the Linux selector is a separate plan.
@@ -129,20 +129,21 @@ without a GPU key keep their existing Automatic behavior.
 ### Wave 4 — Qualification
 
 - [x] S4.0 Prepare the Windows pack and 0.7.5 candidate with a distinct asset ID, pinned hashes and an upgrade test for a loaded legacy Windows DLL. Build an installer for local testing.
-- [x] S4.1 Verify both physical selections and the settings restart flow on the dual-GPU workstation. Record text-component parity, query latency, indexing throughput, memory, pack and installer sizes. R6 is retained from U4 with a quiet-window rerun queued; OCR text parity and host reorder/removal/CPU-fallback are documented queued checks (Decision D5). The maintainer publishes the qualified pack. Evidence: [qualification](qualification.md), [raw evidence](qualification-evidence.md).
+- [x] S4.1 Verify both physical selections and the settings restart flow on the dual-GPU workstation. Record text-component parity, query latency, indexing throughput, memory, pack and installer sizes. R6 is retained from U4 with a quiet-window rerun queued; the host reorder/removal/CPU-fallback is unit-tested and queued as a manual check; OCR text parity is a separate product/code follow-up (Decision D5). The maintainer publishes the qualified pack. Evidence: [qualification](qualification.md), [raw evidence](qualification-evidence.md).
 
-**Candidate acceptance and tests** — The VS 2022 x64 build uses the pinned ORT source and both committed patches. The publisher verifies the hash of every staged file after upload to the asset draft. `test_adapter_selection_patch_applies_to_pinned_source`, `webgpu_pack_notice_names_dawn_dxc` and `webgpu_upgrade_activates_while_windows_holds_the_old_plugin` pass. The 0.7.5 installer embeds the new pack identity and builds with the pinned PDFium resource. The release performance and native Settings gates remain in S4.1.
+**Candidate acceptance and tests** — The VS 2022 x64 build uses the pinned ORT source and both committed patches. The publisher verifies the hash of every staged file after upload to the asset draft. `test_adapter_selection_patch_applies_to_pinned_source`, `webgpu_pack_notice_names_dawn_dxc` and `webgpu_upgrade_activates_while_windows_holds_the_old_plugin` pass. The 0.7.5 installer embeds the new pack identity and builds with the pinned PDFium resource. The release performance and native Settings gates are scoped by D5 and queued where noted.
 
-**Acceptance and tests** — The same Intel/NVIDIA host switches both
-directions with independent device confirmation. Reorder or loss
-preserves identity or uses CPU. Check both locales and themes. Record R42
-parity per component, batch-1 query p50/p95, indexing throughput, peak RSS
-and VRAM, and installed and download sizes in a benchmark report. Retain
-R46 and ADR-0057: at least 1.5× T2 CPU indexing throughput on the reference
-discrete GPU with a 95% confidence interval, S5 ≤ 1.5 with indexing active,
-and warm R6 ≤ 3 seconds. Verify Intel selection correctness and CPU
-fallback independently of Intel throughput. Verify package validation and
-the settings upgrade on an existing installation.
+**Acceptance and tests under D5** — The same Intel/NVIDIA host switches
+both directions with independent device confirmation and the restart flow;
+reorder or loss preserves identity or uses CPU (unit-tested; the physical
+removal check is queued). The selected-adapter speed test and the text
+components' parity are recorded, with batch-1 query p50/p95, indexing
+throughput, peak RSS and VRAM, pack and installer sizes. R46/S5/VRAM and
+R6 are retained from the committed U4 gate for the unchanged automatic
+path; a quiet-window R6 rerun is queued. OCR text parity is a separate
+product follow-up and is not claimed by this plan. Verify Intel selection
+correctness and the package validation/settings upgrade on an existing
+installation; the theme x locale visual check is queued.
 
 ## Affected files and modules
 
@@ -180,12 +181,12 @@ the same as accelerator refusal and keep CPU recovery and valid vectors.
 ## Maintainer queue
 
 The adapter feature is qualified under Decision D5. The queued maintainer
-checks are the quiet-window R6 rerun on `0.6.0-seeky.2`, the OCR text-parity
-follow-up, the host reorder/removal/CPU-fallback check, the theme x locale
-visual check, and publication of the pack and 0.7.5 installer. They are
-proposed in the PR description and listed in
-[`../maintainer-queue.md`](../maintainer-queue.md); no code work waits on
-them.
+checks are the quiet-window R6 rerun on `0.6.0-seeky.2`, the host
+reorder/removal/CPU-fallback check, the theme x locale visual check, and
+publication of the pack and 0.7.5 installer. OCR text parity is a separate
+product/code follow-up, not a manual check. They are proposed in the PR
+description and listed in [`../maintainer-queue.md`](../maintainer-queue.md);
+no code work in this plan waits on the manual checks.
 
 For the Wave 1 desktop check, confirm both detected models appear and that
 unresolved WebGPU roles display only the provider, in light and dark and in
@@ -203,5 +204,5 @@ test no longer names an adapter after a CPU-only run.
 - 2026-12-10 — The maintainer reproduced unexpected RTX 3090 activity with Intel selected in the local candidate. The option-prefix regression test failed on the candidate patch. Earlier tests verified the name and successful inference, so their physical-device conclusions are withdrawn.
 - 2026-12-10 - Rebuilt the corrected Windows pack and 0.7.5 installer. The clean-source patch check and the Windows legacy DLL upgrade test passed. The publisher verified all 35 files in the new draft, and both speed-test runs passed with independent GPU activity recorded in [development validation](development-validation.md).
 - 2026-12-11 - The maintainer handed the plan off from Codex and directed the cross-platform follow-up. DeepSeek resumed at S4.0 and committed the corrected 0.7.5 candidate, capability revision 2 and pack manifest; S4.1 was next.
-- 2026-12-11 - S4.1 qualified the Windows pack on the Intel + RTX 3090 host. Both native selections and the restart flow were confirmed by adapter-scoped speed-test records; the six-test hardware suite passed with the explicit-adapter test skipped, and the two separate one-test runs are the explicit evidence. Text-component parity passed; the OCR role is load/probe only. The candidate pack is 42,703,550 bytes; the installer download is 11,265,148 bytes and the installed app directory is 41,069,325 bytes; the exploratory T2 indexing run measured 1.598x WebGPU/CPU throughput and the search run p95 32.07 ms. Evidence: [qualification](qualification.md). R6 quiet-window rerun, OCR text parity, host reorder/removal/CPU fallback, the theme x locale visual check and publication remain maintainer-queued (Decision D5).
+- 2026-12-11 - S4.1 qualified the Windows pack on the Intel + RTX 3090 host. Both native selections and the restart flow were confirmed by adapter-scoped speed-test records; the six-test hardware suite passed with the explicit-adapter test skipped, and the two separate one-test runs are the explicit evidence. Text-component parity passed; the OCR role is load/probe only and OCR text parity is a separate product/code follow-up. The candidate pack is 42,703,550 bytes; the installer download is 11,265,148 bytes and the installed app directory is 41,069,325 bytes; the exploratory T2 indexing run measured 1.598x WebGPU/CPU throughput and the search run p95 32.07 ms. Evidence: [qualification](qualification.md). R6 quiet-window rerun, host reorder/removal/CPU fallback, the theme x locale visual check and publication remain maintainer-queued (Decision D5).
 - 2026-12-11 - Acceptance-review findings addressed: added the [raw evidence appendix](qualification-evidence.md), corrected the embedder/reranker parity attribution and the skipped explicit-test note, clarified that OCR is load/probe only and not text-parity, recorded the retained U4 gate in Decisions, added the search p95 and the rollback/upgrade note, corrected the 0.7.5 release-candidate status in README/user docs, moved CHANGELOG and maintainer-queue edits to the PR description, and added the capability-revision regression test. The 60 s fixture deadline in 57b8171a protects slow CI runners; the governed shutdown budget is unchanged.

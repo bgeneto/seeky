@@ -129,11 +129,11 @@ usable, and the provisioner never deletes a DLL the process holds open.
 ## Remaining manual checks
 
 The theme x locale visual check of the picker and restart alert is in the
-maintainer queue. The quiet-window R6 rerun on `0.6.0-seeky.2`, the OCR
-text-parity follow-up, the host reorder/removal/CPU-fallback check, and
-publication of the qualified pack and the 0.7.5 installer are proposed in
-the PR description for the maintainer queue (AGENTS.md §4.5); they are
-not edited on this branch.
+maintainer queue. The quiet-window R6 rerun on `0.6.0-seeky.2`, the host
+reorder/removal/CPU-fallback check, and publication of the qualified pack
+and the 0.7.5 installer are proposed in the PR description for the
+maintainer queue (AGENTS.md §4.5); they are not edited on this branch. OCR
+text parity is a separate product/code follow-up, not a manual check.
 
 ## Limitations
 
