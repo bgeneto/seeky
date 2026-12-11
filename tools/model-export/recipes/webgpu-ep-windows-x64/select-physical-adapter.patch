@@ -1,0 +1,277 @@
+diff --git a/onnxruntime/core/providers/webgpu/ep/factory.cc b/onnxruntime/core/providers/webgpu/ep/factory.cc
+index b90bc8c..e6a3e3d 100644
+--- a/onnxruntime/core/providers/webgpu/ep/factory.cc
++++ b/onnxruntime/core/providers/webgpu/ep/factory.cc
+@@ -10,7 +10,10 @@
+ #include "core/graph/constants.h"
+
+ #include <algorithm>
++#include <charconv>
+ #include <functional>
++#include <optional>
++#include <string_view>
+
+ #include "core/framework/execution_provider.h"
+ #include "core/framework/config_options.h"
+@@ -28,6 +31,31 @@ namespace ep {
+
+ using onnxruntime::ep::Api;
+
++namespace {
++
++constexpr const char* kSeekySelectEpAdapter = "WebGpuExecutionProvider.seekyUseEpAdapter";
++constexpr const char* kSeekyAdapterSelectionCapability = "SeekyD3D12AdapterLuid";
++
++std::optional<uint64_t> GetSelectableAdapterLuid(const OrtHardwareDevice* device) {
++#if defined(_WIN32) && defined(DAWN_ENABLE_D3D12) && !defined(USE_EXTERNAL_DAWN)
++  const auto* metadata = Api().ort.HardwareDevice_Metadata(device);
++  const auto* raw_luid = metadata ? Api().ort.GetKeyValue(metadata, "LUID") : nullptr;
++  if (raw_luid != nullptr) {
++    const std::string_view luid_string{raw_luid};
++    uint64_t luid = 0;
++    const auto result = std::from_chars(luid_string.data(), luid_string.data() + luid_string.size(), luid);
++    if (result.ec == std::errc{} && result.ptr == luid_string.data() + luid_string.size() && luid != 0) {
++      return luid;
++    }
++  }
++#else
++  ORT_UNUSED_PARAMETER(device);
++#endif
++  return std::nullopt;
++}
++
++}  // namespace
++
+ // Constructor
+ Factory::Factory(Config config)
+     : OrtEpFactory{},
+@@ -116,10 +144,15 @@ OrtStatus* ORT_API_CALL Factory::GetSupportedDevicesImpl(
+   for (size_t i = 0; i < num_devices && num_ep_devices < max_ep_devices; ++i) {
+     const OrtHardwareDevice& device = *devices[i];
+     if (Api().ort.HardwareDevice_Type(&device) == OrtHardwareDeviceType::OrtHardwareDeviceType_GPU) {
+-      // TODO: any metadata or options to add?
++      std::optional<Ort::KeyValuePairs> ep_metadata;
++      if (GetSelectableAdapterLuid(&device)) {
++        ep_metadata.emplace();
++        ep_metadata->Add(kSeekyAdapterSelectionCapability, "1");
++      }
++      const auto* metadata = ep_metadata ? static_cast<const OrtKeyValuePairs*>(*ep_metadata) : nullptr;
+       OrtEpDevice* ep_device = nullptr;
+       ORT_API_RETURN_IF_ERROR(Api().ep.CreateEpDevice(this_ptr,
+-                                                      &device, nullptr, nullptr,
++                                                      &device, metadata, nullptr,
+                                                       &ep_device));
+       ORT_API_RETURN_IF_ERROR(Api().ep.EpDevice_AddAllocatorInfo(ep_device, factory->default_memory_info_));
+       ORT_API_RETURN_IF_ERROR(Api().ep.EpDevice_AddAllocatorInfo(ep_device, factory->readonly_memory_info_));
+@@ -207,7 +240,17 @@ OrtStatus* ORT_API_CALL Factory::CreateEpImpl(
+         "a compile-only session (session.compile_only=1). Select a real GPU device to run inference.");
+   }
+
+-  auto webgpu_ep_factory = WebGpuProviderFactoryCreator::Create(config_options);
++  std::optional<uint64_t> adapter_luid;
++  if (config_options.GetConfigOrDefault(kSeekySelectEpAdapter, "0") == "1") {
++    adapter_luid = GetSelectableAdapterLuid(devices[0]);
++    if (compile_only || selected_virtual_device ||
++        Api().ort.HardwareDevice_Type(devices[0]) != OrtHardwareDeviceType::OrtHardwareDeviceType_GPU ||
++        !adapter_luid) {
++      return Api().ort.CreateStatus(ORT_INVALID_ARGUMENT, "The selected WebGPU device cannot be bound by LUID.");
++    }
++  }
++
++  auto webgpu_ep_factory = WebGpuProviderFactoryCreator::Create(config_options, adapter_luid);
+   auto webgpu_ep = webgpu_ep_factory->CreateProvider(*session_options, *logger);
+   static_cast<WebGpuExecutionProvider*>(webgpu_ep.get())->SetEpLogger(logger);
+   auto factory = static_cast<Factory*>(this_ptr);
+diff --git a/onnxruntime/core/providers/webgpu/webgpu_context.cc b/onnxruntime/core/providers/webgpu/webgpu_context.cc
+index abf57ba..1bd3295 100644
+--- a/onnxruntime/core/providers/webgpu/webgpu_context.cc
++++ b/onnxruntime/core/providers/webgpu/webgpu_context.cc
+@@ -17,9 +17,10 @@
+ #include <wrl/client.h>
+
+ #include "core/providers/webgpu/d3d12_external_data_loader.h"
+-#if !defined(USE_EXTERNAL_DAWN)
+-#include "dawn/native/D3D12Backend.h"
+ #endif
++
++#if defined(_WIN32) && defined(DAWN_ENABLE_D3D12) && !defined(USE_EXTERNAL_DAWN)
++#include "dawn/native/D3D12Backend.h"
+ #endif
+
+ #if defined(__GNUC__)
+@@ -63,7 +64,8 @@
+ namespace onnxruntime {
+ namespace webgpu {
+
+-#if defined(_WIN32) && defined(ENABLE_D3D12_FILE_LOADING)
++#if defined(_WIN32) && (defined(ENABLE_D3D12_FILE_LOADING) || \
++                       (defined(DAWN_ENABLE_D3D12) && !defined(USE_EXTERNAL_DAWN)))
+ namespace {
+
+ struct RequestAdapterOptionsLuid : wgpu::ChainedStruct {
+@@ -74,6 +76,12 @@ struct RequestAdapterOptionsLuid : wgpu::ChainedStruct {
+   LUID adapter_luid{};
+ };
+
++}  // namespace
++#endif
++
++#if defined(_WIN32) && defined(ENABLE_D3D12_FILE_LOADING)
++namespace {
++
+ common::Status SelectWeightLoadingD3D12Device(
+     wgpu::PowerPreference power_preference,
+     LUID& selected_adapter_luid,
+@@ -187,6 +195,15 @@ void ConfigureWeightLoadingAdapterOptions(
+ WebGpuContext::~WebGpuContext() = default;
+
+ void WebGpuContext::Initialize(const WebGpuContextConfig& config) {
++#if defined(_WIN32) && defined(DAWN_ENABLE_D3D12) && !defined(USE_EXTERNAL_DAWN)
++  ORT_ENFORCE(!config.adapter_luid ||
++                  (config.backend_type == static_cast<int>(wgpu::BackendType::D3D12) &&
++                   !config.adapter_index && config.device == nullptr && config.instance == nullptr &&
++                   !config.compile_only),
++              "Binding a WebGPU adapter by LUID requires an internally created D3D12 device.");
++#else
++  ORT_ENFORCE(!config.adapter_luid, "Binding a WebGPU adapter by LUID is unavailable in this build.");
++#endif
+   std::call_once(init_flag_, [this, config]() {
+     max_num_pending_dispatches_ = config.max_num_pending_dispatches;
+     enable_robustness_ = config.enable_robustness;
+@@ -230,13 +247,26 @@ void WebGpuContext::Initialize(const WebGpuContextConfig& config) {
+       req_adapter_options.nextInChain = &adapter_toggles_desc;
+ #endif
+
++#if defined(_WIN32) && (defined(ENABLE_D3D12_FILE_LOADING) || \
++                       (defined(DAWN_ENABLE_D3D12) && !defined(USE_EXTERNAL_DAWN)))
++      RequestAdapterOptionsLuid luid_options{};
++#endif
++#if defined(_WIN32) && defined(DAWN_ENABLE_D3D12) && !defined(USE_EXTERNAL_DAWN)
++      if (config.adapter_luid) {
++        luid_options.adapter_luid.LowPart = static_cast<DWORD>(*config.adapter_luid);
++        luid_options.adapter_luid.HighPart = static_cast<LONG>(*config.adapter_luid >> 32);
++        luid_options.nextInChain = req_adapter_options.nextInChain;
++        req_adapter_options.nextInChain = &luid_options;
++      }
++#endif
+ #if defined(_WIN32) && defined(ENABLE_D3D12_FILE_LOADING)
+       const auto* ordinary_adapter_options_chain =
+           req_adapter_options.nextInChain;
+-      RequestAdapterOptionsLuid luid_options{};
+-      ConfigureWeightLoadingAdapterOptions(
+-          config, weight_load_acceleration_mode_, req_adapter_options,
+-          luid_options, weight_loading_d3d12_device_);
++      if (!config.adapter_luid) {
++        ConfigureWeightLoadingAdapterOptions(
++            config, weight_load_acceleration_mode_, req_adapter_options,
++            luid_options, weight_loading_d3d12_device_);
++      }
+ #endif
+
+       wgpu::Adapter adapter;
+@@ -285,6 +315,7 @@ void WebGpuContext::Initialize(const WebGpuContextConfig& config) {
+         RequestAdapterResult adapter_result = request_adapter();
+ #if defined(_WIN32) && defined(ENABLE_D3D12_FILE_LOADING)
+         if (adapter_result.status != wgpu::RequestAdapterStatus::Success &&
++            !config.adapter_luid &&
+             weight_loading_d3d12_device_ &&
+             !IsWeightLoadAccelerationRequired(
+                 weight_load_acceleration_mode_)) {
+@@ -482,6 +513,19 @@ void WebGpuContext::Initialize(const WebGpuContextConfig& config) {
+       adapter_info_.nextInChain = &subgroup_matrix_configs_;
+     }
+     ORT_ENFORCE(Device().GetAdapterInfo(&adapter_info_) == wgpu::Status::Success);
++#if defined(_WIN32) && defined(DAWN_ENABLE_D3D12) && !defined(USE_EXTERNAL_DAWN)
++    if (config.adapter_luid) {
++      ORT_ENFORCE(adapter_info_.backendType == wgpu::BackendType::D3D12,
++                  "WebGPU returned an incompatible backend for the selected adapter.");
++      auto native_device = dawn::native::d3d12::GetD3D12Device(device_.Get());
++      ORT_ENFORCE(native_device, "WebGPU did not return a native device for the selected adapter.");
++      const LUID actual = native_device->GetAdapterLuid();
++      const uint64_t actual_luid =
++          (static_cast<uint64_t>(static_cast<uint32_t>(actual.HighPart)) << 32) | actual.LowPart;
++      ORT_ENFORCE(actual_luid == *config.adapter_luid, "WebGPU created a device on a different adapter.");
++      adapter_luid_ = actual_luid;
++    }
++#endif
+ #if defined(_WIN32) && defined(ENABLE_D3D12_FILE_LOADING)
+     // Use the backend selected by Dawn rather than the requested backend. The
+     // request can be Undefined when Dawn performs automatic adapter selection.
+@@ -528,6 +572,9 @@ void WebGpuContext::Initialize(const WebGpuContextConfig& config) {
+     }
+   });
+
++  ORT_ENFORCE(config.adapter_luid == adapter_luid_,
++              "A WebGPU context cannot be reused for a different physical adapter.");
++
+   if (max_num_pending_dispatches_ != config.max_num_pending_dispatches) {
+     LOGS_DEFAULT(WARNING)
+         << "WebGPU context is already initialized with "
+diff --git a/onnxruntime/core/providers/webgpu/webgpu_context.h b/onnxruntime/core/providers/webgpu/webgpu_context.h
+index 2b8bd33..c6225db 100644
+--- a/onnxruntime/core/providers/webgpu/webgpu_context.h
++++ b/onnxruntime/core/providers/webgpu/webgpu_context.h
+@@ -216,6 +216,7 @@ struct WebGpuContextConfig {
+   uint32_t max_storage_buffers_per_shader_stage{0};
+   WebGpuBufferCacheConfig buffer_cache_config{};
+   std::optional<uint32_t> adapter_index;
++  std::optional<uint64_t> adapter_luid;
+   int power_preference{static_cast<int>(WGPUPowerPreference_HighPerformance)};
+   int backend_type{
+ #ifdef _WIN32
+@@ -524,6 +525,7 @@ class WebGpuContext final {
+   bool validation_mode_explicitly_set_;
+   bool enable_robustness_ = false;
+   std::optional<uint32_t> adapter_index_;
++  std::optional<uint64_t> adapter_luid_;
+   int adapter_power_preference_ = static_cast<int>(WGPUPowerPreference_HighPerformance);
+   int adapter_backend_type_ = 0;
+
+diff --git a/onnxruntime/core/providers/webgpu/webgpu_provider_factory.cc b/onnxruntime/core/providers/webgpu/webgpu_provider_factory.cc
+index 75c3645..866dffd 100644
+--- a/onnxruntime/core/providers/webgpu/webgpu_provider_factory.cc
++++ b/onnxruntime/core/providers/webgpu/webgpu_provider_factory.cc
+@@ -530,7 +530,8 @@ WebGpuContextConfig ParseWebGpuContextConfig(
+ }  // namespace
+
+ static std::shared_ptr<IExecutionProviderFactory> CreateWebGpuProviderFactory(
+-    const ConfigOptions& config_options, const WebGpuExecutionProviderTestOptions& test_options) {
++    const ConfigOptions& config_options, const WebGpuExecutionProviderTestOptions& test_options,
++    std::optional<uint64_t> adapter_luid = std::nullopt) {
+   const auto weight_load_acceleration_mode =
+       ResolveWeightLoadAccelerationMode(config_options);
+
+@@ -542,6 +543,7 @@ static std::shared_ptr<IExecutionProviderFactory> CreateWebGpuProviderFactory(
+   // prepare WebGpuContextConfig
+   WebGpuContextConfig config =
+       ParseWebGpuContextConfig(config_options, weight_load_acceleration_mode);
++  config.adapter_luid = adapter_luid;
+   config.test_only_max_storage_buffer_binding_size = test_options.max_storage_buffer_binding_size;
+
+   // Load the Dawn library and create the WebGPU instance.
+@@ -551,8 +553,9 @@ static std::shared_ptr<IExecutionProviderFactory> CreateWebGpuProviderFactory(
+   return std::make_shared<WebGpuProviderFactory>(config.context_id, context, std::move(webgpu_ep_config));
+ }
+
+-std::shared_ptr<IExecutionProviderFactory> WebGpuProviderFactoryCreator::Create(const ConfigOptions& config_options) {
+-  return CreateWebGpuProviderFactory(config_options, {});
++std::shared_ptr<IExecutionProviderFactory> WebGpuProviderFactoryCreator::Create(
++    const ConfigOptions& config_options, std::optional<uint64_t> adapter_luid) {
++  return CreateWebGpuProviderFactory(config_options, {}, adapter_luid);
+ }
+
+ std::shared_ptr<IExecutionProviderFactory> WebGpuProviderFactoryCreator::CreateForTesting(
+diff --git a/onnxruntime/core/providers/webgpu/webgpu_provider_factory_creator.h b/onnxruntime/core/providers/webgpu/webgpu_provider_factory_creator.h
+index 49b027f..103de3f 100644
+--- a/onnxruntime/core/providers/webgpu/webgpu_provider_factory_creator.h
++++ b/onnxruntime/core/providers/webgpu/webgpu_provider_factory_creator.h
+@@ -24,7 +24,8 @@ struct WebGpuExecutionProviderTestOptions {
+ };
+
+ struct WebGpuProviderFactoryCreator {
+-  static std::shared_ptr<IExecutionProviderFactory> Create(const ConfigOptions& config_options);
++  static std::shared_ptr<IExecutionProviderFactory> Create(
++      const ConfigOptions& config_options, std::optional<uint64_t> adapter_luid = std::nullopt);
+   static std::shared_ptr<IExecutionProviderFactory> CreateForTesting(
+       const ConfigOptions& config_options, const WebGpuExecutionProviderTestOptions& test_options);
+ };
