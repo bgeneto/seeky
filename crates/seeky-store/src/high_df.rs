@@ -365,8 +365,10 @@ fn prune_stale_memos(connection: &Connection, live: &HashSet<i64>) {
 
 fn prune_stale_memos_inner(connection: &Connection, live: &HashSet<i64>) -> Result<()> {
     let stale: Vec<String> = {
+        // GLOB keeps the underscore literal; LIKE would treat it as a
+        // wildcard and could match an unrelated key.
         let mut statement = connection
-            .prepare("SELECT key FROM store_meta WHERE key LIKE 'high_df_v1:%'")
+            .prepare("SELECT key FROM store_meta WHERE key GLOB 'high_df_v1:*'")
             .map_err(crate::error::sqlite_to_store_error)?;
         statement
             .query_map([], |row| row.get::<_, String>(0))

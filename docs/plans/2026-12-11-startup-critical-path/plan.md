@@ -459,3 +459,6 @@ stays green; `startup_fallback_shows_only_a_hidden_window` stays green.
   checkpoint sets `busy_timeout=0` for the one `wal_checkpoint(TRUNCATE)`
   and restores the writer timeout, so a search snapshot can never hold the
   writer for the 5 s timeout; the stamp is skipped and retried later.
+- 2026-12-11 — llm:deepseek-v4.1-flash-fast — S2.3 follow-up: the memo
+  cleanup uses `GLOB` for the `high_df_v1:*` prefix, so the underscore is
+  literal and an unrelated `store_meta` key can never be deleted.
