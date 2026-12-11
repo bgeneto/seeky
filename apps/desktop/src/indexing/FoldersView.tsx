@@ -317,7 +317,7 @@ export function FoldersView({
                   role="status"
                   aria-live="polite"
                 >
-                  <span className="spinner danger" aria-hidden="true" />
+                  <span className="spinner" aria-hidden="true" />
                   <span>{t("folders.root.action.removing")}</span>
                 </span>
               ) : (

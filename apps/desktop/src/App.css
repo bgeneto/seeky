@@ -2134,8 +2134,8 @@ body.resizing {
   bottom: 12px;
 }
 
-.spinner.danger {
-  border-top-color: var(--color-danger);
+.root-removing-status .spinner {
+  border-top-color: currentColor;
 }
 
 @keyframes spin {

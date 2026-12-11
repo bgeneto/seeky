@@ -152,7 +152,10 @@ describe("folder removal asks for confirmation", () => {
     const removingCard = cards[0];
     assert.ok(removingCard.classList.contains("removing"));
     assert.equal(removingCard.getAttribute("aria-busy"), "true");
-    assert.ok(removingCard.querySelector(".spinner"));
+    const spinner = removingCard.querySelector(".spinner");
+    assert.ok(spinner);
+    assert.equal(spinner.getAttribute("aria-hidden"), "true");
+    assert.equal(spinner.classList.contains("danger"), false);
     assert.match(
       removingCard.textContent ?? "",
       new RegExp(en["folders.root.action.removing"]),
