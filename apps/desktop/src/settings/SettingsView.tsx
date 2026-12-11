@@ -14,6 +14,7 @@ import { LOCALE_PREFERENCES } from "../i18n/locale.ts";
 import type { MessageKey } from "../i18n/messages.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import { Icon } from "../components/Icon.tsx";
 import { Switch } from "../components/Switch.tsx";
 import { MAX_SEARCH_LIMIT, MIN_SEARCH_LIMIT } from "../search/resultLimit.ts";
 import type { ThemePreference } from "../theme/theme.ts";
@@ -224,9 +225,10 @@ function GpuDevicePicker({
           {t("settings.gpuDevice.hint")}
         </div>
         {preferences.restart_required && (
-          <div className="setting-row-detail" role="status">
-            {t("settings.gpuDevice.restart")}
-          </div>
+          <p className="gpu-device-restart" role="alert">
+            <Icon name="alertCircle" />
+            <span>{t("settings.gpuDevice.restart")}</span>
+          </p>
         )}
         {preferences.active_name && (
           <div className="setting-row-detail">

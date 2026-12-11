@@ -176,6 +176,31 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
     assert.equal((picker as HTMLSelectElement).value, "22");
   });
 
+  test("pending_gpu_choice_shows_a_restart_alert", async () => {
+    const user = userEvent.setup();
+    await mountSettings("en", {
+      gpuDevices: {
+        choices: [
+          { token: "21", name: "Intel Graphics" },
+          { token: "22", name: "NVIDIA GeForce RTX 3090" },
+        ],
+        saved_token: null,
+        unavailable: false,
+        restart_required: false,
+        active_name: "Intel Graphics",
+      },
+    });
+    const picker = screen.getByRole("combobox", {
+      name: en["settings.gpuDevice.label"],
+    });
+    assert.equal(screen.queryByRole("alert"), null);
+    await user.selectOptions(picker, "22");
+    await settle();
+    const alert = screen.getByRole("alert");
+    assert.match(alert.textContent ?? "", /Quit and reopen Seeky/);
+    assert.ok(alert.querySelector("svg"), "the alert carries an icon");
+  });
+
   test("gpu_picker_can_reset_a_missing_preference", async () => {
     const user = userEvent.setup();
     const { savedGpuTokens } = await mountSettings("pt", {

@@ -2580,6 +2580,32 @@ body.resizing {
   line-height: 1.55;
 }
 
+/* A pending GPU choice only takes effect after a restart, so it is stated as
+   an alert: muted detail text is easy to miss, and the old GPU stays in use
+   until Seeky reopens. */
+.gpu-device-restart {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: fit-content;
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--color-danger);
+  border-radius: 8px;
+  background: var(--color-dangerBg);
+  color: var(--color-danger);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.gpu-device-restart svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin-top: 1px;
+}
+
 .setting-row + .setting-row,
 .diagnostics-error + .setting-row {
   border-top: 1px solid var(--color-border);
