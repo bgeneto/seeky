@@ -171,12 +171,14 @@ export type BenchmarkRoutingLine = {
   speedChip: BenchmarkComponentChip | null;
 };
 
-/** GPU adapter name tested by the speed test, when detected (SPEC-0014-R103). */
+/** Physical adapter name, when the benchmark measured WebGPU (SPEC-0014-R103). */
 export function benchmarkGpuLabel(
   report: ProviderBenchmarkReport | null,
 ): string | null {
-  if (!report?.gpu_device) return null;
-  return `${formatGpuLabel(report.gpu_device)} (GPU #${report.gpu_device.device_index})`;
+  if (!report?.gpu_device || !report.components.some((entry) => entry.webgpu)) {
+    return null;
+  }
+  return formatGpuLabel(report.gpu_device);
 }
 
 /**

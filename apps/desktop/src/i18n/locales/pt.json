@@ -784,7 +784,7 @@
   "settings.diagnostics.gpu.discrete": "Dedicada",
   "settings.diagnostics.gpu.integrated": "Integrada",
   "settings.diagnostics.gpu.defaultWebGpu": "Selecionada para WebGPU",
-  "settings.diagnostics.gpu.index": "GPU #{index}",
+  "settings.diagnostics.gpu.index": "Seeky nº {index}",
   "settings.paths.action.reveal": "Mostrar caminhos completos",
   "settings.paths.action.hide": "Ocultar caminhos completos",
   "errors.settings.diagnostics": "Não foi possível ler os diagnósticos dos provedores.",

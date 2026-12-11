@@ -192,8 +192,8 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
     assert.equal(fake.commands().includes("config_snapshot"), false);
 
     assert.ok(
-      screen.getByText(/GPU tested: NVIDIA GeForce RTX 3090 \(GPU #0\)/),
-      "tested GPU name and index must appear",
+      screen.getByText("GPU tested: NVIDIA GeForce RTX 3090"),
+      "the tested GPU appears by name",
     );
     assert.ok(
       screen.getByText("Query embedding: CPU"),
@@ -213,6 +213,37 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
     );
   });
 
+  // SPEC-0014-R103
+  test("speed_test_does_not_name_a_gpu_for_a_cpu_only_report", async () => {
+    const user = userEvent.setup();
+    await mountSettings("en", {
+      benchmarkReport: {
+        winner: "cpu",
+        weighted_speedup: 0,
+        elapsed_ms: 500,
+        gpu_device: RTX_3090,
+        components: [
+          {
+            component: "embedder",
+            weight: 1,
+            cpu: { median_ms: 50, samples: 5, capped: false },
+            webgpu: null,
+            speedup_ratio: null,
+            winner: "cpu",
+          },
+        ],
+      },
+    });
+    await user.click(
+      screen.getByRole("button", { name: en["settings.benchmark.action"] }),
+    );
+    await settle();
+    assert.ok(screen.getByText(en["settings.benchmark.result.cpuOnly"]));
+    assert.equal(screen.queryByText(/GPU tested/), null);
+    await user.click(screen.getByRole("button", { name: "View test results" }));
+    assert.equal(screen.queryByText(/GPU tested/), null);
+  });
+
   // SPEC-0014-R104
   test("advanced_diagnostics_renders_all_four_roles_and_multi_gpu_list", async () => {
     const user = userEvent.setup();
@@ -220,7 +251,10 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
       providerDiagnostics: {
         ...diagnostics([]),
         gpus: [RTX_3090, INTEL_IGPU],
-        routing: SAMPLE_ROUTING,
+        routing: SAMPLE_ROUTING.map((entry) => ({
+          ...entry,
+          gpu_device: null,
+        })),
       },
     });
 
@@ -248,13 +282,41 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
     assert.ok(within(panel).getByText("ppocrv6-tiny · fp32"));
 
     assert.ok(within(panel).getByText("Detected GPUs"));
-    assert.ok(within(panel).getByText("GPU #0"));
+    assert.ok(within(panel).getByText("Seeky #0"));
     assert.ok(within(panel).getByText("NVIDIA GeForce RTX 3090"));
     assert.ok(within(panel).getByText("Discrete"));
-    assert.ok(within(panel).getByText("Selected for WebGPU"));
-    assert.ok(within(panel).getByText("GPU #1"));
+    assert.equal(within(panel).queryByText("Selected for WebGPU"), null);
+    assert.ok(within(panel).getAllByText("WebGPU").length > 0);
+    assert.ok(within(panel).getByText("Seeky #1"));
     assert.ok(within(panel).getByText("Intel(R) UHD Graphics 770"));
     assert.ok(within(panel).getByText("Integrated"));
+  });
+
+  // SPEC-0014-R104
+  test("advanced_diagnostics_marks_the_adapter_reported_for_an_active_role", async () => {
+    const user = userEvent.setup();
+    await mountSettings("en", {
+      providerDiagnostics: {
+        ...diagnostics([]),
+        gpus: [RTX_3090, INTEL_IGPU],
+        routing: SAMPLE_ROUTING.map((entry) =>
+          entry.role === "indexing_embedding"
+            ? { ...entry, gpu_device: INTEL_IGPU }
+            : { ...entry, gpu_device: null },
+        ),
+      },
+    });
+    await user.click(
+      screen.getByRole("button", {
+        name: en["settings.navigation.diagnostics"],
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: en["settings.navigation.providers"] }),
+    );
+    const selected = screen.getByText("Selected for WebGPU").closest("li");
+    assert.ok(selected);
+    assert.ok(within(selected).getByText("Intel(R) UHD Graphics 770"));
   });
 
   // SPEC-0014-R104

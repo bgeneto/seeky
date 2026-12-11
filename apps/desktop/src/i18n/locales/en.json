@@ -784,7 +784,7 @@
   "settings.diagnostics.gpu.discrete": "Discrete",
   "settings.diagnostics.gpu.integrated": "Integrated",
   "settings.diagnostics.gpu.defaultWebGpu": "Selected for WebGPU",
-  "settings.diagnostics.gpu.index": "GPU #{index}",
+  "settings.diagnostics.gpu.index": "Seeky #{index}",
   "settings.paths.action.reveal": "Show full paths",
   "settings.paths.action.hide": "Hide full paths",
   "errors.settings.diagnostics": "Couldn’t read the provider diagnostics.",

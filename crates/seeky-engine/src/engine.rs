@@ -8066,13 +8066,13 @@ fn resolve_gpu_for_provider(
     provider: ProviderId,
     gpus: &[seeky_core::GpuInfo],
 ) -> Option<seeky_core::GpuInfo> {
-    if provider.kind != ProviderKind::WebGpu {
-        return None;
+    // Dawn's adapter indices cannot identify entries in the OS inventory.
+    match gpus {
+        [gpu] if provider.kind == ProviderKind::WebGpu && provider.device_index == 0 => {
+            Some(gpu.clone())
+        }
+        _ => None,
     }
-    gpus.iter()
-        .find(|gpu| gpu.device_index == provider.device_index)
-        .or_else(|| (provider.device_index == 0).then(|| gpus.first()).flatten())
-        .cloned()
 }
 
 fn attach_benchmark_context(
@@ -8080,12 +8080,10 @@ fn attach_benchmark_context(
     gpus: &[seeky_core::GpuInfo],
     routing: Vec<seeky_core::ComponentRoutingEntry>,
 ) {
-    // The OS inventory and the WebGPU runtime enumerate adapters independently.
-    // Attach a physical name only when there was a GPU measurement and the
-    // inventory has a single candidate.
-    report.gpu_device = match gpus {
-        [gpu] if report.components.iter().any(|entry| entry.webgpu.is_some()) => Some(gpu.clone()),
-        _ => None,
+    report.gpu_device = if report.components.iter().any(|entry| entry.webgpu.is_some()) {
+        resolve_gpu_for_provider(provider_id_for_kind(ProviderKind::WebGpu), gpus)
+    } else {
+        None
     };
     report.routing = routing;
 }
@@ -9449,8 +9447,8 @@ mod tests {
 
     // SPEC-0012-R62
     #[test]
-    fn component_routing_resolves_multi_gpu_device_for_webgpu_workloads() {
-        let gpus = vec![
+    fn component_routing_keeps_physical_gpu_unknown_when_multiple_are_detected() {
+        let gpus = [
             seeky_core::GpuInfo {
                 vendor: seeky_core::GpuVendor::Nvidia,
                 is_discrete: true,
@@ -9471,32 +9469,19 @@ mod tests {
             None,
             "CPU provider must never attach a GPU device"
         );
-        let gpu0 = resolve_gpu_for_provider(
-            ProviderId {
-                kind: ProviderKind::WebGpu,
-                supplier: EpSupplier::Native,
-                device_index: 0,
-            },
-            &gpus,
-        )
-        .expect("WebGPU device 0 must resolve");
-        assert_eq!(gpu0.device_name.as_deref(), Some("NVIDIA GeForce RTX 4090"));
-        assert!(gpu0.is_discrete);
-
-        let gpu1 = resolve_gpu_for_provider(
-            ProviderId {
-                kind: ProviderKind::WebGpu,
-                supplier: EpSupplier::Native,
-                device_index: 1,
-            },
-            &gpus,
-        )
-        .expect("WebGPU device 1 must resolve");
+        let default = provider_id_for_kind(ProviderKind::WebGpu);
+        let second = ProviderId {
+            device_index: 1,
+            ..default
+        };
+        assert_eq!(resolve_gpu_for_provider(default, &gpus), None);
+        assert_eq!(resolve_gpu_for_provider(second, &gpus), None);
+        assert_eq!(resolve_gpu_for_provider(default, &[]), None);
         assert_eq!(
-            gpu1.device_name.as_deref(),
-            Some("Intel(R) UHD Graphics 770")
+            resolve_gpu_for_provider(default, &gpus[..1]).as_ref(),
+            gpus.first()
         );
-        assert!(!gpu1.is_discrete);
+        assert_eq!(resolve_gpu_for_provider(second, &gpus[..1]), None);
     }
 
     // SPEC-0012-R62

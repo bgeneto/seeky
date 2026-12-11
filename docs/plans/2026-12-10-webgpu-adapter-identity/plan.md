@@ -1,6 +1,6 @@
 # Identify the physical WebGPU adapter
 
-- **Status:** approved
+- **Status:** in progress
 - **Owner:** unassigned
 - **Approved:** llm:gpt-6@revision-unavailable, 2026-12-10, ADR-0029
 - **Updated:** 2026-12-10
@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S1.1. Write the routing and benchmark regression tests before correcting the diagnostic projections.
+- **Next:** S2.1. Verify a supported, runtime-backed physical adapter selection mechanism on the dual-GPU host. Use the pinned-source findings below to rule out reusing any of the displayed inventory indices. Hardware validation is handed off to the maintainer.
 - **Work in progress:** None.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`.
+- **Verify before continuing:** `cargo test -p seeky-engine --lib component_routing` and, from `apps/desktop`, `node --import ./tests/support/setup.mjs --test tests/unit/settings-routing-diagnostics.test.ts`.
 - **Notes for the next agent:** ORT's WebGPU plugin EP device list and the physical Dawn adapter list serve different purposes. The plugin rejects attaching several ORT EP devices, and `adapterIndex` uses Dawn's enumeration.
 
 ## Context and goal
@@ -71,7 +71,7 @@ Pinned-source evidence:
 
 ### Wave 1 — Diagnostics
 
-- [ ] S1.1 Amend R62, R103 and R104 and correct GPU labels in engine routing and desktop diagnostics.
+- [x] S1.1 Amend R62, R103 and R104 and correct GPU labels in engine routing and desktop diagnostics.
 
 **Acceptance** — A CPU-only speed report omits the GPU tested line. On a
 two-adapter fixture WebGPU rows have a provider label, the detected names
@@ -84,6 +84,7 @@ gate.
 **Tests** — `component_routing_keeps_physical_gpu_unknown_when_multiple_are_detected`,
 `benchmark_report_includes_model_ids_gpu_device_and_routing`,
 `advanced_diagnostics_renders_all_four_roles_and_multi_gpu_list`,
+`advanced_diagnostics_marks_the_adapter_reported_for_an_active_role`,
 `speed_test_does_not_name_a_gpu_for_a_cpu_only_report`,
 `speed_test_uses_compact_result_and_opens_provider_details`,
 `npm run i18n:check`, and the hardware-free suite. Queue native theme,
@@ -128,7 +129,23 @@ the same as accelerator refusal and keep CPU recovery and valid vectors.
 
 - 2026-12-10 — Treat the DXGI enumeration as inventory. Keep the named preference gated on verified physical identity, since neither ORT device order nor a hardcoded Dawn index can identify a named GPU across restarts and device changes.
 
+## Maintainer queue
+
+Verify both adapters on the same Windows host using a runtime-backed
+selection method and an independent device identity check. The current
+pack's factory does not resolve an ORT hardware device to the Dawn adapter,
+and it does not expose Dawn enumeration on Windows. Compare an upstream
+adapter identity API with a supported external Dawn context, then record
+the option that can verify its identity and keep adapter-specific
+calibration. This evidence unlocks the selector design review.
+
+For the Wave 1 desktop check, confirm both detected models appear and that
+unresolved WebGPU roles display only the provider, in light and dark and in
+en and pt. The existing dual-GPU startup check also verifies that the speed
+test no longer names an adapter after a CPU-only run.
+
 ## Log
 
 - 2026-12-10 — Codex drafted the plan from source and the dual-GPU startup failure.
 - 2026-12-10 — Independent reviewer accepted Wave 1 and the Wave 2 evidence and design scope. The reviewer requested both named and unresolved routing cases and retained compatibility coverage.
+- 2026-12-10 — S1.1 implemented and verified; wrote failing engine and mocked IPC regressions first. The Rust and desktop hardware-free suites, formatter, lint, theme, localization and spec checks passed. Handed off S2.1 for physical device validation.
