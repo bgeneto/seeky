@@ -2744,6 +2744,10 @@ impl Engine {
             step = "engine.store_open",
             elapsed_ms = step.elapsed().as_millis() as u64,
         );
+        // ADR-0095: a missing or stale high-DF memo is rebuilt on the writer
+        // while the window is already usable. This never waits; the search
+        // path runs unpruned until the writer publishes the set.
+        store.warm_high_df();
         // WP-3.9: the engine owns the corpus-language policy, reads the store's
         // document tags, and asks for the routed analyzer. The default is
         // `Uniform`, whose recipe is unchanged, so this starts no build.

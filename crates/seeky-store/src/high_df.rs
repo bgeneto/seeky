@@ -14,10 +14,18 @@
 //! snapshot on [`HighDfCache`]; a reader only clones the pointer.
 
 use crate::Result;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+
+/// `store_meta` key prefix of a persisted high-DF memo (ADR-0095).
+///
+/// The row is derived data: it is validated against the instance's current
+/// unit count before use and a missing or invalid row only costs one
+/// asynchronous rebuild.
+const MEMO_PREFIX: &str = "high_df_v1:";
 
 /// Below this many passages pruning is disabled: a tiny or smoke corpus has no
 /// stable notion of a "high-DF" term, and `S1` is already far inside budget.
@@ -33,6 +41,62 @@ pub(crate) struct HighDfTerms {
     pub(crate) units_at_build: u64,
     /// Folded terms at or above the threshold.
     pub(crate) terms: HashSet<String>,
+}
+
+/// On-disk shape of one high-DF memo (ADR-0095).
+#[derive(Debug, Deserialize, Serialize)]
+struct HighDfMemo {
+    units_at_build: u64,
+    /// Sorted so the row is deterministic and cheap to compare in tests.
+    terms: Vec<String>,
+}
+
+fn memo_key(instance_id: i64) -> String {
+    format!("{MEMO_PREFIX}{instance_id}")
+}
+
+/// The ADR-0070 refresh band: a set is reusable while the corpus moved by
+/// less than 20% (a large shrink also rebuilds).
+fn within_growth_band(units: u64, units_at_build: u64) -> bool {
+    let built = units_at_build.max(1);
+    units.abs_diff(units_at_build).saturating_mul(5) < built
+}
+
+/// Read one memo; an absent, corrupt, or out-of-band row is simply absent.
+fn read_memo(connection: &Connection, instance_id: i64) -> Option<HighDfTerms> {
+    let text: Option<String> = connection
+        .prepare_cached("SELECT value FROM store_meta WHERE key = ?1")
+        .ok()?
+        .query_row(params![memo_key(instance_id)], |row| row.get(0))
+        .optional()
+        .ok()?;
+    let memo: HighDfMemo = serde_json::from_str(&text?).ok()?;
+    Some(HighDfTerms {
+        units_at_build: memo.units_at_build,
+        terms: memo.terms.into_iter().collect(),
+    })
+}
+
+/// Write one memo. The row is derived data: a serialization or write failure
+/// is reported to the caller, which logs and keeps the in-memory set.
+fn write_memo(connection: &Connection, instance_id: i64, terms: &HighDfTerms) -> Result<()> {
+    let mut sorted: Vec<String> = terms.terms.iter().cloned().collect();
+    sorted.sort_unstable();
+    let Ok(text) = serde_json::to_string(&HighDfMemo {
+        units_at_build: terms.units_at_build,
+        terms: sorted,
+    }) else {
+        return Ok(());
+    };
+    connection
+        .prepare_cached(
+            "INSERT INTO store_meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .map_err(crate::error::sqlite_to_store_error)?
+        .execute(params![memo_key(instance_id), text])
+        .map_err(crate::error::sqlite_to_store_error)?;
+    Ok(())
 }
 
 /// The in-memory high-DF sets, one per in-SQLite lexical instance.
@@ -76,6 +140,35 @@ impl HighDfCache {
             .read()
             .ok()
             .and_then(|entries| entries.get(&instance_id).cloned())
+    }
+
+    /// Publish the persisted memos of the active lexical instances (ADR-0095).
+    ///
+    /// A memo is used only while its instance still serves text and the corpus
+    /// moved by less than the ADR-0070 20% band. Anything else is left for the
+    /// asynchronous warm; a missing, corrupt, or stale row never fails the
+    /// open. Returns the number of memos published.
+    pub(crate) fn load_persisted(&self, connection: &Connection) -> Result<usize> {
+        if !self.is_enabled() {
+            return Ok(0);
+        }
+        let mut loaded = 0;
+        for (instance_id, units) in active_lexical_instances(connection)? {
+            if units < self.min_passages {
+                continue;
+            }
+            let Some(memo) = read_memo(connection, instance_id) else {
+                continue;
+            };
+            if !within_growth_band(units, memo.units_at_build) {
+                continue;
+            }
+            if let Ok(mut entries) = self.entries.write() {
+                entries.insert(instance_id, Arc::new(memo));
+                loaded += 1;
+            }
+        }
+        Ok(loaded)
     }
 
     /// Refresh one instance when it is missing or its unit count moved by at
@@ -133,14 +226,22 @@ impl HighDfCache {
         }
         let terms = high_df_terms(connection, instance_id, threshold)?;
         let count = terms.len();
-        if let Ok(mut entries) = self.entries.write() {
-            entries.insert(
+        let built = HighDfTerms {
+            units_at_build: units,
+            terms,
+        };
+        // The memo is derived data: a write failure keeps the in-memory set
+        // and only costs the next process one rebuild.
+        if let Err(error) = write_memo(connection, instance_id, &built) {
+            tracing::debug!(
+                target: "seeky::store",
                 instance_id,
-                Arc::new(HighDfTerms {
-                    units_at_build: units,
-                    terms,
-                }),
+                error = %error,
+                "high-DF memo could not be persisted"
             );
+        }
+        if let Ok(mut entries) = self.entries.write() {
+            entries.insert(instance_id, Arc::new(built));
         }
         tracing::debug!(
             target: "seeky::store",
@@ -168,24 +269,7 @@ impl HighDfCache {
         if !self.is_enabled() {
             return Ok(());
         }
-        let mut statement = connection
-            .prepare_cached(
-                "SELECT i.id, i.units
-                 FROM index_instances i
-                 JOIN generation_components gc ON gc.instance_id = i.id
-                 JOIN generations g ON g.id = gc.generation_id
-                 WHERE g.state = 'active' AND g.channel_id = 'text'
-                   AND i.kind = 'lexical' AND i.location = 'sqlite'
-                   AND i.backend != 'fts5-trigram'",
-            )
-            .map_err(crate::error::sqlite_to_store_error)?;
-        let rows = statement
-            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
-            .map_err(crate::error::sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(crate::error::sqlite_to_store_error)?;
-        for (instance_id, units) in rows {
-            let units = u64::try_from(units).unwrap_or(0);
+        for (instance_id, units) in active_lexical_instances(connection)? {
             self.maybe_refresh_inner(connection, instance_id, units, force)?;
         }
         Ok(())
@@ -250,6 +334,12 @@ impl HighDfCache {
         if let Ok(mut entries) = self.entries.write() {
             entries.retain(|instance_id, _| live.contains(instance_id));
         }
+        // A retired instance's memo is unreachable, but it would survive a
+        // generation that reused its id in a different store shape; delete it
+        // with the collection (ADR-0095). The memo is derived data, so a
+        // partial test schema (or a transient write failure) must not fail the
+        // collection that already evicted the in-memory entry.
+        prune_stale_memos(connection, &live);
         Ok(())
     }
 
@@ -260,6 +350,67 @@ impl HighDfCache {
         self.terms_for(instance_id)
             .map(|terms| terms.units_at_build)
     }
+}
+
+/// Best-effort cleanup of memos whose instance is no longer live.
+fn prune_stale_memos(connection: &Connection, live: &HashSet<i64>) {
+    if let Err(error) = prune_stale_memos_inner(connection, live) {
+        tracing::debug!(
+            target: "seeky::store",
+            error = %error,
+            "high-DF memo cleanup failed"
+        );
+    }
+}
+
+fn prune_stale_memos_inner(connection: &Connection, live: &HashSet<i64>) -> Result<()> {
+    let stale: Vec<String> = {
+        let mut statement = connection
+            .prepare("SELECT key FROM store_meta WHERE key LIKE 'high_df_v1:%'")
+            .map_err(crate::error::sqlite_to_store_error)?;
+        statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(crate::error::sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(crate::error::sqlite_to_store_error)?
+    };
+    for key in stale {
+        let instance_id = key
+            .strip_prefix(MEMO_PREFIX)
+            .and_then(|value| value.parse::<i64>().ok());
+        if instance_id.is_none_or(|id| !live.contains(&id)) {
+            connection
+                .prepare_cached("DELETE FROM store_meta WHERE key = ?1")
+                .map_err(crate::error::sqlite_to_store_error)?
+                .execute(params![key])
+                .map_err(crate::error::sqlite_to_store_error)?;
+        }
+    }
+    Ok(())
+}
+
+/// The active text lexical instances and their unit counts.
+fn active_lexical_instances(connection: &Connection) -> Result<Vec<(i64, u64)>> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT i.id, i.units
+             FROM index_instances i
+             JOIN generation_components gc ON gc.instance_id = i.id
+             JOIN generations g ON g.id = gc.generation_id
+             WHERE g.state = 'active' AND g.channel_id = 'text'
+               AND i.kind = 'lexical' AND i.location = 'sqlite'
+               AND i.backend != 'fts5-trigram'",
+        )
+        .map_err(crate::error::sqlite_to_store_error)?;
+    let rows = statement
+        .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
+        .map_err(crate::error::sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(crate::error::sqlite_to_store_error)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, units)| (id, u64::try_from(units).unwrap_or(0)))
+        .collect())
 }
 
 /// The absolute document-frequency threshold for one corpus size.

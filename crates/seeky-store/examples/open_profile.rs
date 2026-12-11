@@ -23,6 +23,19 @@ fn main() {
     )
     .expect("store open");
     println!("TOTAL open: {:?}", started.elapsed());
+
+    // Mimic the engine: request the missing/stale high-DF set and use a
+    // following maintenance command as the deterministic completion barrier.
+    let warm = Instant::now();
+    store.warm_high_df();
+    store
+        .writer()
+        .submit(seeky_store::WriteCommand::ShrinkMemory)
+        .expect("queue warm barrier")
+        .wait()
+        .expect("warm barrier");
+    println!("TOTAL high-DF warm: {:?}", warm.elapsed());
+
     let shutdown = Instant::now();
     store.shutdown().expect("shutdown");
     println!("TOTAL shutdown: {:?}", shutdown.elapsed());

@@ -822,9 +822,10 @@ impl Store {
         )? {
             let _ = generations::write_generation_file(&connection, &index_dir, generation.id);
         }
-        // ADR-0070: warm the high-DF set of the served lexical instance on the
-        // writer connection. A failure keeps the store open and simply disables
-        // pruning for this instance.
+        // ADR-0095: publish the validated persisted memo of each active
+        // lexical instance. A missing or stale memo costs one asynchronous
+        // warm, never a vocabulary walk on this thread; the open stays
+        // independent of the FTS term count.
         let high_df = high_df::HighDfCache::new(
             hooks.high_df_ratio.unwrap_or(high_df::HIGH_DF_RATIO),
             hooks
@@ -833,20 +834,25 @@ impl Store {
         )
         .with_scan_counter(hooks.high_df_scans.clone());
         let high_df_started = std::time::Instant::now();
-        if let Err(error) = high_df.refresh_active(&connection) {
-            tracing::debug!(
-                target: "seeky::store",
-                error = %error,
-                "high-DF term cache could not be warmed at open"
-            );
-        }
+        let loaded_memos = match high_df.load_persisted(&connection) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                tracing::debug!(
+                    target: "seeky::store",
+                    error = %error,
+                    "high-DF memo could not be read at open"
+                );
+                0
+            }
+        };
         // Hidden under the default `warn,seeky=info` filter; enable with
         // `SEEKY_LOG=seeky=debug` when investigating a slow open.
         tracing::debug!(
             target: "seeky::startup",
-            step = "store.high_df",
+            step = "store.high_df_load",
+            loaded_memos,
             elapsed_ms = high_df_started.elapsed().as_millis() as u64,
-            "high-DF cache built at open"
+            "high-DF memos published at open"
         );
         let mut published = reader::build_snapshots(&connection)?;
         published.commit_seq = ChangeSeq(commit_seq);
@@ -897,6 +903,17 @@ impl Store {
             writer,
             writer_thread: Arc::new(Mutex::new(Some(handle))),
         })
+    }
+
+    /// Build the missing or stale high-DF sets on the writer connection.
+    ///
+    /// The engine calls this after opening the store (ADR-0095). The call
+    /// returns immediately; a search that arrives before the warm finishes
+    /// runs unpruned (exact, only a slower `OR` walk for high-DF terms).
+    /// Derived data only: a failure keeps the previous set and never fails an
+    /// open or a commit.
+    pub fn warm_high_df(&self) {
+        let _ = self.writer.submit(WriteCommand::WarmHighDf);
     }
 
     /// A cheap clone of the writer handle.
