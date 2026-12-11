@@ -1,15 +1,30 @@
-//! Physical WebGPU choices. The current adapter-aware pack is Windows-only:
-//! Windows adapter keys stay in the engine and runtime; the desktop receives
-//! names and opaque, temporary choice tokens. Other platforms return no
-//! choices and keep the system-selected Vulkan/Metal adapter.
+//! Physical WebGPU choices owned by the optional adapter-aware pack.
+//!
+//! The pack enumerates the adapters the runtime will use and returns a private
+//! identity per adapter. Windows keeps the LUID binding and PnP-key persistence;
+//! Linux binds the Vulkan `deviceUUID` and refreshes the `driverUUID` at each
+//! start. The desktop receives names and opaque, temporary choice tokens only.
 
 use seeky_core::{GpuInfo, InferError, ProviderKind};
 use std::path::Path;
 use std::sync::OnceLock;
 
+/// The private identity a session uses to bind one physical adapter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AdapterBinding {
+    /// Windows: the adapter LUID, verified by the native D3D12 device.
+    /// Constructed by the Windows inventory; allowed unused on Linux builds.
+    #[allow(dead_code)]
+    WindowsLuid(u64),
+    /// Linux: the Vulkan physical-device and driver UUIDs. Constructed by the
+    /// Linux runtime enumeration; allowed unused on Windows builds.
+    #[allow(dead_code)]
+    VulkanUuid { device: [u8; 16], driver: [u8; 16] },
+}
+
 #[derive(Clone)]
 pub struct WebGpuAdapterChoice {
-    pub(crate) luid: u64,
+    binding: AdapterBinding,
     key: String,
     gpu: GpuInfo,
 }
@@ -21,6 +36,10 @@ impl WebGpuAdapterChoice {
 
     pub fn gpu(&self) -> &GpuInfo {
         &self.gpu
+    }
+
+    pub(crate) fn binding(&self) -> AdapterBinding {
+        self.binding
     }
 }
 
@@ -45,17 +64,32 @@ pub(crate) fn choices(library: Option<&Path>) -> Vec<WebGpuAdapterChoice> {
         windows_adapters::choices()
             .unwrap_or_default()
             .into_iter()
-            .filter(|adapter| {
-                candidates
-                    .iter()
-                    .filter(|luid| **luid == adapter.luid)
-                    .count()
-                    == 1
+            .filter(|adapter| match adapter.binding() {
+                AdapterBinding::WindowsLuid(luid) => {
+                    candidates
+                        .iter()
+                        .filter(|candidate| **candidate == luid)
+                        .count()
+                        == 1
+                }
+                AdapterBinding::VulkanUuid { .. } => false,
             })
             .collect()
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let _guard = crate::webgpu::session_lock();
+        let Ok(runtime) = crate::session::runtime() else {
+            return Vec::new();
+        };
+        if crate::webgpu::registered(runtime.environment(), library).is_err() {
+            return Vec::new();
+        }
+        linux_adapters::choices(library)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = library;
         Vec::new()
@@ -77,7 +111,7 @@ mod tests {
     fn adapter(key: &str, luid: u64) -> WebGpuAdapterChoice {
         WebGpuAdapterChoice {
             key: key.to_owned(),
-            luid,
+            binding: AdapterBinding::WindowsLuid(luid),
             gpu: GpuInfo {
                 vendor: seeky_core::GpuVendor::Nvidia,
                 is_discrete: true,
@@ -88,21 +122,40 @@ mod tests {
         }
     }
 
+    fn vulkan_adapter(
+        key: &str,
+        device: [u8; 16],
+        driver: [u8; 16],
+        driver_version: Option<&str>,
+    ) -> WebGpuAdapterChoice {
+        WebGpuAdapterChoice {
+            key: key.to_owned(),
+            binding: AdapterBinding::VulkanUuid { device, driver },
+            gpu: GpuInfo {
+                vendor: seeky_core::GpuVendor::Nvidia,
+                is_discrete: true,
+                device_index: 0,
+                device_name: Some("Vulkan fixture".to_string()),
+                driver_version: driver_version.map(str::to_owned),
+            },
+        }
+    }
+
     #[test]
     fn gpu_preference_resolves_after_inventory_reorder() {
         let before = vec![adapter("other", 17), adapter("chosen", 42)];
         let after = vec![adapter("chosen", 105), adapter("other", 97)];
         assert_eq!(
             WebGpuSelection::resolve(Some("chosen"), before)
-                .luid()
+                .binding()
                 .unwrap(),
-            Some(42)
+            Some(AdapterBinding::WindowsLuid(42))
         );
         assert_eq!(
             WebGpuSelection::resolve(Some("chosen"), after)
-                .luid()
+                .binding()
                 .unwrap(),
-            Some(105)
+            Some(AdapterBinding::WindowsLuid(105))
         );
     }
 
@@ -110,7 +163,7 @@ mod tests {
     fn unavailable_explicit_gpu_uses_cpu_without_trying_another_adapter() {
         let selection = WebGpuSelection::resolve(Some("removed"), vec![adapter("other", 17)]);
         assert!(matches!(
-            selection.luid(),
+            selection.binding(),
             Err(InferError::ProviderUnavailable {
                 provider: ProviderKind::WebGpu
             })
@@ -136,7 +189,7 @@ mod tests {
             known, first,
             "an unknown driver cannot reuse a known calibration"
         );
-        same_card.luid = 105;
+        same_card.binding = AdapterBinding::WindowsLuid(105);
         assert_eq!(
             known,
             WebGpuSelection::Selected(same_card.clone()).measurement_fingerprint("host".into())
@@ -145,6 +198,28 @@ mod tests {
         assert_ne!(
             known,
             WebGpuSelection::Selected(same_card).measurement_fingerprint("host".into())
+        );
+    }
+
+    #[test]
+    fn linux_driver_update_keeps_the_saved_device_and_resets_calibration() {
+        let old = vulkan_adapter("card", [7; 16], [1; 16], Some("vulkan-1"));
+        // The opaque driver-version string can stay the same while the Vulkan
+        // driver UUID changes: the UUID alone must reset calibration.
+        let new = vulkan_adapter("card", [7; 16], [2; 16], Some("vulkan-1"));
+        assert_eq!(old.private_key(), new.private_key());
+        let selection = WebGpuSelection::resolve(Some("card"), vec![new.clone()]);
+        assert_eq!(
+            selection.binding().unwrap(),
+            Some(AdapterBinding::VulkanUuid {
+                device: [7; 16],
+                driver: [2; 16],
+            })
+        );
+        assert_ne!(
+            WebGpuSelection::Selected(old).measurement_fingerprint("host".into()),
+            WebGpuSelection::Selected(new).measurement_fingerprint("host".into()),
+            "a driver UUID change must not reuse the previous calibration"
         );
     }
 }
@@ -161,10 +236,10 @@ impl WebGpuSelection {
         }
     }
 
-    pub(crate) fn luid(&self) -> crate::Result<Option<u64>> {
+    pub(crate) fn binding(&self) -> crate::Result<Option<AdapterBinding>> {
         match self {
             Self::Automatic => Ok(None),
-            Self::Selected(choice) => Ok(Some(choice.luid)),
+            Self::Selected(choice) => Ok(Some(choice.binding())),
             Self::Unavailable => Err(InferError::ProviderUnavailable {
                 provider: ProviderKind::WebGpu,
             }),
@@ -190,7 +265,27 @@ impl WebGpuSelection {
                         .get_or_init(|| RandomState::new().hash_one("WebGPU calibration"));
                     format!("unknown-driver/{scope}")
                 });
-                let scoped = Sha256::digest(format!("{driver}/{}", choice.private_key()));
+                // Windows scopes by the LUID key and driver version. Linux must
+                // also reset when the Vulkan driver UUID changes, even if the
+                // opaque driver-version string does not; the saved key stays
+                // device-only, so a driver update keeps the selection.
+                let driver_scope = match choice.binding() {
+                    AdapterBinding::WindowsLuid(_) => driver,
+                    AdapterBinding::VulkanUuid {
+                        driver: driver_uuid,
+                        ..
+                    } => {
+                        let uuid: String =
+                            driver_uuid
+                                .iter()
+                                .fold(String::with_capacity(32), |mut out, byte| {
+                                    out.push_str(&format!("{byte:02x}"));
+                                    out
+                                });
+                        format!("{driver}/{uuid}")
+                    }
+                };
+                let scoped = Sha256::digest(format!("{driver_scope}/{}", choice.private_key()));
                 format!("{automatic_fingerprint}/adapter/v2/{scoped:x}")
             }
             Self::Unavailable => format!("{automatic_fingerprint}/unavailable-adapter"),
@@ -201,6 +296,10 @@ impl WebGpuSelection {
 #[cfg(windows)]
 #[allow(unsafe_code)] // Audited Windows and ONNX Runtime adapter metadata queries.
 mod windows_adapters;
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)] // Audited dynamic loading of the adapter-aware Linux pack export.
+mod linux_adapters;
 
 #[cfg(windows)]
 pub(crate) use windows_adapters::selectable_adapter_luid;

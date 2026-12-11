@@ -1,6 +1,6 @@
 # ADR-0093 — Select the physical WebGPU adapter on Windows
 
-- **Status:** Accepted (delegated: llm:gpt-6@revision-unavailable, 2026-12-10, ADR-0029)
+- **Status:** Superseded by [ADR-0094](0094-cross-platform-webgpu-adapter-selection.md)
 - **Date:** 2026-12-10
 - **Related:** ADR-0053, ADR-0057, ADR-0073, SPEC-0012 R43–R44 and R62–R64, SPEC-0014 R104, [adapter identity plan](../plans/2026-12-10-webgpu-adapter-identity/plan.md)
 

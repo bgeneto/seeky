@@ -38,6 +38,19 @@ descrever como funcionalidades disponíveis.
 | OCR para PDF digitalizado e imagens | Indisponível | Pacote de recursos opcional para CPU |
 | Pesquisa de imagens | Indisponível | Pacote visual opcional |
 
+## Escolher uma GPU
+
+Quando o pacote WebGPU instalado oferece pelo menos dois adaptadores nomeados
+selecionáveis, **Configurações > Preferências > Desempenho** mostra **GPU** no
+Windows e no Linux. **Automática** é a predefinição. Escolher um dispositivo
+guarda a escolha e pede para sair e reabrir o Seeky; a linha mostra o
+dispositivo em uso. No Windows o Seeky verifica o LUID; no Linux verifica os
+UUIDs do dispositivo e do driver Vulkan. Se o dispositivo guardado já não
+existir, reponha **Automática**; a pesquisa continua na CPU. Uma escolha
+guardada que já não é oferecida continua visível para reposição. O macOS
+arm64 tem uma única GPU e não mostra a escolha, e o pacote WebGPU original
+sem o seletor oferece apenas Automática.
+
 O estado de engenharia de cada linha é acompanhado no
 [plano de implementação](../../archive/plans/seeky-implementation-plan.md).
 

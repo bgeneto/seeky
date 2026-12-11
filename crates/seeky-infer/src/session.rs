@@ -177,13 +177,13 @@ pub(crate) struct OrtFactory {
 
 impl SessionFactory for OrtFactory {
     fn create(&self, spec: &SessionSpec) -> Result<Box<dyn SessionRunner>> {
-        let selected = if spec.provider == ProviderKind::WebGpu {
-            self.webgpu_selection.luid()?
+        let binding = if spec.provider == ProviderKind::WebGpu {
+            self.webgpu_selection.binding()?
         } else {
             None
         };
-        let runner = OrtSessionRunner::create(spec, selected)?;
-        if selected.is_some() {
+        let runner = OrtSessionRunner::create(spec, binding.as_ref())?;
+        if binding.is_some() {
             self.webgpu_bound
                 .store(true, std::sync::atomic::Ordering::Release);
         }
@@ -287,7 +287,10 @@ pub(crate) struct OrtSessionRunner {
 }
 
 impl OrtSessionRunner {
-    pub(crate) fn create(spec: &SessionSpec, adapter_luid: Option<u64>) -> Result<Self> {
+    pub(crate) fn create(
+        spec: &SessionSpec,
+        binding: Option<&crate::webgpu_adapter::AdapterBinding>,
+    ) -> Result<Self> {
         if !spec.file.is_file() {
             return Err(InferError::MissingAsset {
                 kind: seeky_core::AssetKind::ModelWeights,
@@ -338,12 +341,8 @@ impl OrtSessionRunner {
                     .ok_or(InferError::ProviderUnavailable {
                         provider: ProviderKind::WebGpu,
                     })?;
-                builder = crate::webgpu::configure(
-                    builder,
-                    runtime.environment(),
-                    library,
-                    adapter_luid,
-                )?;
+                builder =
+                    crate::webgpu::configure(builder, runtime.environment(), library, binding)?;
             }
             other => {
                 // NPU provider kinds are registered by their own work

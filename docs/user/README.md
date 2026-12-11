@@ -37,6 +37,19 @@ as working features.
 | OCR for scanned PDFs and images | Not available | Optional CPU asset pack |
 | Image search | Not available | Optional visual pack |
 
+## Choosing a GPU
+
+When the installed WebGPU pack offers at least two selectable named adapters,
+**Settings > Preferences > Performance** shows **GPU device** on Windows and
+Linux. **Automatic** is the default. Selecting a device stores the choice and
+asks you to quit and reopen Seeky; the row shows the device currently in use.
+On Windows Seeky verifies the adapter's LUID; on Linux it verifies the Vulkan
+device and driver UUIDs. If the saved device is no longer available, reset
+**GPU device** to **Automatic**; search continues on the CPU. A saved choice
+that is no longer offered remains visible for reset. macOS arm64 has
+one GPU and shows no picker, and a stock WebGPU pack without the selector
+offers Automatic only.
+
 The engineering status behind each row is tracked in the
 [implementation plan](../archive/plans/seeky-implementation-plan.md).
 

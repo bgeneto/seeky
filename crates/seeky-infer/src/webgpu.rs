@@ -13,6 +13,7 @@
 //! the plugin is named by an absolute path inside the asset cache (R2).
 
 use crate::Result;
+use crate::webgpu_adapter::AdapterBinding;
 use ort::device::Device;
 use ort::environment::Environment;
 use ort::memory::DeviceType;
@@ -27,7 +28,6 @@ pub(crate) const EP_NAME: &str = "WebGpuExecutionProvider";
 /// Registration name used with `RegisterExecutionProviderLibrary`.
 const REGISTRATION_NAME: &str = "webgpu";
 const REQUIRE_SELECTED_ADAPTER: &str = "WebGpuExecutionProvider.seekyUseEpAdapter";
-
 /// Dawn backend the WebGPU provider uses on this platform.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WebGpuBackend {
@@ -116,7 +116,8 @@ pub(crate) fn registered(env: &Environment, library: &Path) -> Result<()> {
 ///
 /// Every platform sets the platform backend and the high-performance adapter
 /// preference. The adapter-aware Windows pack adds the verified physical LUID
-/// through [`configure`]; other platforms have no named choice in 0.7.5.
+/// and the Linux pack adds the verified Vulkan UUID pair through
+/// [`configure`]; a stock pack keeps Automatic.
 /// `None` means the platform has no WebGPU backend.
 pub(crate) fn options(device_index: u8) -> Option<Vec<(String, String)>> {
     let backend = WebGpuBackend::current()?;
@@ -139,32 +140,36 @@ pub(crate) fn options(device_index: u8) -> Option<Vec<(String, String)>> {
 /// Attach the WebGPU EP device to one session under construction.
 ///
 /// The plugin accepts exactly one ORT EP device. On Windows, an explicit LUID
-/// binds and verifies the physical D3D12 adapter; otherwise Dawn selects the
-/// physical adapter using the provider options. Other platforms have no named
-/// choice in 0.7.5. The CPU provider stays enabled for unsupported nodes.
+/// binds and verifies the physical D3D12 adapter; on Linux, an explicit
+/// device/driver UUID pair binds and verifies the Vulkan adapter. Without a
+/// binding, Dawn selects the physical adapter using the platform backend and
+/// the high-performance preference. The CPU provider stays enabled for
+/// unsupported nodes.
 pub(crate) fn configure(
     builder: SessionBuilder,
     env: &Environment,
     library: &Path,
-    adapter_luid: Option<u64>,
+    binding: Option<&AdapterBinding>,
 ) -> Result<SessionBuilder> {
     registered(env, library)?;
-    let devices = match adapter_luid {
-        Some(luid) => [matching_adapter(
+    let devices = match binding {
+        Some(AdapterBinding::WindowsLuid(luid)) => [matching_adapter(
             env.devices(),
-            luid,
+            *luid,
             crate::webgpu_adapter::selectable_adapter_luid,
         )
         .ok_or(InferError::ProviderUnavailable {
             provider: ProviderKind::WebGpu,
         })?],
-        None => webgpu_session_devices(env.devices(), is_webgpu_gpu)?,
+        Some(AdapterBinding::VulkanUuid { .. }) | None => {
+            webgpu_session_devices(env.devices(), is_webgpu_gpu)?
+        }
     };
     let mut options = options(0).ok_or(InferError::ProviderUnavailable {
         provider: ProviderKind::WebGpu,
     })?;
-    if adapter_luid.is_some() {
-        options.push((REQUIRE_SELECTED_ADAPTER.to_owned(), "1".to_owned()));
+    if let Some(binding) = binding {
+        options.extend(binding_options(binding));
     }
     builder
         .with_devices(devices, Some(&options))
@@ -174,6 +179,30 @@ pub(crate) fn configure(
                 provider: ProviderKind::WebGpu,
             }
         })
+}
+
+/// The provider options that bind a physical adapter in the adapter-aware pack.
+fn binding_options(binding: &AdapterBinding) -> Vec<(String, String)> {
+    match binding {
+        AdapterBinding::WindowsLuid(_) => {
+            vec![(REQUIRE_SELECTED_ADAPTER.to_owned(), "1".to_owned())]
+        }
+        AdapterBinding::VulkanUuid { device, driver } => vec![
+            (format!("{EP_NAME}.seekyAdapterUuid"), hex_uuid(device)),
+            (
+                format!("{EP_NAME}.seekyAdapterDriverUuid"),
+                hex_uuid(driver),
+            ),
+        ],
+    }
+}
+
+fn hex_uuid(uuid: &[u8; 16]) -> String {
+    let mut out = String::with_capacity(32);
+    for byte in uuid {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
 }
 
 pub(crate) fn is_webgpu_gpu(device: &Device<'_>) -> bool {
@@ -234,6 +263,42 @@ mod tests {
                 capable.then_some(luid)
             }),
             None
+        );
+    }
+
+    // SPEC-0012-R44
+    #[test]
+    fn explicit_adapter_passes_platform_binding_options() {
+        let windows = binding_options(&AdapterBinding::WindowsLuid(42));
+        assert!(windows.contains(&(REQUIRE_SELECTED_ADAPTER.to_string(), "1".to_string())));
+        let vulkan = binding_options(&AdapterBinding::VulkanUuid {
+            device: [0xab; 16],
+            driver: [0xcd; 16],
+        });
+        assert_eq!(vulkan.len(), 2);
+        assert!(vulkan.iter().all(|(_, value)| value.len() == 32));
+        assert!(
+            vulkan
+                .iter()
+                .any(|(key, value)| key.ends_with(".seekyAdapterUuid")
+                    && value.as_str() == "ab".repeat(16))
+        );
+        assert!(vulkan.iter().any(|(key, value)| {
+            key.ends_with(".seekyAdapterDriverUuid") && value.as_str() == "cd".repeat(16)
+        }));
+    }
+
+    // SPEC-0012-R44
+    #[test]
+    fn linux_adapter_binding_requires_device_and_driver_uuid() {
+        let vulkan = binding_options(&AdapterBinding::VulkanUuid {
+            device: [3; 16],
+            driver: [4; 16],
+        });
+        assert_eq!(vulkan.len(), 2, "both UUIDs are always sent together");
+        assert!(
+            vulkan.iter().all(|(key, _)| key.starts_with(EP_NAME)),
+            "the public EP prefix lets ORT store the option for the plugin"
         );
     }
 

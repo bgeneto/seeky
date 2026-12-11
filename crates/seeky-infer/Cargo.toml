@@ -16,6 +16,7 @@ hw-tests = []
 [dependencies]
 half.workspace = true
 image.workspace = true
+libloading.workspace = true
 ort.workspace = true
 seeky-core = { path = "../seeky-core" }
 serde.workspace = true

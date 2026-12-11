@@ -44,6 +44,27 @@ CHUNK = 1024 * 1024
 
 Fetch = Callable[[str, Path], None]
 
+# Source-built packs have no wheel/url recipe: they are built from the pinned
+# ORT source with a committed patch and staged by hand from the maintainer
+# machine (D-0156). Keep this list narrow and named so a new unpinned asset
+# cannot silently skip the recipe check.
+MANUAL_ASSETS = {
+    "ep/webgpu/0.6.0-seeky.1-linux-x64": (
+        "Linux adapter-aware WebGPU pack built from pinned ONNX Runtime "
+        "2b68ec0f + select-vulkan-adapter.patch; see "
+        "tools/model-export/recipes/webgpu-ep-linux-x64/adapter-selection.md"
+    ),
+    "ep/webgpu/0.6.0-seeky.2-windows-x64": (
+        "Windows adapter-aware WebGPU pack built from pinned ONNX Runtime "
+        "2b68ec0f + select-physical-adapter.patch and the pinned DXC patch; "
+        "see tools/model-export/recipes/webgpu-ep-windows-x64/adapter-selection.md"
+    ),
+    "rerank/hs-rerank-1/6bc7caf4": (
+        "Reranker model staged from the pinned Hugging Face revision; see "
+        "tools/model-export/recipes/reranker-hs-rerank-1/README.md"
+    ),
+}
+
 
 class StageError(Exception):
     """A manifest file could not be staged exactly as the manifest pins it."""
@@ -167,6 +188,11 @@ def stage(
         scratch = Path(scratch_dir)
         for asset in manifest.get("assets", []):
             asset_id = asset.get("id")
+            if asset_id in MANUAL_ASSETS:
+                raise StageError(
+                    f"{asset_id} has no automated recipe; stage it on the maintainer's "
+                    f"machine (D-0156): {MANUAL_ASSETS[asset_id]}"
+                )
             if asset_id not in recipes:
                 raise StageError(
                     f"no pack recipe for asset {asset_id}; publish it from the "

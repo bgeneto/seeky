@@ -42,8 +42,9 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 // SPEC-0012-R44: run separately for each GPU so each process starts with
-// a fresh WebGPU context. The adapter-aware plugin verifies Dawn's native LUID.
-#[cfg(windows)]
+// a fresh WebGPU context. The adapter-aware pack verifies the native LUID on
+// Windows and the Vulkan UUID pair on Linux.
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn explicit_webgpu_adapter_runs_on_selected_gpu() {
     let (Ok(name), Some(ort), Some(plugin), Some(model_dir)) = (
@@ -82,6 +83,14 @@ fn explicit_webgpu_adapter_runs_on_selected_gpu() {
     let discovery = ModelRegistry::init(config.clone(), Arc::new(NoopEventSink))
         .expect("initialize runtime for adapter discovery");
     let choices = discovery.webgpu_adapter_choices();
+    if choices.is_empty() {
+        eprintln!(
+            "skipped: no selectable WebGPU adapter (software or zero-UUID adapters are filtered)"
+        );
+        drop(discovery);
+        let _ = std::fs::remove_dir_all(temp);
+        return;
+    }
     let mut matches = choices.iter().filter(|choice| {
         choice
             .gpu()

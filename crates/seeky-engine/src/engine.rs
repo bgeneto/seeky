@@ -279,7 +279,10 @@ const KEY_WEBGPU_ADAPTER: &str = "providers.webgpu_adapter";
 pub struct GpuDeviceChoice {
     pub token: String,
     pub name: String,
-    pub inventory_index: u8,
+    /// The matching OS inventory slot. Windows only: Linux runtime adapters
+    /// are a different list whose order is never assumed to equal sysfs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inventory_index: Option<u8>,
 }
 
 #[derive(serde::Serialize)]
@@ -3922,7 +3925,13 @@ impl Engine {
             choices.push(GpuDeviceChoice {
                 token,
                 name,
-                inventory_index: adapter.gpu().device_index,
+                // The Windows inventory and DXGI list share one order. Linux
+                // keeps the runtime list independent; the desktop labels the
+                // choice by name and does not pretend it is a sysfs slot.
+                #[cfg(windows)]
+                inventory_index: Some(adapter.gpu().device_index),
+                #[cfg(not(windows))]
+                inventory_index: None,
             });
         }
         let restart_required = saved != self.inner.startup_webgpu_adapter
@@ -9463,6 +9472,25 @@ mod tests {
         ));
         engine.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn gpu_device_choice_omits_absent_inventory_index() {
+        // SPEC-0014-R124: Linux runtime choices have no sysfs inventory slot.
+        let linux = GpuDeviceChoice {
+            token: "1".to_string(),
+            name: "Vulkan adapter".to_string(),
+            inventory_index: None,
+        };
+        let json = serde_json::to_value(&linux).unwrap();
+        assert!(json.get("inventory_index").is_none());
+        let windows = GpuDeviceChoice {
+            token: "2".to_string(),
+            name: "DXGI adapter".to_string(),
+            inventory_index: Some(1),
+        };
+        let json = serde_json::to_value(&windows).unwrap();
+        assert_eq!(json["inventory_index"], 1);
     }
 
     #[test]

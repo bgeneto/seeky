@@ -1,0 +1,34 @@
+Seeky WebGPU execution-provider pack (Linux x64)
+=================================================
+
+This pack redistributes the ONNX Runtime WebGPU execution provider
+(onnxruntime-ep-webgpu 0.6.0) built from the pinned ONNX Runtime commit,
+with the Seeky adapter-selection patch. The Seeky asset is licensed MIT;
+the component licences are listed below. The complete upstream licence
+texts are in ThirdPartyNotices.txt in this directory.
+
+Components
+----------
+
+* ONNX Runtime and the WebGPU execution provider
+  https://github.com/microsoft/onnxruntime
+  MIT License.
+
+* Dawn (WebGPU implementation), Vulkan backend
+  https://dawn.googlesource.com/dawn
+  BSD 3-Clause License.
+
+Platform files
+--------------
+
+Linux x64:
+  libonnxruntime_providers_webgpu.so
+
+The system Vulkan loader (libvulkan.so.1) and its driver are documented
+prerequisites and are not bundled. The pack adds a versioned
+`SeekyWebGpuEnumerateAdaptersV1` export and binds a selected physical
+adapter with the Vulkan device UUID plus driver UUID; it does not add a
+second inference engine or a sidecar.
+
+The pack is opt-in, is installed under the Seeky data directory, and is
+never required for CPU search.
