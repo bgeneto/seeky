@@ -10,7 +10,7 @@
 ## Current state
 
 - **Next:** None. S4.1 is complete under Decision D5's adapter scope: selection/restart, text-component parity, query latency, indexing/RSS and pack/installer sizes are qualified. The quiet-window R6 rerun, host reorder/removal/CPU-fallback and theme/locale checks remain queued maintainer checks; OCR text parity is a separate product/code follow-up. The pack and 0.7.5 are published. No code work in this plan waits on the queued manual checks.
-- **Work in progress:** None. The shared changelog and maintainer-queue entries for this plan are proposed in the PR description, not edited on the branch.
+- **Work in progress:** None. The CHANGELOG and maintainer-queue entries are committed on `main`; the plan and its evidence are final.
 - **Verify before continuing:** `cargo test -p seeky-infer --lib webgpu_adapter`, `cargo test -p seeky-infer --features hw-tests --test webgpu_hw -- --nocapture` with the pack assets, and the [qualification evidence](qualification.md).
 - **Notes for the next agent:** The Windows picker depends on the LUID-binding pack capability. The stock 0.6.0 pack still supports Automatic. Do not describe this plan's picker as cross-platform; the Linux selector is a separate plan.
 
