@@ -25,10 +25,12 @@ function deferred<T>(): {
   return { promise, resolve, reject };
 }
 
-function api(ready: Promise<void>, logs = () => {}) {
+function api(ready: Promise<void>, logs: () => void = () => {}) {
   return {
     awaitEngineReady: () => ready,
-    openLogsFolder: async () => logs(),
+    openLogsFolder: async () => {
+      logs();
+    },
   };
 }
 
