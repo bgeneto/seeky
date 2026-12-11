@@ -213,9 +213,10 @@ function GpuDevicePicker({
   if (!preferences) {
     return null;
   }
-  // Only the adapter-aware Windows pack projects choices; the normal
-  // non-Windows path hides this row, while a saved unavailable choice can
-  // still render so the user can reset it.
+  // Only the adapter-aware pack projects choices: Windows from the verified
+  // OS inventory, Linux from the runtime Vulkan list. A stock pack hides this
+  // row, while a saved unavailable choice can still render so the user can
+  // reset it.
   const selected =
     preferences.saved_token ?? (preferences.unavailable ? "unavailable" : "");
   return (

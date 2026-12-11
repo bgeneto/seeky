@@ -289,7 +289,12 @@ const WEBGPU: [(&str, &str, &str, &str); 3] = [
         "x86_64",
         "0.6.0-seeky.2",
     ),
-    ("ep/webgpu/0.6.0-linux-x64", "linux", "x86_64", "0.6.0"),
+    (
+        "ep/webgpu/0.6.0-seeky.1-linux-x64",
+        "linux",
+        "x86_64",
+        "0.6.0-seeky.1",
+    ),
     ("ep/webgpu/0.6.0-macos-arm64", "macos", "aarch64", "0.6.0"),
 ];
 
@@ -369,9 +374,10 @@ fn webgpu_pack_files_are_content_addressed() {
             digests.insert(digest);
         }
     }
-    // The Linux and macOS packs share their licence and notices. The patched
-    // Windows pack has its own Seeky notice and shares the ORT licence bytes.
-    assert_eq!(digests.len(), 12);
+    // The stock Linux recipe, the macOS pack and the source-built packs share
+    // the ORT licence and third-party notice bytes; their Seeky notices differ.
+    // The stock Linux pack is no longer listed in the manifest.
+    assert_eq!(digests.len(), 13);
 }
 
 // SPEC-0013-R39: the committed pack has no vendor origin, vendor terms, or

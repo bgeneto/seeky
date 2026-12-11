@@ -176,6 +176,33 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
     assert.equal((picker as HTMLSelectElement).value, "22");
   });
 
+  test("linux_gpu_picker_lists_vulkan_names_and_saves_a_pending_choice", async () => {
+    const user = userEvent.setup();
+    const { savedGpuTokens } = await mountSettings("en", {
+      gpuDevices: {
+        choices: [
+          { token: "31", name: "AMD Radeon RX 7800 XT" },
+          { token: "32", name: "Intel Arc A770" },
+        ],
+        saved_token: null,
+        unavailable: false,
+        restart_required: false,
+        active_name: null,
+      },
+    });
+    const picker = screen.getByRole("combobox", {
+      name: en["settings.gpuDevice.label"],
+    });
+    assert.ok(
+      within(picker).getByRole("option", { name: "AMD Radeon RX 7800 XT" }),
+    );
+    assert.ok(within(picker).getByRole("option", { name: "Intel Arc A770" }));
+    await user.selectOptions(picker, "32");
+    await settle();
+    assert.deepEqual(savedGpuTokens, ["32"]);
+    assert.ok(screen.getByText(en["settings.gpuDevice.restart"]));
+  });
+
   test("pending_gpu_choice_shows_a_restart_alert", async () => {
     const user = userEvent.setup();
     await mountSettings("en", {
@@ -411,6 +438,39 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
     const selected = screen.getByText("Selected for WebGPU").closest("li");
     assert.ok(selected);
     assert.ok(within(selected).getByText("Intel(R) UHD Graphics 770"));
+  });
+
+  // SPEC-0014-R104, SPEC-0012-R62
+  test("advanced_diagnostics_does_not_match_independent_linux_inventory_and_vulkan_lists", async () => {
+    const linuxRuntime = {
+      ...RTX_3090,
+      device_name: "llvmpipe: Mesa 25.0.7",
+    };
+    const linuxOsInventory = {
+      ...RTX_3090,
+      device_name: "Nvidia GPU (2204)",
+    };
+    const user = userEvent.setup();
+    await mountSettings("en", {
+      providerDiagnostics: {
+        ...diagnostics([]),
+        gpus: [linuxOsInventory],
+        routing: SAMPLE_ROUTING.map((entry) =>
+          entry.role === "query_embedding"
+            ? { ...entry, gpu_device: linuxRuntime }
+            : { ...entry, gpu_device: null },
+        ),
+      },
+    });
+    await user.click(
+      screen.getByRole("button", {
+        name: en["settings.navigation.diagnostics"],
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: en["settings.navigation.providers"] }),
+    );
+    assert.equal(screen.queryByText("Selected for WebGPU"), null);
   });
 
   // SPEC-0014-R104
