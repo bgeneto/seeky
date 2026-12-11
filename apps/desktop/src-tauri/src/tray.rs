@@ -14,6 +14,9 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 /// Tauri event emitted when the user picks "Settings" from the tray menu.
 pub(crate) const TRAY_OPEN_SETTINGS_EVENT: &str = "tray-open-settings";
 
+/// The tray icon id the shell registers.
+pub(crate) const TRAY_ID: &str = "seeky-tray";
+
 pub(crate) const MENU_OPEN_ID: &str = "tray_open";
 pub(crate) const MENU_SETTINGS_ID: &str = "tray_settings";
 pub(crate) const MENU_TOGGLE_PAUSE_ID: &str = "tray_toggle_pause";
@@ -119,6 +122,26 @@ pub(crate) fn show_and_focus_main(app: &AppHandle) {
     }
 }
 
+/// The tray's Pause/Resume menu item, kept so the engine-ready path can align
+/// its label with the governor it loaded (ADR-0095).
+pub(crate) struct TrayPauseItem(pub(crate) MenuItem<tauri::Wry>);
+
+/// ADR-0095: the tray is created before the engine opens, so its Pause/Resume
+/// label starts from the default. Re-read the persisted governor once the
+/// engine is managed instead of leaving a paused app labelled "Pause".
+pub(crate) fn refresh_pause_label(app: &AppHandle) {
+    let Some(item) = app.try_state::<TrayPauseItem>() else {
+        return;
+    };
+    let paused = app
+        .try_state::<Engine>()
+        .is_some_and(|engine| engine.index_control().mode().mode == GovernorMode::Paused);
+    let labels = tray_labels(is_portuguese_env());
+    let _ = item
+        .0
+        .set_text(if paused { labels.resume } else { labels.pause });
+}
+
 /// Mandatory close-to-tray handler: closing the main window hides it instead of
 /// exiting so real-time file monitoring continues uninterrupted.
 pub(crate) fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
@@ -146,6 +169,9 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
     let toggle_item =
         MenuItem::with_id(app, MENU_TOGGLE_PAUSE_ID, toggle_label, true, None::<&str>)
             .context("build tray Pause/Resume menu item")?;
+    // ADR-0095: keep the item so the engine-ready path can correct a paused
+    // app's label after the tray was created before the engine.
+    app.manage(TrayPauseItem(toggle_item.clone()));
     let separator = PredefinedMenuItem::separator(app).context("build tray separator")?;
     let exit_item = MenuItem::with_id(app, MENU_EXIT_ID, labels.exit, true, None::<&str>)
         .context("build tray Exit menu item")?;
@@ -163,7 +189,7 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
     .context("build tray context menu")?;
 
     let toggle_handle = toggle_item.clone();
-    let mut builder = TrayIconBuilder::with_id("seeky-tray")
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Seeky")
         .menu(&menu)
         .show_menu_on_left_click(false)

@@ -858,6 +858,9 @@ fn spawn_engine_open(
             // SPEC-0017-R7: what this run is on, off the setup thread.
             diagnostics::spawn_startup_record(engine.clone(), data_dir.clone());
             app.manage(engine.clone());
+            // The tray exists before the engine; align its Pause/Resume label
+            // with the governor the engine just loaded.
+            tray::refresh_pause_label(&app);
             tracing::info!(
                 target: "seeky::startup",
                 step = "setup.engine_ready",
