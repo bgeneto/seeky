@@ -333,4 +333,7 @@ engine/pack; the manifest gains a Linux asset.
   #216 merges. R44 platform wording and the final plan/qualification evidence
   are in. The Linux Intel + NVIDIA host check and publication are
   maintainer-queued.
+- 2026-12-11 - DeepSeek - Final rerun after the last serialization test:
+  `phase2-final2-win.log` ends `ALL GREEN`; `phase2-final2-linux.log` has
+  143 test binaries and clippy exit 0. No regressions.
 

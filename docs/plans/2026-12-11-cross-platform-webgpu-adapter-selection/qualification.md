@@ -65,7 +65,9 @@ adapter was available, so that refusal row is unit-tested only.
 - The Windows full suite/clippy/deny log `phase2-final-win.log` ends
   `ALL GREEN`; the Linux full workspace suite and clippy log
   (`phase2-final-linux.log`) finished with exit 0 (143 test binaries, no
-  failures).
+  failures). After the final serialization test was added, both trees were
+  rerun: `phase2-final2-win.log` ends `ALL GREEN` and
+  `phase2-final2-linux.log` has 143 test binaries and clippy exit 0.
 - `cargo test -p seeky-provision` passes after the notice change
   (`webgpu_pack_notice_names_dawn_dxc`,
   `webgpu_pack_sizes_are_reported_per_platform`).
