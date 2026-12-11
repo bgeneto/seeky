@@ -462,3 +462,7 @@ stays green; `startup_fallback_shows_only_a_hidden_window` stays green.
 - 2026-12-11 — llm:deepseek-v4.1-flash-fast — S2.3 follow-up: the memo
   cleanup uses `GLOB` for the `high_df_v1:*` prefix, so the underscore is
   literal and an unrelated `store_meta` key can never be deleted.
+- 2026-12-11 — llm:deepseek-v4.1-flash-fast — S4.4 follow-up: a failed engine
+  open during `--autostart` shows the window with the localized failure
+  instead of leaving it hidden in the tray (R125); the manual matrix row
+  covers that combination.

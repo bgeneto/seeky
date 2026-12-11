@@ -834,6 +834,11 @@ fn spawn_engine_open(
                         error = %error,
                         "engine open failed"
                     );
+                    // An autostart launch would otherwise leave the failure
+                    // hidden in the tray; surface it (R125).
+                    if started_hidden {
+                        tray::show_and_focus_main(&app);
+                    }
                     logging::flush(Duration::from_secs(2));
                     thread_gate.set(StartupPhase::Failed);
                     return;
