@@ -36,6 +36,11 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Changed
+
+- Startup paints the app shell immediately and opens the search engine behind it; the high-DF cache loads from a small validated memo instead of scanning every FTS term on each launch.
+- After an idle checkpoint, a normal OS shutdown no longer forces a full database `quick_check` on the next launch; a crash or external change still does.
+
 ## 0.7.4 — 2026-12-09
 
 ### Added

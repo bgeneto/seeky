@@ -1,6 +1,6 @@
 # ADR-0070 — Query-time high-DF pruning on unquoted FTS5 `OR` queries
 
-- **Status:** Accepted (maintainer directive, 2026-12-05, implement in full; refines [ADR-0030](0030-lexical-engine-and-analyzer.md); records the future plural/inflection intention without implementing it)
+- **Status:** Accepted (maintainer directive, 2026-12-05, implement in full; refines [ADR-0030](0030-lexical-engine-and-analyzer.md); records the future plural/inflection intention without implementing it; decision 5 superseded by [ADR-0095](0095-startup-critical-path.md))
 - **Date:** 2026-12-05
 - **Related:** [ADR-0030](0030-lexical-engine-and-analyzer.md), [ADR-0046](0046-bm25-parameters-with-the-query.md), [ADR-0055](0055-strict-boolean-and-phrase-search.md), [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md), [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md), plan `2026-12-05-lexical-query-pruning-and-nfc`
 

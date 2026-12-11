@@ -19,6 +19,8 @@ export const NAMESPACES = new Set([
   // SPEC-0014 §4.10: the two first segments v2 adds.
   "provisioning",
   "notices",
+  // ADR-0095: the startup surface's three keys.
+  "startup",
 ]);
 export const PLURAL_CATEGORIES = ["one", "other"];
 const PLACEHOLDER = /\{([a-z][A-Za-z0-9]*)\}/g;

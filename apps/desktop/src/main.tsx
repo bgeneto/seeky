@@ -13,6 +13,7 @@ import {
   createThemeController,
   initializeWindow,
 } from "./theme/theme";
+import { EngineGate } from "./startup/EngineGate";
 
 function diagnostic(what: string) {
   // Developer-only; names the failed step, never user data (§4.5 step 3).
@@ -48,7 +49,9 @@ void initializeWindow({
         <React.StrictMode>
           <ThemeProvider controller={controller}>
             <I18nProvider>
-              <App api={api} />
+              <EngineGate api={api}>
+                <App api={api} />
+              </EngineGate>
             </I18nProvider>
           </ThemeProvider>
         </React.StrictMode>,

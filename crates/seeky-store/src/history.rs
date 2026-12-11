@@ -791,6 +791,26 @@ pub(crate) fn checkpoint_truncate(conn: &Connection) {
     checkpoint(conn, Checkpoint::Truncate);
 }
 
+/// One `TRUNCATE` checkpoint attempt for the idle clean stamp (ADR-0095).
+///
+/// Returns `true` only when SQLite reported no busy reader/writer, so the
+/// caller may write a stamp only for a file state that is truly quiescent.
+pub(crate) fn checkpoint_truncate_once(conn: &Connection) -> bool {
+    // Fail fast instead of holding the writer thread for the 5 s busy timeout
+    // when a search snapshot is active; the idle tick retries later.
+    let previous: i64 = conn
+        .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .unwrap_or(5_000);
+    let _ = conn.execute_batch("PRAGMA busy_timeout=0;");
+    let result = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .is_ok_and(|busy| busy == 0);
+    let _ = conn.execute_batch(&format!("PRAGMA busy_timeout={previous};"));
+    result
+}
+
 /// Rewrite only the history table after a deletion.
 ///
 /// `secure_delete` zeroes the deleted row and every page freed by dropping the

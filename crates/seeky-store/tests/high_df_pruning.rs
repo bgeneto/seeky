@@ -4,7 +4,7 @@
 mod common;
 
 use common::{TestDir, TestResult};
-use seeky_store::TestHooks;
+use seeky_store::{TestHooks, WriteCommand};
 
 fn lexical_instance(snapshot: &seeky_store::ReadSnapshot) -> i64 {
     snapshot
@@ -146,5 +146,62 @@ fn high_df_cache_refreshes_on_corpus_growth_and_generation_switch() -> TestResul
     );
 
     store.shutdown()?;
+    Ok(())
+}
+
+/// ADR-0095: collecting a retired generation removes its high-DF memo, while
+/// the promoted instance keeps its own row.
+#[test]
+fn high_df_memo_of_a_retired_instance_is_deleted() -> TestResult {
+    let dir = TestDir::new()?;
+    let store = open(&dir);
+    let root_path = dir.join("corpus");
+    std::fs::create_dir_all(&root_path)?;
+    let root = common::add_root(&store, &root_path)?;
+    for index in 0..10 {
+        common::write_file(
+            &store,
+            &root,
+            &root_path.join(format!("doc-{index}.txt")),
+            &format!("doc-{index}"),
+            &format!("documento {index} de alpha"),
+        )?;
+    }
+    let old = lexical_instance(&store.read()?);
+
+    let recipe = common::lexical_recipe(seeky_store::LexicalAnalyzer::Fts5Porter);
+    store.ensure_text_generation(recipe.clone())?;
+    for index in 10..12 {
+        common::write_file(
+            &store,
+            &root,
+            &root_path.join(format!("doc-{index}.txt")),
+            &format!("doc-{index}"),
+            &format!("documento {index} de beta"),
+        )?;
+    }
+    store.ensure_text_generation(recipe)?;
+    let promoted = lexical_instance(&store.read()?);
+    assert_ne!(promoted, old, "promotion creates a new lexical instance");
+
+    store
+        .writer()
+        .submit(WriteCommand::CollectGarbage)?
+        .wait()?;
+    store.shutdown()?;
+
+    let connection = rusqlite::Connection::open(dir.data_dir().join("seeky.db"))?;
+    let old_rows: i64 = connection.query_row(
+        "SELECT count(*) FROM store_meta WHERE key = ?1",
+        [format!("high_df_v1:{old}")],
+        |row| row.get(0),
+    )?;
+    assert_eq!(old_rows, 0, "the retired instance's memo is deleted");
+    let promoted_rows: i64 = connection.query_row(
+        "SELECT count(*) FROM store_meta WHERE key = ?1",
+        [format!("high_df_v1:{promoted}")],
+        |row| row.get(0),
+    )?;
+    assert_eq!(promoted_rows, 1, "the served instance keeps its memo");
     Ok(())
 }

@@ -66,6 +66,10 @@ pub struct SchedulerConfig {
     /// Least time between idle vacuum batches while the freelist stays
     /// non-empty, so freed pages go within minutes instead of an hour.
     pub vacuum_interval_ms: i64,
+    /// Least time between idle clean-shutdown stamp refreshes while both lanes
+    /// stay drained (ADR-0095). Five minutes: a normal OS shutdown finds a
+    /// verified checkpoint without a per-tick write.
+    pub stamp_interval_ms: i64,
 }
 
 impl Default for SchedulerConfig {
@@ -85,6 +89,7 @@ impl Default for SchedulerConfig {
             cache_sweep_batches_per_tick: 8,
             vacuum_pages_per_tick: 1_024,
             vacuum_interval_ms: 30_000,
+            stamp_interval_ms: 300_000,
         }
     }
 }
@@ -98,6 +103,13 @@ struct VacuumState {
     /// The last batch made progress and left free pages, so re-arm at
     /// `vacuum_interval_ms` instead of the regular idle interval.
     retry: bool,
+}
+
+/// When the idle clean-shutdown stamp last ran (ADR-0095).
+#[derive(Debug, Default)]
+struct StampState {
+    /// Clock time of the last stamp attempt, `None` before the first.
+    last_ms: Option<i64>,
 }
 
 /// When the idle cache sweep last ran (SPEC-0007-R51).
@@ -358,6 +370,8 @@ struct Inner {
     cache_sweep: Mutex<CacheSweepState>,
     /// The idle bounded vacuum's cadence (SPEC-0007-R54).
     vacuum: Mutex<VacuumState>,
+    /// The idle clean-shutdown stamp's cadence (ADR-0095).
+    stamp: Mutex<StampState>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
@@ -449,6 +463,7 @@ impl Scheduler {
             reconcile,
             cache_sweep: Mutex::new(CacheSweepState::default()),
             vacuum: Mutex::new(VacuumState::default()),
+            stamp: Mutex::new(StampState::default()),
             threads: Mutex::new(Vec::new()),
         });
         Scheduler { inner }
@@ -2114,6 +2129,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
             if lane == Lane::Semantic {
                 cache_sweep_tick(inner);
                 vacuum_tick(inner);
+                stamp_tick(inner);
             }
             inner
                 .control
@@ -2278,6 +2294,63 @@ fn vacuum_tick(inner: &Arc<Inner>) {
         state.last_ms = Some(now_ms);
         state.retry = vacuum_should_retry(before, remaining);
     }
+}
+
+/// Whether the idle clean-shutdown stamp may run (ADR-0095): both indexer
+/// lanes are drained and no query or reconcile walk is active.
+fn stamp_allowed(
+    stopping: bool,
+    query_active: bool,
+    walking: bool,
+    fast_drained: bool,
+    semantic_drained: bool,
+) -> bool {
+    !stopping && !query_active && !walking && fast_drained && semantic_drained
+}
+
+/// Whether the stamp interval elapsed (the first idle tick is due).
+fn stamp_due(state: &StampState, now_ms: i64, interval_ms: i64) -> bool {
+    state
+        .last_ms
+        .is_none_or(|last| now_ms.saturating_sub(last) >= interval_ms.max(0))
+}
+
+/// Ask the writer to checkpoint and refresh the clean-shutdown stamp while the
+/// store is quiescent (ADR-0095). The writer decides whether the WAL is empty
+/// enough to stamp; this thread never waits on a reader.
+fn stamp_tick(inner: &Arc<Inner>) {
+    let (fast_drained, semantic_drained) = match inner.drained.lock() {
+        Ok(drained) => (
+            drained[lane_slot(Lane::Fast)],
+            drained[lane_slot(Lane::Semantic)],
+        ),
+        Err(_) => return,
+    };
+    if !stamp_allowed(
+        inner.control.is_stopping(),
+        inner.control.query_active(),
+        inner.reconcile.walking(),
+        fast_drained,
+        semantic_drained,
+    ) {
+        return;
+    }
+    let now_ms = inner.clock.now_ms();
+    {
+        let Ok(mut state) = inner.stamp.lock() else {
+            return;
+        };
+        if !stamp_due(&state, now_ms, inner.config.stamp_interval_ms) {
+            return;
+        }
+        state.last_ms = Some(now_ms);
+    }
+    inner.store.request_clean_stamp();
+    tracing::debug!(
+        target: "seeky::startup",
+        step = "store.clean_stamp_requested",
+        "idle clean-shutdown stamp queued"
+    );
 }
 
 /// Submit at most `max_batches` bounded sweep batches, yielding to a query or
@@ -2899,6 +2972,30 @@ mod tests {
         assert!(!idle_vacuum_allowed(true, false, false));
         assert!(!idle_vacuum_allowed(false, true, false));
         assert!(!idle_vacuum_allowed(false, false, true));
+    }
+
+    #[test]
+    fn stamp_tick_waits_for_drained_lanes_and_no_query() {
+        // ADR-0095: a stop, a query, a walk, or either lane still working
+        // blocks the clean-shutdown checkpoint.
+        assert!(stamp_allowed(false, false, false, true, true));
+        assert!(!stamp_allowed(true, false, false, true, true));
+        assert!(!stamp_allowed(false, true, false, true, true));
+        assert!(!stamp_allowed(false, false, true, true, true));
+        assert!(!stamp_allowed(false, false, false, false, true));
+        assert!(!stamp_allowed(false, false, false, true, false));
+    }
+
+    #[test]
+    fn stamp_due_is_first_tick_then_one_per_interval() {
+        let state = StampState::default();
+        assert!(stamp_due(&state, 1_000, 300_000), "the first idle tick");
+        let stamped = StampState {
+            last_ms: Some(1_000),
+        };
+        assert!(!stamp_due(&stamped, 300_999, 300_000));
+        assert!(stamp_due(&stamped, 301_000, 300_000));
+        assert!(stamp_due(&stamped, 301_000, 0), "a test interval of zero");
     }
 
     #[test]

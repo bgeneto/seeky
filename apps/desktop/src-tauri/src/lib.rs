@@ -9,8 +9,8 @@ use seeky_provision::{
     embedded_manifest_bytes, parse_manifest,
 };
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -535,6 +535,61 @@ async fn open_external_link(link: ExternalLink) -> Result<(), String> {
     .await
 }
 
+/// The startup gate's phase (ADR-0095).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+enum StartupPhase {
+    /// The engine thread is still opening the store and models.
+    #[default]
+    Starting,
+    /// `Engine` is managed; every command state is available.
+    Ready,
+    /// The engine open failed; the frontend shows the localized error.
+    Failed,
+}
+
+/// ADR-0095: the shell returns from `setup` before the engine is open, so the
+/// window can paint. The frontend waits here before mounting the application.
+#[derive(Clone, Default)]
+struct StartupGate {
+    phase: Arc<(Mutex<StartupPhase>, Condvar)>,
+}
+
+impl StartupGate {
+    fn set(&self, phase: StartupPhase) {
+        let (lock, ready) = &*self.phase;
+        if let Ok(mut current) = lock.lock() {
+            // Terminal: a late event never moves a settled gate.
+            if *current == StartupPhase::Starting {
+                *current = phase;
+            }
+            ready.notify_all();
+        }
+    }
+
+    /// Block until the engine thread settles; `Failed` rejects the command.
+    fn wait(&self) -> Result<(), String> {
+        let (lock, ready) = &*self.phase;
+        let mut current = lock.lock().map_err(|_| "startup gate poisoned")?;
+        while *current == StartupPhase::Starting {
+            current = ready.wait(current).map_err(|_| "startup gate poisoned")?;
+        }
+        match *current {
+            StartupPhase::Ready => Ok(()),
+            StartupPhase::Failed => Err("the search engine could not start".to_string()),
+            StartupPhase::Starting => unreachable!("the loop leaves Starting"),
+        }
+    }
+}
+
+/// ADR-0095: resolve when the background engine open is ready.
+#[tauri::command]
+async fn await_engine_ready(state: State<'_, StartupGate>) -> Result<(), String> {
+    let gate = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || gate.wait())
+        .await
+        .map_err(|_| "the startup task was cancelled".to_string())?
+}
+
 /// SPEC-0014-R13: the main window starts hidden and the frontend shows it
 /// once the theme is applied. If the frontend never gets that far (for
 /// example its bundle fails to load), the shell shows it after this delay
@@ -576,12 +631,7 @@ fn show_if_hidden_for_launch(window: &impl StartupWindow, started_hidden: bool) 
     show_if_hidden(window)
 }
 
-fn spawn_startup_show_fallback(
-    app: AppHandle,
-    app_started: Instant,
-    engine: Engine,
-    started_hidden: bool,
-) {
+fn spawn_startup_show_fallback(app: AppHandle, app_started: Instant, started_hidden: bool) {
     std::thread::spawn(move || {
         if started_hidden {
             tracing::info!(
@@ -589,40 +639,80 @@ fn spawn_startup_show_fallback(
                 step = "window.autostart_hidden",
                 since_run_ms = app_started.elapsed().as_millis() as u64,
             );
-        } else {
+            return;
+        }
+        let deadline = Instant::now() + STARTUP_SHOW_FALLBACK;
+        let mut shown_by_frontend = false;
+        while Instant::now() < deadline {
+            if let Some(window) = app.get_webview_window("main")
+                && window.is_visible().unwrap_or(false)
+            {
+                shown_by_frontend = true;
+                tracing::info!(
+                    target: "seeky::startup",
+                    step = "window.became_visible",
+                    since_run_ms = app_started.elapsed().as_millis() as u64,
+                );
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !shown_by_frontend && let Some(window) = app.get_webview_window("main") {
+            let forced = show_if_hidden_for_launch(&window, started_hidden);
+            tracing::info!(
+                target: "seeky::startup",
+                step = "window.fallback_show",
+                forced,
+                since_run_ms = app_started.elapsed().as_millis() as u64,
+            );
+        }
+    });
+}
+
+/// ADR-0049 / R6 cold start: activate installed embedder, reranker, and OCR
+/// packs only after the main window is visible (or immediately when started
+/// hidden in the tray) so WebGPU/D3D12 shader compilation never competes with
+/// WebView2's first paint.
+fn spawn_post_show_activation(
+    app: AppHandle,
+    app_started: Instant,
+    engine: Engine,
+    started_hidden: bool,
+) {
+    std::thread::spawn(move || {
+        if !started_hidden {
             let deadline = Instant::now() + STARTUP_SHOW_FALLBACK;
-            let mut shown_by_frontend = false;
             while Instant::now() < deadline {
                 if let Some(window) = app.get_webview_window("main")
                     && window.is_visible().unwrap_or(false)
                 {
-                    shown_by_frontend = true;
-                    tracing::info!(
-                        target: "seeky::startup",
-                        step = "window.became_visible",
-                        since_run_ms = app_started.elapsed().as_millis() as u64,
-                    );
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            if !shown_by_frontend && let Some(window) = app.get_webview_window("main") {
-                let forced = show_if_hidden_for_launch(&window, started_hidden);
-                tracing::info!(
-                    target: "seeky::startup",
-                    step = "window.fallback_show",
-                    forced,
-                    since_run_ms = app_started.elapsed().as_millis() as u64,
-                );
-            }
         }
-        // ADR-0049 / R6 cold start: activate installed embedder, reranker, and
-        // OCR packs only after the main window is visible (or immediately when
-        // started hidden in the tray) so WebGPU/D3D12 shader compilation never
-        // competes with WebView2's first paint.
+        let step = Instant::now();
         engine.activate_installed_embedder();
+        tracing::info!(
+            target: "seeky::startup",
+            step = "bg.activate_installed_embedder",
+            elapsed_ms = step.elapsed().as_millis() as u64,
+            since_run_ms = app_started.elapsed().as_millis() as u64,
+        );
+        let step = Instant::now();
         engine.activate_installed_reranker();
+        tracing::info!(
+            target: "seeky::startup",
+            step = "bg.activate_installed_reranker",
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
+        let step = Instant::now();
         engine.activate_installed_ocr();
+        tracing::info!(
+            target: "seeky::startup",
+            step = "bg.activate_installed_ocr",
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
     });
 }
 
@@ -684,6 +774,111 @@ fn attach_provisioning(engine: &Engine, opened: OpenedProvisioning) {
     engine.attach_provisioning(opened.link);
 }
 
+/// ADR-0095: open provisioning and the engine off the Tauri main thread.
+///
+/// The setup hook has already returned, so the window can paint the startup
+/// surface while this runs. A provisioning failure is non-fatal and keeps its
+/// existing `provisioning-unavailable` event; only the engine open fails the
+/// gate.
+fn open_engine(app: &AppHandle, data_dir: &Path) -> anyhow::Result<Engine> {
+    // Debug-only seam for the manual startup matrix: prove the localized
+    // failure surface without touching the real data directory. Never
+    // compiled into a release binary.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("SEEKY_FORCE_ENGINE_OPEN_FAILURE").is_some() {
+        anyhow::bail!("forced engine-open failure (debug test seam)");
+    }
+    let config = EngineConfig {
+        data_dir: data_dir.to_path_buf(),
+        resource_dir: app.path().resource_dir().ok(),
+    };
+    let events = Arc::new(TauriEvents { app: app.clone() });
+    let step = Instant::now();
+    let provisioning = match open_provisioning(data_dir, app.clone()) {
+        Ok(opened) => Some(opened),
+        Err(error) => {
+            let _ = app.emit("provisioning-unavailable", error.to_string());
+            None
+        }
+    };
+    tracing::info!(
+        target: "seeky::startup",
+        step = "setup.open_provisioning",
+        elapsed_ms = step.elapsed().as_millis() as u64,
+    );
+    let engine = Engine::open(config, events).context("open seeky engine")?;
+    if let Some(opened) = provisioning {
+        attach_provisioning(&engine, opened);
+    }
+    Ok(engine)
+}
+
+/// ADR-0095: open the engine on a background thread and publish it when ready.
+fn spawn_engine_open(
+    app: AppHandle,
+    data_dir: PathBuf,
+    gate: &StartupGate,
+    app_started: Instant,
+    started_hidden: bool,
+) {
+    let thread_gate = gate.clone();
+    let spawn = std::thread::Builder::new()
+        .name("seeky-engine-open".to_string())
+        .spawn(move || {
+            let step = Instant::now();
+            let engine = match open_engine(&app, &data_dir) {
+                Ok(engine) => engine,
+                Err(error) => {
+                    tracing::error!(
+                        target: "seeky::startup",
+                        error = %error,
+                        "engine open failed"
+                    );
+                    // An autostart launch would otherwise leave the failure
+                    // hidden in the tray; surface it (R125).
+                    if started_hidden {
+                        tray::show_and_focus_main(&app);
+                    }
+                    logging::flush(Duration::from_secs(2));
+                    thread_gate.set(StartupPhase::Failed);
+                    return;
+                }
+            };
+            tracing::info!(
+                target: "seeky::startup",
+                step = "setup.engine_open",
+                elapsed_ms = step.elapsed().as_millis() as u64,
+                since_run_ms = app_started.elapsed().as_millis() as u64,
+            );
+            // SPEC-0014 §4.8.2: the `provider-diagnostics` and `index-event`
+            // channels. Additive to the frozen v1 `index-progress`/`index-health`
+            // sink above, which they neither replace nor duplicate.
+            engine.set_provider_event_sink(Arc::new(projections::tauri_provider_sink(app.clone())));
+            projections::spawn_index_event_forwarder(&engine, app.clone());
+            // SPEC-0017-R7: what this run is on, off the setup thread.
+            diagnostics::spawn_startup_record(engine.clone(), data_dir.clone());
+            app.manage(engine.clone());
+            // The tray exists before the engine; align its Pause/Resume label
+            // with the governor the engine just loaded.
+            tray::refresh_pause_label(&app);
+            tracing::info!(
+                target: "seeky::startup",
+                step = "setup.engine_ready",
+                since_run_ms = app_started.elapsed().as_millis() as u64,
+            );
+            thread_gate.set(StartupPhase::Ready);
+            spawn_post_show_activation(app, app_started, engine, started_hidden);
+        });
+    if let Err(error) = spawn {
+        tracing::error!(
+            target: "seeky::startup",
+            error = %error,
+            "could not spawn the engine-open thread"
+        );
+        gate.set(StartupPhase::Failed);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // SPEC-0017-R1: the log file is in place before Tauri and the engine.
@@ -704,7 +899,7 @@ pub fn run() {
             .plugin(autostart::plugin())
             .plugin(shortcut::plugin());
     }
-    builder
+    let app = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
@@ -715,56 +910,14 @@ pub fn run() {
                 since_run_ms = app_started.elapsed().as_millis() as u64,
             );
             let data_dir = app.path().app_data_dir().context("resolve app data dir")?;
-            let config = EngineConfig {
-                data_dir: data_dir.clone(),
-                resource_dir: app.path().resource_dir().ok(),
-            };
-            let events = Arc::new(TauriEvents {
-                app: app.handle().clone(),
-            });
-            // Open provisioning before the engine so an older asset cache is
-            // compacted before any model path is resolved from it.
-            let step = Instant::now();
-            let provisioning = match open_provisioning(&data_dir, app.handle().clone()) {
-                Ok(opened) => Some(opened),
-                Err(error) => {
-                    let _ = app.emit("provisioning-unavailable", error.to_string());
-                    None
-                }
-            };
-            tracing::info!(
-                target: "seeky::startup",
-                step = "setup.open_provisioning",
-                elapsed_ms = step.elapsed().as_millis() as u64,
-            );
-            let step = Instant::now();
-            let engine = Engine::open(config, events).context("open seeky engine")?;
-            tracing::info!(
-                target: "seeky::startup",
-                step = "setup.engine_open",
-                elapsed_ms = step.elapsed().as_millis() as u64,
-            );
-            if let Some(opened) = provisioning {
-                attach_provisioning(&engine, opened);
-            }
+            // ADR-0095: register every state the frontend may touch before the
+            // engine exists, so `get_started_hidden` and `await_engine_ready`
+            // can answer while the engine thread is opening the store.
+            let gate = StartupGate::default();
+            app.manage(gate.clone());
             app.manage(autostart::StartupMode { started_hidden });
-            spawn_startup_show_fallback(
-                app.handle().clone(),
-                app_started,
-                engine.clone(),
-                started_hidden,
-            );
-            // SPEC-0014 §4.8.2: the `provider-diagnostics` and `index-event`
-            // channels. Additive to the frozen v1 `index-progress`/`index-health`
-            // sink above, which they neither replace nor duplicate.
-            engine.set_provider_event_sink(Arc::new(projections::tauri_provider_sink(
-                app.handle().clone(),
-            )));
-            projections::spawn_index_event_forwarder(&engine, app.handle().clone());
-            // SPEC-0017-R7: what this run is on, off the setup thread.
-            diagnostics::spawn_startup_record(engine.clone(), data_dir.clone());
-            app.manage(engine);
             app.manage(Arc::new(SessionRegistry::default()));
+            spawn_startup_show_fallback(app.handle().clone(), app_started, started_hidden);
             // SPEC-0014-R88/R89: OS file-type icons, cached per extension.
             let step = Instant::now();
             app.manage(Arc::new(file_icon::FileTypeIcons::system()));
@@ -781,12 +934,22 @@ pub fn run() {
                 elapsed_ms = step.elapsed().as_millis() as u64,
             );
             let step = Instant::now();
-            let shortcut_state = shortcut::setup_global_shortcut(app.handle(), data_dir);
+            let shortcut_state = shortcut::setup_global_shortcut(app.handle(), data_dir.clone());
             app.manage(shortcut_state);
             tracing::info!(
                 target: "seeky::startup",
                 step = "setup.global_shortcut",
                 elapsed_ms = step.elapsed().as_millis() as u64,
+            );
+            // ADR-0095: the engine opens off this thread. The window can paint
+            // the startup surface as soon as the theme is applied, and the
+            // frontend mounts <App> when `await_engine_ready` resolves.
+            spawn_engine_open(
+                app.handle().clone(),
+                data_dir,
+                &gate,
+                app_started,
+                started_hidden,
             );
             tracing::info!(
                 target: "seeky::startup",
@@ -872,9 +1035,33 @@ pub fn run() {
             autostart::get_autostart,
             autostart::set_autostart,
             autostart::get_started_hidden,
+            // ADR-0095: the frontend waits here before mounting the app.
+            await_engine_ready,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building the tauri application");
+    // SPEC-0002-R55 and ADR-0095: a normal process exit checkpoints the store
+    // and writes the clean-shutdown stamp, so the next launch skips
+    // quick_check. The flag makes the tray Exit and the event-loop Exit share
+    // one shutdown.
+    let mut shut_down = false;
+    app.run(move |app, event| {
+        if shut_down {
+            return;
+        }
+        if matches!(
+            event,
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+        ) {
+            shut_down = true;
+            if let Some(engine) = app.try_state::<Engine>() {
+                let engine = engine.inner().clone();
+                let _ = engine.shutdown();
+            }
+            // SPEC-0017 §5: queued log lines reach the file.
+            logging::flush(std::time::Duration::from_secs(2));
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1156,5 +1343,23 @@ mod tests {
         }
         assert!(serde_json::from_str::<ExternalLink>("\"https://evil.example\"").is_err());
         assert!(serde_json::from_str::<ExternalLink>("\"file:///etc/passwd\"").is_err());
+    }
+
+    /// ADR-0095: the gate resolves for a waiter that starts before or after
+    /// the engine thread settles, and a failure is visible to the frontend.
+    #[test]
+    fn startup_gate_reports_ready_and_failure() {
+        let gate = StartupGate::default();
+        let waiter = gate.clone();
+        let handle = std::thread::spawn(move || waiter.wait());
+        gate.set(StartupPhase::Ready);
+        assert!(handle.join().expect("waiter thread").is_ok());
+        // A late event cannot move a terminal gate.
+        gate.set(StartupPhase::Failed);
+        assert!(gate.wait().is_ok());
+
+        let failed = StartupGate::default();
+        failed.set(StartupPhase::Failed);
+        assert!(failed.wait().is_err());
     }
 }
