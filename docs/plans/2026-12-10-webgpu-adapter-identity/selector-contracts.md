@@ -8,7 +8,7 @@ formats remain compatible.
 
 - **R44 amendment.** Automatic retains the existing platform backend and
   power preference. The Windows adapter-aware pack publishes
-  `SeekyD3D12AdapterLuid=1` on supported ORT EP devices. Explicit selection
+  `SeekyD3D12AdapterLuid=2` on supported ORT EP devices. Explicit selection
   attaches the ORT device matched by current LUID and enables
   `seekyUseEpAdapter`. The plugin requests that LUID from the D3D12 backend
   and verifies the actual native device. Missing capability, stale or

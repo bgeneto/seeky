@@ -1868,7 +1868,7 @@ impl Provisioner {
             if shadows_a_live_asset {
                 continue;
             }
-            remove_asset_version(&self.paths, asset.class, &asset.id, &asset.version)?;
+            cache::retire_asset_version(&self.paths, asset.class, &asset.id, &asset.version)?;
         }
         Ok(())
     }

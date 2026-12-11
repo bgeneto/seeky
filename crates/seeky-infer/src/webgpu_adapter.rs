@@ -189,7 +189,7 @@ impl WebGpuSelection {
                     format!("unknown-driver/{scope}")
                 });
                 let scoped = Sha256::digest(format!("{driver}/{}", choice.private_key()));
-                format!("{automatic_fingerprint}/adapter/{scoped:x}")
+                format!("{automatic_fingerprint}/adapter/v2/{scoped:x}")
             }
             Self::Unavailable => format!("{automatic_fingerprint}/unavailable-adapter"),
         }

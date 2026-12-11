@@ -1,16 +1,16 @@
 # Identify the physical WebGPU adapter
 
 - **Status:** in progress
-- **Owner:** unassigned
+- **Owner:** DeepSeek
 - **Approved:** llm:gpt-6@revision-unavailable, 2026-12-10, ADR-0029
-- **Updated:** 2026-12-10
+- **Updated:** 2026-12-11
 - **Branch:** plan/2026-12-10-webgpu-adapter-identity
 - **Records:** ADR-0093, SPEC-0012 R44 and R62–R63, and SPEC-0014 R103–R104 and R124.
 
 ## Current state
 
-- **Next:** S4.1 qualifies a reproducible release pack and the native Settings restart flow. Development hardware checks passed on both GPUs. Maintainer publication remains required.
-- **Work in progress:** None.
+- **Next:** S4.1 measures the release throughput and warm startup gates and completes the native Settings upgrade check. The corrected candidate passed independent GPU Engine checks for Intel and NVIDIA.
+- **Work in progress:** None. The corrected 0.7.5 candidate, capability revision 2 and Windows pack `0.6.0-seeky.2` are committed. The local installer's assets are on the draft release. Keep the first candidate unpublished; publication remains blocked on S4.1.
 - **Verify before continuing:** `cargo test -p seeky-infer --lib webgpu_adapter` and the [two hardware checks](development-validation.md). For the picker, use `node --import ./tests/support/setup.mjs --test tests/unit/settings-routing-diagnostics.test.ts` from `apps/desktop`.
 - **Notes for the next agent:** The native DLL must come from a pack with the LUID-binding capability. The stock 0.6.0 release pack supports Automatic. Preserve the exact source and artifact provenance during production pack qualification.
 
@@ -128,7 +128,10 @@ without a GPU key keep their existing Automatic behavior.
 
 ### Wave 4 — Qualification
 
+- [x] S4.0 Prepare the Windows pack and 0.7.5 candidate with a distinct asset ID, pinned hashes and an upgrade test for a loaded legacy Windows DLL. Build an installer for local testing.
 - [ ] S4.1 Verify both physical selections and the settings restart flow on the dual-GPU workstation. Record parity, query latency, indexing throughput, memory and pack size. The maintainer publishes the qualified pack.
+
+**Candidate acceptance and tests** — The VS 2022 x64 build uses the pinned ORT source and both committed patches. The publisher verifies the hash of every staged file after upload to the asset draft. `test_adapter_selection_patch_applies_to_pinned_source`, `webgpu_pack_notice_names_dawn_dxc` and `webgpu_upgrade_activates_while_windows_holds_the_old_plugin` pass. The 0.7.5 installer embeds the new pack identity and builds with the pinned PDFium resource. The release performance and native Settings gates remain in S4.1.
 
 **Acceptance and tests** — The same Intel/NVIDIA host switches both
 directions with independent device confirmation. Reorder or loss
@@ -166,6 +169,8 @@ the same as accelerator refusal and keep CPU recovery and valid vectors.
 
 - 2026-12-10 — Treat the DXGI enumeration as inventory. Keep the named preference gated on verified physical identity, since neither ORT device order nor a hardcoded Dawn index can identify a named GPU across restarts and device changes.
 - 2026-12-10 — Proposed ADR-0093. Reuse Dawn's existing D3D12 LUID constraint inside the plugin so the confirmed native device represents the user's saved physical choice.
+- 2026-12-10 — Separate candidate assembly (S4.0) from release qualification (S4.1), so a local Windows installer can be tested while the release checks run. ADR-0042 governs asset trust: the release compiles in the manifest and pins file hashes. ADR-0093's reference to a signed manifest does not add a signing mechanism.
+- 2026-12-10 — Native Settings testing exposed a false Intel label during the speed test. `ort::SessionBuilder::with_devices` strips the public EP-name prefix and ONNX Runtime stores the option under `ep.webgpuexecutionprovider.*`. The plugin read the public name, so it skipped native LUID verification. Match the stored key, reject the earlier capability revision, and invalidate adapter-specific measurements recorded by that candidate. Verify the actual device using per-process Windows GPU Engine counters in addition to verifying native session creation.
 
 ## Maintainer queue
 
@@ -190,3 +195,6 @@ test no longer names an adapter after a CPU-only run.
 - 2026-12-10 — `llm:gpt-6@revision-unavailable` accepted S2.1 for development under ADR-0029. The review requires separate acceptance of ADR-0093 and the exact engine, IPC, settings and desktop contracts before S3.
 - 2026-12-10 — S2.1 patch validated against the pinned ONNX Runtime checkout. The same reviewer accepted ADR-0093 and the [selector contracts](selector-contracts.md) for S3. The maintainer authorized development-pack GPU checks on both adapters.
 - 2026-12-10 — S2.2, S3.1 and S3.2 complete. The Windows picker, opaque token, startup choice and adapter-specific calibration are implemented. [Hardware checks](development-validation.md) confirmed embeddings on both selected GPUs. S4.1 retains production pack and native Settings restart verification.
+- 2026-12-10 — The maintainer reproduced unexpected RTX 3090 activity with Intel selected in the local candidate. The option-prefix regression test failed on the candidate patch. Earlier tests verified the name and successful inference, so their physical-device conclusions are withdrawn.
+- 2026-12-10 - Rebuilt the corrected Windows pack and 0.7.5 installer. The clean-source patch check and the Windows legacy DLL upgrade test passed. The publisher verified all 35 files in the new draft, and both speed-test runs passed with independent GPU activity recorded in [development validation](development-validation.md).
+- 2026-12-11 - The maintainer handed the plan off from Codex and directed the cross-platform follow-up. DeepSeek resumed at S4.0 and committed the corrected 0.7.5 candidate, capability revision 2 and pack manifest; S4.1 remains.

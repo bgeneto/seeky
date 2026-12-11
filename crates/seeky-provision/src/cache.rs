@@ -633,10 +633,41 @@ pub(crate) fn remove_asset_version(
     id: &AssetId,
     version: &str,
 ) -> Result<(), ProvisionError> {
+    remove_version_directory(paths, class, id, version, false)
+}
+
+/// Retire a version that has already been replaced in the installed set.
+pub(crate) fn retire_asset_version(
+    paths: &AssetPaths,
+    class: AssetClass,
+    id: &AssetId,
+    version: &str,
+) -> Result<(), ProvisionError> {
+    remove_version_directory(paths, class, id, version, true)
+}
+
+fn remove_version_directory(
+    paths: &AssetPaths,
+    class: AssetClass,
+    id: &AssetId,
+    version: &str,
+    superseded: bool,
+) -> Result<(), ProvisionError> {
     let directory = paths.asset_dir(class, id, version);
     match fs::remove_dir_all(&directory) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error)
+            if cfg!(windows)
+                && superseded
+                && class == AssetClass::ExecutionProvider
+                && matches!(error.raw_os_error(), Some(5 | 32)) =>
+        {
+            // Windows can hold a loaded DLL for the lifetime of the process.
+            // The replacement was already verified and committed at this point.
+            tracing::debug!("a superseded execution provider could not be deleted");
+            Ok(())
+        }
         Err(error) => Err(ProvisionError::io("removing a superseded asset", &error)),
     }
 }

@@ -1,0 +1,49 @@
+Seeky WebGPU execution-provider pack
+====================================
+
+This pack redistributes the ONNX Runtime WebGPU execution provider
+(onnxruntime-ep-webgpu 0.6.0) and the platform files it loads. The Seeky asset
+is licensed MIT; the component licences are listed below. The complete
+upstream licence texts are in ThirdPartyNotices.txt in this directory.
+
+Components
+----------
+
+* ONNX Runtime and the WebGPU execution provider
+  https://github.com/microsoft/onnxruntime
+  MIT License.
+
+* Dawn (WebGPU implementation)
+  https://dawn.googlesource.com/dawn
+  BSD 3-Clause License.
+
+* DirectX Shader Compiler (DXC), shipped on Windows as dxcompiler.dll
+  https://github.com/microsoft/DirectXShaderCompiler
+  Apache License 2.0 with LLVM Exceptions.
+
+* Microsoft Agility SDK, shipped on Windows as D3D12/D3D12Core.dll and
+  D3D12/d3d12SDKLayers.dll
+  https://github.com/microsoft/DirectX12Agility
+  MIT License.
+
+Platform files
+--------------
+
+Windows x64:
+  onnxruntime_providers_webgpu.dll, dxcompiler.dll,
+  D3D12/D3D12Core.dll, D3D12/d3d12SDKLayers.dll
+
+Linux x64:
+  libonnxruntime_providers_webgpu.so
+  The system Vulkan loader (libvulkan.so.1) is a documented prerequisite and
+  is not bundled.
+
+macOS arm64:
+  libonnxruntime_providers_webgpu.dylib
+
+The pack is opt-in, is installed under the Seeky data directory, and is never
+required for CPU search.
+
+Seeky applies its Windows physical adapter selection patch to ONNX Runtime
+commit 2b68ec0faadd6bdb0c8121f3bc16e4551e9975ff. Build instructions and
+patches are in tools/model-export/recipes/webgpu-ep-windows-x64.
