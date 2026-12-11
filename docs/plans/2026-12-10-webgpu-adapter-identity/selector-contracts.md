@@ -1,6 +1,8 @@
 # Reviewed Windows GPU picker contracts
 
-These amendments follow ADR-0093 and cover the Windows x64 picker.
+These amendments follow ADR-0093 and cover the Windows x64 picker. They
+were accepted and implemented with the 0.7.5 release candidate; this file
+is kept as the review record. A cross-platform extension is a separate plan.
 Existing provider choices, assets, settings, model variants and index
 formats remain compatible.
 
@@ -8,7 +10,7 @@ formats remain compatible.
 
 - **R44 amendment.** Automatic retains the existing platform backend and
   power preference. The Windows adapter-aware pack publishes
-  `SeekyD3D12AdapterLuid=1` on supported ORT EP devices. Explicit selection
+  `SeekyD3D12AdapterLuid=2` on supported ORT EP devices. Explicit selection
   attaches the ORT device matched by current LUID and enables
   `seekyUseEpAdapter`. The plugin requests that LUID from the D3D12 backend
   and verifies the actual native device. Missing capability, stale or
@@ -33,7 +35,7 @@ formats remain compatible.
 
 - **R104 amendment.** Show the verified physical adapter name for a role
   serving a manual WebGPU choice. Roles that fell back show CPU.
-- **Proposed new Settings requirement.** Show **GPU device** in
+- **Accepted new Settings requirement.** Show **GPU device** in
   Preferences next to the acceleration policy when the installed
   WebGPU pack offers at least two eligible named devices. Include
   Automatic and each selectable name. Preserve a way to clear a saved but
@@ -43,7 +45,7 @@ formats remain compatible.
   both themes. Selecting a GPU does not enable acceleration or start
   a speed test by itself.
 
-## Proposed IPC and settings
+## Accepted IPC and settings
 
 - Persist `providers.webgpu_adapter` only for an explicit choice. Store
   the engine's private hash of the Windows `D3DKMT_PNP_KEY_HARDWARE`

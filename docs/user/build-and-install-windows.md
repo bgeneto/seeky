@@ -1,14 +1,14 @@
 # Build and install Seeky on Windows
 
-Seeky 0.7.4 is installed by building it from source on Windows x64: no signed
-installer is published yet. This page builds the MSI and NSIS packages, installs
-one, and verifies the result. It also covers running the app directly from the
-source tree while developing.
+The Seeky 0.7.5 release candidate is installed by building it from source on
+Windows x64: no signed installer is published yet. This page builds the MSI and
+NSIS packages, installs one, and verifies the result. It also covers running the
+app directly from the source tree while developing.
 
 | | |
 |---|---|
-| Applies to | Seeky 0.7.4, Windows 10/11 x64 |
-| Result | `Seeky_0.7.4_x64_en-US.msi` and `Seeky_0.7.4_x64-setup.exe` |
+| Applies to | Seeky 0.7.5 release candidate, Windows 10/11 x64 |
+| Result | `Seeky_0.7.5_x64_en-US.msi` and `Seeky_0.7.5_x64-setup.exe` |
 | Time | The first release build takes several minutes; later builds are faster |
 | Not covered | macOS (not in the public release) and Windows ARM64 (not shipped in 1.0). Linux x86_64 is published by the release workflow; see below |
 
@@ -144,8 +144,8 @@ Build output, relative to the repository root:
 
 | Path | What it is |
 |---|---|
-| `target\release\bundle\msi\Seeky_0.7.4_x64_en-US.msi` | Windows Installer package |
-| `target\release\bundle\nsis\Seeky_0.7.4_x64-setup.exe` | NSIS setup program |
+| `target\release\bundle\msi\Seeky_0.7.5_x64_en-US.msi` | Windows Installer package |
+| `target\release\bundle\nsis\Seeky_0.7.5_x64-setup.exe` | NSIS setup program |
 | `target\release\seeky.exe` | The release binary |
 
 The raw `seeky.exe` is not a portable build: it expects the resources that the
@@ -156,8 +156,8 @@ does not build the frontend, copy bundle resources, or produce installers.
 
 ## 4. Install
 
-1. Run `Seeky_0.7.4_x64-setup.exe` for a per-user install without administrator
-   rights, or `Seeky_0.7.4_x64_en-US.msi` for a standard Windows Installer
+1. Run `Seeky_0.7.5_x64-setup.exe` for a per-user install without administrator
+   rights, or `Seeky_0.7.5_x64_en-US.msi` for a standard Windows Installer
    package, which may ask for elevation.
 2. The installers are unsigned. Windows SmartScreen may show "Windows protected
    your PC"; choose **More info**, then **Run anyway**. This warning is expected

@@ -466,7 +466,7 @@ fn get_notices_forwards_the_provisioner_document() -> common::TestResult {
             ProvisionConfig::new(
                 test_dir.join("assets"),
                 "https://example.invalid",
-                "0.6.0",
+                env!("CARGO_PKG_VERSION"),
                 "stable",
             ),
             Arc::new(RejectingTransport),

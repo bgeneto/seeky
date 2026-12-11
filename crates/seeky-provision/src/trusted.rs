@@ -286,8 +286,12 @@ mod tests {
     // transport, key, or signature.
     #[test]
     fn release_build_trusts_only_the_embedded_manifest() {
-        let verified = load_trusted_manifest(DEFAULT_CHANNEL, ManifestSource::Embedded, "0.6.0")
-            .expect("the embedded manifest loads");
+        let verified = load_trusted_manifest(
+            DEFAULT_CHANNEL,
+            ManifestSource::Embedded,
+            env!("CARGO_PKG_VERSION"),
+        )
+        .expect("the embedded manifest loads");
         assert_eq!(
             verified.sha256(),
             digest(embedded_manifest_bytes(DEFAULT_CHANNEL).expect("embedded"))

@@ -131,6 +131,27 @@ fn explicit_webgpu_adapter_runs_on_selected_gpu() {
         adapter.gpu().device_name.as_deref().expect("adapter name")
     );
     drop(embedder);
+    let report = registry
+        .benchmark_providers(
+            &temp,
+            env_path("SEEKY_RERANK_DIR").as_deref(),
+            env_path("SEEKY_OCR_DIR").as_deref(),
+            0.1,
+        )
+        .expect("run the settings speed test on the selected adapter");
+    assert!(
+        report
+            .components
+            .iter()
+            .any(|component| component.webgpu.is_some()),
+        "the test must report a measured WebGPU workload"
+    );
+    assert_eq!(registry.confirmed_webgpu_adapter(), Some(adapter.gpu()));
+    eprintln!(
+        "selected adapter speed test on {}: {}",
+        adapter.gpu().device_name.as_deref().expect("adapter name"),
+        serde_json::to_string(&report).expect("serialize speed-test report")
+    );
     drop(registry);
     let _ = std::fs::remove_dir_all(temp);
 }

@@ -689,6 +689,50 @@ fn webgpu_pack_install_is_atomic() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn webgpu_upgrade_activates_while_windows_holds_the_old_plugin() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let mut harness = Harness::new();
+    let old_pack = harness.add_webgpu_pack();
+    let provisioner = harness.provisioner();
+    let plan = provisioner
+        .plan_pack(&harness.verified(), &harness.profile(), "webgpu")
+        .expect("plan the old pack");
+    provisioner.apply(&plan, &()).expect("install the old pack");
+    let old_plugin_path = harness.destination(&old_pack, FileRole::RuntimeLib);
+    let old_plugin = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1) // FILE_SHARE_READ, with deletion denied as for a loaded DLL.
+        .open(&old_plugin_path)
+        .expect("hold the old plugin open");
+
+    let mut new_pack = old_pack.clone();
+    new_pack.id = AssetId("ep/webgpu/0.6.0-seeky.1".into());
+    new_pack.version = "0.6.0-seeky.1".into();
+    harness
+        .manifest
+        .assets
+        .retain(|asset| asset.id != old_pack.id);
+    harness.manifest.assets.push(new_pack.clone());
+    let provisioner = harness.provisioner();
+    let plan = provisioner
+        .plan_pack(&harness.verified(), &harness.profile(), "webgpu")
+        .expect("plan the new pack");
+    provisioner
+        .apply(&plan, &())
+        .expect("activate the new pack");
+
+    assert!(old_plugin_path.is_file());
+    assert!(provisioner.installed_set().asset(&old_pack.id).is_none());
+    assert_eq!(
+        provisioner.file_path(&new_pack.id, FileRole::RuntimeLib),
+        Some(harness.destination(&new_pack, FileRole::RuntimeLib)),
+    );
+    drop(old_plugin);
+}
+
 // SPEC-0013-R41: a crash before the pack's rename leaves the previous set
 // untouched.
 #[test]
@@ -1981,7 +2025,7 @@ fn embedded_manifest_loads_without_a_network_request() {
     let directory = tempfile::tempdir().expect("temp dir");
     let sink = Arc::new(crate::events::RecordingSink::default());
     let provisioner = Provisioner::open(
-        ProvisionConfig::new(directory.path(), BASE, APP_VERSION, "stable"),
+        ProvisionConfig::new(directory.path(), BASE, env!("CARGO_PKG_VERSION"), "stable"),
         Arc::new(OfflineTransport),
         Arc::new(FakeClock::new(1_764_547_200)),
     )

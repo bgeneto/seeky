@@ -19,7 +19,7 @@ index b90bc8c..e6a3e3d 100644
 
 +namespace {
 +
-+constexpr const char* kSeekySelectEpAdapter = "WebGpuExecutionProvider.seekyUseEpAdapter";
++constexpr const char* kSeekySelectEpAdapter = "ep.webgpuexecutionprovider.seekyUseEpAdapter";
 +constexpr const char* kSeekyAdapterSelectionCapability = "SeekyD3D12AdapterLuid";
 +
 +std::optional<uint64_t> GetSelectableAdapterLuid(const OrtHardwareDevice* device) {
@@ -53,7 +53,7 @@ index b90bc8c..e6a3e3d 100644
 +      std::optional<Ort::KeyValuePairs> ep_metadata;
 +      if (GetSelectableAdapterLuid(&device)) {
 +        ep_metadata.emplace();
-+        ep_metadata->Add(kSeekyAdapterSelectionCapability, "1");
++        ep_metadata->Add(kSeekyAdapterSelectionCapability, "2");
 +      }
 +      const auto* metadata = ep_metadata ? static_cast<const OrtKeyValuePairs*>(*ep_metadata) : nullptr;
        OrtEpDevice* ep_device = nullptr;

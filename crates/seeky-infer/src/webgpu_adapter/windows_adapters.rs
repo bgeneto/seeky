@@ -220,7 +220,7 @@ pub(crate) fn selectable_adapter_luid(device: &Device<'_>) -> Option<u64> {
             return None;
         }
         let capability = (api.GetKeyValue)(capabilities, ADAPTER_SELECTION_CAPABILITY.as_ptr());
-        if capability.is_null() || CStr::from_ptr(capability) != c"1" {
+        if capability.is_null() || CStr::from_ptr(capability) != c"2" {
             return None;
         }
         let hardware = (api.HardwareDevice_Metadata)(device.hardware_device().ptr());

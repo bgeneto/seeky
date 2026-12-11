@@ -73,8 +73,12 @@ fn cpu_profile() -> TargetProfile {
 }
 
 fn trusted() -> seeky_provision::VerifiedManifest {
-    load_trusted_manifest(DEFAULT_CHANNEL, ManifestSource::Embedded, "0.6.0")
-        .expect("the committed manifest loads")
+    load_trusted_manifest(
+        DEFAULT_CHANNEL,
+        ManifestSource::Embedded,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .expect("the committed manifest loads")
 }
 
 fn hex(digest: &[u8; 32]) -> String {
@@ -278,10 +282,15 @@ fn committed_default_set_is_the_pack_and_fits_d2() {
 }
 
 /// The three platform packs SPEC-0013-R40 names.
-const WEBGPU: [(&str, &str, &str); 3] = [
-    ("ep/webgpu/0.6.0-windows-x64", "windows", "x86_64"),
-    ("ep/webgpu/0.6.0-linux-x64", "linux", "x86_64"),
-    ("ep/webgpu/0.6.0-macos-arm64", "macos", "aarch64"),
+const WEBGPU: [(&str, &str, &str, &str); 3] = [
+    (
+        "ep/webgpu/0.6.0-seeky.2-windows-x64",
+        "windows",
+        "x86_64",
+        "0.6.0-seeky.2",
+    ),
+    ("ep/webgpu/0.6.0-linux-x64", "linux", "x86_64", "0.6.0"),
+    ("ep/webgpu/0.6.0-macos-arm64", "macos", "aarch64", "0.6.0"),
 ];
 
 // SPEC-0013-R39: each pack is a normal MIT execution-provider asset with the
@@ -289,7 +298,7 @@ const WEBGPU: [(&str, &str, &str); 3] = [
 #[test]
 fn webgpu_pack_is_a_normal_allowed_asset() {
     let verified = trusted();
-    for (id, os, arch) in WEBGPU {
+    for (id, os, arch, version) in WEBGPU {
         let asset = verified
             .manifest()
             .assets
@@ -298,7 +307,7 @@ fn webgpu_pack_is_a_normal_allowed_asset() {
             .unwrap_or_else(|| panic!("{id} is pinned"));
         assert_eq!(asset.class, AssetClass::ExecutionProvider);
         assert_eq!(asset.provider, "webgpu");
-        assert_eq!(asset.version, "0.6.0");
+        assert_eq!(asset.version, version);
         assert_eq!(asset.platform.os.as_str(), os);
         assert_eq!(asset.platform.arch.as_str(), arch);
         assert!(asset.platform.isa_min.is_none());
@@ -360,10 +369,9 @@ fn webgpu_pack_files_are_content_addressed() {
             digests.insert(digest);
         }
     }
-    // 15 pack files collapse to 11 content-addressed release names: the Seeky
-    // notice is shared by all three platforms, and the Linux/macOS licence and
-    // upstream notice are each shared by two.
-    assert_eq!(digests.len(), 11);
+    // The Linux and macOS packs share their licence and notices. The patched
+    // Windows pack has its own Seeky notice and shares the ORT licence bytes.
+    assert_eq!(digests.len(), 12);
 }
 
 // SPEC-0013-R39: the committed pack has no vendor origin, vendor terms, or

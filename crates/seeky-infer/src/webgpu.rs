@@ -114,9 +114,10 @@ pub(crate) fn registered(env: &Environment, library: &Path) -> Result<()> {
 
 /// Session options for the WebGPU provider (R44).
 ///
-/// The platform backend and high-performance adapter preference are the only
-/// knobs in 1.0; the first adapter is the default. `None` means the platform has
-/// no WebGPU backend.
+/// Every platform sets the platform backend and the high-performance adapter
+/// preference. The adapter-aware Windows pack adds the verified physical LUID
+/// through [`configure`]; other platforms have no named choice in 0.7.5.
+/// `None` means the platform has no WebGPU backend.
 pub(crate) fn options(device_index: u8) -> Option<Vec<(String, String)>> {
     let backend = WebGpuBackend::current()?;
     let mut options = vec![
@@ -137,9 +138,10 @@ pub(crate) fn options(device_index: u8) -> Option<Vec<(String, String)>> {
 
 /// Attach the WebGPU EP device to one session under construction.
 ///
-/// The plugin accepts exactly one ORT EP device. Dawn selects the physical
-/// adapter independently using the provider options. The CPU provider stays
-/// enabled for unsupported nodes.
+/// The plugin accepts exactly one ORT EP device. On Windows, an explicit LUID
+/// binds and verifies the physical D3D12 adapter; otherwise Dawn selects the
+/// physical adapter using the provider options. Other platforms have no named
+/// choice in 0.7.5. The CPU provider stays enabled for unsupported nodes.
 pub(crate) fn configure(
     builder: SessionBuilder,
     env: &Environment,

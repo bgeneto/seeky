@@ -155,8 +155,12 @@ fn no_forbidden_or_uncleared_candidate_appears_in_a_published_ocr_manifest() {
         );
     }
 
-    let trusted = load_trusted_manifest(DEFAULT_CHANNEL, ManifestSource::Embedded, "0.6.0")
-        .expect("embedded manifest loads");
+    let trusted = load_trusted_manifest(
+        DEFAULT_CHANNEL,
+        ManifestSource::Embedded,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .expect("embedded manifest loads");
     let profile = TargetProfile::cpu(PlatformOs::Windows, PlatformArch::X86_64, CpuIsaLevel::Avx2);
     let report = default_set_report(&trusted, &profile);
     assert!(

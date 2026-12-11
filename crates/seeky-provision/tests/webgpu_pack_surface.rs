@@ -12,16 +12,25 @@ use seeky_provision::{
     ByteReport, DEFAULT_CHANNEL, ManifestSource, TargetProfile, VerifiedManifest,
     default_set_report, load_trusted_manifest,
 };
+use sha2::{Digest, Sha256};
 
 /// The notice text the publisher ships beside the pack files (R39).
 const SHIPPED_NOTICE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../tools/model-export/recipes/webgpu-ep-windows-x64/SEEKY-NOTICE.txt"
 ));
+const WINDOWS_NOTICE: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tools/model-export/recipes/webgpu-ep-windows-x64/ADAPTER-SELECTION-NOTICE.txt"
+));
 
 fn trusted() -> VerifiedManifest {
-    load_trusted_manifest(DEFAULT_CHANNEL, ManifestSource::Embedded, "0.6.0")
-        .expect("the committed manifest loads")
+    load_trusted_manifest(
+        DEFAULT_CHANNEL,
+        ManifestSource::Embedded,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .expect("the committed manifest loads")
 }
 
 /// The three shipped platform packs, in ADR-0053 decision 4's order.
@@ -84,11 +93,17 @@ fn webgpu_pack_notice_names_dawn_dxc() {
                 .any(|file| file.role == FileRole::ThirdPartyNotice),
             "the upstream third-party notices ship with the pack"
         );
-        notice_digests.push(notice.sha256);
+        if asset.platform.os == PlatformOs::Windows {
+            let expected: [u8; 32] = Sha256::digest(WINDOWS_NOTICE).into();
+            assert_eq!(notice.sha256, expected, "the patched pack pins its notice");
+            assert!(WINDOWS_NOTICE.starts_with(SHIPPED_NOTICE.as_bytes()));
+        } else {
+            notice_digests.push(notice.sha256);
+        }
     }
     assert!(
         notice_digests.windows(2).all(|pair| pair[0] == pair[1]),
-        "one notice covers every platform pack, so the platforms cannot drift"
+        "the upstream Linux and macOS packs share a notice"
     );
 
     // The notice text itself names every component the pack redistributes.
@@ -147,7 +162,14 @@ fn webgpu_pack_sizes_are_reported_per_platform() {
             "{name} selects exactly one WebGPU pack"
         );
         let pack = compatible[0];
-        assert_eq!(pack.version, "0.6.0");
+        assert_eq!(
+            pack.version,
+            if name == "windows-x64" {
+                "0.6.0-seeky.2"
+            } else {
+                "0.6.0"
+            }
+        );
         let download = pack.total_bytes().expect("every file declares its bytes");
         assert!(download > 0, "{name} reports a non-zero download size");
         // R39 ships the files as they are: no archive, no member extraction, so
