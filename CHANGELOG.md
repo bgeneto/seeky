@@ -16,11 +16,25 @@ entries under the version and its date. When this file passes about 300
 lines, the oldest released versions move to
 [`docs/archive/changelog/`](docs/archive/changelog/).
 
-## Unreleased
+## 0.7.5 - 2026-12-11
+
+### Added
+
+- Windows: choose a named physical GPU in **Settings -> Preferences -> Performance** when the adapter-aware WebGPU pack offers at least two selectable adapters. Quit and reopen Seeky to apply the choice; Automatic remains the default.
+- Linux: the WebGPU pack now lists the machine's Vulkan GPUs in the same place, using verified Vulkan device UUIDs; the Settings active-device line confirms the choice after restart.
+- Exact document counts in the indexing status and per-generator progress while indexing.
+
+### Fixed
+
+- WebGPU starts correctly on multi-GPU systems: speed tests and diagnostics name a GPU only after Seeky verifies the device, and an explicit choice never silently falls through to another adapter.
+- A saved GPU that is no longer present falls back to the CPU and stays visible for reset; a driver update keeps the saved Linux GPU and resets its calibration.
+- Folder cards report live-update problems separately from index errors, and a failed watcher setup is retried.
 
 ### Removed
 
 - Removed **Cancel indexing** from Folders. **Pause** and **Resume** remain available.
+
+## Unreleased
 
 ## 0.7.4 — 2026-12-09
 
