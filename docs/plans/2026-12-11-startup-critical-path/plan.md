@@ -9,15 +9,15 @@
 
 ## Current state
 
-- **Next:** S2.1 — add the `store_meta` high-DF memo read/write and load it
-  in `Store::open`; change `high_df_scan_counter_counts_a_cold_open` to
-  assert zero scans at open.
-- **Work in progress:** None. S1.3 landed ADR-0095; S1.1 added the counter
-  seams and `tests/startup.rs`; S1.2 added the open-profile example, the
-  ignored two-size counter report, and the baseline report.
-- **Verify before continuing:** `cargo test -p seeky-store --test startup`
-  and the baseline report's commands still produce the recorded baseline
-  numbers (the report is committed evidence, not a CI gate).
+- **Next:** S2.1–S2.3 — commit the store code that is in the working tree:
+  the memo read/write, `WriteCommand::WarmHighDf`, the engine's call, the
+  retired-instance cleanup, and the five tests.
+- **Work in progress:** S2.4 is committed (SPEC-0006 v0.19 amends R44 and
+  adds the four §6.1 test names). The store code is green locally with
+  `cargo test -p seeky-store` and the field-copy profile opens in 174 ms
+  with a memo (warm 3 ms) versus 1.649 s before.
+- **Verify before continuing:** `cargo test -p seeky-store` and
+  `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:** The two slow steps are `high_df::refresh_active`
   inside `Store::open` (O(FTS vocabulary), ~1.5 s on the field store) and
   `PRAGMA quick_check(1)` after an unclean termination (O(database pages),
@@ -244,12 +244,13 @@ timing); `high_df_scan_counter_counts_a_cold_open`;
   instance/unit validation, and the `HighDfCache::load_persisted` call in
   `Store::open` (no `fts5vocab` on the open path).
 - [ ] S2.2 Add `WriteCommand::WarmHighDf`, handle it after a committed batch,
-  persist the refreshed set, and issue it from `Store::open` on a cold row
-  and from `Engine::open` after the store is open. A search before it
-  finishes uses the empty set.
+  persist the refreshed set, and issue it from `Engine::open` after the store
+  is open (the raw `Store::open` stays synchronous; a caller that opens a
+  store directly can call `Store::warm_high_df`). A search before it finishes
+  uses the empty set.
 - [ ] S2.3 Delete stale memo rows in `retain_live` and on collection; a
   generation switch never reads the retired instance's row.
-- [ ] S2.4 Amend ADR-0070 decision 5 via ADR-0095 and SPEC-0006-R44 (load at
+- [x] S2.4 Amend ADR-0070 decision 5 via ADR-0095 and SPEC-0006-R44 (load at
   open, validated memo, async warm; 20 % band unchanged). Update the
   §6.1 test names and the spec changelog.
 
@@ -424,3 +425,6 @@ stays green; `startup_fallback_shows_only_a_hidden_window` stays green.
   example, the ignored two-size counter report, and the baseline report
   under `docs/benchmarks/results/2026-12-11-startup-critical-path/`; next
   S2.1.
+- 2026-12-11 — llm:deepseek-v4.1-flash-fast — S2.4: SPEC-0006 v0.19 amends
+  R44 (validated memo at open, asynchronous warm, retired-instance cleanup)
+  and adds the four §6.1 test names; next commit S2.1–S2.3 code.

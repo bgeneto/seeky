@@ -51,8 +51,8 @@ are on the first-paint critical path.
    the instance still exists and its current unit count is inside the existing
    20 % refresh band; a missing, unparseable, or stale row starts empty and
    never fails the open. The writer refreshes the set on the same schedule as
-   before and rewrites the row; a cold or stale row is warmed asynchronously
-   after open through `WriteCommand::WarmHighDf`. Searches that arrive before
+   before and rewrites the row; `Engine::open` queues a cold or stale row for
+   an asynchronous warm through `WriteCommand::WarmHighDf`. Searches that arrive before
    the warm completes run unpruned: exact, with no change to matches, only a
    slower `OR` walk for high-DF terms. The search path still performs no SQL
    to decide what to prune, and the ratio, threshold, minimum corpus size, and
