@@ -213,8 +213,9 @@ function GpuDevicePicker({
   if (!preferences) {
     return null;
   }
-  // Only the adapter-aware Windows pack projects choices; other platforms
-  // stay on automatic Vulkan/Metal selection and hide this row.
+  // Only the adapter-aware Windows pack projects choices; the normal
+  // non-Windows path hides this row, while a saved unavailable choice can
+  // still render so the user can reset it.
   const selected =
     preferences.saved_token ?? (preferences.unavailable ? "unavailable" : "");
   return (

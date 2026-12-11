@@ -16,6 +16,21 @@ RECIPE = (
 
 
 class WebGpuAdapterPatchTests(unittest.TestCase):
+    def test_capability_revision_matches_the_engine_and_patch(self):
+        patch = (RECIPE / "select-physical-adapter.patch").read_text(encoding="utf-8")
+        self.assertIn(
+            'ep_metadata->Add(kSeekyAdapterSelectionCapability, "2")', patch
+        )
+        engine = (
+            Path(__file__).resolve().parents[3]
+            / "crates"
+            / "seeky-infer"
+            / "src"
+            / "webgpu_adapter"
+            / "windows_adapters.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn('c"2"', engine)
+
     def test_explicit_adapter_option_uses_the_ort_plugin_config_prefix(self):
         patch = (RECIPE / "select-physical-adapter.patch").read_text(encoding="utf-8")
         option = re.search(r'kSeekySelectEpAdapter\s*=\s*"([^"]+)"', patch)

@@ -1,13 +1,13 @@
 # Build and install Seeky on Windows
 
-Seeky 0.7.5 is installed by building it from source on Windows x64: no signed
-installer is published yet. This page builds the MSI and NSIS packages, installs
-one, and verifies the result. It also covers running the app directly from the
-source tree while developing.
+The Seeky 0.7.5 release candidate is installed by building it from source on
+Windows x64: no signed installer is published yet. This page builds the MSI and
+NSIS packages, installs one, and verifies the result. It also covers running the
+app directly from the source tree while developing.
 
 | | |
 |---|---|
-| Applies to | Seeky 0.7.5, Windows 10/11 x64 |
+| Applies to | Seeky 0.7.5 release candidate, Windows 10/11 x64 |
 | Result | `Seeky_0.7.5_x64_en-US.msi` and `Seeky_0.7.5_x64-setup.exe` |
 | Time | The first release build takes several minutes; later builds are faster |
 | Not covered | macOS (not in the public release) and Windows ARM64 (not shipped in 1.0). Linux x86_64 is published by the release workflow; see below |

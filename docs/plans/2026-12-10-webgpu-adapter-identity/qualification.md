@@ -3,13 +3,14 @@
 This record covers the adapter-aware **Windows** pack in Seeky 0.7.5. It
 does not claim cross-platform device selection: Linux keeps the
 system-selected Vulkan adapter in this release (SPEC-0012 R44,
-SPEC-0014 R124, ADR-0093).
+SPEC-0014 R124, ADR-0093). The raw log excerpts and the sanitized provider
+records are in [`qualification-evidence.md`](qualification-evidence.md).
 
 ## Candidate
 
 | Field | Value |
 |---|---|
-| Candidate | 0.7.5 development installer, commit `a8ddc0b7` plus the qualification edits |
+| Candidate | 0.7.5 release candidate, commit `a8ddc0b7` plus the qualification edits |
 | Manifest | `stable-2026.12.10.2` |
 | Windows pack | `ep/webgpu/0.6.0-seeky.2-windows-x64` |
 | Plugin SHA-256 | `6d30790e646fd9e0e459d9d8c9b70def7531cb2d93d8c60f3d93fef1066a3a4a` |
@@ -23,39 +24,54 @@ plugin reads the stored ORT option
 
 ## Selection and restart flow
 
-Both adapters were exercised in separate native app sessions with the
-installed candidate. The app's provider cache contains adapter-scoped
-records (`windows-x86_64/adapter/v2/…`) for both devices, with their
-driver versions, and the saved preference is present in the app's
-settings store. The screenshot taken during selection shows the pending
-restart alert while the previous device was still in use; the records
-below come from the sessions after the restart. Raw LUIDs and the saved
-preference value are not reproduced here.
+The authoritative selection test is the hardware test run once per
+adapter in a fresh process: `SEEKY_TEST_WEBGPU_GPU_NAME` selects the name,
+the engine resolves the private preference, and the plugin verifies the
+native D3D12 LUID before creating the session. Both runs passed; the raw
+output is in the evidence appendix. The installed app's provider cache
+independently contains adapter-scoped records (`windows-x86_64/adapter/v2/…`)
+for both devices, with their driver versions, and the settings store has
+`providers.webgpu_adapter` set to a private hash (masked in the evidence
+appendix). The maintainer's native Settings screenshot showed the pending
+restart alert while the previous device was still in use; the
+adapter-scoped records for both devices are the post-restart native
+evidence. Raw LUIDs, PnP keys, and the saved preference value are not
+reproduced.
 
-| Adapter | Driver | Indexing | Query embedding p50 | End-to-end query p50 | Speed-test weighted ratio |
+| Adapter | Driver | Indexing | Query embedding p50 / p95 | End-to-end query p50 / p95 | Speed-test weighted ratio |
 |---|---|---|---|---|---|
-| NVIDIA GeForce RTX 3090 | 32.0.16.1088 | WebGPU 630.0 items/s, CPU 111.5 items/s (5.65x) | WebGPU 2.208 ms, CPU 0.736 ms | WebGPU 32.511 ms, CPU 173.867 ms (5.35x) | 2.98x (WebGPU wins) |
-| Intel(R) Graphics | 32.0.101.9175 | WebGPU 40.1 items/s, CPU 122.4 items/s (0.33x; correctness only) | WebGPU 4.146 ms, CPU 0.743 ms | WebGPU 469.955 ms, CPU 151.867 ms (0.32x) | 0.33x (CPU wins) |
+| NVIDIA GeForce RTX 3090 | 32.0.16.1088 | WebGPU 630.0 items/s, CPU 111.5 items/s (5.65x) | WebGPU 2.208 / 2.208 ms, CPU 0.736 / 0.736 ms | WebGPU 32.511 / 32.511 ms, CPU 173.867 / 173.867 ms (5.35x) | 2.98x (WebGPU wins) |
+| Intel(R) Graphics | 32.0.101.9175 | WebGPU 40.1 items/s, CPU 122.4 items/s (0.33x; correctness only) | WebGPU 4.146 / 4.146 ms, CPU 0.743 / 0.743 ms | WebGPU 469.955 / 469.955 ms, CPU 151.867 / 151.867 ms (0.32x) | 0.33x (CPU wins) |
 
 The Intel run is the required correctness check, not a throughput claim.
 The selected device is confirmed in each process; the provider reports
 the adapter after native LUID verification, and the existing per-process
 GPU Engine counter check in [development validation](development-validation.md)
-identified the same physical device independently.
+identified the same physical device independently. The native end-to-end
+search run on the corrected pack measured p50 29.81 ms / p95 32.07 ms
+(warm idle, 60 queries x 3 repetitions, 95% CI p95 31.65-32.86 ms).
 
 ## Parity and speed test
 
-`cargo test -p seeky-infer --features hw-tests --test webgpu_hw --
---nocapture` passed all six hardware tests with the corrected pack:
-`explicit_webgpu_adapter_runs_on_selected_gpu`,
+The six-test hardware run passed, but the explicit-adapter test in that
+run was a skip (the GPU-name variable was unset) and reports `ok`; the two
+one-test runs above are the explicit evidence. The six tests are
+`explicit_webgpu_adapter_runs_on_selected_gpu` (skipped in that run),
 `webgpu_ocr_engine_loads_on_webgpu`,
 `webgpu_default_embedder_matches_cpu_reference`,
-`webgpu_reranker_meets_parity_tolerance` (minimum cosine 1.000000000,
-tolerance 0.99), `webgpu_default_embedder_meets_parity_tolerance`, and
+`webgpu_reranker_meets_parity_tolerance`, 
+`webgpu_default_embedder_meets_parity_tolerance`, and
 `webgpu_quick_benchmark_measures_and_persists_all_three_models`.
 
-The selected-adapter speed test measured all three components on both
-GPUs, so parity-on-load did not fall back for any of them:
+Parity results: the reranker reports `max_logit_diff=0.000006` against a
+`< 0.05` threshold; the embedder reports minimum cosine `1.000000000`
+against the 0.99 tolerance; the OCR engine loads on WebGPU and its role is
+parity-gated before the selected-adapter speed test may report a measured
+`webgpu` OCR component. The OCR test itself is a load test, not a
+text-output comparison; the speed test's `webgpu` OCR component with
+`ocr_lines: 24` is the parity-gated measurement. The selected-adapter
+speed test measured all three components on both GPUs, so parity-on-load
+did not fall back for any of them:
 
 | Component | RTX 3090 CPU / WebGPU | Intel CPU / WebGPU |
 |---|---|---|
@@ -68,10 +84,8 @@ GPUs, so parity-on-load did not fall back for any of them:
 `seeky-bench perf` on `sdc-smoke` with `--suite indexing,resources`,
 tier T2, one bulk sample, corrected pack installed. This is an
 exploratory T2 run (`qualifies_for_budget = false` because T2 never
-verifies a budget and the quiet window was not verified); it supports
-the performance statement but is not a locked-gate report. VRAM is not
-sampled by the harness, so no VRAM figure is claimed; the adapter binding
-does not change session memory.
+verifies a budget and the quiet window was not verified); it supports the
+selection and resource statement but is not a locked-gate report.
 
 | Arm | Files/s | Passages/s | Peak RSS | Idle RSS |
 |---|---|---|---|---|
@@ -79,23 +93,41 @@ does not change session memory.
 | WebGPU (RTX 3090) | 44.93 | 48.88 | 1,125,474,304 B | 217,083,904 B |
 
 The WebGPU/CPU indexing ratio is 1.598x on this mixed extraction and
-embedding pass; the adapter-specific speed-test records above isolate
-the embedding gain. R46's 1.5x T2 indexing gate is not re-claimed here:
-the locked gate evidence remains the committed benchmark reports, and
-this pack changes device binding, not the inference kernels.
+embedding pass; the adapter-specific speed-test records above isolate the
+embedding gain. VRAM is not sampled by the harness. R46/S5/R6/VRAM are
+**retained** from the committed [U4 gate report](../../benchmarks/results/2026-12-01-u4-webgpu-gate/report.md)
+for the unchanged inference path: R46 1.6455x with 95% CI [1.5397, 1.7071]
+(ADR-0057 floor 1.5), S5 1.21 (95% CI 1.20-1.23), R6 2.63 s
+semantic-capable, peak RSS 0.92 GB, peak VRAM 3,770 MiB. The
+`0.6.0-seeky.2` delta is the D3D12 LUID request/verification and the
+capability revision; it adds no inference work, model, precision, or
+calibration change. Plan Decision D4 records this mapping; a full gate
+rerun on the new pack remains available before release.
+
+## Upgrade and rollback
+
+The legacy DLL upgrade test holds the old plugin open, installs the new
+pack, and activates it while the old file remains on disk. The old stock
+`0.6.0-windows-x64` asset remains downloadable from its previous asset
+release; resetting the picker to Automatic keeps the existing stock pack
+usable, and the provisioner never deletes a DLL the process holds open.
 
 ## Remaining manual checks
 
 The theme x locale visual check of the picker and restart alert is in
 [`../../maintainer-queue.md`](../../maintainer-queue.md). Publication of
 the qualified pack and the 0.7.5 installer is a maintainer release
-action (AGENTS.md §4.5); the assets and manifest are prepared.
+action (AGENTS.md §4.5); the assets and manifest are prepared. The
+maintainer queue row for this is proposed in the PR description, not
+edited in this branch.
 
 ## Limitations
 
 - One native host (Intel + RTX 3090) provided the physical device
   evidence; no second Windows host was available.
-- The T2 resource run is exploratory, not budget-eligible.
-- VRAM was not sampled.
+- The T2 resource/search/startup runs are exploratory, not
+  budget-eligible (`quiet_window.verified = false`).
+- VRAM was not sampled on the new pack; the U4 VRAM figure is retained
+  for the unchanged inference path.
 - The public release has not been published; the draft asset was
   verified by the publisher.

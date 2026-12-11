@@ -6,6 +6,11 @@ The Windows pack `0.6.0-seeky.2` targets ONNX Runtime commit
 build the patched plugin with Dawn's Windows D3D12 backend. Physical
 selection is independent of accelerated weight loading.
 
+`pack.json` in this directory stages the original stock 0.6.0 wheel asset;
+the patched `0.6.0-seeky.2` asset is built from the patched source below
+and staged at its manifest path. Do not use `pack.json` for the patched
+pack.
+
 From the Seeky checkout with the exact ORT source available:
 
 ```powershell

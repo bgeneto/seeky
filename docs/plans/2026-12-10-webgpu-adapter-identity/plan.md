@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** None. All waves are complete. S4.1 qualified the Windows pack and native restart flow on the Intel + RTX 3090 host; publication of the pack and 0.7.5 installer is the maintainer release action.
-- **Work in progress:** None.
+- **Next:** None. All waves are complete. S4.1 qualified the Windows pack and native restart flow on the Intel + RTX 3090 host; the acceptance review's evidence, release-status and shared-file findings were addressed. Publication of the pack and 0.7.5 installer is the maintainer release action.
+- **Work in progress:** None. The shared changelog and maintainer-queue entries for this plan are proposed in the PR description, not edited on the branch.
 - **Verify before continuing:** `cargo test -p seeky-infer --lib webgpu_adapter`, `cargo test -p seeky-infer --features hw-tests --test webgpu_hw -- --nocapture` with the pack assets, and the [qualification evidence](qualification.md).
 - **Notes for the next agent:** The Windows picker depends on the LUID-binding pack capability. The stock 0.6.0 pack still supports Automatic. Do not describe this plan's picker as cross-platform; the Linux selector is a separate plan.
 
@@ -129,7 +129,7 @@ without a GPU key keep their existing Automatic behavior.
 ### Wave 4 — Qualification
 
 - [x] S4.0 Prepare the Windows pack and 0.7.5 candidate with a distinct asset ID, pinned hashes and an upgrade test for a loaded legacy Windows DLL. Build an installer for local testing.
-- [x] S4.1 Verify both physical selections and the settings restart flow on the dual-GPU workstation. Record parity, query latency, indexing throughput, memory and pack size. The maintainer publishes the qualified pack.
+- [x] S4.1 Verify both physical selections and the settings restart flow on the dual-GPU workstation. Record parity, query latency, indexing throughput, memory and pack size. The maintainer publishes the qualified pack. Evidence: [qualification](qualification.md), [raw evidence](qualification-evidence.md), and the retained U4 gate mapping in Decisions.
 
 **Candidate acceptance and tests** — The VS 2022 x64 build uses the pinned ORT source and both committed patches. The publisher verifies the hash of every staged file after upload to the asset draft. `test_adapter_selection_patch_applies_to_pinned_source`, `webgpu_pack_notice_names_dawn_dxc` and `webgpu_upgrade_activates_while_windows_holds_the_old_plugin` pass. The 0.7.5 installer embeds the new pack identity and builds with the pinned PDFium resource. The release performance and native Settings gates remain in S4.1.
 
@@ -149,14 +149,17 @@ the settings upgrade on an existing installation.
 Wave 1 owns `crates/seeky-engine/src/engine.rs`, the desktop Settings
 provider and diagnostics projections and views, the en and pt catalogs,
 and `apps/desktop/tests/unit/settings-routing-diagnostics.test.ts`.
-Waves 2–4 also own the WebGPU pack recipe and tests in
+Waves 2-4 also own the WebGPU pack recipe and tests in
 `tools/model-export/`, `crates/seeky-infer/src/{webgpu.rs,provider,session.rs,benchmark.rs}`,
 provider settings and routing in `crates/seeky-engine/`, the provider
 contracts in `crates/seeky-core/`, the optional pack in
 `crates/seeky-provision/`, provider settings and IPC in `apps/desktop/`,
-and this plan's validation report. SPEC-0012, SPEC-0014 and their index
-follow the accepted behavior. Propose shared changelog and maintainer
-queue edits for the PR.
+the release metadata and version bump (`Cargo.toml`, `Cargo.lock`,
+`apps/desktop/package{,-lock}.json`, `README.md`, `docs/user/`), the
+golden fixtures and release-surface tests, and this plan's validation
+report. SPEC-0012, SPEC-0014 and their index follow the accepted behavior.
+`CHANGELOG.md` and the maintainer queue are shared files; their proposed
+entries are in the PR description for the maintainer to apply on merge.
 
 ## Risks and rollback
 
@@ -170,7 +173,8 @@ the same as accelerator refusal and keep CPU recovery and valid vectors.
 - 2026-12-10 — Treat the DXGI enumeration as inventory. Keep the named preference gated on verified physical identity, since neither ORT device order nor a hardcoded Dawn index can identify a named GPU across restarts and device changes.
 - 2026-12-10 — Proposed ADR-0093. Reuse Dawn's existing D3D12 LUID constraint inside the plugin so the confirmed native device represents the user's saved physical choice.
 - 2026-12-10 — Separate candidate assembly (S4.0) from release qualification (S4.1), so a local Windows installer can be tested while the release checks run. ADR-0042 governs asset trust: the release compiles in the manifest and pins file hashes. ADR-0093's reference to a signed manifest does not add a signing mechanism.
-- 2026-12-10 — Native Settings testing exposed a false Intel label during the speed test. `ort::SessionBuilder::with_devices` strips the public EP-name prefix and ONNX Runtime stores the option under `ep.webgpuexecutionprovider.*`. The plugin read the public name, so it skipped native LUID verification. Match the stored key, reject the earlier capability revision, and invalidate adapter-specific measurements recorded by that candidate. Verify the actual device using per-process Windows GPU Engine counters in addition to verifying native session creation.
+- 2026-12-10 - Native Settings testing exposed a false Intel label during the speed test. `ort::SessionBuilder::with_devices` strips the public EP-name prefix and ONNX Runtime stores the option under `ep.webgpuexecutionprovider.*`. The plugin read the public name, so it skipped native LUID verification. Match the stored key, reject the earlier capability revision, and invalidate adapter-specific measurements recorded by that candidate. Verify the actual device using per-process Windows GPU Engine counters in addition to verifying native session creation.
+- 2026-12-11 - Retain the committed [U4 gate report](../../benchmarks/results/2026-12-01-u4-webgpu-gate/report.md) for R46/S5/R6/VRAM: R46 1.6455x (95% CI 1.5397-1.7071; ADR-0057 floor 1.5), S5 1.21 (1.20-1.23), R6 2.63 s, 0.92 GB peak RSS and 3,770 MiB peak VRAM. The `0.6.0-seeky.2` delta is the LUID request/verification plus the capability revision and adds no inference, model, precision or calibration work; the new pack's selection, parity, exploratory T2 indexing/RSS (1.598x), search p95 (32.07 ms) and pack size are recorded in [qualification](qualification.md) and [evidence](qualification-evidence.md). A full gate rerun remains available before publication; publication stays maintainer-queued. This is the S4.1 evidence mapping the acceptance review requested.
 
 ## Maintainer queue
 
@@ -198,3 +202,4 @@ test no longer names an adapter after a CPU-only run.
 - 2026-12-10 - Rebuilt the corrected Windows pack and 0.7.5 installer. The clean-source patch check and the Windows legacy DLL upgrade test passed. The publisher verified all 35 files in the new draft, and both speed-test runs passed with independent GPU activity recorded in [development validation](development-validation.md).
 - 2026-12-11 - The maintainer handed the plan off from Codex and directed the cross-platform follow-up. DeepSeek resumed at S4.0 and committed the corrected 0.7.5 candidate, capability revision 2 and pack manifest; S4.1 was next.
 - 2026-12-11 - S4.1 qualified the Windows pack on the Intel + RTX 3090 host. Both native selections and the restart flow were confirmed by adapter-scoped speed-test records, the hardware suite passed 6/6 with parity, the candidate pack is 42,703,550 bytes, and the exploratory T2 indexing run measured 1.598x WebGPU/CPU throughput. Evidence: [qualification](qualification.md). Publication and the theme x locale visual check remain maintainer-queued.
+- 2026-12-11 - Acceptance-review findings addressed: added the [raw evidence appendix](qualification-evidence.md), corrected the embedder/reranker parity attribution and the skipped explicit-test note, mapped OCR parity to the speed-test measurement, recorded the retained U4 gate in Decisions, added the search p95 and the rollback/upgrade note, corrected the 0.7.5 release-candidate status in README/user docs, moved CHANGELOG and maintainer-queue edits to the PR description, and added the capability-revision regression test. The 60 s fixture deadline in 57b8171a protects slow CI runners; the governed shutdown budget is unchanged.
