@@ -41,6 +41,100 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+// SPEC-0012-R44: run separately for each GPU so each process starts with
+// a fresh WebGPU context. The adapter-aware plugin verifies Dawn's native LUID.
+#[cfg(windows)]
+#[test]
+fn explicit_webgpu_adapter_runs_on_selected_gpu() {
+    let (Ok(name), Some(ort), Some(plugin), Some(model_dir)) = (
+        std::env::var("SEEKY_TEST_WEBGPU_GPU_NAME"),
+        env_path("SEEKY_ORT_LIB"),
+        env_path("SEEKY_WEBGPU_LIB"),
+        env_path("SEEKY_MODEL_DIR"),
+    ) else {
+        eprintln!("skipped: explicit GPU name or WebGPU test assets are missing");
+        return;
+    };
+    let _diagnostics = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_test_writer()
+            .finish(),
+    );
+    let temp = std::env::temp_dir().join(format!("seeky-webgpu-adapter-hw-{}", std::process::id()));
+    copy_dir(&model_dir, &temp);
+    let manifest_path = temp.join("model.json");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).expect("model.json"))
+            .expect("valid model.json");
+    value["components"][0]["variants"][0]["providers"] = serde_json::json!(["cpu", "webgpu"]);
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec(&value).expect("model manifest"),
+    )
+    .expect("write manifest");
+
+    let config = OrtRuntimeConfig {
+        ort_library_path: ort,
+        cache_dir: temp.join("cache"),
+        webgpu_library_path: Some(plugin),
+    };
+    let discovery = ModelRegistry::init(config.clone(), Arc::new(NoopEventSink))
+        .expect("initialize runtime for adapter discovery");
+    let choices = discovery.webgpu_adapter_choices();
+    let mut matches = choices.iter().filter(|choice| {
+        choice
+            .gpu()
+            .device_name
+            .as_deref()
+            .is_some_and(|candidate| candidate.contains(&name))
+    });
+    let adapter = matches
+        .next()
+        .expect("selected name must match a selectable adapter");
+    assert!(
+        matches.next().is_none(),
+        "the test requires a single matching GPU"
+    );
+
+    let registry = ModelRegistry::init_with_webgpu_preference(
+        config,
+        Arc::new(NoopEventSink),
+        Some(adapter.private_key()),
+    )
+    .expect("initialize selected adapter");
+    let manifest = registry
+        .inspect_manifest(&temp, false)
+        .expect("inspect model");
+    let embedder = registry
+        .load_text_embedder(
+            &manifest,
+            &SessionConfig {
+                provider_policy: ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                ..SessionConfig::default()
+            },
+        )
+        .expect("load model");
+    let vector = embedder
+        .embed_query("hello world")
+        .expect("embed using selected GPU");
+    assert!(!vector.values.is_empty());
+    assert_eq!(
+        embedder.query_provider(),
+        ProviderKind::WebGpu,
+        "provider diagnostics: {:?}",
+        registry.provider_diagnostics().events
+    );
+    assert_eq!(registry.confirmed_webgpu_adapter(), Some(adapter.gpu()));
+    eprintln!(
+        "confirmed WebGPU adapter: {}",
+        adapter.gpu().device_name.as_deref().expect("adapter name")
+    );
+    drop(embedder);
+    drop(registry);
+    let _ = std::fs::remove_dir_all(temp);
+}
+
 #[test]
 fn webgpu_default_embedder_matches_cpu_reference() {
     let (Some(ort), Some(plugin), Some(model_dir)) = (

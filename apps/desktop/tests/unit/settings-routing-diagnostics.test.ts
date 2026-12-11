@@ -11,6 +11,7 @@ import type {
   ComponentRoutingEntry,
   ComponentStatus,
   GpuInfo,
+  GpuDevicePreferences,
   ProviderBenchmarkReport,
   ProviderDiagnostics,
 } from "../../src/api/types.ts";
@@ -95,13 +96,28 @@ async function mountSettings(
   locale: "en" | "pt" = "en",
   options: FakeTransportOptions & {
     benchmarkReport?: ProviderBenchmarkReport;
+    gpuDevices?: GpuDevicePreferences;
   } = {},
 ) {
-  const { benchmarkReport, ...transportOptions } = options;
+  const { benchmarkReport, gpuDevices, ...transportOptions } = options;
   const fake = fakeDesktopTransport(transportOptions);
   const api = createDesktopApi(fake.transport);
   if (benchmarkReport) {
     api.benchmarkProviders = async () => benchmarkReport;
+  }
+  const savedGpuTokens: (string | null)[] = [];
+  if (gpuDevices) {
+    let preferences = gpuDevices;
+    api.getGpuDevicePreferences = async () => preferences;
+    api.setGpuDevicePreference = async (token) => {
+      savedGpuTokens.push(token);
+      preferences = {
+        ...preferences,
+        saved_token: token,
+        unavailable: false,
+        restart_required: true,
+      };
+    };
   }
   const controller = createSettingsController(api);
   const status =
@@ -127,12 +143,65 @@ async function mountSettings(
     locale,
   );
   await settle();
-  return { view, controller, fake };
+  return { view, controller, fake, savedGpuTokens };
 }
 
 describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", () => {
   afterEach(() => {
     resetDom();
+  });
+
+  test("gpu_picker_lists_detected_names_and_saves_a_pending_choice", async () => {
+    const user = userEvent.setup();
+    const { savedGpuTokens } = await mountSettings("en", {
+      gpuDevices: {
+        choices: [
+          { token: "21", name: "Intel Graphics" },
+          { token: "22", name: "NVIDIA GeForce RTX 3090" },
+        ],
+        saved_token: null,
+        unavailable: false,
+        restart_required: false,
+        active_name: null,
+      },
+    });
+    const picker = screen.getByRole("combobox", {
+      name: en["settings.gpuDevice.label"],
+    });
+    assert.ok(within(picker).getByRole("option", { name: "Intel Graphics" }));
+    await user.selectOptions(picker, "22");
+    await settle();
+    assert.deepEqual(savedGpuTokens, ["22"]);
+    assert.ok(screen.getByText(en["settings.gpuDevice.restart"]));
+    assert.equal((picker as HTMLSelectElement).value, "22");
+  });
+
+  test("gpu_picker_can_reset_a_missing_preference", async () => {
+    const user = userEvent.setup();
+    const { savedGpuTokens } = await mountSettings("pt", {
+      gpuDevices: {
+        choices: [],
+        saved_token: null,
+        unavailable: true,
+        restart_required: false,
+        active_name: null,
+      },
+    });
+    const picker = screen.getByRole("combobox", {
+      name: pt["settings.gpuDevice.label"],
+    });
+    assert.equal((picker as HTMLSelectElement).value, "unavailable");
+    await user.selectOptions(picker, "");
+    await settle();
+    assert.deepEqual(savedGpuTokens, [null]);
+  });
+
+  test("legacy_webgpu_pack_offers_only_automatic_selection", async () => {
+    await mountSettings();
+    assert.equal(
+      screen.queryByRole("combobox", { name: en["settings.gpuDevice.label"] }),
+      null,
+    );
   });
 
   // SPEC-0014-R103

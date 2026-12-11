@@ -15,7 +15,7 @@
 /// ship decision it is.
 #[allow(dead_code)]
 mod gate;
-mod gpu_probe;
+pub(crate) mod gpu_probe;
 mod library;
 pub(crate) mod measurement;
 mod probe;
@@ -174,6 +174,8 @@ pub(crate) struct ProviderConfig {
     pub(crate) ort_version: String,
     /// Public device fingerprint, part of the same tuple.
     pub(crate) device_fingerprint: String,
+    /// Public fingerprint when calibration uses a private adapter-specific scope.
+    pub(crate) public_device_fingerprint: Option<String>,
 }
 
 impl ProviderConfig {
@@ -193,6 +195,7 @@ impl ProviderConfig {
             compiled_cache_enabled: false,
             ort_version: ort_version.into(),
             device_fingerprint: device_fingerprint.into(),
+            public_device_fingerprint: None,
         }
     }
 
@@ -375,10 +378,16 @@ impl ProviderLayer {
     ) -> Result<(), ProviderError> {
         let _guard = self.state.lock().map_err(|_| ProviderError::Measure)?;
         MeasurementStore::in_cache(&self.cache).upsert(record.clone())?;
-        self.events.emit(ProviderEvent::ProviderMeasured {
-            measurement: record,
-        });
+        self.emit_measurement(record);
         Ok(())
+    }
+
+    fn emit_measurement(&self, mut measurement: WorkloadMeasurement) {
+        if let Some(fingerprint) = &self.config.public_device_fingerprint {
+            measurement.device_fingerprint.clone_from(fingerprint);
+        }
+        self.events
+            .emit(ProviderEvent::ProviderMeasured { measurement });
     }
 
     /// The record for `key`, if present and current.
@@ -405,9 +414,7 @@ impl ProviderLayer {
         MeasurementStore::in_cache(&self.cache)
             .upsert(record.clone())
             .ok()?;
-        self.events.emit(ProviderEvent::ProviderMeasured {
-            measurement: record.clone(),
-        });
+        self.emit_measurement(record.clone());
         Some(record)
     }
 

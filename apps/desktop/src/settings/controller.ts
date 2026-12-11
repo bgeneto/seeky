@@ -16,6 +16,7 @@ import type {
   AutostartStatus,
   ConfigSnapshotView,
   GlobalShortcutStatus,
+  GpuDevicePreferences,
   OptionalPack,
   ProviderBenchmarkReport,
   ProviderDiagnostics,
@@ -129,6 +130,8 @@ export type SettingsState = {
 };
 
 export interface SettingsController {
+  gpuDevicePreferences(): Promise<GpuDevicePreferences | null>;
+  setGpuDevicePreference(token: string | null): Promise<void>;
   getState(): SettingsState;
   subscribe(listener: () => void): Unsubscribe;
   /** Idempotent: initial provider read + both push channels. */
@@ -1169,6 +1172,18 @@ export function createSettingsController(
 
   return {
     getState: () => state,
+    async gpuDevicePreferences() {
+      const value = await api.getGpuDevicePreferences?.();
+      if (
+        value &&
+        (value.choices.length || value.unavailable || value.restart_required)
+      ) {
+        return value;
+      }
+      return null;
+    },
+    setGpuDevicePreference: (token) =>
+      api.setGpuDevicePreference?.(token) ?? Promise.resolve(),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

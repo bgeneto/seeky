@@ -13,6 +13,7 @@
 //! the plugin is named by an absolute path inside the asset cache (R2).
 
 use crate::Result;
+use ort::device::Device;
 use ort::environment::Environment;
 use ort::memory::DeviceType;
 use ort::session::builder::SessionBuilder;
@@ -25,6 +26,7 @@ pub(crate) const EP_NAME: &str = "WebGpuExecutionProvider";
 
 /// Registration name used with `RegisterExecutionProviderLibrary`.
 const REGISTRATION_NAME: &str = "webgpu";
+const REQUIRE_SELECTED_ADAPTER: &str = "WebGpuExecutionProvider.seekyUseEpAdapter";
 
 /// Dawn backend the WebGPU provider uses on this platform.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,7 +93,7 @@ pub(crate) fn session_lock() -> std::sync::MutexGuard<'static, ()> {
 /// Register the plugin once per process on success. A failed registration is
 /// not permanently cached so a subsequent repair or pack install can succeed
 /// without restarting the process.
-fn registered(env: &Environment, library: &Path) -> Result<()> {
+pub(crate) fn registered(env: &Environment, library: &Path) -> Result<()> {
     static REGISTERED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
     let mut done = REGISTERED
         .lock()
@@ -142,16 +144,26 @@ pub(crate) fn configure(
     builder: SessionBuilder,
     env: &Environment,
     library: &Path,
-    device_index: u8,
+    adapter_luid: Option<u64>,
 ) -> Result<SessionBuilder> {
     registered(env, library)?;
-    let devices = webgpu_session_devices(env.devices(), |device| {
-        device.ep().is_ok_and(|name| name == EP_NAME)
-            && device.hardware_device().ty() == DeviceType::GPU
-    })?;
-    let options = options(device_index).ok_or(InferError::ProviderUnavailable {
+    let devices = match adapter_luid {
+        Some(luid) => [matching_adapter(
+            env.devices(),
+            luid,
+            crate::webgpu_adapter::selectable_adapter_luid,
+        )
+        .ok_or(InferError::ProviderUnavailable {
+            provider: ProviderKind::WebGpu,
+        })?],
+        None => webgpu_session_devices(env.devices(), is_webgpu_gpu)?,
+    };
+    let mut options = options(0).ok_or(InferError::ProviderUnavailable {
         provider: ProviderKind::WebGpu,
     })?;
+    if adapter_luid.is_some() {
+        options.push((REQUIRE_SELECTED_ADAPTER.to_owned(), "1".to_owned()));
+    }
     builder
         .with_devices(devices, Some(&options))
         .map_err(|error| {
@@ -160,6 +172,23 @@ pub(crate) fn configure(
                 provider: ProviderKind::WebGpu,
             }
         })
+}
+
+pub(crate) fn is_webgpu_gpu(device: &Device<'_>) -> bool {
+    device.ep().is_ok_and(|name| name == EP_NAME)
+        && device.hardware_device().ty() == DeviceType::GPU
+}
+
+fn matching_adapter<T>(
+    devices: impl IntoIterator<Item = T>,
+    requested_luid: u64,
+    luid: impl Fn(&T) -> Option<u64>,
+) -> Option<T> {
+    let mut matches = devices
+        .into_iter()
+        .filter(|device| luid(device) == Some(requested_luid));
+    let device = matches.next()?;
+    matches.next().is_none().then_some(device)
 }
 
 fn webgpu_session_devices<T>(
@@ -186,6 +215,25 @@ pub(crate) fn refusal(os: Os, arch: seeky_core::Arch, has_gpu: bool) -> Option<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_gpu_device_match_is_independent_of_ort_enumeration_order() {
+        let devices = [(7, true), (31, false), (19, true)];
+        assert_eq!(
+            matching_adapter(devices, 19, |&(luid, capable)| capable.then_some(luid)),
+            Some((19, true))
+        );
+        assert_eq!(
+            matching_adapter(devices, 31, |&(luid, capable)| capable.then_some(luid)),
+            None
+        );
+        assert_eq!(
+            matching_adapter([(19, true), (19, true)], 19, |&(luid, capable)| {
+                capable.then_some(luid)
+            }),
+            None
+        );
+    }
 
     // SPEC-0012-R44
     #[test]

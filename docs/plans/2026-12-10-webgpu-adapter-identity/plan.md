@@ -1,7 +1,7 @@
 # Identify the physical WebGPU adapter
 
 - **Status:** in progress
-- **Owner:** codex
+- **Owner:** unassigned
 - **Approved:** llm:gpt-6@revision-unavailable, 2026-12-10, ADR-0029
 - **Updated:** 2026-12-10
 - **Branch:** plan/2026-12-10-webgpu-adapter-identity
@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S2.2 builds and verifies the development pack. S3 implements the reviewed adapter preference and Settings control. Release qualification remains in S4.
+- **Next:** S4.1 qualifies a reproducible release pack and the native Settings restart flow. Development hardware checks passed on both GPUs. Maintainer publication remains required.
 - **Work in progress:** None.
-- **Verify before continuing:** `cargo test -p seeky-engine --lib component_routing` and, from `apps/desktop`, `node --import ./tests/support/setup.mjs --test tests/unit/settings-routing-diagnostics.test.ts`.
-- **Notes for the next agent:** ORT's WebGPU plugin EP device list and the physical Dawn adapter list serve different purposes. The plugin rejects attaching several ORT EP devices, and `adapterIndex` uses Dawn's enumeration.
+- **Verify before continuing:** `cargo test -p seeky-infer --lib webgpu_adapter` and the [two hardware checks](development-validation.md). For the picker, use `node --import ./tests/support/setup.mjs --test tests/unit/settings-routing-diagnostics.test.ts` from `apps/desktop`.
+- **Notes for the next agent:** The native DLL must come from a pack with the LUID-binding capability. The stock 0.6.0 release pack supports Automatic. Preserve the exact source and artifact provenance during production pack qualification.
 
 ## Context and goal
 
@@ -93,22 +93,22 @@ locale and multi-GPU confirmation.
 ### Wave 2 — Physical selection in the existing WebGPU runtime
 
 - [x] S2.1 Add an auditable patch to the pinned native Windows plugin. Advertise the capability in EP device metadata. For explicit selection, bind Dawn's D3D12 request to the selected ORT device LUID and verify the native D3D12 device reports the same LUID before session construction succeeds.
-- [ ] S2.2 Build a development pack and verify the binding end to end on Intel and NVIDIA. This check requires the maintainer's workstation access under AGENTS §4.5.
+- [x] S2.2 Build a development pack and verify the binding end to end on Intel and NVIDIA. This check requires the maintainer's workstation access under AGENTS §4.5.
 
 **Acceptance** — The default preserves current behavior. A request for a
 specific ORT device binds by LUID and cannot fall through to the automatic
 adapter. The patch applies to the pinned MIT-licensed plugin source.
 
 **Tests** — `test_adapter_selection_patch_applies_to_pinned_source`
-checks the patch against the source before packaging. On the development pack,
-test each physical GPU, an invalid LUID, a reused context configured for
-a different adapter, and automatic mode. For the explicit path,
-independently compare the native D3D12 device LUID to the requested one.
+checks the patch against the source before packaging. On the development
+pack, `explicit_webgpu_adapter_runs_on_selected_gpu` exercises each physical
+adapter and requires a native LUID match. Include invalid LUID,
+mismatched context reuse, and Automatic runtime checks in S4.
 
 ### Wave 3 — Settings, routing and measurements
 
-- [ ] S3.1 Store a private GPU preference and resolve it to the current LUID and ORT device at startup. Scope session and measurement identity to the selected device and driver. Preserve CPU on absence or incompatibility and never accept another WebGPU adapter for a saved explicit choice.
-- [ ] S3.2 Add a Settings picker using engine-projected named adapter choices and a restart status. Expose a reset to Automatic even if the saved GPU is no longer available. Localize in English and Portuguese.
+- [x] S3.1 Store a private GPU preference and resolve it to the current LUID and ORT device at startup. Scope session and measurement identity to the selected device and driver. Preserve CPU on absence or incompatibility and never accept another WebGPU adapter for a saved explicit choice.
+- [x] S3.2 Add a Settings picker using engine-projected named adapter choices and a restart status. Expose a reset to Automatic even if the saved GPU is no longer available. Localize in English and Portuguese.
 
 **Acceptance** — Two selectable GPUs produce an Automatic option and two
 names. Picking one is saved across restarts even if DXGI reorders
@@ -189,3 +189,4 @@ test no longer names an adapter after a CPU-only run.
 - 2026-12-10 — S1.1 implemented and verified; wrote failing engine and mocked IPC regressions first. The Rust and desktop hardware-free suites, formatter, lint, theme, localization and spec checks passed. Handed off S2.1 for physical device validation.
 - 2026-12-10 — `llm:gpt-6@revision-unavailable` accepted S2.1 for development under ADR-0029. The review requires separate acceptance of ADR-0093 and the exact engine, IPC, settings and desktop contracts before S3.
 - 2026-12-10 — S2.1 patch validated against the pinned ONNX Runtime checkout. The same reviewer accepted ADR-0093 and the [selector contracts](selector-contracts.md) for S3. The maintainer authorized development-pack GPU checks on both adapters.
+- 2026-12-10 — S2.2, S3.1 and S3.2 complete. The Windows picker, opaque token, startup choice and adapter-specific calibration are implemented. [Hardware checks](development-validation.md) confirmed embeddings on both selected GPUs. S4.1 retains production pack and native Settings restart verification.

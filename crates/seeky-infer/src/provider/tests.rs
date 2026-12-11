@@ -853,6 +853,34 @@ fn provider_event_sink_receives_every_event() {
     );
 }
 
+#[test]
+fn adapter_measurement_events_expose_only_the_public_fingerprint() {
+    let dir = TestDir::new("adapter-measurement-privacy");
+    let private = "private-adapter-scope";
+    let mut config = ProviderConfig::new(ORT, private);
+    config.public_device_fingerprint = Some(DEVICE.to_string());
+    let (layer, events) = open_layer_with(&dir, config);
+    let mut measurement = every_event()
+        .into_iter()
+        .find_map(|event| match event {
+            ProviderEvent::ProviderMeasured { measurement } => Some(measurement),
+            _ => None,
+        })
+        .expect("measurement fixture");
+    measurement.device_fingerprint = private.to_string();
+    layer
+        .record_measurement(measurement)
+        .expect("persist measurement");
+    assert_eq!(layer.measurements().records[0].device_fingerprint, private);
+    let event = events.snapshot().events.pop().expect("measurement event");
+    match event {
+        ProviderEvent::ProviderMeasured { measurement } => {
+            assert_eq!(measurement.device_fingerprint, DEVICE);
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+}
+
 fn every_event() -> Vec<ProviderEvent> {
     let profile = discrete_gpu_profile();
     let record = seeky_core::WorkloadMeasurement {

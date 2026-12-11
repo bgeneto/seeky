@@ -701,6 +701,14 @@ export type ProviderDiagnostics = {
   measured_for_current_fingerprint?: boolean;
 };
 
+export type GpuDevicePreferences = {
+  choices: { token: string; name: string; inventory_index?: number }[];
+  saved_token: string | null;
+  unavailable: boolean;
+  restart_required: boolean;
+  active_name: string | null;
+};
+
 /** `set_provider_policy` reply. `auto`, `cpu`, or `webgpu`. */
 export type ProviderPolicyView = {
   policy: "auto" | "cpu" | "webgpu";

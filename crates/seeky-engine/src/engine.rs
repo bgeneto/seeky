@@ -273,6 +273,29 @@ pub const ASSET_RUNTIME: &str = "runtime";
 pub const ASSET_MODEL: &str = "model";
 /// The WebGPU execution provider pack token.
 pub const ASSET_WEBGPU: &str = "webgpu";
+const KEY_WEBGPU_ADAPTER: &str = "providers.webgpu_adapter";
+
+#[derive(serde::Serialize)]
+pub struct GpuDeviceChoice {
+    pub token: String,
+    pub name: String,
+    pub inventory_index: u8,
+}
+
+#[derive(serde::Serialize)]
+pub struct GpuDevicePreferences {
+    pub choices: Vec<GpuDeviceChoice>,
+    pub saved_token: Option<String>,
+    pub unavailable: bool,
+    pub restart_required: bool,
+    pub active_name: Option<String>,
+}
+
+#[derive(Default)]
+struct GpuPicker {
+    next_token: u64,
+    choices: Vec<(String, String)>,
+}
 
 /// ADR-0052 §1: whether `path` starts with a UNC or device prefix. Only the
 /// `C:` and `\\?\C:` disk forms (and prefix-less paths) are local.
@@ -526,6 +549,8 @@ struct Inner {
     /// `providers.*` settings (SPEC-0012 §4.5), read at open and updated by
     /// [`Engine::set_provider_policy`].
     provider_settings: RwLock<ProviderSettings>,
+    startup_webgpu_adapter: Option<String>,
+    gpu_picker: Mutex<GpuPicker>,
     /// The engine's provider event log and the shell's diagnostics sink
     /// (SPEC-0012 §4.3). Installed on the registry as its sink.
     provider_events: Arc<ProviderEvents>,
@@ -1353,13 +1378,14 @@ fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
         .webgpu_lib
         .clone()
         .or_else(|| provisioning(state).and_then(|link| link.webgpu_library()));
-    let registry = Arc::new(ModelRegistry::init(
+    let registry = Arc::new(ModelRegistry::init_with_webgpu_preference(
         OrtRuntimeConfig {
             ort_library_path: ort_lib.clone(),
             cache_dir: state.cache_dir.clone(),
             webgpu_library_path: webgpu_library,
         },
         Arc::new(seeky_core::NoopEventSink),
+        state.startup_webgpu_adapter.as_deref(),
     )?);
     registry
         .set_provider_event_sink(Arc::clone(&state.provider_events) as Arc<dyn ProviderEventSink>);
@@ -3007,6 +3033,10 @@ impl Engine {
         ));
         scheduler.set_image_ocr(image_ocr);
         let control = IndexControl::new(scheduler.clone(), governor, store.clone());
+        let startup_webgpu_adapter = store
+            .read()?
+            .get_setting(KEY_WEBGPU_ADAPTER)?
+            .filter(|value| !value.is_empty());
         let inner = Arc::new(Inner {
             store,
             engine: engine_slot,
@@ -3035,6 +3065,8 @@ impl Engine {
             provisioning: RwLock::new(None),
             indexing: Arc::new(AtomicBool::new(false)),
             provider_settings: RwLock::new(provider_settings),
+            startup_webgpu_adapter,
+            gpu_picker: Mutex::default(),
             provider_events: Arc::new(ProviderEvents::default()),
             provider_registry: Mutex::new(None),
             provider_profile: RwLock::new(None),
@@ -3525,7 +3557,24 @@ impl Engine {
         let rerank_entry = self.reranker_routing_entry(registry.as_ref(), &settings, backend, gpus);
         let ocr_entry = self.ocr_routing_entry(registry.as_ref(), &settings, backend, gpus);
 
-        vec![query_entry, indexing_entry, rerank_entry, ocr_entry]
+        let mut entries = vec![query_entry, indexing_entry, rerank_entry, ocr_entry];
+        let selected = registry
+            .as_deref()
+            .and_then(ModelRegistry::confirmed_webgpu_adapter);
+        if self.inner.startup_webgpu_adapter.is_some() {
+            for entry in &mut entries {
+                entry.gpu_device = if entry.status == seeky_core::ComponentStatus::Active
+                    && entry
+                        .provider
+                        .is_some_and(|provider| provider.kind == ProviderKind::WebGpu)
+                {
+                    selected.cloned()
+                } else {
+                    None
+                };
+            }
+        }
+        entries
     }
 
     fn embedder_routing_entries(
@@ -3833,6 +3882,104 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    pub fn gpu_device_preferences(&self) -> Result<GpuDevicePreferences> {
+        let saved = self
+            .inner
+            .store
+            .read()?
+            .get_setting(KEY_WEBGPU_ADAPTER)?
+            .filter(|value| !value.is_empty());
+        let registry = provider_registry(&self.inner).ok();
+        let mut adapters = registry
+            .as_deref()
+            .map(ModelRegistry::webgpu_adapter_choices)
+            .unwrap_or_default();
+        // Single-GPU installs use Automatic unless an existing choice needs
+        // to be displayed or cleared.
+        if adapters.len() < 2 && saved.is_none() {
+            adapters.clear();
+        }
+        let mut picker = self
+            .inner
+            .gpu_picker
+            .lock()
+            .map_err(|_| internal!("GPU picker lock poisoned"))?;
+        picker.choices.clear();
+        let mut choices = Vec::with_capacity(adapters.len());
+        let mut saved_token = None;
+        for adapter in adapters {
+            let Some(name) = adapter.gpu().device_name.clone() else {
+                continue;
+            };
+            picker.next_token = picker.next_token.wrapping_add(1);
+            let token = picker.next_token.to_string();
+            if saved.as_deref() == Some(adapter.private_key()) {
+                saved_token = Some(token.clone());
+            }
+            picker
+                .choices
+                .push((token.clone(), adapter.private_key().to_string()));
+            choices.push(GpuDeviceChoice {
+                token,
+                name,
+                inventory_index: adapter.gpu().device_index,
+            });
+        }
+        let restart_required = saved != self.inner.startup_webgpu_adapter
+            || (saved_token.is_some()
+                && registry
+                    .as_deref()
+                    .is_some_and(|registry| !registry.resolved_webgpu_preference()));
+        drop(picker);
+        let active_name = registry
+            .as_deref()
+            .and_then(ModelRegistry::confirmed_webgpu_adapter)
+            .and_then(|gpu| {
+                self.component_routing()
+                    .iter()
+                    .any(|entry| entry.gpu_device.as_ref() == Some(gpu))
+                    .then(|| gpu.device_name.clone())
+                    .flatten()
+            });
+        Ok(GpuDevicePreferences {
+            choices,
+            unavailable: saved.is_some() && saved_token.is_none(),
+            saved_token,
+            restart_required,
+            active_name,
+        })
+    }
+
+    pub fn set_gpu_device_preference(&self, token: Option<&str>) -> Result<()> {
+        let mut value = String::new();
+        if let Some(token) = token {
+            let picker = self
+                .inner
+                .gpu_picker
+                .lock()
+                .map_err(|_| internal!("GPU picker lock poisoned"))?;
+            value = picker
+                .choices
+                .iter()
+                .find(|(id, _)| id == token)
+                .map(|(_, key)| key.clone())
+                .ok_or_else(|| EngineError::InvalidInput("gpu_choice".to_string()))?;
+            let choices = provider_registry(&self.inner)?.webgpu_adapter_choices();
+            if !choices.iter().any(|adapter| adapter.private_key() == value) {
+                return Err(EngineError::InvalidInput("gpu_choice".to_string()));
+            }
+        }
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::Settings(vec![(
+                KEY_WEBGPU_ADAPTER.to_string(),
+                value,
+            )]))?
+            .wait()?;
+        Ok(())
+    }
+
     /// Change the provider policy; it applies to sessions created afterwards
     /// without a restart (SPEC-0012-R12).
     ///
@@ -3986,7 +4133,11 @@ impl Engine {
         let mut final_report =
             rebuild_after_measurement(report, &self.inner.engine, || ensure_engine(&self.inner));
         let hardware = self.hardware_for_diagnostics();
-        attach_benchmark_context(&mut final_report, &hardware.gpus, self.component_routing());
+        let benchmark_gpus = registry
+            .confirmed_webgpu_adapter()
+            .map(std::slice::from_ref)
+            .unwrap_or(&hardware.gpus);
+        attach_benchmark_context(&mut final_report, benchmark_gpus, self.component_routing());
         drop(benchmark_guard);
         Ok(final_report)
     }
@@ -9273,6 +9424,75 @@ mod tests {
 
         engine.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn gpu_picker_test_engine(name: &str) -> (Engine, PathBuf) {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let dir = std::env::temp_dir().join(format!("seeky-picker-{name}-{}", std::process::id()));
+        let config = EngineConfig {
+            data_dir: dir.clone(),
+            resource_dir: None,
+        };
+        (
+            Engine::open_lexical_for_test(config, Arc::new(NoopEvents)).unwrap(),
+            dir,
+        )
+    }
+
+    #[test]
+    fn provider_settings_legacy_file_defaults_to_automatic_gpu() {
+        let (engine, dir) = gpu_picker_test_engine("legacy");
+        let prefs = engine.gpu_device_preferences().unwrap();
+        assert!(prefs.saved_token.is_none());
+        assert!(!prefs.restart_required);
+        assert!(!prefs.unavailable);
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn gpu_picker_rejects_a_stale_choice_token() {
+        let (engine, dir) = gpu_picker_test_engine("stale");
+        assert!(matches!(
+            engine.set_gpu_device_preference(Some("expired")),
+            Err(EngineError::InvalidInput(token)) if token == "gpu_choice"
+        ));
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn gpu_picker_ipc_and_diagnostics_omit_private_adapter_identity() {
+        let (engine, dir) = gpu_picker_test_engine("private");
+        let key = "private-adapter-key";
+        engine
+            .inner
+            .store
+            .writer()
+            .submit(WriteCommand::Settings(vec![(
+                KEY_WEBGPU_ADAPTER.to_string(),
+                key.to_string(),
+            )]))
+            .unwrap()
+            .wait()
+            .unwrap();
+        let prefs = engine.gpu_device_preferences().unwrap();
+        assert!(prefs.unavailable);
+        assert!(prefs.restart_required);
+        assert!(!serde_json::to_string(&prefs).unwrap().contains(key));
+        assert!(
+            !serde_json::to_string(&engine.component_routing())
+                .unwrap()
+                .contains(key)
+        );
+        engine.set_gpu_device_preference(None).unwrap();
+        assert!(!engine.gpu_device_preferences().unwrap().unavailable);
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // SPEC-0012-R62

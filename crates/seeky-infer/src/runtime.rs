@@ -71,6 +71,8 @@ pub struct ModelRegistry {
     provider_events: Arc<DiagnosticsLog>,
     device_fingerprint: String,
     ort_label: String,
+    webgpu_selection: Arc<crate::webgpu_adapter::WebGpuSelection>,
+    webgpu_bound: Arc<AtomicBool>,
 }
 
 impl ModelRegistry {
@@ -78,15 +80,35 @@ impl ModelRegistry {
     /// registry. Fails closed when the library is absent or a different path
     /// was already initialized.
     pub fn init(config: OrtRuntimeConfig, events: Arc<dyn InferEventSink>) -> Result<Self> {
+        Self::init_with_webgpu_preference(config, events, None)
+    }
+
+    /// Initialize a registry with the explicit adapter preference captured at
+    /// engine startup. A missing adapter preserves CPU fallback.
+    pub fn init_with_webgpu_preference(
+        config: OrtRuntimeConfig,
+        events: Arc<dyn InferEventSink>,
+        preferred_adapter: Option<&str>,
+    ) -> Result<Self> {
         init_runtime(
             &config.ort_library_path,
             config.webgpu_library_path.as_deref(),
         )?;
         let ort_label = ORT_LABEL.to_string();
-        let device_fingerprint = device_fingerprint();
+        let candidates = preferred_adapter
+            .map(|_| crate::webgpu_adapter::choices(config.webgpu_library_path.as_deref()))
+            .unwrap_or_default();
+        let selection = Arc::new(crate::webgpu_adapter::WebGpuSelection::resolve(
+            preferred_adapter,
+            candidates,
+        ));
+        let webgpu_bound = Arc::new(AtomicBool::new(false));
+        let public_fingerprint = device_fingerprint();
+        let device_fingerprint = selection.measurement_fingerprint(public_fingerprint.clone());
         let provider_events = Arc::new(DiagnosticsLog::default());
         let mut provider_config =
             ProviderConfig::new(ort_label.clone(), device_fingerprint.clone());
+        provider_config.public_device_fingerprint = preferred_adapter.map(|_| public_fingerprint);
         provider_config.webgpu_library = config.webgpu_library_path.clone();
         let provider = Arc::new(ProviderLayer::new(
             AssetCache::from_ort_cache(&config.cache_dir),
@@ -96,7 +118,10 @@ impl ModelRegistry {
         Ok(Self {
             cache_dir: config.cache_dir,
             events,
-            factory: Arc::new(OrtFactory),
+            factory: Arc::new(OrtFactory {
+                webgpu_selection: Arc::clone(&selection),
+                webgpu_bound: Arc::clone(&webgpu_bound),
+            }),
             tokenizers: Arc::new(RealTokenizerFactory),
             verified: Mutex::new(HashSet::new()),
             refused: Arc::new(Mutex::new(HashSet::new())),
@@ -106,6 +131,8 @@ impl ModelRegistry {
             provider_events,
             device_fingerprint,
             ort_label,
+            webgpu_selection: selection,
+            webgpu_bound,
         })
     }
 
@@ -137,6 +164,8 @@ impl ModelRegistry {
             provider_events,
             device_fingerprint: device_fingerprint(),
             ort_label: "test".to_string(),
+            webgpu_selection: Arc::default(),
+            webgpu_bound: Arc::default(),
         }
     }
 
@@ -186,6 +215,26 @@ impl ModelRegistry {
         self.provider.webgpu_library().is_some()
     }
 
+    /// Named choices advertised by both the OS and the opt-in WebGPU pack.
+    pub fn webgpu_adapter_choices(&self) -> Vec<crate::WebGpuAdapterChoice> {
+        let library = self.provider.webgpu_library();
+        crate::webgpu_adapter::choices(library)
+    }
+
+    /// The explicit adapter after the first native session confirmed its identity.
+    pub fn confirmed_webgpu_adapter(&self) -> Option<&seeky_core::GpuInfo> {
+        if self.webgpu_bound.load(Ordering::Acquire) {
+            self.webgpu_selection.selected_gpu()
+        } else {
+            None
+        }
+    }
+
+    /// Whether the saved target was selectable when this registry started.
+    pub fn resolved_webgpu_preference(&self) -> bool {
+        self.webgpu_selection.selected_gpu().is_some()
+    }
+
     /// Providers the process can currently offer (SPEC-0012 §4.2).
     ///
     /// The CPU baseline plus the WebGPU loader when the opt-in pack is
@@ -203,7 +252,15 @@ impl ModelRegistry {
                     .webgpu_library()
                     .map(std::path::Path::to_path_buf),
             })];
-        self.provider.availability(&profile, &loaders)
+        let mut available = self.provider.availability(&profile, &loaders);
+        if let Some(selected) = self.webgpu_selection.selected_gpu()
+            && let Some(webgpu) = available
+                .iter_mut()
+                .find(|entry| entry.id.kind == ProviderKind::WebGpu)
+        {
+            webgpu.driver_version.clone_from(&selected.driver_version);
+        }
+        available
     }
 
     /// The persisted measurement table (SPEC-0012-R5).

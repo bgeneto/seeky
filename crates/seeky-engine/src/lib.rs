@@ -32,7 +32,8 @@ pub use chunker::{PROFILE_ENV, resolve_plan};
 pub use config_snapshot::EngineConfigSnapshot;
 pub use engine::{
     ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, Engine, EngineConfig, EngineError, EngineEvents,
-    ResolvedEngineConfig, TestWatchError, TestWatchEvent, pdfium_library_name,
+    GpuDevicePreferences, ResolvedEngineConfig, TestWatchError, TestWatchEvent,
+    pdfium_library_name,
 };
 pub use history::{SearchHistoryEntry, SearchHistoryId};
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
