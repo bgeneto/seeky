@@ -9,15 +9,15 @@
 
 ## Current state
 
-- **Next:** S3.1–S3.3 — commit the store stamp command, the idle scheduler
-  tick, and the Tauri exit handler that are in the working tree.
-- **Work in progress:** S3.4 is committed (SPEC-0006 v0.20 adds R60 and the
-  §6.1 test names). The code is green locally: the six startup tests, the
-  two scheduler stamp tests, `cargo check -p seeky-desktop`, and
-  `cargo check -p seeky-engine`.
+- **Next:** S4.1 — add the `StartupGate`, the `await_engine_ready` command,
+  and the background engine open in the desktop shell.
+- **Work in progress:** None. S3.1–S3.4 are committed. The idle tick queues
+  `StampClean` only when both lanes are drained and no query/walk is active;
+  the writer writes the stamp only after a clean checkpoint. A normal Tauri
+  exit shuts the engine down through the run callback.
 - **Verify before continuing:** `cargo test -p seeky-store --test startup`,
-  `cargo test -p seeky-engine --lib stamp_`, and
-  `python tools/spec-tests/spec_tests.py --check`.
+  `cargo test -p seeky-engine --lib stamp_`, `cargo check -p seeky-desktop`,
+  and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:** The two slow steps are `high_df::refresh_active`
   inside `Store::open` (O(FTS vocabulary), ~1.5 s on the field store) and
   `PRAGMA quick_check(1)` after an unclean termination (O(database pages),
@@ -269,17 +269,17 @@ Wave 1 folder.
 
 ### Wave 3 — Refresh the clean-shutdown stamp after idle
 
-- [ ] S3.1 Add `Store::stamp_clean_shutdown()` + `WriteCommand::StampClean`:
-  check `clean_shutdown_verified` first; otherwise run
+- [x] S3.1 Add `Store::request_clean_stamp()` + `WriteCommand::StampClean`:
+  check `clean_shutdown_verified` first; otherwise run one
   `PRAGMA wal_checkpoint(TRUNCATE)` and write the stamp only when the WAL is
-  empty and the header/mtime match. Return whether it stamped.
-- [ ] S3.2 Call it from the engine's idle scheduler (semantic lane idle, both
+  empty and the header/mtime match.
+- [x] S3.2 Call it from the engine's idle scheduler (semantic lane idle, both
   lanes drained, no query active, no reconcile walk) at most once per
-  `stamp_interval_ms` (default 300,000). Reset the interval on every new
-  write so an active index never pays a checkpoint storm.
-- [ ] S3.3 On `tauri::RunEvent::Exit`/`ExitRequested`, call the existing
-  `Engine::shutdown` on a clone so a normal process exit also stamps. Keep
-  the tray Exit path as is.
+  `stamp_interval_ms` (default 300,000). The writer queue returns immediately;
+  the scheduler never blocks on a reader.
+- [x] S3.3 On `tauri::RunEvent::Exit`/`ExitRequested`, call the existing
+  `Engine::shutdown` on a clone so a normal process exit also stamps. The
+  tray Exit path stays as is (the second shutdown is harmless).
 - [x] S3.4 Amend SPEC-0006 §5.5 and add R60 (the idle-stamp requirement and
   its tests; ADR-0095 records the rule). Add the upgrade/idempotence note: an
   old `.clean-shutdown` file keeps its v2 format; no schema change.
@@ -436,3 +436,9 @@ stays green; `startup_fallback_shows_only_a_hidden_window` stays green.
 - 2026-12-11 — llm:deepseek-v4.1-flash-fast — S3.4: SPEC-0006 v0.20 adds R60
   (idle clean-shutdown stamp, the verified quick_check skip, and its tests)
   and amends §5.5 step 1; next commit S3.1–S3.3 code.
+- 2026-12-11 — llm:deepseek-v4.1-flash-fast — S3.1–S3.3: `StampClean`,
+  `Store::request_clean_stamp`, `simulate_crash_for_test`, the idle
+  `stamp_tick`, and the Tauri exit shutdown. The stamp survives a simulated
+  kill and skips quick_check; a write after the stamp still triggers it.
+  `cargo test -p seeky-store --test startup` and the scheduler stamp tests
+  green; next S4.1.

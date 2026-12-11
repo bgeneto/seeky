@@ -210,6 +210,99 @@ fn store_open_loads_a_valid_high_df_memo_without_a_vocabulary_scan() -> TestResu
     Ok(())
 }
 
+/// ADR-0095: an idle checkpoint writes the same clean-shutdown stamp as an
+/// explicit shutdown, so a later process kill skips `quick_check`.
+#[test]
+fn idle_stamp_survives_a_kill_and_skips_quick_check() -> TestResult {
+    let dir = TestDir::new()?;
+    let corpus = dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let store = common::open(&dir)?;
+    let root = common::add_root(&store, &corpus)?;
+    common::write_file(
+        &store,
+        &root,
+        &corpus.join("doc.txt"),
+        "doc",
+        "um documento de teste",
+    )?;
+    store.request_clean_stamp();
+    // The following maintenance command is the deterministic completion
+    // barrier; the stamp command precedes it in the writer queue.
+    store
+        .writer()
+        .submit(seeky_store::WriteCommand::ShrinkMemory)?
+        .wait()?;
+    assert!(
+        dir.data_dir().join(".clean-shutdown").is_file(),
+        "the idle checkpoint must write the stamp"
+    );
+    store.simulate_crash_for_test()?;
+
+    let quick = counter();
+    let reopened = common::open_with(
+        &dir,
+        TestHooks {
+            quick_checks: Some(quick.clone()),
+            ..TestHooks::default()
+        },
+    )?;
+    reopened.shutdown()?;
+    assert_eq!(
+        count(&quick),
+        0,
+        "a verified idle stamp must skip quick_check after a kill"
+    );
+    Ok(())
+}
+
+/// ADR-0095: a write after the idle stamp changes the file state, so a later
+/// kill still runs `quick_check` instead of trusting the old stamp.
+#[test]
+fn dirty_write_after_idle_stamp_runs_quick_check() -> TestResult {
+    let dir = TestDir::new()?;
+    let corpus = dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let store = common::open(&dir)?;
+    let root = common::add_root(&store, &corpus)?;
+    common::write_file(
+        &store,
+        &root,
+        &corpus.join("doc.txt"),
+        "doc",
+        "um documento de teste",
+    )?;
+    store.request_clean_stamp();
+    store
+        .writer()
+        .submit(seeky_store::WriteCommand::ShrinkMemory)?
+        .wait()?;
+    common::write_file(
+        &store,
+        &root,
+        &corpus.join("doc-2.txt"),
+        "doc-2",
+        "outro documento depois do carimbo",
+    )?;
+    store.simulate_crash_for_test()?;
+
+    let quick = counter();
+    let reopened = common::open_with(
+        &dir,
+        TestHooks {
+            quick_checks: Some(quick.clone()),
+            ..TestHooks::default()
+        },
+    )?;
+    reopened.shutdown()?;
+    assert_eq!(
+        count(&quick),
+        1,
+        "a write after the stamp must invalidate it"
+    );
+    Ok(())
+}
+
 /// ADR-0095: an unparseable or out-of-band memo is ignored, never trusted and
 /// never fatal; the asynchronous warm replaces it.
 #[test]

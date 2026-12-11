@@ -260,6 +260,10 @@ pub enum WriteCommand {
     /// (ADR-0095). Derived data only: changes no index row and does not
     /// advance `commit_seq`.
     WarmHighDf,
+    /// Checkpoint and refresh the clean-shutdown stamp after an idle tick
+    /// (ADR-0095). Writes only the `.clean-shutdown` sidecar; changes no
+    /// database row and does not advance `commit_seq`.
+    StampClean,
     /// Release unused SQLite page-cache memory on the writer connection via
     /// `PRAGMA shrink_memory` (ADR-0071, SPEC-0007-R50). Changes no data and
     /// does not advance `commit_seq`.
@@ -558,6 +562,7 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             WriteCommand::IncrementalVacuum { .. }
                 | WriteCommand::ShrinkMemory
                 | WriteCommand::WarmHighDf
+                | WriteCommand::StampClean
         )
     });
     for flight in maintenance {
@@ -578,6 +583,39 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                     "asynchronous high-DF warm finished"
                 );
                 result
+            }
+            WriteCommand::StampClean => {
+                let db_path = inner.data_dir.join("seeky.db");
+                if crate::clean_shutdown_verified(&inner.data_dir, &db_path) {
+                    tracing::debug!(
+                        target: "seeky::startup",
+                        step = "store.clean_stamp",
+                        stamped = false,
+                        "clean stamp already valid"
+                    );
+                    Ok(())
+                } else {
+                    let busy = !crate::history::checkpoint_truncate_once(&state.conn);
+                    if busy || crate::has_non_empty_wal(&db_path) {
+                        crate::remove_clean_shutdown_stamp(&inner.data_dir);
+                        tracing::debug!(
+                            target: "seeky::startup",
+                            step = "store.clean_stamp",
+                            stamped = false,
+                            busy,
+                            "clean stamp skipped: the wal is not empty"
+                        );
+                    } else {
+                        crate::write_clean_shutdown_stamp(&inner.data_dir, &db_path);
+                        tracing::debug!(
+                            target: "seeky::startup",
+                            step = "store.clean_stamp",
+                            stamped = true,
+                            "clean stamp refreshed after an idle checkpoint"
+                        );
+                    }
+                    Ok(())
+                }
             }
             WriteCommand::ShrinkMemory => state
                 .conn
@@ -1335,7 +1373,7 @@ fn apply_one(
             incremental_vacuum(conn, *pages, inner.hooks.vacuum_statements.as_deref())
         }
         // Handled in the maintenance partition, outside any write transaction.
-        WriteCommand::WarmHighDf => Ok(()),
+        WriteCommand::WarmHighDf | WriteCommand::StampClean => Ok(()),
         WriteCommand::ShrinkMemory => conn
             .execute_batch("PRAGMA shrink_memory;")
             .map_err(sqlite_to_store_error),

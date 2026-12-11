@@ -916,6 +916,45 @@ impl Store {
         let _ = self.writer.submit(WriteCommand::WarmHighDf);
     }
 
+    /// Checkpoint the database and refresh the clean-shutdown stamp (ADR-0095).
+    ///
+    /// The engine's idle scheduler calls this only when both indexer lanes are
+    /// drained and no query or reconcile walk is active. The command returns
+    /// through the writer; a busy checkpoint or a non-empty WAL leaves no
+    /// stamp, so the next open still runs `quick_check`. The call returns
+    /// immediately and never blocks the scheduler on a reader.
+    pub fn request_clean_stamp(&self) {
+        let _ = self.writer.submit(WriteCommand::StampClean);
+    }
+
+    /// Simulate an unclean termination without writing the stamp (tests).
+    ///
+    /// Drops the writer sender and joins the writer thread, exactly as a
+    /// process kill leaves the database, but deterministically inside a test.
+    #[doc(hidden)]
+    pub fn simulate_crash_for_test(self) -> Result<()> {
+        let Self {
+            registry_guard,
+            inner,
+            writer,
+            writer_thread,
+        } = self;
+        drop(registry_guard);
+        inner.readers.close_idle();
+        drop(writer);
+        let handle = writer_thread
+            .lock()
+            .map_err(|_| seeky_core::StoreError::WriterClosed)?
+            .take();
+        if let Some(handle) = handle {
+            handle
+                .join()
+                .map_err(|_| seeky_core::StoreError::WriterClosed)?;
+        }
+        inner.readers.close_idle();
+        Ok(())
+    }
+
     /// A cheap clone of the writer handle.
     #[must_use]
     pub fn writer(&self) -> WriterHandle {
@@ -1514,7 +1553,7 @@ fn clean_shutdown_path(data_dir: &Path) -> PathBuf {
     data_dir.join(CLEAN_SHUTDOWN_FILE)
 }
 
-fn has_non_empty_wal(db_path: &Path) -> bool {
+pub(crate) fn has_non_empty_wal(db_path: &Path) -> bool {
     let mut wal = db_path.as_os_str().to_os_string();
     wal.push("-wal");
     std::fs::metadata(PathBuf::from(wal)).is_ok_and(|meta| meta.len() > 0)
@@ -1564,7 +1603,7 @@ fn read_db_stamp(db_path: &Path) -> Option<CleanShutdownStamp> {
     })
 }
 
-fn clean_shutdown_verified(data_dir: &Path, db_path: &Path) -> bool {
+pub(crate) fn clean_shutdown_verified(data_dir: &Path, db_path: &Path) -> bool {
     if has_non_empty_wal(db_path) {
         return false;
     }
@@ -1580,7 +1619,7 @@ fn clean_shutdown_verified(data_dir: &Path, db_path: &Path) -> bool {
     saved == current && current.schema_version == schema::LATEST_SCHEMA
 }
 
-fn write_clean_shutdown_stamp(data_dir: &Path, db_path: &Path) {
+pub(crate) fn write_clean_shutdown_stamp(data_dir: &Path, db_path: &Path) {
     if has_non_empty_wal(db_path) {
         remove_clean_shutdown_stamp(data_dir);
         return;
@@ -1592,7 +1631,7 @@ fn write_clean_shutdown_stamp(data_dir: &Path, db_path: &Path) {
     let _ = std::fs::write(clean_shutdown_path(data_dir), stamp.encode());
 }
 
-fn remove_clean_shutdown_stamp(data_dir: &Path) {
+pub(crate) fn remove_clean_shutdown_stamp(data_dir: &Path) {
     let _ = std::fs::remove_file(clean_shutdown_path(data_dir));
 }
 
