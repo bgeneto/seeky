@@ -16,6 +16,13 @@ entries under the version and its date. When this file passes about 300
 lines, the oldest released versions move to
 [`docs/archive/changelog/`](docs/archive/changelog/).
 
+## 0.7.6 - 2026-12-11
+
+### Changed
+
+- Startup paints the app shell immediately and opens the search engine behind it; the high-DF cache loads from a small validated memo instead of scanning every FTS term on each launch.
+- After an idle checkpoint, a normal OS shutdown no longer forces a full database `quick_check` on the next launch; a crash or external change still does.
+
 ## 0.7.5 - 2026-12-11
 
 ### Added
@@ -35,11 +42,6 @@ lines, the oldest released versions move to
 - Removed **Cancel indexing** from Folders. **Pause** and **Resume** remain available.
 
 ## Unreleased
-
-### Changed
-
-- Startup paints the app shell immediately and opens the search engine behind it; the high-DF cache loads from a small validated memo instead of scanning every FTS term on each launch.
-- After an idle checkpoint, a normal OS shutdown no longer forces a full database `quick_check` on the next launch; a crash or external change still does.
 
 ## 0.7.4 — 2026-12-09
 

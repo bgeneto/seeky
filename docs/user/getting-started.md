@@ -20,7 +20,7 @@ to read results, and which parts of the flow are still planned.
 Seeky is not a chatbot, does not answer questions, and does not summarize or
 generate text. It is a search engine.
 
-## Current status (0.7.5 release candidate)
+## Current status (0.7.6 release candidate)
 
 Seeky is built and run from the repository, and 1.0 ships unsigned installers.
 
