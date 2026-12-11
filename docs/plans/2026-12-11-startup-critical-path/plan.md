@@ -1,7 +1,7 @@
 # Keep the startup critical path independent of database size
 
-- **Status:** approved
-- **Owner:** unassigned
+- **Status:** in progress
+- **Owner:** llm:deepseek-v4.1-flash-fast
 - **Approved:** maintainer direction, 2026-12-11 (full plan approved in session)
 - **Updated:** 2026-12-11
 - **Branch:** plan/2026-12-11-startup-critical-path
@@ -9,11 +9,10 @@
 
 ## Current state
 
-- **Next:** S1.1 — write the failing store-open measurement tests and the
-  startup-phase report harness, then record the baseline on a copy of the
-  field store (see Context).
-- **Work in progress:** None. The investigation is complete; no product code
-  has been changed yet.
+- **Next:** S1.1 — add the `high_df_scans` and `quick_checks` test seams and
+  the `store.open` `high_df` debug phase, with the failing counter tests.
+- **Work in progress:** None. S1.3 landed ADR-0095, the ADR index row, and
+  the ADR-0070 status note.
 - **Verify before continuing:** `cargo test -p seeky-store high_df`,
   `cargo test -p seeky-store clean_shutdown`, and
   `cargo test -p seeky-desktop startup`.
@@ -226,9 +225,13 @@ engine open must move out of its way instead.
   folder with the field-store measurements in the plan (no personal paths).
   The harness must run the same open with `SEEKY_HIGH_DF_RATIO=1.0` and with
   the memo present, to prove the delta.
+- [x] S1.3 Write ADR-0095 (startup readiness, the validated high-DF memo, and
+  the idle clean-shutdown stamp), update the ADR index, and mark ADR-0070
+  decision 5 superseded in its status line.
 
 **Acceptance:** the baseline report states, per phase, the measured cold
-open, quick-check, high-DF, verify and GC times, and the counts at 2 sizes.
+open, quick-check, high-DF, verify and GC times, and the counts at 2 sizes;
+ADR-0095 is accepted before any code that relies on it.
 **Tests:** `store_open_phase_report` (asserts the phase lines exist, not
 timing); `high_df_scan_counter_counts_a_cold_open`;
 `quick_check_counter_counts_an_unclean_open`.
@@ -410,3 +413,5 @@ stays green; `startup_fallback_shows_only_a_hidden_window` stays green.
 
 - 2026-12-11 — investigation — plan written from the field-store startup
   evidence and the store-level reproduction; no product code changed.
+- 2026-12-11 — llm:deepseek-v4.1-flash-fast — plan approved, ownership
+  taken, ADR-0095 accepted (S1.3); next S1.1.
