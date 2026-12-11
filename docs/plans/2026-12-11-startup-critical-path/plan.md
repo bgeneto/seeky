@@ -5,7 +5,7 @@
 - **Approved:** maintainer direction, 2026-12-11 (full plan approved in session)
 - **Updated:** 2026-12-11
 - **Branch:** plan/2026-12-11-startup-critical-path
-- **Records:** ADR-0095 (new), SPEC-0006 R44 and R60 (amendments), SPEC-0014 §4.5 and R13 (amendment)
+- **Records:** ADR-0095 (new), SPEC-0006 R44 and R60 (amendments), SPEC-0014 §4.5, R13, and R125 (amendment/add)
 
 ## Current state
 
@@ -277,8 +277,9 @@ Wave 1 folder.
   empty and the header/mtime match.
 - [x] S3.2 Call it from the engine's idle scheduler (semantic lane idle, both
   lanes drained, no query active, no reconcile walk) at most once per
-  `stamp_interval_ms` (default 300,000). The writer queue returns immediately;
-  the scheduler never blocks on a reader.
+  `stamp_interval_ms` (default 300,000). A new write makes a lane non-drained,
+  so an active index never reaches the tick; the writer queue returns
+  immediately and the scheduler never blocks on a reader.
 - [x] S3.3 On `tauri::RunEvent::Exit`/`ExitRequested`, call the existing
   `Engine::shutdown` on a clone so a normal process exit also stamps. The
   tray Exit path stays as is (the second shutdown is harmless).
@@ -453,4 +454,8 @@ stays green; `startup_fallback_shows_only_a_hidden_window` stays green.
   forced-failure seam and the startup manual matrix row are queued; the
   full hardware-free suite is green; the after table is 174 ms open /
   3 ms warm (memo) and 2.06 s crash recovery; changelog and queue rows
-  added; plan done. PR pending review.
+  added; plan done. PR #221 opened for review.
+- 2026-12-11 — llm:deepseek-v4.1-flash-fast — S3.2 follow-up: the idle
+  checkpoint sets `busy_timeout=0` for the one `wal_checkpoint(TRUNCATE)`
+  and restores the writer timeout, so a search snapshot can never hold the
+  writer for the 5 s timeout; the stamp is skipped and retried later.
