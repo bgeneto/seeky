@@ -629,6 +629,34 @@ pub(crate) async fn reset_webgpu_pack_offer(state: State<'_, Engine>) -> Result<
     .await
 }
 
+/// Named WebGPU devices and the saved preference for the next launch.
+#[tauri::command]
+pub(crate) async fn get_gpu_device_preferences(
+    state: State<'_, Engine>,
+) -> Result<seeky_engine::GpuDevicePreferences, String> {
+    let engine = state.inner().clone();
+    run_settings_change("get_gpu_device_preferences", move || {
+        engine
+            .gpu_device_preferences()
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn set_gpu_device_preference(
+    state: State<'_, Engine>,
+    token: Option<String>,
+) -> Result<(), String> {
+    let engine = state.inner().clone();
+    run_settings_change("set_gpu_device_preference", move || {
+        engine
+            .set_gpu_device_preference(token.as_deref())
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
 /// SPEC-0012-R9, SPEC-0014-R83: read the background-indexing GPU switch.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value

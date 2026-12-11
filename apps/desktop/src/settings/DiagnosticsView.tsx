@@ -446,7 +446,7 @@ export function DiagnosticsView({
                           </code>
                           <span>{gpu.name}</span>
                           <span className="pill">{t(gpu.classKey)}</span>
-                          {gpu.isDefaultWebGpu && (
+                          {gpu.selectedForWebGpu && (
                             <span className="pill">
                               {t("settings.diagnostics.gpu.defaultWebGpu")}
                             </span>

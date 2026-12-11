@@ -1,0 +1,192 @@
+# Identify the physical WebGPU adapter
+
+- **Status:** in progress
+- **Owner:** unassigned
+- **Approved:** llm:gpt-6@revision-unavailable, 2026-12-10, ADR-0029
+- **Updated:** 2026-12-10
+- **Branch:** plan/2026-12-10-webgpu-adapter-identity
+- **Records:** ADR-0093, SPEC-0012 R44 and R62–R63, and SPEC-0014 R103–R104 and R124.
+
+## Current state
+
+- **Next:** S4.1 qualifies a reproducible release pack and the native Settings restart flow. Development hardware checks passed on both GPUs. Maintainer publication remains required.
+- **Work in progress:** None.
+- **Verify before continuing:** `cargo test -p seeky-infer --lib webgpu_adapter` and the [two hardware checks](development-validation.md). For the picker, use `node --import ./tests/support/setup.mjs --test tests/unit/settings-routing-diagnostics.test.ts` from `apps/desktop`.
+- **Notes for the next agent:** The native DLL must come from a pack with the LUID-binding capability. The stock 0.6.0 release pack supports Automatic. Preserve the exact source and artifact provenance during production pack qualification.
+
+## Context and goal
+
+On a Windows host with Intel graphics and an NVIDIA GPU, the ORT WebGPU
+factory reported that it accepted only one device. Seeky supplied all
+matching ORT devices. It also matched the provider's index to the DXGI
+high-performance inventory and identified the first DXGI adapter as the
+tested or live GPU. Task Manager numbers independently, and the pinned
+plugin's physical selection occurs inside Dawn.
+
+Correct the adapter claims. Give users a named GPU preference once the
+engine can verify that the selected physical adapter will serve their
+inference workload.
+
+## Scope and compatibility
+
+Wave 1 covers the speed-test summary and Diagnostics' per-role targets and
+GPU inventory. Existing Engine and IPC fields keep their types. When
+adapter identity is ambiguous the optional physical GPU is absent and the
+WebGPU provider remains visible. Index and settings files require no
+migration. The single-GPU case can use the sole known hardware candidate.
+
+Waves 2–4 cover a Windows selector and its runtime, settings and
+calibration contracts. CPU stays the default.
+The opt-in, parity, power and per-workload Auto conditions remain in effect.
+No index rebuild or model variant change is needed to switch devices.
+
+## Approach
+
+Keep the OS GPU list as an inventory. In live routing and a measured speed
+test, show a hardware name only if one hardware candidate is known or the
+runtime confirms its identity. A WebGPU role with ambiguous identity
+displays WebGPU without a GPU number. Label inventory numbers as Seeky
+ordinals. Mark an adapter selected only from an active reported association.
+
+For selection, find a supported mechanism to resolve a Dawn adapter to a
+physical identity and request it using that mapping. The pinned plugin has
+an `adapterIndex` option but its Windows module exports the ORT factory
+entry points only, and the factory does not pass the selected ORT hardware
+device identity to Dawn. The index is process-context specific and can
+shift as adapters change. An OS list ordinal or a guessed index would put
+the wrong GPU behind a named choice. A provider capability that exposes
+the physical identity and accepts a verified selector, or a supported
+Dawn context integration, is preferable. Apply a choice at app startup
+when the backend requires a process restart. Persist an adapter identifier
+only after its stability and privacy have been reviewed. Driver or adapter
+changes must invalidate stale calibration. If a selected adapter is gone
+or incompatible, surface the existing CPU fallback and preserve search.
+
+Pinned-source evidence:
+[plugin factory](https://github.com/microsoft/onnxruntime/blob/plugin-ep-webgpu/v0.6.0/onnxruntime/core/providers/webgpu/ep/factory.cc),
+[plugin adapter selection](https://github.com/microsoft/onnxruntime/blob/plugin-ep-webgpu/v0.6.0/onnxruntime/core/providers/webgpu/webgpu_context.cc),
+[Windows exports](https://github.com/microsoft/onnxruntime/blob/plugin-ep-webgpu/v0.6.0/onnxruntime/core/providers/webgpu/ep/symbols.def).
+
+## Waves
+
+### Wave 1 — Diagnostics
+
+- [x] S1.1 Amend R62, R103 and R104 and correct GPU labels in engine routing and desktop diagnostics.
+
+**Acceptance** — A CPU-only speed report omits the GPU tested line. On a
+two-adapter fixture WebGPU rows have a provider label, the detected names
+appear as inventory, and neither GPU is called selected. If the engine
+reports a named active GPU, Diagnostics marks only that GPU. Boot and
+inference do no additional work. Checking routing uses the existing
+inventory only, requiring no new inference latency, memory, or quality
+gate.
+
+**Tests** — `component_routing_keeps_physical_gpu_unknown_when_multiple_are_detected`,
+`benchmark_report_includes_model_ids_gpu_device_and_routing`,
+`advanced_diagnostics_renders_all_four_roles_and_multi_gpu_list`,
+`advanced_diagnostics_marks_the_adapter_reported_for_an_active_role`,
+`speed_test_does_not_name_a_gpu_for_a_cpu_only_report`,
+`speed_test_uses_compact_result_and_opens_provider_details`,
+`npm run i18n:check`, and the hardware-free suite. Queue native theme,
+locale and multi-GPU confirmation.
+
+### Wave 2 — Physical selection in the existing WebGPU runtime
+
+- [x] S2.1 Add an auditable patch to the pinned native Windows plugin. Advertise the capability in EP device metadata. For explicit selection, bind Dawn's D3D12 request to the selected ORT device LUID and verify the native D3D12 device reports the same LUID before session construction succeeds.
+- [x] S2.2 Build a development pack and verify the binding end to end on Intel and NVIDIA. This check requires the maintainer's workstation access under AGENTS §4.5.
+
+**Acceptance** — The default preserves current behavior. A request for a
+specific ORT device binds by LUID and cannot fall through to the automatic
+adapter. The patch applies to the pinned MIT-licensed plugin source.
+
+**Tests** — `test_adapter_selection_patch_applies_to_pinned_source`
+checks the patch against the source before packaging. On the development
+pack, `explicit_webgpu_adapter_runs_on_selected_gpu` exercises each physical
+adapter and requires a native LUID match. Include invalid LUID,
+mismatched context reuse, and Automatic runtime checks in S4.
+
+### Wave 3 — Settings, routing and measurements
+
+- [x] S3.1 Store a private GPU preference and resolve it to the current LUID and ORT device at startup. Scope session and measurement identity to the selected device and driver. Preserve CPU on absence or incompatibility and never accept another WebGPU adapter for a saved explicit choice.
+- [x] S3.2 Add a Settings picker using engine-projected named adapter choices and a restart status. Expose a reset to Automatic even if the saved GPU is no longer available. Localize in English and Portuguese.
+
+**Acceptance** — Two selectable GPUs produce an Automatic option and two
+names. Picking one is saved across restarts even if DXGI reorders
+adapters. After a restart, the picked adapter serves benchmark, embedding,
+reranking and OCR roles whenever policy chooses WebGPU. The chosen
+adapter gets fresh calibration. Installed v0.6.0 packs and settings
+without a GPU key keep their existing Automatic behavior.
+
+**Tests** — `provider_settings_legacy_file_defaults_to_automatic_gpu`,
+`gpu_preference_resolves_after_inventory_reorder`,
+`unavailable_explicit_gpu_uses_cpu_without_trying_another_adapter`,
+`adapter_calibration_does_not_cross_gpu_or_driver`,
+`gpu_picker_ipc_and_diagnostics_omit_private_adapter_identity`,
+`legacy_webgpu_pack_offers_only_automatic_selection`,
+`gpu_picker_lists_detected_names_and_saves_a_pending_choice`,
+`gpu_picker_can_reset_a_missing_preference`, and the hardware-free suite.
+
+### Wave 4 — Qualification
+
+- [ ] S4.1 Verify both physical selections and the settings restart flow on the dual-GPU workstation. Record parity, query latency, indexing throughput, memory and pack size. The maintainer publishes the qualified pack.
+
+**Acceptance and tests** — The same Intel/NVIDIA host switches both
+directions with independent device confirmation. Reorder or loss
+preserves identity or uses CPU. Check both locales and themes. Record R42
+parity per component, batch-1 query p50/p95, indexing throughput, peak RSS
+and VRAM, and installed and download sizes in a benchmark report. Retain
+R46 and ADR-0057: at least 1.5× T2 CPU indexing throughput on the reference
+discrete GPU with a 95% confidence interval, S5 ≤ 1.5 with indexing active,
+and warm R6 ≤ 3 seconds. Verify Intel selection correctness and CPU
+fallback independently of Intel throughput. Verify package validation and
+the settings upgrade on an existing installation.
+
+## Affected files and modules
+
+Wave 1 owns `crates/seeky-engine/src/engine.rs`, the desktop Settings
+provider and diagnostics projections and views, the en and pt catalogs,
+and `apps/desktop/tests/unit/settings-routing-diagnostics.test.ts`.
+Waves 2–4 also own the WebGPU pack recipe and tests in
+`tools/model-export/`, `crates/seeky-infer/src/{webgpu.rs,provider,session.rs,benchmark.rs}`,
+provider settings and routing in `crates/seeky-engine/`, the provider
+contracts in `crates/seeky-core/`, the optional pack in
+`crates/seeky-provision/`, provider settings and IPC in `apps/desktop/`,
+and this plan's validation report. SPEC-0012, SPEC-0014 and their index
+follow the accepted behavior. Propose shared changelog and maintainer
+queue edits for the PR.
+
+## Risks and rollback
+
+A GPU inventory entry can disappear or be reordered. Report the provider
+alone when identity cannot be resolved. Reverting Wave 1 restores only
+the diagnostic projection. Wave 2 must treat absence and failed parity
+the same as accelerator refusal and keep CPU recovery and valid vectors.
+
+## Decisions
+
+- 2026-12-10 — Treat the DXGI enumeration as inventory. Keep the named preference gated on verified physical identity, since neither ORT device order nor a hardcoded Dawn index can identify a named GPU across restarts and device changes.
+- 2026-12-10 — Proposed ADR-0093. Reuse Dawn's existing D3D12 LUID constraint inside the plugin so the confirmed native device represents the user's saved physical choice.
+
+## Maintainer queue
+
+Verify both adapters on the same Windows host using a runtime-backed
+selection method and an independent device identity check. The current
+pack's factory does not resolve an ORT hardware device to the Dawn adapter,
+and it does not expose Dawn enumeration on Windows. Compare an upstream
+adapter identity API with a supported external Dawn context, then record
+the option that can verify its identity and keep adapter-specific
+calibration. This evidence unlocks the selector design review.
+
+For the Wave 1 desktop check, confirm both detected models appear and that
+unresolved WebGPU roles display only the provider, in light and dark and in
+en and pt. The existing dual-GPU startup check also verifies that the speed
+test no longer names an adapter after a CPU-only run.
+
+## Log
+
+- 2026-12-10 — Codex drafted the plan from source and the dual-GPU startup failure.
+- 2026-12-10 — Independent reviewer accepted Wave 1 and the Wave 2 evidence and design scope. The reviewer requested both named and unresolved routing cases and retained compatibility coverage.
+- 2026-12-10 — S1.1 implemented and verified; wrote failing engine and mocked IPC regressions first. The Rust and desktop hardware-free suites, formatter, lint, theme, localization and spec checks passed. Handed off S2.1 for physical device validation.
+- 2026-12-10 — `llm:gpt-6@revision-unavailable` accepted S2.1 for development under ADR-0029. The review requires separate acceptance of ADR-0093 and the exact engine, IPC, settings and desktop contracts before S3.
+- 2026-12-10 — S2.1 patch validated against the pinned ONNX Runtime checkout. The same reviewer accepted ADR-0093 and the [selector contracts](selector-contracts.md) for S3. The maintainer authorized development-pack GPU checks on both adapters.
+- 2026-12-10 — S2.2, S3.1 and S3.2 complete. The Windows picker, opaque token, startup choice and adapter-specific calibration are implemented. [Hardware checks](development-validation.md) confirmed embeddings on both selected GPUs. S4.1 retains production pack and native Settings restart verification.

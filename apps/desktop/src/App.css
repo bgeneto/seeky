@@ -1582,7 +1582,8 @@ body.resizing {
   color: var(--color-subtle);
 }
 
-.preference-row select {
+.preference-row select,
+.gpu-device-picker {
   min-width: 0;
   padding: 6px 8px;
   border: 1px solid var(--color-borderStrong);
@@ -1592,7 +1593,8 @@ body.resizing {
   font: inherit;
 }
 
-.preference-row select:focus-visible {
+.preference-row select:focus-visible,
+.gpu-device-picker:focus-visible {
   outline: 2px solid var(--color-focusRing);
   outline-offset: 1px;
 }

@@ -18,6 +18,7 @@ import type {
   AutostartStatus,
   ConfigSnapshotView,
   GlobalShortcutStatus,
+  GpuDevicePreferences,
   GovernorMode,
   GovernorStatus,
   IndexEvent,
@@ -119,6 +120,8 @@ export const COMMANDS = {
   getCapabilities: "get_capabilities",
   configSnapshot: "config_snapshot",
   getProviderDiagnostics: "get_provider_diagnostics",
+  getGpuDevicePreferences: "get_gpu_device_preferences",
+  setGpuDevicePreference: "set_gpu_device_preference",
   getNotices: "get_notices",
   getCodeIndexing: "get_code_indexing",
   setCodeIndexing: "set_code_indexing",
@@ -305,6 +308,8 @@ export interface SettingsApi {
   configSnapshot(): Promise<ConfigSnapshotView>;
   /** R43: the initial provider diagnostics read. */
   getProviderDiagnostics(): Promise<ProviderDiagnostics>;
+  getGpuDevicePreferences?(): Promise<GpuDevicePreferences>;
+  setGpuDevicePreference?(token: string | null): Promise<void>;
   /** R43: the push; one versioned envelope per provider event. */
   onProviderDiagnostics(
     listener: (diagnostics: ProviderDiagnostics) => void,
@@ -846,6 +851,14 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
         COMMANDS.removeRerankerPack,
       );
       return value === true;
+    },
+    getGpuDevicePreferences() {
+      return transport.invoke<GpuDevicePreferences>(
+        COMMANDS.getGpuDevicePreferences,
+      );
+    },
+    setGpuDevicePreference(token) {
+      return transport.invoke<void>(COMMANDS.setGpuDevicePreference, { token });
     },
     async getUseGpuForBackgroundIndexing() {
       const value = await transport.invoke<unknown>(

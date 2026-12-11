@@ -251,6 +251,15 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
           options.useGpuForBackgroundIndexing ??
           true) as T;
       }
+      if (command === "get_gpu_device_preferences") {
+        return {
+          choices: [],
+          saved_token: null,
+          unavailable: false,
+          restart_required: false,
+          active_name: null,
+        } as T;
+      }
       if (command === "set_use_gpu_for_background_indexing") {
         if (replies.has(command)) return replies.get(command) as T;
         return (args?.enabled === true) as T;

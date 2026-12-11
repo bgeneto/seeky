@@ -111,3 +111,4 @@ Template: [`_template.md`](_template.md).
 | [0089](0089-structured-office-and-odf-preview.md) | Structured Office and OpenDocument preview: zero-dependency bounded DTOs and pure-React rendering (amends 0084 decision 5) | Accepted (maintainer approval, 2026-12-08) |
 | [0090](0090-short-document-passage-floor.md) | Every text-bearing document yields a passage: the short-document floor (partially supersedes 0069 decision 1) | Accepted (maintainer approval, 2026-12-09) |
 | [0091](0091-extractor-recipe-versions.md) | Extractor recipe versions: per-format version, per-file stamp (schema v14), and a per-root `ExtractorUpgrade` sweep that re-extracts a bumped format's files once | Accepted (maintainer approval, 2026-12-09) |
+| [0093](0093-windows-webgpu-adapter-selection.md) | Named Windows GPU selection through a verified native WebGPU adapter and adapter-specific calibration | Accepted (delegated: llm:gpt-6@revision-unavailable, 2026-12-10, ADR-0029) |

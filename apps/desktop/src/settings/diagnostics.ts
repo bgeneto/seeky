@@ -204,7 +204,7 @@ export type DetectedGpuRow = {
   name: string;
   vendor: string;
   classKey: MessageKey;
-  isDefaultWebGpu: boolean;
+  selectedForWebGpu: boolean;
 };
 
 export type DiagnosticsView = {
@@ -228,7 +228,7 @@ export type DiagnosticsView = {
 export function formatGpuLabel(gpu: GpuInfo): string {
   const name = gpu.device_name?.trim();
   if (name && name.length > 0) return name;
-  return `${gpu.vendor.toUpperCase()} GPU #${gpu.device_index}`;
+  return `${gpu.vendor.toUpperCase()} GPU`;
 }
 
 /** Localized role label for a `ComponentRole` (SPEC-0014-R104). */
@@ -300,8 +300,8 @@ export function formatRoutingRow(entry: ComponentRoutingEntry): RoutingRow {
   }
   if (provider.kind === "webgpu") {
     const gpuLabel = entry.gpu_device
-      ? `${formatGpuLabel(entry.gpu_device)} (GPU #${entry.gpu_device.device_index})`
-      : `WebGPU (GPU #${provider.device_index})`;
+      ? formatGpuLabel(entry.gpu_device)
+      : "WebGPU";
     return {
       role: entry.role,
       roleKey: componentRoleKey(entry.role),
@@ -336,12 +336,18 @@ export function routingRows(
 export function detectedGpus(
   diagnostics: ProviderDiagnostics | null,
 ): DetectedGpuRow[] {
+  const routing = diagnostics?.routing ?? [];
   return (diagnostics?.gpus ?? []).map((gpu) => ({
     deviceIndex: gpu.device_index,
     name: formatGpuLabel(gpu),
     vendor: gpu.vendor,
     classKey: gpuClassKey(gpu.is_discrete),
-    isDefaultWebGpu: gpu.device_index === 0,
+    selectedForWebGpu: routing.some(
+      (entry) =>
+        entry.status === "active" &&
+        entry.provider?.kind === "webgpu" &&
+        entry.gpu_device?.device_index === gpu.device_index,
+    ),
   }));
 }
 

@@ -170,11 +170,24 @@ pub(crate) trait SessionFactory: Send + Sync {
 }
 
 /// Production factory backed by the real ONNX Runtime.
-pub(crate) struct OrtFactory;
+pub(crate) struct OrtFactory {
+    pub(crate) webgpu_selection: std::sync::Arc<crate::webgpu_adapter::WebGpuSelection>,
+    pub(crate) webgpu_bound: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
 
 impl SessionFactory for OrtFactory {
     fn create(&self, spec: &SessionSpec) -> Result<Box<dyn SessionRunner>> {
-        Ok(Box::new(OrtSessionRunner::create(spec)?))
+        let selected = if spec.provider == ProviderKind::WebGpu {
+            self.webgpu_selection.luid()?
+        } else {
+            None
+        };
+        let runner = OrtSessionRunner::create(spec, selected)?;
+        if selected.is_some() {
+            self.webgpu_bound
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        Ok(Box::new(runner))
     }
 }
 
@@ -274,7 +287,7 @@ pub(crate) struct OrtSessionRunner {
 }
 
 impl OrtSessionRunner {
-    pub(crate) fn create(spec: &SessionSpec) -> Result<Self> {
+    pub(crate) fn create(spec: &SessionSpec, adapter_luid: Option<u64>) -> Result<Self> {
         if !spec.file.is_file() {
             return Err(InferError::MissingAsset {
                 kind: seeky_core::AssetKind::ModelWeights,
@@ -325,7 +338,12 @@ impl OrtSessionRunner {
                     .ok_or(InferError::ProviderUnavailable {
                         provider: ProviderKind::WebGpu,
                     })?;
-                builder = crate::webgpu::configure(builder, runtime.environment(), library, 0)?;
+                builder = crate::webgpu::configure(
+                    builder,
+                    runtime.environment(),
+                    library,
+                    adapter_luid,
+                )?;
             }
             other => {
                 // NPU provider kinds are registered by their own work
@@ -817,20 +835,23 @@ mod tests {
             })
         ));
         assert!(matches!(
-            OrtSessionRunner::create(&SessionSpec {
-                provider: ProviderKind::Cpu,
-                workload: Workload::Query,
-                precision: Precision::Fp32,
-                file: missing.clone(),
-                intra_op_threads: 1,
-                inter_op_threads: 1,
-                graph_optimization: None,
-                cache_path: None,
-                shape_mode: ShapeMode::Dynamic,
-                model_id: "m".into(),
-                variant_id: "v".into(),
-                shared_weights: None,
-            }),
+            OrtSessionRunner::create(
+                &SessionSpec {
+                    provider: ProviderKind::Cpu,
+                    workload: Workload::Query,
+                    precision: Precision::Fp32,
+                    file: missing.clone(),
+                    intra_op_threads: 1,
+                    inter_op_threads: 1,
+                    graph_optimization: None,
+                    cache_path: None,
+                    shape_mode: ShapeMode::Dynamic,
+                    model_id: "m".into(),
+                    variant_id: "v".into(),
+                    shared_weights: None,
+                },
+                None
+            ),
             Err(InferError::MissingAsset { .. })
         ));
     }
