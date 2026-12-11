@@ -23,7 +23,7 @@ lines, the oldest released versions move to
 ### Added
 
 - On Windows, the updated WebGPU pack lets you choose a named GPU in **Settings → Preferences → Performance**. Quit and reopen Seeky to apply the choice.
-  On Linux, WebGPU continues to select the GPU automatically through Vulkan.
+  The picker is Windows-only in 0.7.5; on Linux, WebGPU continues to select the GPU automatically through Vulkan.
 
 ### Fixed
 

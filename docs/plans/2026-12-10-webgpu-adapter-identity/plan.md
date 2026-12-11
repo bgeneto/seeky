@@ -1,6 +1,6 @@
 # Identify the physical WebGPU adapter
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** DeepSeek
 - **Approved:** llm:gpt-6@revision-unavailable, 2026-12-10, ADR-0029
 - **Updated:** 2026-12-11
@@ -9,10 +9,10 @@
 
 ## Current state
 
-- **Next:** S4.1 measures the release throughput and warm startup gates and completes the native Settings upgrade check. The corrected candidate passed independent GPU Engine checks for Intel and NVIDIA.
-- **Work in progress:** None. The corrected 0.7.5 candidate, capability revision 2 and Windows pack `0.6.0-seeky.2` are committed. The local installer's assets are on the draft release. Keep the first candidate unpublished; publication remains blocked on S4.1.
-- **Verify before continuing:** `cargo test -p seeky-infer --lib webgpu_adapter` and the [two hardware checks](development-validation.md). For the picker, use `node --import ./tests/support/setup.mjs --test tests/unit/settings-routing-diagnostics.test.ts` from `apps/desktop`.
-- **Notes for the next agent:** The native DLL must come from a pack with the LUID-binding capability. The stock 0.6.0 release pack supports Automatic. Preserve the exact source and artifact provenance during production pack qualification.
+- **Next:** None. All waves are complete. S4.1 qualified the Windows pack and native restart flow on the Intel + RTX 3090 host; publication of the pack and 0.7.5 installer is the maintainer release action.
+- **Work in progress:** None.
+- **Verify before continuing:** `cargo test -p seeky-infer --lib webgpu_adapter`, `cargo test -p seeky-infer --features hw-tests --test webgpu_hw -- --nocapture` with the pack assets, and the [qualification evidence](qualification.md).
+- **Notes for the next agent:** The Windows picker depends on the LUID-binding pack capability. The stock 0.6.0 pack still supports Automatic. Do not describe this plan's picker as cross-platform; the Linux selector is a separate plan.
 
 ## Context and goal
 
@@ -129,7 +129,7 @@ without a GPU key keep their existing Automatic behavior.
 ### Wave 4 — Qualification
 
 - [x] S4.0 Prepare the Windows pack and 0.7.5 candidate with a distinct asset ID, pinned hashes and an upgrade test for a loaded legacy Windows DLL. Build an installer for local testing.
-- [ ] S4.1 Verify both physical selections and the settings restart flow on the dual-GPU workstation. Record parity, query latency, indexing throughput, memory and pack size. The maintainer publishes the qualified pack.
+- [x] S4.1 Verify both physical selections and the settings restart flow on the dual-GPU workstation. Record parity, query latency, indexing throughput, memory and pack size. The maintainer publishes the qualified pack.
 
 **Candidate acceptance and tests** — The VS 2022 x64 build uses the pinned ORT source and both committed patches. The publisher verifies the hash of every staged file after upload to the asset draft. `test_adapter_selection_patch_applies_to_pinned_source`, `webgpu_pack_notice_names_dawn_dxc` and `webgpu_upgrade_activates_while_windows_holds_the_old_plugin` pass. The 0.7.5 installer embeds the new pack identity and builds with the pinned PDFium resource. The release performance and native Settings gates remain in S4.1.
 
@@ -174,13 +174,12 @@ the same as accelerator refusal and keep CPU recovery and valid vectors.
 
 ## Maintainer queue
 
-Verify both adapters on the same Windows host using a runtime-backed
-selection method and an independent device identity check. The current
-pack's factory does not resolve an ORT hardware device to the Dawn adapter,
-and it does not expose Dawn enumeration on Windows. Compare an upstream
-adapter identity API with a supported external Dawn context, then record
-the option that can verify its identity and keep adapter-specific
-calibration. This evidence unlocks the selector design review.
+The adapter-aware Windows pack and native restart flow are qualified
+([evidence](qualification.md)). The remaining actions are maintainer
+release steps: publish the verified `0.6.0-seeky.2` pack and the 0.7.5
+installer, and run the theme x locale visual check already listed in
+[`../maintainer-queue.md`](../maintainer-queue.md). No code work waits on
+them.
 
 For the Wave 1 desktop check, confirm both detected models appear and that
 unresolved WebGPU roles display only the provider, in light and dark and in
@@ -197,4 +196,5 @@ test no longer names an adapter after a CPU-only run.
 - 2026-12-10 — S2.2, S3.1 and S3.2 complete. The Windows picker, opaque token, startup choice and adapter-specific calibration are implemented. [Hardware checks](development-validation.md) confirmed embeddings on both selected GPUs. S4.1 retains production pack and native Settings restart verification.
 - 2026-12-10 — The maintainer reproduced unexpected RTX 3090 activity with Intel selected in the local candidate. The option-prefix regression test failed on the candidate patch. Earlier tests verified the name and successful inference, so their physical-device conclusions are withdrawn.
 - 2026-12-10 - Rebuilt the corrected Windows pack and 0.7.5 installer. The clean-source patch check and the Windows legacy DLL upgrade test passed. The publisher verified all 35 files in the new draft, and both speed-test runs passed with independent GPU activity recorded in [development validation](development-validation.md).
-- 2026-12-11 - The maintainer handed the plan off from Codex and directed the cross-platform follow-up. DeepSeek resumed at S4.0 and committed the corrected 0.7.5 candidate, capability revision 2 and pack manifest; S4.1 remains.
+- 2026-12-11 - The maintainer handed the plan off from Codex and directed the cross-platform follow-up. DeepSeek resumed at S4.0 and committed the corrected 0.7.5 candidate, capability revision 2 and pack manifest; S4.1 was next.
+- 2026-12-11 - S4.1 qualified the Windows pack on the Intel + RTX 3090 host. Both native selections and the restart flow were confirmed by adapter-scoped speed-test records, the hardware suite passed 6/6 with parity, the candidate pack is 42,703,550 bytes, and the exploratory T2 indexing run measured 1.598x WebGPU/CPU throughput. Evidence: [qualification](qualification.md). Publication and the theme x locale visual check remain maintainer-queued.

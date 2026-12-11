@@ -215,7 +215,8 @@ impl ModelRegistry {
         self.provider.webgpu_library().is_some()
     }
 
-    /// Named choices advertised by both the OS and the opt-in WebGPU pack.
+    /// Named choices advertised by the OS and the adapter-aware Windows pack.
+    /// Other platforms have no named choice in 0.7.5.
     pub fn webgpu_adapter_choices(&self) -> Vec<crate::WebGpuAdapterChoice> {
         let library = self.provider.webgpu_library();
         crate::webgpu_adapter::choices(library)

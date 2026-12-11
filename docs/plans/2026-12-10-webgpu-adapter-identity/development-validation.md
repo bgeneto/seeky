@@ -1,5 +1,8 @@
 # Development validation
 
+Release qualification for the 0.7.5 Windows pack and native restart flow
+is recorded in [qualification.md](qualification.md).
+
 Both selections returned an embedding with WebGPU active in separate
 processes. The first development pack read the wrong session-option key,
 so these runs did not verify that either session used the requested GPU.

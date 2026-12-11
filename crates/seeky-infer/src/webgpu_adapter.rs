@@ -1,5 +1,7 @@
-//! Physical WebGPU choices. Windows adapter keys stay in the engine and
-//! runtime; the desktop receives names and opaque, temporary choice tokens.
+//! Physical WebGPU choices. The current adapter-aware pack is Windows-only:
+//! Windows adapter keys stay in the engine and runtime; the desktop receives
+//! names and opaque, temporary choice tokens. Other platforms return no
+//! choices and keep the system-selected Vulkan/Metal adapter.
 
 use seeky_core::{GpuInfo, InferError, ProviderKind};
 use std::path::Path;

@@ -147,6 +147,11 @@ fn explicit_webgpu_adapter_runs_on_selected_gpu() {
         "the test must report a measured WebGPU workload"
     );
     assert_eq!(registry.confirmed_webgpu_adapter(), Some(adapter.gpu()));
+    eprintln!(
+        "selected adapter speed test on {}: {}",
+        adapter.gpu().device_name.as_deref().expect("adapter name"),
+        serde_json::to_string(&report).expect("serialize speed-test report")
+    );
     drop(registry);
     let _ = std::fs::remove_dir_all(temp);
 }
