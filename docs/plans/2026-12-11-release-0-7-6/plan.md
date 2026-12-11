@@ -1,6 +1,6 @@
 # Release 0.7.6
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:deepseek-v4.1-flash-fast
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-11
 - **Updated:** 2026-12-11
@@ -11,19 +11,14 @@
 
 ## Current state
 
-- **Next:** S1.3: push the release commit to `main`, wait for a green `ci.yml`
-  run at that commit, then push tag `v0.7.6`; the Release workflow publishes
-  the five installers and `SHA256SUMS.txt`.
-- **Work in progress:** none; the release tree is committed by the bump commit.
-- **Verify before continuing:** `git status --short` is clean, `Cargo.toml`,
-  `apps/desktop/package.json`, and `apps/desktop/package-lock.json` all read
-  `0.7.6`, and `cargo test -p seeky-engine --test golden_lexical --test
-  golden_hybrid` is green.
-- **Notes for the next agent:** the tag must point at a commit that is an
-  ancestor of `origin/main` and has a successful `CI` run. If the Release
-  workflow fails before publication, fix the cause and cut a new commit; never
-  move a tag that already has a public release. The site update is triggered by
-  the completed Release run through `workflow_run`, not by the tag directly.
+- **Next:** none. All waves are complete; the plan is `done`.
+- **Work in progress:** none.
+- **Verify before continuing:** `gh release view v0.7.6` shows the five
+  artifacts and `SHA256SUMS.txt`; the live page
+  <https://bgeneto.github.io/seeky/> shows `v0.7.6`.
+- **Notes for the next agent:** `v0.7.6` points at `5d35a130`; the site bot
+  commit `d4185c35` follows it on `main`. Do not move the tag or re-upload an
+  artifact — a correction is a new version (SPEC-0015-R31).
 
 ## Context and goal
 
@@ -31,7 +26,8 @@
 critical-path work merged as PR #221: first paint no longer waits for the
 engine, the high-DF set is a validated persisted memo, and an idle checkpoint
 refreshes the clean-shutdown stamp. Those are the only user-visible changes
-since 0.7.5 and are currently under `CHANGELOG.md` `Unreleased`.
+since 0.7.5 and were moved from `CHANGELOG.md` `Unreleased` into the 0.7.6
+section.
 
 **Goal:** publish 0.7.6 from `main` with Windows MSI/NSIS and Linux
 AppImage/`.deb`/`.rpm` artifacts, a `SHA256SUMS.txt`, and a landing page that
@@ -90,9 +86,9 @@ tools/plan-status/plan_status.py --check`.
 
 ### Wave 2 — publish and verify
 
-- [ ] S1.3 Push the release commit to `main`, wait for green CI at that commit,
+- [x] S1.3 Push the release commit to `main`, wait for green CI at that commit,
   push `v0.7.6`, and monitor the Release workflow through publication.
-- [ ] S1.4 Verify the five artifacts and `SHA256SUMS.txt`, confirm the site
+- [x] S1.4 Verify the five artifacts and `SHA256SUMS.txt`, confirm the site
   workflow updated the landing page to 0.7.6, record the evidence here, and
   close the plan.
 
@@ -147,6 +143,23 @@ None. The maintainer directed the release in this session.
 - Revert: revert the bump commit and delete the local tag before any public
   release; after publication, a fix is a new version.
 
+## Release evidence
+
+| Item | Value |
+|---|---|
+| Tag / commit | `v0.7.6` / `5d35a130e44f39ba59800ca829ceb8647f963859` |
+| CI at the release commit | run [48867026706](https://github.com/bgeneto/seeky/actions/runs/48867026706), success |
+| Release workflow | run [48869626517](https://github.com/bgeneto/seeky/actions/runs/48869626517), success |
+| Published | [Seeky 0.7.6](https://github.com/bgeneto/seeky/releases/tag/v0.7.6), 2026-12-11T20:45:34Z, not a draft |
+| Windows NSIS | `Seeky_0.7.6_x64-setup.exe`, 11,175,218 bytes |
+| Windows MSI | `Seeky_0.7.6_x64_en-US.msi`, 15,609,856 bytes |
+| Linux AppImage | `Seeky_0.7.6_amd64.AppImage`, 93,755,896 bytes |
+| Linux deb | `Seeky_0.7.6_amd64.deb`, 16,200,228 bytes |
+| Linux rpm | `Seeky-0.7.6-1.x86_64.rpm`, 16,201,540 bytes |
+| Checksums | `SHA256SUMS.txt`, 456 bytes; five lines, re-hashed by the Release job after upload |
+| Site workflow | run [48872173855](https://github.com/bgeneto/seeky/actions/runs/48872173855), success |
+| Site commit | `d4185c35 docs(site): release v0.7.6`; live page shows `v0.7.6` |
+
 ## Log
 
 - 2026-12-11 — llm:deepseek-v4.1-flash-fast — plan written; S1.1 in progress.
@@ -155,3 +168,7 @@ None. The maintainer directed the release in this session.
   `cargo test --workspace`, both clippy runs, `cargo deny check`, the frontend
   build and 618 unit tests, and the spec/plan checks are green. Next: push
   `main`, wait for CI, tag `v0.7.6`.
+- 2026-12-11 — llm:deepseek-v4.1-flash-fast — S1.3/S1.4: `5d35a130` passed CI
+  (run 48867026706) and was tagged `v0.7.6`; the Release workflow published the
+  five installers and `SHA256SUMS.txt`; the site workflow committed `d4185c35`
+  and the live page shows v0.7.6. Plan done.
