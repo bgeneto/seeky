@@ -135,9 +135,8 @@ pub(crate) fn options(device_index: u8) -> Option<Vec<(String, String)>> {
 
 /// Attach the WebGPU EP device to one session under construction.
 ///
-/// `device_index` selects the ORT EP device when the plugin exposes several;
-/// the plugin currently exposes one and uses Dawn's adapter enumeration
-/// (ordered by `powerPreference`) for the physical GPU. The CPU provider stays
+/// The plugin accepts exactly one ORT EP device. Dawn selects the physical
+/// adapter independently using the provider options. The CPU provider stays
 /// enabled for unsupported nodes.
 pub(crate) fn configure(
     builder: SessionBuilder,
@@ -146,18 +145,10 @@ pub(crate) fn configure(
     device_index: u8,
 ) -> Result<SessionBuilder> {
     registered(env, library)?;
-    let devices: Vec<_> = env
-        .devices()
-        .filter(|device| {
-            device.ep().is_ok_and(|name| name == EP_NAME)
-                && device.hardware_device().ty() == DeviceType::GPU
-        })
-        .collect();
-    if devices.is_empty() {
-        return Err(InferError::ProviderUnavailable {
-            provider: ProviderKind::WebGpu,
-        });
-    }
+    let devices = webgpu_session_devices(env.devices(), |device| {
+        device.ep().is_ok_and(|name| name == EP_NAME)
+            && device.hardware_device().ty() == DeviceType::GPU
+    })?;
     let options = options(device_index).ok_or(InferError::ProviderUnavailable {
         provider: ProviderKind::WebGpu,
     })?;
@@ -168,6 +159,18 @@ pub(crate) fn configure(
             InferError::ProviderUnavailable {
                 provider: ProviderKind::WebGpu,
             }
+        })
+}
+
+fn webgpu_session_devices<T>(
+    mut devices: impl Iterator<Item = T>,
+    is_webgpu_gpu: impl FnMut(&T) -> bool,
+) -> Result<[T; 1]> {
+    devices
+        .find(is_webgpu_gpu)
+        .map(|device| [device])
+        .ok_or(InferError::ProviderUnavailable {
+            provider: ProviderKind::WebGpu,
         })
 }
 
@@ -183,6 +186,15 @@ pub(crate) fn refusal(os: Os, arch: seeky_core::Arch, has_gpu: bool) -> Option<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // SPEC-0012-R44
+    #[test]
+    fn webgpu_session_attaches_one_ep_device_on_a_multi_gpu_host() {
+        let devices = ["cpu", "first-webgpu-device", "second-webgpu-device"];
+        let selected = webgpu_session_devices(devices.into_iter(), |device| *device != "cpu")
+            .expect("one WebGPU device is sufficient");
+        assert_eq!(selected, ["first-webgpu-device"]);
+    }
 
     // SPEC-0012-R40
     #[test]

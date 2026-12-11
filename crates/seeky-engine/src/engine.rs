@@ -8080,7 +8080,13 @@ fn attach_benchmark_context(
     gpus: &[seeky_core::GpuInfo],
     routing: Vec<seeky_core::ComponentRoutingEntry>,
 ) {
-    report.gpu_device = resolve_gpu_for_provider(provider_id_for_kind(ProviderKind::WebGpu), gpus);
+    // The OS inventory and the WebGPU runtime enumerate adapters independently.
+    // Attach a physical name only when there was a GPU measurement and the
+    // inventory has a single candidate.
+    report.gpu_device = match gpus {
+        [gpu] if report.components.iter().any(|entry| entry.webgpu.is_some()) => Some(gpu.clone()),
+        _ => None,
+    };
     report.routing = routing;
 }
 
@@ -9540,6 +9546,22 @@ mod tests {
             Some("NVIDIA GeForce RTX 3090")
         );
         assert_eq!(report.routing, routing);
+
+        let mut multiple_gpus = gpus.clone();
+        multiple_gpus.push(seeky_core::GpuInfo {
+            vendor: seeky_core::GpuVendor::Intel,
+            is_discrete: false,
+            device_index: 1,
+            device_name: Some("Intel Graphics".to_string()),
+            driver_version: None,
+        });
+        let mut cpu_only = report.clone();
+        cpu_only.components[0].webgpu = None;
+        attach_benchmark_context(&mut report, &multiple_gpus, routing.clone());
+        assert!(report.gpu_device.is_none(), "adapter identity is ambiguous");
+
+        attach_benchmark_context(&mut cpu_only, &gpus, routing);
+        assert!(cpu_only.gpu_device.is_none(), "the test measured CPU only");
     }
 
     /// S3.4: the reranked stage folds the per-pair cost it measured into the
