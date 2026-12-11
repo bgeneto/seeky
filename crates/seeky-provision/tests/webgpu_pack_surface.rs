@@ -23,6 +23,10 @@ const WINDOWS_NOTICE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../tools/model-export/recipes/webgpu-ep-windows-x64/ADAPTER-SELECTION-NOTICE.txt"
 ));
+const LINUX_NOTICE: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tools/model-export/recipes/webgpu-ep-linux-x64/ADAPTER-SELECTION-NOTICE.txt"
+));
 
 fn trusted() -> VerifiedManifest {
     load_trusted_manifest(
@@ -69,7 +73,6 @@ fn webgpu_pack_notice_names_dawn_dxc() {
     let assets = webgpu_assets();
     assert_eq!(assets.len(), 3, "one pack per shipped platform");
 
-    let mut notice_digests = Vec::new();
     for asset in &assets {
         assert_eq!(asset.provider, "webgpu");
         assert!(asset.class == AssetClass::ExecutionProvider);
@@ -93,20 +96,44 @@ fn webgpu_pack_notice_names_dawn_dxc() {
                 .any(|file| file.role == FileRole::ThirdPartyNotice),
             "the upstream third-party notices ship with the pack"
         );
-        if asset.platform.os == PlatformOs::Windows {
-            let expected: [u8; 32] = Sha256::digest(WINDOWS_NOTICE).into();
-            assert_eq!(notice.sha256, expected, "the patched pack pins its notice");
-            assert!(WINDOWS_NOTICE.starts_with(SHIPPED_NOTICE.as_bytes()));
-        } else {
-            notice_digests.push(notice.sha256);
+        match asset.platform.os {
+            PlatformOs::Windows => {
+                let expected: [u8; 32] = Sha256::digest(WINDOWS_NOTICE).into();
+                assert_eq!(
+                    notice.sha256, expected,
+                    "the patched Windows pack pins its notice"
+                );
+                assert!(WINDOWS_NOTICE.starts_with(SHIPPED_NOTICE.as_bytes()));
+            }
+            PlatformOs::Linux => {
+                let expected: [u8; 32] = Sha256::digest(LINUX_NOTICE).into();
+                assert_eq!(
+                    notice.sha256, expected,
+                    "the adapter-aware Linux pack pins its notice"
+                );
+                let text = String::from_utf8_lossy(LINUX_NOTICE);
+                for component in ["ONNX Runtime", "Dawn", "libvulkan.so.1", "not bundled"] {
+                    assert!(
+                        text.contains(component),
+                        "the Linux notice must name `{component}`"
+                    );
+                }
+            }
+            PlatformOs::MacOs => {
+                let expected: [u8; 32] = Sha256::digest(SHIPPED_NOTICE.as_bytes()).into();
+                assert_eq!(
+                    notice.sha256, expected,
+                    "the stock macOS pack keeps its notice"
+                );
+            }
+            PlatformOs::Any | PlatformOs::Other => {
+                unreachable!("the WebGPU assets are the three shipped platforms")
+            }
         }
     }
-    assert!(
-        notice_digests.windows(2).all(|pair| pair[0] == pair[1]),
-        "the upstream Linux and macOS packs share a notice"
-    );
 
-    // The notice text itself names every component the pack redistributes.
+    // The stock notice text names every component the Windows/macOS packs
+    // redistribute. The Linux adapter-aware pack has its own notice above.
     for component in [
         "ONNX Runtime",
         "Dawn",
@@ -164,10 +191,10 @@ fn webgpu_pack_sizes_are_reported_per_platform() {
         let pack = compatible[0];
         assert_eq!(
             pack.version,
-            if name == "windows-x64" {
-                "0.6.0-seeky.2"
-            } else {
-                "0.6.0"
+            match name {
+                "windows-x64" => "0.6.0-seeky.2",
+                "linux-x64" => "0.6.0-seeky.1",
+                _ => "0.6.0",
             }
         );
         let download = pack.total_bytes().expect("every file declares its bytes");

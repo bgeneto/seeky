@@ -346,7 +346,9 @@ export function detectedGpus(
       (entry) =>
         entry.status === "active" &&
         entry.provider?.kind === "webgpu" &&
-        entry.gpu_device?.device_index === gpu.device_index,
+        entry.gpu_device?.device_index === gpu.device_index &&
+        entry.gpu_device?.device_name != null &&
+        entry.gpu_device.device_name === gpu.device_name,
     ),
   }));
 }

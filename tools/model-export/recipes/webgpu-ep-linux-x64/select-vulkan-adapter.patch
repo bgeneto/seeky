@@ -1,0 +1,391 @@
+diff --git a/onnxruntime/core/providers/webgpu/ep/factory.cc b/onnxruntime/core/providers/webgpu/ep/factory.cc
+index b90bc8c..524b148 100644
+--- a/onnxruntime/core/providers/webgpu/ep/factory.cc
++++ b/onnxruntime/core/providers/webgpu/ep/factory.cc
+@@ -10,7 +10,13 @@
+ #include "core/graph/constants.h"
+ 
+ #include <algorithm>
++#include <array>
++#include <charconv>
++#include <cstddef>
++#include <cstdint>
+ #include <functional>
++#include <optional>
++#include <string_view>
+ 
+ #include "core/framework/execution_provider.h"
+ #include "core/framework/config_options.h"
+@@ -28,6 +33,33 @@ namespace ep {
+ 
+ using onnxruntime::ep::Api;
+ 
++namespace {
++
++constexpr const char* kSeekyAdapterUuid =
++    "ep.webgpuexecutionprovider.seekyAdapterUuid";
++constexpr const char* kSeekyAdapterDriverUuid =
++    "ep.webgpuexecutionprovider.seekyAdapterDriverUuid";
++
++std::optional<std::array<uint8_t, 16>> ParseSeekyUuid(const std::string& value) {
++  if (value.size() != 32) {
++    return std::nullopt;
++  }
++  std::array<uint8_t, 16> bytes{};
++  for (size_t i = 0; i < bytes.size(); ++i) {
++    const char* begin = value.data() + i * 2;
++    const char* end = begin + 2;
++    unsigned int byte = 0;
++    const auto result = std::from_chars(begin, end, byte, 16);
++    if (result.ec != std::errc{} || result.ptr != end) {
++      return std::nullopt;
++    }
++    bytes[i] = static_cast<uint8_t>(byte);
++  }
++  return bytes;
++}
++
++}  // namespace
++
+ // Constructor
+ Factory::Factory(Config config)
+     : OrtEpFactory{},
+@@ -207,7 +239,22 @@ OrtStatus* ORT_API_CALL Factory::CreateEpImpl(
+         "a compile-only session (session.compile_only=1). Select a real GPU device to run inference.");
+   }
+ 
+-  auto webgpu_ep_factory = WebGpuProviderFactoryCreator::Create(config_options);
++  std::optional<std::array<uint8_t, 16>> adapter_device_uuid;
++  std::optional<std::array<uint8_t, 16>> adapter_driver_uuid;
++  const auto device_uuid_value = config_options.GetConfigOrDefault(kSeekyAdapterUuid, "");
++  const auto driver_uuid_value = config_options.GetConfigOrDefault(kSeekyAdapterDriverUuid, "");
++  if (!device_uuid_value.empty() || !driver_uuid_value.empty()) {
++    adapter_device_uuid = ParseSeekyUuid(device_uuid_value);
++    adapter_driver_uuid = ParseSeekyUuid(driver_uuid_value);
++    if (!adapter_device_uuid || !adapter_driver_uuid || compile_only || selected_virtual_device ||
++        Api().ort.HardwareDevice_Type(devices[0]) != OrtHardwareDeviceType::OrtHardwareDeviceType_GPU) {
++      return Api().ort.CreateStatus(ORT_INVALID_ARGUMENT,
++                                    "The selected WebGPU device cannot be bound by Vulkan UUID.");
++    }
++  }
++
++  auto webgpu_ep_factory = WebGpuProviderFactoryCreator::Create(
++      config_options, adapter_device_uuid, adapter_driver_uuid);
+   auto webgpu_ep = webgpu_ep_factory->CreateProvider(*session_options, *logger);
+   static_cast<WebGpuExecutionProvider*>(webgpu_ep.get())->SetEpLogger(logger);
+   auto factory = static_cast<Factory*>(this_ptr);
+diff --git a/onnxruntime/core/providers/webgpu/ep/version_script.lds b/onnxruntime/core/providers/webgpu/ep/version_script.lds
+index a6d2ef0..5275cb5 100644
+--- a/onnxruntime/core/providers/webgpu/ep/version_script.lds
++++ b/onnxruntime/core/providers/webgpu/ep/version_script.lds
+@@ -2,6 +2,7 @@ VERS_1.0.0 {
+  global:
+   CreateEpFactories;
+   ReleaseEpFactory;
++  SeekyWebGpuEnumerateAdaptersV1;
+  local:
+     *;
+ };
+diff --git a/onnxruntime/core/providers/webgpu/webgpu_context.cc b/onnxruntime/core/providers/webgpu/webgpu_context.cc
+index abf57ba..3527236 100644
+--- a/onnxruntime/core/providers/webgpu/webgpu_context.cc
++++ b/onnxruntime/core/providers/webgpu/webgpu_context.cc
+@@ -2,8 +2,12 @@
+ // Licensed under the MIT License.
+ 
+ #include <algorithm>
++#include <array>
++#include <charconv>
+ #include <cmath>
+ #include <chrono>
++#include <cstdio>
++#include <cstring>
+ #include <memory>
+ #include <mutex>
+ #include <string>
+@@ -35,6 +39,10 @@
+ #include "core/providers/webgpu/webgpu_context_dawn_platform.h"
+ #endif
+ #endif
++
++#if defined(__linux__) && defined(DAWN_ENABLE_VULKAN) && !defined(USE_EXTERNAL_DAWN)
++#include "dawn/native/VulkanBackend.h"
++#endif
+ #if defined(__GNUC__)
+ #pragma GCC diagnostic pop
+ #endif
+@@ -187,6 +195,18 @@ void ConfigureWeightLoadingAdapterOptions(
+ WebGpuContext::~WebGpuContext() = default;
+ 
+ void WebGpuContext::Initialize(const WebGpuContextConfig& config) {
++#if defined(__linux__) && defined(DAWN_ENABLE_VULKAN) && !defined(USE_EXTERNAL_DAWN)
++  ORT_ENFORCE(config.adapter_device_uuid.has_value() == config.adapter_driver_uuid.has_value(),
++              "Vulkan adapter device and driver UUIDs must be set together.");
++  ORT_ENFORCE(!config.adapter_device_uuid ||
++                  (config.backend_type == static_cast<int>(wgpu::BackendType::Vulkan) &&
++                   !config.adapter_index && config.device == nullptr && config.instance == nullptr &&
++                   !config.compile_only),
++              "Binding a WebGPU adapter by UUID requires an internally created Vulkan device.");
++#else
++  ORT_ENFORCE(!config.adapter_device_uuid,
++              "Binding a WebGPU adapter by UUID is unavailable in this build.");
++#endif
+   std::call_once(init_flag_, [this, config]() {
+     max_num_pending_dispatches_ = config.max_num_pending_dispatches;
+     enable_robustness_ = config.enable_robustness;
+@@ -239,6 +259,18 @@ void WebGpuContext::Initialize(const WebGpuContextConfig& config) {
+           luid_options, weight_loading_d3d12_device_);
+ #endif
+ 
++#if defined(__linux__) && defined(DAWN_ENABLE_VULKAN) && !defined(USE_EXTERNAL_DAWN)
++      dawn::native::vulkan::RequestAdapterOptionsVulkanUUIDs uuid_options{};
++      if (config.adapter_device_uuid) {
++        std::copy(config.adapter_device_uuid->begin(), config.adapter_device_uuid->end(),
++                  uuid_options.deviceUUID.begin());
++        std::copy(config.adapter_driver_uuid->begin(), config.adapter_driver_uuid->end(),
++                  uuid_options.driverUUID.begin());
++        uuid_options.nextInChain = req_adapter_options.nextInChain;
++        req_adapter_options.nextInChain = &uuid_options;
++      }
++#endif
++
+       wgpu::Adapter adapter;
+       if (config.adapter_index) {
+ #if !defined(__wasm__) && !defined(USE_EXTERNAL_DAWN)
+@@ -482,6 +514,25 @@ void WebGpuContext::Initialize(const WebGpuContextConfig& config) {
+       adapter_info_.nextInChain = &subgroup_matrix_configs_;
+     }
+     ORT_ENFORCE(Device().GetAdapterInfo(&adapter_info_) == wgpu::Status::Success);
++#if defined(__linux__) && defined(DAWN_ENABLE_VULKAN) && !defined(USE_EXTERNAL_DAWN)
++    if (config.adapter_device_uuid) {
++      wgpu::AdapterInfo identity{};
++      wgpu::AdapterPropertiesVk vk_properties{};
++      dawn::native::vulkan::AdapterPropertiesVulkanUUIDs uuid_properties{};
++      vk_properties.nextInChain = &uuid_properties;
++      identity.nextInChain = &vk_properties;
++      ORT_ENFORCE(Device().GetAdapterInfo(&identity) == wgpu::Status::Success,
++                  "WebGPU did not report the created Vulkan adapter properties.");
++      ORT_ENFORCE(std::equal(uuid_properties.deviceUUID.begin(), uuid_properties.deviceUUID.end(),
++                             config.adapter_device_uuid->begin()),
++                  "WebGPU created a device on a different Vulkan adapter.");
++      ORT_ENFORCE(std::equal(uuid_properties.driverUUID.begin(), uuid_properties.driverUUID.end(),
++                             config.adapter_driver_uuid->begin()),
++                  "WebGPU created a device on a different Vulkan driver.");
++      adapter_device_uuid_ = config.adapter_device_uuid;
++      adapter_driver_uuid_ = config.adapter_driver_uuid;
++    }
++#endif
+ #if defined(_WIN32) && defined(ENABLE_D3D12_FILE_LOADING)
+     // Use the backend selected by Dawn rather than the requested backend. The
+     // request can be Undefined when Dawn performs automatic adapter selection.
+@@ -552,6 +603,12 @@ void WebGpuContext::Initialize(const WebGpuContextConfig& config) {
+               " and cannot be applied to the existing device. Use a separate process or an externally supplied custom context/device.");
+   }
+ 
++#if defined(__linux__) && defined(DAWN_ENABLE_VULKAN) && !defined(USE_EXTERNAL_DAWN)
++  ORT_ENFORCE(config.adapter_device_uuid == adapter_device_uuid_ &&
++                  config.adapter_driver_uuid == adapter_driver_uuid_,
++              "A WebGPU context cannot be reused for a different physical adapter.");
++#endif
++
+   if (config.enable_robustness_explicitly_set) {
+     if (config.device != nullptr) {
+       LOGS_DEFAULT(WARNING)
+@@ -1898,3 +1955,103 @@ WGPUDevice GetDevice(int context_id) {
+ 
+ }  // namespace webgpu
+ }  // namespace onnxruntime
++
++#if defined(__linux__) && defined(DAWN_ENABLE_VULKAN) && !defined(USE_EXTERNAL_DAWN)
++#include <cstddef>
++// Seeky's versioned adapter-enumeration ABI for the Linux WebGPU pack. The
++// engine mirrors this layout in `crates/seeky-infer/src/webgpu_adapter/linux_adapters.rs`;
++// keep the two in step. The export returns the runtime's Dawn list, including
++// the private Vulkan identity, and never writes more than `capacity` entries.
++#define SEEKY_WEBGPU_ADAPTER_ABI_VERSION 1u
++
++struct SeekyWebGpuAdapterV1 {
++  uint32_t abi_version;
++  uint32_t vendor_id;
++  uint32_t device_id;
++  uint8_t is_discrete;
++  uint8_t is_software;
++  uint8_t identity_kind;  // 2 = Vulkan deviceUUID + driverUUID
++  uint8_t reserved;
++  uint64_t luid;  // 0 on Vulkan; reserved for a future D3D12 export
++  uint8_t device_uuid[16];
++  uint8_t driver_uuid[16];
++  char name[256];
++  char driver_version[64];
++};
++
++// V1 is frozen. A layout change needs a new export symbol and ABI version, so
++// an older engine's buffer can never be written by a newer pack.
++static_assert(sizeof(SeekyWebGpuAdapterV1) == 376, "ABI v1 size is frozen");
++static_assert(offsetof(SeekyWebGpuAdapterV1, luid) == 16, "ABI v1 luid offset");
++static_assert(offsetof(SeekyWebGpuAdapterV1, device_uuid) == 24, "ABI v1 device UUID offset");
++static_assert(offsetof(SeekyWebGpuAdapterV1, driver_uuid) == 40, "ABI v1 driver UUID offset");
++static_assert(offsetof(SeekyWebGpuAdapterV1, name) == 56, "ABI v1 name offset");
++static_assert(offsetof(SeekyWebGpuAdapterV1, driver_version) == 312, "ABI v1 driver offset");
++
++namespace {
++
++std::string_view SeekyStringView(wgpu::StringView value) {
++  if (value.data == nullptr) {
++    return {};
++  }
++  return value.length == wgpu::kStrlen ? std::string_view(value.data)
++                                       : std::string_view(value.data, value.length);
++}
++
++}  // namespace
++
++extern "C" size_t SeekyWebGpuEnumerateAdaptersV1(SeekyWebGpuAdapterV1* out, size_t capacity) {
++  using namespace onnxruntime::webgpu;
++  try {
++    static std::once_flag procs_once;
++    std::call_once(procs_once, [] { dawnProcSetProcs(&GetBundledDawnProcs()); });
++    wgpu::InstanceDescriptor instance_desc{};
++    WebGpuInstanceWrapper instance(instance_desc);
++    wgpu::RequestAdapterOptions options{};
++    options.backendType = wgpu::BackendType::Vulkan;
++    options.powerPreference = wgpu::PowerPreference::HighPerformance;
++    const auto adapters = EnumerateBundledDawnAdapters(instance.Get(), options);
++    size_t count = 0;
++    for (const auto& adapter : adapters) {
++      wgpu::AdapterInfo info{};
++      wgpu::AdapterPropertiesVk vk_properties{};
++      dawn::native::vulkan::AdapterPropertiesVulkanUUIDs uuid_properties{};
++      vk_properties.nextInChain = &uuid_properties;
++      info.nextInChain = &vk_properties;
++      if (adapter.GetInfo(&info) != wgpu::Status::Success) {
++        continue;
++      }
++      auto name = SeekyStringView(info.description);
++      if (name.empty()) {
++        name = SeekyStringView(info.device);
++      }
++      if (name.empty()) {
++        continue;
++      }
++      SeekyWebGpuAdapterV1 entry{};
++      entry.abi_version = SEEKY_WEBGPU_ADAPTER_ABI_VERSION;
++      entry.vendor_id = info.vendorID;
++      entry.device_id = info.deviceID;
++      entry.is_discrete = info.adapterType == wgpu::AdapterType::DiscreteGPU;
++      entry.is_software = info.adapterType == wgpu::AdapterType::CPU;
++      entry.identity_kind = 2;
++      std::copy(uuid_properties.deviceUUID.begin(), uuid_properties.deviceUUID.end(),
++                entry.device_uuid);
++      std::copy(uuid_properties.driverUUID.begin(), uuid_properties.driverUUID.end(),
++                entry.driver_uuid);
++      const size_t name_length = std::min(name.size(), sizeof(entry.name) - 1);
++      std::snprintf(entry.name, sizeof(entry.name), "%.*s", static_cast<int>(name_length),
++                    name.data());
++      std::snprintf(entry.driver_version, sizeof(entry.driver_version), "vulkan-%u",
++                    vk_properties.driverVersion);
++      if (out != nullptr && count < capacity) {
++        out[count] = entry;
++      }
++      ++count;
++    }
++    return count;
++  } catch (...) {
++    return 0;
++  }
++}
++#endif
+diff --git a/onnxruntime/core/providers/webgpu/webgpu_context.h b/onnxruntime/core/providers/webgpu/webgpu_context.h
+index 2b8bd33..2b07948 100644
+--- a/onnxruntime/core/providers/webgpu/webgpu_context.h
++++ b/onnxruntime/core/providers/webgpu/webgpu_context.h
+@@ -3,6 +3,7 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <atomic>
+ #include <functional>
+ #include <memory>
+@@ -216,6 +217,10 @@ struct WebGpuContextConfig {
+   uint32_t max_storage_buffers_per_shader_stage{0};
+   WebGpuBufferCacheConfig buffer_cache_config{};
+   std::optional<uint32_t> adapter_index;
++  // Seeky's Vulkan physical-device selector. Both UUIDs are required together;
++  // the driver UUID is refreshed by the caller at process start.
++  std::optional<std::array<uint8_t, 16>> adapter_device_uuid;
++  std::optional<std::array<uint8_t, 16>> adapter_driver_uuid;
+   int power_preference{static_cast<int>(WGPUPowerPreference_HighPerformance)};
+   int backend_type{
+ #ifdef _WIN32
+@@ -524,6 +529,8 @@ class WebGpuContext final {
+   bool validation_mode_explicitly_set_;
+   bool enable_robustness_ = false;
+   std::optional<uint32_t> adapter_index_;
++  std::optional<std::array<uint8_t, 16>> adapter_device_uuid_;
++  std::optional<std::array<uint8_t, 16>> adapter_driver_uuid_;
+   int adapter_power_preference_ = static_cast<int>(WGPUPowerPreference_HighPerformance);
+   int adapter_backend_type_ = 0;
+ 
+diff --git a/onnxruntime/core/providers/webgpu/webgpu_provider_factory.cc b/onnxruntime/core/providers/webgpu/webgpu_provider_factory.cc
+index 75c3645..3096d2a 100644
+--- a/onnxruntime/core/providers/webgpu/webgpu_provider_factory.cc
++++ b/onnxruntime/core/providers/webgpu/webgpu_provider_factory.cc
+@@ -530,7 +530,9 @@ WebGpuContextConfig ParseWebGpuContextConfig(
+ }  // namespace
+ 
+ static std::shared_ptr<IExecutionProviderFactory> CreateWebGpuProviderFactory(
+-    const ConfigOptions& config_options, const WebGpuExecutionProviderTestOptions& test_options) {
++    const ConfigOptions& config_options, const WebGpuExecutionProviderTestOptions& test_options,
++    std::optional<std::array<uint8_t, 16>> adapter_device_uuid = std::nullopt,
++    std::optional<std::array<uint8_t, 16>> adapter_driver_uuid = std::nullopt) {
+   const auto weight_load_acceleration_mode =
+       ResolveWeightLoadAccelerationMode(config_options);
+ 
+@@ -542,6 +544,8 @@ static std::shared_ptr<IExecutionProviderFactory> CreateWebGpuProviderFactory(
+   // prepare WebGpuContextConfig
+   WebGpuContextConfig config =
+       ParseWebGpuContextConfig(config_options, weight_load_acceleration_mode);
++  config.adapter_device_uuid = adapter_device_uuid;
++  config.adapter_driver_uuid = adapter_driver_uuid;
+   config.test_only_max_storage_buffer_binding_size = test_options.max_storage_buffer_binding_size;
+ 
+   // Load the Dawn library and create the WebGPU instance.
+@@ -551,8 +555,11 @@ static std::shared_ptr<IExecutionProviderFactory> CreateWebGpuProviderFactory(
+   return std::make_shared<WebGpuProviderFactory>(config.context_id, context, std::move(webgpu_ep_config));
+ }
+ 
+-std::shared_ptr<IExecutionProviderFactory> WebGpuProviderFactoryCreator::Create(const ConfigOptions& config_options) {
+-  return CreateWebGpuProviderFactory(config_options, {});
++std::shared_ptr<IExecutionProviderFactory> WebGpuProviderFactoryCreator::Create(
++    const ConfigOptions& config_options,
++    std::optional<std::array<uint8_t, 16>> adapter_device_uuid,
++    std::optional<std::array<uint8_t, 16>> adapter_driver_uuid) {
++  return CreateWebGpuProviderFactory(config_options, {}, adapter_device_uuid, adapter_driver_uuid);
+ }
+ 
+ std::shared_ptr<IExecutionProviderFactory> WebGpuProviderFactoryCreator::CreateForTesting(
+diff --git a/onnxruntime/core/providers/webgpu/webgpu_provider_factory_creator.h b/onnxruntime/core/providers/webgpu/webgpu_provider_factory_creator.h
+index 49b027f..5378782 100644
+--- a/onnxruntime/core/providers/webgpu/webgpu_provider_factory_creator.h
++++ b/onnxruntime/core/providers/webgpu/webgpu_provider_factory_creator.h
+@@ -3,6 +3,7 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <cstdint>
+ #include <memory>
+ #include <optional>
+@@ -24,7 +25,10 @@ struct WebGpuExecutionProviderTestOptions {
+ };
+ 
+ struct WebGpuProviderFactoryCreator {
+-  static std::shared_ptr<IExecutionProviderFactory> Create(const ConfigOptions& config_options);
++  static std::shared_ptr<IExecutionProviderFactory> Create(
++      const ConfigOptions& config_options,
++      std::optional<std::array<uint8_t, 16>> adapter_device_uuid = std::nullopt,
++      std::optional<std::array<uint8_t, 16>> adapter_driver_uuid = std::nullopt);
+   static std::shared_ptr<IExecutionProviderFactory> CreateForTesting(
+       const ConfigOptions& config_options, const WebGpuExecutionProviderTestOptions& test_options);
+ };

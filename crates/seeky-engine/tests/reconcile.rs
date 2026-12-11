@@ -272,11 +272,13 @@ fn rename_detected_by_file_identity_keeps_file_id() -> common::TestResult {
     Ok(())
 }
 
+#[allow(dead_code)] // Constructed by the Windows-only cache-reuse test.
 struct FakeEmbedder {
     descriptor: ActiveModelDescriptor,
     passages: Arc<AtomicUsize>,
 }
 
+#[allow(dead_code)]
 impl FakeEmbedder {
     fn new() -> Self {
         Self {
@@ -337,6 +339,7 @@ impl TextEmbedder for FakeEmbedder {
     }
 }
 
+#[allow(dead_code)]
 fn fake_engine(
     test_dir: &TestDir,
     embedder: Arc<FakeEmbedder>,

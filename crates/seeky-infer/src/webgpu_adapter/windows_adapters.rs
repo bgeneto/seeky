@@ -4,7 +4,7 @@ use ort::device::Device;
 
 const ADAPTER_SELECTION_CAPABILITY: &std::ffi::CStr = c"SeekyD3D12AdapterLuid";
 
-use super::WebGpuAdapterChoice;
+use super::{AdapterBinding, WebGpuAdapterChoice};
 use crate::provider::gpu_probe::{RawGpuAdapter, normalize_dxgi_adapters};
 use sha2::{Digest, Sha256};
 use windows::Wdk::Graphics::Direct3D::{
@@ -66,7 +66,11 @@ pub(super) fn choices() -> Option<Vec<WebGpuAdapterChoice>> {
             gpu.driver_version = driver_version;
             let luid = (u64::from(desc.AdapterLuid.HighPart as u32) << 32)
                 | u64::from(desc.AdapterLuid.LowPart);
-            choices.push(WebGpuAdapterChoice { luid, key, gpu });
+            choices.push(WebGpuAdapterChoice {
+                binding: AdapterBinding::WindowsLuid(luid),
+                key,
+                gpu,
+            });
         }
     }
     let mut duplicates = std::collections::HashSet::new();

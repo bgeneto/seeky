@@ -4747,6 +4747,7 @@ version = "0.7.5"
 dependencies = [
  "half",
  "image",
+ "libloading",
  "ort",
  "seeky-core",
  "serde",

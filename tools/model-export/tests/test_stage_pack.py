@@ -211,7 +211,14 @@ def test_the_cli_reports_a_refusal_without_a_traceback(tmp_path, capsys):
 def test_every_stable_manifest_file_has_a_pinned_recipe_source():
     manifest = json.loads(STABLE.read_text(encoding="utf-8"))
     recipes = stage_pack._load_recipes(RECIPES)
+    asset_ids = {asset["id"] for asset in manifest["assets"]}
+    assert set(stage_pack.MANUAL_ASSETS) <= asset_ids, (
+        "a manual asset left the manifest; remove it from MANUAL_ASSETS"
+    )
     for asset in manifest["assets"]:
+        if asset["id"] in stage_pack.MANUAL_ASSETS:
+            assert stage_pack.MANUAL_ASSETS[asset["id"]].strip()
+            continue
         recipe_dir, pack = recipes[asset["id"]]
         sources = {entry["path"]: entry["from"] for entry in pack["files"]}
         assert set(sources) == {file["path"] for file in asset["files"]}
@@ -236,19 +243,23 @@ def test_every_stable_manifest_file_has_a_pinned_recipe_source():
 
 
 def test_webgpu_recipes_carry_the_platform_files_and_notices():
-    # SPEC-0013-R39–R40: the three packs ship exactly the host plugin files,
-    # the MIT licence, and the upstream third-party notices.
+    # SPEC-0013-R39-R40: the packs ship exactly the host plugin files, the MIT
+    # licence, and the upstream third-party notices. Source-built Seeky packs
+    # have no wheel recipe but must expose the same file roles.
     manifest = json.loads(STABLE.read_text(encoding="utf-8"))
     recipes = stage_pack._load_recipes(RECIPES)
     packs = [asset for asset in manifest["assets"] if asset["id"].startswith("ep/webgpu/")]
     assert [asset["id"] for asset in packs] == [
-        "ep/webgpu/0.6.0-linux-x64",
+        "ep/webgpu/0.6.0-seeky.1-linux-x64",
         "ep/webgpu/0.6.0-macos-arm64",
-        "ep/webgpu/0.6.0-windows-x64",
+        "ep/webgpu/0.6.0-seeky.2-windows-x64",
     ]
     for asset in packs:
-        _, pack = recipes[asset["id"]]
-        paths = {entry["path"] for entry in pack["files"]}
+        if asset["id"] in stage_pack.MANUAL_ASSETS:
+            paths = {file["path"] for file in asset["files"]}
+        else:
+            _, pack = recipes[asset["id"]]
+            paths = {entry["path"] for entry in pack["files"]}
         assert any(path.endswith("LICENSE.txt") for path in paths)
         assert any(path.endswith("SEEKY-NOTICE.txt") for path in paths)
         assert any(path.endswith("ThirdPartyNotices.txt") for path in paths)
@@ -271,3 +282,62 @@ def test_webgpu_pack_notice_names_dawn_dxc():
     ).read_text(encoding="utf-8")
     for needle in ("ONNX Runtime", "Dawn", "DXC", "Agility SDK"):
         assert needle in notice, needle
+
+
+def test_manual_assets_are_explicit():
+    # Source-built WebGPU packs and the pre-existing rerank model have no
+    # wheel/url recipe; the allowlist is narrow and each entry says why.
+    assert set(stage_pack.MANUAL_ASSETS) == {
+        "ep/webgpu/0.6.0-seeky.1-linux-x64",
+        "ep/webgpu/0.6.0-seeky.2-windows-x64",
+        "rerank/hs-rerank-1/6bc7caf4",
+    }
+    for _, reason in stage_pack.MANUAL_ASSETS.items():
+        assert "pinned" in reason
+        assert reason.strip()
+
+
+def test_stage_refuses_a_manual_asset_with_instructions(tmp_path):
+    manifest = tmp_path / "stable.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "assets": [
+                    {"id": "ep/webgpu/0.6.0-seeky.1-linux-x64", "files": []}
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(StageError, match="no automated recipe"):
+        stage(manifest, tmp_path / "recipes", tmp_path / "out", _fake_fetch({}))
+
+
+def test_linux_stock_and_adapter_notices_are_distinct():
+    # The stock recipe still stages the upstream wheel, so its notice must not
+    # claim the adapter export; the source-built asset uses the adapter notice.
+    stock = (
+        RECIPES / "webgpu-ep-linux-x64" / "SEEKY-NOTICE.txt"
+    ).read_text(encoding="utf-8")
+    adapter = (
+        RECIPES / "webgpu-ep-linux-x64" / "ADAPTER-SELECTION-NOTICE.txt"
+    ).read_text(encoding="utf-8")
+    assert "adapter-selection patch" not in stock
+    assert "SeekyWebGpuEnumerateAdaptersV1" in adapter
+    assert "adapter-selection patch" in adapter
+
+
+def test_linux_adapter_asset_pins_the_adapter_notice():
+    manifest = json.loads(STABLE.read_text(encoding="utf-8"))
+    asset = next(
+        asset
+        for asset in manifest["assets"]
+        if asset["id"] == "ep/webgpu/0.6.0-seeky.1-linux-x64"
+    )
+    notice_path = asset["license"]["notice_file"]
+    file = next(file for file in asset["files"] if file["path"] == notice_path)
+    adapter = (
+        RECIPES / "webgpu-ep-linux-x64" / "ADAPTER-SELECTION-NOTICE.txt"
+    ).read_bytes()
+    assert file["bytes"] == len(adapter)
+    assert file["sha256"] == _sha(adapter)
