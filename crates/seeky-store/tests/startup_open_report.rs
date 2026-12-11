@@ -61,6 +61,7 @@ fn measure(dir: &TestDir, ratio: f64) -> Result<(u128, u64, u64), Box<dyn std::e
 
 #[test]
 #[ignore = "release-only startup report; run with --release --ignored --nocapture"]
+#[allow(clippy::print_stdout)] // the report's stdout table is the point of the run
 fn startup_open_phase_report() -> TestResult {
     println!(
         "| files | vocab ratio | open ms | high-DF scans | quick-checks |\n|---|---:|---:|---:|---:|"

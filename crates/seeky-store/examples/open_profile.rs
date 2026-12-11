@@ -22,7 +22,11 @@ fn main() {
         Arc::new(seeky_store::VolumeDiskSpace::new(&dir)),
     )
     .expect("store open");
-    println!("TOTAL open: {:?}", started.elapsed());
+    tracing::info!(
+        target: "seeky::startup",
+        step = "profile.total_open",
+        elapsed_ms = started.elapsed().as_millis() as u64,
+    );
 
     // Mimic the engine: request the missing/stale high-DF set and use a
     // following maintenance command as the deterministic completion barrier.
@@ -34,9 +38,17 @@ fn main() {
         .expect("queue warm barrier")
         .wait()
         .expect("warm barrier");
-    println!("TOTAL high-DF warm: {:?}", warm.elapsed());
+    tracing::info!(
+        target: "seeky::startup",
+        step = "profile.high_df_warm",
+        elapsed_ms = warm.elapsed().as_millis() as u64,
+    );
 
     let shutdown = Instant::now();
     store.shutdown().expect("shutdown");
-    println!("TOTAL shutdown: {:?}", shutdown.elapsed());
+    tracing::info!(
+        target: "seeky::startup",
+        step = "profile.total_shutdown",
+        elapsed_ms = shutdown.elapsed().as_millis() as u64,
+    );
 }
