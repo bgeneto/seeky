@@ -324,3 +324,4 @@ a hard stop.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.5 and S1.7 done in 1776b5ac, which missed their ticks: settings locks per group (D3); capability and provider reads moved off the UI thread. S1.3 and S1.6 done: folders are shown before the slow status, switches show a saving state (SPEC-0014 v0.36). cargo deny fails on the unchanged lockfile, also on main: serde 1.0.229 was yanked upstream.
 - 2026-12-23 — llm:claude-opus-5-6 — S2.1 drafted: ADR-0096 (Proposed), SPEC-0006 v0.21, SPEC-0007 v0.24, SPEC-0014 R127. Added S1.8 and D4 for the yanked serde.
 - 2026-12-23 — llm:claude-opus-5-6 — S2.2 done: the cache sweep seeks from space to space instead of reading every cache row.
+- 2026-12-23 — llm:claude-opus-5-6 — found by the delegated review of 0241754d: a lane still embedded files of a switched-off class when it batched them with another file. The switches now also filter those batches (SPEC-0008-R6).

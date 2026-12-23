@@ -363,7 +363,7 @@ struct Inner {
     /// settings change is visible to the next accept and the next walk.
     code_indexing: Arc<AtomicBool>,
     /// Live `index.image_ocr` flag (ADR-0078). Kept in sync with reconcile.
-    image_ocr: AtomicBool,
+    image_ocr: Arc<AtomicBool>,
     committed_status: Mutex<Option<CommittedStatus>>,
     reconcile: Arc<super::ReconcileCoordinator>,
     /// The idle embedding-cache sweep's cadence (SPEC-0007-R51).
@@ -462,6 +462,8 @@ impl Scheduler {
         reconcile: Arc<super::ReconcileCoordinator>,
     ) -> Scheduler {
         let (intake, receiver) = std::sync::mpsc::sync_channel(1024);
+        let image_ocr = Arc::new(AtomicBool::new(false));
+        control.share_class_switches(Arc::clone(&code_indexing), Arc::clone(&image_ocr));
         let inner = Arc::new(Inner {
             store,
             governor,
@@ -481,7 +483,7 @@ impl Scheduler {
             stall: Mutex::new(crate::generations::StallMonitor::default()),
             diagnostics: Mutex::new(LaneDiagnostics::default()),
             code_indexing,
-            image_ocr: AtomicBool::new(false),
+            image_ocr,
             committed_status: Mutex::new(None),
             reconcile,
             cache_sweep: Mutex::new(CacheSweepState::default()),
@@ -2682,11 +2684,7 @@ fn run_job(
 ) {
     // A switch turned off gates its class here, before and after the work: the
     // removal of the entries runs behind the lanes (SPEC-0008 R6, R33).
-    let class_off = || match super::ingress::class_of_rel_path(job.rel_path.as_str()) {
-        Some(super::ingress::FileClass::Code) => !inner.code_indexing.load(Ordering::Acquire),
-        Some(super::ingress::FileClass::Image) => !inner.image_ocr.load(Ordering::Acquire),
-        Some(super::ingress::FileClass::Document) | None => false,
-    };
+    let class_off = || inner.control.class_is_off(job.rel_path.as_str());
     let gated = class_off();
     let skip_ids: std::collections::HashSet<seeky_core::JobId> = inner
         .in_flight

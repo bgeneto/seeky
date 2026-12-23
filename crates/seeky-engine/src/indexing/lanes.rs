@@ -1162,6 +1162,7 @@ impl FileLaneExecutor {
             candidate.id != job.id
                 && !skip_ids.contains(&candidate.id)
                 && !self.control.is_cancelled(&JobKey::of(candidate))
+                && !self.control.class_is_off(candidate.rel_path.as_str())
                 && !ocr_candidate_in(&snapshot, candidate)
         });
         candidates.sort_by_key(|(candidate, _)| {
@@ -2949,6 +2950,114 @@ mod tests {
         assert_eq!(embedder_drops.load(Ordering::SeqCst), 1);
         assert_eq!(trims.load(Ordering::SeqCst), 1);
         let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0008-R6: jobs of a class that was turned off wait for their removal;
+    // a document's batch does not embed them on the way.
+    #[test]
+    fn companions_of_a_class_that_is_off_are_left_alone() {
+        let dir = std::env::temp_dir().join(format!(
+            "seeky-lanes-companion-class-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let corpus = dir.join("corpus");
+        std::fs::create_dir_all(&corpus).unwrap();
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.join("data")),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .unwrap();
+        let write = |command| store.writer().submit(command).unwrap().wait().unwrap();
+        write(WriteCommand::AddRoot {
+            path: corpus.to_string_lossy().into_owned(),
+        });
+        let root_id = store.read().unwrap().list_roots().unwrap()[0].id.clone();
+        let generation = GenerationId(1);
+        for (name, enqueued_at_ms) in [("note.txt", 1), ("main.rs", 2), ("other.txt", 3)] {
+            let path = corpus.join(name);
+            let text = format!("text of {name}");
+            std::fs::write(&path, &text).unwrap();
+            let mut row = crate::indexer::file_row(&path, &std::fs::metadata(&path).unwrap());
+            row.content.clone_from(&text);
+            write(WriteCommand::CommitFile {
+                file: file_record_of(&root_id, &row),
+                passages: vec![seeky_store::PassageRecord {
+                    ordinal: 0,
+                    end: i64::try_from(text.len()).unwrap(),
+                    text,
+                    page: None,
+                    start: 0,
+                    token_len: None,
+                    locator: None,
+                    heading_path: None,
+                }],
+                jobs_done: Vec::new(),
+            });
+            write(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+                root_id: root_id.clone(),
+                rel_path: seeky_core::RelPath(name.into()),
+                lane: Lane::Semantic,
+                generation,
+                trigger: seeky_core::JobTrigger::BulkScan,
+                priority: seeky_core::BAND_BULK,
+                enqueued_at_ms,
+            }]));
+        }
+        let head = store
+            .read()
+            .unwrap()
+            .job_row(&root_id, "note.txt", Lane::Semantic, generation)
+            .unwrap()
+            .unwrap();
+
+        let code = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let control = Control::new();
+        control.share_class_switches(
+            Arc::clone(&code),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        let embedder = Arc::new(RecordingEmbedder::new());
+        let executor = FileLaneExecutor::new(
+            store.clone(),
+            Arc::new(move || Some(Arc::clone(&embedder) as Arc<dyn TextEmbedder>)),
+            governor.clone(),
+            Arc::new(IndexMetrics::default()),
+            Arc::new(seeky_extract::InProcessExtraction::new()),
+            false,
+            None,
+            control,
+            None,
+        );
+        let companions = || {
+            executor
+                .collect_companions(
+                    &head,
+                    generation,
+                    "recording-space",
+                    16,
+                    &governor.hint(),
+                    &mut vec!["text of note.txt".to_string()],
+                    &std::collections::HashSet::new(),
+                )
+                .into_iter()
+                .map(|companion| companion.job.rel_path.as_str().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(companions(), ["main.rs", "other.txt"]);
+        code.store(false, Ordering::SeqCst);
+        assert_eq!(companions(), ["other.txt"]);
+        store.shutdown().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

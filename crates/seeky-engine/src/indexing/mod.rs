@@ -593,6 +593,15 @@ pub(crate) struct Control {
     /// Speed-test quiesce depth (SPEC-0012-R60). Not the user's pause: never
     /// persisted, never reported in `LaneStatus`, and released by the guard.
     benchmark_quiesce: Arc<std::sync::atomic::AtomicUsize>,
+    /// The file-class switches the scheduler enforces. Unset, every class is on
+    /// (an executor used without a scheduler).
+    class_switches: Arc<std::sync::OnceLock<ClassSwitches>>,
+}
+
+/// The live file-class switches (SPEC-0008-R6, R33).
+struct ClassSwitches {
+    code: Arc<std::sync::atomic::AtomicBool>,
+    image: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for Control {
@@ -610,7 +619,33 @@ impl Control {
             cancelled: Arc::new(Mutex::new(std::collections::HashSet::new())),
             activity: Arc::new(Mutex::new([None; 3])),
             benchmark_quiesce: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            class_switches: Arc::new(std::sync::OnceLock::new()),
         }
+    }
+
+    /// Share the scheduler's live class switches with the lanes. The first call
+    /// wins.
+    pub(crate) fn share_class_switches(
+        &self,
+        code: Arc<std::sync::atomic::AtomicBool>,
+        image: Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let _ = self.class_switches.set(ClassSwitches { code, image });
+    }
+
+    /// Whether the path belongs to a class whose switch is off. No lane runs
+    /// such a job, neither as a head job nor as a companion; its entries are
+    /// removed behind the lanes (SPEC-0008-R6, R33).
+    pub(crate) fn class_is_off(&self, rel_path: &str) -> bool {
+        let Some(switches) = self.class_switches.get() else {
+            return false;
+        };
+        let on = match class_of_rel_path(rel_path) {
+            Some(FileClass::Code) => &switches.code,
+            Some(FileClass::Image) => &switches.image,
+            Some(FileClass::Document) | None => return false,
+        };
+        !on.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Mark a query in flight; the returned guard marks it finished on drop.
