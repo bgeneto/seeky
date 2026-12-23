@@ -39,9 +39,11 @@ fn next_seq_sql() -> &'static str {
 ///
 /// Whether a `done` row should be re-armed at all is the caller's decision: the
 /// observed signature must differ from the committed one (SPEC-0007 §5.2).
+///
+/// Returns the jobs that had ended and wait again.
 pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> {
     let seq = next_seq_sql();
-    let mut ids = Vec::with_capacity(jobs.len());
+    let mut rearmed = Vec::new();
     for job in jobs {
         let lane = job.lane.as_str();
         let generation = job.generation.0;
@@ -62,15 +64,12 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
             .optional()
             .map_err(sqlite_to_store_error)?;
         match existing {
-            Some((id, state, _, _))
+            Some((_, state, _, _))
                 if state == JobState::Pending.as_str()
                     && matches!(
                         job.trigger,
                         JobTrigger::OcrBackfill | JobTrigger::ExtractorUpgrade
-                    ) =>
-            {
-                ids.push(JobId(id));
-            }
+                    ) => {}
             Some((id, state, trigger, priority)) if state == JobState::Pending.as_str() => {
                 // Escalate the trigger and keep the strongest band.
                 let existing_trigger = JobTrigger::parse(&trigger).unwrap_or(job.trigger);
@@ -91,7 +90,6 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
                     params![escalated.as_str(), priority, id],
                 )
                 .map_err(sqlite_to_store_error)?;
-                ids.push(JobId(id));
             }
             Some((id, _, _, _)) => {
                 // A terminal row is re-armed in place: never a second row for one
@@ -112,7 +110,7 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
                     ],
                 )
                 .map_err(sqlite_to_store_error)?;
-                ids.push(JobId(id));
+                rearmed.push(JobId(id));
             }
             None => {
                 conn.execute(
@@ -134,11 +132,10 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
                     ],
                 )
                 .map_err(sqlite_to_store_error)?;
-                ids.push(JobId(conn.last_insert_rowid()));
             }
         }
     }
-    Ok(ids)
+    Ok(rearmed)
 }
 
 /// Record one job's terminal outcome (SPEC-0007-R10).

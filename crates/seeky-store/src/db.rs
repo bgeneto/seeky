@@ -363,6 +363,7 @@ pub(crate) fn prune_dead_vectors(conn: &Connection) -> Result<usize> {
             .map_err(sqlite_to_store_error)?;
     }
     if pruned > 0 {
+        crate::status_rows::Totals::forget(conn)?;
         conn.execute(
             "UPDATE index_instances
              SET units = (SELECT COUNT(*) FROM vector_entries ve
@@ -3714,9 +3715,9 @@ fn file_roots(conn: &Connection) -> Result<std::collections::HashMap<i64, String
 }
 
 /// The generation's text vector instances, in instance order.
-fn vector_instances(conn: &Connection, generation: i64) -> Result<Vec<i64>> {
+pub(crate) fn vector_instances(conn: &Connection, generation: i64) -> Result<Vec<i64>> {
     let mut statement = conn
-        .prepare(
+        .prepare_cached(
             "SELECT gc.instance_id FROM generation_components gc
              JOIN index_instances i ON i.id = gc.instance_id
              WHERE gc.generation_id = ?1 AND i.kind = 'vector' AND i.modality = ?2
@@ -4173,7 +4174,7 @@ pub(crate) fn rebuild_targets(
 }
 
 /// Whether one persisted extension classifies as opt-in source code.
-fn is_code_extension(extension: &str) -> bool {
+pub(crate) fn is_code_extension(extension: &str) -> bool {
     seeky_core::classify_extension(&extension.to_ascii_lowercase())
         .is_some_and(|(_, class)| class == seeky_core::FileClass::Code)
 }

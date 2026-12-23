@@ -31,6 +31,7 @@ mod page_check;
 mod reader;
 mod report;
 mod schema;
+mod status_rows;
 #[cfg(feature = "lexical-challenger")]
 mod tantivy_index;
 #[cfg(feature = "vector-challenger-usearch")]
@@ -407,6 +408,37 @@ pub struct TestHooks {
     /// asserts that a valid idle clean-shutdown stamp skips the scan.
     /// Test seam only.
     pub quick_checks: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// How fast the store counts the files that have no status row yet.
+    pub counting: CountingPace,
+}
+
+/// How the store counts the files of an upgraded index or a new generation
+/// (SPEC-0006-R65). Test seam; the default is what ships.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct CountingPace {
+    /// Most files of one step.
+    pub files: usize,
+    /// A step ends after this time.
+    pub time: std::time::Duration,
+}
+
+impl Default for CountingPace {
+    fn default() -> Self {
+        Self {
+            files: usize::MAX,
+            time: std::time::Duration::from_millis(20),
+        }
+    }
+}
+
+impl CountingPace {
+    pub(crate) fn budget(self) -> status_rows::Budget {
+        status_rows::Budget {
+            files: self.files,
+            time: self.time,
+        }
+    }
 }
 
 /// The published generation snapshot of every channel.

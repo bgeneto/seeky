@@ -990,6 +990,7 @@ pub(crate) fn collect_garbage(
             params![id],
         )
         .map_err(sqlite_to_store_error)?;
+        crate::status_rows::forget_generation(conn, *id)?;
         for (instance_id, path) in instances {
             candidate_instances
                 .entry(*instance_id)
@@ -1061,11 +1062,15 @@ pub(crate) fn collect_garbage(
         let table = crate::db::lexical_table_name(*instance);
         conn.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))
             .map_err(sqlite_to_store_error)?;
-        conn.execute(
-            "DELETE FROM vector_entries WHERE instance_id = ?1",
-            params![instance],
-        )
-        .map_err(sqlite_to_store_error)?;
+        let removed = conn
+            .execute(
+                "DELETE FROM vector_entries WHERE instance_id = ?1",
+                params![instance],
+            )
+            .map_err(sqlite_to_store_error)?;
+        if removed > 0 {
+            crate::status_rows::Totals::forget(conn)?;
+        }
         conn.execute(
             "DELETE FROM index_outbox WHERE instance_id = ?1",
             params![instance],

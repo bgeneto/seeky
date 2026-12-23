@@ -8,7 +8,7 @@
 //! harness is kept for the first released schema change.
 
 use crate::error::sqlite_to_store_error;
-use crate::{Result, StoreError, now_secs};
+use crate::{Result, StoreError, now_secs, status_rows};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{ChannelId, GenerationId, GenerationRecipe, GenerationState};
 use std::path::Path;
@@ -343,11 +343,6 @@ CREATE TABLE IF NOT EXISTS root_semantic (
 
 CREATE INDEX IF NOT EXISTS idx_jobs_backoff
   ON jobs(lane, not_before) WHERE state = 'pending' AND not_before IS NOT NULL;
-
--- Whatever these held before the version was 15 was not kept by the writer.
-DELETE FROM file_semantic;
-DELETE FROM root_semantic;
-DELETE FROM store_meta WHERE key IN ('total_files', 'total_passages', 'total_vectors');
 "#;
 
 /// Tables that identify a PoC database (`chunks_fts` shadow tables ignored).
@@ -538,14 +533,10 @@ pub(crate) fn migrate_v13_to_v14(conn: &mut Connection) -> Result<()> {
 /// status rows start empty and are counted later. A failed step leaves the
 /// store at v14.
 pub(crate) fn migrate_v14_to_v15(conn: &Connection) -> Result<()> {
-    conn.execute_batch("BEGIN IMMEDIATE")
-        .map_err(sqlite_to_store_error)?;
-    let applied = add_status_rows(conn)
-        .and_then(|()| conn.execute_batch("COMMIT").map_err(sqlite_to_store_error));
-    if applied.is_err() {
-        let _ = conn.execute_batch("ROLLBACK");
-    }
-    applied
+    status_rows::transaction(conn, || {
+        add_status_rows(conn)?;
+        status_rows::start(conn)
+    })
 }
 
 /// Schema step 15 in the caller's transaction.
@@ -555,12 +546,10 @@ fn add_status_rows(conn: &Connection) -> Result<()> {
     let has_cursor = table_columns(conn, "generations")?
         .iter()
         .any(|name| name == "counted_through");
-    conn.execute_batch(if has_cursor {
-        "UPDATE generations SET counted_through = 0;"
-    } else {
-        "ALTER TABLE generations ADD COLUMN counted_through INTEGER DEFAULT 0;"
-    })
-    .map_err(sqlite_to_store_error)?;
+    if !has_cursor {
+        conn.execute_batch("ALTER TABLE generations ADD COLUMN counted_through INTEGER DEFAULT 0;")
+            .map_err(sqlite_to_store_error)?;
+    }
     set_user_version(conn, STATUS_ROWS_SCHEMA)
 }
 
@@ -580,7 +569,10 @@ pub(crate) fn create_latest_schema(
             .map_err(sqlite_to_store_error)?;
         add_status_rows(conn)?;
         bootstrap(conn, defaults)?;
-        Ok(())
+        // Nothing to count: an empty store never says that it is counting.
+        status_rows::start(conn)?;
+        status_rows::count_files(conn, status_rows::Budget::UNLIMITED)?;
+        status_rows::Totals::count(conn)?.store(conn)
     })();
     match applied {
         Ok(()) => conn.execute_batch("COMMIT").map_err(sqlite_to_store_error),
