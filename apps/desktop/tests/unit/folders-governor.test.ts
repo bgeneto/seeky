@@ -22,6 +22,7 @@ import {
   sampleGovernor,
   sampleHealth,
   sampleIndexView,
+  sampleCoverage,
   sampleIndexStatus,
 } from "./folders-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
@@ -68,6 +69,41 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
     assert.equal(reads, 1);
     hidden = false;
     visibility.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(reads, 2);
+    controller.stop();
+  });
+
+  test("status_is_polled_often_while_counting", async (t) => {
+    // SPEC-0014-R32: the end of the count sends no event, so an idle index
+    // would keep saying "counting" until the slow poll.
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const fake = fakeIndexingApi();
+    fake.setIndexView(
+      sampleIndexView({
+        status: sampleIndexStatus({ lanes: [] }),
+        coverage: [sampleCoverage({ counting: true })],
+      }),
+    );
+    let reads = 0;
+    const controller = createIndexingController(
+      {
+        ...fake.api,
+        getStatus: () => {
+          reads += 1;
+          return fake.api.getStatus();
+        },
+      },
+      {
+        visibility: {
+          hidden: false,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        },
+      },
+    );
+    await controller.start();
+    assert.equal(reads, 1);
+    t.mock.timers.tick(2_000);
     assert.equal(reads, 2);
     controller.stop();
   });

@@ -832,6 +832,7 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<ChannelCoverage>> {
             channel: ChannelId(channel),
             generation: GenerationId(generation),
             active: state == "active",
+            counting: false,
             files_total: 0,
             files_complete: 0,
             files_partial: 0,

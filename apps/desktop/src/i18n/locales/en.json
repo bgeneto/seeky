@@ -270,6 +270,7 @@
   "folders.remove.cancel": "Cancel",
   "folders.coverage.label": "Semantic coverage",
   "folders.coverage.notReported": "not reported",
+  "folders.coverage.counting": "counting…",
   "folders.coverage.notReady": "semantic not ready",
   "folders.coverage.partial": "partly embedded",
   "folders.coverage.notIndexed": "no documents indexed yet",

@@ -580,7 +580,7 @@ impl ProvisionCapabilities {
 ///
 /// The counts are exact numbers read from the store, never estimates.
 /// `coverage` is `embedded / total`, `1.0` when `total == 0`, and `0.0` when no
-/// generation is active.
+/// generation is active or the store is still counting.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RootCoverage {
@@ -594,6 +594,10 @@ pub struct RootCoverage {
     pub passages_embedded: u64,
     /// `embedded / total`, `1.0` for an empty root, `0.0` without a generation.
     pub coverage: f64,
+    /// The store has not counted every file yet (SPEC-0006-R65). The counts and
+    /// `coverage` are zero then, also for an empty root, and say nothing.
+    #[serde(default)]
+    pub counting: bool,
 }
 
 impl RootCoverage {
@@ -611,6 +615,17 @@ impl RootCoverage {
             passages_total,
             passages_embedded,
             coverage: coverage_ratio(generation_id, passages_total, passages_embedded),
+            counting: false,
+        }
+    }
+
+    /// The reading for a generation whose files are still being counted.
+    #[must_use]
+    pub fn counting(root_id: impl Into<String>, generation_id: i64) -> Self {
+        Self {
+            coverage: 0.0,
+            counting: true,
+            ..Self::new(root_id, Some(generation_id), 0, 0)
         }
     }
 
@@ -728,6 +743,26 @@ mod tests {
         assert!(!coverage.is_complete());
         // Even an empty root without a generation reports zero.
         assert_eq!(RootCoverage::new("root-b", None, 0, 0).coverage, 0.0);
+    }
+
+    // SPEC-0013-R19, SPEC-0006-R65: zero counts are not an empty root while the
+    // store counts, and a payload of an older build has no such field.
+    #[test]
+    fn counting_coverage_is_never_complete() {
+        let coverage = RootCoverage::counting("root-a", 7);
+        assert!(coverage.counting);
+        assert_eq!(coverage.generation_id, Some(7));
+        assert_eq!(
+            (coverage.passages_total, coverage.passages_embedded),
+            (0, 0)
+        );
+        assert_eq!(coverage.coverage, 0.0);
+        assert!(!coverage.is_complete());
+
+        let old = r#"{"root_id":"a","generation_id":7,"passages_total":4,
+                      "passages_embedded":4,"coverage":1.0}"#;
+        let old: RootCoverage = serde_json::from_str(old).unwrap();
+        assert!(!old.counting);
     }
 
     // SPEC-0013-R19: each root and generation is reported separately.

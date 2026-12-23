@@ -406,6 +406,33 @@ describe("status bar (SPEC-0014-R101)", () => {
     }
   });
 
+  test("status_bar_embedding_while_counting_omits_the_percentage", () => {
+    // SPEC-0014-R101: a folder that is still being counted would be missing
+    // from the sum, so the others alone give no percentage either.
+    const coverage = [
+      sampleCoverage({ root_id: "root-1" }),
+      sampleCoverage({
+        root_id: "root-2",
+        passages_total: 0,
+        passages_embedded: 0,
+        coverage: 0,
+        counting: true,
+      }),
+    ];
+    const view = statusBarView(
+      barInput({
+        status: sampleIndexStatus({
+          lanes: [lane({ lane: "semantic", pending: 9, in_flight: 1 })],
+        }),
+        coverage,
+      }),
+    );
+    assert.equal(view.key, "status.embeddingPending");
+    assert.equal(view.percent, null);
+    assert.equal(view.barPercent, null);
+    assert.equal(barText(view), "Embedding · 9 files left");
+  });
+
   test("status_bar_idle_shows_issue_or_searchable_count", () => {
     // State 7: an idle index with a recorded issue keeps the issue copy.
     const issue = statusBarView(

@@ -323,4 +323,55 @@ describe("per-root semantic coverage (SPEC-0014-R32)", () => {
     );
     assert.equal(empty.state, "complete");
   });
+
+  test("counting_coverage_shows_no_number", () => {
+    // SPEC-0014-R32, ADR-0097: while the store counts, the engine sends zeros.
+    // They read as "counting": not as an empty folder, a complete one, or one
+    // without a model, whatever the document count is.
+    const counting = sampleCoverage({
+      root_id: "root-1",
+      passages_total: 0,
+      passages_embedded: 0,
+      coverage: 0,
+      counting: true,
+    });
+    for (const documents of [undefined, 0, 4]) {
+      const view = coverageView(counting, documents);
+      assert.equal(view.state, "counting");
+      assert.equal(view.displayRatio, null);
+      assert.equal(view.barPercent, null);
+    }
+
+    for (const locale of ["en", "pt"] as const) {
+      renderLocalized(
+        createElement(FoldersScreen, {
+          view: foldersView({
+            roots: [sampleRoot({ id: "root-1", documents: 4 })],
+            coverage: [counting],
+            index: sampleIndexStatus(),
+            health: sampleHealth(),
+            capabilities: sampleCapabilities(),
+            provisioning: { assets: [], failure: null },
+            pendingScope: null,
+          }),
+          busy: false,
+          onAdd: () => undefined,
+          onRemove: () => undefined,
+          onToggleWatch: () => undefined,
+          onReindexRoot: () => undefined,
+          onReindexAll: () => undefined,
+          onPause: () => undefined,
+          onResume: () => undefined,
+          onFullSpeed: () => undefined,
+        }),
+        locale,
+      );
+      const line = document.querySelector(".coverage-line")?.textContent ?? "";
+      assert.match(line, locale === "en" ? /counting…$/ : /contando…$/);
+      assert.doesNotMatch(line, /[0-9%]/);
+      assert.equal(document.querySelector(".coverage-bar"), null);
+      assert.equal(document.querySelector(".coverage-detail"), null);
+      resetDom();
+    }
+  });
 });

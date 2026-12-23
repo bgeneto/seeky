@@ -3855,6 +3855,7 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
             channel: seeky_core::ChannelId(channel),
             generation: seeky_core::GenerationId(generation),
             active: state == "active",
+            counting: false,
             files_total: 0,
             files_complete: 0,
             files_partial: 0,

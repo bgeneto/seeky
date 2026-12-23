@@ -270,6 +270,7 @@
   "folders.remove.cancel": "Cancelar",
   "folders.coverage.label": "Cobertura semântica",
   "folders.coverage.notReported": "não informada",
+  "folders.coverage.counting": "contando…",
   "folders.coverage.notReady": "semântica ainda não pronta",
   "folders.coverage.partial": "parcialmente indexada",
   "folders.coverage.notIndexed": "nenhum documento indexado ainda",

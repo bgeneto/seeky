@@ -976,6 +976,10 @@ pub struct ChannelCoverage {
     pub generation: GenerationId,
     /// Whether this generation answers queries.
     pub active: bool,
+    /// The store has not counted every file yet. Every count is zero then, and
+    /// says nothing (SPEC-0006-R65).
+    #[serde(default)]
+    pub counting: bool,
     /// Files with at least one passage.
     pub files_total: u64,
     /// Files whose every passage has a committed vector.
