@@ -283,6 +283,16 @@ pub enum WriteCommand {
     /// ready again (SPEC-0006-R19). The engine calls this after a checksum or
     /// presence failure.
     RebuildInvalidExternal,
+    /// Mark one live index instance invalid, so only its retriever is
+    /// unavailable until it is rebuilt (SPEC-0006-R19).
+    InvalidateInstance(i64),
+    /// Replace the FTS5 table of one in-SQLite lexical instance with one built
+    /// from the compressed passages, and mark the instance ready
+    /// (SPEC-0006-R61).
+    RebuildLexicalInstance(i64),
+    /// Remove index rows whose unit no longer exists, after a deferred page
+    /// check (SPEC-0006-R61).
+    PruneDeadRows,
 }
 
 impl WriteCommand {
@@ -593,6 +603,15 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                 );
                 result
             }
+            WriteCommand::StampClean if !inner.checks.settled() => {
+                tracing::debug!(
+                    target: "seeky::startup",
+                    step = "store.clean_stamp",
+                    stamped = false,
+                    "clean stamp skipped: a store check is pending or failed"
+                );
+                Ok(())
+            }
             WriteCommand::StampClean => {
                 let db_path = inner.data_dir.join("seeky.db");
                 if crate::clean_shutdown_verified(&inner.data_dir, &db_path) {
@@ -679,9 +698,12 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                 | WriteCommand::CollectGarbage
         )
     });
-    let lexical_rebuilt = batch
-        .iter()
-        .any(|flight| matches!(&flight.command, WriteCommand::RebuildLexical));
+    let lexical_rebuilt = batch.iter().any(|flight| {
+        matches!(
+            &flight.command,
+            WriteCommand::RebuildLexical | WriteCommand::RebuildLexicalInstance(_)
+        )
+    });
     let garbage_collected = batch
         .iter()
         .any(|flight| matches!(&flight.command, WriteCommand::CollectGarbage));
@@ -992,6 +1014,10 @@ fn apply_external(inner: &Arc<StoreInner>, state: &mut WriterState) {
     let Some(applier) = inner.external.as_ref() else {
         return;
     };
+    // The outbox keeps the work until the pages are checked (SPEC-0006-R61).
+    if inner.checks.pages_pending() {
+        return;
+    }
     if let Err(error) = generations::apply_outbox(
         &state.conn,
         &inner.index_dir,
@@ -1359,6 +1385,30 @@ fn apply_one(
             .execute_batch("PRAGMA shrink_memory;")
             .map_err(sqlite_to_store_error),
         WriteCommand::RebuildLexical => crate::schema::rebuild_all_lexical(conn),
+        WriteCommand::InvalidateInstance(instance) => {
+            events.extend(generations::invalidate_instance(conn, *instance)?);
+            Ok(())
+        }
+        WriteCommand::RebuildLexicalInstance(instance) => {
+            crate::schema::recreate_lexical_instance(conn, *instance, &|| inner.checks.cancelled())
+        }
+        WriteCommand::PruneDeadRows => {
+            let pruned = db::prune_dead_vectors(conn)?;
+            // Rebuilding here would hold the lanes back, so a lexical table with
+            // the wrong rows joins the damaged instances.
+            let mismatched = db::mismatched_lexical(conn)?;
+            for (instance, _) in &mismatched {
+                events.extend(generations::invalidate_instance(conn, *instance)?);
+            }
+            if pruned > 0 || !mismatched.is_empty() {
+                tracing::warn!(
+                    pruned_vectors = pruned,
+                    invalid_lexical = mismatched.len(),
+                    "found index rows without a passage after the page check"
+                );
+            }
+            Ok(())
+        }
         WriteCommand::RebuildInvalidExternal => {
             let Some(applier) = inner.external.as_ref() else {
                 return Ok(());
@@ -1383,6 +1433,7 @@ fn apply_one(
                     params![instance],
                 )
                 .map_err(sqlite_to_store_error)?;
+                generations::refresh_generation_file(conn, &inner.index_dir, instance)?;
             }
             Ok(())
         }

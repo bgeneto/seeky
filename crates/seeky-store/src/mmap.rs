@@ -1,11 +1,11 @@
 //! Audited read-only memory maps for external index components (ADR-0067).
 //!
-//! This is the only module in `seeky-store` allowed to contain `unsafe`
-//! (SPEC-0001 §5.3). The wrapper accepts an already-open file, validates the
-//! length the caller requested against the file metadata, and exposes an
-//! immutable byte slice for the map's whole lifetime. It never maps a file for
-//! write, and it never maps a file the writer can mutate in place: component
-//! snapshots are versioned and published by an atomic manifest rename.
+//! With `page_check`, this is the only module in `seeky-store` allowed to
+//! contain `unsafe` (SPEC-0001 §5.3). The wrapper accepts an already-open file,
+//! validates the length the caller requested against the file metadata, and
+//! exposes an immutable byte slice for the map's whole lifetime. It never maps a
+//! file for write, and it never maps a file the writer can mutate in place:
+//! component snapshots are versioned and published by an atomic manifest rename.
 
 use crate::{Result, StoreError};
 use memmap2::Mmap;

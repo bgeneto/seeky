@@ -758,7 +758,7 @@ pub(crate) fn promote(
             return Err(seeky_core::IndexError::SpaceMismatch.into());
         }
         // Integrity: an external instance must still be present and match its
-        // `GENERATION.json` checksums before it can become the served one.
+        // checksums before it can become the served one.
         if component.location != "sqlite" {
             let live = LiveInstance {
                 id: component.id,
@@ -773,7 +773,7 @@ pub(crate) fn promote(
                 location: component.location.clone(),
                 invalid: false,
             };
-            if instance_reason(conn, index_dir, commit_seq, &live)?.is_some() {
+            if instance_reason(conn, index_dir, commit_seq, &live, true)?.is_some() {
                 return Err(StoreError::Corrupt {
                     component: StoreComponent::Index,
                 });
@@ -1180,37 +1180,48 @@ pub(crate) fn verify_instances(
     conn: &Connection,
     index_dir: &Path,
     commit_seq: u64,
+    checksums: bool,
 ) -> Result<Vec<StorageEvent>> {
     let live = live_instances(conn)?;
     let mut events = Vec::new();
     for instance in &live {
-        if instance_reason(conn, index_dir, commit_seq, instance)?.is_none() {
+        if instance_reason(conn, index_dir, commit_seq, instance, checksums)?.is_none() {
             continue;
         }
-        conn.execute(
-            "UPDATE index_instances SET state = 'invalid' WHERE id = ?1",
-            params![instance.id],
-        )
-        .map_err(sqlite_to_store_error)?;
-        let generation: Option<i64> = conn
-            .query_row(
-                "SELECT g.id FROM generations g
-                 JOIN generation_components gc ON gc.generation_id = g.id
-                 WHERE gc.instance_id = ?1
-                 ORDER BY g.id DESC LIMIT 1",
-                params![instance.id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sqlite_to_store_error)?;
-        if let Some(generation) = generation {
-            events.push(StorageEvent::InstanceInvalid {
-                generation: GenerationId(generation),
-                kind: instance.kind,
-            });
-        }
+        events.extend(invalidate_instance(conn, instance.id)?);
     }
     Ok(events)
+}
+
+/// Mark one instance `invalid`; the event names the newest generation that uses
+/// it. An instance that no live generation uses is left alone.
+pub(crate) fn invalidate_instance(conn: &Connection, id: i64) -> Result<Option<StorageEvent>> {
+    let Some(instance) = live_instances(conn)?
+        .into_iter()
+        .find(|instance| instance.id == id)
+    else {
+        return Ok(None);
+    };
+    conn.execute(
+        "UPDATE index_instances SET state = 'invalid' WHERE id = ?1",
+        params![id],
+    )
+    .map_err(sqlite_to_store_error)?;
+    let generation: Option<i64> = conn
+        .query_row(
+            "SELECT g.id FROM generations g
+             JOIN generation_components gc ON gc.generation_id = g.id
+             WHERE gc.instance_id = ?1
+             ORDER BY g.id DESC LIMIT 1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    Ok(generation.map(|generation| StorageEvent::InstanceInvalid {
+        generation: GenerationId(generation),
+        kind: instance.kind,
+    }))
 }
 
 fn instance_reason(
@@ -1218,6 +1229,7 @@ fn instance_reason(
     index_dir: &Path,
     commit_seq: u64,
     instance: &crate::writer::LiveInstance,
+    checksums: bool,
 ) -> Result<Option<UnavailableReason>> {
     if instance.invalid {
         return Ok(Some(UnavailableReason::Corrupt));
@@ -1279,6 +1291,23 @@ fn instance_reason(
     let Some(component) = component else {
         return Ok(Some(UnavailableReason::Missing));
     };
+    // This backend's own manifest is replaced atomically with the files it
+    // names; `GENERATION.json` follows it, so a kill between the two leaves an
+    // old list there (ADR-0096).
+    if instance.kind == IndexKind::Vector && instance.backend == crate::flat_vector::FLAT_INT8_MMAP
+    {
+        use crate::flat_vector::SegmentCheck;
+        let check = if checksums {
+            crate::flat_vector::verify_segments(&path, &|| false)
+        } else {
+            crate::flat_vector::segments_present(&path)
+        };
+        return Ok(match check {
+            SegmentCheck::Sound | SegmentCheck::Cancelled => None,
+            SegmentCheck::Missing => Some(UnavailableReason::Missing),
+            SegmentCheck::Damaged => Some(UnavailableReason::ChecksumMismatch),
+        });
+    }
     for artifact in &component.files {
         let file = path.join(&artifact.name);
         if !crate::flat_vector::artifact_matches(&file, artifact.bytes, &artifact.blake3) {
@@ -1338,6 +1367,27 @@ pub(crate) fn sweep_external_components(index_dir: &Path) {
             crate::flat_vector::sweep_component_orphans(&entry.path());
         }
     }
+}
+
+/// Rewrite `GENERATION.json` of the newest generation that uses `instance`.
+pub(crate) fn refresh_generation_file(
+    conn: &Connection,
+    index_dir: &Path,
+    instance: i64,
+) -> Result<()> {
+    let generation: Option<i64> = conn
+        .query_row(
+            "SELECT generation_id FROM generation_components
+             WHERE instance_id = ?1 ORDER BY generation_id DESC LIMIT 1",
+            params![instance],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    if let Some(generation) = generation {
+        write_generation_file(conn, index_dir, GenerationId(generation))?;
+    }
+    Ok(())
 }
 
 /// Replay outbox rows above every external instance's `applied_through` and
@@ -1419,18 +1469,7 @@ pub(crate) fn apply_outbox(
         changed_instances.push(*instance);
     }
     for instance in changed_instances {
-        let generation: Option<i64> = conn
-            .query_row(
-                "SELECT generation_id FROM generation_components
-                 WHERE instance_id = ?1 ORDER BY generation_id DESC LIMIT 1",
-                params![instance],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sqlite_to_store_error)?;
-        if let Some(generation) = generation {
-            write_generation_file(conn, index_dir, GenerationId(generation))?;
-        }
+        refresh_generation_file(conn, index_dir, instance)?;
     }
     // Prune rows every live external instance has applied.
     let minimum: Option<i64> = {

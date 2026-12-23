@@ -601,6 +601,33 @@ pub(crate) fn root_relative(root: &str, path: &str) -> String {
 /// The table is contentless with delete support; its text is never stored a
 /// second time and a rebuild streams `passages.text_zstd` from Rust.
 pub(crate) fn create_lexical_tables(conn: &Connection) -> Result<()> {
+    create_lexical_tables_unless(conn, &|| false)
+}
+
+/// Replace the FTS5 table of one lexical instance with a new one built from
+/// `passages.text_zstd`, and mark the instance ready (SPEC-0006-R61).
+///
+/// The old table is dropped instead of emptied: deleting row by row would read
+/// the inverted index, which may be the damaged part. `cancelled` ends a long
+/// rebuild with an error, so the caller's rollback leaves the instance as it was.
+pub(crate) fn recreate_lexical_instance(
+    conn: &Connection,
+    instance_id: i64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
+    let table = crate::lexical_table_name(instance_id);
+    conn.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))
+        .map_err(sqlite_to_store_error)?;
+    create_lexical_tables_unless(conn, cancelled)?;
+    conn.execute(
+        "UPDATE index_instances SET state = 'ready' WHERE id = ?1",
+        params![instance_id],
+    )
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+fn create_lexical_tables_unless(conn: &Connection, cancelled: &dyn Fn() -> bool) -> Result<()> {
     let mut statement = conn
         .prepare(
             "SELECT i.id, i.backend, g.recipe, g.chunking_id
@@ -648,7 +675,7 @@ pub(crate) fn create_lexical_tables(conn: &Connection) -> Result<()> {
         ))
         .map_err(sqlite_to_store_error)?;
         if exists.is_none() {
-            rebuild_lexical_instance(conn, id, chunking_id)?;
+            rebuild_lexical_instance(conn, id, chunking_id, cancelled)?;
         }
     }
     Ok(())
@@ -672,7 +699,7 @@ pub(crate) fn rebuild_all_lexical(conn: &Connection) -> Result<()> {
             .map_err(sqlite_to_store_error)?
     };
     for (instance, chunking_id) in rows {
-        rebuild_lexical_instance(conn, instance, chunking_id)?;
+        rebuild_lexical_instance(conn, instance, chunking_id, &|| false)?;
     }
     Ok(())
 }
@@ -682,6 +709,7 @@ pub(crate) fn rebuild_lexical_instance(
     conn: &Connection,
     instance_id: i64,
     chunking_id: Option<i64>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
     let table = crate::lexical_table_name(instance_id);
     conn.execute_batch(&format!("DELETE FROM {table};"))
@@ -708,6 +736,9 @@ pub(crate) fn rebuild_lexical_instance(
         .prepare_cached(&format!("INSERT INTO {table}(rowid, text) VALUES (?1, ?2)"))
         .map_err(sqlite_to_store_error)?;
     for row in rows {
+        if cancelled() {
+            return Err(StoreError::WriterClosed);
+        }
         let (id, ordinal, compressed, doc_context) = row.map_err(sqlite_to_store_error)?;
         let text = crate::codec::decompress_passage(&compressed)?;
         let indexed = match doc_context

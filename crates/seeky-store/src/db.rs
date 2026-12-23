@@ -307,100 +307,12 @@ pub(crate) fn prune_dead_index_rows(conn: &Connection) -> Result<(usize, usize)>
     conn.execute_batch("BEGIN IMMEDIATE")
         .map_err(sqlite_to_store_error)?;
     let repaired = (|| -> Result<(usize, usize)> {
-        // Before anything is pruned, the high-water mark covers every passage
-        // id any row still names, so none of them is handed out again.
-        let named: i64 = conn
-            .query_row(
-                "SELECT MAX(
-                   (SELECT COALESCE(MAX(id), 0) FROM passages),
-                   (SELECT COALESCE(MAX(unit_id), 0) FROM vector_entries
-                    WHERE unit_kind = 'passage'))",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(sqlite_to_store_error)?;
-        if named > passage_id_high(conn)? {
-            set_passage_id_high(conn, named)?;
+        let pruned = prune_dead_vectors(conn)?;
+        let mismatched = mismatched_lexical(conn)?;
+        for (instance, chunking_id) in &mismatched {
+            crate::schema::rebuild_lexical_instance(conn, *instance, *chunking_id, &|| false)?;
         }
-        let mut pruned = 0;
-        for (unit_kind, unit_table) in [("passage", "passages"), ("visual", "visual_units")] {
-            pruned += conn
-                .execute(
-                    &format!(
-                        "DELETE FROM vector_entries
-                         WHERE unit_kind = ?1
-                           AND instance_id IN (
-                             SELECT id FROM index_instances
-                             WHERE kind = 'vector' AND location = 'sqlite')
-                           AND NOT EXISTS (
-                             SELECT 1 FROM {unit_table} u WHERE u.id = vector_entries.unit_id)"
-                    ),
-                    params![unit_kind],
-                )
-                .map_err(sqlite_to_store_error)?;
-        }
-        if pruned > 0 {
-            conn.execute(
-                "UPDATE index_instances
-                 SET units = (SELECT COUNT(*) FROM vector_entries ve
-                              WHERE ve.instance_id = index_instances.id)
-                 WHERE kind = 'vector' AND location = 'sqlite'",
-                [],
-            )
-            .map_err(sqlite_to_store_error)?;
-        }
-
-        let lexical: Vec<(i64, Option<i64>)> = {
-            let mut statement = conn
-                .prepare(
-                    "SELECT i.id, g.chunking_id FROM index_instances i
-                     LEFT JOIN generation_components gc ON gc.instance_id = i.id
-                     LEFT JOIN generations g ON g.id = gc.generation_id
-                     WHERE i.kind = 'lexical' AND i.location = 'sqlite'",
-                )
-                .map_err(sqlite_to_store_error)?;
-            statement
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-                .map_err(sqlite_to_store_error)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(sqlite_to_store_error)?
-        };
-        let mut rebuilt = 0;
-        for (instance, chunking_id) in lexical {
-            let table = lexical_table_name(instance);
-            let docsize = format!("{table}_docsize");
-            let present: Option<String> = conn
-                .query_row(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                    params![docsize],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(sqlite_to_store_error)?;
-            if present.is_none() {
-                continue;
-            }
-            let passages: i64 = if let Some(chunking_id) = chunking_id {
-                conn.query_row(
-                    "SELECT COUNT(*) FROM passages WHERE chunking_id = ?1",
-                    params![chunking_id],
-                    |row| row.get(0),
-                )
-            } else {
-                conn.query_row("SELECT COUNT(*) FROM passages", [], |row| row.get(0))
-            }
-            .map_err(sqlite_to_store_error)?;
-            let rows: i64 = conn
-                .query_row(&format!("SELECT COUNT(*) FROM \"{docsize}\""), [], |row| {
-                    row.get(0)
-                })
-                .map_err(sqlite_to_store_error)?;
-            if rows != passages {
-                crate::schema::rebuild_lexical_instance(conn, instance, chunking_id)?;
-                rebuilt += 1;
-            }
-        }
-        Ok((pruned, rebuilt))
+        Ok((pruned, mismatched.len()))
     })();
     match repaired {
         Ok(counts) => {
@@ -413,6 +325,109 @@ pub(crate) fn prune_dead_index_rows(conn: &Connection) -> Result<(usize, usize)>
             Err(error)
         }
     }
+}
+
+/// The vector half of [`prune_dead_index_rows`]: raise the passage id
+/// high-water mark and delete the entries without a unit. Returns how many.
+pub(crate) fn prune_dead_vectors(conn: &Connection) -> Result<usize> {
+    // Before anything is pruned, the high-water mark covers every passage
+    // id any row still names, so none of them is handed out again.
+    let named: i64 = conn
+        .query_row(
+            "SELECT MAX(
+               (SELECT COALESCE(MAX(id), 0) FROM passages),
+               (SELECT COALESCE(MAX(unit_id), 0) FROM vector_entries
+                WHERE unit_kind = 'passage'))",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sqlite_to_store_error)?;
+    if named > passage_id_high(conn)? {
+        set_passage_id_high(conn, named)?;
+    }
+    let mut pruned = 0;
+    for (unit_kind, unit_table) in [("passage", "passages"), ("visual", "visual_units")] {
+        pruned += conn
+            .execute(
+                &format!(
+                    "DELETE FROM vector_entries
+                     WHERE unit_kind = ?1
+                       AND instance_id IN (
+                         SELECT id FROM index_instances
+                         WHERE kind = 'vector' AND location = 'sqlite')
+                       AND NOT EXISTS (
+                         SELECT 1 FROM {unit_table} u WHERE u.id = vector_entries.unit_id)"
+                ),
+                params![unit_kind],
+            )
+            .map_err(sqlite_to_store_error)?;
+    }
+    if pruned > 0 {
+        conn.execute(
+            "UPDATE index_instances
+             SET units = (SELECT COUNT(*) FROM vector_entries ve
+                          WHERE ve.instance_id = index_instances.id)
+             WHERE kind = 'vector' AND location = 'sqlite'",
+            [],
+        )
+        .map_err(sqlite_to_store_error)?;
+    }
+    Ok(pruned)
+}
+
+/// The in-SQLite lexical instances whose row count differs from their passages,
+/// with the chunking that owns those.
+pub(crate) fn mismatched_lexical(conn: &Connection) -> Result<Vec<(i64, Option<i64>)>> {
+    let lexical: Vec<(i64, Option<i64>)> = {
+        let mut statement = conn
+            .prepare(
+                "SELECT i.id, g.chunking_id FROM index_instances i
+                 LEFT JOIN generation_components gc ON gc.instance_id = i.id
+                 LEFT JOIN generations g ON g.id = gc.generation_id
+                 WHERE i.kind = 'lexical' AND i.location = 'sqlite'",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    let mut mismatched = Vec::new();
+    for (instance, chunking_id) in lexical {
+        let table = lexical_table_name(instance);
+        let docsize = format!("{table}_docsize");
+        let present: Option<String> = conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                params![docsize],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite_to_store_error)?;
+        if present.is_none() {
+            continue;
+        }
+        let passages: i64 = if let Some(chunking_id) = chunking_id {
+            conn.query_row(
+                "SELECT COUNT(*) FROM passages WHERE chunking_id = ?1",
+                params![chunking_id],
+                |row| row.get(0),
+            )
+        } else {
+            conn.query_row("SELECT COUNT(*) FROM passages", [], |row| row.get(0))
+        }
+        .map_err(sqlite_to_store_error)?;
+        let rows: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM \"{docsize}\""), [], |row| {
+                row.get(0)
+            })
+            .map_err(sqlite_to_store_error)?;
+        if rows != passages {
+            mismatched.push((instance, chunking_id));
+        }
+    }
+    Ok(mismatched)
 }
 
 pub(crate) fn remove_root(conn: &Connection, id: &str) -> Result<()> {

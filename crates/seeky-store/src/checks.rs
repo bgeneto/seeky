@@ -1,0 +1,411 @@
+//! Checks that a caller may run after the store is open (ADR-0096).
+//!
+//! The page check and the FTS5 integrity method read the whole index, so an
+//! engine that sets [`StoreConfig::defer_checks`](crate::StoreConfig) opens
+//! without them and calls [`Store::run_deferred_checks`] on a thread of its own.
+//! Until they pass, the store writes no clean-shutdown stamp.
+
+use crate::error::sqlite_to_store_error;
+use crate::flat_vector::{FLAT_INT8_MMAP, SegmentCheck, verify_segments};
+use crate::writer::live_instances;
+use crate::{Result, Store, StoreError, WriteCommand};
+use rusqlite::{Connection, InterruptHandle};
+use seeky_core::{IndexKind, StoreComponent};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+/// Present while the last page check found damage: the next open checks every
+/// page before it returns, whatever its caller asked for.
+const DAMAGE_MARKER_FILE: &str = ".database-damaged";
+
+fn damage_marker_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(DAMAGE_MARKER_FILE)
+}
+
+pub(crate) fn damage_marker_exists(data_dir: &Path) -> bool {
+    damage_marker_path(data_dir).exists()
+}
+
+pub(crate) fn remove_damage_marker(data_dir: &Path) {
+    let _ = std::fs::remove_file(damage_marker_path(data_dir));
+}
+
+fn write_damage_marker(data_dir: &Path) {
+    if let Err(error) = std::fs::write(damage_marker_path(data_dir), b"") {
+        tracing::warn!(kind = ?error.kind(), "the damage marker could not be written");
+    }
+}
+
+/// Which checks of this open are still owed, and how to stop them.
+pub(crate) struct Checks {
+    /// The pages were not checked, or the check failed.
+    pages: AtomicBool,
+    /// The FTS5 integrity method has not passed.
+    lexical: AtomicBool,
+    cancelled: AtomicBool,
+    /// The connection that runs a check right now.
+    running: Mutex<Option<InterruptHandle>>,
+}
+
+impl Checks {
+    pub(crate) fn new(pages: bool, lexical: bool) -> Self {
+        Self {
+            pages: AtomicBool::new(pages),
+            lexical: AtomicBool::new(lexical),
+            cancelled: AtomicBool::new(false),
+            running: Mutex::new(None),
+        }
+    }
+
+    /// Whether the clean-shutdown stamp may say that the database is checked
+    /// (SPEC-0006-R60).
+    pub(crate) fn settled(&self) -> bool {
+        !self.pages.load(Ordering::SeqCst) && !self.lexical.load(Ordering::SeqCst)
+    }
+
+    /// Whether the pages of this open are still unchecked.
+    pub(crate) fn pages_pending(&self) -> bool {
+        self.pages.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Ok(running) = self.running.lock()
+            && let Some(handle) = running.as_ref()
+        {
+            handle.interrupt();
+        }
+    }
+
+    /// Run one check that [`Self::cancel`] can interrupt; `None` when it did.
+    ///
+    /// The handle is published before the flag is read, so a cancellation
+    /// either finds the handle or is seen here.
+    fn interruptible<T>(
+        &self,
+        connection: &Connection,
+        check: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Option<Result<T>> {
+        if let Ok(mut running) = self.running.lock() {
+            *running = Some(connection.get_interrupt_handle());
+        }
+        let outcome = (!self.cancelled()).then(|| check(connection));
+        if let Ok(mut running) = self.running.lock() {
+            *running = None;
+        }
+        outcome.filter(|outcome| outcome.is_ok() || !self.cancelled())
+    }
+}
+
+/// What [`Store::run_deferred_checks`] did.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CheckReport {
+    /// Every owed check ran; `false` when the run was cancelled.
+    pub finished: bool,
+    /// Index instances found damaged and rebuilt.
+    pub rebuilt: usize,
+}
+
+impl Store {
+    /// Whether the page check of this open has not passed (SPEC-0006-R61).
+    #[must_use]
+    pub fn page_check_pending(&self) -> bool {
+        self.inner.checks.pages_pending()
+    }
+
+    /// Run the checks that [`Store::open`](Store::open) deferred
+    /// (SPEC-0006-R61). Blocks until they end or are cancelled.
+    ///
+    /// `pages_sound` runs once the pages are known to be sound and the recovery
+    /// that waited for them is done; it does not run after a cancellation or
+    /// when the pages are not known to be sound.
+    ///
+    /// # Errors
+    ///
+    /// - `Corrupt { Database }` when the pages are damaged. The check wrote
+    ///   nothing to the database, and the next open checks before it returns.
+    /// - Any other error while [`Self::page_check_pending`] is still true: the
+    ///   check did not finish and may be called again.
+    /// - After `pages_sound` ran, the first check or repair that did not
+    ///   succeed. A damaged instance stays invalid and the next open tries again.
+    pub fn run_deferred_checks(&self, pages_sound: impl FnOnce()) -> Result<CheckReport> {
+        let checks = &self.inner.checks;
+        let mut report = CheckReport::default();
+        if self.page_check_pending() && !self.check_pages()? {
+            return Ok(report);
+        }
+        if checks.cancelled() {
+            return Ok(report);
+        }
+        pages_sound();
+
+        // One check that fails to run does not keep the others from running.
+        let mut failed = None;
+        let mut damaged = Vec::new();
+        let lexical = if checks.lexical.load(Ordering::SeqCst) {
+            self.check_lexical()
+        } else {
+            Ok(Some(Vec::new()))
+        };
+        let lexical_checked = lexical.is_ok();
+        for outcome in [lexical, self.check_segments()] {
+            match outcome {
+                Ok(Some(instances)) => damaged.extend(instances),
+                Ok(None) => return Ok(report),
+                Err(error) => failed = failed.or(Some(error)),
+            }
+        }
+        for instance in damaged {
+            self.writer
+                .submit(WriteCommand::InvalidateInstance(instance))?
+                .wait()?;
+        }
+        report.rebuilt = self.rebuild_invalid()?;
+        if checks.cancelled() {
+            return Ok(report);
+        }
+        if lexical_checked {
+            checks.lexical.store(false, Ordering::SeqCst);
+        }
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        if let Some(external) = &self.inner.external {
+            external.components_verified();
+        }
+        report.finished = true;
+        Ok(report)
+    }
+
+    /// Stop [`Self::run_deferred_checks`] without waiting for it. The checks
+    /// stay owed, so this run writes no clean-shutdown stamp.
+    pub fn cancel_deferred_checks(&self) {
+        self.inner.checks.cancel();
+        if let Some(external) = &self.inner.external {
+            external.cancel_rebuild();
+        }
+    }
+
+    /// The page check and the recovery that waits for it; `false` when it was
+    /// cancelled.
+    fn check_pages(&self) -> Result<bool> {
+        let started = Instant::now();
+        if let Some(quick_checks) = &self.inner.hooks.quick_checks {
+            quick_checks.fetch_add(1, Ordering::Relaxed);
+        }
+        let connection = crate::page_check::open(&self.inner.data_dir.join("seeky.db"))?;
+        let Some(outcome) = self
+            .inner
+            .checks
+            .interruptible(&connection, crate::quick_check)
+        else {
+            return Ok(false);
+        };
+        drop(connection);
+        tracing::info!(
+            target: "seeky::startup",
+            step = "store.deferred_page_check",
+            sound = outcome.is_ok(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+        );
+        if let Err(error) = outcome {
+            if !is_damage(&error) {
+                return Err(error);
+            }
+            write_damage_marker(&self.inner.data_dir);
+            tracing::error!(error = %error, "the page check found a damaged database");
+            return Err(StoreError::Corrupt {
+                component: StoreComponent::Database,
+            });
+        }
+        self.inner.checks.pages.store(false, Ordering::SeqCst);
+        // What the open left out, in its order. A step that fails leaves its
+        // work for the next open and is not a reason to keep indexing stopped.
+        for command in [
+            WriteCommand::ReplayOutbox,
+            WriteCommand::CollectGarbage,
+            WriteCommand::PruneDeadRows,
+        ] {
+            if let Err(error) = self.writer.submit(command)?.wait() {
+                tracing::warn!(error = %error, "recovery after the page check failed");
+            }
+        }
+        Ok(true)
+    }
+
+    /// The in-SQLite lexical instances whose inverted index is damaged; `None`
+    /// when the check was cancelled.
+    fn check_lexical(&self) -> Result<Option<Vec<i64>>> {
+        let started = Instant::now();
+        let connection = self.inner.readers.acquire()?;
+        let mut damaged = Vec::new();
+        for instance in live_instances(&connection)? {
+            if instance.kind != IndexKind::Lexical
+                || instance.location != "sqlite"
+                || instance.invalid
+            {
+                continue;
+            }
+            let table = crate::lexical_table_name(instance.id);
+            let Some(outcome) = self.inner.checks.interruptible(&connection, |connection| {
+                lexical_is_sound(connection, &table)
+            }) else {
+                return Ok(None);
+            };
+            if !outcome? {
+                damaged.push(instance.id);
+            }
+        }
+        self.inner.readers.release(connection);
+        tracing::info!(
+            target: "seeky::startup",
+            step = "store.deferred_lexical_check",
+            damaged = damaged.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+        );
+        Ok(Some(damaged))
+    }
+
+    /// The external vector instances with a file that is gone or does not have
+    /// its recorded checksum; `None` when the check was cancelled.
+    ///
+    /// The open checked the checksums itself unless its caller deferred them.
+    fn check_segments(&self) -> Result<Option<Vec<i64>>> {
+        if !self.inner.config.defer_checks {
+            return Ok(Some(Vec::new()));
+        }
+        let started = Instant::now();
+        let connection = self.inner.readers.acquire()?;
+        let instances = live_instances(&connection)?;
+        self.inner.readers.release(connection);
+        let mut damaged = Vec::new();
+        for instance in instances {
+            if instance.invalid
+                || instance.kind != IndexKind::Vector
+                || instance.backend != FLAT_INT8_MMAP
+            {
+                continue;
+            }
+            let directory =
+                crate::generations::safe_index_path(&self.inner.index_dir, &instance.location)?;
+            match verify_segments(&directory, &|| self.inner.checks.cancelled()) {
+                SegmentCheck::Sound => {}
+                SegmentCheck::Missing | SegmentCheck::Damaged => damaged.push(instance.id),
+                SegmentCheck::Cancelled => return Ok(None),
+            }
+        }
+        tracing::info!(
+            target: "seeky::startup",
+            step = "store.deferred_segment_check",
+            damaged = damaged.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+        );
+        Ok(Some(damaged))
+    }
+
+    /// Rebuild the live instances that are marked invalid, whoever marked them;
+    /// returns how many.
+    fn rebuild_invalid(&self) -> Result<usize> {
+        let connection = self.inner.readers.acquire()?;
+        let invalid: Vec<_> = live_instances(&connection)?
+            .into_iter()
+            .filter(|instance| instance.invalid)
+            .collect();
+        self.inner.readers.release(connection);
+        let lexical = invalid
+            .iter()
+            .filter(|instance| instance.kind == IndexKind::Lexical && instance.location == "sqlite")
+            .map(|instance| (WriteCommand::RebuildLexicalInstance(instance.id), 1));
+        // One command rebuilds every invalid external vector instance.
+        let vectors = invalid
+            .iter()
+            .filter(|instance| instance.kind == IndexKind::Vector && instance.location != "sqlite")
+            .count();
+        let commands =
+            lexical.chain((vectors > 0).then_some((WriteCommand::RebuildInvalidExternal, vectors)));
+        let mut rebuilt = 0;
+        for (command, instances) in commands {
+            if self.inner.checks.cancelled() {
+                break;
+            }
+            let started = Instant::now();
+            let outcome = self.writer.submit(command)?.wait();
+            if outcome.is_err() && self.inner.checks.cancelled() {
+                break;
+            }
+            outcome?;
+            rebuilt += instances;
+            tracing::warn!(
+                instances,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "rebuilt a damaged index from the stored passages or vectors"
+            );
+        }
+        Ok(rebuilt)
+    }
+}
+
+/// Whether a failed page check says that the pages are bad. A page that cannot
+/// be read is as bad as one with the wrong content; a lock or a lack of memory
+/// says nothing about the pages.
+fn is_damage(error: &StoreError) -> bool {
+    use rusqlite::ffi;
+    match error {
+        StoreError::Corrupt { .. } => true,
+        StoreError::Sqlite(code) => [
+            ffi::SQLITE_IOERR_READ,
+            ffi::SQLITE_IOERR_SHORT_READ,
+            ffi::SQLITE_IOERR_DATA,
+            ffi::SQLITE_IOERR_CORRUPTFS,
+            ffi::SQLITE_IOERR_IN_PAGE,
+        ]
+        .contains(code),
+        _ => false,
+    }
+}
+
+/// Run the FTS5 integrity method of one table. It reads the table only.
+fn lexical_is_sound(connection: &Connection, table: &str) -> Result<bool> {
+    let result = connection
+        .query_row(&format!("PRAGMA quick_check(\"{table}\")"), [], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(sqlite_to_store_error);
+    match result {
+        Ok(result) => Ok(result == "ok"),
+        Err(StoreError::Corrupt { .. }) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // SPEC-0006-R61: only an error about the pages counts as damage; the check
+    // may run again after any other.
+    #[test]
+    fn only_unreadable_pages_count_as_damage() {
+        use rusqlite::ffi;
+        assert!(is_damage(&StoreError::Corrupt {
+            component: StoreComponent::Database
+        }));
+        assert!(is_damage(&StoreError::Sqlite(ffi::SQLITE_IOERR_READ)));
+        for code in [
+            ffi::SQLITE_BUSY,
+            ffi::SQLITE_NOMEM,
+            ffi::SQLITE_IOERR_NOMEM,
+            ffi::SQLITE_CANTOPEN,
+            ffi::SQLITE_INTERRUPT,
+        ] {
+            assert!(!is_damage(&StoreError::Sqlite(code)), "{code}");
+        }
+        assert!(!is_damage(&StoreError::WriterClosed));
+    }
+}

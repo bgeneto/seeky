@@ -9,10 +9,11 @@
 
 ## Current state
 
-- **Next:** S2.3 to S2.5, the deferred checks in the store, then the engine
-  side of S2.4. A delegated reviewer reads ADR-0096, D4 and the amendments of
-  SPEC-0006, SPEC-0007, SPEC-0008 and SPEC-0014; no code that relies on them
-  merges before acceptance.
+- **Next:** S2.4, the engine side of the deferred checks: the check thread,
+  the pause reason `verifying`, no write of the engine's own before the
+  signal, and the health issue `database_damaged` with its copy. Then S2.6,
+  S1.8, the re-review of ADR-0096 and the amendments, and the report after
+  Waves 1 and 2.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the figures under **Measurements** came
@@ -121,12 +122,13 @@ Three rules, each enforced by a test rather than by review:
 
 - *Is the file a usable database?* Header, schema, WAL recovery, and stamp
   comparison stay synchronous. They are O(1).
-- *Is every page sound?* After an unclean stop this runs in the background,
-  table by table, on a read connection. **Until it passes, the indexing lanes
+- *Is every page sound?* After an unclean stop this runs in the background, on
+  a read connection of its own (D5). **Until it passes, the indexing lanes
   stay paused** and searches are served.
 - *Does the FTS5 index match itself?* Runs after the page check at low
-  priority. A failure rebuilds that lexical instance from the stored passages,
-  which `rebuild_lexical_instance` already does.
+  priority. A failure marks that lexical instance invalid; it is then dropped,
+  created again, and filled from the stored passages, because a damaged FTS5
+  table can refuse the deletes of the existing rebuild.
 
 ADR-0095 rejected a background check because "a corrupt file could be read".
 The new facts are the scale (over a minute, against 3 s) and the split above.
@@ -136,7 +138,8 @@ The residual risk is a search over an undetected bad page during that window.
 The check is still never skipped, and R18's quarantine flow is unchanged.
 
 Vector segments are immutable, so D becomes a size and manifest check at open
-plus one background hash per segment. C becomes index seeks over the distinct
+plus one background hash per segment. No commit merges segments before that
+hash, since a merge would give damaged rows a fresh checksum. C becomes index seeks over the distinct
 `space_key` values and deletes only for a stale space.
 
 | Alternative | Why not |
@@ -197,9 +200,9 @@ within 200 ms of the application mounting, and a class switch answers within
 
 - [~] S2.1 ADR-0096 and the SPEC-0006 R19 and R60 amendments, accepted
 - [x] S2.2 The cache sweep seeks distinct spaces and deletes only stale ones (C)
-- [ ] S2.3 The page check runs per ordinary table, without the FTS5 method; the FTS5 check moves to a background task that rebuilds the instance on failure (A)
+- [x] S2.3 The store can defer its checks: the page check runs without the FTS5 method, and the FTS5 check that follows rebuilds the instance on failure (A)
 - [ ] S2.4 The page check runs in the background after an unclean stop, with the lanes paused until it passes (A, B)
-- [ ] S2.5 Vector segments: size and manifest at open, one background hash per segment (D)
+- [x] S2.5 Vector segments: size and manifest at open, one background hash per segment, no merge before it, and the rebuild of a damaged instance (D)
 - [ ] S2.6 Name every phase of `Engine::open` in `seeky::startup`, including the first health value
 
 **Acceptance:** on the S1.1 store, `Engine::open` meets R5 (≤ 1.5 s) after both
@@ -209,7 +212,9 @@ a clean stop and a kill; every existing corruption test still passes.
 `fts_damage_is_found_and_rebuilt_in_the_background`;
 `lanes_wait_for_the_page_check_after_a_kill`;
 `background_page_damage_reports_corrupt`;
-`damaged_segment_is_invalidated_in_the_background`; unchanged
+`damaged_segment_is_invalidated_in_the_background`;
+`segments_are_not_merged_before_their_checksums_pass`;
+`outbox_replay_waits_for_the_page_check`; unchanged
 `corrupt_db_is_reported_and_untouched` and
 `quick_check_detects_a_truncated_database`.
 
@@ -242,8 +247,9 @@ sizes, hardware-free, runs in CI); `v14_store_upgrades_without_blocking_open`;
 
 ## Affected files and modules
 
-- `crates/seeky-store`: `lib.rs`, `db.rs`, `schema.rs`, `writer.rs`,
-  `generations.rs`, `flat_vector.rs`, `reader.rs`, `examples/`
+- `crates/seeky-store`: `lib.rs`, `checks.rs`, `page_check.rs`, `mmap.rs`
+  (header only), `db.rs`, `schema.rs`, `writer.rs`, `generations.rs`,
+  `flat_vector.rs`, `reader.rs`, `examples/`
 - `crates/seeky-engine`: `engine.rs`, `indexing/scheduler.rs`
 - `apps/desktop/src-tauri/src`: `lib.rs`, `projections.rs`, `diagnostics.rs`
 - `apps/desktop/src`: `indexing/`, `settings/`, `components/Switch.tsx`, i18n
@@ -314,6 +320,15 @@ Apache-2.0) and the dependency tree do not change; no manifest changes. The
 alternative, an exception in `deny.toml`, would ship a withdrawn version and is
 a hard stop.
 
+### D5 — One page check without the FTS5 module, not one per table (2026-12-23)
+
+`quick_check("<table>")` is a partial check: SQLite then skips the freelist,
+unreferenced pages, and pages that two tables share. Removing the virtual-table
+modules from the checking connection keeps all of that and skips only the FTS5
+method. On the S1.1 store it takes 9.6 s, against 18.3 s table by table and
+45.6 s for the full check. The cost is one audited `unsafe` call (SPEC-0001
+§5.3), because `rusqlite` does not wrap `sqlite3_drop_modules`.
+
 ## Log
 
 - 2026-12-22 — llm:claude-opus-5-6 — diagnosis measured on a synthetic 4.59M-passage store; plan written as draft.
@@ -325,3 +340,4 @@ a hard stop.
 - 2026-12-23 — llm:claude-opus-5-6 — S2.1 drafted: ADR-0096 (Proposed), SPEC-0006 v0.21, SPEC-0007 v0.24, SPEC-0014 R127. Added S1.8 and D4 for the yanked serde.
 - 2026-12-23 — llm:claude-opus-5-6 — S2.2 done: the cache sweep seeks from space to space instead of reading every cache row.
 - 2026-12-23 — llm:claude-opus-5-6 — found by the delegated review of 0241754d: a lane still embedded files of a switched-off class when it batched them with another file. The switches now also filter those batches (SPEC-0008-R6).
+- 2026-12-23 — llm:claude-opus-5-6 — S2.3 and S2.5 done: the store can defer the page check, the FTS5 check and the segment checksums, holds the outbox replay and the recovery until the pages pass, and rebuilds damaged instances. Answers items B1, B2, B5 and B6 of the delegated review of 0241754d (changes requested).
