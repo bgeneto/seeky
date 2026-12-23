@@ -45,15 +45,16 @@ repeat them.
 4. **A folder removal that was stopped is recorded and finished by the next
    start.** The record is a `store_meta` row, `root_removal:<root id>`; the same
    transaction deletes the folder's queued jobs. From then on the store does not
-   list the folder, so nothing walks, watches, counts, or shows it, and refuses
-   files for it. After the next open, and after a pending page check, the engine
-   removes it in transactions of about 4,096 passages; an exit loses at most the
-   one in flight. Then it walks all folders once, because a folder inside the
-   removed one may have files that the removed one held. Adding the folder again
-   deletes the record and keeps the files that are left; the same transaction queues
-   the files that were only partly read, and the engine queues missing vectors. A
-   removal that fails for another reason is not recorded: the user sees the error,
-   as today.
+   list the folder, so nothing walks, watches, or shows it, and refuses files
+   for it. The totals of files and passages include it until its files are gone.
+   After the next open, and after a pending page check, the engine removes it in
+   transactions of about 4,096 passages; an exit loses at most the one in
+   flight. Then it walks all folders once, because a folder inside the removed
+   one may have files that the removed one held. Adding the folder again deletes
+   the record, turns watching on as for a new folder, and keeps the files that
+   are left; the same transaction queues the files that were only partly read,
+   and the engine queues missing vectors. A removal that fails for another
+   reason is not recorded: the user sees the error, as today.
 5. **The store returns no later than 5 s after the flag**, including its last
    checkpoint, which does not wait for readers then. If the writer still runs, the
    store writes no clean stamp, and the engine keeps the instance lock until the
@@ -78,8 +79,8 @@ only the user can repeat, and to answer it as done.
   embedding cache keeps what earlier batches committed.
 - Between the next start and the end of a recorded removal, searches can still find
   files of that folder, but not open or preview them, because the folder is no
-  longer listed. At 1.2 million passages that is about a minute, after
-  the page check, if one is due.
+  longer listed. A folder of 908,000 passages took two and a half minutes. If a
+  page check is due, it comes first.
 - Switching a file class off removes its files in batches. An exit drops the
   batches that are left, as today, and the next walk removes the rest. A folder
   that is not reachable (a drive that is unplugged) is not walked, so its files stay

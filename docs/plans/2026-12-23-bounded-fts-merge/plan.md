@@ -207,12 +207,14 @@ folder removal that was stopped is finished by the next start.
 `shutdown_does_not_block_on_a_full_queue`,
 `shutdown_with_a_held_reader_is_bounded`,
 `history_rebuild_is_owed_until_it_is_done`,
+`commit_with_a_long_outbox_is_never_half_applied`,
 `shutdown_returns_when_the_writer_does_not_end`; engine
 `engine_shutdown_has_one_deadline`,
 `failed_step_does_not_end_the_exit`,
 `shutdown_does_not_block_on_a_full_intake`,
 `stopped_folder_removal_is_finished_after_reopen`,
 `folder_inside_a_recorded_removal_is_indexed`,
+`finished_removal_lets_the_new_generation_take_over`,
 `folder_added_again_gets_its_missing_vectors`,
 `lock_is_kept_when_the_writer_does_not_end`.
 The 5 s are a parameter of the test hooks, so that no test waits for them.
@@ -229,7 +231,7 @@ maintainer asked for a new build of 0.7.7 once everything is green.
 
 ## Affected files and modules
 
-- `crates/seeky-store/src/`: `writer.rs`, `lexical_merge.rs` (new), `exit.rs`
+- `crates/seeky-store/src/`: `writer.rs`, `generations.rs`, `lexical_merge.rs` (new), `exit.rs`
   (new), `root_removal.rs` (new), `ocr.rs`, `db.rs`, `jobs.rs`, `reader.rs`,
   `status_rows.rs`, `lib.rs`, `checks.rs`, `history.rs`; `Cargo.toml` (feature `hooks` of `rusqlite`, already used by its
   tests; no new dependency); `tests/shutdown.rs` (new).
@@ -346,3 +348,9 @@ None.
   the watchers; stopping them is under the deadline too. Recorded removals are
   finished after an open, and a folder that is added again gets its missing
   vectors. `cargo test -p seeky-engine` passes (788).
+- 2026-12-23 — llm:claude-opus-5-6 — review of `cd0937f4` by a separate session:
+  nothing blocking, five minor findings, all fixed. A stop could make the next
+  open skip the rest of a long vector update; a finished removal did not let a
+  waiting generation take over; a folder that was added again stayed unwatched;
+  a test could fail on a slow machine; ADR-0099 said that the totals leave the
+  folder out.

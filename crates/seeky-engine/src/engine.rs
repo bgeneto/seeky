@@ -1670,6 +1670,10 @@ fn finish_root_removals(state: &Arc<Inner>) {
                 match finish_one_step(&state) {
                     Ok(true) => {}
                     Ok(false) => {
+                        // Its files may have been the last without a vector.
+                        if let Err(error) = crate::generations::try_promote(&state.store) {
+                            tracing::warn!(error = %error, "the new vectors were not taken into use");
+                        }
                         // A folder inside the removed one has files that the
                         // removed one held until now.
                         state

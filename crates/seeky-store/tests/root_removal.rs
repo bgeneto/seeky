@@ -221,6 +221,10 @@ fn adding_the_folder_again_cancels_its_removal() -> TestResult {
         root_id: world.roots[0].clone(),
         recipes: "current".into(),
     })?;
+    world.submit(WriteCommand::SetRootWatching {
+        id: world.roots[0].clone(),
+        enabled: false,
+    })?;
     world.record()?;
     world.submit(WriteCommand::FinishRootRemovals { max_passages: 15 })?;
     let root = common::add_root(&world.store, &world.paths[0])?;
@@ -233,6 +237,8 @@ fn adding_the_folder_again_cancels_its_removal() -> TestResult {
         2 * FILES as i64 - 2
     );
     assert_eq!(world.store.read()?.root_extract_recipes(&root)?, None);
+    let again = world.store.read()?.get_root(&root)?;
+    assert!(again.is_some_and(|root| root.watch_enabled), "as a new one");
     let file = world.paths[0].join(name(0));
     common::write_file(&world.store, &root, &file, "again", "alpha again")?;
     assert_eq!(world.files_of(0), FILES as i64 - 1);

@@ -91,6 +91,11 @@ fn documents(engine: &Engine) -> i64 {
     snapshot.counts().expect("counts").documents
 }
 
+fn embedded(engine: &Engine) -> i64 {
+    let snapshot = engine.inner.store.read().expect("snapshot");
+    snapshot.counts().expect("counts").embeddings
+}
+
 /// A thread that ends when the returned sender is dropped.
 fn stuck_thread() -> (Sender<()>, std::thread::JoinHandle<()>) {
     let (release, released) = mpsc::channel::<()>();
@@ -294,11 +299,9 @@ impl TextEmbedder for ConstantEmbedder {
     }
 }
 
-// SPEC-0007-R66: the jobs of a folder went with its removal; adding the folder
-// again queues the vectors that its files still miss.
-#[test]
-fn folder_added_again_gets_its_missing_vectors() {
-    let dir = Scratch::new("removal-vectors");
+/// An engine whose model answers at once, and an unwatched folder in it with one
+/// file that has no vector and no job.
+fn engine_with_a_missing_vector(dir: &Scratch) -> (Engine, PathBuf, RootId) {
     let folder = canonical_local_root(&dir.folder("again", 0)).expect("folder");
     let descriptor = crate::test_model::fake_descriptor_for_cache_test();
     let engine = Engine::open_with_embedder_for_test(
@@ -343,16 +346,51 @@ fn folder_added_again_gets_its_missing_vectors() {
             jobs_done: Vec::new(),
         },
     );
-    write(&engine, WriteCommand::RecordRootRemoval { id: root.id });
-    let embedded = || {
-        let snapshot = engine.inner.store.read().expect("snapshot");
-        snapshot.counts().expect("counts").embeddings
-    };
-    assert_eq!(embedded(), 0);
+    (engine, folder, root.id)
+}
+
+// SPEC-0007-R66: the jobs of a folder went with its removal; adding the folder
+// again queues the vectors that its files still miss.
+#[test]
+fn folder_added_again_gets_its_missing_vectors() {
+    let dir = Scratch::new("removal-vectors");
+    let (engine, folder, id) = engine_with_a_missing_vector(&dir);
+    write(&engine, WriteCommand::RecordRootRemoval { id });
+    assert_eq!(embedded(&engine), 0);
 
     let again = engine.add_root(&folder).expect("root");
 
     assert_eq!(again.documents, 1, "its file is still there");
-    assert!(wait_until(|| embedded() == 1), "the file gets its vector");
+    assert!(
+        wait_until(|| embedded(&engine) == 1),
+        "the file gets its vector"
+    );
+    engine.shutdown().expect("shutdown");
+}
+
+// SPEC-0007-R66: a new model waits for the vectors of every file, also of those
+// that a recorded removal takes away.
+#[test]
+fn finished_removal_lets_the_new_generation_take_over() {
+    let dir = Scratch::new("removal-promotes");
+    let (engine, _folder, id) = engine_with_a_missing_vector(&dir);
+    let state = &engine.inner;
+    queue_missing_work(state);
+    assert!(wait_until(|| embedded(&engine) == 1));
+    let mut descriptor = crate::test_model::fake_descriptor_for_cache_test();
+    descriptor.space_id = Some("fake/next".into());
+    ensure_semantic_generation(&state.store, &descriptor, analyzer_policy(state))
+        .expect("generation");
+    let building = || {
+        let channels = state.store.generation_status().expect("status");
+        channels.iter().any(|channel| channel.building.is_some())
+    };
+    write(&engine, WriteCommand::RecordRootRemoval { id });
+    crate::generations::try_promote(&state.store).expect("not yet");
+    assert!(building(), "a file of the folder has no new vector");
+
+    finish_root_removals(state);
+
+    assert!(wait_until(|| !building()));
     engine.shutdown().expect("shutdown");
 }

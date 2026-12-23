@@ -1626,6 +1626,8 @@ fn apply_one(
         WriteCommand::AddRoot { path } => {
             let root = db::insert_root(conn, path)?;
             if root_removal::forget(conn, &root)? {
+                // As if the removal had ended and the folder were new.
+                db::set_root_watching(conn, &root, true)?;
                 let jobs = root_removal::unfinished_files(conn, &root, now_ms())?;
                 enqueue_jobs(conn, &jobs, delta)?;
                 for file in file_ids_of_root(conn, &root)? {

@@ -208,12 +208,16 @@ mod tests {
         let slot = Slot::default();
         let commands = Arc::new(AtomicUsize::new(0));
         let (hold, held) = channel::<()>();
+        let (entered_sender, entered) = channel();
         let (signal, seen) = (Arc::clone(&slot), Arc::clone(&commands));
         let held = std::sync::Mutex::new(held);
         let store = open(&dir, move || {
             match seen.fetch_add(1, Ordering::SeqCst) {
                 // The files queue up behind the folder and become one batch.
-                0 => held.lock().unwrap().recv().unwrap(),
+                0 => {
+                    entered_sender.send(()).unwrap();
+                    held.lock().unwrap().recv().unwrap();
+                }
                 FILES => signal.get().unwrap().stop(),
                 _ => {}
             }
@@ -225,6 +229,7 @@ mod tests {
         let added = writer
             .submit(WriteCommand::AddRoot { path: path.clone() })
             .unwrap();
+        entered.recv().unwrap();
         let replies: Vec<_> = (0..FILES)
             .map(|file| {
                 let name = format!("{file}.txt");
