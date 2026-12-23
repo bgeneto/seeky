@@ -322,10 +322,19 @@ function PreferencesView({
   const historySwitchRef = useRef<HTMLButtonElement>(null);
   const cancelDisableRef = useRef<HTMLButtonElement>(null);
   const confirmDisableRef = useRef<HTMLButtonElement>(null);
-  // Turning code indexing off deletes the indexed code entries, so it asks
-  // first (F6 of the 2026-12-03 critique).
-  const [codeDisableOpen, setCodeDisableOpen] = useState(false);
+  // Turning source code or image text off deletes the entries of that class,
+  // so it asks first (F6 of the 2026-12-03 critique; SPEC-0014 R63, R99).
+  const [classToDisable, setClassToDisable] = useState<
+    "code" | "imageOcr" | null
+  >(null);
   const codeSwitchHost = useRef<HTMLDivElement>(null);
+  const imageOcrSwitchHost = useRef<HTMLDivElement>(null);
+  function closeClassDialog() {
+    const host =
+      classToDisable === "code" ? codeSwitchHost : imageOcrSwitchHost;
+    setClassToDisable(null);
+    host.current?.querySelector("button")?.focus();
+  }
   const [recordingShortcut, setRecordingShortcut] = useState(false);
   const [shortcutCaptureError, setShortcutCaptureError] =
     useState<MessageKey | null>(null);
@@ -613,20 +622,26 @@ function PreferencesView({
                 <p className="muted">{t(imageOcr.ocrDisabledHint)}</p>
               )}
             </div>
-            <Switch
-              checked={imageOcr.value}
-              busy={saving("imageOcr")}
-              labelledBy="image-ocr-label"
-              stateLabel={t(
-                imageOcr.value
-                  ? "settings.indexing.imageOcr.on"
-                  : "settings.indexing.imageOcr.off",
-              )}
-              disabled={imageOcr.pending}
-              onToggle={() => {
-                void controller.setImageOcr(!imageOcr.value);
-              }}
-            />
+            <div ref={imageOcrSwitchHost}>
+              <Switch
+                checked={imageOcr.value}
+                busy={saving("imageOcr")}
+                labelledBy="image-ocr-label"
+                stateLabel={t(
+                  imageOcr.value
+                    ? "settings.indexing.imageOcr.on"
+                    : "settings.indexing.imageOcr.off",
+                )}
+                disabled={imageOcr.pending}
+                onToggle={() => {
+                  if (imageOcr.value) {
+                    setClassToDisable("imageOcr");
+                    return;
+                  }
+                  void controller.setImageOcr(true);
+                }}
+              />
+            </div>
           </div>
           {state.imageOcrError !== null && (
             <p className="diagnostics-error" role="alert">
@@ -658,7 +673,7 @@ function PreferencesView({
                 disabled={codeIndexing.pending}
                 onToggle={() => {
                   if (codeIndexing.value) {
-                    setCodeDisableOpen(true);
+                    setClassToDisable("code");
                     return;
                   }
                   void controller.setCodeIndexing(true);
@@ -836,21 +851,25 @@ function PreferencesView({
           </div>
         )}
 
-        {codeDisableOpen && (
+        {classToDisable !== null && (
           <ConfirmDialog
-            id="settings-code-disable"
-            title={t("settings.indexing.code.disable.title")}
-            body={t("settings.indexing.code.disable.body")}
-            confirmLabel={t("settings.indexing.code.disable.confirm")}
-            cancelLabel={t("settings.indexing.code.disable.cancel")}
-            onCancel={() => {
-              setCodeDisableOpen(false);
-              codeSwitchHost.current?.querySelector("button")?.focus();
-            }}
+            id={`settings-${classToDisable}-disable`}
+            title={t(`settings.indexing.${classToDisable}.disable.title`)}
+            body={t(`settings.indexing.${classToDisable}.disable.body`)}
+            confirmLabel={t(
+              `settings.indexing.${classToDisable}.disable.confirm`,
+            )}
+            cancelLabel={t(
+              `settings.indexing.${classToDisable}.disable.cancel`,
+            )}
+            onCancel={closeClassDialog}
             onConfirm={() => {
-              setCodeDisableOpen(false);
-              void controller.setCodeIndexing(false);
-              codeSwitchHost.current?.querySelector("button")?.focus();
+              if (classToDisable === "code") {
+                void controller.setCodeIndexing(false);
+              } else {
+                void controller.setImageOcr(false);
+              }
+              closeClassDialog();
             }}
           />
         )}

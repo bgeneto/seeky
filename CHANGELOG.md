@@ -18,6 +18,11 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Changed
+
+- Turning **Index text in images (OCR)** off now asks for confirmation, as
+  **Index source code** does, because it removes those entries (`SPEC-0014-R99`).
+
 ### Fixed
 
 - **Exit** in the tray takes the window and the icon away at once, and Seeky

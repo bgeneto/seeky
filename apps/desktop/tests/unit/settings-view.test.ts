@@ -1140,6 +1140,66 @@ describe("standalone image OCR toggle (SPEC-0014-R99, ADR-0078)", () => {
     assert.equal(control.textContent, "On");
   });
 
+  test("turning_image_ocr_off_asks_before_it_removes_the_entries", async () => {
+    // SPEC-0014-R99: like source code (R63), this deletes entries, and reading
+    // the images again is slow.
+    const { fake } = await mountSettings("en", { imageOcr: true });
+    const user = userEvent.setup();
+    const control = screen.getByRole("switch", {
+      name: "Index text in images (OCR)",
+    });
+    const sent = () =>
+      fake.invocations.filter((call) => call.command === "set_image_ocr");
+    assert.ok(screen.getByText(/BMP files locally\. .*removes those entries/));
+
+    await user.click(control);
+    await settle();
+    assert.ok(
+      screen.getByRole("dialog", { name: "Stop indexing text in images?" }),
+    );
+    assert.equal(sent().length, 0, "no engine call before the confirmation");
+    assert.equal(control.getAttribute("aria-checked"), "true");
+
+    await user.click(screen.getByRole("button", { name: "Keep indexing" }));
+    await settle();
+    assert.equal(screen.queryByRole("dialog"), null);
+    assert.equal(sent().length, 0, "cancelling never removes the entries");
+    assert.equal(control.getAttribute("aria-checked"), "true");
+    assert.equal(document.activeElement, control, "focus returns");
+
+    fake.setReply("set_image_ocr", false);
+    await user.click(control);
+    await settle();
+    await user.click(
+      screen.getByRole("button", { name: "Turn off and remove" }),
+    );
+    await settle();
+    assert.deepEqual(
+      sent().map((call) => call.args),
+      [{ enabled: false }],
+    );
+    assert.equal(screen.queryByRole("dialog"), null);
+    assert.equal(control.getAttribute("aria-checked"), "false");
+    assert.equal(document.activeElement, control, "focus returns");
+  });
+
+  test("turning_pdf_ocr_off_does_not_ask", async () => {
+    // It stops new work and removes nothing (ADR-0049 decision 2).
+    const { fake } = await mountSettings("en", { ocrEnabled: true });
+    assert.ok(screen.getByText(/Text already read, .* unchanged/));
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("switch", { name: "Scan text in scanned PDFs (OCR)" }),
+      );
+    await settle();
+    assert.equal(screen.queryByRole("dialog"), null);
+    assert.deepEqual(
+      fake.invocations.find((call) => call.command === "set_ocr_enabled")?.args,
+      { enabled: false },
+    );
+  });
+
   test("switch_shows_pending_and_rolls_back", async () => {
     // Plan 2026-12-22 S1.6: a click is acknowledged at once, the engine's
     // reply decides the value, and a failure leaves the confirmed one.
