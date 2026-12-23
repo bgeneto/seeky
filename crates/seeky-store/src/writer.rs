@@ -1299,12 +1299,11 @@ fn apply_external(inner: &Arc<StoreInner>, state: &mut WriterState) {
     if inner.checks.pages_pending() {
         return;
     }
-    if let Err(error) = generations::apply_outbox(
-        &state.conn,
-        &inner.index_dir,
-        state.commit_seq,
-        applier.as_ref(),
-    ) && matches!(error, StoreError::DiskFull)
+    if let Err(error) =
+        generations::apply_outbox(&state.conn, &inner.index_dir, applier.as_ref(), &|| {
+            inner.exit.stopping()
+        })
+        && matches!(error, StoreError::DiskFull)
     {
         state.paused = true;
         inner.paused.store(true, Ordering::SeqCst);
@@ -1611,7 +1610,9 @@ fn apply_one(
         }
         WriteCommand::ReplayOutbox => match inner.external.as_ref() {
             Some(applier) => {
-                generations::apply_outbox(conn, &inner.index_dir, 0, applier.as_ref())?;
+                generations::apply_outbox(conn, &inner.index_dir, applier.as_ref(), &|| {
+                    inner.exit.stopping()
+                })?;
                 Ok(())
             }
             None => Ok(()),

@@ -885,7 +885,7 @@ impl Store {
         if let Some(applier) = hooks.external.as_ref()
             && !pages_deferred
         {
-            generations::apply_outbox(&connection, &index_dir, commit_seq, applier.as_ref())?;
+            generations::apply_outbox(&connection, &index_dir, applier.as_ref(), &|| false)?;
         }
         // Recovery finishes any interrupted collection; a bad stored location
         // is reported by the explicit `CollectGarbage` command instead of

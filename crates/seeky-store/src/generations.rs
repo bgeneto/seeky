@@ -1395,13 +1395,17 @@ pub(crate) fn refresh_generation_file(
     Ok(())
 }
 
+/// Entries that one call of the applier gets.
+const OUTBOX_CHUNK: usize = 8_192;
+
 /// Replay outbox rows above every external instance's `applied_through` and
-/// prune what every live external instance has applied (SPEC-0006-R17).
+/// prune what every live external instance has applied (SPEC-0006-R17). Once
+/// `stop` holds, the rows that are left stay for the next call.
 pub(crate) fn apply_outbox(
     conn: &Connection,
     index_dir: &Path,
-    _commit_seq: u64,
     applier: &dyn ExternalIndexApplier,
+    stop: &dyn Fn() -> bool,
 ) -> Result<()> {
     let instances: Vec<(i64, i64)> = {
         let mut statement = conn
@@ -1457,14 +1461,25 @@ pub(crate) fn apply_outbox(
         // Bound the vectors decoded into heap at once; a crash can leave a
         // million outbox rows, and the applier's fetched-vector map would
         // otherwise be the whole corpus.
-        for chunk in entries.chunks(8_192) {
+        for (index, chunk) in entries.chunks(OUTBOX_CHUNK).enumerate() {
+            if stop() {
+                break;
+            }
             applier
                 .apply(*instance, chunk)
                 .map_err(|error| match error {
                     seeky_core::IndexError::DiskFull => StoreError::DiskFull,
                     other => StoreError::Index(other),
                 })?;
-            let through = chunk.iter().map(|entry| entry.seq.0).max().unwrap_or(0);
+            let last = chunk.last().map_or(0, |entry| entry.seq.0);
+            // One commit can fill several chunks: it counts as applied with the
+            // last of them, or a stop in between would skip its other rows.
+            let next = entries.get((index + 1) * OUTBOX_CHUNK);
+            let through = if next.is_some_and(|entry| entry.seq.0 == last) {
+                last.saturating_sub(1)
+            } else {
+                last
+            };
             conn.execute(
                 "UPDATE index_instances SET applied_through = ?1 WHERE id = ?2",
                 params![i64::try_from(through).unwrap_or(i64::MAX), instance],
@@ -1577,6 +1592,66 @@ mod tests {
         .expect("rows")
         .collect::<rusqlite::Result<_>>()
         .expect("spaces")
+    }
+
+    #[derive(Default)]
+    struct Applied(std::sync::Mutex<std::collections::BTreeSet<i64>>);
+
+    impl ExternalIndexApplier for Applied {
+        fn apply(
+            &self,
+            _instance_id: i64,
+            entries: &[OutboxEntry],
+        ) -> std::result::Result<(), seeky_core::IndexError> {
+            let mut units = self.0.lock().expect("lock");
+            units.extend(entries.iter().map(|entry| entry.unit_id));
+            Ok(())
+        }
+    }
+
+    // SPEC-0006-R17: a stop between the steps of one commit leaves all its rows
+    // for the next call; the commit before it is done with.
+    #[test]
+    fn commit_with_a_long_outbox_is_never_half_applied() {
+        let conn = cache_with(&[], 0);
+        let dir = tempfile::tempdir().expect("directory");
+        conn.execute(
+            "INSERT INTO index_instances(id, kind, backend, backend_version, build_key, location, state)
+             VALUES (900, 'vector', 'flat', 1, 'test', 'components/test', 'ready')",
+            [],
+        )
+        .expect("instance");
+        let units = 2 * OUTBOX_CHUNK as i64;
+        conn.execute(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < ?1)
+             INSERT INTO index_outbox(seq, instance_id, unit_kind, unit_id, op)
+             SELECT CASE WHEN x < 10 THEN 1 ELSE 2 END, 900, 'passage', x, 'delete' FROM n",
+            [units],
+        )
+        .expect("outbox");
+        let applied = Applied::default();
+        let state = || -> (i64, i64) {
+            conn.query_row(
+                "SELECT applied_through, (SELECT COUNT(*) FROM index_outbox)
+                 FROM index_instances WHERE id = 900",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("state")
+        };
+
+        let steps = std::cell::Cell::new(0);
+        apply_outbox(&conn, dir.path(), &applied, &|| {
+            steps.set(steps.get() + 1);
+            steps.get() > 1
+        })
+        .expect("first call");
+        assert_eq!(applied.0.lock().expect("lock").len(), OUTBOX_CHUNK);
+        assert_eq!(state(), (1, units - 9), "the second commit is still owed");
+
+        apply_outbox(&conn, dir.path(), &applied, &|| false).expect("second call");
+        assert_eq!(applied.0.lock().expect("lock").len(), units as usize);
+        assert_eq!(state(), (2, 0));
     }
 
     // SPEC-0006-R62: the sweep runs at every open, so its reads must not grow
