@@ -360,3 +360,8 @@ None.
   the removal of a folder of 908,000 passages 48.0 and 50.4 s before and 2.4 s
   after, ordinary writes a tie. The full §5 suite is green at `4a3c5193`; only
   documents follow it. Plan done.
+- 2026-12-23 — llm:claude-opus-5-6 — the same reviewer checked the fixes at
+  `f62bdaa0`: nothing blocking, and the ADR and spec text is accepted. One more
+  minor finding is fixed: a vector index that caught up after an exit stayed
+  behind the later commits, so a new model could not take over until the next
+  file was indexed.

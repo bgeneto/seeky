@@ -1420,6 +1420,7 @@ pub(crate) fn apply_outbox(
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sqlite_to_store_error)?
     };
+    let commit_seq = crate::schema::read_commit_seq(conn)?;
     let mut changed_instances = Vec::new();
     for (instance, applied) in &instances {
         let entries: Vec<OutboxEntry> = {
@@ -1472,13 +1473,15 @@ pub(crate) fn apply_outbox(
                     other => StoreError::Index(other),
                 })?;
             let last = chunk.last().map_or(0, |entry| entry.seq.0);
-            // One commit can fill several chunks: it counts as applied with the
-            // last of them, or a stop in between would skip its other rows.
-            let next = entries.get((index + 1) * OUTBOX_CHUNK);
-            let through = if next.is_some_and(|entry| entry.seq.0 == last) {
-                last.saturating_sub(1)
-            } else {
-                last
+            let through = match entries.get((index + 1) * OUTBOX_CHUNK) {
+                // One commit can fill several chunks: it counts as applied with
+                // the last of them, or a stop in between would skip its other
+                // rows.
+                Some(next) if next.seq.0 == last => last.saturating_sub(1),
+                Some(_) => last,
+                // The commits after it had nothing for this instance. Left
+                // behind them, it could not be promoted until its next row.
+                None => last.max(commit_seq),
             };
             conn.execute(
                 "UPDATE index_instances SET applied_through = ?1 WHERE id = ?2",
@@ -1629,6 +1632,8 @@ mod tests {
             [units],
         )
         .expect("outbox");
+        // The third commit has no row for the instance.
+        crate::schema::write_commit_seq(&conn, 3).expect("sequence");
         let applied = Applied::default();
         let state = || -> (i64, i64) {
             conn.query_row(
@@ -1651,7 +1656,7 @@ mod tests {
 
         apply_outbox(&conn, dir.path(), &applied, &|| false).expect("second call");
         assert_eq!(applied.0.lock().expect("lock").len(), units as usize);
-        assert_eq!(state(), (2, 0));
+        assert_eq!(state(), (3, 0), "caught up with the last commit");
     }
 
     // SPEC-0006-R62: the sweep runs at every open, so its reads must not grow
