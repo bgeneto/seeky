@@ -9,9 +9,8 @@
 
 ## Current state
 
-- **Next:** S2.6, a name for every phase of `Engine::open`. Then S1.8, the
-  re-review of ADR-0096 and the amendments, and the report after Waves 1 and
-  2.
+- **Next:** S2.6, a name for every phase of `Engine::open`. Then the re-review
+  of ADR-0096 and the amendments, and the report after Waves 1 and 2.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the figures under **Measurements** came
@@ -182,7 +181,7 @@ as one patch release. Wave 3 removes the remaining cost.
 - [x] S1.5 One settings lock per group of settings that share state, instead of one for all; Pause never waits for another setting (I, D3)
 - [x] S1.6 Switches show a pending state at once and restore the confirmed value on failure (J)
 - [x] S1.7 Commands that probe hardware or wait on an engine lock leave the UI thread
-- [ ] S1.8 Update `serde`, `serde_core` and `serde_derive` from the yanked 1.0.229 to 1.0.230, lockfile only (D4)
+- [x] S1.8 Update `serde`, `serde_core` and `serde_derive` from the yanked 1.0.229 to 1.0.230, lockfile only (D4)
 
 **Acceptance:** on the S1.1 store with an active backlog, folders are visible
 within 200 ms of the application mounting, and a class switch answers within
@@ -310,11 +309,16 @@ for nothing but another Pause.
 
 ### D4 — Replace the yanked serde 1.0.229 (2026-12-23)
 
-`cargo deny check` fails on `Cargo.lock` as it is on `main`: crates.io yanked
-`serde`, `serde_core` and `serde_derive` 1.0.229 on 2026-12-08, the day 1.0.230
-was published by the same maintainer. CI cannot pass without a new lockfile, so
+`cargo deny check` fails on `Cargo.lock` as it is on `main`: the publisher yanked
+`serde`, `serde_core` and `serde_derive` 1.0.229 on 2026-12-08, minutes after
+publishing 1.0.230. CI cannot pass without a new lockfile, so
 the change is added here as its own step and commit (S1.8). Licenses (MIT or
-Apache-2.0) and the dependency tree do not change; no manifest changes. The
+Apache-2.0) and the dependency tree do not change; no manifest changes.
+Acceptance: `cargo deny check` passes and only these three entries of the
+workspace lockfile change. The lockfiles of the fuzz targets and of
+`tools/sdc-generator/engine-roundtrip` also hold 1.0.229 and stay as they are:
+`cargo deny` does not check them, a yanked version that is locked still
+installs, and any update there rewrites hundreds of unrelated lines. The
 alternative, an exception in `deny.toml`, would ship a withdrawn version and is
 a hard stop.
 
@@ -340,3 +344,4 @@ method. On the S1.1 store it takes 9.6 s, against 18.3 s table by table and
 - 2026-12-23 — llm:claude-opus-5-6 — found by the delegated review of 0241754d: a lane still embedded files of a switched-off class when it batched them with another file. The switches now also filter those batches (SPEC-0008-R6).
 - 2026-12-23 — llm:claude-opus-5-6 — S2.3 and S2.5 done: the store can defer the page check, the FTS5 check and the segment checksums, holds the outbox replay and the recovery until the pages pass, and rebuilds damaged instances. Answers items B1, B2, B5 and B6 of the delegated review of 0241754d (changes requested).
 - 2026-12-23 — llm:claude-opus-5-6 — S2.4 done: after an unclean stop the engine opens, answers searches and commands, and starts no write of its own until the page check passes; damage stops indexing and is reported. Closing during the check does not wait for it. The status bar names the check. Answers item B3 of the delegated review.
+- 2026-12-23 — llm:claude-opus-5-6 — S1.8 done: serde, serde_core and serde_derive 1.0.230 in the workspace lockfile; `cargo deny check` passes again.
