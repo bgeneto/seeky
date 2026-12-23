@@ -6,12 +6,15 @@
 //! whole index in one commit, and it makes one due as well.
 //!
 //! [`LexicalDeletes`] keeps all but the first rows out of that count, by running
-//! the deletes with `automerge` at 0 inside the transaction.
+//! the deletes with `automerge` at 0 inside the transaction. The merge that is
+//! left runs in steps ([`run_step`]) while the engine is idle.
 
-use crate::Result;
 use crate::error::sqlite_to_store_error;
+use crate::{Result, Store, StoreInner, writer};
 use rusqlite::{Connection, params};
+use seeky_core::IndexKind;
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 
 /// Deleted rows that FTS5 may count: one of its units of work.
 const COUNTED_ROWS: u32 = 64;
@@ -72,6 +75,65 @@ impl LexicalDeletes {
         }
         Ok(())
     }
+
+    /// Whether the transaction deleted a row, so that a merge may be due.
+    pub(crate) fn any(&self) -> bool {
+        !self.tables.is_empty()
+    }
+}
+
+impl Store {
+    /// Whether [`crate::WriteCommand::MergeLexical`] may find something to do
+    /// (SPEC-0006-R67): after an open and after rows were deleted, until a step
+    /// finds nothing. `false` while a store check is owed or writes are paused.
+    #[must_use]
+    pub fn lexical_merge_due(&self) -> bool {
+        self.inner.lexical_merge_due.load(Ordering::SeqCst) && possible(&self.inner)
+    }
+}
+
+/// A damaged or unchecked index must not be rewritten (SPEC-0006-R61).
+fn possible(inner: &StoreInner) -> bool {
+    inner.checks.settled() && !inner.paused.load(Ordering::SeqCst)
+}
+
+/// One step for each live full-text table (SPEC-0006-R67).
+pub(crate) fn run_step(inner: &StoreInner, conn: &Connection, pages: u32) -> Result<()> {
+    if !possible(inner) {
+        return Ok(());
+    }
+    if let Some(steps) = &inner.hooks.lexical_merge_steps {
+        steps.fetch_add(1, Ordering::SeqCst);
+    }
+    let merged = merge_live_tables(conn, pages);
+    if !matches!(merged, Ok(true)) {
+        // Trying again cannot help after an error; the next delete or the next
+        // open looks again.
+        inner.lexical_merge_due.store(false, Ordering::SeqCst);
+    }
+    if let Err(error) = &merged {
+        crate::checks::mark_if_damage(&inner.data_dir, error);
+    }
+    merged.map(|_| ())
+}
+
+fn merge_live_tables(conn: &Connection, pages: u32) -> Result<bool> {
+    let mut merged = false;
+    for instance in writer::live_instances(conn)? {
+        if instance.kind == IndexKind::Lexical && instance.location == "sqlite" && !instance.invalid
+        {
+            merged |= merge_step(conn, instance.id, pages)?;
+        }
+    }
+    Ok(merged)
+}
+
+/// Merge about `pages` pages of one table; `false` when nothing was due.
+fn merge_step(conn: &Connection, instance: i64, pages: u32) -> Result<bool> {
+    // FTS5 writes at least two rows when it merges and one when it does not.
+    let before = conn.total_changes();
+    configure(conn, instance, "merge", i64::from(pages))?;
+    Ok(conn.total_changes() - before >= 2)
 }
 
 fn configure(conn: &Connection, instance: i64, command: &str, value: i64) -> Result<()> {
@@ -333,5 +395,43 @@ mod tests {
             wrote > own + own / 2,
             "wrote {wrote} pages, {own} of its own"
         );
+    }
+
+    #[test]
+    fn merge_steps_are_bounded_and_finish() {
+        // SPEC-0006-R67.
+        const STEP: u32 = 64;
+        let mut conn = index();
+        commit_of_a_large_delete(&mut conn, true);
+        let before = pages(&conn, 1);
+        let mut steps = 0;
+        loop {
+            let mut merged = false;
+            let wrote = written(&mut conn, |conn| {
+                merged = merge_step(conn, 1, STEP).unwrap();
+            });
+            // A term is never split between two steps.
+            assert!(wrote < u64::from(STEP) * 4, "one step wrote {wrote} pages");
+            if !merged {
+                break;
+            }
+            steps += 1;
+            assert!(steps < 1_000, "the steps must come to an end");
+        }
+        assert!(steps > 1, "one step does not do it all");
+        assert!(pages(&conn, 1) < before / 2, "the deleted rows are gone");
+        assert!(!merge_step(&conn, 1, STEP).unwrap(), "nothing is due twice");
+    }
+
+    #[test]
+    fn merge_step_changes_no_match() {
+        let mut conn = index();
+        commit_of_a_large_delete(&mut conn, true);
+        let queries = ["common", "w31", "w62 OR w93 OR w4000", "w1*"];
+        let before: Vec<_> = queries.map(|query| matches(&conn, 1, query)).into();
+        while merge_step(&conn, 1, 64).unwrap() {
+            let now: Vec<_> = queries.map(|query| matches(&conn, 1, query)).into();
+            assert!(now == before);
+        }
     }
 }

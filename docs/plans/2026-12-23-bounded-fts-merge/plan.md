@@ -9,8 +9,7 @@
 
 ## Current state
 
-- **Next:** `MergeLexical` steps in the idle ticks (S1.2): `merge_step`, the
-  command, `Store::lexical_merge_due`, and `merge_tick` in the scheduler.
+- **Next:** S2.1, the recorded removal of a folder (ADR-0099, SPEC-0006-R69).
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store -p seeky-engine`
 - **Notes for the next agent:** the branch starts from
@@ -162,7 +161,7 @@ ends when a step finds nothing to do.
 ### Wave 1 — A delete does not merge
 
 - [x] S1.1 Keep deletes out of FTS5's merge allowance
-- [ ] S1.2 `MergeLexical` steps in the idle ticks
+- [x] S1.2 `MergeLexical` steps in the idle ticks
 
 **Acceptance:** the commit of a large removal merges at most one unit of 64 pages
 per level (two while a merge is unfinished) at any index size; the idle steps finish the merge; search results
@@ -322,3 +321,7 @@ None.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.1: deletes are counted per transaction
   in `lexical_merge.rs`, at all three places that delete rows. The tests fail
   when one of them is left out.
+- 2026-12-23 — llm:claude-opus-5-6 — S1.2: the idle merge runs in steps of 256
+  pages; `cargo test -p seeky-store -p seeky-engine` passes (416 and 781 tests),
+  clippy clean. A due merge is not reported while a store check is owed (R67
+  says so now).

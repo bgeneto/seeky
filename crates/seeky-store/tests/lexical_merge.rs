@@ -1,6 +1,6 @@
 //! Removing rows does not make a commit merge the full-text index
-//! (ADR-0098, SPEC-0006-R66). The unit tests in `lexical_merge.rs` show that
-//! FTS5 alone would.
+//! (ADR-0098, SPEC-0006-R66), and steps of `MergeLexical` do it later (R67). The
+//! unit tests in `lexical_merge.rs` show that FTS5 alone would.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -164,4 +164,35 @@ fn no_command_that_removes_rows_merges_the_index() {
         assert_eq!(corpus.automerge(), 4, "{what}");
         pages = left;
     }
+}
+
+#[test]
+fn merge_step_changes_no_result_and_no_commit_seq() {
+    // SPEC-0006-R67.
+    let corpus = corpus();
+    let hits = || {
+        let snapshot = corpus.store.read().unwrap();
+        ["common", "w31", "w62 w93 w4000", "w99"]
+            .map(|query| common::lexical_ids(&snapshot, query, 5_000).unwrap())
+    };
+    let step = || corpus.submit(WriteCommand::MergeLexical { pages: 256 });
+    while corpus.store.lexical_merge_due() {
+        step();
+    }
+
+    corpus.submit(WriteCommand::DeleteFile(FileId(corpus.file(0))));
+    assert!(corpus.store.lexical_merge_due(), "rows were deleted");
+    let (before, pages) = (hits(), corpus.pages());
+    let commit_seq = corpus.store.read().unwrap().commit_seq();
+    let mut steps = 0;
+    while corpus.store.lexical_merge_due() {
+        step();
+        steps += 1;
+        assert!(hits() == before, "after step {steps}");
+        assert!(steps < 1_000, "the steps must come to an end");
+    }
+    assert!(steps > 2, "one step does not do it all: {steps}");
+    assert!(corpus.pages() < pages * 4 / 5, "the deleted rows are gone");
+    assert_eq!(corpus.store.read().unwrap().commit_seq(), commit_seq);
+    assert_eq!(corpus.automerge(), 4);
 }

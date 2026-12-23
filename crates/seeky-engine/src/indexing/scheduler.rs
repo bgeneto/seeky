@@ -74,6 +74,14 @@ pub struct SchedulerConfig {
     /// stay drained (ADR-0095). Five minutes: a normal OS shutdown finds a
     /// verified checkpoint without a per-tick write.
     pub stamp_interval_ms: i64,
+    /// `indexing.merge.pages_per_step`: full-text index pages one idle merge step
+    /// writes (ADR-0098). 256 pages took 43 ms at the median and 190 ms at the
+    /// longest in an index of 100,000 pages.
+    pub merge_pages_per_step: u32,
+    /// `indexing.merge.tick_ms`: time after which a tick starts no more steps.
+    pub merge_tick_ms: u64,
+    /// `indexing.merge.pause_ms`: least time between two ticks with steps.
+    pub merge_pause_ms: i64,
 }
 
 impl Default for SchedulerConfig {
@@ -94,6 +102,9 @@ impl Default for SchedulerConfig {
             vacuum_pages_per_tick: 1_024,
             vacuum_interval_ms: 30_000,
             stamp_interval_ms: 300_000,
+            merge_pages_per_step: 256,
+            merge_tick_ms: 250,
+            merge_pause_ms: 1_000,
         }
     }
 }
@@ -113,6 +124,13 @@ struct VacuumState {
 #[derive(Debug, Default)]
 struct StampState {
     /// Clock time of the last stamp attempt, `None` before the first.
+    last_ms: Option<i64>,
+}
+
+/// When the idle full-text merge last ran (SPEC-0007-R65).
+#[derive(Debug, Default)]
+struct MergeState {
+    /// Clock time of the last tick with a step, `None` before the first.
     last_ms: Option<i64>,
 }
 
@@ -375,6 +393,8 @@ struct Inner {
     vacuum: Mutex<VacuumState>,
     /// The idle clean-shutdown stamp's cadence (ADR-0095).
     stamp: Mutex<StampState>,
+    /// The idle full-text merge's cadence (ADR-0098).
+    merge: Mutex<MergeState>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
@@ -472,6 +492,7 @@ impl Scheduler {
             cache_sweep: Mutex::new(CacheSweepState::default()),
             vacuum: Mutex::new(VacuumState::default()),
             stamp: Mutex::new(StampState::default()),
+            merge: Mutex::new(MergeState::default()),
             threads: Mutex::new(Vec::new()),
         });
         Scheduler { inner }
@@ -2231,6 +2252,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
             inner.executor.on_idle(lane);
             if lane == Lane::Semantic {
                 cache_sweep_tick(inner);
+                merge_tick(inner);
                 vacuum_tick(inner);
                 stamp_tick(inner);
             }
@@ -2399,6 +2421,69 @@ fn vacuum_tick(inner: &Arc<Inner>) {
     }
 }
 
+/// Whether nothing the user waits for runs or is about to: no stop, no search,
+/// no walk, and both lanes drained. The clean-shutdown stamp (ADR-0095) and the
+/// full-text merge (ADR-0098) need this.
+fn all_idle(inner: &Inner) -> bool {
+    let Ok((fast_drained, semantic_drained)) = inner.drained.lock().map(|drained| {
+        (
+            drained[lane_slot(Lane::Fast)],
+            drained[lane_slot(Lane::Semantic)],
+        )
+    }) else {
+        return false;
+    };
+    stamp_allowed(
+        inner.control.is_stopping(),
+        inner.control.query_active(),
+        inner.reconcile.walking(),
+        fast_drained,
+        semantic_drained,
+    )
+}
+
+/// Merge deleted rows out of the full-text index in small steps while nothing
+/// else runs (SPEC-0007-R65). A command that the user causes waits for one step
+/// at most.
+fn merge_tick(inner: &Arc<Inner>) {
+    if !inner.store.lexical_merge_due() || !all_idle(inner) {
+        return;
+    }
+    let now_ms = inner.clock.now_ms();
+    {
+        let Ok(mut state) = inner.merge.lock() else {
+            return;
+        };
+        if state
+            .last_ms
+            .is_some_and(|last| now_ms.saturating_sub(last) < inner.config.merge_pause_ms)
+        {
+            return;
+        }
+        state.last_ms = Some(now_ms);
+    }
+    let started = Instant::now();
+    loop {
+        let step = inner
+            .store
+            .writer()
+            .submit(WriteCommand::MergeLexical {
+                pages: inner.config.merge_pages_per_step,
+            })
+            .and_then(seeky_store::Pending::wait);
+        if let Err(error) = step {
+            tracing::warn!(error = %error, "the full-text index could not be merged");
+            return;
+        }
+        if !inner.store.lexical_merge_due()
+            || started.elapsed() >= Duration::from_millis(inner.config.merge_tick_ms)
+            || !all_idle(inner)
+        {
+            return;
+        }
+    }
+}
+
 /// Whether the idle clean-shutdown stamp may run (ADR-0095): both indexer
 /// lanes are drained and no query or reconcile walk is active.
 fn stamp_allowed(
@@ -2422,20 +2507,7 @@ fn stamp_due(state: &StampState, now_ms: i64, interval_ms: i64) -> bool {
 /// store is quiescent (ADR-0095). The writer decides whether the WAL is empty
 /// enough to stamp; this thread never waits on a reader.
 fn stamp_tick(inner: &Arc<Inner>) {
-    let (fast_drained, semantic_drained) = match inner.drained.lock() {
-        Ok(drained) => (
-            drained[lane_slot(Lane::Fast)],
-            drained[lane_slot(Lane::Semantic)],
-        ),
-        Err(_) => return,
-    };
-    if !stamp_allowed(
-        inner.control.is_stopping(),
-        inner.control.query_active(),
-        inner.reconcile.walking(),
-        fast_drained,
-        semantic_drained,
-    ) {
+    if !all_idle(inner) {
         return;
     }
     let now_ms = inner.clock.now_ms();
@@ -5351,6 +5423,160 @@ mod tests {
             ticks <= needed + 1,
             "{ticks} idle ticks for {freed} pages at {pages_per_tick} per tick"
         );
+        store.shutdown()?;
+        Ok(())
+    }
+
+    // SPEC-0007-R65: the merge that a removal leaves runs in steps, only while
+    // nothing else does, and comes to an end.
+    #[test]
+    fn idle_merge_runs_only_when_idle_and_stops_when_nothing_is_due() -> seeky_store::Result<()> {
+        let dir = TestDir::new("idle-merge").unwrap();
+        let steps = Arc::new(AtomicU64::new(0));
+        let store = Store::open_with(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.0.clone())),
+            seeky_store::TestHooks {
+                lexical_merge_steps: Some(steps.clone()),
+                ..seeky_store::TestHooks::default()
+            },
+        )?;
+        let root_path = dir.join("corpus");
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        let write = |name: &str, passages: usize| -> seeky_store::Result<()> {
+            store
+                .writer()
+                .submit(WriteCommand::CommitFile {
+                    file: FileRecord {
+                        root_id: root_id.clone(),
+                        path: root_path.join(name),
+                        title: name.into(),
+                        ext: "txt".into(),
+                        size: 1,
+                        modified: 1,
+                        modified_ns: 1,
+                        file_key: None,
+                        language: None,
+                        doc_context: None,
+                        lossy_replacements: 0,
+                        extract_recipe: None,
+                        content: String::new(),
+                    },
+                    passages: (0..passages)
+                        .map(|ordinal| seeky_store::PassageRecord {
+                            ordinal: ordinal as i64,
+                            text: format!("{name} w{} w{}", ordinal * 31, ordinal * 57),
+                            page: None,
+                            start: 0,
+                            end: 1,
+                            token_len: None,
+                            locator: None,
+                            heading_path: None,
+                        })
+                        .collect(),
+                    jobs_done: Vec::new(),
+                })?
+                .wait()?;
+            Ok(())
+        };
+
+        let control = Control::new();
+        let clock = Arc::new(FakeClock::new(1_000));
+        let config = SchedulerConfig {
+            // One step per tick, small enough that the merge needs several.
+            merge_pages_per_step: 1,
+            merge_tick_ms: 0,
+            ..SchedulerConfig::default()
+        };
+        let pause_ms = config.merge_pause_ms;
+        let events = Arc::new(EventBus::default());
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(SystemPower),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None)),
+            events,
+            control.clone(),
+            clock.clone(),
+            config,
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        );
+        let ran = || steps.load(Ordering::SeqCst);
+        let set_drained = |fast: bool, semantic: bool| {
+            let mut drained = scheduler.inner.drained.lock().unwrap();
+            drained[lane_slot(Lane::Fast)] = fast;
+            drained[lane_slot(Lane::Semantic)] = semantic;
+        };
+        let finish = || {
+            let before = ran();
+            while store.lexical_merge_due() {
+                clock.advance(pause_ms);
+                merge_tick(&scheduler.inner);
+                assert!(ran() < before + 1_000, "the steps must come to an end");
+            }
+            ran() - before
+        };
+
+        // What is not idle: a lane with work, a search.
+        write("kept.txt", 2_000)?;
+        write("removed.txt", 2_000)?;
+        assert!(store.lexical_merge_due(), "looked for once after an open");
+        for (fast, semantic) in [(false, true), (true, false)] {
+            set_drained(fast, semantic);
+            merge_tick(&scheduler.inner);
+        }
+        set_drained(true, true);
+        let search = control.query_guard();
+        merge_tick(&scheduler.inner);
+        assert_eq!(ran(), 0);
+        drop(search);
+        finish();
+
+        // Nothing is due: no step, however often the lane is idle.
+        let before = ran();
+        clock.advance(pause_ms);
+        merge_tick(&scheduler.inner);
+        assert_eq!(ran(), before);
+
+        // A removal makes it due. One step per tick, with a pause between two.
+        let removed = store
+            .read()?
+            .file_ids_under_path(&root_id, &root_path.join("removed.txt"))?[0];
+        store
+            .writer()
+            .submit(WriteCommand::DeleteFile(removed))?
+            .wait()?;
+        clock.advance(pause_ms);
+        merge_tick(&scheduler.inner);
+        merge_tick(&scheduler.inner);
+        assert_eq!(ran(), before + 1);
+        assert!(finish() > 1, "the removal leaves more than one step");
         store.shutdown()?;
         Ok(())
     }

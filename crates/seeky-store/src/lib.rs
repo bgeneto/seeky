@@ -409,6 +409,8 @@ pub struct TestHooks {
     /// asserts that a valid idle clean-shutdown stamp skips the scan.
     /// Test seam only.
     pub quick_checks: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Counts the `MergeLexical` steps that ran (SPEC-0006-R67). Test seam only.
+    pub lexical_merge_steps: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// How fast the store counts the files that have no status row yet.
     pub counting: CountingPace,
 }
@@ -601,6 +603,8 @@ pub(crate) struct StoreInner {
     pub(crate) checks: checks::Checks,
     /// Set when a history deletion must truncate the WAL on writer exit.
     pub(crate) history_deleted: Arc<AtomicBool>,
+    /// The full-text index may have deleted rows to merge away (ADR-0098).
+    pub(crate) lexical_merge_due: AtomicBool,
 }
 
 impl StoreInner {
@@ -1016,6 +1020,7 @@ impl Store {
             hooks,
             checks: checks::Checks::new(pages_deferred, lexical_deferred),
             history_deleted: Arc::new(AtomicBool::new(history_deleted_on_open)),
+            lexical_merge_due: AtomicBool::new(true),
         });
         let writer = WriterHandle { sender, paused };
         let registry_guard = history::install(&inner, &writer, &db_path);

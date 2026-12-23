@@ -269,6 +269,13 @@ pub enum WriteCommand {
         /// Maximum pages to release in this bounded step.
         pages: u32,
     },
+    /// Merge about `pages` pages of each live full-text index, so that deleted
+    /// rows leave it (ADR-0098, SPEC-0006-R67). Changes no search result and
+    /// does not advance `commit_seq`.
+    MergeLexical {
+        /// Index pages to merge in this bounded step.
+        pages: u32,
+    },
     /// Build the missing or stale high-DF sets on the writer connection
     /// (ADR-0095). Derived data only: changes no index row and does not
     /// advance `commit_seq`.
@@ -685,12 +692,13 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
         return;
     }
     // `PRAGMA incremental_vacuum` and `PRAGMA shrink_memory` run outside a
-    // write transaction (SPEC-0007-R54, ADR-0071). Neither changes data or
-    // advances `commit_seq`.
+    // write transaction (SPEC-0007-R54, ADR-0071), and a merge step is one of its
+    // own (SPEC-0006-R67). None changes data or advances `commit_seq`.
     let (maintenance, batch): (Vec<_>, Vec<_>) = batch.into_iter().partition(|flight| {
         matches!(
             flight.command,
             WriteCommand::IncrementalVacuum { .. }
+                | WriteCommand::MergeLexical { .. }
                 | WriteCommand::ShrinkMemory
                 | WriteCommand::WarmHighDf
                 | WriteCommand::StampClean
@@ -703,6 +711,9 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                 *pages,
                 inner.hooks.vacuum_statements.as_deref(),
             ),
+            WriteCommand::MergeLexical { pages } => {
+                crate::lexical_merge::run_step(inner, &state.conn, *pages)
+            }
             // The memo reads the lexical index and writes a row, so it waits for
             // the page check, which asks for it again (SPEC-0006-R61).
             WriteCommand::WarmHighDf if inner.checks.pages_pending() => Ok(()),
@@ -1120,6 +1131,9 @@ fn commit_batch(
     if let Err(error) = state.conn.execute_batch("COMMIT") {
         return Err(sqlite_to_store_error(error));
     }
+    if delta.lexical.any() {
+        inner.lexical_merge_due.store(true, Ordering::SeqCst);
+    }
     state.commit_seq = new_seq.0;
     state.totals = totals;
     if delta.recount {
@@ -1516,7 +1530,9 @@ fn apply_one(
             incremental_vacuum(conn, *pages, inner.hooks.vacuum_statements.as_deref())
         }
         // Handled in the maintenance partition, outside any write transaction.
-        WriteCommand::WarmHighDf | WriteCommand::StampClean => Ok(()),
+        WriteCommand::WarmHighDf | WriteCommand::StampClean | WriteCommand::MergeLexical { .. } => {
+            Ok(())
+        }
         WriteCommand::ShrinkMemory => conn
             .execute_batch("PRAGMA shrink_memory;")
             .map_err(sqlite_to_store_error),
