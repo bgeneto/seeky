@@ -1,7 +1,7 @@
 # Keep Seeky responsive on multi-million-passage indexes
 
 - **Status:** in progress
-- **Owner:** llm:claude-opus-5-6
+- **Owner:** unassigned
 - **Approved:** maintainer, 2026-12-22 (approved in session; Waves 1 and 2 to implement now)
 - **Updated:** 2026-12-23
 - **Branch:** plan/2026-12-22-large-index-responsiveness
@@ -9,8 +9,9 @@
 
 ## Current state
 
-- **Next:** the pull request. The acceptance of SPEC-0006 v0.21 and SPEC-0007
-  v0.24 waits in the maintainer queue (D6).
+- **Next:** Wave 3 (schema v15, exact coverage without a scan), then Wave 4.
+  Waves 1 and 2 land with pull request 222 and ship in 0.7.7. Wave 3 starts
+  with ADR-0097 on a new branch from main.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the figures under **Measurements** came
@@ -197,7 +198,7 @@ within 200 ms of the application mounting, and a class switch answers within
 
 ### Wave 2 — Opening does not depend on index size
 
-- [~] S2.1 ADR-0096 and the SPEC-0006 R19 and R60 amendments, accepted
+- [x] S2.1 ADR-0096 and the SPEC-0006 R19 and R60 amendments, accepted
 - [x] S2.2 The cache sweep seeks distinct spaces and deletes only stale ones (C)
 - [x] S2.3 The store can defer its checks: the page check runs without the FTS5 method, and the FTS5 check that follows rebuilds the instance on failure (A)
 - [x] S2.4 The page check runs in the background after an unclean stop, with the lanes paused until it passes (A, B)
@@ -351,11 +352,22 @@ SPEC-0006 and SPEC-0007 describe:
 
 All three are fixed with a test for F1, the memo of F2, and F3, together with the
 smaller remarks. After two rejections ADR-0029 leaves the acceptance to the
-maintainer, so SPEC-0006 v0.21 and SPEC-0007 v0.24 are in the maintainer queue.
-The branch does not merge before that answer.
+maintainer, so SPEC-0006 v0.21 and SPEC-0007 v0.24 went to the maintainer queue.
 
 Not done here: a way to rebuild an index with damaged pages from the startup
 failure screen. Today the user removes the index by hand.
+
+### D7 — Acceptance and merge (2026-12-23)
+
+- By: maintainer, in session. Told that SPEC-0006 v0.21 and SPEC-0007 v0.24 needed
+  the maintainer's acceptance before the merge, the maintainer directed that the
+  fixes be merged and released as 0.7.7 once the tests pass. This is recorded as
+  the acceptance of both amendments and as the leave for the author to merge.
+- Evidence: the third delegated review found nothing blocking and recommended the
+  acceptance. The reviewer is of the author's model family and ran no test.
+- Known limits, accepted with it: a disk that is full when the check ends can stop
+  the reconcile that follows, and the next one finds the changes; a class switched
+  while its folder is away is swept only if Seeky stays open until the check ends.
 
 ## Log
 
@@ -374,3 +386,4 @@ failure screen. Today the user removes the index by hand.
 - 2026-12-23 — llm:claude-opus-5-6 — S2.6 done: the startup log names nine phases of `Engine::open` that add up to its total.
 - 2026-12-23 — llm:claude-opus-5-6 — Second delegated review (8f3223bc): ADR-0096, SPEC-0014, SPEC-0008 and SPEC-0001 accepted; F1 to F3 against SPEC-0006 and SPEC-0007 fixed (D6).
 - 2026-12-23 — llm:claude-opus-5-6 — Report after Waves 1 and 2: Engine::open 48 to 56 ms on the 4.59M-passage store, clean and after a kill; R5 holds there. The status read stays at about 4 s until Wave 3.
+- 2026-12-23 — llm:claude-opus-5-6 — Third delegated review (28008c87): no blocking finding; its remarks on a stop with a queued reconcile, segment merges, and the generation lock are fixed. S2.1 accepted (D7). Handed off after Wave 2.
