@@ -1192,18 +1192,7 @@ impl ReadSnapshot {
     ) -> Result<std::collections::HashSet<i64>> {
         self.with(|connection| {
             let mut statement = connection
-                .prepare_cached(
-                    "SELECT ve.unit_id
-                       FROM vector_entries ve
-                       JOIN generation_components gc ON gc.instance_id = ve.instance_id
-                       JOIN index_instances i ON i.id = ve.instance_id
-                       JOIN passages p ON p.id = ve.unit_id
-                      WHERE gc.generation_id = ?1
-                        AND i.kind = 'vector'
-                        AND i.modality = 'text'
-                        AND ve.unit_kind = 'passage'
-                        AND p.file_id = ?2",
-                )
+                .prepare_cached(crate::db::INDEXED_PASSAGES_SQL)
                 .map_err(sqlite_to_store_error)?;
             let ids = statement
                 .query_map(rusqlite::params![generation.0, file.0], |row| row.get(0))

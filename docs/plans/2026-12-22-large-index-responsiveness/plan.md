@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S4.1, the harness on the 4.59M-passage store and the before and after report.
+- **Next:** S4.1, the before and after report; the measurements are taken.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-store --lib status_rows`
+- **Verify before continuing:** `cargo test -p seeky-store --lib indexed_passages_are_found_from_the_file`
 - **Notes for the next agent:** the figures under **Measurements** came
   from throwaway scripts; the committed baseline is
   [this report](../../benchmarks/results/2026-12-23-large-index-baseline/report.md),
@@ -238,7 +238,7 @@ sizes, hardware-free, runs in CI); `v14_store_upgrades_without_blocking_open`;
 ### Wave 4 — Prove it at scale
 
 - [ ] S4.1 Rerun the S1.1 harness and commit the before and after report
-- [ ] S4.2 Trace lane throughput with a large backlog and state what limits it; write a separate plan if it is not the status reads
+- [x] S4.2 Trace lane throughput with a large backlog and state what limits it; write a separate plan if it is not the status reads
 - [ ] S4.3 Queue the manual check on a large real index, both themes, en and pt
 
 **Acceptance:** the report shows every budget as met or missed.
@@ -414,6 +414,23 @@ store a wrong total, one silent failure, and three weak tests.
   11 of its 16 ms on the large store, and nothing but the summary of once a
   minute uses them.
 
+### D10 — What limits the semantic lane at this size (S4.2, 2026-12-23)
+
+- **One query did.** For each file that it takes from the queue, the lane asks
+  which passages already have a vector. SQLite answered from the vectors of the
+  whole index, not from the file: 1.4 s per file on the large store, 12 s with a
+  cold cache, against less than 1 ms for every other read of the lane. It has
+  been so since 0.7.1. This fits the 0.6 and 2.8 files per second of the report,
+  but nothing was measured on that computer.
+- **With a model that answers at once**, the lane of the real engine embeds 161
+  and 366 passages per second with the old query, and 3,766 and 4,308 with the
+  new one (`large_open <dir> --embed`, runs in turn). What is left is the model
+  itself, which this plan does not touch.
+- **Fixed here, without the separate plan that S4.2 names.** The cause is clear
+  and the remedy is one query with the same result, which §4.1 of `AGENTS.md`
+  calls a direct fix. It has its own commit and test, so it can be reverted
+  alone.
+
 ## Log
 
 - 2026-12-22 — llm:claude-opus-5-6 — diagnosis measured on a synthetic 4.59M-passage store; plan written as draft.
@@ -442,3 +459,4 @@ store a wrong total, one silent failure, and three weak tests.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.6 done: `counting` in both coverage payloads; a folder that is being counted says so and shows no number, and the interface reads the status every 2 s until the count ends.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.5 done: coverage, coverage per folder, and the counts come from the rows and totals; job counts come from the indexes alone; the two caches by commit sequence and their locks are gone. The old full count now lives in the tests as the reference. Two older store tests that seed rows by hand count again first, since they had become vacuous.
 - 2026-12-23 — llm:claude-opus-5-6 — Independent review of Wave 3: six findings, all fixed with a test that fails without the fix (D9); the status read no longer counts finished jobs.
+- 2026-12-23 — llm:claude-opus-5-6 — S4.2 done: the semantic lane was limited by one query that read every vector of the index for each file; it starts from the file now (D10).

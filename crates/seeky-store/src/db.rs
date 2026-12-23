@@ -3600,6 +3600,21 @@ pub(crate) fn passages_for_file(conn: &Connection, file_id: i64) -> Result<Vec<F
     Ok(result)
 }
 
+/// The passages of file `?2` that have a text vector in generation `?1`.
+///
+/// `CROSS JOIN` keeps the file's passages first. Without statistics SQLite
+/// starts from the instance instead, and reads every vector of the index.
+pub(crate) const INDEXED_PASSAGES_SQL: &str = "SELECT ve.unit_id
+       FROM passages p
+       CROSS JOIN generation_components gc
+       JOIN index_instances i ON i.id = gc.instance_id
+       JOIN vector_entries ve ON ve.instance_id = gc.instance_id
+                             AND ve.unit_kind = 'passage' AND ve.unit_id = p.id
+      WHERE p.file_id = ?2
+        AND gc.generation_id = ?1
+        AND i.kind = 'vector'
+        AND i.modality = 'text'";
+
 /// The generation's text vector instances, in instance order.
 pub(crate) fn vector_instances(conn: &Connection, generation: i64) -> Result<Vec<i64>> {
     let mut statement = conn
@@ -3754,6 +3769,32 @@ mod tests {
             .expect("reference rows");
         rows.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
         rows
+    }
+
+    // The semantic lane asks this for each file that it takes from the queue. Its
+    // cost must follow the file: from the vectors, it takes a second at 4 million.
+    #[test]
+    fn indexed_passages_are_found_from_the_file() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        crate::schema::create_latest_schema(&mut connection, &crate::BackendDefaults::default())
+            .unwrap();
+        let plan: Vec<String> = connection
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN {}",
+                super::INDEXED_PASSAGES_SQL
+            ))
+            .unwrap()
+            .query_map([1, 1], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan[0].starts_with("SEARCH p USING COVERING INDEX"),
+            "{plan:?}"
+        );
+        assert!(plan[0].contains("(file_id=?)"), "{plan:?}");
+        let vectors = "SEARCH ve USING PRIMARY KEY (instance_id=? AND unit_kind=? AND unit_id=?)";
+        assert!(plan.iter().any(|step| step == vectors), "{plan:?}");
     }
 
     #[test]

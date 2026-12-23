@@ -24,6 +24,10 @@ lines, the oldest released versions move to
 - The index is upgraded to schema v15 at the first start: nothing is indexed again, and an older version cannot open it afterwards. On a large index **Local Files** says "counting" until the files are counted once in the background.
 - For contributors: `ChannelCoverage` and `RootCoverage` have a `counting` field, `Store::root_coverage_at_commit` is gone, and a test that writes files or vectors without the writer must have its status rows counted again (ADR-0097).
 
+### Fixed
+
+- Semantic indexing no longer reads every vector of the index for each file that it takes from the queue; on a large index that took longer than the embedding itself.
+
 ## 0.7.7 - 2026-12-23
 
 ### Changed
