@@ -20,8 +20,10 @@ lines, the oldest released versions move to
 
 ## 0.7.7 - 2026-12-23
 
-Published twice on December 23, 2026. This is the second build, with more fixes; if
-you installed 0.7.7 earlier that day, download and install it again.
+Published twice on December 23, 2026. This is the second build, with more fixes. If
+you installed 0.7.7 earlier that day, download and install it again. A Linux package
+manager may skip the same version: use `sudo apt install --reinstall ./<file>.deb` or
+`sudo dnf reinstall ./<file>.rpm`.
 
 ### Changed
 

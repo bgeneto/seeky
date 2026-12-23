@@ -16,10 +16,10 @@
 - **Work in progress:** none
 - **Verify before continuing:** `gh release view v0.7.7`, and
   `git ls-remote origin refs/tags/v0.7.7`
-- **Notes for the next agent:** the first 0.7.7 was built from `575cd2b2`. If the
-  second build fails while the release is a draft, make the draft public again
-  (`gh release edit v0.7.7 --draft=false`): its first artifacts still work and the
-  links of the site need them.
+- **Notes for the next agent:** the first 0.7.7 was built from `575cd2b2`. Before the
+  release becomes a draft, download its six files and its notes. If the second build
+  fails, go back as **Risks and rollback** says: the links of the site need a public
+  release.
 
 ## Context and goal
 
@@ -108,6 +108,12 @@ No public contract changes in this plan.
 ## Risks and rollback
 
 - **A bundle fails:** the draft stays unpublished; fix, and tag a new commit.
+- **The second build fails** (Wave 3): the publish job replaces the notes and the files
+  of the draft before it checks them, so the draft can hold files of both builds. Put
+  back the saved notes and the six saved files, download them again and check
+  `SHA256SUMS.txt`, and make the release public. Only then move the tag back to
+  `575cd2b2`: that push starts the Release workflow, which refuses to run only when
+  the release is public.
 - **A defect after publication:** the tag and artifacts stay; the fix is a new
   version. The first build of 0.7.7 does not change the database schema, so 0.7.6
   still opens an index that it used. **The second build upgrades the index to schema
