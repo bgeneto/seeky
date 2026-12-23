@@ -495,6 +495,12 @@ fn count_step(inner: &StoreInner, state: &mut WriterState) {
             state.counting.next = None;
             state.totals = Totals::stored(&state.conn).ok().flatten().or(state.totals);
         }
+        Err(error @ StoreError::Corrupt { .. }) => {
+            // The next open looks at every page before it returns.
+            crate::checks::write_damage_marker(&inner.data_dir);
+            state.counting.next = None;
+            tracing::error!(error = %error, "the count found a damaged database");
+        }
         Err(error) => {
             tracing::warn!(
                 target: "seeky::store",
@@ -818,7 +824,8 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
     // (SPEC-0007-R54).
     let mut vacuum_due = false;
 
-    for flight in batch {
+    let mut batch = batch.into_iter();
+    while let Some(flight) = batch.next() {
         let savepoint = state.conn.execute_batch("SAVEPOINT cmd");
         if savepoint.is_err() {
             resolved.push((
@@ -865,6 +872,15 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             }
             Err(error) => {
                 let _ = state.conn.execute_batch("ROLLBACK TO cmd; RELEASE cmd;");
+                if state.conn.is_autocommit() {
+                    // SQLite gave up the whole transaction, as it may after an
+                    // I/O error: the commands before this one are gone, and one
+                    // after it would commit without the totals.
+                    resolved.push((flight, Ok(())));
+                    resolved.extend(batch.map(|flight| (flight, Ok(()))));
+                    fail_batch(inner, state, resolved, &error);
+                    return;
+                }
                 // Low-disk advisory events intentionally accompany an
                 // `InsufficientDisk` refusal; lifecycle state transitions and
                 // outbox/touched rows of a rolled-back savepoint are dropped.
@@ -960,19 +976,25 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
         }
         Err(error) => {
             let _ = state.conn.execute_batch("ROLLBACK");
-            if matches!(error, StoreError::DiskFull) {
-                state.paused = true;
-                inner.paused.store(true, Ordering::SeqCst);
-                inner.emit(&seeky_core::StorageEvent::DiskFull);
-                for (flight, _) in resolved {
-                    let _ = flight.reply.send(Err(StoreError::DiskFull));
-                }
-            } else {
-                for (flight, _) in resolved {
-                    let _ = flight.reply.send(Err(error.clone()));
-                }
-            }
+            fail_batch(inner, state, resolved, &error);
         }
+    }
+}
+
+/// Answer every command of a batch that left nothing behind.
+fn fail_batch(
+    inner: &Arc<StoreInner>,
+    state: &mut WriterState,
+    batch: Vec<(InFlight, Result<()>)>,
+    error: &StoreError,
+) {
+    if matches!(error, StoreError::DiskFull) {
+        state.paused = true;
+        inner.paused.store(true, Ordering::SeqCst);
+        inner.emit(&StorageEvent::DiskFull);
+    }
+    for (flight, _) in batch {
+        let _ = flight.reply.send(Err(error.clone()));
     }
 }
 

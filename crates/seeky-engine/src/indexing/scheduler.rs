@@ -400,7 +400,7 @@ pub(crate) mod coverage_reads {
 /// What the store says about one commit.
 #[derive(Default)]
 struct StoredStatus {
-    counts: [seeky_core::JobCounts; 3],
+    backlog: [seeky_core::JobBacklog; 3],
     queued_since: Option<i64>,
     coverage: Vec<seeky_core::ChannelCoverage>,
 }
@@ -413,7 +413,7 @@ impl Inner {
         #[cfg(test)]
         coverage_reads::note();
         Ok(StoredStatus {
-            counts: snapshot.job_counts()?,
+            backlog: snapshot.job_backlog()?,
             queued_since: snapshot.queued_since_ms()?,
             coverage: snapshot.coverage()?,
         })
@@ -1099,14 +1099,14 @@ impl Scheduler {
     /// extractor, and no index backend.
     pub fn status(&self) -> IndexStatus {
         let StoredStatus {
-            counts,
+            backlog,
             queued_since,
             coverage,
         } = self.inner.stored_status().unwrap_or_default();
         let reconcile = self.inner.reconcile.state();
         IndexStatus {
             governor: self.inner.governor.status(),
-            lanes: self.lanes_from(&counts, &reconcile),
+            lanes: self.lanes_from(&backlog, &reconcile),
             coverage,
             cache: self.inner.metrics.counters(),
             reconcile,
@@ -1117,18 +1117,18 @@ impl Scheduler {
     /// The lanes of [`Self::status`] without the coverage, for callers that only
     /// need backlog and activity.
     pub(crate) fn lanes(&self) -> [LaneStatus; 3] {
-        let counts = self
+        let backlog = self
             .inner
             .store
             .read()
-            .and_then(|snapshot| snapshot.job_counts())
+            .and_then(|snapshot| snapshot.job_backlog())
             .unwrap_or_default();
-        self.lanes_from(&counts, &self.inner.reconcile.state())
+        self.lanes_from(&backlog, &self.inner.reconcile.state())
     }
 
     fn lanes_from(
         &self,
-        counts: &[seeky_core::JobCounts; 3],
+        backlog: &[seeky_core::JobBacklog; 3],
         reconcile: &seeky_core::ReconcileState,
     ) -> [LaneStatus; 3] {
         let mut in_flight = [0_u64; 3];
@@ -1150,9 +1150,9 @@ impl Scheduler {
             })
             .unwrap_or(([0.0; 3], [None; 3]));
         let ready = |index: usize| {
-            counts[index]
+            backlog[index]
                 .pending
-                .saturating_sub(counts[index].in_backoff)
+                .saturating_sub(backlog[index].in_backoff)
         };
         let mut lanes = [
             LaneStatus::idle(Lane::Fast),
@@ -1162,9 +1162,9 @@ impl Scheduler {
         for (index, lane) in Lane::ALL.into_iter().enumerate() {
             lanes[index] = LaneStatus {
                 lane,
-                pending: counts[index].pending,
+                pending: backlog[index].pending,
                 in_flight: in_flight[index],
-                failed: counts[index].failed,
+                failed: backlog[index].failed,
                 throughput_per_s: throughput[index],
                 eta_s: None,
                 paused: None,
@@ -2864,13 +2864,13 @@ fn backoff_ms(config: SchedulerConfig, job: &seeky_core::IndexJob, attempts: u32
 }
 
 fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
-    let counts = inner
+    let backlog = inner
         .store
         .read()
         .ok()
-        .and_then(|snapshot| snapshot.job_counts().ok());
-    let idle = counts.is_none_or(|counts| {
-        let slot = &counts[lane_slot(lane)];
+        .and_then(|snapshot| snapshot.job_backlog().ok());
+    let idle = backlog.is_none_or(|backlog| {
+        let slot = &backlog[lane_slot(lane)];
         slot.pending == 0 && slot.in_backoff == 0
     }) && inner
         .in_flight
@@ -2970,15 +2970,18 @@ fn diagnostics_tick(inner: &Arc<Inner>) {
         return;
     }
     // R10: what the lanes did over the last interval.
-    if let Ok(status) = inner.stored_status() {
+    let stored = inner
+        .store
+        .read()
+        .and_then(|snapshot| Ok((snapshot.job_counts()?, snapshot.coverage()?)));
+    if let Ok((counts, coverage)) = stored {
         let mut in_flight = [0_u64; 3];
         if let Ok(ids) = inner.in_flight.lock() {
             for lane in ids.values() {
                 in_flight[lane_slot(*lane)] += 1;
             }
         }
-        let coverage = status
-            .coverage
+        let coverage = coverage
             .iter()
             .filter(|coverage| coverage.active && coverage.channel == seeky_core::ChannelId::text())
             .try_fold((0, 0), |(embedded, total), coverage| {
@@ -2990,7 +2993,7 @@ fn diagnostics_tick(inner: &Arc<Inner>) {
         let governor = inner.governor.status();
         let input = crate::diagnostics::SummaryInput {
             now_ms,
-            counts: &status.counts,
+            counts: &counts,
             in_flight,
             coverage,
             mode: governor.mode.as_str(),

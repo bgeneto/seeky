@@ -11,8 +11,8 @@ mod common;
 use common::{TestDir, TestResult, raw};
 use seeky_store::{CountingPace, Store, StoreConfig, StoreError, TestHooks, WriteCommand};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 const FILES: usize = 12;
@@ -161,6 +161,22 @@ fn counting(dir: &TestDir) -> bool {
         .unwrap()
 }
 
+/// The status of a store without its rows: no error, and no number that could
+/// be taken for a result.
+fn assert_reads_say_counting(store: &Store) -> TestResult {
+    let coverage = store.read()?.coverage()?;
+    assert_eq!(coverage.len(), 1);
+    assert!(coverage[0].counting);
+    assert_eq!(
+        (coverage[0].files_total, coverage[0].passages_total),
+        (0, 0)
+    );
+    let roots = store.root_coverage()?;
+    assert_eq!(roots.len(), 1);
+    assert!(roots[0].counting && !roots[0].is_complete());
+    Ok(())
+}
+
 /// A command that changes no file.
 fn command(store: &Store) -> Result<(), StoreError> {
     let setting = ("k".to_string(), "v".to_string());
@@ -265,6 +281,7 @@ fn v14_store_is_upgraded_after_the_deferred_page_check() -> TestResult {
     write(&store, &dir, FILES, 3)?;
     command(&store)?;
     assert_eq!(schema_version(&dir), 14, "the pages are not checked yet");
+    assert_reads_say_counting(&store)?;
 
     store.run_deferred_checks(|| {})?;
     command(&store)?;
@@ -272,6 +289,28 @@ fn v14_store_is_upgraded_after_the_deferred_page_check() -> TestResult {
     assert_eq!(schema_version(&dir), 15);
     finish_count(&store, &dir)?;
     assert_rows_match_a_new_count(store, &dir)
+}
+
+// SPEC-0006-R63, SPEC-0013-R19: without a model there is no generation to look
+// up, and at v14 no table to look in.
+#[test]
+fn v14_store_without_a_model_has_a_coverage() -> TestResult {
+    let dir = TestDir::new()?;
+    let store = common::open(&dir)?;
+    common::add_root(&store, &dir.join("corpus"))?;
+    write(&store, &dir, 0, 2)?;
+    store.shutdown()?;
+    downgrade_to_v14(&dir)?;
+    std::fs::remove_file(dir.data_dir().join(".clean-shutdown"))?;
+
+    let store = open_paced(&dir, one_per_command())?;
+    assert_eq!(schema_version(&dir), 14);
+    let roots = store.root_coverage()?;
+    assert_eq!(roots.len(), 1);
+    assert_eq!((roots[0].generation_id, roots[0].counting), (None, false));
+    assert!(!roots[0].is_complete());
+    store.shutdown()?;
+    Ok(())
 }
 
 // SPEC-0006-R63: an upgrade that fails, for example because the disk is full,
@@ -290,6 +329,7 @@ fn failed_upgrade_opens_at_v14_and_is_tried_again() -> TestResult {
     write(&store, &dir, FILES, 3)?;
     assert_eq!(schema_version(&dir), 14);
     assert_eq!(store.read()?.counts()?.documents, FILES as i64 + 1);
+    assert_reads_say_counting(&store)?;
 
     execute_patiently(&dir, "DROP TABLE idx_jobs_backoff;")?;
     command(&store)?;
@@ -311,8 +351,7 @@ fn interrupted_backfill_resumes() -> TestResult {
     for _ in 0..4 {
         command(&store)?;
     }
-    // Dropped without a shutdown: nothing gets the chance to finish the count.
-    drop(store);
+    store.simulate_crash_for_test()?;
     let left = uncounted(&dir);
     assert!((FILES - 6..=FILES - 5).contains(&left), "left: {left}");
 
@@ -511,6 +550,99 @@ fn totals_are_exact_after_dead_rows_are_pruned() -> TestResult {
     store.run_deferred_checks(|| {})?;
     assert_eq!(store.read()?.counts()?.embeddings, FILES as i64);
     assert_rows_match_a_new_count(store, &dir)
+}
+
+// SPEC-0006-R64: SQLite may give up a whole transaction when one command fails.
+// The totals are stored, so a part of such a batch must not reach the disk.
+#[test]
+fn a_lost_transaction_fails_its_whole_batch() -> TestResult {
+    let dir = TestDir::new()?;
+    filled_store(&dir)?.shutdown()?;
+    raw(&dir).execute_batch(
+        "CREATE TRIGGER lose_the_transaction BEFORE INSERT ON files WHEN NEW.title = 'lost'
+         BEGIN SELECT RAISE(ROLLBACK, 'lost'); END;",
+    )?;
+    let armed = Arc::new(AtomicBool::new(true));
+    let (inside, release) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+    let (hook_armed, hook_inside, hook_release) = (armed.clone(), inside.clone(), release.clone());
+    let store = common::open_with(
+        &dir,
+        TestHooks {
+            before_commit: Some(Arc::new(move || {
+                if hook_armed.swap(false, Ordering::SeqCst) {
+                    hook_inside.wait();
+                    hook_release.wait();
+                }
+            })),
+            ..TestHooks::default()
+        },
+    )?;
+    let root = store.read()?.list_roots()?[0].id.clone();
+    let writer = store.writer();
+    let first = writer.submit(WriteCommand::Settings(vec![("k".into(), "v".into())]))?;
+    inside.wait();
+    // They wait together behind the first command, so they become one batch.
+    let batch = ["before", "lost", "after"]
+        .iter()
+        .enumerate()
+        .map(|(index, title)| {
+            let file = common::file_record(&root, &path(&dir, FILES + index), title, "text");
+            writer.submit(WriteCommand::CommitFile {
+                file,
+                passages: common::passages("text"),
+                jobs_done: Vec::new(),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    release.wait();
+    first.wait()?;
+    for pending in batch {
+        assert!(pending.wait().is_err());
+    }
+    assert_eq!(store.read()?.counts()?.documents, FILES as i64);
+
+    write(&store, &dir, FILES + 3, 2)?;
+    assert_eq!(store.read()?.counts()?.documents, FILES as i64 + 1);
+    assert_rows_match_a_new_count(store, &dir)
+}
+
+// SPEC-0006-R61, R65: damage that only the count meets is not kept to the log.
+#[test]
+fn damage_found_by_the_count_is_checked_by_the_next_open() -> TestResult {
+    let dir = TestDir::new()?;
+    let store = filled_store(&dir)?;
+    // Enough passages for index pages that only the last file needs.
+    write(&store, &dir, FILES, 5_000)?;
+    store.shutdown()?;
+    downgrade_to_v14(&dir)?;
+    let page: i64 = raw(&dir).query_row(
+        "SELECT pageno FROM dbstat WHERE name = 'idx_passages_chunking' AND pagetype = 'leaf'
+         ORDER BY path DESC LIMIT 1",
+        [],
+        |row| row.get(0),
+    )?;
+    let database = dir.data_dir().join("seeky.db");
+    let mut bytes = std::fs::read(&database)?;
+    let size = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
+    let start = (usize::try_from(page)? - 1) * size;
+    bytes[start..start + size].fill(0xFF);
+    std::fs::write(&database, &bytes)?;
+    write_stamp(&dir)?;
+
+    let marker = dir.data_dir().join(".database-damaged");
+    let store = open_paced(&dir, one_per_command())?;
+    for _ in 0..FILES + 1 {
+        command(&store)?;
+    }
+    assert!(marker.is_file());
+    assert_reads_say_counting(&store)?;
+    store.shutdown()?;
+
+    let page_checks = Arc::new(AtomicU64::new(0));
+    let error = open_counting_checks(&dir, one_per_command(), &page_checks).expect_err("damage");
+    assert!(matches!(error, StoreError::Corrupt { .. }), "{error:?}");
+    assert_eq!(page_checks.load(Ordering::Relaxed), 1);
+    Ok(())
 }
 
 /// What the rows cost the writer: commits and embeddings per second with the

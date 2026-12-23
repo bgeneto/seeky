@@ -396,6 +396,22 @@ ADR-0097 covers them.
   breakdowns look free. S3.0 adds them, in the shares of a real index of 24,000
   files, and measures 0.7.7 again.
 
+### D9 — What the review of the finished Wave 3 changed (2026-12-23)
+
+A separate session read the whole change and found one regression, one way to
+store a wrong total, one silent failure, and three weak tests.
+
+- **A store at v14 without a model failed every status read**, because the
+  coverage per folder looked in a table that such a store does not have.
+- **A batch whose transaction SQLite gives up now fails as a whole.** It used to
+  go on with the next command. Before Wave 3 the totals were counted again at
+  each start; now that they are stored, the error would have stayed.
+- **Damage that the background count meets leaves the marker of ADR-0096**, so
+  the next open checks every page and reports it. R64 and R65 say both.
+- **A status read counts the backlog only.** Counting the finished jobs too was
+  11 of its 16 ms on the large store, and nothing but the summary of once a
+  minute uses them.
+
 ## Log
 
 - 2026-12-22 — llm:claude-opus-5-6 — diagnosis measured on a synthetic 4.59M-passage store; plan written as draft.
@@ -423,3 +439,4 @@ ADR-0097 covers them.
 - 2026-12-23 — llm:claude-opus-5-6 — Writer microbenchmark (a 35-passage file and one vector, two commits, median of 5): 1.30 ms without the rows, 1.79 ms with them, 1.61 ms after the writer's statement cache grew from 16 to 128. The gate of Wave 3 is the large store, measured in S4.1.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.6 done: `counting` in both coverage payloads; a folder that is being counted says so and shows no number, and the interface reads the status every 2 s until the count ends.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.5 done: coverage, coverage per folder, and the counts come from the rows and totals; job counts come from the indexes alone; the two caches by commit sequence and their locks are gone. The old full count now lives in the tests as the reference. Two older store tests that seed rows by hand count again first, since they had become vacuous.
+- 2026-12-23 — llm:claude-opus-5-6 — Independent review of Wave 3: six findings, all fixed with a test that fails without the fix (D9); the status read no longer counts finished jobs.

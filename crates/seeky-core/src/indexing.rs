@@ -576,6 +576,18 @@ pub struct JobCounts {
     pub failed: u64,
 }
 
+/// What one lane still has to do or could not do: the part of [`JobCounts`]
+/// that a status read needs, without counting finished jobs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct JobBacklog {
+    /// Jobs waiting for the lane, also those in backoff.
+    pub pending: u64,
+    /// Jobs in backoff.
+    pub in_backoff: u64,
+    /// Exhausted retries.
+    pub failed: u64,
+}
+
 /// A cooperative reindex scope (SPEC-0007 §4.2).
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum ReindexScope {

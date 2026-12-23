@@ -789,13 +789,15 @@ impl Store {
                 // The step to v15 follows below, or later on the writer thread.
                 apply_pragmas(&connection)?;
                 schema_state = schema::SchemaState::Current;
-                tracing::info!(
-                    target: "seeky::startup",
-                    step = "store.schema_migrated",
-                    from_version = version,
-                    to_version = version.max(schema::EXTRACT_RECIPE_SCHEMA),
-                    "store migrated in place"
-                );
+                if version < schema::EXTRACT_RECIPE_SCHEMA {
+                    tracing::info!(
+                        target: "seeky::startup",
+                        step = "store.schema_migrated",
+                        from_version = version,
+                        to_version = schema::EXTRACT_RECIPE_SCHEMA,
+                        "store migrated in place"
+                    );
+                }
             }
             schema::SchemaState::Older(version) => {
                 // ADR-0066 decision 1 as amended by the storage plan's D4: no

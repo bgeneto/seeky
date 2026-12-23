@@ -15,8 +15,8 @@ use crate::error::sqlite_to_store_error;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    GenerationId, IndexJob, JobCounts, JobErrorKind, JobId, JobOutcome, JobState, JobTrigger, Lane,
-    NewJob, RelPath, RootId, StoreComponent, band_for_change,
+    GenerationId, IndexJob, JobBacklog, JobCounts, JobErrorKind, JobId, JobOutcome, JobState,
+    JobTrigger, Lane, NewJob, RelPath, RootId, StoreComponent, band_for_change,
 };
 
 fn next_seq_sql() -> &'static str {
@@ -525,8 +525,12 @@ pub(crate) fn ready_semantic_companions(
 }
 
 /// Jobs per lane and state. An index holds every column that this and the next
-/// two read, so a status read touches no job row (SPEC-0006-R64).
+/// three read, so they touch no job row (SPEC-0006-R64).
 pub(crate) const COUNTS_SQL: &str = "SELECT lane, state, COUNT(*) FROM jobs GROUP BY lane, state";
+/// The same without the finished jobs, which are most of a settled index.
+pub(crate) const BACKLOG_SQL: &str = "SELECT lane, state, COUNT(*) FROM jobs
+     WHERE lane IN ('fast', 'semantic', 'visual') AND state IN ('pending', 'failed')
+     GROUP BY lane, state";
 /// Pending jobs per lane that wait for a retry later than `?1`.
 pub(crate) const BACKOFF_SQL: &str = "SELECT lane, COUNT(*) FROM jobs
      WHERE state = 'pending' AND not_before IS NOT NULL AND not_before > ?1 GROUP BY lane";
@@ -534,49 +538,56 @@ pub(crate) const BACKOFF_SQL: &str = "SELECT lane, COUNT(*) FROM jobs
 pub(crate) const QUEUED_SINCE_SQL: &str = "SELECT MIN(enqueued_at) FROM jobs
      WHERE lane IN ('fast', 'semantic', 'visual') AND state = 'pending'";
 
-fn parse_lane(lane: &str) -> Result<Lane> {
-    Lane::parse(lane).ok_or(StoreError::Corrupt {
-        component: StoreComponent::Database,
-    })
+/// Every job of each lane, by state (SPEC-0007-R14).
+pub(crate) fn counts(conn: &Connection) -> Result<[JobCounts; 3]> {
+    counted(conn, COUNTS_SQL)
 }
 
-/// Per-lane job counts (SPEC-0007-R14).
-pub(crate) fn counts(conn: &Connection) -> Result<[JobCounts; 3]> {
+/// What each lane still has to do or could not do (SPEC-0007-R14).
+pub(crate) fn backlog(conn: &Connection) -> Result<[JobBacklog; 3]> {
+    Ok(counted(conn, BACKLOG_SQL)?.map(|counts| JobBacklog {
+        pending: counts.pending,
+        in_backoff: counts.in_backoff,
+        failed: counts.failed,
+    }))
+}
+
+fn counted(conn: &Connection, sql: &str) -> Result<[JobCounts; 3]> {
+    const CORRUPT: StoreError = StoreError::Corrupt {
+        component: StoreComponent::Database,
+    };
     let mut result = [JobCounts::default(); 3];
-    let now = crate::schema::now_ms();
-    let rows: Vec<(String, String, i64)> = conn
-        .prepare_cached(COUNTS_SQL)
+    let states: Vec<(String, String, i64)> = conn
+        .prepare_cached(sql)
         .and_then(|mut statement| {
             statement
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                 .collect()
         })
         .map_err(sqlite_to_store_error)?;
-    for (lane, state, count) in rows {
-        let slot = &mut result[lane_index(parse_lane(&lane)?)];
+    for (lane, state, count) in states {
+        let slot = &mut result[lane_index(Lane::parse(&lane).ok_or(CORRUPT)?)];
         let count = u64::try_from(count).unwrap_or(0);
-        match JobState::parse(&state) {
-            Some(JobState::Pending) => slot.pending = count,
-            Some(JobState::Done) => slot.done = count,
-            Some(JobState::Skipped) => slot.skipped = count,
-            Some(JobState::Failed) => slot.failed = count,
-            None => {
-                return Err(StoreError::Corrupt {
-                    component: StoreComponent::Database,
-                });
-            }
+        match JobState::parse(&state).ok_or(CORRUPT)? {
+            JobState::Pending => slot.pending = count,
+            JobState::Done => slot.done = count,
+            JobState::Skipped => slot.skipped = count,
+            JobState::Failed => slot.failed = count,
         }
     }
     let waiting: Vec<(String, i64)> = conn
         .prepare_cached(BACKOFF_SQL)
         .and_then(|mut statement| {
             statement
-                .query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .query_map([crate::schema::now_ms()], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
                 .collect()
         })
         .map_err(sqlite_to_store_error)?;
     for (lane, count) in waiting {
-        result[lane_index(parse_lane(&lane)?)].in_backoff = u64::try_from(count).unwrap_or(0);
+        let slot = &mut result[lane_index(Lane::parse(&lane).ok_or(CORRUPT)?)];
+        slot.in_backoff = u64::try_from(count).unwrap_or(0);
     }
     Ok(result)
 }

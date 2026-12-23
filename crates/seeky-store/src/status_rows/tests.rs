@@ -637,6 +637,16 @@ impl World {
         if let Some(totals) = Totals::stored(&self.conn).unwrap() {
             assert_eq!(totals, Totals::count(&self.conn).unwrap());
         }
+        let backlog = crate::jobs::backlog(&self.conn).unwrap();
+        let of_all =
+            crate::jobs::counts(&self.conn)
+                .unwrap()
+                .map(|counts| seeky_core::JobBacklog {
+                    pending: counts.pending,
+                    in_backoff: counts.in_backoff,
+                    failed: counts.failed,
+                });
+        assert_eq!(backlog, of_all);
         let counted = live_generations(&self.conn)
             .unwrap()
             .iter()
@@ -888,7 +898,7 @@ fn status_steps(conn: &mut Connection) -> u64 {
         coverage(conn).unwrap();
         root_coverage(conn, &ChannelId::text()).unwrap();
         counts(conn).unwrap();
-        crate::jobs::counts(conn).unwrap();
+        crate::jobs::backlog(conn).unwrap();
         crate::jobs::queued_since(conn).unwrap();
     };
     // Reads the schema and prepares the statements.
@@ -940,6 +950,24 @@ fn status_steps_do_not_grow_with_passages() {
     assert_eq!(steps[0], steps[1]);
 }
 
+// SPEC-0006-R64: SQLite counts a table in one step of its virtual machine, so
+// the test above cannot see `counts` go back to the tables.
+#[test]
+fn counts_come_from_the_stored_totals() {
+    let world = run(code_file_with_a_job());
+    let stored = Totals {
+        files: 11,
+        passages: 12,
+        vectors: 13,
+    };
+    stored.store(&world.conn).unwrap();
+    let counts = counts(&world.conn).unwrap();
+    assert_eq!(
+        (counts.documents, counts.chunks, counts.embeddings),
+        (11, 12, 13)
+    );
+}
+
 // SPEC-0006-R64: a row of `jobs` holds paths and spreads over many pages; the
 // status needs only what the indexes hold.
 #[test]
@@ -955,6 +983,7 @@ fn job_counts_read_no_job_row() {
         .unwrap();
     for sql in [
         crate::jobs::COUNTS_SQL,
+        crate::jobs::BACKLOG_SQL,
         crate::jobs::BACKOFF_SQL,
         crate::jobs::QUEUED_SINCE_SQL,
     ] {

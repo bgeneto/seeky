@@ -36,11 +36,11 @@ pub use extraction::{
 pub use indexing::{
     BAND_BULK, BAND_OCR_BACKFILL, BAND_RECENT, BAND_RECONCILE, BAND_USER_OPEN, BAND_WATCHER,
     BatteryBehavior, CacheCounters, ChannelCoverage, GovernorCeilings, GovernorMode,
-    GovernorStatus, IndexJob, IndexStatus, IndexerEvent, IndexerEventReceiver, JobCounts,
-    JobErrorKind, JobId, JobOutcome, JobState, JobTrigger, Lane, LaneActivity, LaneStatus,
-    ModeChangeReason, NewJob, PartialReasonCount, PauseReason, PowerSource, ProviderIdentity,
-    RECENT_FILE_MS, ReconcileState, ReindexScope, RelPath, SMALL_FILE_BYTES, SkippedReasonCount,
-    aged_priority, band_for_change,
+    GovernorStatus, IndexJob, IndexStatus, IndexerEvent, IndexerEventReceiver, JobBacklog,
+    JobCounts, JobErrorKind, JobId, JobOutcome, JobState, JobTrigger, Lane, LaneActivity,
+    LaneStatus, ModeChangeReason, NewJob, PartialReasonCount, PauseReason, PowerSource,
+    ProviderIdentity, RECENT_FILE_MS, ReconcileState, ReindexScope, RelPath, SMALL_FILE_BYTES,
+    SkippedReasonCount, aged_priority, band_for_change,
 };
 pub use infer::{
     ActiveModelDescriptor, ArtifactFile, AssetKind, CancelToken, ChannelId, ColorSpace,

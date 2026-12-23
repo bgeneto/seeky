@@ -16,8 +16,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-/// Present while the last page check found damage: the next open checks every
-/// page before it returns, whatever its caller asked for.
+/// Present while the last page check, or the count of the files, found damage:
+/// the next open checks every page before it returns, whatever its caller asked
+/// for.
 const DAMAGE_MARKER_FILE: &str = ".database-damaged";
 
 fn damage_marker_path(data_dir: &Path) -> PathBuf {
@@ -32,7 +33,7 @@ pub(crate) fn remove_damage_marker(data_dir: &Path) {
     let _ = std::fs::remove_file(damage_marker_path(data_dir));
 }
 
-fn write_damage_marker(data_dir: &Path) {
+pub(crate) fn write_damage_marker(data_dir: &Path) {
     if let Err(error) = std::fs::write(damage_marker_path(data_dir), b"") {
         tracing::warn!(kind = ?error.kind(), "the damage marker could not be written");
     }

@@ -76,8 +76,17 @@ fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
 /// Give the store the tables and the rules of this build. Its files are then
 /// not counted yet.
 fn prepare(conn: &Connection) -> Result<()> {
-    if crate::schema::read_user_version(conn)? < crate::schema::STATUS_ROWS_SCHEMA {
-        crate::schema::migrate_v14_to_v15(conn)
+    let version = crate::schema::read_user_version(conn)?;
+    if version < crate::schema::STATUS_ROWS_SCHEMA {
+        crate::schema::migrate_v14_to_v15(conn)?;
+        tracing::info!(
+            target: "seeky::startup",
+            step = "store.schema_migrated",
+            from_version = version,
+            to_version = crate::schema::STATUS_ROWS_SCHEMA,
+            "store migrated in place"
+        );
+        Ok(())
     } else if kept(conn)? {
         Ok(())
     } else {
@@ -905,16 +914,22 @@ pub(crate) fn root_coverage(conn: &Connection, channel: &ChannelId) -> Result<Ve
         )
         .optional()
         .map_err(sqlite_to_store_error)?;
-    if let Some(generation) = active
-        && !(kept(conn)? && all_counted(conn, generation)?)
-    {
+    let counted = match active {
+        Some(generation) => kept(conn)? && all_counted(conn, generation)?,
+        // Nothing to look up, and a store at v14 has no table to look in.
+        None => false,
+    };
+    if !counted {
         return conn
             .prepare_cached("SELECT id FROM roots ORDER BY id")
             .and_then(|mut statement| {
                 statement
                     .query_map([], |row| {
                         let root: String = row.get(0)?;
-                        Ok(RootCoverage::counting(root, generation))
+                        Ok(match active {
+                            Some(generation) => RootCoverage::counting(root, generation),
+                            None => RootCoverage::new(root, None, 0, 0),
+                        })
                     })?
                     .collect()
             })

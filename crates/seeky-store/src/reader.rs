@@ -858,6 +858,16 @@ impl ReadSnapshot {
         self.with(crate::jobs::counts)
     }
 
+    /// [`Self::job_counts`] without the finished jobs: what a status read needs,
+    /// at a cost that follows the backlog (SPEC-0007-R14).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn job_backlog(&self) -> Result<[seeky_core::JobBacklog; 3]> {
+        self.with(crate::jobs::backlog)
+    }
+
     /// The oldest pending enqueue instant, when any job waits.
     ///
     /// # Errors
