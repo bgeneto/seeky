@@ -452,15 +452,14 @@ pub(crate) fn commit(
             next_page: None,
         }),
         "partial_ocred" => {
-            let pages_committed: u32 = conn
+            let pages_committed: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM ocr_pages WHERE file_id = ?1",
                     params![commit.file_id],
-                    |row| row.get::<_, i64>(0),
+                    |row| row.get(0),
                 )
-                .ok()
-                .and_then(|count| u32::try_from(count).ok())
-                .unwrap_or(commit.pages_ocred);
+                .map_err(sqlite_to_store_error)?;
+            let pages_committed = u32::try_from(pages_committed).unwrap_or(commit.pages_ocred);
             Some(Coverage {
                 complete: false,
                 chars_indexed: characters,

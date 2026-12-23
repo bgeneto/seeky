@@ -406,8 +406,10 @@ store a wrong total, one silent failure, and three weak tests.
 - **A batch whose transaction SQLite gives up now fails as a whole.** It used to
   go on with the next command. Before Wave 3 the totals were counted again at
   each start; now that they are stored, the error would have stayed.
-- **Damage that the background count meets leaves the marker of ADR-0096**, so
-  the next open checks every page and reports it. R64 and R65 say both.
+- **Damage that the count meets leaves the marker of ADR-0096**, also in the step
+  that the open runs, so the next open checks every page and reports it. ADR-0097
+  decision 6 tries every failed step again after 30 s; for damage, ADR-0096
+  decision 5 governs, because trying again cannot help. R64 and R65 say both.
 - **A status read counts the backlog only.** Counting the finished jobs too was
   11 of its 16 ms on the large store, and nothing but the summary of once a
   minute uses them.

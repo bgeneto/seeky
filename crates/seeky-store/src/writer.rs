@@ -853,10 +853,16 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             &mut cmd_events,
             &mut cmd_delta,
         )
-        .and_then(|()| status_rows::apply(&state.conn, &cmd_delta.status));
+        .and_then(|()| status_rows::apply(&state.conn, &cmd_delta.status))
+        // This fails when the transaction is gone, whatever the command said.
+        .and_then(|()| {
+            state
+                .conn
+                .execute_batch("RELEASE cmd")
+                .map_err(sqlite_to_store_error)
+        });
         match outcome {
             Ok(()) => {
-                let _ = state.conn.execute_batch("RELEASE cmd");
                 if matches!(
                     &flight.command,
                     WriteCommand::RemoveRoot { .. } | WriteCommand::CollectGarbage

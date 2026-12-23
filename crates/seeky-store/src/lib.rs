@@ -931,7 +931,10 @@ impl Store {
             elapsed_ms = step.elapsed().as_millis() as u64,
         );
         match rows {
-            Err(error @ seeky_core::StoreError::Corrupt { .. }) => return Err(error),
+            Err(error @ seeky_core::StoreError::Corrupt { .. }) => {
+                checks::write_damage_marker(&config.data_dir);
+                return Err(error);
+            }
             Err(error) => tracing::warn!(
                 target: "seeky::startup",
                 error = %error,

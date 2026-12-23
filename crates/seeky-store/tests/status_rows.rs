@@ -606,12 +606,12 @@ fn a_lost_transaction_fails_its_whole_batch() -> TestResult {
     assert_rows_match_a_new_count(store, &dir)
 }
 
-// SPEC-0006-R61, R65: damage that only the count meets is not kept to the log.
-#[test]
-fn damage_found_by_the_count_is_checked_by_the_next_open() -> TestResult {
+/// A store of 0.7.7 after a clean stop, with damage in an index page that only
+/// the last file needs.
+fn damaged_v14_store() -> Result<TestDir, Box<dyn std::error::Error>> {
     let dir = TestDir::new()?;
     let store = filled_store(&dir)?;
-    // Enough passages for index pages that only the last file needs.
+    // Enough passages for pages of their own.
     write(&store, &dir, FILES, 5_000)?;
     store.shutdown()?;
     downgrade_to_v14(&dir)?;
@@ -628,21 +628,40 @@ fn damage_found_by_the_count_is_checked_by_the_next_open() -> TestResult {
     bytes[start..start + size].fill(0xFF);
     std::fs::write(&database, &bytes)?;
     write_stamp(&dir)?;
+    Ok(dir)
+}
 
-    let marker = dir.data_dir().join(".database-damaged");
+/// The next open looks at every page before it returns.
+fn assert_damage_is_known(dir: &TestDir) -> TestResult {
+    assert!(dir.data_dir().join(".database-damaged").is_file());
+    let page_checks = Arc::new(AtomicU64::new(0));
+    let error = open_counting_checks(dir, one_per_command(), &page_checks).expect_err("damage");
+    assert!(matches!(error, StoreError::Corrupt { .. }), "{error:?}");
+    assert_eq!(page_checks.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+// SPEC-0006-R61, R65: damage that only the count meets is not kept to the log.
+#[test]
+fn damage_found_by_the_count_is_checked_by_the_next_open() -> TestResult {
+    let dir = damaged_v14_store()?;
     let store = open_paced(&dir, one_per_command())?;
     for _ in 0..FILES + 1 {
         command(&store)?;
     }
-    assert!(marker.is_file());
     assert_reads_say_counting(&store)?;
     store.shutdown()?;
+    assert_damage_is_known(&dir)?;
 
-    let page_checks = Arc::new(AtomicU64::new(0));
-    let error = open_counting_checks(&dir, one_per_command(), &page_checks).expect_err("damage");
+    // The same in the step that the open runs itself.
+    let dir = damaged_v14_store()?;
+    let pace = CountingPace {
+        files: usize::MAX,
+        ..one_per_command()
+    };
+    let error = open_paced(&dir, pace).expect_err("damage");
     assert!(matches!(error, StoreError::Corrupt { .. }), "{error:?}");
-    assert_eq!(page_checks.load(Ordering::Relaxed), 1);
-    Ok(())
+    assert_damage_is_known(&dir)
 }
 
 /// What the rows cost the writer: commits and embeddings per second with the
