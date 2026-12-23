@@ -13,6 +13,7 @@ use crate::provider::{
     session_decision,
 };
 use crate::session::{SearchSession, SessionError, SessionOutcome, SessionRegistry, SessionState};
+use crate::shutdown::{Deadline, close_store, join_within};
 use crate::watcher::{
     RecoveryAction, Transition, WORKER_RESTART_BACKOFF, WatchErrorClass, WatchRecovery, backoff,
     classify,
@@ -1643,7 +1644,94 @@ fn resume_after_page_check(state: &Arc<Inner>) {
     {
         tracing::warn!(error = %error, "OCR candidates were not queued after the page check");
     }
+    finish_root_removals(state);
     start_backfills(state);
+}
+
+/// Passages that one transaction deletes of a folder whose removal an exit
+/// stopped.
+const REMOVAL_STEP_PASSAGES: usize = 4_096;
+
+/// Finish the folder removals that an earlier exit recorded, off the caller's
+/// thread and in small transactions (SPEC-0007-R66).
+fn finish_root_removals(state: &Arc<Inner>) {
+    if !matches!(root_removal_pending(state), Ok(true)) {
+        return;
+    }
+    let weak = Arc::downgrade(state);
+    let _ = std::thread::Builder::new()
+        .name("seeky-root-removals".into())
+        .spawn(move || {
+            // An exit must not wait for this thread to let go of the engine.
+            while let Some(state) = weak.upgrade() {
+                if state.scheduler.is_stopping() {
+                    return;
+                }
+                match finish_one_step(&state) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        // A folder inside the removed one has files that the
+                        // removed one held until now.
+                        state
+                            .scheduler
+                            .start_reconcile(crate::indexing::ReconcileScope::All);
+                        update_health(&state, |_| {});
+                        return;
+                    }
+                    Err(EngineError::Storage(seeky_store::Error::WriterClosed)) => return,
+                    Err(error) => {
+                        tracing::warn!(error = %error, "a folder removal was not finished; the next start tries again");
+                        return;
+                    }
+                }
+            }
+        });
+}
+
+fn root_removal_pending(state: &Inner) -> Result<bool> {
+    Ok(state.store.read()?.root_removal_pending()?)
+}
+
+/// Returns whether more is left to delete.
+fn finish_one_step(state: &Inner) -> Result<bool> {
+    state
+        .store
+        .writer()
+        .submit(WriteCommand::FinishRootRemovals {
+            max_passages: REMOVAL_STEP_PASSAGES,
+        })?
+        .wait()?;
+    root_removal_pending(state)
+}
+
+/// Queue what the files of a folder that is added again still miss: their jobs
+/// went with its removal (SPEC-0007-R66).
+fn resume_added_root(state: &Arc<Inner>) {
+    let state = Arc::clone(state);
+    // Off the caller's thread: it looks at every file of the index.
+    let _ = std::thread::Builder::new()
+        .name("seeky-resume-folder".into())
+        .spawn(move || {
+            // The end of the page check does the same for all folders.
+            if !state.scheduler.is_stopping() && !state.store.page_check_pending() {
+                queue_missing_work(&state);
+            }
+        });
+}
+
+fn queue_missing_work(state: &Arc<Inner>) {
+    // A model that is loading prepares its own generation; one of the two does
+    // it at a time.
+    let _loading = state.engine_load.lock();
+    if let Err(error) = crate::generations::resume_build(&state.store) {
+        tracing::warn!(error = %error, "missing vectors were not queued for the added folder");
+    }
+    if state.ocr.active_identity().is_some()
+        && let Err(error) = reenqueue_ocr_candidates(state)
+    {
+        tracing::warn!(error = %error, "OCR candidates were not queued for the added folder");
+    }
+    state.control.wake();
 }
 
 /// Run the one-time backfills off the caller's thread.
@@ -3192,6 +3280,7 @@ impl Engine {
                 .start_reconcile(crate::indexing::ReconcileScope::All);
         }
         if !unchecked {
+            finish_root_removals(&engine.inner);
             start_backfills(&engine.inner);
         }
         let store_checks = {
@@ -5037,6 +5126,9 @@ impl Engine {
                 .get_root_by_path(path)?
                 .ok_or_else(|| EngineError::NotFound("folder not found".into()))?
         };
+        if root.documents > 0 {
+            resume_added_root(&self.inner);
+        }
 
         if root.watch_enabled
             && let Err(failure) = self.inner.watcher.start(&root)
@@ -6435,19 +6527,27 @@ impl Engine {
     }
 
     pub fn shutdown(self) -> Result<()> {
+        self.shutdown_with_budget(Duration::from_millis(
+            SchedulerConfig::default().shutdown_budget_ms,
+        ));
+        Ok(())
+    }
+
+    /// Every step shares one deadline, and none keeps the next from running
+    /// (SPEC-0007-R67).
+    fn shutdown_with_budget(&self, budget: Duration) {
         // SPEC-0002-R48: cancel every session, deliver no update afterwards,
         // and wait for the session workers within the scheduler's shutdown
         // budget. A worker still inside a model call at the deadline is
-        // recorded as `ShutdownTimeout` and abandoned; the v1 watcher/worker
-        // join below is unchanged.
-        let budget = Duration::from_millis(SchedulerConfig::default().shutdown_budget_ms);
+        // recorded as `ShutdownTimeout` and abandoned.
+        let deadline = Deadline::after(budget);
         let mut steps = crate::diagnostics::ShutdownSteps::start();
         self.inner.store.cancel_deferred_checks();
         let sessions = self.inner.sessions.begin_shutdown();
         if !self
             .inner
             .sessions
-            .wait_for_workers(Instant::now() + budget)
+            .wait_for_workers(Instant::now() + deadline.step())
         {
             for state in &sessions {
                 state.shutdown_timed_out();
@@ -6458,61 +6558,52 @@ impl Engine {
         self.inner.sessions.flush_search_summary();
         clear_refined_handoff(&self.inner);
         steps.done("sessions");
-        // Stop the filesystem watcher and join `watch_worker` before shutting
-        // down the scheduler and SQLite store so no watcher callback can touch
-        // a closed store or submit jobs after teardown begins.
+        // Stop the filesystem watcher and `watch_worker` before the scheduler
+        // and the store, so that no watcher callback submits jobs after teardown
+        // begins.
         self.inner
             .watcher
             .shutting_down
             .store(true, Ordering::SeqCst);
-        self.inner.watcher.stop_all();
+        // A folder on a drive that does not answer can hold the watchers.
+        let state = Arc::clone(&self.inner);
+        if let Ok(stopping) = std::thread::Builder::new()
+            .name("seeky-watch-stop".into())
+            .spawn(move || state.watcher.stop_all())
+        {
+            join_within(stopping, deadline.step(), || {});
+        }
         let _ = self.inner.watcher.tx.send(WatchMessage::Shutdown);
-        let worker = self
-            .inner
-            .watch_worker
-            .lock()
-            .map_err(|_| internal!("watch worker lock poisoned"))?
-            .take();
-        if let Some(worker) = worker {
-            worker
-                .join()
-                .map_err(|_| internal!("watcher worker panicked"))?;
+        if let Some(worker) = taken(&self.inner.watch_worker) {
+            join_within(worker, deadline.step(), || {});
         }
         steps.done("watcher");
-        // SPEC-0007-R38: cancel the lanes within the budget, then drain the
+        // SPEC-0007-R38: cancel the lanes within the budget, then close the
         // writer; unfinished jobs stay pending and replay next session.
-        self.inner.preview.shutdown();
-        let _ = self.inner.control.shutdown(budget);
+        self.inner.preview.shutdown(deadline.step());
+        let _ = self.inner.control.shutdown(deadline.step());
         steps.done("lanes");
         // The cancelled checks end at once; a rebuild ends after its batch.
-        let checks = self
-            .inner
-            .store_checks
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take());
-        if let Some(checks) = checks {
-            let deadline = Instant::now() + budget;
-            while !checks.is_finished() && Instant::now() < deadline {
-                // An interrupt between two statements of a check is lost.
+        if let Some(checks) = taken(&self.inner.store_checks) {
+            // An interrupt between two statements of a check is lost.
+            join_within(checks, deadline.step(), || {
                 self.inner.store.cancel_deferred_checks();
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            if checks.is_finished() {
-                let _ = checks.join();
-            }
+            });
         }
         steps.done("store_checks");
-        let store = self.inner.store.clone();
-        let _ = store.shutdown();
-        steps.done("store");
-        // Release the instance lock LAST, after watcher, scheduler, and store
-        // have all shut down, so a reopening process never races teardown.
-        if let Ok(mut slot) = self.lock.lock() {
-            let _ = slot.take();
+        // Last, after watcher, scheduler, and store: the instance lock.
+        let lock = close_store(self.inner.store.clone(), deadline, taken(&self.lock));
+        if let Some(lock) = lock {
+            std::mem::forget(lock);
         }
-        Ok(())
+        steps.done("store");
     }
+}
+
+fn taken<T>(slot: &Mutex<Option<T>>) -> Option<T> {
+    slot.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
 }
 
 /// One session's immutable job; everything the worker needs, and no lock.
@@ -8282,6 +8373,9 @@ fn attach_benchmark_context(
     };
     report.routing = routing;
 }
+
+#[cfg(test)]
+mod exit_tests;
 
 #[cfg(test)]
 mod tests {

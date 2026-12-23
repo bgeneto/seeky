@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** S2.3, one deadline for `Engine::shutdown`, recorded removals
-  finished after an open (ADR-0099, SPEC-0007-R66, R67).
+- **Next:** S3.1, the report with before and after figures on the same index
+  copy, the changelog, and the full §5 suite.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store -p seeky-engine`
 - **Notes for the next agent:** the branch starts from
@@ -186,7 +186,7 @@ removal and the search latency.
 
 - [x] S2.1 Record, hide, cancel, and finish a folder removal in steps
 - [x] S2.2 `Store::shutdown_within`: stop the batch, keep the user's writes
-- [ ] S2.3 One deadline for `Engine::shutdown`; finish recorded removals after open
+- [x] S2.3 One deadline for `Engine::shutdown`; finish recorded removals after open
 
 **Acceptance:** with a statement that never ends in flight, shutdown returns; what
 was committed is there, a setting submitted before the exit is there, and a
@@ -209,6 +209,7 @@ folder removal that was stopped is finished by the next start.
 `history_rebuild_is_owed_until_it_is_done`,
 `shutdown_returns_when_the_writer_does_not_end`; engine
 `engine_shutdown_has_one_deadline`,
+`failed_step_does_not_end_the_exit`,
 `shutdown_does_not_block_on_a_full_intake`,
 `stopped_folder_removal_is_finished_after_reopen`,
 `folder_inside_a_recorded_removal_is_indexed`,
@@ -232,7 +233,8 @@ maintainer asked for a new build of 0.7.7 once everything is green.
   (new), `root_removal.rs` (new), `ocr.rs`, `db.rs`, `jobs.rs`, `reader.rs`,
   `status_rows.rs`, `lib.rs`, `checks.rs`, `history.rs`; `Cargo.toml` (feature `hooks` of `rusqlite`, already used by its
   tests; no new dependency); `tests/shutdown.rs` (new).
-- `crates/seeky-engine/src/`: `engine.rs`, `preview.rs`,
+- `crates/seeky-engine/src/`: `engine.rs`, `engine/exit_tests.rs` (new),
+  `shutdown.rs` (new), `preview.rs`,
   `indexing/scheduler.rs`, `indexing/reconcile.rs`.
 - Docs: ADR-0098, ADR-0099, SPEC-0002, SPEC-0006, SPEC-0007, the indexes,
   `CHANGELOG.md`, the report.
@@ -338,3 +340,9 @@ None.
   open; the writer now rolls back there too. The rebuild that removes deleted
   searches is owed in `store_meta` until it is done. `cargo test` of the store
   (433) and the engine (781) pass.
+- 2026-12-23 — llm:claude-opus-5-6 — S2.3: all steps of `Engine::shutdown` share
+  one deadline, and the store gets what is left of it, at least 500 ms. A folder
+  on a drive that does not answer could still hold the exit through the lock of
+  the watchers; stopping them is under the deadline too. Recorded removals are
+  finished after an open, and a folder that is added again gets its missing
+  vectors. `cargo test -p seeky-engine` passes (788).

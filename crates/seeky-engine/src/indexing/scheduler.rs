@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 
 /// Every lane, for the pauses that concern the store as a whole.
 const ALL_LANES: [Lane; 3] = [Lane::Fast, Lane::Semantic, Lane::Visual];
+/// Changes that wait for the ingest thread before a watcher has to wait.
+const INTAKE_CAPACITY: usize = 1024;
 
 /// How long a speed test waits for in-flight indexing windows to yield before
 /// it runs anyway and records that it was contended (SPEC-0012-R60).
@@ -465,7 +467,7 @@ impl Scheduler {
         memory: Arc<dyn crate::indexing::MemoryGauge>,
         reconcile: Arc<super::ReconcileCoordinator>,
     ) -> Scheduler {
-        let (intake, receiver) = std::sync::mpsc::sync_channel(1024);
+        let (intake, receiver) = std::sync::mpsc::sync_channel(INTAKE_CAPACITY);
         let image_ocr = Arc::new(AtomicBool::new(false));
         control.share_class_switches(Arc::clone(&code_indexing), Arc::clone(&image_ocr));
         let inner = Arc::new(Inner {
@@ -1234,8 +1236,9 @@ impl Scheduler {
 
     /// Stop the lanes within `budget` (SPEC-0007-R38, §5.7).
     pub fn shutdown(&self, budget: Duration) -> ShutdownReport {
-        let _ = self.inner.intake.send(Intake::Stop);
         self.inner.control.stop();
+        // A full queue wakes the ingest thread too, which then sees the stop.
+        let _ = self.inner.intake.try_send(Intake::Stop);
         self.inner.reconcile.cancel();
         self.inner.reconcile.drop_owed_run();
         let abandoned = u64::try_from(
@@ -1266,7 +1269,8 @@ impl Scheduler {
                 let _ = thread.join();
             }
         }
-        let _ = self.inner.reconcile.wait_for_idle(budget);
+        let left = deadline.saturating_duration_since(Instant::now());
+        let _ = self.inner.reconcile.wait_for_idle(left);
         ShutdownReport {
             completed,
             abandoned,
@@ -2471,9 +2475,14 @@ fn merge_tick(inner: &Arc<Inner>) {
                 pages: inner.config.merge_pages_per_step,
             })
             .and_then(seeky_store::Pending::wait);
-        if let Err(error) = step {
-            tracing::warn!(error = %error, "the full-text index could not be merged");
-            return;
+        match step {
+            Ok(_) => {}
+            // An exit; the next session goes on with the merge.
+            Err(seeky_store::Error::WriterClosed) => return,
+            Err(error) => {
+                tracing::warn!(error = %error, "the full-text index could not be merged");
+                return;
+            }
         }
         if !inner.store.lexical_merge_due()
             || started.elapsed() >= Duration::from_millis(inner.config.merge_tick_ms)
@@ -4004,6 +4013,70 @@ mod tests {
             wait_until(|| harness.scheduler.status().lanes[0].in_flight == 0),
             "the lane records the outcome"
         );
+        let _ = harness.store.clone().shutdown();
+        Ok(())
+    }
+
+    // SPEC-0007-R67: the exit does not wait for room in a queue that the ingest
+    // thread no longer empties.
+    #[test]
+    fn shutdown_does_not_block_on_a_full_intake() -> Result<(), Box<dyn std::error::Error>> {
+        let (parked_sender, parked) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let armed = Arc::new(AtomicBool::new(false));
+        let (hook, released) = (Arc::clone(&armed), Mutex::new(released));
+        let dir = TestDir::new("full-intake")?;
+        let data = dir.join("data");
+        let store = Store::open_with(
+            StoreConfig::new(data.clone()),
+            Arc::new(VolumeDiskSpace::new(data)),
+            seeky_store::TestHooks {
+                before_commit: Some(Arc::new(move || {
+                    if hook.swap(false, Ordering::SeqCst) {
+                        let _ = parked_sender.send(());
+                        let _ = released.lock().map(|released| released.recv());
+                    }
+                })),
+                ..Default::default()
+            },
+        )?;
+        let harness = Harness::over(
+            dir,
+            store,
+            SchedulerConfig::default(),
+            Vec::new(),
+            Reply::Done,
+            None,
+            true,
+        )?;
+        let removed = || FileChangeEvent {
+            root_id: harness.root.clone(),
+            rel_path: RelPath("committed.txt".into()),
+            kind: ChangeKind::Removed,
+            file_key: None,
+            observed_at_ms: 1,
+        };
+        assert!(wait_until(
+            || harness.scheduler.status().lanes[0].in_flight == 0
+        ));
+        armed.store(true, Ordering::SeqCst);
+        harness.scheduler.submit(removed());
+        parked.recv()?;
+        for _ in 0..INTAKE_CAPACITY {
+            harness.scheduler.submit(removed());
+        }
+
+        let (done, ended) = std::sync::mpsc::channel();
+        let scheduler = Scheduler {
+            inner: Arc::clone(&harness.scheduler.inner),
+        };
+        std::thread::spawn(move || {
+            let _ = done.send(scheduler.shutdown(Duration::from_millis(50)).completed);
+        });
+
+        let completed = ended.recv_timeout(Duration::from_secs(60));
+        drop(release);
+        assert!(!completed?, "the ingest thread was left behind");
         let _ = harness.store.clone().shutdown();
         Ok(())
     }
