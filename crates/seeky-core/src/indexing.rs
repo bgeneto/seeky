@@ -873,6 +873,9 @@ pub enum PauseReason {
     ProviderUnavailable,
     /// The generation is not ready to be filled.
     GenerationNotReady,
+    /// The store's pages are being checked after an unclean stop
+    /// (SPEC-0007-R64).
+    Verifying,
 }
 
 /// What a lane's in-flight job is doing now (SPEC-0007-R49).

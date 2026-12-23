@@ -12,7 +12,7 @@
 //! `docs/benchmarks/results/2026-11-29-reconcile/`.
 
 use super::governor::Governor;
-use super::{Clock, EventBus, FileKey, IndexerError};
+use super::{Clock, EventBus, FileKey, IndexerError, Pages};
 use seeky_core::{
     BAND_RECONCILE, FileId, FileSignature, GenerationId, GovernorMode, IndexerEvent, JobErrorKind,
     JobTrigger, Lane, NewJob, ReconcileFile, ReconcileReport, ReconcileState, RelPath, Root,
@@ -121,6 +121,9 @@ struct QueueState {
 struct RunState {
     running: bool,
     deferred: bool,
+    /// The store's pages are unchecked: a run over every root is owed
+    /// (SPEC-0007-R64).
+    held: bool,
     /// A request made while a run was active (SPEC-0007-R63).
     queued: Option<ReconcileScope>,
     /// Whether a `spawn` thread owns the run and will take `queued`.
@@ -343,11 +346,49 @@ impl ReconcileCoordinator {
     /// queued request, and run by the same thread right after the active run
     /// (SPEC-0007-R63): a rescan or a degraded-watcher reconcile must not be
     /// dropped because another walk happened to be running.
+    ///
+    /// While the store's pages are unchecked nothing starts: a run over every
+    /// root follows the check (SPEC-0007-R64).
     pub(crate) fn spawn(self: &Arc<Self>, scope: ReconcileScope) {
+        self.start(scope, false);
+    }
+
+    /// Hold every run back until the store's pages are checked. A caller that
+    /// waits for the startup run waits for the check as well.
+    pub(crate) fn hold_for_page_check(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.held = true;
+        }
+    }
+
+    /// The pages are sound: run over every root.
+    pub(crate) fn page_check_passed(self: &Arc<Self>) {
+        self.start(ReconcileScope::All, true);
+    }
+
+    /// The pages are damaged, or the engine stops first: no run follows the
+    /// check, so nobody waits for one.
+    pub(crate) fn drop_owed_run(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.held = false;
+        }
+        self.done.notify_all();
+    }
+
+    fn start(self: &Arc<Self>, scope: ReconcileScope, check_passed: bool) {
         let scope = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
+            if check_passed {
+                state.held = false;
+                self.done.notify_all();
+            } else if state.held {
+                return;
+            }
+            if self.governor.control().pages() == Pages::Damaged {
+                return;
+            }
             if state.running {
                 state.queued = Some(merge_scope(state.queued.take(), scope));
                 return;
@@ -407,6 +448,10 @@ impl ReconcileCoordinator {
     /// It waits for any active run and then walks, so tests and the v1
     /// `MissingOnly` scope observe a completed run.
     pub(crate) fn run_blocking(&self, scope: &ReconcileScope) -> ReconcileReport {
+        self.governor.control().wait_for_page_check(None);
+        if !self.governor.control().pages_sound() {
+            return ReconcileReport::default();
+        }
         let _guard = self.lock_run();
         if self.governor.status().mode == GovernorMode::Paused {
             if let Ok(mut state) = self.state.lock() {
@@ -422,7 +467,7 @@ impl ReconcileCoordinator {
     pub(crate) fn wait_for_idle(&self, timeout: Duration) -> Option<ReconcileReport> {
         let deadline = Instant::now() + timeout;
         let mut state = self.state.lock().ok()?;
-        while state.running {
+        while state.running || state.held {
             let now = Instant::now();
             if now >= deadline {
                 break;

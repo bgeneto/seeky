@@ -94,6 +94,11 @@ impl ClassChanges {
     }
 
     fn request(&self, class: FileClass) {
+        // The reconcile that follows the page check applies the saved value
+        // (SPEC-0007-R64).
+        if !self.shared.scheduler.pages_sound() {
+            return;
+        }
         let mut queue = locked(&self.shared.queue);
         if queue.stopping {
             return;

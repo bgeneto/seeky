@@ -9,6 +9,8 @@ import { describe, test } from "node:test";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import {
+  governorView,
+  indexIssueView,
   statusBarView,
   type StatusBarInput,
   type StatusBarView,
@@ -652,6 +654,67 @@ describe("status bar (SPEC-0014-R101)", () => {
 });
 
 // SPEC-0014-R36 v0.30, ADR-0092: live updates and indexing are told apart.
+// SPEC-0014-R127: with a long queue the bar names what happens now, not the
+// embedding that cannot run.
+test("verifying_pause_is_named", () => {
+  const status = sampleIndexStatus({
+    lanes: idleLanes().map((entry) => ({
+      ...entry,
+      pending: 65_000,
+      paused: "verifying" as const,
+    })),
+  });
+  const bar = statusBarView(barInput({ status }));
+  assert.equal(bar.state, "verifying");
+  assert.equal(barText(bar), "Checking the index · search works meanwhile");
+  assert.equal(
+    barText(bar, "pt"),
+    "Verificando o índice · a busca funciona enquanto isso",
+  );
+
+  const semantic = governorView(status).lanes.find(
+    (view) => view.lane === "semantic",
+  );
+  assert.equal(semantic?.pausedKey, "folders.pause.verifying");
+
+  // The user's own pause still wins.
+  const paused = sampleGovernor({ mode: "paused" });
+  assert.equal(
+    statusBarView(barInput({ status: { ...status, governor: paused } })).state,
+    "paused",
+  );
+});
+
+// SPEC-0014-R127: a damaged index says so, over every queued job and every
+// other indexing issue.
+test("database_damage_has_its_own_copy", () => {
+  const health: IndexHealth = {
+    ...CLEAN,
+    issues: [
+      sampleHealthIssue({ kind: "index_failed" }),
+      sampleHealthIssue({ kind: "database_damaged" }),
+    ],
+  };
+  const issue = indexIssueView(health);
+  assert.equal(issue?.kind, "database_damaged");
+  assert.ok(issue);
+  assert.match(
+    i18n("en").t(issue.bodyKey),
+    /damaged.*indexing has stopped.*files are not affected.*Check the disk/,
+  );
+  assert.match(
+    i18n("pt").t(issue.bodyKey),
+    /danificado.*indexação parou.*arquivos não foram afetados.*Verifique se o disco/,
+  );
+
+  const status = sampleIndexStatus({
+    lanes: idleLanes({ pending: 65_000, paused: "writes_paused" }),
+  });
+  const bar = statusBarView(barInput({ status, health }));
+  assert.equal(bar.state, "issue");
+  assert.equal(bar.dot, "issue");
+});
+
 test("status_bar_distinguishes_watcher_and_index_issues", () => {
   const watcher = (
     kind: "partial" | "unavailable" | "resource_limit" | "internal",

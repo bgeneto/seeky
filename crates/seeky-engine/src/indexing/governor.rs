@@ -122,10 +122,13 @@ impl PauseReasonSet {
     }
 
     fn primary(&self) -> Option<PauseReason> {
-        // Deterministic priority: user > disk > memory > battery > anything else.
+        // Deterministic priority: user > disk > a stop or check of the store >
+        // memory > battery > anything else.
         for candidate in [
             PauseReason::UserPaused,
             PauseReason::DiskFull,
+            PauseReason::WritesPaused,
+            PauseReason::Verifying,
             PauseReason::MemoryPressure,
             PauseReason::BatteryPolicy,
         ] {
@@ -238,6 +241,11 @@ impl Governor {
             .read()
             .map(|state| state.status.clone())
             .unwrap_or_default()
+    }
+
+    /// The control surface shared with the lanes.
+    pub(crate) fn control(&self) -> &Control {
+        &self.control
     }
 
     /// The constraint set the lanes and `seeky-infer` receive (SPEC-0007-R2/R3).

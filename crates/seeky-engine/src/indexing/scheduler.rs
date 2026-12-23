@@ -12,6 +12,7 @@ use super::{
     ChangeKind, Clock, Control, EventBus, FileChangeEvent, IndexMetrics, IndexerError, JobKey,
     LaneExecutor,
 };
+use crate::indexing::Pages;
 use crate::indexing::governor::Governor;
 use crate::indexing::rate::{RateMeter, eta_seconds};
 use seeky_core::{
@@ -25,6 +26,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Every lane, for the pauses that concern the store as a whole.
+const ALL_LANES: [Lane; 3] = [Lane::Fast, Lane::Semantic, Lane::Visual];
 
 /// How long a speed test waits for in-flight indexing windows to yield before
 /// it runs anyway and records that it was contended (SPEC-0012-R60).
@@ -595,6 +599,10 @@ impl Scheduler {
         active: Option<(&str, &str, u32)>,
         supports_path: impl Fn(&str) -> bool,
     ) -> Result<usize, IndexerError> {
+        if !self.pages_sound() {
+            // Asked again when the page check passed (SPEC-0007-R64).
+            return Ok(0);
+        }
         let snapshot = self.inner.store.read()?;
         let Some(generation) = snapshot
             .text()
@@ -643,6 +651,10 @@ impl Scheduler {
     /// existing enqueue path with `JobTrigger::CapabilityReady`, which resets
     /// their attempts. Returns the number of jobs re-armed.
     pub(crate) fn reenqueue_model_failures(&self) -> Result<usize, IndexerError> {
+        if !self.pages_sound() {
+            // Asked again when the page check passed (SPEC-0007-R64).
+            return Ok(0);
+        }
         let failed = self.inner.store.read()?.semantic_jobs_failed_for_model()?;
         if failed.is_empty() {
             return Ok(0);
@@ -709,13 +721,21 @@ impl Scheduler {
     ///
     /// It performs the pure ingress classification and hands the event to the
     /// ingest thread, so a full queue is the only thing it blocks on (R20).
+    /// While the store's pages are unchecked it drops the change: the reconcile
+    /// that follows the check finds it (R64).
     pub fn submit(&self, change: FileChangeEvent) {
+        if !self.pages_sound() {
+            return;
+        }
         self.inner.control.wake();
         let _ = self.inner.intake.send(Intake::Change(change));
     }
 
     /// Submit one cross-root move paired by the watcher (SPEC-0007-R52).
     pub(crate) fn submit_move(&self, change: CrossRootMove) {
+        if !self.pages_sound() {
+            return;
+        }
         self.inner.control.wake();
         let _ = self.inner.intake.send(Intake::Move(change));
     }
@@ -725,6 +745,51 @@ impl Scheduler {
         for change in changes {
             self.submit(change.clone());
         }
+    }
+
+    /// Whether the engine may start a write of its own (SPEC-0007-R64).
+    pub(crate) fn pages_sound(&self) -> bool {
+        self.inner.control.pages_sound()
+    }
+
+    /// Hold the lanes and every write the engine starts by itself until the
+    /// store's pages are checked (SPEC-0007-R64). Called before the threads start.
+    pub(crate) fn hold_for_page_check(&self) {
+        self.inner.control.set_pages(Pages::Unchecked);
+        self.inner.reconcile.hold_for_page_check();
+        for lane in ALL_LANES {
+            self.inner
+                .governor
+                .add_lane_pause_and_emit(lane, seeky_core::PauseReason::Verifying);
+        }
+    }
+
+    /// The pages are sound: the lanes start, and every root is reconciled.
+    pub(crate) fn page_check_passed(&self) {
+        self.inner.control.set_pages(Pages::Sound);
+        for lane in ALL_LANES {
+            self.inner
+                .governor
+                .clear_lane_pause_and_emit(lane, seeky_core::PauseReason::Verifying);
+        }
+        self.wake();
+        self.inner.reconcile.page_check_passed();
+    }
+
+    /// The pages are damaged: nothing is indexed in this run, and a caller that
+    /// waits for its files gets an answer.
+    pub(crate) fn stop_for_damage(&self) {
+        self.inner.control.set_pages(Pages::Damaged);
+        for lane in ALL_LANES {
+            self.inner
+                .governor
+                .add_lane_pause_and_emit(lane, seeky_core::PauseReason::WritesPaused);
+            self.inner
+                .governor
+                .clear_lane_pause_and_emit(lane, seeky_core::PauseReason::Verifying);
+        }
+        self.inner.reconcile.drop_owed_run();
+        self.cancel(&ReindexScope::All);
     }
 
     /// Run the embedding-cache sweep to completion now, with the configured
@@ -824,7 +889,8 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `InvalidScope` when the scope names no known root, and typed store errors.
+    /// `InvalidScope` when the scope names no known root, and typed store errors;
+    /// `Corrupt { Database }` once the page check found damage (R64).
     pub fn reindex(&self, scope: ReindexScope) -> Result<super::JobHandle, IndexerError> {
         let (tracker, receiver) = ScopeTracker::new(scope.clone());
         // A new scope revives the jobs it selects (SPEC-0007-R12).
@@ -837,6 +903,15 @@ impl Scheduler {
             // (SPEC-0007-R12).
             trackers.retain(|existing| !existing.is_cancelled());
             trackers.push(tracker.clone());
+        }
+        // Looked at after the registration, so damage found meanwhile either
+        // cancels this scope or is seen here.
+        if self.inner.control.pages() == Pages::Damaged {
+            tracker.cancel();
+            return Err(seeky_store::StoreError::Corrupt {
+                component: seeky_core::StoreComponent::Database,
+            }
+            .into());
         }
         // One discovery pass at a time: a v1 `index_path` racing the startup
         // walk waits instead of walking the same root twice (SPEC-0007-R27).
@@ -1160,6 +1235,7 @@ impl Scheduler {
         let _ = self.inner.intake.send(Intake::Stop);
         self.inner.control.stop();
         self.inner.reconcile.cancel();
+        self.inner.reconcile.drop_owed_run();
         let abandoned = u64::try_from(
             self.inner
                 .in_flight

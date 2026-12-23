@@ -21,6 +21,7 @@ lines, the oldest released versions move to
 ### Changed
 
 - Opening Seeky, loading the model, and reading the engine status no longer scan the whole index, so their cost stops growing with the number of passages.
+- After a crash or a forced stop, Seeky opens and searches at once and checks the index in the background; indexing waits for the check, and the status bar says so. A damaged index is reported in **Local Files**.
 - Opening the index no longer reads every cached embedding to look for stale ones.
 - For contributors: a caller of the store can defer its integrity checks and run them after the open (`StoreConfig::defer_checks`, ADR-0096); a damaged full-text or vector index found that way is rebuilt by itself.
 - **Index source code** and **Index text in images (OCR)** answer as soon as the choice is saved; the files are queued or removed in the background, and the last choice wins.

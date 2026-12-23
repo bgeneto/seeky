@@ -319,6 +319,7 @@
   "folders.pause.modelUnavailable": "paused: model not ready",
   "folders.pause.providerUnavailable": "paused: no provider",
   "folders.pause.generationNotReady": "paused: waiting for the index generation",
+  "folders.pause.verifying": "paused: checking the index after an unexpected stop; search works meanwhile",
   "folders.pause.unknown": "paused",
   "folders.health.action.diagnostics": "View index details",
   "folders.health.title": "Index health",
@@ -389,6 +390,7 @@
   "folders.health.indexIssue.failed": "The last indexing run failed. Use Reindex to try again.",
   "folders.health.indexIssue.completedWithErrors": "The last indexing run finished with errors. View index details to see which files.",
   "folders.health.indexIssue.storeFailed": "Some changes could not be saved to the index. Seeky retries them; use Reindex if this persists.",
+  "folders.health.indexIssue.databaseDamaged": "The search index is damaged, so indexing has stopped. Your files are not affected, and search may keep working until you close Seeky. Check the disk for errors before you restart: Seeky does not open a damaged index.",
   "folders.supported.title": "Supported formats",
   "folders.supported.pdf.label": "PDF / EPUB",
   "folders.supported.pdf": "PDF text, scanned PDF pages (OCR), and e-book chapters",
@@ -428,6 +430,7 @@
     "other": "Scanning folders · {scanned} checked"
   },
   "status.scanningFoldersNoCount": "Scanning folders",
+  "status.verifyingIndex": "Checking the index · search works meanwhile",
   "status.indexingFiles": {
     "one": "Indexing files · {pending} remaining",
     "other": "Indexing files · {pending} remaining"
@@ -726,6 +729,7 @@
   "settings.diagnostics.issueKind.indexFailed": "Indexing run failed",
   "settings.diagnostics.issueKind.indexCompletedWithErrors": "Indexing run had errors",
   "settings.diagnostics.issueKind.storeFailed": "Index write failed",
+  "settings.diagnostics.issueKind.databaseDamaged": "Index database damaged",
   "settings.diagnostics.issueKind.unknown": "Other issue",
   "settings.diagnostics.issueAllFolders": "All folders",
   "settings.diagnostics.issueOccurrences": {

@@ -398,6 +398,8 @@ struct Inner {
     db_path: PathBuf,
     events: Arc<dyn EngineEvents>,
     watch_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Runs the store checks that the open deferred (ADR-0096).
+    store_checks: Mutex<Option<std::thread::JoinHandle<()>>>,
     test_lexical: bool,
 
     scheduler: Arc<Scheduler>,
@@ -970,6 +972,14 @@ fn session_config_for(policy: ProviderPolicy) -> SessionConfig {
 /// transcribe (SPEC-0009-R14).
 fn install_ocr_engine(state: &Arc<Inner>, engine: Arc<dyn seeky_core::OcrEngine>) -> Result<usize> {
     state.ocr.install(engine);
+    let count = reenqueue_ocr_candidates(state)?;
+    state.control.wake();
+    Ok(count)
+}
+
+/// Queue the files whose OCR text the active OCR engine can improve
+/// (SPEC-0009-R14).
+fn reenqueue_ocr_candidates(state: &Arc<Inner>) -> Result<usize> {
     let identity = state.ocr.active_identity();
     let active = identity.as_ref().map(|identity| {
         (
@@ -978,14 +988,12 @@ fn install_ocr_engine(state: &Arc<Inner>, engine: Arc<dyn seeky_core::OcrEngine>
             identity.preprocessing_version,
         )
     });
-    let count = state
+    state
         .scheduler
         .reenqueue_ocr_candidates(active, |rel_path| {
             state.ocr.supports_path(Path::new(rel_path))
         })
-        .map_err(|error| EngineError::Internal(indexer_error_label(&error)))?;
-    state.control.wake();
-    Ok(count)
+        .map_err(|error| EngineError::Internal(indexer_error_label(&error)))
 }
 
 /// Load the installed CPU OCR pack and install it (ADR-0049, SPEC-0009-R14,
@@ -1541,6 +1549,80 @@ fn rebuild_after_measurement<T>(
     report
 }
 
+/// Make the loaded model's text generation the one the lanes fill.
+///
+/// A restart with a `building` generation resumes it rather than starting over,
+/// and fills only what is still missing (SPEC-0006-R38).
+fn prepare_text_generation(
+    state: &Inner,
+    descriptor: &seeky_core::ActiveModelDescriptor,
+) -> Result<()> {
+    ensure_semantic_generation(&state.store, descriptor, analyzer_policy(state))?;
+    crate::generations::resume_build(&state.store)?;
+    Ok(())
+}
+
+/// Do what the open left out while the store's pages were unchecked
+/// (SPEC-0007-R64): start the lanes and the reconcile, resume the build, queue
+/// what a model or an OCR engine loaded meanwhile can work on, and run the
+/// one-time backfills.
+fn resume_after_page_check(state: &Arc<Inner>) {
+    state.scheduler.page_check_passed();
+    let loaded = state.engine.lock().ok().and_then(|slot| slot.clone());
+    let prepared = match loaded {
+        Some(embedder) => prepare_text_generation(state, embedder.descriptor()),
+        None => crate::generations::resume_build(&state.store).map(|_| ()),
+    };
+    if let Err(error) = prepared {
+        tracing::warn!(error = %error, "semantic build resume failed after the page check");
+    }
+    let _ = state.scheduler.reenqueue_model_failures();
+    if state.ocr.active_identity().is_some()
+        && let Err(error) = reenqueue_ocr_candidates(state)
+    {
+        tracing::warn!(error = %error, "OCR candidates were not queued after the page check");
+    }
+    start_backfills(state);
+}
+
+/// Run the one-time backfills off the caller's thread.
+fn start_backfills(state: &Inner) {
+    // ADR-0081 / D1: one-shot background backfill of `files.doc_context` for
+    // existing OCR-transcribed documents (without re-OCR), and ADR-0087 / D1:
+    // one-shot background backfill of legacy text-class files containing
+    // `U+FFFD` replacement characters, preserving the R5 cold-start budget.
+    let store = state.store.clone();
+    let scheduler = state.scheduler.clone();
+    let _ = std::thread::Builder::new()
+        .name("seeky-startup-backfill".into())
+        .spawn(move || {
+            Engine::run_ocr_doc_context_backfill(&store);
+            let _ = scheduler.reenqueue_encoding_candidates();
+            // ADR-0090: one-shot re-enqueue of files skipped as `Empty` under
+            // the old short-document floor (SPEC-0008-R35).
+            let _ = scheduler.reenqueue_short_document_candidates();
+        });
+}
+
+/// The page check found damage: indexing ends for this run and health says why
+/// (SPEC-0007-R64, ADR-0096 decision 5).
+fn stop_for_damage(state: &Inner) {
+    state.scheduler.stop_for_damage();
+    update_health(state, |health| {
+        crate::health::raise(
+            &mut health.issues,
+            crate::health::IssueInput {
+                domain: seeky_core::HealthIssueDomain::Indexing,
+                kind: seeky_core::HealthIssueKind::DatabaseDamaged,
+                root_id: None,
+                root_path: None,
+                now_unix_s: seeky_core::now_secs(),
+                retry_at_unix_s: None,
+            },
+        );
+    });
+}
+
 fn text_model_dir(state: &Inner) -> Result<PathBuf> {
     state
         .model_dir
@@ -1631,10 +1713,11 @@ fn ensure_engine(state: &Inner) -> Result<()> {
             *slot = Some(embedder);
         }
         crate::diagnostics::model_loaded(&descriptor);
-        ensure_semantic_generation(&state.store, &descriptor, analyzer_policy(state))?;
-        // A restart with a `building` generation resumes it rather than starting
-        // over, and fills only what is still missing (SPEC-0006-R38).
-        crate::generations::resume_build(&state.store)?;
+        // The embedder is in its slot, so the end of a pending page check sees it
+        // there and does this instead (SPEC-0007-R64).
+        if state.scheduler.pages_sound() {
+            prepare_text_generation(state, &descriptor)?;
+        }
         // Only now can a dense query be answered, so only now does the capability
         // flip to `Ready` (one event; SPEC-0013-R18).
         report_semantic_parity(state, backend, true);
@@ -2593,10 +2676,15 @@ impl Engine {
         let instance_lock =
             InstanceLock::acquire(&config.data_dir).map_err(|error| map_lock_error(&error))?;
         let step = Instant::now();
+        // ADR-0096: the checks that read the whole index run after the open.
         let store = Store::open(
-            StoreConfig::new(config.data_dir.clone()),
+            StoreConfig {
+                defer_checks: true,
+                ..StoreConfig::new(config.data_dir.clone())
+            },
             Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
         )?;
+        let unchecked = store.page_check_pending();
         tracing::info!(
             target: "seeky::startup",
             step = "engine.store_open",
@@ -2624,8 +2712,10 @@ impl Engine {
         // A test-injected embedder and its semantic generation are in place
         // before the lanes start, so no pending job is claimed against an empty
         // slot (which would defer it with `ModelUnavailable`).
-        let resume_on_ingest = injected_embedder.is_none();
-        if let Some(embedder) = &injected_embedder {
+        let resume_on_ingest = injected_embedder.is_none() && !unchecked;
+        if let Some(embedder) = &injected_embedder
+            && !unchecked
+        {
             ensure_semantic_generation(&store, embedder.descriptor(), analyzer_policy)?;
             crate::generations::resume_build(&store)?;
         }
@@ -2692,6 +2782,7 @@ impl Engine {
             Arc::new(Mutex::new(injected_embedder));
         let events_bus = Arc::new(EventBus::default());
         let control_channel = Control::new();
+        let store_checks_control = control_channel.clone();
         // One clock for the whole open: the indexing stages read it, and so does
         // the query analyzer's `now` (WP-4.2; SPEC-0010-R18). A test replaces it
         // with a `FakeClock`, which both paths then honor.
@@ -2897,6 +2988,9 @@ impl Engine {
             reconcile,
         ));
         scheduler.set_image_ocr(image_ocr);
+        if unchecked {
+            scheduler.hold_for_page_check();
+        }
         let control = IndexControl::new(scheduler.clone(), governor, store.clone());
         let startup_webgpu_adapter = store
             .read()?
@@ -2927,6 +3021,7 @@ impl Engine {
             db_path: config.db_path,
             events,
             watch_worker: Mutex::new(None),
+            store_checks: Mutex::new(None),
             test_lexical,
             scheduler,
             control,
@@ -3038,29 +3133,38 @@ impl Engine {
         update_health(&engine.inner, |_| {});
         // SPEC-0007-R27: reconcile the filesystem against the committed
         // signatures on every open; the walk runs off the caller's thread so
-        // `Engine::open` stays cheap. A paused governor defers it to resume.
+        // `Engine::open` stays cheap. A paused governor defers it to resume, and
+        // unchecked pages defer it to the end of their check.
         if has_roots {
             engine
                 .inner
                 .scheduler
                 .start_reconcile(crate::indexing::ReconcileScope::All);
         }
-        // ADR-0081 / D1: one-shot background backfill of `files.doc_context`
-        // for existing OCR-transcribed documents (without re-OCR), and
-        // ADR-0087 / D1: one-shot background backfill of legacy text-class
-        // files containing `U+FFFD` replacement characters, preserving the R5
-        // cold-start budget.
-        let backfill_store = engine.inner.store.clone();
-        let backfill_scheduler = engine.inner.scheduler.clone();
-        let _ = std::thread::Builder::new()
-            .name("seeky-startup-backfill".into())
-            .spawn(move || {
-                Self::run_ocr_doc_context_backfill(&backfill_store);
-                let _ = backfill_scheduler.reenqueue_encoding_candidates();
-                // ADR-0090: one-shot re-enqueue of files skipped as `Empty`
-                // under the old short-document floor (SPEC-0008-R35).
-                let _ = backfill_scheduler.reenqueue_short_document_candidates();
-            });
+        if !unchecked {
+            start_backfills(&engine.inner);
+        }
+        let store_checks = {
+            let sound = Arc::downgrade(&engine.inner);
+            let damaged = sound.clone();
+            crate::store_checks::spawn(
+                engine.inner.store.clone(),
+                store_checks_control,
+                move || {
+                    if unchecked && let Some(state) = sound.upgrade() {
+                        resume_after_page_check(&state);
+                    }
+                },
+                move || {
+                    if let Some(state) = damaged.upgrade() {
+                        stop_for_damage(&state);
+                    }
+                },
+            )?
+        };
+        if let Ok(mut slot) = engine.inner.store_checks.lock() {
+            *slot = Some(store_checks);
+        }
         tracing::info!(
             target: "seeky::startup",
             step = "engine.open_total",
@@ -6285,6 +6389,15 @@ impl Engine {
         Ok(preview)
     }
 
+    /// Whether the checks that the open deferred have ended.
+    #[cfg(test)]
+    pub(crate) fn store_checks_ended(&self) -> bool {
+        let checks = self.inner.store_checks.lock().expect("checks");
+        checks
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
+    }
+
     pub fn shutdown(self) -> Result<()> {
         // SPEC-0002-R48: cancel every session, deliver no update afterwards,
         // and wait for the session workers within the scheduler's shutdown
@@ -6292,6 +6405,7 @@ impl Engine {
         // recorded as `ShutdownTimeout` and abandoned; the v1 watcher/worker
         // join below is unchanged.
         let budget = Duration::from_millis(SchedulerConfig::default().shutdown_budget_ms);
+        self.inner.store.cancel_deferred_checks();
         let sessions = self.inner.sessions.begin_shutdown();
         if !self
             .inner
@@ -6330,6 +6444,22 @@ impl Engine {
         // writer; unfinished jobs stay pending and replay next session.
         self.inner.preview.shutdown();
         let _ = self.inner.control.shutdown(budget);
+        // The cancelled checks end at once; a rebuild ends after its batch.
+        let checks = self
+            .inner
+            .store_checks
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(checks) = checks {
+            let deadline = Instant::now() + budget;
+            while !checks.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if checks.is_finished() {
+                let _ = checks.join();
+            }
+        }
         let store = self.inner.store.clone();
         let _ = store.shutdown();
         // Release the instance lock LAST, after watcher, scheduler, and store

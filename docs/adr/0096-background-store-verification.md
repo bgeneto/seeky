@@ -63,9 +63,11 @@ Two defects weigh on the decision:
    stay stopped, health carries the typed issue `database_damaged` until the
    application closes, and a marker file makes the next open check every page
    before it returns, which then reports `Corrupt` as today. The checks repair,
-   move, or delete nothing (R18). User commands are still accepted. Any other
-   error, for example a lack of memory, says nothing about the pages: there is no
-   marker, the lanes stay paused, and the engine checks again a minute later.
+   move, or delete nothing (R18). User commands are still accepted, except that a
+   request to index is refused with `Corrupt { Database }` instead of waiting for
+   lanes that will not run. Any other error, for example a lack of memory, says
+   nothing about the pages: there is no marker, the lanes stay paused, and the
+   engine checks again a minute later.
 6. **A damaged FTS5 instance or vector instance is repaired by itself.** It is
    marked `invalid`, so only its retriever is unavailable, and it is rebuilt
    from the passages or from the embedding cache. An instance that an earlier
