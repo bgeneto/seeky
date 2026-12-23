@@ -6454,6 +6454,7 @@ impl Engine {
         // recorded as `ShutdownTimeout` and abandoned; the v1 watcher/worker
         // join below is unchanged.
         let budget = Duration::from_millis(SchedulerConfig::default().shutdown_budget_ms);
+        let mut steps = crate::diagnostics::ShutdownSteps::start();
         self.inner.store.cancel_deferred_checks();
         let sessions = self.inner.sessions.begin_shutdown();
         if !self
@@ -6469,6 +6470,7 @@ impl Engine {
         // SPEC-0017-R11: the searches of the last window, before the lanes stop.
         self.inner.sessions.flush_search_summary();
         clear_refined_handoff(&self.inner);
+        steps.done("sessions");
         // Stop the filesystem watcher and join `watch_worker` before shutting
         // down the scheduler and SQLite store so no watcher callback can touch
         // a closed store or submit jobs after teardown begins.
@@ -6489,10 +6491,12 @@ impl Engine {
                 .join()
                 .map_err(|_| internal!("watcher worker panicked"))?;
         }
+        steps.done("watcher");
         // SPEC-0007-R38: cancel the lanes within the budget, then drain the
         // writer; unfinished jobs stay pending and replay next session.
         self.inner.preview.shutdown();
         let _ = self.inner.control.shutdown(budget);
+        steps.done("lanes");
         // The cancelled checks end at once; a rebuild ends after its batch.
         let checks = self
             .inner
@@ -6511,8 +6515,10 @@ impl Engine {
                 let _ = checks.join();
             }
         }
+        steps.done("store_checks");
         let store = self.inner.store.clone();
         let _ = store.shutdown();
+        steps.done("store");
         // Release the instance lock LAST, after watcher, scheduler, and store
         // have all shut down, so a reopening process never races teardown.
         if let Ok(mut slot) = self.lock.lock() {
@@ -9360,6 +9366,38 @@ mod tests {
                 "engine.start_background_work",
             ]
         );
+    }
+
+    #[test]
+    fn shutdown_logs_how_long_each_step_took() {
+        // SPEC-0007 §5.9: a slow exit names the step that waited.
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let dir = std::env::temp_dir().join(format!("seeky-shutdown-steps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+
+        let events = crate::diagnostics::capture::capture(|| engine.shutdown().unwrap());
+
+        let steps = crate::diagnostics::capture::named(&events, "index.shutdown");
+        assert_eq!(
+            steps
+                .iter()
+                .map(|step| step.get("step").unwrap())
+                .collect::<Vec<_>>(),
+            ["sessions", "watcher", "lanes", "store_checks", "store"]
+        );
+        for step in steps {
+            assert!(step.get("elapsed_ms").unwrap().parse::<u64>().is_ok());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
