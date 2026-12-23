@@ -176,7 +176,7 @@ as one patch release. Wave 3 removes the remaining cost.
 - [x] S1.2 `Engine::open` and `ensure_engine` read the governor through `control.mode()`; the first health value computes no coverage (E)
 - [ ] S1.3 The indexing controller publishes each of the three results as it arrives; the folder list tells "loading" from "empty" and shows folders before their coverage, en and pt (G)
 - [x] S1.4 The two class switches answer after persisting; one background worker applies the change, the last value wins, and removal uses the store's own rows in batches instead of a disk walk (H)
-- [ ] S1.5 The settings lock covers only the persist and publish step of each command; Pause never waits for another setting (I)
+- [ ] S1.5 One settings lock per group of settings that share state, instead of one for all; Pause never waits for another setting (I, D3)
 - [ ] S1.6 Switches show a pending state at once and restore the confirmed value on failure (J)
 - [ ] S1.7 Commands that probe hardware or wait on an engine lock leave the UI thread
 
@@ -290,6 +290,15 @@ The setting itself is the record. A sweep that a shutdown interrupts is finished
 by the reconcile that every open runs: it compares the roots with the persisted
 switches. A test proves it, so no persisted format changes. The same work
 extended the lane gate to images, which 0.7.6 applied to source code only.
+
+### D3 — One settings lock per group, not a shorter single lock (2026-12-23)
+
+S1.5 planned one lock that covers only the persist and publish step. The replies
+of the model settings report the state that was applied, so shortening the lock
+would let two of them interleave while a model loads. Instead, each group of
+settings that shares state keeps its own lock: mode, file classes, models, GPU
+device, preferences. Two writes of one group still run in order, and Pause waits
+for nothing but another Pause.
 
 ## Log
 

@@ -25,6 +25,7 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- **Pause** and **Resume** answer at once while another setting is loading a model, and reading the hardware details no longer freezes the window.
 - An image waiting in the queue is no longer processed after **Index text in images (OCR)** is turned off.
 
 ## 0.7.6 - 2026-12-11
