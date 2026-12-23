@@ -1,6 +1,6 @@
 # Release 0.7.7
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-23
 - **Updated:** 2026-12-23
@@ -11,15 +11,14 @@
 
 ## Current state
 
-- **Next:** S2.2. Merge the pull request that has S2.1, wait for green CI at the
-  merge commit, then publish 0.7.7 again from it.
+- **Next:** none. All waves are complete; the plan is `done`.
 - **Work in progress:** none
-- **Verify before continuing:** `gh release view v0.7.7`, and
-  `git ls-remote origin refs/tags/v0.7.7`
-- **Notes for the next agent:** the first 0.7.7 was built from `575cd2b2`. Before the
-  release becomes a draft, download its six files and its notes. If the second build
-  fails, go back as **Risks and rollback** says: the links of the site need a public
-  release.
+- **Verify before continuing:** `gh release view v0.7.7` shows the five installers
+  and `SHA256SUMS.txt`; the live page <https://bgeneto.github.io/seeky/> shows
+  `v0.7.7`.
+- **Notes for the next agent:** `v0.7.7` points at `01e14342`, the second build (D1);
+  the site bot commit `b83de179` follows it on `main`. Do not move the tag again: a
+  correction is a new version (SPEC-0015-R31).
 
 ## Context and goal
 
@@ -82,9 +81,9 @@ site-release test suite.
 
 - [x] S2.1 Move the `Unreleased` entries into the 0.7.7 section and say there that
   0.7.7 was published twice
-- [ ] S2.2 Turn the public release back into a draft, move `v0.7.7` to the merge
+- [x] S2.2 Turn the public release back into a draft, move `v0.7.7` to the merge
   commit, and follow the Release workflow to publication
-- [ ] S2.3 Verify that the tag, the five artifacts, `SHA256SUMS.txt`, and the live site
+- [x] S2.3 Verify that the tag, the five artifacts, `SHA256SUMS.txt`, and the live site
   belong to that commit, and record the evidence
 
 **Acceptance:** `v0.7.7` points at a commit on `main` that has
@@ -158,6 +157,32 @@ None.
 
 Not checked: installing and starting the published packages on a clean machine.
 
+### Second build
+
+| Item | Value |
+|---|---|
+| Tag / commit | `v0.7.7` / `01e14342745536f25c3b3181641aa15b7b158dfd`, one commit after the merge of PR #225 (`4f672f84`) |
+| CI at the release commit | run [51442903338](https://github.com/bgeneto/seeky/actions/runs/51442903338), success |
+| Release workflow | run [51446250404](https://github.com/bgeneto/seeky/actions/runs/51446250404), success |
+| Published | 2026-12-23T22:04:12Z, not a draft; a draft since about 21:49Z |
+| Windows NSIS | `Seeky_0.7.7_x64-setup.exe`, 11,256,713 bytes |
+| Windows MSI | `Seeky_0.7.7_x64_en-US.msi`, 15,728,640 bytes |
+| Linux AppImage | `Seeky_0.7.7_amd64.AppImage`, 93,870,584 bytes |
+| Linux deb | `Seeky_0.7.7_amd64.deb`, 16,319,934 bytes |
+| Linux rpm | `Seeky-0.7.7-1.x86_64.rpm`, 16,325,115 bytes |
+| Checksums | all five installers downloaded again: they match `SHA256SUMS.txt`, and none is a file of the first build |
+| Content | the program in each of the five has the key `root_removal:` of ADR-0099; in the first build none has it |
+| Site workflow | run [51448922148](https://github.com/bgeneto/seeky/actions/runs/51448922148), success |
+| Site | commit `b83de179`; the live page names 0.7.7 only, and its seven release links answer with the new files |
+
+CI at the merge commit (run
+[51439581485](https://github.com/bgeneto/seeky/actions/runs/51439581485)) failed on
+Windows in one test, `filename_substring_mode_keeps_the_as_built_order`. The random
+name of its temporary directory had matched the search. `01e14342` corrects the test,
+so the release was built from there.
+
+Not checked: installing the second build, on a clean machine or over the first one.
+
 ## Log
 
 - 2026-12-23 — llm:claude-opus-5-6 — plan written; S1.1 and S1.2 done: version
@@ -168,3 +193,6 @@ Not checked: installing and starting the published packages on a clean machine.
   0.7.7. Plan done.
 - 2026-12-23 — llm:claude-opus-5-6 — reopened by direction of the maintainer to publish
   0.7.7 again with the fixes made since (D1). S2.1 done.
+- 2026-12-23 — llm:claude-opus-5-6 — S2.2 and S2.3 done: PR #225 merged, a flaky
+  test corrected at `01e14342`, CI green there, tag moved, five new installers
+  published and verified, live site updated. Plan done.
