@@ -23,9 +23,15 @@ lines, the oldest released versions move to
 - Reading the indexing status no longer reads the whole index, also while Seeky indexes, so a large index answers as a small one does.
 - The index is upgraded to schema v15 at the first start: nothing is indexed again, and an older version cannot open it afterwards. On a large index **Local Files** says "counting" until the files are counted once in the background.
 - For contributors: `ChannelCoverage` and `RootCoverage` have a `counting` field, `Store::root_coverage_at_commit` is gone, and a test that writes files or vectors without the writer must have its status rows counted again (ADR-0097).
+- Turning **Index text in images (OCR)** off now asks for confirmation, as
+  **Index source code** does, because it removes those entries (`SPEC-0014-R99`).
 
 ### Fixed
 
+- **Exit** in the tray takes the window and the icon away at once, and Seeky
+  closes in the background. The tray icon used to freeze until it had closed.
+- Removing a large deleted file no longer blocks the index for many seconds:
+  the cost per passage grew with the file, and Exit had to wait for it.
 - Semantic indexing no longer reads every vector of the index for each batch, which took over a second on a very large index.
 
 ## 0.7.7 - 2026-12-23

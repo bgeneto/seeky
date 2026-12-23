@@ -7,6 +7,8 @@
 
 use anyhow::Context;
 use seeky_engine::{Engine, GovernorMode};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
@@ -115,8 +117,81 @@ fn restore_and_focus(window: &impl RestoreWindow) {
     window.set_focus();
 }
 
-/// Show, unminimize, and focus the main window.
+/// The app's one way out, shared by the tray's Exit and the event loop's exit.
+#[derive(Clone, Default)]
+pub(crate) struct AppExit {
+    leaving: Arc<AtomicBool>,
+    closed: Arc<Mutex<bool>>,
+}
+
+impl AppExit {
+    /// Whether the user already chose Exit.
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.leaving.load(Ordering::SeqCst)
+    }
+
+    /// Run `close` unless it ran before. A second caller waits for the first,
+    /// so the process never ends in the middle of a shutdown.
+    pub(crate) fn close_once(&self, close: impl FnOnce()) {
+        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*closed {
+            close();
+            *closed = true;
+        }
+    }
+
+    /// Take the app off the screen now, then `close` it and `leave` on another
+    /// thread. The caller is the thread that serves the window and the tray, and
+    /// closing waits for the write in progress, which can take seconds.
+    fn start(
+        &self,
+        hide: impl FnOnce(),
+        close: impl FnOnce() + Send + 'static,
+        leave: impl FnOnce() + Send + 'static,
+    ) {
+        if self.leaving.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        hide();
+        let exit = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            exit.close_once(close);
+            leave();
+        });
+    }
+}
+
+/// Close the engine, then let the queued log lines reach the file
+/// (SPEC-0017 §5).
+pub(crate) fn close_engine(app: &AppHandle) {
+    if let Some(engine) = app.try_state::<Engine>() {
+        let _ = engine.inner().clone().shutdown();
+    }
+    crate::logging::flush(std::time::Duration::from_secs(2));
+}
+
+fn exit_from_tray(app: &AppHandle) {
+    let (closing, leaving) = (app.clone(), app.clone());
+    app.state::<AppExit>().start(
+        || {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.hide();
+            }
+            if let Some(tray) = app.tray_by_id(TRAY_ID) {
+                let _ = tray.set_visible(false);
+            }
+        },
+        move || close_engine(&closing),
+        move || leaving.exit(0),
+    );
+}
+
+/// Show, unminimize, and focus the main window, unless the app is on its way
+/// out: the shortcut and a second launch still reach a closing app.
 pub(crate) fn show_and_focus_main(app: &AppHandle) {
+    if app.state::<AppExit>().is_leaving() {
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         restore_and_focus(&window);
     }
@@ -234,14 +309,7 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
                         });
                     }
                 }
-                Some(TrayAction::Exit) => {
-                    if let Some(engine) = app.try_state::<Engine>() {
-                        let _ = engine.inner().clone().shutdown();
-                        // SPEC-0017 §5: queued log lines reach the file.
-                        crate::logging::flush(std::time::Duration::from_secs(2));
-                    }
-                    app.exit(0);
-                }
+                Some(TrayAction::Exit) => exit_from_tray(app),
                 None => {}
             },
         )
@@ -290,6 +358,52 @@ mod tests {
         assert_ne!(en.pause, pt.pause);
         assert_ne!(en.resume, pt.resume);
         assert_ne!(en.exit, pt.exit);
+    }
+
+    #[test]
+    fn exit_leaves_the_screen_at_once_and_closes_on_another_thread() {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        use std::time::Duration;
+
+        let exit = AppExit::default();
+        let (events, seen) = channel();
+        let (finish_closing, closing) = channel::<()>();
+        let (hidden, closed, left) = (events.clone(), events.clone(), events.clone());
+
+        // `close` cannot end before this thread says so: if `start` ran it here,
+        // the test would never get past this call.
+        exit.start(
+            move || hidden.send("hidden").unwrap(),
+            move || {
+                closing.recv().unwrap();
+                closed.send("closed").unwrap();
+            },
+            move || left.send("left").unwrap(),
+        );
+        assert!(exit.is_leaving());
+        assert_eq!(seen.recv().unwrap(), "hidden");
+        assert_eq!(seen.try_recv().ok(), None, "it is still closing");
+
+        // A second Exit does nothing.
+        let again = events.clone();
+        exit.start(
+            move || again.send("hidden again").unwrap(),
+            || panic!("closed twice"),
+            || panic!("left twice"),
+        );
+
+        finish_closing.send(()).unwrap();
+        assert_eq!(seen.recv().unwrap(), "closed");
+        assert_eq!(seen.recv().unwrap(), "left");
+
+        // The event loop's own exit finds the engine closed.
+        exit.close_once(|| panic!("closed twice"));
+        drop(events);
+        assert_eq!(
+            seen.recv_timeout(Duration::from_secs(5)),
+            Err(RecvTimeoutError::Disconnected),
+            "nothing else happened"
+        );
     }
 
     #[test]

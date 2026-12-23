@@ -14,7 +14,7 @@
 use crate::Result;
 use crate::db;
 use crate::error::sqlite_to_store_error;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 /// Whether any vector entry of an instance in `space_key` carries `embed_key`.
 /// A seek per vector instance of the space through
@@ -78,24 +78,29 @@ pub(crate) fn record(conn: &Connection, space_key: &str, embed_key: &[u8]) -> Re
     Ok(())
 }
 
-/// Record a release reported by one instance, resolving its space in SQL.
+/// Record a release reported by one instance, in that instance's space.
 ///
 /// An instance without a space (none today) has no cache rows to release.
+///
+/// This runs once per removed unit, so it reads the space first: `INSERT …
+/// SELECT` would open a statement journal, and SQLite walks the savepoint's
+/// whole journal to close one. That cost grows with the file being removed.
 pub(crate) fn record_for_instance(
     conn: &Connection,
     instance_id: i64,
     embed_key: &[u8],
 ) -> Result<()> {
-    conn.prepare_cached(
-        "INSERT INTO embedding_cache_orphans(space_key, embed_key, orphaned_at)
-         SELECT space_key, ?2, ?3 FROM index_instances
-         WHERE id = ?1 AND space_key IS NOT NULL
-         ON CONFLICT(space_key, embed_key) DO UPDATE SET orphaned_at = excluded.orphaned_at",
-    )
-    .map_err(sqlite_to_store_error)?
-    .execute(params![instance_id, embed_key, db::now_secs()])
-    .map_err(sqlite_to_store_error)?;
-    Ok(())
+    let space_key: Option<String> = conn
+        .prepare_cached("SELECT space_key FROM index_instances WHERE id = ?1")
+        .map_err(sqlite_to_store_error)?
+        .query_row(params![instance_id], |row| row.get(0))
+        .optional()
+        .map_err(sqlite_to_store_error)?
+        .flatten();
+    match space_key {
+        Some(space_key) => record(conn, &space_key, embed_key),
+        None => Ok(()),
+    }
 }
 
 /// What one sweep batch did.

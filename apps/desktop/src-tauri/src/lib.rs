@@ -931,6 +931,7 @@ pub fn run() {
             .plugin(shortcut::plugin());
     }
     let app = builder
+        .manage(tray::AppExit::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
@@ -1073,24 +1074,14 @@ pub fn run() {
         .expect("error while building the tauri application");
     // SPEC-0002-R55 and ADR-0095: a normal process exit checkpoints the store
     // and writes the clean-shutdown stamp, so the next launch skips
-    // quick_check. The flag makes the tray Exit and the event-loop Exit share
-    // one shutdown.
-    let mut shut_down = false;
-    app.run(move |app, event| {
-        if shut_down {
-            return;
-        }
+    // quick_check. The tray's Exit and the event loop's share one shutdown.
+    app.run(|app, event| {
         if matches!(
             event,
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
         ) {
-            shut_down = true;
-            if let Some(engine) = app.try_state::<Engine>() {
-                let engine = engine.inner().clone();
-                let _ = engine.shutdown();
-            }
-            // SPEC-0017 §5: queued log lines reach the file.
-            logging::flush(std::time::Duration::from_secs(2));
+            app.state::<tray::AppExit>()
+                .close_once(|| tray::close_engine(app));
         }
     });
 }

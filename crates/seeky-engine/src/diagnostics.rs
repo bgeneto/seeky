@@ -12,6 +12,7 @@ use seeky_core::{
     ProviderBenchmarkReport, ProviderEvent, StorageEvent,
 };
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 /// The stable token of an engine error's kind, for logs (never its text).
 pub(crate) fn error_kind(error: &EngineError) -> &'static str {
@@ -161,6 +162,27 @@ pub(crate) fn benchmark_contended(contended: bool) {
             event = "provider.speed_test",
             benchmark_contended = true,
             "speed test ran while indexing was still in flight"
+        );
+    }
+}
+
+/// Times each step of an engine shutdown, so the log of a slow exit names the
+/// step that waited (SPEC-0007 §5.9). Step names and durations only.
+pub(crate) struct ShutdownSteps(Instant);
+
+impl ShutdownSteps {
+    pub(crate) fn start() -> Self {
+        Self(Instant::now())
+    }
+
+    /// `step` ended now, and the next one begins.
+    pub(crate) fn done(&mut self, step: &'static str) {
+        let elapsed = std::mem::replace(&mut self.0, Instant::now()).elapsed();
+        tracing::info!(
+            event = "index.shutdown",
+            step,
+            elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            "engine shutdown step ended"
         );
     }
 }

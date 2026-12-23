@@ -3122,6 +3122,80 @@ mod tests {
         }
     }
 
+    /// The fastest of five rounds of vector removals, in time per removal,
+    /// inside a savepoint that already journaled `pages` pages.
+    fn removal_time_in_a_savepoint(conn: &Connection, pages: i64) -> std::time::Duration {
+        const UNITS: i64 = 200;
+        let mut fastest = std::time::Duration::MAX;
+        for _ in 0..5 {
+            conn.execute_batch("BEGIN IMMEDIATE; SAVEPOINT cmd")
+                .unwrap();
+            conn.execute(
+                "UPDATE filler SET body = randomblob(8000) WHERE id <= ?1",
+                [pages],
+            )
+            .unwrap();
+            let mut touched = BTreeSet::new();
+            let mut outbox = Vec::new();
+            let mut deltas = BTreeMap::new();
+            let started = std::time::Instant::now();
+            for unit in 1..=UNITS {
+                delete_unit_vectors(
+                    conn,
+                    UnitKind::Passage,
+                    unit,
+                    &[],
+                    &mut touched,
+                    &mut outbox,
+                    &mut deltas,
+                )
+                .unwrap();
+            }
+            fastest = fastest.min(started.elapsed() / u32::try_from(UNITS).unwrap());
+            let left: i64 = conn
+                .query_row("SELECT COUNT(*) FROM vector_entries", [], |row| row.get(0))
+                .unwrap();
+            let released: i64 = conn
+                .query_row("SELECT COUNT(*) FROM embedding_cache_orphans", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!((left, released), (0, UNITS));
+            conn.execute_batch("ROLLBACK").unwrap();
+        }
+        fastest
+    }
+
+    #[test]
+    fn removing_a_vector_costs_the_same_in_a_long_savepoint() {
+        // Removing one file with 32,880 passages took 20 to 30 seconds, and the
+        // app could not exit meanwhile: for each passage, SQLite walked the
+        // whole journal of the savepoint.
+        let dir = tempfile::tempdir().unwrap();
+        let conn = crate::open_write_connection(&dir.path().join("seeky.db")).unwrap();
+        crate::apply_pragmas(&conn).unwrap();
+        conn.execute_batch(crate::schema::SCHEMA_V11).unwrap();
+        conn.execute_batch(
+            "INSERT INTO index_instances(
+               id, kind, backend, backend_version, build_key, space_key, location, state)
+             VALUES (1, 'vector', 'test', 1, 'key', 'space', 'sqlite', 'ready');
+             WITH RECURSIVE unit(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM unit WHERE id < 200)
+             INSERT INTO vector_entries SELECT 1, 'passage', id, randomblob(32) FROM unit;
+             CREATE TABLE filler(id INTEGER PRIMARY KEY, body BLOB);
+             WITH RECURSIVE page(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM page WHERE id < 2000)
+             INSERT INTO filler SELECT id, zeroblob(8000) FROM page;",
+        )
+        .unwrap();
+
+        let short = removal_time_in_a_savepoint(&conn, 1);
+        let long = removal_time_in_a_savepoint(&conn, 2_000);
+
+        assert!(
+            long < short * 5,
+            "one removal took {long:?} in a long savepoint and {short:?} in a short one"
+        );
+    }
+
     #[test]
     fn writer_batches_respect_unit_and_time_bounds() {
         // SPEC-0006-R8: unit cap.
