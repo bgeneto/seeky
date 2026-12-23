@@ -44,3 +44,7 @@ opening, status, and coverage reads on a synthetic store, before the plan
 and the status and the semantic lane after Wave 3 in
 [`2026-12-23-large-index-wave-3/`](2026-12-23-large-index-wave-3/report.md).
 All three are latency records, not retrieval-quality gates.
+
+Removing large files and folders, and leaving the app during it, on a real index of
+1.23M passages, before and after ADR-0098 and ADR-0099, are in
+[`2026-12-23-bounded-fts-merge/`](2026-12-23-bounded-fts-merge/report.md).

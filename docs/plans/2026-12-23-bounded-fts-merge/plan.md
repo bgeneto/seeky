@@ -1,6 +1,6 @@
 # Bound the full-text merge and the exit wait
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** 2026-12-23, delegated: llm:claude-opus-5-6@revision-unavailable (ADR-0029), a separate session that did not write it
 - **Updated:** 2026-12-23
@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** S3.1, the report with before and after figures on the same index
-  copy, the changelog, and the full §5 suite.
+- **Next:** none. All waves are complete; the plan is `done`. The new build of
+  0.7.7 belongs to `2026-12-23-release-0-7-7`.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store -p seeky-engine`
 - **Notes for the next agent:** the branch starts from
@@ -221,7 +221,7 @@ The 5 s are a parameter of the test hooks, so that no test waits for them.
 
 ### Wave 3 — Evidence
 
-- [ ] S3.1 Report with before and after figures; changelog; plan closed
+- [x] S3.1 Report with before and after figures; changelog; plan closed
 
 **Acceptance:** `docs/benchmarks/results/2026-12-23-bounded-fts-merge/report.md`
 has the removal, the merge steps, the search latency, the database size, and
@@ -354,3 +354,9 @@ None.
   waiting generation take over; a folder that was added again stayed unwatched;
   a test could fail on a slow machine; ADR-0099 said that the totals leave the
   folder out.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.1: the report has the figures of
+  `1243b119` and `cd0937f4` on copies of one real index: the removal of the
+  fourth large file 16.6 to 17.0 s before and 1.4 to 1.5 s after, an exit during
+  the removal of a folder of 908,000 passages 48.0 and 50.4 s before and 2.4 s
+  after, ordinary writes a tie. The full §5 suite is green at `4a3c5193`; only
+  documents follow it. Plan done.
