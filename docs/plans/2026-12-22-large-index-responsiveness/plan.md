@@ -1,6 +1,6 @@
 # Keep Seeky responsive on multi-million-passage indexes
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer, 2026-12-22 (approved in session; Waves 1 and 2 to implement now)
 - **Updated:** 2026-12-23
@@ -9,15 +9,18 @@
 
 ## Current state
 
-- **Next:** S4.3, the manual check in the maintainer queue; then close the plan and open the pull request.
+- **Next:** none. All steps are done; the branch lands by pull request.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-store --lib indexed_passages_are_found_from_the_file`
-- **Notes for the next agent:** the figures under **Measurements** came
-  from throwaway scripts; the committed baseline is
-  [this report](../../benchmarks/results/2026-12-23-large-index-baseline/report.md),
-  its section 5 gives the commands that repeat it, and the figures after Waves 1
-  and 2 are in
-  [this one](../../benchmarks/results/2026-12-23-large-index-waves-1-2/report.md).
+- **Verify before continuing:** `cargo test -p seeky-store --lib status_rows`
+- **Notes for the next agent:** what waits for a person is the manual check in
+  [`../maintainer-queue.md`](../maintainer-queue.md). The reports are the
+  [baseline](../../benchmarks/results/2026-12-23-large-index-baseline/report.md),
+  the one after
+  [Waves 1 and 2](../../benchmarks/results/2026-12-23-large-index-waves-1-2/report.md),
+  and the one after
+  [Wave 3](../../benchmarks/results/2026-12-23-large-index-wave-3/report.md), whose
+  section 6 gives the commands. The figures under **Measurements** came from
+  throwaway scripts.
 
 ## Context and goal
 
@@ -240,7 +243,7 @@ sizes, hardware-free, runs in CI); `v14_store_upgrades_without_blocking_open`;
 
 - [x] S4.1 Rerun the S1.1 harness and commit the before and after report
 - [x] S4.2 Trace lane throughput with a large backlog and state what limits it; write a separate plan if it is not the status reads
-- [ ] S4.3 Queue the manual check on a large real index, both themes, en and pt
+- [x] S4.3 Queue the manual check on a large real index, both themes, en and pt
 
 **Acceptance:** the report shows every budget as met or missed.
 **Tests:** none new; S1.1 and the CI step counter are the gate.
@@ -435,6 +438,14 @@ store a wrong total, one silent failure, and three weak tests.
   calls a direct fix. It has its own commit and test, so it can be reverted
   alone.
 
+### D11 — The writer's rate is compared with runs made in turn (S4.1, 2026-12-23)
+
+The acceptance of Wave 3 compares the rate with the baseline, 47.0 ± 2.5 files
+per second. Hours later neither version reached it: 0.7.7 committed 26 to 36 and
+this branch 26 to 38. The computer had changed, not the code, so the gate is the
+comparison of the two versions run in turn, which is a tie. The report gives both
+readings.
+
 ## Log
 
 - 2026-12-22 — llm:claude-opus-5-6 — diagnosis measured on a synthetic 4.59M-passage store; plan written as draft.
@@ -466,3 +477,4 @@ store a wrong total, one silent failure, and three weak tests.
 - 2026-12-23 — llm:claude-opus-5-6 — S4.2 done: the semantic lane was limited by one query that read every vector of the index for each file; it starts from the file now (D10).
 - 2026-12-23 — llm:claude-opus-5-6 — S4.1 done: R7 met in three runs (p95 31.7, 49.3, and 29.4 ms while writing, against 7.4 to 11.2 s), R5 met (453 ms at the first start with a 0.7.7 index), the writer's rate a tie.
 - 2026-12-23 — llm:claude-opus-5-6 — Third round of the review: the amended R64 and R65 and the query of D10 are accepted. A page that the disk cannot return counts as damage in the counting steps too, and D10, the report, and the changelog claim only what was measured.
+- 2026-12-23 — llm:claude-opus-5-6 — S4.3 done: the manual check in the maintainer queue covers the counting state with an index from 0.7.7. All waves are done; the check in the native window waits for the maintainer.
