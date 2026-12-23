@@ -1,17 +1,16 @@
 # Keep Seeky responsive on multi-million-passage indexes
 
 - **Status:** in progress
-- **Owner:** unassigned
+- **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer, 2026-12-22 (approved in session; Waves 1 and 2 to implement now)
 - **Updated:** 2026-12-23
-- **Branch:** plan/2026-12-22-large-index-responsiveness
-- **Records:** ADR-0096 (new: integrity checks off the open path; supersedes part of ADR-0095 decision 3), ADR-0097 (new: per-file coverage rows and large-index budgets), SPEC-0006 R19 and R60, SPEC-0007 R14, SPEC-0008 R6 and R33, SPEC-0013 R19, SPEC-0014 R35 (amendments)
+- **Branch:** plan/2026-12-22-large-index-wave-3
+- **Records:** ADR-0096 (new: integrity checks off the open path; supersedes part of ADR-0095 decision 3), ADR-0097 (new: per-file coverage rows and large-index budgets), SPEC-0006 R19, R60 and R63 to R65, SPEC-0007 R14, SPEC-0008 R6 and R33, SPEC-0013 R19, SPEC-0014 R32, R35 and R101 (amendments)
 
 ## Current state
 
-- **Next:** Wave 3 (schema v15, exact coverage without a scan), then Wave 4.
-  Waves 1 and 2 land with pull request 222 and ship in 0.7.7. Wave 3 starts
-  with ADR-0097 on a new branch from main.
+- **Next:** S3.1, the delegated review of ADR-0097 and its spec amendments; S3.0
+  can go on meanwhile.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the figures under **Measurements** came
@@ -220,7 +219,8 @@ a clean stop and a kill; every existing corruption test still passes.
 
 ### Wave 3 — Status is read, not computed
 
-- [ ] S3.1 ADR-0097 with the new budgets, and the SPEC-0007 R14, SPEC-0013 R19, and SPEC-0014 R35 amendments, accepted
+- [ ] S3.0 The harness writes partial, skipped, and OCR files, and times the reads while a writer commits (D8)
+- [ ] S3.1 ADR-0097 with the new budget, and the SPEC-0006, SPEC-0007 R14, SPEC-0013 R19, and SPEC-0014 R32 and R101 amendments, accepted
 - [ ] S3.2 Schema v15: `file_semantic`, created empty, with the upgrade and idempotence tests
 - [ ] S3.3 The writer keeps the rows in every transaction that changes passages, vectors, semantic jobs, or generations
 - [ ] S3.4 A paced background backfill for existing stores; coverage reports "counting" until it ends
@@ -369,6 +369,24 @@ failure screen. Today the user removes the index by hand.
   the reconcile that follows, and the next one finds the changes; a class switched
   while its folder is away is swept only if Seeky stays open until the check ends.
 
+### D8 — How Wave 3 differs from its outline (2026-12-23)
+
+Reading the code for Wave 3 changed four points. The delegated review of
+ADR-0097 covers them.
+
+- **The row also holds why a file is partial or was skipped.** `coverage` reports
+  both breakdowns, and building them at read time takes a lookup in several tables
+  for each such file. Two nullable columns are added to the approved table.
+- **Every OCR commit counts the whole store in the writer** (three `COUNT(*)`).
+  It gets exact differences, as file commits have.
+- **A store at v14 is not checked in front of the window.** ADR-0096 checks the
+  pages before any migration, and an updater often ends Seeky without a clean
+  stop, so the upgrade itself would show the wait that Wave 2 removed. The writer
+  migrates such a store right after the background check instead.
+- **The harness of S1.1 had no partial, skipped, or OCR file**, so it made the
+  breakdowns look free. S3.0 adds them, in the shares of a real index of 24,000
+  files, and measures 0.7.7 again.
+
 ## Log
 
 - 2026-12-22 — llm:claude-opus-5-6 — diagnosis measured on a synthetic 4.59M-passage store; plan written as draft.
@@ -387,3 +405,4 @@ failure screen. Today the user removes the index by hand.
 - 2026-12-23 — llm:claude-opus-5-6 — Second delegated review (8f3223bc): ADR-0096, SPEC-0014, SPEC-0008 and SPEC-0001 accepted; F1 to F3 against SPEC-0006 and SPEC-0007 fixed (D6).
 - 2026-12-23 — llm:claude-opus-5-6 — Report after Waves 1 and 2: Engine::open 48 to 56 ms on the 4.59M-passage store, clean and after a kill; R5 holds there. The status read stays at about 4 s until Wave 3.
 - 2026-12-23 — llm:claude-opus-5-6 — Third delegated review (28008c87): no blocking finding; its remarks on a stop with a queued reconcile, segment merges, and the generation lock are fixed. S2.1 accepted (D7). Handed off after Wave 2.
+- 2026-12-23 — llm:claude-opus-5-6 — Wave 3 claimed on plan/2026-12-22-large-index-wave-3, at the maintainer's request; S3.0 added and the outline refined (D8).
