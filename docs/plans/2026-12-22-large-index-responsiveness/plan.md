@@ -9,13 +9,13 @@
 
 ## Current state
 
-- **Next:** S1.1, the baseline report of the large-store harness (the store is
-  being built); then S1.4.
+- **Next:** S1.4, the background worker behind the two class switches.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
-- **Notes for the next agent:** the measurements below were made with
-  throwaway scripts on a synthetic store; S1.1 replaces them with a committed
-  harness. Numbers marked *estimate* were not measured at full scale.
+- **Notes for the next agent:** the figures under **Evidence** came from
+  throwaway scripts; the committed baseline is
+  [this report](../../benchmarks/results/2026-12-23-large-index-baseline/report.md),
+  and its section 5 gives the commands that repeat it.
 
 ## Context and goal
 
@@ -171,7 +171,7 @@ as one patch release. Wave 3 removes the remaining cost.
 
 ### Wave 1 — The interface answers at once
 
-- [~] S1.1 Large-store harness: a `seeky-store` example that writes a synthetic store of a given shape and times open, status, coverage, and `list_roots`; commit the baseline report
+- [x] S1.1 Large-store harness: a `seeky-store` example that writes a synthetic store of a given shape and times open, status, coverage, and `list_roots`; commit the baseline report
 - [x] S1.2 `Engine::open` and `ensure_engine` read the governor through `control.mode()`; the first health value computes no coverage (E)
 - [ ] S1.3 The indexing controller publishes each of the three results as it arrives; the folder list tells "loading" from "empty" and shows folders before their coverage, en and pt (G)
 - [ ] S1.4 The two class switches answer after persisting; one background worker applies the change, the last value wins, and removal uses the store's own rows in batches instead of a disk walk (H)
@@ -288,3 +288,4 @@ build cannot open it afterwards.
 - 2026-12-22 — llm:claude-opus-5-6 — diagnosis measured on a synthetic 4.59M-passage store; plan written as draft.
 - 2026-12-22 — llm:claude-opus-5-6 — approved by the maintainer; Waves 1 and 2 claimed, next S1.1.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.2 done: the health value and `status()` read job counts only; the open and the embedder load read the governor directly.
+- 2026-12-23 — llm:claude-opus-5-6 — S1.1 done: the large-store harness and its baseline report. On a 4.59M-passage store 0.7.6 opens in 6.0 s after a clean stop and in 53.6 s after a kill, on a fast machine with a warm cache.

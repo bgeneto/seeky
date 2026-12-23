@@ -34,3 +34,9 @@ The ADR-0058 large-document budget probe is in
 synthetic 259 MiB / 1,305-page text-layer PDF, the private image-heavy probe,
 page/text range checks, and the soft-memory tests. It supports the provisional
 512 MiB/1 GiB values; it is not a retrieval-quality gate.
+
+The baseline for a very large index (4.59M passages) is in
+[`2026-12-23-large-index-baseline/`](2026-12-23-large-index-baseline/report.md):
+opening, status, and coverage reads on a synthetic store, before the plan
+`2026-12-22-large-index-responsiveness`. It is a latency record, not a
+retrieval-quality gate.
