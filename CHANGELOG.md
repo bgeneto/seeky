@@ -16,6 +16,12 @@ entries under the version and its date. When this file passes about 300
 lines, the oldest released versions move to
 [`docs/archive/changelog/`](docs/archive/changelog/).
 
+## Unreleased
+
+### Changed
+
+- Opening Seeky, loading the model, and reading the engine status no longer scan the whole index, so their cost stops growing with the number of passages.
+
 ## 0.7.6 - 2026-12-11
 
 ### Changed

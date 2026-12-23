@@ -23,7 +23,7 @@ mod ocr_lane;
 mod ocr_store;
 mod rate;
 mod reconcile;
-mod scheduler;
+pub(crate) mod scheduler;
 
 pub use batching::{Window, plan_window};
 pub use control::IndexControl;

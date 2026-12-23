@@ -122,6 +122,12 @@ impl IndexControl {
         self.scheduler.status()
     }
 
+    /// The lanes alone: backlog and activity without the coverage scan that
+    /// [`Self::status`] runs.
+    pub(crate) fn lanes(&self) -> [seeky_core::LaneStatus; 3] {
+        self.scheduler.lanes()
+    }
+
     /// Enqueue a reindex scope and return its completion handle.
     ///
     /// # Errors

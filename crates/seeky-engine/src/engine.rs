@@ -23,7 +23,7 @@ use seeky_core::{
     AssetClass, AssetEntry, Backend, CandidateDepths, CapabilityFailure, CapabilityKind,
     CapabilityState, DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService,
     FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress,
-    IndexStatus, IndexSummary, Lane, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs,
+    IndexSummary, Lane, LaneStatus, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs,
     ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
     ProviderKind, ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig,
     QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope,
@@ -1209,7 +1209,7 @@ fn build_installed_ocr_engine(
     report_provider_refusals(state, &decision.refusals, &key);
     let engine = registry.load_ocr_engine(
         &manifest,
-        &session_config_with_hint(decision.policy, state.control.status().governor.hint()),
+        &session_config_with_hint(decision.policy, state.control.mode().hint()),
     )?;
     Ok(Some(engine))
 }
@@ -1735,7 +1735,7 @@ fn ensure_engine(state: &Inner) -> Result<()> {
         // The text embedder serves each workload from its own session (R52), so
         // a split selection is not a refusal here.
         report_provider_refusals(state, &decision.refusals, &key);
-        let hint = state.control.status().governor.hint();
+        let hint = state.control.mode().hint();
         // Both workloads are selected even while paused, so the diagnostics show the
         // measured winner; the indexing session exists only while the indexer runs
         // (SPEC-0012-R58).
@@ -2287,9 +2287,8 @@ fn service_watchers(state: &Inner) {
 
 /// Whether any lane has work it can start or is running now. A paused lane
 /// keeps its pending jobs but is not indexing.
-fn lanes_active(status: &IndexStatus) -> bool {
-    status
-        .lanes
+fn lanes_active(lanes: &[LaneStatus]) -> bool {
+    lanes
         .iter()
         .any(|lane| lane.in_flight > 0 || (lane.pending > 0 && lane.paused.is_none()))
 }
@@ -2300,16 +2299,15 @@ fn update_health(state: &Inner, update: impl FnOnce(&mut IndexHealth)) {
     update(&mut health);
     // R14 projection: the health counters come from the scheduler status, never
     // from a second bookkeeping path.
-    let status = state.control.status();
-    health.pending = status
-        .lanes
+    let lanes = state.control.lanes();
+    health.pending = lanes
         .iter()
         .map(|lane| usize::try_from(lane.pending).unwrap_or(usize::MAX))
         .fold(0usize, usize::saturating_add);
     // The v2 scheduler drives every folder scan and reindex; the legacy
     // `indexing` flag only covers `index_path`. Lane activity is the live
     // signal the Folders panel needs.
-    health.indexing = state.indexing.load(Ordering::SeqCst) || lanes_active(&status);
+    health.indexing = state.indexing.load(Ordering::SeqCst) || lanes_active(&lanes);
     if let Ok(snapshot) = state.store.read()
         && let Ok(last_indexed) = snapshot.last_indexed_at()
     {
@@ -2508,13 +2506,12 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
         .lock()
         .map_err(|_| internal!("health lock poisoned"))?
         .clone();
-    let status = state.control.status();
-    health.pending = status
-        .lanes
+    let lanes = state.control.lanes();
+    health.pending = lanes
         .iter()
         .map(|lane| usize::try_from(lane.pending).unwrap_or(usize::MAX))
         .fold(0usize, usize::saturating_add);
-    health.indexing = state.indexing.load(Ordering::SeqCst) || lanes_active(&status);
+    health.indexing = state.indexing.load(Ordering::SeqCst) || lanes_active(&lanes);
     health.last_indexed_at = last_indexed;
     health.watched_roots = state.watcher.count();
     health.watching = health.watched_roots > 0;
@@ -8366,6 +8363,29 @@ mod tests {
                 assert!(!value.contains("private-folder-name"), "{value}");
             }
         }
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // SPEC-0007-R14: opening an engine and reading its status cost job rows,
+    // never a scan of the passages, so neither grows with the index.
+    #[test]
+    fn open_health_reads_no_coverage() {
+        use crate::indexing::scheduler::coverage_reads;
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let dir = scratch_dir("open-health-coverage");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).expect("engine");
+        assert_eq!(coverage_reads::on_this_thread(), 0, "open");
+        engine.status().expect("status");
+        assert_eq!(coverage_reads::on_this_thread(), 0, "status");
         engine.shutdown().expect("shutdown");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -375,6 +375,25 @@ struct Inner {
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
+/// Coverage scans the current thread ran, so a test can prove that a path does
+/// not pay for one.
+#[cfg(test)]
+pub(crate) mod coverage_reads {
+    use std::cell::Cell;
+
+    thread_local! {
+        static READS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn note() {
+        READS.with(|reads| reads.set(reads.get() + 1));
+    }
+
+    pub(crate) fn on_this_thread() -> u64 {
+        READS.with(Cell::get)
+    }
+}
+
 #[derive(Clone, Default)]
 struct CommittedStatus {
     commit: seeky_core::ChangeSeq,
@@ -400,7 +419,11 @@ impl Inner {
         let commit = snapshot.commit_seq();
         let coverage = match cached.as_ref() {
             Some(status) if status.commit == commit => status.coverage.clone(),
-            _ => snapshot.coverage()?,
+            _ => {
+                #[cfg(test)]
+                coverage_reads::note();
+                snapshot.coverage()?
+            }
         };
         let status = CommittedStatus {
             commit,
@@ -1021,6 +1044,35 @@ impl Scheduler {
             coverage,
             ..
         } = self.inner.committed_status().unwrap_or_default();
+        let reconcile = self.inner.reconcile.state();
+        IndexStatus {
+            governor: self.inner.governor.status(),
+            lanes: self.lanes_from(&counts, &reconcile),
+            coverage,
+            cache: self.inner.metrics.counters(),
+            reconcile,
+            queued_since_ms: queued_since,
+        }
+    }
+
+    /// The lanes of [`Self::status`] without the coverage scan, for callers
+    /// that only need backlog and activity. Its cost follows the job rows,
+    /// never the passages, and it does not wait for a scan in progress.
+    pub(crate) fn lanes(&self) -> [LaneStatus; 3] {
+        let counts = self
+            .inner
+            .store
+            .read()
+            .and_then(|snapshot| snapshot.job_counts())
+            .unwrap_or_default();
+        self.lanes_from(&counts, &self.inner.reconcile.state())
+    }
+
+    fn lanes_from(
+        &self,
+        counts: &[seeky_core::JobCounts; 3],
+        reconcile: &seeky_core::ReconcileState,
+    ) -> [LaneStatus; 3] {
         let mut in_flight = [0_u64; 3];
         if let Ok(ids) = self.inner.in_flight.lock() {
             for lane in ids.values() {
@@ -1039,7 +1091,6 @@ impl Scheduler {
                 )
             })
             .unwrap_or(([0.0; 3], [None; 3]));
-        let reconcile = self.inner.reconcile.state();
         let ready = |index: usize| {
             counts[index]
                 .pending
@@ -1068,18 +1119,11 @@ impl Scheduler {
             }
             // The estimate is the jobs ready now over a steady measured rate,
             // and only while the backlog is final (SPEC-0007-R44).
-            if eta_offered(lane, lanes[index].paused.is_some(), &reconcile, ready(0)) {
+            if eta_offered(lane, lanes[index].paused.is_some(), reconcile, ready(0)) {
                 lanes[index].eta_s = eta_seconds(ready(index), steady[index]);
             }
         }
-        IndexStatus {
-            governor: self.inner.governor.status(),
-            lanes,
-            coverage,
-            cache: self.inner.metrics.counters(),
-            reconcile,
-            queued_since_ms: queued_since,
-        }
+        lanes
     }
 
     /// Quiesce the lanes for a speed test and wait up to `timeout` for the
