@@ -234,6 +234,7 @@ function App({ api }: { api: DesktopApi }) {
     () =>
       foldersView({
         roots: indexing.roots,
+        rootsLoaded: indexing.rootsLoaded,
         coverage: indexing.index?.coverage ?? [],
         index: indexing.index?.status ?? null,
         governor: indexing.governor,
@@ -713,7 +714,8 @@ function App({ api }: { api: DesktopApi }) {
   }
 
   const documents = status?.counts?.documents ?? 0;
-  const hasFolders = indexing.roots.length > 0;
+  // Until the engine has listed the folders, nobody is asked to add the first.
+  const hasFolders = indexing.roots.length > 0 || !indexing.rootsLoaded;
   // SPEC-0014-R101: the bar is a projection of v2 engine data; `App.tsx` only
   // formats its percentage and renders it.
   const statusBar = statusBarView({

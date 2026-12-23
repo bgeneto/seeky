@@ -22,7 +22,11 @@ import { THEME_PREFERENCES } from "../theme/theme.ts";
 import type { HealthView } from "../indexing/status.ts";
 import type { Status } from "../types.ts";
 import type { GpuDevicePreferences } from "../api/types.ts";
-import type { SettingsController, SettingsState } from "./controller.ts";
+import type {
+  SavedSwitch,
+  SettingsController,
+  SettingsState,
+} from "./controller.ts";
 import { AboutView } from "./AboutView.tsx";
 import { DiagnosticsView, type DiagnosticSection } from "./DiagnosticsView.tsx";
 import { codeIndexingView } from "./codeIndexing.ts";
@@ -309,6 +313,7 @@ function PreferencesView({
   state: SettingsState;
   onShowBenchmark(): void;
 }) {
+  const saving = (name: SavedSwitch) => state.savingSwitches.includes(name);
   const { i18n } = useI18n();
   const { t } = i18n;
   const packProgress =
@@ -573,6 +578,7 @@ function PreferencesView({
             </div>
             <Switch
               checked={state.ocrEnabled ?? true}
+              busy={saving("ocr")}
               labelledBy="ocr-enabled-label"
               stateLabel={t(
                 (state.ocrEnabled ?? true)
@@ -609,6 +615,7 @@ function PreferencesView({
             </div>
             <Switch
               checked={imageOcr.value}
+              busy={saving("imageOcr")}
               labelledBy="image-ocr-label"
               stateLabel={t(
                 imageOcr.value
@@ -641,6 +648,7 @@ function PreferencesView({
             <div ref={codeSwitchHost}>
               <Switch
                 checked={codeIndexing.value}
+                busy={saving("codeIndexing")}
                 labelledBy="code-indexing-label"
                 stateLabel={t(
                   codeIndexing.value
@@ -728,6 +736,7 @@ function PreferencesView({
             ) : (
               <Switch
                 checked={reranking.value}
+                busy={saving("reranking")}
                 labelledBy="reranking-label"
                 stateLabel={t(
                   reranking.value
@@ -1158,6 +1167,7 @@ function PreferencesView({
                 </div>
                 <Switch
                   checked={state.useGpuForBackgroundIndexing ?? true}
+                  busy={saving("backgroundGpu")}
                   labelledBy="background-indexing-gpu-label"
                   stateLabel={t(
                     (state.useGpuForBackgroundIndexing ?? true)

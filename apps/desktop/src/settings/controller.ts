@@ -38,6 +38,10 @@ import {
 } from "./diagnostics.ts";
 import { shortcutErrorKey } from "./shortcut.ts";
 
+/** A switch whose new value the engine saves and reports back. */
+export type SavedSwitch =
+  "codeIndexing" | "imageOcr" | "reranking" | "ocr" | "backgroundGpu";
+
 /** Everything the settings view renders (R42-R44, R46). */
 export type SettingsState = {
   /** The retained provider event stream; `null` before the first read. */
@@ -119,6 +123,8 @@ export type SettingsState = {
   logsError: MessageKey | null;
   /** SPEC-0014-R108/R109: global shortcut configuration and OS status. */
   globalShortcut: GlobalShortcutStatus | null;
+  /** Switches whose change the engine has not confirmed yet. */
+  savingSwitches: readonly SavedSwitch[];
   globalShortcutBusy: boolean;
   globalShortcutError: MessageKey | null;
   /** SPEC-0014-R110: OS start-at-login state. */
@@ -249,6 +255,7 @@ export function initialSettingsState(): SettingsState {
     diagnosticsCopied: false,
     logsError: null,
     globalShortcut: null,
+    savingSwitches: [],
     globalShortcutBusy: false,
     globalShortcutError: null,
     autostart: null,
@@ -749,71 +756,75 @@ export function createSettingsController(
     }
   }
 
-  async function setCodeIndexing(enabled: boolean) {
-    if (stopped || state.codeIndexing === null) return;
+  /**
+   * Saves one switch. The switch shows that it is saving from the click on;
+   * the reply decides its value, so a failure leaves the confirmed one.
+   */
+  async function saveSwitch(
+    name: SavedSwitch,
+    save: () => Promise<boolean>,
+    saved: (value: boolean) => Partial<SettingsState>,
+    failed: Partial<SettingsState>,
+  ): Promise<boolean> {
+    if (stopped || state.savingSwitches.includes(name)) return false;
+    publish({ ...state, savingSwitches: [...state.savingSwitches, name] });
+    let ok = true;
+    let outcome: Partial<SettingsState>;
     try {
-      const codeIndexing = await api.setCodeIndexing(enabled);
-      if (!stopped) {
-        publish({ ...state, codeIndexing, codeIndexingError: null });
-      }
+      outcome = saved(await save());
     } catch {
-      if (!stopped) {
-        publish({
-          ...state,
-          codeIndexingError: "errors.settings.codeIndexing",
-        });
-      }
+      ok = false;
+      outcome = failed;
     }
+    publish({
+      ...state,
+      ...(stopped ? {} : outcome),
+      savingSwitches: state.savingSwitches.filter((other) => other !== name),
+    });
+    return ok;
+  }
+
+  async function setCodeIndexing(enabled: boolean) {
+    if (state.codeIndexing === null) return;
+    await saveSwitch(
+      "codeIndexing",
+      () => api.setCodeIndexing(enabled),
+      (codeIndexing) => ({ codeIndexing, codeIndexingError: null }),
+      { codeIndexingError: "errors.settings.codeIndexing" },
+    );
   }
 
   async function setImageOcr(enabled: boolean) {
-    if (stopped || state.imageOcr === null) return;
-    try {
-      const imageOcr = await api.setImageOcr(enabled);
-      if (!stopped) {
-        publish({ ...state, imageOcr, imageOcrError: null });
-      }
-    } catch {
-      if (!stopped) {
-        publish({
-          ...state,
-          imageOcrError: "errors.settings.imageOcr",
-        });
-      }
-    }
+    if (state.imageOcr === null) return;
+    await saveSwitch(
+      "imageOcr",
+      () => api.setImageOcr(enabled),
+      (imageOcr) => ({ imageOcr, imageOcrError: null }),
+      { imageOcrError: "errors.settings.imageOcr" },
+    );
   }
 
   async function setRerankingEnabled(enabled: boolean) {
-    if (stopped || state.rerankingEnabled === null) return;
-    try {
-      const rerankingEnabled = await api.setRerankingEnabled(enabled);
-      if (!stopped) {
-        publish({ ...state, rerankingEnabled, rerankingError: null });
-      }
-      await refreshRouting();
-    } catch {
-      if (!stopped) {
-        publish({
-          ...state,
-          rerankingError: "errors.settings.reranking",
-        });
-      }
-    }
+    if (state.rerankingEnabled === null) return;
+    const saved = await saveSwitch(
+      "reranking",
+      () => api.setRerankingEnabled(enabled),
+      (rerankingEnabled) => ({ rerankingEnabled, rerankingError: null }),
+      { rerankingError: "errors.settings.reranking" },
+    );
+    if (saved) await refreshRouting();
   }
 
   async function setOcrEnabled(enabled: boolean) {
-    if (stopped || !api.setOcrEnabled) return;
-    try {
-      const persisted = await api.setOcrEnabled(enabled);
-      if (!stopped) {
-        publish({ ...state, ocrEnabled: persisted, ocrError: null });
-      }
-      await refreshRouting();
-    } catch {
-      if (!stopped) {
-        publish({ ...state, ocrError: "errors.settings.ocr" });
-      }
-    }
+    const save = api.setOcrEnabled;
+    if (!save) return;
+    const saved = await saveSwitch(
+      "ocr",
+      () => save(enabled),
+      (ocrEnabled) => ({ ocrEnabled, ocrError: null }),
+      { ocrError: "errors.settings.ocr" },
+    );
+    if (saved) await refreshRouting();
   }
 
   async function installWebgpuPack() {
@@ -994,25 +1005,18 @@ export function createSettingsController(
   }
 
   async function setUseGpuForBackgroundIndexing(enabled: boolean) {
-    if (stopped || !api.setUseGpuForBackgroundIndexing) return;
-    try {
-      const persisted = await api.setUseGpuForBackgroundIndexing(enabled);
-      if (!stopped) {
-        publish({
-          ...state,
-          useGpuForBackgroundIndexing: persisted,
-          useGpuForBackgroundIndexingError: null,
-        });
-      }
-      await refreshRouting();
-    } catch {
-      if (!stopped) {
-        publish({
-          ...state,
-          useGpuForBackgroundIndexingError: "errors.settings.pack",
-        });
-      }
-    }
+    const save = api.setUseGpuForBackgroundIndexing;
+    if (!save) return;
+    const saved = await saveSwitch(
+      "backgroundGpu",
+      () => save(enabled),
+      (useGpuForBackgroundIndexing) => ({
+        useGpuForBackgroundIndexing,
+        useGpuForBackgroundIndexingError: null,
+      }),
+      { useGpuForBackgroundIndexingError: "errors.settings.pack" },
+    );
+    if (saved) await refreshRouting();
   }
 
   function requestDisableSearchHistory() {

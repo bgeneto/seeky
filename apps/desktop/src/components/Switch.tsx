@@ -10,6 +10,8 @@ export type SwitchProps = {
   /** The localized state word for the current value. */
   stateLabel: string;
   disabled?: boolean;
+  /** The new value is being saved: shown, focusable, and not clickable. */
+  busy?: boolean;
   onToggle(): void;
   ref?: Ref<HTMLButtonElement>;
 };
@@ -19,6 +21,7 @@ export function Switch({
   labelledBy,
   stateLabel,
   disabled = false,
+  busy = false,
   onToggle,
   ref,
 }: SwitchProps) {
@@ -30,8 +33,9 @@ export function Switch({
       className="switch"
       aria-labelledby={labelledBy}
       aria-checked={checked}
+      aria-busy={busy || undefined}
       disabled={disabled}
-      onClick={onToggle}
+      onClick={busy ? undefined : onToggle}
     >
       <span className="switch-track" aria-hidden="true">
         <span className="switch-thumb" />

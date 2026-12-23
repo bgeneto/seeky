@@ -57,6 +57,9 @@ export type FolderRowView = {
 
 export type FoldersView = {
   rows: FolderRowView[];
+  /** The engine has not reported its folders yet. */
+  loading: boolean;
+  /** The engine reported that there are no folders. */
   empty: boolean;
   governor: GovernorView;
   health: HealthView;
@@ -75,6 +78,8 @@ export type FoldersView = {
 
 export type FoldersViewInput = {
   roots: readonly Root[];
+  /** False until `list_roots` has answered. */
+  rootsLoaded?: boolean;
   coverage: readonly RootCoverage[];
   /** The `get_index_status` status, or null before the first read. */
   index: IndexStatus | null;
@@ -102,6 +107,7 @@ export function foldersView(input: FoldersViewInput): FoldersView {
     }
   }
 
+  const rootsLoaded = input.rootsLoaded ?? true;
   const removingSet = new Set(input.removingRootIds ?? []);
 
   const rows = input.roots.map((root): FolderRowView => {
@@ -134,7 +140,8 @@ export function foldersView(input: FoldersViewInput): FoldersView {
 
   return {
     rows,
-    empty: rows.length === 0,
+    loading: rows.length === 0 && !rootsLoaded,
+    empty: rows.length === 0 && rootsLoaded,
     governor: governorView(input.index, input.governor),
     health: healthView(input.health, input.index?.coverage),
     capabilities: capabilityStatement(input.capabilities),

@@ -2713,8 +2713,21 @@ body.resizing {
   background: var(--color-onAccent);
 }
 
-.switch:disabled {
+.switch:disabled,
+.switch[aria-busy="true"] {
   cursor: default;
+}
+
+/* Being saved: the thumb waits between the two values until the reply. */
+.switch[aria-busy="true"] .switch-thumb {
+  transform: translateX(9px);
+  animation: switch-saving 900ms ease-in-out infinite;
+}
+
+@keyframes switch-saving {
+  50% {
+    opacity: 0.45;
+  }
 }
 
 .switch:disabled .switch-track {

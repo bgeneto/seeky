@@ -244,6 +244,7 @@
   "folders.title": "Local Files",
   "folders.description": "Folders Seeky can watch and search. Nothing leaves this machine.",
   "folders.action.add": "Add folder",
+  "folders.loading": "Loading your folders…",
   "folders.empty.title": "No folders yet",
   "folders.empty.body": "Add a folder to start building your local index.",
   "folders.root.meta.documents": {

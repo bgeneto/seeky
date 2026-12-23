@@ -22,6 +22,7 @@ lines, the oldest released versions move to
 
 - Opening Seeky, loading the model, and reading the engine status no longer scan the whole index, so their cost stops growing with the number of passages.
 - **Index source code** and **Index text in images (OCR)** answer as soon as the choice is saved; the files are queued or removed in the background, and the last choice wins.
+- **Local Files** lists your folders at once and says when they are still loading, instead of looking empty; a Settings switch shows that its change is being saved.
 
 ### Fixed
 

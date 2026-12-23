@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** S1.3, publishing the folder list before the slow status, and S1.5,
-  the settings lock.
+- **Next:** S2.1, ADR-0096 and the SPEC-0006 amendments, then one delegated
+  review of them together with SPEC-0008 v0.24 and SPEC-0014 v0.36.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the figures under **Measurements** came
@@ -174,11 +174,11 @@ as one patch release. Wave 3 removes the remaining cost.
 
 - [x] S1.1 Large-store harness: a `seeky-store` example that writes a synthetic store of a given shape and times open, status, coverage, and `list_roots`; commit the baseline report
 - [x] S1.2 `Engine::open` and `ensure_engine` read the governor through `control.mode()`; the first health value computes no coverage (E)
-- [ ] S1.3 The indexing controller publishes each of the three results as it arrives; the folder list tells "loading" from "empty" and shows folders before their coverage, en and pt (G)
+- [x] S1.3 The indexing controller publishes each of the three results as it arrives; the folder list tells "loading" from "empty" and shows folders before their coverage, en and pt (G)
 - [x] S1.4 The two class switches answer after persisting; one background worker applies the change, the last value wins, and removal uses the store's own rows in batches instead of a disk walk (H)
-- [ ] S1.5 One settings lock per group of settings that share state, instead of one for all; Pause never waits for another setting (I, D3)
-- [ ] S1.6 Switches show a pending state at once and restore the confirmed value on failure (J)
-- [ ] S1.7 Commands that probe hardware or wait on an engine lock leave the UI thread
+- [x] S1.5 One settings lock per group of settings that share state, instead of one for all; Pause never waits for another setting (I, D3)
+- [x] S1.6 Switches show a pending state at once and restore the confirmed value on failure (J)
+- [x] S1.7 Commands that probe hardware or wait on an engine lock leave the UI thread
 
 **Acceptance:** on the S1.1 store with an active backlog, folders are visible
 within 200 ms of the application mounting, and a class switch answers within
@@ -307,3 +307,4 @@ for nothing but another Pause.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.2 done: the health value and `status()` read job counts only; the open and the embedder load read the governor directly.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.1 done: the large-store harness and its baseline report. On a 4.59M-passage store 0.7.6 opens in 6.0 s after a clean stop and in 53.6 s after a kill, on a fast machine with a warm cache.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.4 done: a class switch answers once persisted; one worker sweeps in batches from the store's rows. SPEC-0008 v0.24 drafted, review pending with ADR-0096.
+- 2026-12-23 — llm:claude-opus-5-6 — S1.5 and S1.7 done in 1776b5ac, which missed their ticks: settings locks per group (D3); capability and provider reads moved off the UI thread. S1.3 and S1.6 done: folders are shown before the slow status, switches show a saving state (SPEC-0014 v0.36). cargo deny fails on the unchanged lockfile, also on main: serde 1.0.229 was yanked upstream.

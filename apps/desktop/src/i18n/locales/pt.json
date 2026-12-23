@@ -244,6 +244,7 @@
   "folders.title": "Arquivos locais",
   "folders.description": "Pastas que o Seeky pode monitorar e pesquisar. Nada sai deste computador.",
   "folders.action.add": "Adicionar pasta",
+  "folders.loading": "Carregando suas pastas…",
   "folders.empty.title": "Nenhuma pasta ainda",
   "folders.empty.body": "Adicione uma pasta para começar a construir seu índice local.",
   "folders.root.meta.documents": {

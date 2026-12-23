@@ -1140,6 +1140,49 @@ describe("standalone image OCR toggle (SPEC-0014-R99, ADR-0078)", () => {
     assert.equal(control.textContent, "On");
   });
 
+  test("switch_shows_pending_and_rolls_back", async () => {
+    // Plan 2026-12-22 S1.6: a click is acknowledged at once, the engine's
+    // reply decides the value, and a failure leaves the confirmed one.
+    const { fake } = await mountSettings("en");
+    for (const [name, command] of [
+      ["Index text in images (OCR)", "set_image_ocr"],
+      ["Index source code", "set_code_indexing"],
+    ]) {
+      const control = screen.getByRole("switch", { name });
+      const calls = () =>
+        fake.invocations.filter((call) => call.command === command).length;
+      let refuse: (error: Error) => void = () => undefined;
+      fake.setReply(
+        command,
+        new Promise((_resolve, reject) => {
+          refuse = reject;
+        }),
+      );
+      await userEvent.setup().click(control);
+      await settle();
+      assert.equal(control.getAttribute("aria-busy"), "true", name);
+      assert.equal(control.getAttribute("aria-checked"), "false", name);
+      assert.equal(document.activeElement, control, "focus stays");
+
+      // A second click while the first is being saved asks for nothing more.
+      await userEvent.setup().click(control);
+      await settle();
+      assert.equal(calls(), 1, name);
+
+      refuse(new Error("refused"));
+      await settle();
+      assert.equal(control.getAttribute("aria-busy"), null, name);
+      assert.equal(control.getAttribute("aria-checked"), "false", name);
+      assert.ok(screen.getAllByRole("alert").length > 0, name);
+
+      fake.setReply(command, true);
+      await userEvent.setup().click(control);
+      await settle();
+      assert.equal(control.getAttribute("aria-busy"), null, name);
+      assert.equal(control.getAttribute("aria-checked"), "true", name);
+    }
+  });
+
   test("settings_renders_image_ocr_toggle_in_en_and_pt", async () => {
     await mountSettings("en", { imageOcr: true, ocrEnabled: false });
     assert.ok(
