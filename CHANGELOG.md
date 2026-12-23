@@ -20,6 +20,8 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- **Exit** in the tray takes the window and the icon away at once, and Seeky
+  closes in the background. The tray icon used to freeze until it had closed.
 - Removing a large deleted file no longer blocks the index for many seconds:
   the cost per passage grew with the file, and Exit had to wait for it.
 
