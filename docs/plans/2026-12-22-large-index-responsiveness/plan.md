@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S3.4, the background count of an existing store.
+- **Next:** S3.6, the interface knows `counting`, before S3.5 (D8).
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-store --lib status_rows`
+- **Verify before continuing:** `cargo test -p seeky-store --test status_rows`
 - **Notes for the next agent:** the figures under **Measurements** came
   from throwaway scripts; the committed baseline is
   [this report](../../benchmarks/results/2026-12-23-large-index-baseline/report.md),
@@ -222,7 +222,7 @@ a clean stop and a kill; every existing corruption test still passes.
 - [x] S3.1 ADR-0097 with the new budget, and the SPEC-0006, SPEC-0007 R14, SPEC-0013 R19, SPEC-0014 R32, R36 and R101, and SPEC-0017 R10 amendments, accepted
 - [x] S3.2 Schema v15: `file_semantic`, created empty, with the upgrade and idempotence tests
 - [x] S3.3 The writer keeps the rows in every transaction that changes passages, vectors, semantic jobs, or generations
-- [ ] S3.4 A paced background backfill for existing stores; coverage reports "counting" until it ends
+- [x] S3.4 A paced background backfill for existing stores; coverage reports "counting" until it ends
 - [ ] S3.5 `coverage`, `root_coverage`, `counts`, and `diagnostics_tick` read the rows and the writer's counters; the `commit_seq` caches and their mutexes go
 - [ ] S3.6 The UI shows "counting" in place of a missing percentage, en and pt
 
@@ -419,3 +419,4 @@ ADR-0097 covers them.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.1 done: ADR-0097 and the amendments accepted by a delegated reviewer. Its three blocking findings (the rule for a batch of embeddings, totals after an open that collects, a failed upgrade at open) and its remarks are applied.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.2 done: schema v15 with empty status rows. The step runs again safely, and a failed one leaves v14.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.3 done: the writer keeps the rows, the sums, and the totals. The property test runs random commands, reopens, and partial counts; it fails for each of a set of deliberate mistakes in the bookkeeping.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.4 done: the open upgrades to v15 and counts for one step of 20 ms; the writer counts the rest between commands, and only after the page check. A failed upgrade or step fails neither the open nor a command.

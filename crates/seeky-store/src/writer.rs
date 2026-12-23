@@ -12,7 +12,9 @@ use crate::db::{self, EmbeddedUnit, FileRecord, PassageRecord, UnitKind};
 use crate::error::sqlite_to_store_error;
 use crate::generations;
 use crate::status_rows::{self, Totals};
-use crate::{FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs};
+use crate::{
+    CountingPace, FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
     ChangeSeq, ChannelId, Coverage, EntityKind, FileId, GenerationConflict, GenerationId,
@@ -23,7 +25,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::time::{Duration, Instant};
 use unicode_normalization::UnicodeNormalization;
 
 /// Unicode NFC for stored display text (SPEC-0006-R45).
@@ -413,6 +416,98 @@ pub(crate) struct WriterState {
     /// instance id so `CommitEmbeddings` never rescans `vector_entries` on
     /// every commit.
     vector_counts: BTreeMap<i64, i64>,
+    counting: Counting,
+}
+
+/// When the writer counts files that have no status row yet (SPEC-0006-R65).
+struct Counting {
+    pace: CountingPace,
+    /// `None` once every file is counted.
+    next: Option<NextStep>,
+}
+
+struct NextStep {
+    /// From here on, a step runs when no command waits.
+    when_idle: Instant,
+    /// From here on, a step runs before the next command.
+    at_latest: Instant,
+}
+
+/// How long the count waits while the pages are unchecked or writes paused.
+const COUNTING_BLOCKED: Duration = Duration::from_secs(1);
+
+impl Counting {
+    fn new(pace: CountingPace) -> Self {
+        let mut counting = Self { pace, next: None };
+        counting.schedule(pace.pause);
+        counting
+    }
+
+    fn schedule(&mut self, pause: Duration) {
+        let now = Instant::now();
+        self.next = Some(NextStep {
+            when_idle: now + pause.max(self.pace.pause),
+            at_latest: now + self.pace.at_least_every,
+        });
+    }
+
+    fn overdue(&self) -> bool {
+        self.next
+            .as_ref()
+            .is_some_and(|next| next.at_latest <= Instant::now())
+    }
+}
+
+/// The next message, with counting steps while none waits. `None` when every
+/// sender is gone.
+fn next_message(
+    inner: &StoreInner,
+    receiver: &Receiver<StoreMessage>,
+    state: &mut WriterState,
+) -> Option<StoreMessage> {
+    // At most one step, so that a command never waits for more than one.
+    if state.counting.overdue() {
+        count_step(inner, state);
+    }
+    loop {
+        let Some(next) = &state.counting.next else {
+            return receiver.recv().ok();
+        };
+        let wait = next.when_idle.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(wait) {
+            Ok(message) => return Some(message),
+            Err(RecvTimeoutError::Timeout) => count_step(inner, state),
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+fn count_step(inner: &StoreInner, state: &mut WriterState) {
+    if inner.checks.pages_pending() || inner.paused.load(Ordering::SeqCst) {
+        state.counting.schedule(COUNTING_BLOCKED);
+        return;
+    }
+    let started = Instant::now();
+    match status_rows::step(&state.conn, state.counting.pace.budget()) {
+        // Half of the time is left to whoever else wants the disk.
+        Ok(true) => state.counting.schedule(started.elapsed()),
+        Ok(false) => {
+            state.counting.next = None;
+            state.totals = Totals::stored(&state.conn).ok().flatten().or(state.totals);
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "seeky::store",
+                error = %error,
+                "the files could not be counted; trying again later"
+            );
+            let again = Instant::now() + state.counting.pace.retry;
+            state.counting.next = Some(NextStep {
+                when_idle: again,
+                at_latest: again,
+            });
+        }
+    }
 }
 
 /// Run the writer loop until shutdown, draining the queue on the way out.
@@ -425,14 +520,11 @@ pub(crate) fn run_writer(
     loop {
         let message = if let Some(message) = deferred.pop_front() {
             message
+        } else if let Some(message) = next_message(inner, receiver, &mut state) {
+            message
         } else {
-            match receiver.recv() {
-                Ok(message) => message,
-                Err(_) => {
-                    checkpoint_if_history_deleted(inner, &state.conn);
-                    return;
-                }
-            }
+            checkpoint_if_history_deleted(inner, &state.conn);
+            return;
         };
         match message {
             StoreMessage::Shutdown => {
@@ -799,6 +891,10 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                 std::process::abort();
             }
             apply_external(inner, state);
+            if lifecycle_changed && state.counting.next.is_none() {
+                // A new generation has files to count.
+                state.counting.schedule(Duration::ZERO);
+            }
             // ADR-0070 / SPEC-0006-R44: refresh the high-DF sets on the writer
             // connection before the new snapshots are published. A failed
             // refresh keeps the previous set (pruning stays conservative) and
@@ -2931,6 +3027,7 @@ pub(crate) fn writer_state(
     conn: Connection,
     commit_seq: u64,
     fail_sqlite_full: bool,
+    pace: CountingPace,
 ) -> WriterState {
     // A failed read only means that the first commit counts.
     let totals = Totals::stored(&conn).ok().flatten();
@@ -2941,6 +3038,7 @@ pub(crate) fn writer_state(
         fail_sqlite_full,
         totals,
         vector_counts: BTreeMap::new(),
+        counting: Counting::new(pace),
     }
 }
 

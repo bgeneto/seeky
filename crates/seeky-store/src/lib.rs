@@ -421,6 +421,12 @@ pub struct CountingPace {
     pub files: usize,
     /// A step ends after this time.
     pub time: std::time::Duration,
+    /// Least time that the writer waits for commands between two steps.
+    pub pause: std::time::Duration,
+    /// A step runs after this time even when commands are waiting.
+    pub at_least_every: std::time::Duration,
+    /// Time until a failed step is tried again.
+    pub retry: std::time::Duration,
 }
 
 impl Default for CountingPace {
@@ -428,6 +434,9 @@ impl Default for CountingPace {
         Self {
             files: usize::MAX,
             time: std::time::Duration::from_millis(20),
+            pause: std::time::Duration::from_millis(5),
+            at_least_every: std::time::Duration::from_millis(250),
+            retry: std::time::Duration::from_secs(30),
         }
     }
 }
@@ -711,15 +720,21 @@ impl Store {
         //
         // ADR-0096: a caller may defer the check. The open still runs it when
         // the last one found damage, before a migration, and when the file does
-        // not match its own header.
+        // not match its own header. The step from v14 to v15 alone can wait for
+        // the check, so it does not hold the open back (ADR-0097).
         let owes_check =
             existed && (!clean_shutdown || checks::damage_marker_exists(&config.data_dir));
         let pages_deferred = owes_check
             && config.defer_checks
             && !checks::damage_marker_exists(&config.data_dir)
             && read_db_stamp(&db_path).is_some()
-            && schema::inspect_schema(&connection)
-                .is_ok_and(|state| state == schema::SchemaState::Current);
+            && schema::inspect_schema(&connection).is_ok_and(|state| {
+                matches!(
+                    state,
+                    schema::SchemaState::Current
+                        | schema::SchemaState::Older(schema::EXTRACT_RECIPE_SCHEMA)
+                )
+            });
         let lexical_deferred = owes_check && config.defer_checks;
         if existed {
             let step = std::time::Instant::now();
@@ -771,17 +786,14 @@ impl Store {
                 if version < schema::EXTRACT_RECIPE_SCHEMA {
                     schema::migrate_v13_to_v14(&mut connection)?;
                 }
-                // ADR-0097 / SPEC-0006-R63: status rows, counted later.
-                if version < schema::STATUS_ROWS_SCHEMA {
-                    schema::migrate_v14_to_v15(&connection)?;
-                }
+                // The step to v15 follows below, or later on the writer thread.
                 apply_pragmas(&connection)?;
                 schema_state = schema::SchemaState::Current;
                 tracing::info!(
                     target: "seeky::startup",
                     step = "store.schema_migrated",
                     from_version = version,
-                    to_version = schema::LATEST_SCHEMA,
+                    to_version = version.max(schema::EXTRACT_RECIPE_SCHEMA),
                     "store migrated in place"
                 );
             }
@@ -900,6 +912,31 @@ impl Store {
                 "store.open repaired index rows without a passage"
             );
         }
+        // SPEC-0006-R63, R65: the status rows, once nothing else changes the
+        // files here. They serve status only, so a full disk does not keep the
+        // store closed; the writer tries again.
+        let step = std::time::Instant::now();
+        let rows = if pages_deferred {
+            Ok(())
+        } else {
+            let first_step = config.defer_checks.then(|| hooks.counting.budget());
+            status_rows::prepare_and_count(&connection, first_step)
+        };
+        tracing::info!(
+            target: "seeky::startup",
+            step = "store.status_rows",
+            deferred = pages_deferred,
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
+        match rows {
+            Err(error @ seeky_core::StoreError::Corrupt { .. }) => return Err(error),
+            Err(error) => tracing::warn!(
+                target: "seeky::startup",
+                error = %error,
+                "the status rows could not be prepared; trying again later"
+            ),
+            Ok(()) => {}
+        }
         let step = std::time::Instant::now();
         for generation in schema::generations_in_states(
             &connection,
@@ -977,7 +1014,12 @@ impl Store {
         });
         let writer = WriterHandle { sender, paused };
         let registry_guard = history::install(&inner, &writer, &db_path);
-        let state = writer::writer_state(connection, commit_seq, fail_sqlite_full);
+        let state = writer::writer_state(
+            connection,
+            commit_seq,
+            fail_sqlite_full,
+            inner.hooks.counting,
+        );
         let thread_inner = inner.clone();
         let handle = std::thread::Builder::new()
             .name("seeky-store-writer".to_string())
@@ -1712,7 +1754,10 @@ pub(crate) fn clean_shutdown_verified(data_dir: &Path, db_path: &Path) -> bool {
     let Some(current) = read_db_stamp(db_path) else {
         return false;
     };
-    saved == current && current.schema_version == schema::LATEST_SCHEMA
+    // A clean stop at v14 counts (SPEC-0006-R60): the step to v15 needs no
+    // page check then.
+    saved == current
+        && (schema::EXTRACT_RECIPE_SCHEMA..=schema::LATEST_SCHEMA).contains(&current.schema_version)
 }
 
 pub(crate) fn write_clean_shutdown_stamp(data_dir: &Path, db_path: &Path) {

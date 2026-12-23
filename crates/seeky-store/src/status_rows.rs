@@ -73,6 +73,46 @@ fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
     .map_err(sqlite_to_store_error)
 }
 
+/// Give the store the tables and the rules of this build. Its files are then
+/// not counted yet.
+fn prepare(conn: &Connection) -> Result<()> {
+    if crate::schema::read_user_version(conn)? < crate::schema::STATUS_ROWS_SCHEMA {
+        crate::schema::migrate_v14_to_v15(conn)
+    } else if kept(conn)? {
+        Ok(())
+    } else {
+        transaction(conn, || start(conn))
+    }
+}
+
+/// What the open does: the upgrade, and then one counting step, or the whole
+/// count when the caller sets no limit (SPEC-0006-R65).
+pub(crate) fn prepare_and_count(conn: &Connection, first_step: Option<Budget>) -> Result<()> {
+    if let Some(budget) = first_step {
+        prepare(conn)?;
+        // The totals take a scan each, so they are left to the writer.
+        transaction(conn, || count_files(conn, budget)).map(|_| ())
+    } else {
+        while step(conn, Budget::UNLIMITED)? {}
+        Ok(())
+    }
+}
+
+/// One step of the background count: the upgrade if it is due, some files, and
+/// at the end the totals. Returns whether there is more to do.
+pub(crate) fn step(conn: &Connection, budget: Budget) -> Result<bool> {
+    prepare(conn)?;
+    transaction(conn, || {
+        if !count_files(conn, budget)? {
+            return Ok(true);
+        }
+        if Totals::stored(conn)?.is_none() {
+            Totals::count(conn)?.store(conn)?;
+        }
+        Ok(false)
+    })
+}
+
 /// Whether this store has the rows of this build's rules. A store that was not
 /// upgraded yet has none.
 pub(crate) fn kept(conn: &Connection) -> Result<bool> {

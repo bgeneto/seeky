@@ -662,6 +662,9 @@ fn open(directory: &Path) -> Store {
         // A new generation starts with uncounted files.
         counting: CountingPace {
             files: 1,
+            // Only this test decides when files are counted.
+            pause: Duration::from_secs(3600),
+            at_least_every: Duration::from_secs(3600),
             ..CountingPace::default()
         },
         ..TestHooks::default()
@@ -834,4 +837,25 @@ fn totals_follow_a_collection() {
     world.submit(WriteCommand::CollectGarbage);
     world.check();
     assert_eq!(Totals::stored(&world.conn).unwrap().unwrap().vectors, 3);
+}
+
+// SPEC-0006-R64: rows that other rules made are not trusted.
+#[test]
+fn rows_of_other_rules_are_counted_again() {
+    let mut world = run(code_file_with_a_job());
+    let expected = coverage(&world.conn).unwrap();
+    world.store.take().unwrap().shutdown().unwrap();
+    world
+        .conn
+        .execute_batch(
+            "UPDATE file_semantic SET passages = 70;
+             UPDATE root_semantic SET passages = 70;
+             UPDATE store_meta SET value = '99' WHERE key LIKE 'total_%';
+             UPDATE store_meta SET value = '0' WHERE key = 'status_rows_version';",
+        )
+        .unwrap();
+    assert!(!kept(&world.conn).unwrap());
+    prepare_and_count(&world.conn, None).unwrap();
+    world.check();
+    assert_eq!(coverage(&world.conn).unwrap(), expected);
 }
