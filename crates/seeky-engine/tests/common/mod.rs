@@ -196,6 +196,14 @@ pub fn config(test_dir: &TestDir) -> EngineConfig {
     }
 }
 
+/// Wait for the background work of a source-code or image switch.
+pub fn settle_class_changes(engine: &Engine) {
+    assert!(
+        engine.wait_for_class_changes(Duration::from_secs(30)),
+        "the class change did not settle"
+    );
+}
+
 pub fn lexical_engine(
     test_dir: &TestDir,
     events: Arc<dyn EngineEvents>,

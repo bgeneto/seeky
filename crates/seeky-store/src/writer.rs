@@ -133,6 +133,14 @@ pub enum WriteCommand {
         /// Root-relative path with `/` separators.
         rel_path: String,
     },
+    /// [`WriteCommand::RemovePath`] for several paths of one root in one
+    /// transaction.
+    RemovePaths {
+        /// Owning root.
+        root_id: RootId,
+        /// Root-relative paths with `/` separators.
+        rel_paths: Vec<String>,
+    },
     /// Rename one file, keeping its identity.
     RenameFile {
         /// File to rename.
@@ -289,6 +297,7 @@ impl WriteCommand {
             Self::EnqueueJobs(jobs) => 1 + jobs.len(),
             Self::Settings(pairs) => 1 + pairs.len(),
             Self::PruneMissing { keep, .. } => 1 + keep.len(),
+            Self::RemovePaths { rel_paths, .. } => 1 + rel_paths.len(),
             _ => 1,
         }
     }
@@ -1103,56 +1112,28 @@ fn apply_one(
         }
         WriteCommand::RemovePath { root_id, rel_path } => {
             delta.queue_changed = true;
-            // Stored relative paths use "/" between components. In SQLite's
-            // binary collation the next character after "/" is "0", so a
-            // prefix range can use the (root_id, rel_path) indexes.
-            let descendants = format!("{rel_path}/");
-            let descendants_end = format!("{rel_path}0");
-            let jobs: Vec<i64> = {
-                let mut statement = conn
-                    .prepare_cached(
-                        "SELECT id FROM jobs WHERE root_id = ?1 AND rel_path = ?2
-                         UNION ALL
-                         SELECT id FROM jobs WHERE root_id = ?1 AND rel_path >= ?3 AND rel_path < ?4",
-                    )
-                    .map_err(sqlite_to_store_error)?;
-                statement
-                    .query_map(
-                        params![root_id, rel_path, descendants, descendants_end],
-                        |row| row.get(0),
-                    )
-                    .map_err(sqlite_to_store_error)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(sqlite_to_store_error)?
-            };
-            for id in jobs {
-                jobs::finish(
+            remove_path(
+                conn,
+                root_id,
+                rel_path,
+                touched,
+                touched_vectors,
+                outbox,
+                delta,
+            )
+        }
+        WriteCommand::RemovePaths { root_id, rel_paths } => {
+            delta.queue_changed = true;
+            for rel_path in rel_paths {
+                remove_path(
                     conn,
-                    JobId(id),
-                    &JobOutcome::Skipped {
-                        reason: JobErrorKind::Vanished,
-                    },
+                    root_id,
+                    rel_path,
+                    touched,
+                    touched_vectors,
+                    outbox,
+                    delta,
                 )?;
-            }
-            let files: Vec<i64> = {
-                let mut statement = conn
-                    .prepare_cached(
-                        "SELECT id FROM files WHERE root_id = ?1 AND rel_path = ?2
-                         UNION ALL
-                         SELECT id FROM files WHERE root_id = ?1 AND rel_path >= ?3 AND rel_path < ?4",
-                    )
-                    .map_err(sqlite_to_store_error)?;
-                statement
-                    .query_map(
-                        params![root_id, rel_path, descendants, descendants_end],
-                        |row| row.get(0),
-                    )
-                    .map_err(sqlite_to_store_error)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(sqlite_to_store_error)?
-            };
-            for id in files {
-                delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
             }
             Ok(())
         }
@@ -2385,6 +2366,70 @@ fn delete_unit_vectors_tracked(
 /// references it again (SPEC-0007-R51, ADR-0065).
 fn record_cache_orphan(conn: &Connection, instance_id: i64, embed_key: &[u8]) -> Result<()> {
     crate::cache_orphans::record_for_instance(conn, instance_id, embed_key)
+}
+
+/// Finish every job and delete every file row at `rel_path` or below it.
+fn remove_path(
+    conn: &Connection,
+    root_id: &str,
+    rel_path: &str,
+    touched: &mut BTreeSet<i64>,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
+) -> Result<()> {
+    // Stored relative paths use "/" between components. In SQLite's
+    // binary collation the next character after "/" is "0", so a
+    // prefix range can use the (root_id, rel_path) indexes.
+    let descendants = format!("{rel_path}/");
+    let descendants_end = format!("{rel_path}0");
+    let jobs: Vec<i64> = {
+        let mut statement = conn
+            .prepare_cached(
+                "SELECT id FROM jobs WHERE root_id = ?1 AND rel_path = ?2
+                 UNION ALL
+                 SELECT id FROM jobs WHERE root_id = ?1 AND rel_path >= ?3 AND rel_path < ?4",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(
+                params![root_id, rel_path, descendants, descendants_end],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    for id in jobs {
+        jobs::finish(
+            conn,
+            JobId(id),
+            &JobOutcome::Skipped {
+                reason: JobErrorKind::Vanished,
+            },
+        )?;
+    }
+    let files: Vec<i64> = {
+        let mut statement = conn
+            .prepare_cached(
+                "SELECT id FROM files WHERE root_id = ?1 AND rel_path = ?2
+                 UNION ALL
+                 SELECT id FROM files WHERE root_id = ?1 AND rel_path >= ?3 AND rel_path < ?4",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(
+                params![root_id, rel_path, descendants, descendants_end],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    for id in files {
+        delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
+    }
+    Ok(())
 }
 
 fn delete_file(

@@ -488,6 +488,22 @@ pub(crate) fn reconcile_files(
         .map_err(sqlite_to_store_error)
 }
 
+pub(crate) fn known_rel_paths(conn: &Connection, root_id: &str) -> Result<Vec<String>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT rel_path FROM files WHERE root_id = ?1
+             UNION
+             SELECT rel_path FROM jobs WHERE root_id = ?1 AND state = 'pending'
+             ORDER BY rel_path",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map(params![root_id], |row| row.get(0))
+        .map_err(sqlite_to_store_error)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
 pub(crate) fn document_path(conn: &Connection, doc_id: &str) -> Result<Option<std::path::PathBuf>> {
     conn.query_row(
         "SELECT path FROM files WHERE doc_id = ?1",

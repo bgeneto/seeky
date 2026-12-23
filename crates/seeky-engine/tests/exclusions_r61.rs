@@ -149,6 +149,7 @@ fn scan_and_reconcile_exclude_dotfiles_env_encrypted_lockfiles_and_build_dirs() 
 
     let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
     engine.set_code_indexing(true)?;
+    common::settle_class_changes(&engine);
     engine.index_path(&corpus)?;
     assert!(wait_for_drain(&engine), "fast lane drains");
 

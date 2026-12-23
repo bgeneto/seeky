@@ -7,6 +7,7 @@
 mod analyzer;
 mod capability;
 mod chunker;
+mod class_change;
 mod config_snapshot;
 mod diagnostics;
 mod engine;

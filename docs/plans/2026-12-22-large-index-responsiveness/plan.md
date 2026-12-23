@@ -5,15 +5,16 @@
 - **Approved:** maintainer, 2026-12-22 (approved in session; Waves 1 and 2 to implement now)
 - **Updated:** 2026-12-22
 - **Branch:** plan/2026-12-22-large-index-responsiveness
-- **Records:** ADR-0096 (new: integrity checks off the open path; supersedes part of ADR-0095 decision 3), ADR-0097 (new: per-file coverage rows and large-index budgets), SPEC-0006 R19 and R60, SPEC-0007 R14, SPEC-0013 R19, SPEC-0014 R35 (amendments)
+- **Records:** ADR-0096 (new: integrity checks off the open path; supersedes part of ADR-0095 decision 3), ADR-0097 (new: per-file coverage rows and large-index budgets), SPEC-0006 R19 and R60, SPEC-0007 R14, SPEC-0008 R6 and R33, SPEC-0013 R19, SPEC-0014 R35 (amendments)
 
 ## Current state
 
-- **Next:** S1.4, the background worker behind the two class switches.
+- **Next:** S1.3, publishing the folder list before the slow status, and S1.5,
+  the settings lock.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
-- **Notes for the next agent:** the figures under **Evidence** came from
-  throwaway scripts; the committed baseline is
+- **Notes for the next agent:** the figures under **Measurements** came
+  from throwaway scripts; the committed baseline is
   [this report](../../benchmarks/results/2026-12-23-large-index-baseline/report.md),
   and its section 5 gives the commands that repeat it.
 
@@ -174,7 +175,7 @@ as one patch release. Wave 3 removes the remaining cost.
 - [x] S1.1 Large-store harness: a `seeky-store` example that writes a synthetic store of a given shape and times open, status, coverage, and `list_roots`; commit the baseline report
 - [x] S1.2 `Engine::open` and `ensure_engine` read the governor through `control.mode()`; the first health value computes no coverage (E)
 - [ ] S1.3 The indexing controller publishes each of the three results as it arrives; the folder list tells "loading" from "empty" and shows folders before their coverage, en and pt (G)
-- [ ] S1.4 The two class switches answer after persisting; one background worker applies the change, the last value wins, and removal uses the store's own rows in batches instead of a disk walk (H)
+- [x] S1.4 The two class switches answer after persisting; one background worker applies the change, the last value wins, and removal uses the store's own rows in batches instead of a disk walk (H)
 - [ ] S1.5 The settings lock covers only the persist and publish step of each command; Pause never waits for another setting (I)
 - [ ] S1.6 Switches show a pending state at once and restore the confirmed value on failure (J)
 - [ ] S1.7 Commands that probe hardware or wait on an engine lock leave the UI thread
@@ -283,9 +284,17 @@ build cannot open it afterwards.
 - Revert: Q1's fallback (b) keeps the page check synchronous; Wave 3 has not
   started
 
+### D2 — No stored marker for an interrupted class sweep (2026-12-23)
+
+The setting itself is the record. A sweep that a shutdown interrupts is finished
+by the reconcile that every open runs: it compares the roots with the persisted
+switches. A test proves it, so no persisted format changes. The same work
+extended the lane gate to images, which 0.7.6 applied to source code only.
+
 ## Log
 
 - 2026-12-22 — llm:claude-opus-5-6 — diagnosis measured on a synthetic 4.59M-passage store; plan written as draft.
 - 2026-12-22 — llm:claude-opus-5-6 — approved by the maintainer; Waves 1 and 2 claimed, next S1.1.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.2 done: the health value and `status()` read job counts only; the open and the embedder load read the governor directly.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.1 done: the large-store harness and its baseline report. On a 4.59M-passage store 0.7.6 opens in 6.0 s after a clean stop and in 53.6 s after a kill, on a fast machine with a warm cache.
+- 2026-12-23 — llm:claude-opus-5-6 — S1.4 done: a class switch answers once persisted; one worker sweeps in batches from the store's rows. SPEC-0008 v0.24 drafted, review pending with ADR-0096.

@@ -68,147 +68,6 @@ fn flag_setting(enabled: bool) -> &'static str {
     if enabled { "1" } else { "0" }
 }
 
-/// Enqueue files of one opt-in class already under the roots at background
-/// priority (SPEC-0008-R6/R33, SPEC-0007 band 4). Other classes are left alone.
-fn enqueue_existing_class_files(state: &Inner, target: crate::indexing::FileClass) -> Result<()> {
-    let roots = state.store.read()?.list_roots()?;
-    let now = crate::indexing::now_ms();
-    for root in roots {
-        let root_path = PathBuf::from(&root.path);
-        let files = crate::indexer::scan_root(&root_path);
-        let snapshot = state.store.read()?;
-        let generation = snapshot
-            .text()
-            .filter(|text| text.space_key.is_some())
-            .map(|text| text.generation);
-        let mut jobs = Vec::new();
-        for path in files {
-            let rel_path = crate::indexer::relative_rel_path(&root_path, &path);
-            if !rel_path.is_safe_root_relative() {
-                continue;
-            }
-            if crate::indexing::class_of_rel_path(rel_path.as_str()) != Some(target) {
-                continue;
-            }
-            let Ok(metadata) = std::fs::metadata(&path) else {
-                continue;
-            };
-            if !metadata.is_file() {
-                continue;
-            }
-            let observed = seeky_core::FileSignature::from_metadata(&metadata);
-            if snapshot.document_signature(&path)? == Some(observed) {
-                continue;
-            }
-            jobs.extend(code_jobs(&root.id, &rel_path, generation, now));
-        }
-        drop(snapshot);
-        if jobs.is_empty() {
-            continue;
-        }
-        state
-            .store
-            .writer()
-            .submit(WriteCommand::EnqueueJobs(jobs))?
-            .wait()?;
-    }
-    Ok(())
-}
-
-/// Enqueue source files already under the roots at background priority
-/// (SPEC-0008-R6, SPEC-0007 band 4). Documents are left alone.
-fn enqueue_existing_source_files(state: &Inner) -> Result<()> {
-    enqueue_existing_class_files(state, crate::indexing::FileClass::Code)
-}
-
-/// Enqueue standalone image files already under the roots at background
-/// priority (SPEC-0008-R33, ADR-0078). Documents and code are left alone.
-fn enqueue_existing_image_files(state: &Inner) -> Result<()> {
-    enqueue_existing_class_files(state, crate::indexing::FileClass::Image)
-}
-
-/// One source file's background jobs: the fast lane, and the semantic lane
-/// when a text generation has a space (SPEC-0007 §5.2).
-fn code_jobs(
-    root_id: &str,
-    rel_path: &seeky_core::RelPath,
-    generation: Option<seeky_core::GenerationId>,
-    now_ms: i64,
-) -> Vec<seeky_core::NewJob> {
-    let trigger = seeky_core::JobTrigger::BulkScan;
-    let priority = seeky_core::band_for_change(trigger, now_ms, None, None);
-    let mut jobs = vec![seeky_core::NewJob {
-        root_id: root_id.to_owned(),
-        rel_path: rel_path.clone(),
-        lane: seeky_core::Lane::Fast,
-        trigger,
-        priority,
-        generation: seeky_core::GenerationId(0),
-        enqueued_at_ms: now_ms,
-    }];
-    if let Some(generation) = generation {
-        jobs.push(seeky_core::NewJob {
-            root_id: root_id.to_owned(),
-            rel_path: rel_path.clone(),
-            lane: seeky_core::Lane::Semantic,
-            trigger,
-            priority,
-            generation,
-            enqueued_at_ms: now_ms,
-        });
-    }
-    jobs
-}
-
-/// Remove every entry of one opt-in file class. Other classes stay.
-fn remove_class_entries(state: &Inner, target: crate::indexing::FileClass) -> Result<()> {
-    let roots = state.store.read()?.list_roots()?;
-    for root in roots {
-        let root_path = PathBuf::from(&root.path);
-        let mut rel_paths = Vec::new();
-        {
-            let snapshot = state.store.read()?;
-            for file in snapshot.reconcile_files(&root.id)? {
-                if crate::indexing::class_of_rel_path(&file.rel_path) == Some(target) {
-                    rel_paths.push(file.rel_path);
-                }
-            }
-        }
-        for path in crate::indexer::scan_root(&root_path) {
-            let rel_path = crate::indexer::relative_rel_path(&root_path, &path);
-            if !rel_path.is_safe_root_relative() {
-                continue;
-            }
-            if crate::indexing::class_of_rel_path(rel_path.as_str()) == Some(target) {
-                rel_paths.push(rel_path.as_str().to_owned());
-            }
-        }
-        rel_paths.sort();
-        rel_paths.dedup();
-        for rel_path in rel_paths {
-            state
-                .store
-                .writer()
-                .submit(WriteCommand::RemovePath {
-                    root_id: root.id.clone(),
-                    rel_path,
-                })?
-                .wait()?;
-        }
-    }
-    Ok(())
-}
-
-/// Remove every source-file entry. Documents stay (SPEC-0008-R6).
-fn remove_source_entries(state: &Inner) -> Result<()> {
-    remove_class_entries(state, crate::indexing::FileClass::Code)
-}
-
-/// Remove every standalone image entry. Documents and code stay (SPEC-0008-R33, ADR-0078).
-fn remove_image_entries(state: &Inner) -> Result<()> {
-    remove_class_entries(state, crate::indexing::FileClass::Image)
-}
-
 fn map_search_error(error: seeky_search::Error) -> EngineError {
     match error {
         seeky_search::Error::Storage(error) => EngineError::Storage(error),
@@ -503,6 +362,8 @@ pub struct Engine {
 
 struct Inner {
     store: Store,
+    /// Applies the source-code and image switches in the background.
+    class_changes: crate::class_change::ClassChanges,
     engine: Arc<Mutex<Option<Arc<dyn TextEmbedder>>>>,
     /// Single-flight guard for multi-second ONNX model loading so `engine` is
     /// only locked for nanoseconds when reading or swapping the installed slot.
@@ -3041,8 +2902,11 @@ impl Engine {
             .read()?
             .get_setting(KEY_WEBGPU_ADAPTER)?
             .filter(|value| !value.is_empty());
+        let class_changes =
+            crate::class_change::ClassChanges::new(store.clone(), scheduler.clone());
         let inner = Arc::new(Inner {
             store,
+            class_changes,
             engine: engine_slot,
             engine_load: Mutex::new(()),
             engine_load_gen: AtomicU64::new(0),
@@ -4335,20 +4199,11 @@ impl Engine {
     /// enqueue or removal, so a partial walk can be resumed by setting the
     /// value again.
     pub fn set_code_indexing(&self, enabled: bool) -> Result<bool> {
-        self.inner
-            .store
-            .writer()
-            .submit(WriteCommand::Settings(vec![(
-                "index.code_indexing".to_owned(),
-                flag_setting(enabled).to_owned(),
-            )]))?
-            .wait()?;
-        self.inner.scheduler.set_code_indexing(enabled);
-        if enabled {
-            enqueue_existing_source_files(&self.inner)?;
-        } else {
-            remove_source_entries(&self.inner)?;
-        }
+        self.inner.class_changes.set(
+            crate::indexing::FileClass::Code,
+            "index.code_indexing",
+            enabled,
+        )?;
         Ok(enabled)
     }
 
@@ -4368,21 +4223,25 @@ impl Engine {
     ///
     /// A typed store or indexing failure.
     pub fn set_image_ocr(&self, enabled: bool) -> Result<bool> {
-        self.inner
-            .store
-            .writer()
-            .submit(WriteCommand::Settings(vec![(
-                "index.image_ocr".to_owned(),
-                flag_setting(enabled).to_owned(),
-            )]))?
-            .wait()?;
-        self.inner.scheduler.set_image_ocr(enabled);
-        if enabled {
-            enqueue_existing_image_files(&self.inner)?;
-        } else {
-            remove_image_entries(&self.inner)?;
-        }
+        self.inner.class_changes.set(
+            crate::indexing::FileClass::Image,
+            "index.image_ocr",
+            enabled,
+        )?;
         Ok(enabled)
+    }
+
+    /// Wait until the index work of the class switches settled; false on
+    /// timeout. For measurements and tests: nothing in the product waits.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn wait_for_class_changes(&self, timeout: Duration) -> bool {
+        self.inner.class_changes.wait(timeout)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn class_changes(&self) -> &crate::class_change::ClassChanges {
+        &self.inner.class_changes
     }
 
     /// Whether opt-in progressive reranking is enabled (WP-4.8, D-0177). Off by default.
@@ -6443,6 +6302,7 @@ impl Engine {
                 state.shutdown_timed_out();
             }
         }
+        self.inner.class_changes.stop();
         // SPEC-0017-R11: the searches of the last window, before the lanes stop.
         self.inner.sessions.flush_search_summary();
         clear_refined_handoff(&self.inner);

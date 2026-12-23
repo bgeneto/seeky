@@ -21,6 +21,11 @@ lines, the oldest released versions move to
 ### Changed
 
 - Opening Seeky, loading the model, and reading the engine status no longer scan the whole index, so their cost stops growing with the number of passages.
+- **Index source code** and **Index text in images (OCR)** answer as soon as the choice is saved; the files are queued or removed in the background, and the last choice wins.
+
+### Fixed
+
+- An image waiting in the queue is no longer processed after **Index text in images (OCR)** is turned off.
 
 ## 0.7.6 - 2026-12-11
 

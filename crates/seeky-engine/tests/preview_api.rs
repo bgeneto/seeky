@@ -251,6 +251,7 @@ fn preview_info_reports_pdf_pages_and_image_single_page() {
     let bmp = docs_dir.join("diagram.bmp");
     std::fs::write(&bmp, make_bmp(160, 160)).expect("write bmp");
     engine.set_image_ocr(true).expect("enable image ocr");
+    common::settle_class_changes(&engine);
 
     engine.index_path(&docs_dir).expect("index docs");
     wait_for_idle(&engine);
@@ -382,6 +383,7 @@ fn preview_page_does_not_log_terms_text_or_paths() {
     )
     .expect("write txt");
     engine.set_image_ocr(true).expect("enable image ocr");
+    common::settle_class_changes(&engine);
 
     engine.index_path(&docs_dir).expect("index docs");
     wait_for_idle(&engine);

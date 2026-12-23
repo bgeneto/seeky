@@ -2680,9 +2680,14 @@ fn run_job(
     job: &seeky_core::IndexJob,
     in_flight_commit: &mut Option<InFlightCommit>,
 ) {
-    let code_job = super::ingress::class_of_rel_path(job.rel_path.as_str())
-        == Some(super::ingress::FileClass::Code);
-    let gated = code_job && !inner.code_indexing.load(Ordering::Acquire);
+    // A switch turned off gates its class here, before and after the work: the
+    // removal of the entries runs behind the lanes (SPEC-0008 R6, R33).
+    let class_off = || match super::ingress::class_of_rel_path(job.rel_path.as_str()) {
+        Some(super::ingress::FileClass::Code) => !inner.code_indexing.load(Ordering::Acquire),
+        Some(super::ingress::FileClass::Image) => !inner.image_ocr.load(Ordering::Acquire),
+        Some(super::ingress::FileClass::Document) | None => false,
+    };
+    let gated = class_off();
     let skip_ids: std::collections::HashSet<seeky_core::JobId> = inner
         .in_flight
         .lock()
@@ -2696,7 +2701,7 @@ fn run_job(
         inner.executor.execute_batch(job, &skip_ids)
     };
     let execution = batch.head;
-    if code_job && !gated && !inner.code_indexing.load(Ordering::Acquire) {
+    if !gated && class_off() {
         if let Some(pending) = batch.pending_commit {
             let _ = pending.wait();
         }
@@ -3438,6 +3443,48 @@ mod tests {
             ..swept
         };
         assert!(cache_sweep_due(&unfinished, 10_001, 2, hour), "work left");
+    }
+
+    // SPEC-0008 R6, R33: a job queued before its class was switched off settles
+    // as skipped without reaching an extractor, because the removal of the
+    // class's entries runs behind the lanes.
+    #[test]
+    fn jobs_of_a_disabled_class_never_reach_the_executor() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let harness = Harness::new(
+            "disabled-class",
+            retry_config(1),
+            Vec::new(),
+            Reply::Done,
+            None,
+            false,
+        )?;
+        assert!(wait_until(|| harness.executor.calls() == 1), "the document");
+        harness
+            .store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(
+                ["main.rs", "photo.png"]
+                    .map(|name| NewJob {
+                        root_id: harness.root.clone(),
+                        rel_path: RelPath(name.into()),
+                        lane: Lane::Fast,
+                        trigger: JobTrigger::BulkScan,
+                        priority: seeky_core::BAND_BULK,
+                        generation: GenerationId(0),
+                        enqueued_at_ms: harness.clock.now_ms(),
+                    })
+                    .to_vec(),
+            ))?
+            .wait()?;
+        assert!(
+            wait_until(|| harness.counts().is_ok_and(|counts| counts[0].skipped == 2)),
+            "both settle as skipped: {:?}",
+            harness.counts()
+        );
+        assert_eq!(harness.executor.calls(), 1, "neither was executed");
+        harness.finish();
+        Ok(())
     }
 
     // SPEC-0007-R10: a transient failure backs off (the delay grows with the
