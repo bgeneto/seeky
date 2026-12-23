@@ -1123,27 +1123,55 @@ pub(crate) fn collect_garbage(
         }
     }
     // Embedding-cache rows of a space no surviving generation references.
-    conn.execute(
-        "DELETE FROM embedding_cache WHERE space_key NOT IN (
-           SELECT space_key FROM generations
-           WHERE state != 'collected' AND space_key IS NOT NULL)",
-        [],
-    )
-    .map_err(sqlite_to_store_error)?;
+    sweep_stale_spaces(conn, "embedding_cache")?;
     // Their orphan records go with them (SPEC-0007-R51).
-    conn.execute(
-        "DELETE FROM embedding_cache_orphans WHERE space_key NOT IN (
-           SELECT space_key FROM generations
-           WHERE state != 'collected' AND space_key IS NOT NULL)",
-        [],
-    )
-    .map_err(sqlite_to_store_error)?;
+    sweep_stale_spaces(conn, "embedding_cache_orphans")?;
     tracing::debug!(
         generations = events.len(),
         bytes = freed,
         "collected superseded generations"
     );
     Ok(events)
+}
+
+/// The first space of `table` after `?1`: one seek on its `space_key` index.
+fn next_space_sql(table: &str) -> String {
+    format!("SELECT space_key FROM {table} WHERE space_key > ?1 ORDER BY space_key LIMIT 1")
+}
+
+/// Delete the rows of `table` whose space no surviving generation references
+/// (SPEC-0006-R62).
+///
+/// The cache holds one row per embedded passage and a handful of spaces, so
+/// this seeks from space to space and never visits the rows of a live one.
+fn sweep_stale_spaces(conn: &Connection, table: &str) -> Result<()> {
+    let mut next = conn
+        .prepare(&next_space_sql(table))
+        .map_err(sqlite_to_store_error)?;
+    let mut space = String::new();
+    while let Some(found) = next
+        .query_row(params![space], |row| row.get::<_, String>(0))
+        .optional()
+        .map_err(sqlite_to_store_error)?
+    {
+        space = found;
+        let live: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM generations
+                 WHERE state != 'collected' AND space_key = ?1)",
+                params![space],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_to_store_error)?;
+        if !live {
+            conn.execute(
+                &format!("DELETE FROM {table} WHERE space_key = ?1"),
+                params![space],
+            )
+            .map_err(sqlite_to_store_error)?;
+        }
+    }
+    Ok(())
 }
 
 /// Mark every instance that fails its presence, checksum, or sequence check
@@ -1463,4 +1491,94 @@ pub(crate) fn channel_generations(conn: &Connection) -> Result<Vec<ChannelGenera
         });
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::StatementStatus;
+
+    /// A store schema with `rows` cached vectors in each named space.
+    fn cache_with(spaces: &[&str], rows: usize) -> Connection {
+        let mut conn = Connection::open_in_memory().expect("memory database");
+        crate::schema::create_latest_schema(&mut conn, &crate::BackendDefaults::default())
+            .expect("schema");
+        for space in spaces {
+            for row in 0..rows {
+                let key = row.to_le_bytes().to_vec();
+                conn.execute(
+                    "INSERT INTO embedding_cache
+                       (space_key, embed_key, encoding, dimension, vector, created_at)
+                     VALUES (?1, ?2, 'i8', 1, x'00', 0)",
+                    params![space, key],
+                )
+                .expect("cache row");
+                conn.execute(
+                    "INSERT INTO embedding_cache_orphans(space_key, embed_key, orphaned_at)
+                     VALUES (?1, ?2, 0)",
+                    params![space, key],
+                )
+                .expect("orphan row");
+            }
+        }
+        conn
+    }
+
+    fn spaces_of(conn: &Connection, table: &str) -> Vec<String> {
+        conn.prepare(&format!(
+            "SELECT DISTINCT space_key FROM {table} ORDER BY 1"
+        ))
+        .expect("statement")
+        .query_map([], |row| row.get(0))
+        .expect("rows")
+        .collect::<rusqlite::Result<_>>()
+        .expect("spaces")
+    }
+
+    // SPEC-0006-R62: the sweep runs at every open, so its reads must not grow
+    // with the number of cached vectors.
+    #[test]
+    fn open_does_not_scan_the_embedding_cache() {
+        let work = |rows: usize| {
+            let conn = cache_with(&["a", "b"], rows);
+            ["embedding_cache", "embedding_cache_orphans"].map(|table| {
+                let mut next = conn.prepare(&next_space_sql(table)).expect("statement");
+                let mut space = String::new();
+                while let Some(found) = next
+                    .query_row(params![space], |row| row.get::<_, String>(0))
+                    .optional()
+                    .expect("next space")
+                {
+                    space = found;
+                }
+                assert_eq!(space, "b");
+                assert_eq!(next.get_status(StatementStatus::FullscanStep), 0, "{table}");
+                next.get_status(StatementStatus::VmStep)
+            })
+        };
+        assert_eq!(work(5), work(2_000));
+    }
+
+    // SPEC-0006-R62, SPEC-0007-R51: only a space that no surviving generation
+    // names goes, whatever its place in the order, with its orphan records.
+    #[test]
+    fn stale_space_is_still_swept() {
+        let conn = cache_with(&["a-stale", "b-live", "c-stale", "d-building"], 3);
+        for (space, state) in [
+            ("a-stale", "collected"),
+            ("b-live", "retired"),
+            ("d-building", "building"),
+        ] {
+            conn.execute(
+                "INSERT INTO generations(channel_id, state, recipe, recipe_key, space_key, created_at)
+                 SELECT channel_id, ?2, recipe, ?1, ?1, 0 FROM generations LIMIT 1",
+                params![space, state],
+            )
+            .expect("generation");
+        }
+        for table in ["embedding_cache", "embedding_cache_orphans"] {
+            sweep_stale_spaces(&conn, table).expect("sweep");
+            assert_eq!(spaces_of(&conn, table), ["b-live", "d-building"], "{table}");
+        }
+    }
 }

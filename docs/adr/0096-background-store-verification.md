@@ -65,8 +65,8 @@ Two defects weigh on the decision:
    a new background check, never a skipped one.
 9. **Recovery that deletes rows waits for the page check.** After an unclean
    stop, garbage collection and dead-row pruning run after it passes.
-10. **The cache sweep looks up the distinct spaces through the primary key** and
-    deletes only stale ones, instead of reading every cached vector.
+10. **The cache sweep finds the distinct spaces with one index seek each** and
+    deletes only stale ones, instead of reading every cache row.
 
 This supersedes the part of ADR-0095 decision 3 that forces the page check to
 finish inside `Store::open`, and its rejection of a background check. The rest of

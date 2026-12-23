@@ -9,9 +9,10 @@
 
 ## Current state
 
-- **Next:** S2.2, the cache sweep, while a delegated reviewer reads ADR-0096,
-  D4 and the amendments of SPEC-0006, SPEC-0007, SPEC-0008 and SPEC-0014. No
-  code that relies on them merges before acceptance.
+- **Next:** S2.3 to S2.5, the deferred checks in the store, then the engine
+  side of S2.4. A delegated reviewer reads ADR-0096, D4 and the amendments of
+  SPEC-0006, SPEC-0007, SPEC-0008 and SPEC-0014; no code that relies on them
+  merges before acceptance.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the figures under **Measurements** came
@@ -195,7 +196,7 @@ within 200 ms of the application mounting, and a class switch answers within
 ### Wave 2 — Opening does not depend on index size
 
 - [~] S2.1 ADR-0096 and the SPEC-0006 R19 and R60 amendments, accepted
-- [ ] S2.2 The cache sweep seeks distinct spaces and deletes only stale ones (C)
+- [x] S2.2 The cache sweep seeks distinct spaces and deletes only stale ones (C)
 - [ ] S2.3 The page check runs per ordinary table, without the FTS5 method; the FTS5 check moves to a background task that rebuilds the instance on failure (A)
 - [ ] S2.4 The page check runs in the background after an unclean stop, with the lanes paused until it passes (A, B)
 - [ ] S2.5 Vector segments: size and manifest at open, one background hash per segment (D)
@@ -322,3 +323,4 @@ a hard stop.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.4 done: a class switch answers once persisted; one worker sweeps in batches from the store's rows. SPEC-0008 v0.24 drafted, review pending with ADR-0096.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.5 and S1.7 done in 1776b5ac, which missed their ticks: settings locks per group (D3); capability and provider reads moved off the UI thread. S1.3 and S1.6 done: folders are shown before the slow status, switches show a saving state (SPEC-0014 v0.36). cargo deny fails on the unchanged lockfile, also on main: serde 1.0.229 was yanked upstream.
 - 2026-12-23 — llm:claude-opus-5-6 — S2.1 drafted: ADR-0096 (Proposed), SPEC-0006 v0.21, SPEC-0007 v0.24, SPEC-0014 R127. Added S1.8 and D4 for the yanked serde.
+- 2026-12-23 — llm:claude-opus-5-6 — S2.2 done: the cache sweep seeks from space to space instead of reading every cache row.
