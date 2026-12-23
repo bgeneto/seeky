@@ -9,7 +9,9 @@
 //! The engine is lexical-only, so no model or runtime is needed. `--unclean`
 //! deletes the clean-shutdown stamp first, as a kill would leave it; the search
 //! is then timed while the pages are checked and again once the lanes have been
-//! released. The class switch is turned on and off again; the synthetic roots do
+//! released. A store that an older version wrote is upgraded and counted by the
+//! first run; the status is read over and over until the count ends, and 100
+//! times after it. The class switch is turned on and off again; the synthetic roots do
 //! not exist on disk, so that measures the answer, not a sweep.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
@@ -73,6 +75,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         search(&engine)?;
     }
+    let mut counting = Vec::new();
+    while read_status(&engine, &mut counting) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if counting.len() > 1 {
+        report("counted after", opened);
+        percentiles("status read while counting", &mut counting);
+    }
+    let mut settled = Vec::new();
+    while settled.len() < 100 {
+        read_status(&engine, &mut settled);
+    }
+    percentiles("status read", &mut settled);
     let started = Instant::now();
     engine.shutdown()?;
     report("shutdown", started);
@@ -91,6 +106,26 @@ fn search(engine: &Engine) -> Result<(), Box<dyn std::error::Error>> {
         report(&format!("search ({hits} hits)"), started);
     }
     Ok(())
+}
+
+/// Times one status read; whether a generation is still being counted.
+fn read_status(engine: &Engine, samples: &mut Vec<f64>) -> bool {
+    let started = Instant::now();
+    let status = engine.index_control().status();
+    samples.push(started.elapsed().as_secs_f64() * 1_000.0);
+    status.coverage.iter().any(|coverage| coverage.counting)
+}
+
+fn percentiles(name: &str, samples: &mut [f64]) {
+    samples.sort_by(f64::total_cmp);
+    let last = samples.len() - 1;
+    println!(
+        "{name}: p50 {:.1} ms, p95 {:.1} ms, max {:.1} ms ({} reads)",
+        samples[last / 2],
+        samples[last * 95 / 100],
+        samples[last],
+        samples.len()
+    );
 }
 
 fn report(name: &str, started: Instant) {

@@ -5,6 +5,7 @@
 //! cargo run --release -p seeky-store --example large_store -- build <data-dir> [--passages 4588446]
 //! cargo run --release -p seeky-store --example large_store -- measure <data-dir> [--unclean]
 //! cargo run --release -p seeky-store --example large_store -- write <data-dir>
+//! cargo run --release -p seeky-store --example large_store -- lanes <data-dir>
 //! ```
 //!
 //! `build` creates the schema and the generation through [`Store`], then fills
@@ -22,6 +23,9 @@
 //! throughput of the writer, then while the status is read over and over. It
 //! removes its files at the end.
 //!
+//! `lanes` times each read that the lanes make to choose a job and to prepare a
+//! batch, with the backlog of the store.
+//!
 //! What the store does not represent: a real vocabulary, fragmentation left by
 //! months of edits, or a slow disk.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
@@ -33,8 +37,8 @@ use seeky_core::{
     VectorIndexWriter, VectorSpace,
 };
 use seeky_store::{
-    BackendDefaults, EmbeddedUnit, FileRecord, FlatInt8MmapVectorWriter, PassageRecord, Store,
-    StoreConfig, VolumeDiskSpace, WriteCommand,
+    BackendDefaults, EmbedRequest, EmbeddedUnit, FileRecord, FlatInt8MmapVectorWriter,
+    PassageRecord, Store, StoreConfig, VolumeDiskSpace, WriteCommand,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -69,7 +73,8 @@ fn main() {
         Some("build") => build_command(&arguments[1..]),
         Some("measure") => measure_command(&arguments[1..]),
         Some("write") => write_command(&arguments[1..]),
-        _ => Err("usage: large_store build|measure|write <data-dir> [options]".into()),
+        Some("lanes") => lanes_command(&arguments[1..]),
+        _ => Err("usage: large_store build|measure|write|lanes <data-dir> [options]".into()),
     };
     if let Err(error) = result {
         eprintln!("large_store: {error}");
@@ -624,6 +629,7 @@ fn measure_command(arguments: &[String]) -> AnyResult<()> {
     time("list_roots", || Ok(store.read()?.list_roots()?.len()))?;
     time("counts", || Ok(store.read()?.counts()?.chunks as usize))?;
     time("job_counts", || Ok(store.read()?.job_counts()?.len()))?;
+    time("job_backlog", || Ok(store.read()?.job_backlog()?.len()))?;
     time("queued_since", || {
         Ok(store.read()?.queued_since_ms()?.map_or(0, |_| 1))
     })?;
@@ -792,7 +798,7 @@ fn passage(ordinal: usize, text: &str) -> PassageRecord {
 /// What the desktop asks for every two seconds, and the totals of Settings.
 fn status_read(store: &Store) -> AnyResult<()> {
     let snapshot = store.read()?;
-    snapshot.job_counts()?;
+    snapshot.job_backlog()?;
     snapshot.queued_since_ms()?;
     snapshot.coverage()?;
     snapshot.counts()?;
@@ -870,6 +876,68 @@ fn write_command(arguments: &[String]) -> AnyResult<()> {
 }
 
 /// Mean with its 95 % confidence interval (Student's t for ten samples).
+/// The reads of one pass of the lanes, as `seeky-engine` makes them: the window
+/// of its scheduler, and the most companions that one batch asks for.
+fn lanes_command(arguments: &[String]) -> AnyResult<()> {
+    const WINDOW: usize = 64;
+    const COMPANIONS: usize = 256;
+    const AGING_MS: i64 = 60_000;
+    let data_dir = Path::new(arguments.first().ok_or("missing <data-dir>")?);
+    let store = Store::open(
+        StoreConfig::new(data_dir),
+        Arc::new(VolumeDiskSpace::new(data_dir)),
+    )?;
+    let snapshot = store.read()?;
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let generation = snapshot.text().ok_or("no text generation")?.generation;
+    let space = snapshot
+        .generation_space(generation)?
+        .and_then(|space| space.space_key)
+        .ok_or("no embedding space")?;
+    println!("jobs: {:?}", snapshot.job_counts()?);
+    time("next fast job", || {
+        Ok(snapshot
+            .ready_jobs_aged(Lane::Fast, None, now, AGING_MS, WINDOW)?
+            .len())
+    })?;
+    time("next semantic job", || {
+        Ok(snapshot
+            .ready_semantic_jobs_aged(Some(generation), now, AGING_MS, WINDOW)?
+            .len())
+    })?;
+    time("jobs that fill the batch", || {
+        Ok(snapshot
+            .ready_semantic_companions(Some(generation), i32::MAX, COMPANIONS)?
+            .len())
+    })?;
+    let candidates = snapshot.ready_semantic_companions(Some(generation), i32::MAX, 5)?;
+    let mut files = candidates.iter().cycle();
+    time("passages of one file", || {
+        let (_, file) = files.next().ok_or("no semantic job")?;
+        let passages = snapshot.passages_for_file(*file)?;
+        let indexed = snapshot.indexed_passage_ids_for_file(generation, *file)?;
+        let requests: Vec<_> = passages
+            .into_iter()
+            .filter(|passage| !indexed.contains(&passage.id))
+            .map(|passage| EmbedRequest {
+                unit: UnitRef::Passage(PassageId(passage.id)),
+                input: passage.text,
+            })
+            .collect();
+        Ok(snapshot.lookup_embeddings(&space, &requests)?.len())
+    })?;
+    time("files without a job, once a minute when idle", || {
+        Ok(snapshot.backfill_targets(generation)?.len())
+    })?;
+    drop(snapshot);
+    store.shutdown()?;
+    Ok(())
+}
+
 fn print_rate(name: &str, rates: &[f64]) {
     let count = rates.len() as f64;
     let mean = rates.iter().sum::<f64>() / count;
