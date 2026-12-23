@@ -420,3 +420,4 @@ ADR-0097 covers them.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.2 done: schema v15 with empty status rows. The step runs again safely, and a failed one leaves v14.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.3 done: the writer keeps the rows, the sums, and the totals. The property test runs random commands, reopens, and partial counts; it fails for each of a set of deliberate mistakes in the bookkeeping.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.4 done: the open upgrades to v15 and counts for one step of 20 ms; the writer counts the rest between commands, and only after the page check. A failed upgrade or step fails neither the open nor a command.
+- 2026-12-23 — llm:claude-opus-5-6 — Writer microbenchmark (a 35-passage file and one vector, two commits, median of 5): 1.30 ms without the rows, 1.79 ms with them, 1.61 ms after the writer's statement cache grew from 16 to 128. The gate of Wave 3 is the large store, measured in S4.1.

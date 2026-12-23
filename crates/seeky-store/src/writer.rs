@@ -3022,6 +3022,10 @@ fn modality_from_str(value: &str) -> Option<Modality> {
     }
 }
 
+/// Statements that the writer keeps prepared. The default of 16 is less than one
+/// file commit uses, so most of them were compiled again for every file.
+const STATEMENT_CACHE: usize = 128;
+
 /// Create the writer's initial state from an opened connection.
 pub(crate) fn writer_state(
     conn: Connection,
@@ -3031,6 +3035,7 @@ pub(crate) fn writer_state(
 ) -> WriterState {
     // A failed read only means that the first commit counts.
     let totals = Totals::stored(&conn).ok().flatten();
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     WriterState {
         conn,
         commit_seq,
