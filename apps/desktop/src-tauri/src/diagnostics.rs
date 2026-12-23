@@ -92,8 +92,8 @@ pub(crate) struct StartupRecord {
     pub models: String,
     pub roots: usize,
     pub files: i64,
-    pub passages: u64,
-    pub passages_embedded: u64,
+    /// Embedded and all passages; `None` while the store counts them.
+    pub passages: Option<(u64, u64)>,
     pub data_dir_free_mb: String,
 }
 
@@ -175,14 +175,22 @@ pub(crate) fn build_record(
         ),
         roots: status.roots.len(),
         files: status.counts.documents,
-        passages: coverage.iter().map(|root| root.passages_total).sum(),
-        passages_embedded: coverage.iter().map(|root| root.passages_embedded).sum(),
+        passages: coverage.iter().try_fold((0, 0), |(embedded, total), root| {
+            (!root.counting).then_some((
+                embedded + root.passages_embedded,
+                total + root.passages_total,
+            ))
+        }),
         data_dir_free_mb: number(system.data_dir_free_mb),
     }
 }
 
 /// Emit the record as one `info` event on `seeky::diagnostics` (R7).
 pub(crate) fn emit(record: &StartupRecord) {
+    let coverage = record.passages.map_or_else(
+        || "counting".to_owned(),
+        |(embedded, total)| format!("{embedded}/{total}"),
+    );
     tracing::info!(
         target: "seeky::diagnostics",
         event = "startup",
@@ -207,8 +215,8 @@ pub(crate) fn emit(record: &StartupRecord) {
         store_schema_version = STORE_SCHEMA_VERSION,
         roots = record.roots,
         files = record.files,
-        passages = record.passages,
-        coverage = %format_args!("{}/{}", record.passages_embedded, record.passages),
+        passages = record.passages.map(|(_, total)| total),
+        coverage = %coverage,
         data_dir_free_mb = %record.data_dir_free_mb,
         "startup record"
     );
@@ -294,7 +302,11 @@ mod tests {
         assert_eq!(record.roots, 1);
         assert_eq!(record.files, 1);
         // Passages count the semantic generation; a lexical engine has none.
-        assert_eq!(record.passages, 0);
+        assert_eq!(record.passages, Some((0, 0)));
+        // Zeros that mean "not counted yet" are not logged as a coverage.
+        let counting = [RootCoverage::counting("root", 1)];
+        let counting = build_record(&status, &counting, &hardware, &system);
+        assert_eq!(counting.passages, None);
         assert_ne!(record.os, "unknown");
         assert!(record.logical_cores >= 1);
         assert!(

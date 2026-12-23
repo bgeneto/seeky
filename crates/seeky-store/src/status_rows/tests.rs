@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
+
+mod full_count;
 use crate::{
     CountingPace, EmbeddedUnit, FileRecord, OcrCommit, OcrPageRecord, OcrPassageRecord,
     PassageRecord, Store, StoreConfig, TestHooks, WriteCommand,
@@ -639,20 +641,39 @@ impl World {
             .unwrap()
             .iter()
             .all(|generation| generation.counted_through.is_none());
+        let text = ChannelId::text();
+        for entry in coverage(&self.conn).unwrap() {
+            if entry.counting {
+                let numbers = [
+                    entry.files_total,
+                    entry.files_complete,
+                    entry.files_partial,
+                    entry.files_truncated,
+                    entry.files_skipped,
+                    entry.passages_total,
+                    entry.passages_embedded,
+                ];
+                assert_eq!(numbers, [0; 7], "a part is never shown");
+            }
+            for root in root_coverage(&self.conn, &text).unwrap() {
+                if root.generation_id == Some(entry.generation.0) {
+                    assert_eq!(root.counting, entry.counting);
+                }
+            }
+        }
         if counted {
             assert_eq!(
                 coverage(&self.conn).unwrap(),
-                db::coverage(&self.conn).unwrap()
+                full_count::coverage(&self.conn).unwrap()
             );
-            let text = ChannelId::text();
             assert_eq!(
                 root_coverage(&self.conn, &text).unwrap(),
-                db::root_coverage(&self.conn, &text).unwrap()
+                full_count::root_coverage(&self.conn, &text).unwrap()
             );
         }
         assert_eq!(
             format!("{:?}", counts(&self.conn).unwrap()),
-            format!("{:?}", db::counts(&self.conn).unwrap())
+            format!("{:?}", full_count::counts(&self.conn).unwrap())
         );
     }
 }
@@ -858,4 +879,101 @@ fn rows_of_other_rules_are_counted_again() {
     prepare_and_count(&world.conn, None).unwrap();
     world.check();
     assert_eq!(coverage(&world.conn).unwrap(), expected);
+}
+
+/// The virtual-machine steps of everything that one status read asks for.
+fn status_steps(conn: &mut Connection) -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let read = |conn: &Connection| {
+        coverage(conn).unwrap();
+        root_coverage(conn, &ChannelId::text()).unwrap();
+        counts(conn).unwrap();
+        crate::jobs::counts(conn).unwrap();
+        crate::jobs::queued_since(conn).unwrap();
+    };
+    // Reads the schema and prepares the statements.
+    read(conn);
+    let steps = Arc::new(AtomicU64::new(0));
+    let counter = steps.clone();
+    conn.progress_handler(
+        1,
+        Some(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            false
+        }),
+    )
+    .unwrap();
+    read(conn);
+    conn.progress_handler(0, None::<fn() -> bool>).unwrap();
+    steps.load(Ordering::Relaxed)
+}
+
+// SPEC-0006-R64, budget R7: the hardware-free half of the budget. Forty times
+// the passages and vectors cost a status read nothing.
+#[test]
+fn status_steps_do_not_grow_with_passages() {
+    let steps = [1, 40].map(|lines| {
+        let mut world = run((0..2 * NAMES.len()).flat_map(|file| {
+            [
+                Op::Write {
+                    root: file / NAMES.len(),
+                    name: file % NAMES.len(),
+                    lines,
+                    coverage: Some((false, 1)),
+                    job: false,
+                },
+                Op::Embed {
+                    building: false,
+                    file,
+                    passages: lines,
+                    gone: false,
+                    jobs: false,
+                },
+            ]
+        }));
+        let coverage = coverage(&world.conn).unwrap();
+        let expected = (2 * NAMES.len() * lines) as u64;
+        assert_eq!(coverage[0].passages_embedded, expected);
+        status_steps(&mut world.conn)
+    });
+    assert!(steps[0] > 0, "the counter works");
+    assert_eq!(steps[0], steps[1]);
+}
+
+// SPEC-0006-R64: a row of `jobs` holds paths and spreads over many pages; the
+// status needs only what the indexes hold.
+#[test]
+fn job_counts_read_no_job_row() {
+    let world = run(code_file_with_a_job());
+    let table: i64 = world
+        .conn
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE name = 'jobs'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    for sql in [
+        crate::jobs::COUNTS_SQL,
+        crate::jobs::BACKOFF_SQL,
+        crate::jobs::QUEUED_SINCE_SQL,
+    ] {
+        let mut statement = world.conn.prepare(&format!("EXPLAIN {sql}")).unwrap();
+        let parameters = statement.parameter_count();
+        let opened: Vec<(String, i64)> = statement
+            .query_map(
+                rusqlite::params_from_iter(std::iter::repeat_n(0_i64, parameters)),
+                |row| Ok((row.get(1)?, row.get(3)?)),
+            )
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let reads: Vec<i64> = opened
+            .into_iter()
+            .filter(|(opcode, _)| opcode == "OpenRead")
+            .map(|(_, page)| page)
+            .collect();
+        assert!(!reads.is_empty(), "{sql}");
+        assert!(!reads.contains(&table), "{sql} opens the table");
+    }
 }

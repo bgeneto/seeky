@@ -775,7 +775,6 @@ impl Totals {
 
 /// How many files have each reason, from the partial index that holds only the
 /// rows with one.
-#[allow(dead_code)] // The snapshot reads through it from step S3.5 on.
 fn reasons<T>(
     conn: &Connection,
     generation: i64,
@@ -801,7 +800,14 @@ fn reasons<T>(
         .collect())
 }
 
-#[allow(dead_code)] // The snapshot reads through it from step S3.5 on.
+/// Whether every file of `generation` has its row. Only for a store that has
+/// the rows: one at v14 lacks the column.
+fn all_counted(conn: &Connection, generation: i64) -> Result<bool> {
+    conn.prepare_cached("SELECT counted_through IS NULL FROM generations WHERE id = ?1")
+        .and_then(|mut statement| statement.query_row([generation], |row| row.get(0)))
+        .map_err(sqlite_to_store_error)
+}
+
 fn unsigned(count: i64) -> u64 {
     u64::try_from(count).unwrap_or(0)
 }
@@ -809,9 +815,10 @@ fn unsigned(count: i64) -> u64 {
 /// Coverage of every live generation, active first (SPEC-0007-R14, R17).
 ///
 /// Coverage counts only passages present in this committed state, so a deleted
-/// file never counts.
-#[allow(dead_code)] // The snapshot reads through it from step S3.5 on.
+/// file never counts. A generation whose files are not all counted yet says so,
+/// with zeros (SPEC-0006-R65).
 pub(crate) fn coverage(conn: &Connection) -> Result<Vec<ChannelCoverage>> {
+    let kept = kept(conn)?;
     let generations: Vec<(i64, String, String, bool)> = conn
         .prepare_cached(
             "SELECT id, channel_id, state, chunking_id IS NOT NULL FROM generations
@@ -832,7 +839,7 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<ChannelCoverage>> {
             channel: ChannelId(channel),
             generation: GenerationId(generation),
             active: state == "active",
-            counting: false,
+            counting: owns_passages && !(kept && all_counted(conn, generation)?),
             files_total: 0,
             files_complete: 0,
             files_partial: 0,
@@ -843,7 +850,7 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<ChannelCoverage>> {
             passages_total: 0,
             passages_embedded: 0,
         };
-        if owns_passages {
+        if owns_passages && !entry.counting {
             let [files, passages, embedded, complete] = conn
                 .prepare_cached(
                     "SELECT COALESCE(SUM(files), 0), COALESCE(SUM(passages), 0),
@@ -886,7 +893,6 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<ChannelCoverage>> {
 /// is complete (`1.0`). A text generation that declares no embedding space is
 /// not a semantic generation, so before the first model the result names no
 /// generation and reports `0.0`: a reading, not an error.
-#[allow(dead_code)] // The snapshot reads through it from step S3.5 on.
 pub(crate) fn root_coverage(conn: &Connection, channel: &ChannelId) -> Result<Vec<RootCoverage>> {
     let active: Option<i64> = conn
         .query_row(
@@ -899,6 +905,21 @@ pub(crate) fn root_coverage(conn: &Connection, channel: &ChannelId) -> Result<Ve
         )
         .optional()
         .map_err(sqlite_to_store_error)?;
+    if let Some(generation) = active
+        && !(kept(conn)? && all_counted(conn, generation)?)
+    {
+        return conn
+            .prepare_cached("SELECT id FROM roots ORDER BY id")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| {
+                        let root: String = row.get(0)?;
+                        Ok(RootCoverage::counting(root, generation))
+                    })?
+                    .collect()
+            })
+            .map_err(sqlite_to_store_error);
+    }
     conn.prepare_cached(
         "SELECT r.id, COALESCE(s.passages, 0), COALESCE(s.embedded, 0) FROM roots r
          LEFT JOIN root_semantic s ON s.generation_id = ?1 AND s.root_id = r.id
@@ -920,7 +941,6 @@ pub(crate) fn root_coverage(conn: &Connection, channel: &ChannelId) -> Result<Ve
 }
 
 /// How much the store holds, from the totals; counted while there are none.
-#[allow(dead_code)] // The snapshot reads through it from step S3.5 on.
 pub(crate) fn counts(conn: &Connection) -> Result<Counts> {
     let totals = match Totals::stored(conn)? {
         Some(totals) => totals,

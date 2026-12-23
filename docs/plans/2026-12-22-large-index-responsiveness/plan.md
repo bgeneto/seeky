@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.5, the readers use the rows and the engine's caches go.
+- **Next:** S4.1, the harness on the 4.59M-passage store and the before and after report.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --lib status_rows`
 - **Notes for the next agent:** the figures under **Measurements** came
@@ -223,7 +223,7 @@ a clean stop and a kill; every existing corruption test still passes.
 - [x] S3.2 Schema v15: `file_semantic`, created empty, with the upgrade and idempotence tests
 - [x] S3.3 The writer keeps the rows in every transaction that changes passages, vectors, semantic jobs, or generations
 - [x] S3.4 A paced background backfill for existing stores; coverage reports "counting" until it ends
-- [ ] S3.5 `coverage`, `root_coverage`, `counts`, and `diagnostics_tick` read the rows and the writer's counters; the `commit_seq` caches and their mutexes go
+- [x] S3.5 `coverage`, `root_coverage`, `counts`, and `diagnostics_tick` read the rows and the writer's counters; the `commit_seq` caches and their mutexes go
 - [x] S3.6 The UI shows "counting" in place of a missing percentage, en and pt
 
 **Acceptance:** proposed budgets at 4.6M passages on the reference machine:
@@ -422,3 +422,4 @@ ADR-0097 covers them.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.4 done: the open upgrades to v15 and counts for one step of 20 ms; the writer counts the rest between commands, and only after the page check. A failed upgrade or step fails neither the open nor a command.
 - 2026-12-23 — llm:claude-opus-5-6 — Writer microbenchmark (a 35-passage file and one vector, two commits, median of 5): 1.30 ms without the rows, 1.79 ms with them, 1.61 ms after the writer's statement cache grew from 16 to 128. The gate of Wave 3 is the large store, measured in S4.1.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.6 done: `counting` in both coverage payloads; a folder that is being counted says so and shows no number, and the interface reads the status every 2 s until the count ends.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.5 done: coverage, coverage per folder, and the counts come from the rows and totals; job counts come from the indexes alone; the two caches by commit sequence and their locks are gone. The old full count now lives in the tests as the reference. Two older store tests that seed rows by hand count again first, since they had become vacuous.

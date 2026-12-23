@@ -516,6 +516,7 @@ fn ocr_completion_makes_coverage_complete_and_repairs_a_stale_row() {
         "a legacy hard-skip row reads as OCR-complete"
     );
     assert_eq!(stale.reason, None);
+    let store = common::recount(&test_dir, store).unwrap();
     let text = store
         .read()
         .unwrap()

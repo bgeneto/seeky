@@ -188,6 +188,7 @@ Core tables in `seeky.db` (detailed in the storage spec):
 | `embedding_cache` | `rowid` table keyed by `(space key, embed key)` → `f16le` vector; reused by every generation of the same embedding space |
 | `jobs` | Durable, idempotent indexing jobs with priority and attempts |
 | `generations` | Index generations per embedding channel: channel, recipe and space keys, referenced index instances, coverage, status ([SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)) |
+| `file_semantic`, `root_semantic` | What each file and folder contributes to the coverage of each live generation, changed with the file and read only for status ([ADR-0097](../adr/0097-status-is-read-not-computed.md)) |
 | `models` | Installed model manifests and verification state |
 | `settings` | Key/value user settings |
 

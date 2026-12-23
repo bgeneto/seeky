@@ -488,7 +488,6 @@ struct Inner {
     /// it from the cache, and any committed write invalidates it by moving the
     /// commit sequence.
     extensions: Mutex<Option<(u64, Arc<Vec<String>>)>>,
-    coverage_cache: Mutex<Option<(seeky_core::ChangeSeq, Vec<RootCoverage>)>>,
     /// Cooldown timestamp after a failed lazy model load, shared with the
     /// semantic lane's `embedder_source` so provisioning or asset installation
     /// can clear it immediately instead of waiting for `MODEL_LOAD_RETRY`.
@@ -3113,7 +3112,6 @@ impl Engine {
             analyzer_policy: RwLock::new(analyzer_policy),
             clock: RwLock::new(clock),
             extensions: Mutex::new(None),
-            coverage_cache: Mutex::new(None),
             model_load_last_failure,
             ocr,
             ocr_enabled: AtomicBool::new(ocr_enabled),
@@ -4895,26 +4893,15 @@ impl Engine {
     /// Semantic coverage per root of the active generation (SPEC-0013-R19).
     ///
     /// Exact counts from the store; `1.0` for a root with nothing to embed,
-    /// `0.0` with no generation (a reading, not an error).
+    /// `0.0` with no generation (a reading, not an error), and `counting` while
+    /// the store counts its files (SPEC-0006-R65).
     ///
     /// # Errors
     ///
     /// A typed store read failure.
     #[doc(hidden)]
     pub fn semantic_coverage(&self) -> Result<Vec<RootCoverage>> {
-        let mut cached = self
-            .inner
-            .coverage_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((commit, coverage)) = cached.as_ref()
-            && *commit == self.inner.store.commit_seq()
-        {
-            return Ok(coverage.clone());
-        }
-        let (commit, coverage) = self.inner.store.root_coverage_at_commit()?;
-        *cached = Some((commit, coverage.clone()));
-        Ok(coverage)
+        Ok(self.inner.store.root_coverage()?)
     }
 
     /// Committed store sequence for atomicity tests.
@@ -8408,8 +8395,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // SPEC-0007-R14: opening an engine and reading its status cost job rows,
-    // never a scan of the passages, so neither grows with the index.
+    // SPEC-0007-R14: opening an engine and reading its health need the job
+    // counts only.
     #[test]
     fn open_health_reads_no_coverage() {
         use crate::indexing::scheduler::coverage_reads;

@@ -611,7 +611,7 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn counts(&self) -> Result<seeky_core::Counts> {
-        self.with(db::counts)
+        self.with(crate::status_rows::counts)
     }
 
     /// Indexed signature of one path.
@@ -1309,7 +1309,7 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn coverage(&self) -> Result<Vec<seeky_core::ChannelCoverage>> {
-        self.with(crate::db::coverage)
+        self.with(crate::status_rows::coverage)
     }
 
     /// Files whose passages still lack a vector in one generation, for a

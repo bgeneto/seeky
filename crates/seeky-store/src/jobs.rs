@@ -524,43 +524,39 @@ pub(crate) fn ready_semantic_companions(
     Ok(rows)
 }
 
+/// Jobs per lane and state. An index holds every column that this and the next
+/// two read, so a status read touches no job row (SPEC-0006-R64).
+pub(crate) const COUNTS_SQL: &str = "SELECT lane, state, COUNT(*) FROM jobs GROUP BY lane, state";
+/// Pending jobs per lane that wait for a retry later than `?1`.
+pub(crate) const BACKOFF_SQL: &str = "SELECT lane, COUNT(*) FROM jobs
+     WHERE state = 'pending' AND not_before IS NOT NULL AND not_before > ?1 GROUP BY lane";
+/// The oldest pending enqueue instant.
+pub(crate) const QUEUED_SINCE_SQL: &str = "SELECT MIN(enqueued_at) FROM jobs
+     WHERE lane IN ('fast', 'semantic', 'visual') AND state = 'pending'";
+
+fn parse_lane(lane: &str) -> Result<Lane> {
+    Lane::parse(lane).ok_or(StoreError::Corrupt {
+        component: StoreComponent::Database,
+    })
+}
+
 /// Per-lane job counts (SPEC-0007-R14).
 pub(crate) fn counts(conn: &Connection) -> Result<[JobCounts; 3]> {
     let mut result = [JobCounts::default(); 3];
     let now = crate::schema::now_ms();
-    let mut statement = conn
-        .prepare(
-            "SELECT lane, state, COUNT(*),
-                    SUM(CASE WHEN state = 'pending' AND not_before IS NOT NULL
-                                  AND not_before > ?1 THEN 1 ELSE 0 END)
-             FROM jobs GROUP BY lane, state",
-        )
-        .map_err(sqlite_to_store_error)?;
-    let rows = statement
-        .query_map(params![now], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
+    let rows: Vec<(String, String, i64)> = conn
+        .prepare_cached(COUNTS_SQL)
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect()
         })
-        .map_err(sqlite_to_store_error)?
-        .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)?;
-    for (lane, state, count, in_backoff) in rows {
-        let Some(lane) = Lane::parse(&lane) else {
-            return Err(StoreError::Corrupt {
-                component: StoreComponent::Database,
-            });
-        };
-        let slot = &mut result[lane_index(lane)];
+    for (lane, state, count) in rows {
+        let slot = &mut result[lane_index(parse_lane(&lane)?)];
         let count = u64::try_from(count).unwrap_or(0);
         match JobState::parse(&state) {
-            Some(JobState::Pending) => {
-                slot.pending = count;
-                slot.in_backoff = u64::try_from(in_backoff).unwrap_or(0);
-            }
+            Some(JobState::Pending) => slot.pending = count,
             Some(JobState::Done) => slot.done = count,
             Some(JobState::Skipped) => slot.skipped = count,
             Some(JobState::Failed) => slot.failed = count,
@@ -570,6 +566,17 @@ pub(crate) fn counts(conn: &Connection) -> Result<[JobCounts; 3]> {
                 });
             }
         }
+    }
+    let waiting: Vec<(String, i64)> = conn
+        .prepare_cached(BACKOFF_SQL)
+        .and_then(|mut statement| {
+            statement
+                .query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        })
+        .map_err(sqlite_to_store_error)?;
+    for (lane, count) in waiting {
+        result[lane_index(parse_lane(&lane)?)].in_backoff = u64::try_from(count).unwrap_or(0);
     }
     Ok(result)
 }
@@ -585,12 +592,9 @@ pub(crate) fn lane_index(lane: Lane) -> usize {
 
 /// The oldest pending enqueue instant, when any job waits (SPEC-0007-R14).
 pub(crate) fn queued_since(conn: &Connection) -> Result<Option<i64>> {
-    conn.query_row(
-        "SELECT MIN(enqueued_at) FROM jobs WHERE state = 'pending'",
-        [],
-        |row| row.get::<_, Option<i64>>(0),
-    )
-    .map_err(sqlite_to_store_error)
+    conn.prepare_cached(QUEUED_SINCE_SQL)
+        .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
+        .map_err(sqlite_to_store_error)
 }
 
 /// Every row of one key, for tests and status checks.

@@ -285,6 +285,7 @@ fn seed_coverage(
         }
         transaction.commit()?;
     }
+    let store = recount(&test_dir, store)?;
 
     Ok((
         test_dir,

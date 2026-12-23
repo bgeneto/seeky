@@ -313,8 +313,8 @@ pub(crate) fn spawn_index_event_forwarder(engine: &Engine, app: AppHandle) {
 
 /// SPEC-0014-R35: the indexing surface's status, lane counts, and coverage.
 ///
-/// Runs off the UI thread so multi-root semantic coverage scans never stall
-/// `window.show()` or UI responsiveness on Windows.
+/// Runs off the UI thread, so that a slow disk never stalls `window.show()` or
+/// UI responsiveness on Windows.
 #[tauri::command]
 pub(crate) async fn get_index_status(state: State<'_, Engine>) -> Result<IndexStatusView, String> {
     static FIRST_CALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);

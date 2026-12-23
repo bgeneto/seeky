@@ -1248,43 +1248,31 @@ impl Store {
     /// Semantic coverage of the active text generation, per root
     /// (SPEC-0013-R19).
     ///
-    /// Exact counts from one grouped query: passages in the generation's
-    /// chunking and passages that carry a vector for it, with `1.0` for a root
-    /// that has nothing to embed and `0.0` with no generation when no model has
-    /// been installed yet. It opens no index backend and returns no root path,
-    /// so a status poll stays cheap.
+    /// Exact counts that the writer keeps per root (SPEC-0006-R64): passages in
+    /// the generation's chunking and passages that carry a vector for it, with
+    /// `1.0` for a root that has nothing to embed and `0.0` with no generation
+    /// when no model has been installed yet, or `counting` while the files are
+    /// counted. It scans no passage, opens no index backend, and returns no root
+    /// path, so a status poll stays cheap.
     ///
     /// # Errors
     ///
     /// A typed read failure.
     pub fn root_coverage(&self) -> Result<Vec<seeky_core::RootCoverage>> {
-        self.root_coverage_at_commit().map(|(_, coverage)| coverage)
+        let connection = self.inner.readers.acquire()?;
+        // One transaction, so that the counts belong to one commit.
+        let result = connection
+            .unchecked_transaction()
+            .map_err(error::sqlite_to_store_error)
+            .and_then(|snapshot| status_rows::root_coverage(&snapshot, &ChannelId::text()));
+        self.inner.readers.release(connection);
+        result
     }
 
     /// The last committed writer sequence, without a SQLite read.
     #[must_use]
     pub fn commit_seq(&self) -> ChangeSeq {
         ChangeSeq(self.inner.commit_seq.load(Ordering::Acquire))
-    }
-
-    /// Read coverage and the sequence that produced it in the same SQLite
-    /// transaction, so results can be cached without a concurrent write race.
-    ///
-    /// # Errors
-    ///
-    /// A typed connection, transaction, or query failure.
-    pub fn root_coverage_at_commit(&self) -> Result<(ChangeSeq, Vec<seeky_core::RootCoverage>)> {
-        let connection = self.inner.readers.acquire()?;
-        let result = (|| {
-            let snapshot = connection
-                .unchecked_transaction()
-                .map_err(error::sqlite_to_store_error)?;
-            let sequence = schema::read_commit_seq(&snapshot)?;
-            let coverage = db::root_coverage(&snapshot, &ChannelId::text())?;
-            Ok((ChangeSeq(sequence), coverage))
-        })();
-        self.inner.readers.release(connection);
-        result
     }
 
     /// Bytes per component and unit counts per generation (R14).
