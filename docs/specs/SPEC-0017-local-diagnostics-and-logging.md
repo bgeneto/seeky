@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer direction, 2026-12-03, ADR-0029). v0.4 Settings navigation accepted by the maintainer on 2026-12-07. |
-| Version | 0.5 |
+| Version | 0.6 (ADR-0097: R10 and the startup record while the index is being counted, accepted (delegated: llm:claude-opus-5-6@revision-unavailable, 2026-12-23, ADR-0029)) |
 | Owner | maintainer |
 | Phase / work packages | Phase 8 — WP-8.6 |
 | Crates touched | `apps/desktop/src-tauri` (subscriber, file writer, panic hook, commands); `seeky-engine` (startup record, periodic summaries, stall warnings — events only, no subscriber); `seeky-core` (record types); frontend (Settings diagnostics actions, en/pt) |
@@ -49,7 +49,7 @@ and warns when it stalls. Nothing is ever sent anywhere (P3).
 | SPEC-0017-R7 | When the engine opens, it shall emit one `startup` event at `info` with exactly the §4.3 fields. | unit `startup_record_has_exactly_the_documented_fields` | Open (partial, WP-8.6: 25 §4.3 fields; `quality_tier` and `ui_locale` are still omitted, D-0204, D-0208. `fc1636c1` supplies basic hardware before runtime provisioning and renders unavailable adapter probes as `unknown`.) |
 | SPEC-0017-R8 | When a model loads, a provider is chosen or refused, the governor mode or power state changes, or a generation is begun, promoted, or collected, the engine shall emit one `info` event naming the change with public identifiers only (model id, revision, variant, provider, refusal reason, generation id). | unit per transition, `transition_events_are_emitted_once` | Implemented (WP-8.6) |
 | SPEC-0017-R9 | When any thread panics, the shell's panic hook shall write the panic message (redacted per R5), source location, and thread name synchronously to `crash-<UTC timestamp>.log` in the log directory and emit an `error` event, then call the previous hook. | integration `panic_writes_a_crash_file_before_unwinding` (child process) | Implemented (WP-8.6) |
-| SPEC-0017-R10 | While any lane has pending or in-flight work, and at most every 60 s, the engine shall emit an `index.summary` event with, per lane: pending, in flight, failed, jobs and passages settled in the interval, rate per second; plus coverage (passages embedded/total per active generation), governor mode, power state, and process RSS. | unit `summary_cadence_and_fields` (fake clock) | Implemented (WP-8.6) |
+| SPEC-0017-R10 | While any lane has pending or in-flight work, and at most every 60 s, the engine shall emit an `index.summary` event with, per lane: pending, in flight, failed, jobs and passages settled in the interval, rate per second; plus coverage (passages embedded/total per active generation), governor mode, power state, and process RSS. (v0.6, ADR-0097) While the coverage of the active generation is `counting` (SPEC-0006-R65), the event shall say so instead of a coverage, and shall report no settled passages for an interval that starts or ends then. | unit `summary_cadence_and_fields` (fake clock) | Implemented (WP-8.6) |
 | SPEC-0017-R11 | Every 15 min of a session with searches, and at shutdown, the engine shall emit a `search.summary` event with the count of searches and p50/p95 per emitted stage (Instant, Hybrid, Refined, Reranked) and the count of failures, from the counts and durations SPEC-0002 telemetry already carries. | unit `search_summary_percentiles` | Implemented (WP-8.6) |
 | SPEC-0017-R12 | If the active generation has passages without vectors and no semantic job is pending, in flight, or in backoff for them while the governor is not paused, then the engine shall emit one `warn` `index.stall` event naming the generation and the count of files concerned, and shall not repeat it until the count changes. | integration `unembedded_backlog_without_jobs_warns_once` (seeds the F2 state with the backfill disabled by a test hook) | Implemented (WP-8.6) |
 | SPEC-0017-R13 | If a registered root has never completed a walk 5 min after it was added and indexing is not paused, then the engine shall emit one `warn` `index.root_unscanned` event with the root's token (R5). | unit with a fake clock | Implemented (WP-8.6) |
@@ -86,7 +86,8 @@ unparsable value keeps the default. `EnvFilter` was not used: its
 `ort_version`, `providers` (availability and refusal reason each),
 `provider_policy`, `quality_tier` (ADR-0025), `models` (role, id, revision,
 variant, precision, provider), `store_schema_version`, `roots` (count),
-`files` (count), `passages` (count), `coverage` (embedded/total),
+`files` (count), `passages` (count), `coverage` (embedded/total, or `counting`
+while the engine still counts them; v0.6, ADR-0097),
 `ui_locale`, `data_dir_free_mb`. Hardware fields come from the existing
 `HardwareProfile` (SPEC-0012-R3: no serial, host, account, or path); RAM
 comes from the OS memory query.
@@ -167,3 +168,4 @@ sentinel test over every event and R5's writer-side redaction.
 | 0.2 | 2026-12-03 | R7 evidence only: `fc1636c1` reads basic hardware before ONNX Runtime provisioning and records unavailable adapter probes as `unknown`; the requirement stays open. |
 | 0.4 | 2026-12-07 | R6 and R15 locate the session logging switch and local log actions on Settings › Diagnostics. The actions use the existing redaction and clipboard contract. |
 | 0.5 | 2026-12-09 | **ADR-0092 (plan `2026-12-09-watcher-safety-and-health-issues`, S1.2):** adds R17 (Implemented), the path-free `watcher.state_changed`, `watcher.recovered`, `watcher.rescan`, `watcher.fallback_reconcile`, and `watcher.worker_restarted` events. |
+| 0.6 | 2026-12-23 | **ADR-0097 (plan `2026-12-22-large-index-responsiveness`, S3.1):** R10 and §4.3: the summary and the startup record say that the coverage is still being counted, and the summary reports no settled passages for such an interval. |

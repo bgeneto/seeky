@@ -257,6 +257,7 @@ Search budgets use the `S` prefix; `P1`–`P8` are the product principles in
 | R4 | Index disk footprint per 1M passages (all components) | ≤ 2.5 GB |
 | R5 | Cold start to Instant-capable | ≤ 1.5 s |
 | R6 | Cold start to semantic-capable (CPU; NPU with compiled cache) | ≤ 3 s |
+| R7 | One index status read with its coverage while the store is being written, 4.6M passages in 133,000 files, p95 ([ADR-0097](../adr/0097-status-is-read-not-computed.md)) | ≤ 50 ms |
 | D1 | Installer size | ≤ 200 MB ([ADR-0062](../adr/0062-installer-budget-200-mb.md)) |
 | D2 | Default first-run download (runtime + embedder + reranker, CPU) | ≤ 350 MB ([ADR-0037](../adr/0037-d2-default-download-350-mb.md)) |
 

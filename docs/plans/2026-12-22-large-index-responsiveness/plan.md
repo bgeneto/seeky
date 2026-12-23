@@ -5,11 +5,11 @@
 - **Approved:** maintainer, 2026-12-22 (approved in session; Waves 1 and 2 to implement now)
 - **Updated:** 2026-12-23
 - **Branch:** plan/2026-12-22-large-index-wave-3
-- **Records:** ADR-0096 (new: integrity checks off the open path; supersedes part of ADR-0095 decision 3), ADR-0097 (new: per-file coverage rows and large-index budgets), SPEC-0006 R19, R60 and R63 to R65, SPEC-0007 R14, SPEC-0008 R6 and R33, SPEC-0013 R19, SPEC-0014 R32, R35 and R101 (amendments)
+- **Records:** ADR-0096 (new: integrity checks off the open path; supersedes part of ADR-0095 decision 3), ADR-0097 (new: per-file coverage rows and large-index budgets), SPEC-0006 R19, R60 and R63 to R65, SPEC-0007 R14, SPEC-0008 R6 and R33, SPEC-0013 R19, SPEC-0014 R32, R35, R36 and R101, SPEC-0017 R10 (amendments)
 
 ## Current state
 
-- **Next:** S3.1, the delegated review of ADR-0097 and its spec amendments.
+- **Next:** S3.2, schema v15 and its upgrade.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the figures under **Measurements** came
@@ -219,7 +219,7 @@ a clean stop and a kill; every existing corruption test still passes.
 ### Wave 3 — Status is read, not computed
 
 - [x] S3.0 The harness writes partial, skipped, and OCR files, and times the reads while a writer commits (D8)
-- [ ] S3.1 ADR-0097 with the new budget, and the SPEC-0006, SPEC-0007 R14, SPEC-0013 R19, and SPEC-0014 R32 and R101 amendments, accepted
+- [x] S3.1 ADR-0097 with the new budget, and the SPEC-0006, SPEC-0007 R14, SPEC-0013 R19, SPEC-0014 R32, R36 and R101, and SPEC-0017 R10 amendments, accepted
 - [ ] S3.2 Schema v15: `file_semantic`, created empty, with the upgrade and idempotence tests
 - [ ] S3.3 The writer keeps the rows in every transaction that changes passages, vectors, semantic jobs, or generations
 - [ ] S3.4 A paced background backfill for existing stores; coverage reports "counting" until it ends
@@ -267,7 +267,7 @@ are enqueued or removed.
 
 | Risk | Shows as | Mitigation and rollback |
 |---|---|---|
-| `file_semantic` drifts from the truth | Wrong percentage | Property test and rebuild on demand; derived data, safe to drop |
+| `file_semantic` drifts from the truth | Wrong percentage | Property test; a new row version counts everything again; derived data, safe to drop |
 | A search reads a bad page before the check ends | Typed `Corrupt` error | Lanes paused; Q1's fallback keeps the page check synchronous |
 | Extra write per file slows indexing | Wave 3 throughput gate | One row per file, not per passage; revert Wave 3 alone |
 | Background checks compete with search | Search latency | Table by table, low priority, yields to queries |
@@ -376,6 +376,16 @@ ADR-0097 covers them.
 - **The row also holds why a file is partial or was skipped.** `coverage` reports
   both breakdowns, and building them at read time takes a lookup in several tables
   for each such file. Two nullable columns are added to the approved table.
+- **A second small table, `root_semantic`, holds the sum per folder.** Summing the
+  rows of 160,000 files at each read costs 32 ms on a fast machine, and the whole
+  status read 48 ms with nothing else running, which leaves no room under R7.
+- **S3.6 lands before S3.5.** The interface takes a total of zero for a folder
+  with nothing to embed, so it must know "counting" before the engine sends it.
+- **The clean-stop stamp of 0.7.7 must count.** The stamp was only accepted for the
+  newest schema, so each schema step made the first start after an update look like
+  a start after a kill, with its page check. Found by the delegated review.
+- **The rows carry a version.** The risk table promises a rebuild on demand; a
+  version in `store_meta` gives it without a new command. Found by the review.
 - **Every OCR commit counts the whole store in the writer** (three `COUNT(*)`).
   It gets exact differences, as file commits have.
 - **A store at v14 is not checked in front of the window.** ADR-0096 checks the
@@ -406,3 +416,4 @@ ADR-0097 covers them.
 - 2026-12-23 — llm:claude-opus-5-6 — Third delegated review (28008c87): no blocking finding; its remarks on a stop with a queued reconcile, segment merges, and the generation lock are fixed. S2.1 accepted (D7). Handed off after Wave 2.
 - 2026-12-23 — llm:claude-opus-5-6 — Wave 3 claimed on plan/2026-12-22-large-index-wave-3, at the maintainer's request; S3.0 added and the outline refined (D8).
 - 2026-12-23 — llm:claude-opus-5-6 — S3.0 done. 0.7.7 while the writer indexes: a status read takes 9.2 s at the median and 10.2 s at p95; the writer alone commits 47.0 ± 2.5 files per second.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.1 done: ADR-0097 and the amendments accepted by a delegated reviewer. Its three blocking findings (the rule for a batch of embeddings, totals after an open that collects, a failed upgrade at open) and its remarks are applied.
