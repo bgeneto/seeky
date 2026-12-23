@@ -9,8 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.1, the delegated review of ADR-0097 and its spec amendments; S3.0
-  can go on meanwhile.
+- **Next:** S3.1, the delegated review of ADR-0097 and its spec amendments.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the figures under **Measurements** came
@@ -219,7 +218,7 @@ a clean stop and a kill; every existing corruption test still passes.
 
 ### Wave 3 — Status is read, not computed
 
-- [ ] S3.0 The harness writes partial, skipped, and OCR files, and times the reads while a writer commits (D8)
+- [x] S3.0 The harness writes partial, skipped, and OCR files, and times the reads while a writer commits (D8)
 - [ ] S3.1 ADR-0097 with the new budget, and the SPEC-0006, SPEC-0007 R14, SPEC-0013 R19, and SPEC-0014 R32 and R101 amendments, accepted
 - [ ] S3.2 Schema v15: `file_semantic`, created empty, with the upgrade and idempotence tests
 - [ ] S3.3 The writer keeps the rows in every transaction that changes passages, vectors, semantic jobs, or generations
@@ -406,3 +405,4 @@ ADR-0097 covers them.
 - 2026-12-23 — llm:claude-opus-5-6 — Report after Waves 1 and 2: Engine::open 48 to 56 ms on the 4.59M-passage store, clean and after a kill; R5 holds there. The status read stays at about 4 s until Wave 3.
 - 2026-12-23 — llm:claude-opus-5-6 — Third delegated review (28008c87): no blocking finding; its remarks on a stop with a queued reconcile, segment merges, and the generation lock are fixed. S2.1 accepted (D7). Handed off after Wave 2.
 - 2026-12-23 — llm:claude-opus-5-6 — Wave 3 claimed on plan/2026-12-22-large-index-wave-3, at the maintainer's request; S3.0 added and the outline refined (D8).
+- 2026-12-23 — llm:claude-opus-5-6 — S3.0 done. 0.7.7 while the writer indexes: a status read takes 9.2 s at the median and 10.2 s at p95; the writer alone commits 47.0 ± 2.5 files per second.
