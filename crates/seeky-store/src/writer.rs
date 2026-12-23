@@ -11,6 +11,8 @@
 use crate::db::{self, EmbeddedUnit, FileRecord, PassageRecord, UnitKind};
 use crate::error::sqlite_to_store_error;
 use crate::generations;
+use crate::lexical_merge::LexicalDeletes;
+use crate::root_removal;
 use crate::status_rows::{self, Totals};
 use crate::{
     CountingPace, FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs,
@@ -24,7 +26,7 @@ use seeky_core::{
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 use unicode_normalization::UnicodeNormalization;
@@ -268,6 +270,26 @@ pub enum WriteCommand {
         /// Maximum pages to release in this bounded step.
         pages: u32,
     },
+    /// Note that a folder is to be removed, and hide it (ADR-0099,
+    /// SPEC-0006-R69). An exit turns a `RemoveRoot` that it stops into this.
+    RecordRootRemoval {
+        /// Root to remove after the next open.
+        id: RootId,
+    },
+    /// Delete files of folders whose removal an exit stopped: at least one file
+    /// and about `max_passages` passages (SPEC-0006-R69). The last step deletes
+    /// the root and its record. Does nothing when there is none.
+    FinishRootRemovals {
+        /// Passages after which the step ends.
+        max_passages: usize,
+    },
+    /// Merge about `pages` pages of each live full-text index, so that deleted
+    /// rows leave it (ADR-0098, SPEC-0006-R67). Changes no search result and
+    /// does not advance `commit_seq`.
+    MergeLexical {
+        /// Index pages to merge in this bounded step.
+        pages: u32,
+    },
     /// Build the missing or stale high-DF sets on the writer connection
     /// (ADR-0095). Derived data only: changes no index row and does not
     /// advance `commit_seq`.
@@ -380,6 +402,8 @@ struct UnitDelta {
     queue_changed: bool,
     /// Files whose status row may have changed; applied with the command.
     status: status_rows::Changes,
+    /// Deleted full-text rows of the whole transaction, not only of this unit.
+    lexical: LexicalDeletes,
 }
 
 impl UnitDelta {
@@ -399,6 +423,7 @@ impl UnitDelta {
         }
         self.recount |= other.recount;
         self.queue_changed |= other.queue_changed;
+        self.lexical = other.lexical;
     }
 }
 
@@ -466,7 +491,7 @@ fn next_message(
     state: &mut WriterState,
 ) -> Option<StoreMessage> {
     // At most one step, so that a command never waits for more than one.
-    if state.counting.overdue() {
+    if state.counting.overdue() && !inner.exit.stopping() {
         count_step(inner, state);
     }
     loop {
@@ -515,37 +540,49 @@ fn count_step(inner: &StoreInner, state: &mut WriterState) {
     }
 }
 
-/// Run the writer loop until shutdown, draining the queue on the way out.
+/// Run the writer loop. Returns whether the store was shut down, and `false`
+/// when every handle was dropped instead.
 pub(crate) fn run_writer(
     inner: &Arc<StoreInner>,
     receiver: &Receiver<StoreMessage>,
     mut state: WriterState,
-) {
+) -> bool {
     let mut deferred = VecDeque::new();
+    let mut shutdown = false;
+    // What a stopped batch left undone.
+    let mut left = Vec::new();
     loop {
+        if inner.exit.stopping() {
+            finish_for_exit(inner, receiver, &mut state, left, deferred);
+            shutdown = true;
+            break;
+        }
         let message = if let Some(message) = deferred.pop_front() {
             message
+        } else if shutdown {
+            match receiver.try_recv() {
+                Ok(message) => message,
+                Err(_) => break,
+            }
         } else if let Some(message) = next_message(inner, receiver, &mut state) {
             message
         } else {
-            checkpoint_if_history_deleted(inner, &state.conn);
-            return;
+            break;
         };
         match message {
             StoreMessage::Shutdown => {
-                checkpoint_on_shutdown(&state.conn);
-                return;
+                shutdown = true;
+                break;
             }
             StoreMessage::History { request, reply } => {
-                let result = crate::history::execute(&state.conn, request);
-                let _ = reply.send(result);
+                run_history(inner, &state.conn, request, &reply);
             }
             StoreMessage::Command(command, reply) => {
                 let first = InFlight {
                     command: *command,
                     reply,
                 };
-                let (batch, shutdown) = next_batch(
+                let (batch, last) = next_batch(
                     receiver,
                     first,
                     inner.config.max_batch_units,
@@ -553,45 +590,75 @@ pub(crate) fn run_writer(
                     &system_clock,
                     &mut deferred,
                 );
-                process_batch(inner, &mut state, batch);
-                if shutdown {
-                    loop {
-                        match receiver.try_recv() {
-                            Ok(StoreMessage::Command(command, reply)) => process_batch(
-                                inner,
-                                &mut state,
-                                vec![InFlight {
-                                    command: *command,
-                                    reply,
-                                }],
-                            ),
-                            Ok(StoreMessage::History { request, reply }) => {
-                                let result = crate::history::execute(&state.conn, request);
-                                let _ = reply.send(result);
-                            }
-                            Ok(StoreMessage::Shutdown) => {
-                                checkpoint_on_shutdown(&state.conn);
-                                return;
-                            }
-                            Err(_) => {
-                                checkpoint_if_history_deleted(inner, &state.conn);
-                                return;
-                            }
-                        }
-                    }
-                }
+                shutdown |= last;
+                inner.exit.allow_stop(true);
+                left = process_batch(inner, &mut state, batch);
+                inner.exit.allow_stop(false);
             }
         }
     }
-}
-
-fn checkpoint_if_history_deleted(inner: &StoreInner, conn: &Connection) {
-    if inner.history_deleted.load(Ordering::SeqCst) {
-        crate::history::checkpoint_truncate(conn);
+    if shutdown || inner.history_deleted.load(Ordering::SeqCst) {
+        checkpoint_on_shutdown(inner, &state.conn);
     }
+    shutdown
 }
 
-/// An explicit `Store::shutdown` always truncates the WAL (PERF-6).
+/// Apply what an exit keeps of the stopped batch and of the queue, in the order
+/// of submission, and refuse the rest (SPEC-0006-R68).
+fn finish_for_exit(
+    inner: &Arc<StoreInner>,
+    receiver: &Receiver<StoreMessage>,
+    state: &mut WriterState,
+    left: Vec<InFlight>,
+    deferred: VecDeque<StoreMessage>,
+) {
+    let mut batch = Vec::new();
+    let keep = |flight: InFlight, batch: &mut Vec<InFlight>| {
+        if let Some(command) = crate::exit::kept(flight.command) {
+            batch.push(InFlight {
+                command,
+                reply: flight.reply,
+            });
+        } else {
+            let _ = flight.reply.send(Err(StoreError::WriterClosed));
+        }
+    };
+    for flight in left {
+        keep(flight, &mut batch);
+    }
+    for message in deferred.into_iter().chain(receiver.try_iter()) {
+        match message {
+            StoreMessage::Command(command, reply) => keep(
+                InFlight {
+                    command: *command,
+                    reply,
+                },
+                &mut batch,
+            ),
+            StoreMessage::History { request, reply } => {
+                process_batch(inner, state, std::mem::take(&mut batch));
+                run_history(inner, &state.conn, request, &reply);
+            }
+            StoreMessage::Shutdown => break,
+        }
+    }
+    process_batch(inner, state, batch);
+}
+
+fn run_history(
+    inner: &StoreInner,
+    conn: &Connection,
+    request: crate::history::HistoryRequest,
+    reply: &Sender<Result<crate::history::HistoryEffect>>,
+) {
+    let result = crate::history::execute(conn, request, &|| inner.exit.stopping());
+    if result.as_ref().is_ok_and(|effect| effect.deleted > 0) {
+        inner.history_deleted.store(true, Ordering::SeqCst);
+    }
+    let _ = reply.send(result);
+}
+
+/// Truncate the WAL (PERF-6).
 ///
 /// SQLite removes the WAL when the last connection closes, but only when it
 /// can take the checkpoint at that moment; any connection that outlives the
@@ -600,8 +667,12 @@ fn checkpoint_if_history_deleted(inner: &StoreInner, conn: &Connection) {
 /// next launch pays a full `quick_check`. Readers without an open transaction
 /// do not block a `TRUNCATE` checkpoint, so the stamp is written reliably even
 /// right after heavy indexing.
-fn checkpoint_on_shutdown(conn: &Connection) {
-    crate::history::checkpoint_truncate(conn);
+fn checkpoint_on_shutdown(inner: &StoreInner, conn: &Connection) {
+    crate::history::checkpoint_truncate(conn, &|| inner.exit.stopping());
+}
+
+fn now_ms() -> i64 {
+    i64::try_from(system_clock()).unwrap_or(i64::MAX)
 }
 
 fn system_clock() -> u64 {
@@ -676,29 +747,43 @@ pub(crate) fn next_batch(
 }
 
 /// Apply one batch, commit, resolve every submission, then apply externally.
-fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<InFlight>) {
+///
+/// Returns the commands that an exit left undone, in their order: all that had
+/// not failed, because the transaction is rolled back. Only [`run_writer`]
+/// allows that.
+fn process_batch(
+    inner: &Arc<StoreInner>,
+    state: &mut WriterState,
+    batch: Vec<InFlight>,
+) -> Vec<InFlight> {
     if batch.is_empty() {
-        return;
+        return Vec::new();
     }
     // `PRAGMA incremental_vacuum` and `PRAGMA shrink_memory` run outside a
-    // write transaction (SPEC-0007-R54, ADR-0071). Neither changes data or
-    // advances `commit_seq`.
+    // write transaction (SPEC-0007-R54, ADR-0071), and a merge step is one of its
+    // own (SPEC-0006-R67). None changes data or advances `commit_seq`.
     let (maintenance, batch): (Vec<_>, Vec<_>) = batch.into_iter().partition(|flight| {
         matches!(
             flight.command,
             WriteCommand::IncrementalVacuum { .. }
+                | WriteCommand::MergeLexical { .. }
                 | WriteCommand::ShrinkMemory
                 | WriteCommand::WarmHighDf
                 | WriteCommand::StampClean
         )
     });
     for flight in maintenance {
+        if inner.exit.stopped() {
+            let _ = flight.reply.send(Err(StoreError::WriterClosed));
+            continue;
+        }
         let outcome = match &flight.command {
-            WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(
-                &state.conn,
-                *pages,
-                inner.hooks.vacuum_statements.as_deref(),
-            ),
+            WriteCommand::IncrementalVacuum { pages } => {
+                incremental_vacuum(&state.conn, *pages, inner)
+            }
+            WriteCommand::MergeLexical { pages } => {
+                crate::lexical_merge::run_step(inner, &state.conn, *pages)
+            }
             // The memo reads the lexical index and writes a row, so it waits for
             // the page check, which asks for it again (SPEC-0006-R61).
             WriteCommand::WarmHighDf if inner.checks.pages_pending() => Ok(()),
@@ -762,12 +847,15 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                 .map_err(sqlite_to_store_error),
             _ => Ok(()),
         };
-        let _ = flight
-            .reply
-            .send(outcome.map(|()| ChangeSeq(state.commit_seq)));
+        let outcome = if outcome.is_err() && inner.exit.stopped() {
+            Err(StoreError::WriterClosed)
+        } else {
+            outcome.map(|()| ChangeSeq(state.commit_seq))
+        };
+        let _ = flight.reply.send(outcome);
     }
-    if batch.is_empty() {
-        return;
+    if batch.is_empty() || inner.exit.stopped() {
+        return batch;
     }
     let span = tracing::info_span!(
         "store.write_batch",
@@ -783,7 +871,7 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
         for flight in batch {
             let _ = flight.reply.send(Err(StoreError::WritesPaused));
         }
-        return;
+        return Vec::new();
     }
 
     if let Err(error) = state.conn.execute_batch("BEGIN IMMEDIATE") {
@@ -791,7 +879,7 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
         for flight in batch {
             let _ = flight.reply.send(Err(failure.clone()));
         }
-        return;
+        return Vec::new();
     }
 
     let mut touched: BTreeSet<i64> = BTreeSet::new();
@@ -825,8 +913,29 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
 
     let mut batch = batch.into_iter();
     while let Some(flight) = batch.next() {
+        if let Some(hook) = inner.hooks.before_command.as_ref() {
+            hook();
+        }
+        // FTS5 writes what it holds when a savepoint begins, so this can fail
+        // or be stopped like any write.
         let savepoint = state.conn.execute_batch("SAVEPOINT cmd");
-        if savepoint.is_err() {
+        if inner.exit.stopped() {
+            return undo_stopped_batch(
+                inner,
+                state,
+                resolved,
+                std::iter::once(flight).chain(batch),
+            );
+        }
+        if let Err(error) = savepoint {
+            if state.conn.is_autocommit() {
+                // The transaction is gone; the next savepoint would begin and
+                // commit one of its own.
+                resolved.push((flight, Ok(())));
+                resolved.extend(batch.map(|flight| (flight, Ok(()))));
+                fail_batch(inner, state, resolved, &sqlite_to_store_error(error));
+                return Vec::new();
+            }
             resolved.push((
                 flight,
                 Err(StoreError::Corrupt {
@@ -841,7 +950,11 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
         let mut cmd_touched_vectors: BTreeSet<i64> = BTreeSet::new();
         let mut cmd_outbox: Vec<(i64, UnitKind, i64, &'static str)> = Vec::new();
         let mut cmd_events: Vec<StorageEvent> = Vec::new();
-        let mut cmd_delta = UnitDelta::default();
+        // A failed command drops its copy, as its savepoint drops its rows.
+        let mut cmd_delta = UnitDelta {
+            lexical: batch_delta.lexical.clone(),
+            ..UnitDelta::default()
+        };
         let outcome = apply_one(
             &state.conn,
             inner,
@@ -864,7 +977,9 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             Ok(()) => {
                 if matches!(
                     &flight.command,
-                    WriteCommand::RemoveRoot { .. } | WriteCommand::CollectGarbage
+                    WriteCommand::RemoveRoot { .. }
+                        | WriteCommand::FinishRootRemovals { .. }
+                        | WriteCommand::CollectGarbage
                 ) {
                     vacuum_due = true;
                 }
@@ -875,6 +990,10 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                 batch_delta.fold(cmd_delta);
                 resolved.push((flight, Ok(())));
             }
+            Err(_) if inner.exit.stopped() => {
+                let rest = std::iter::once(flight).chain(batch);
+                return undo_stopped_batch(inner, state, resolved, rest);
+            }
             Err(error) => {
                 let _ = state.conn.execute_batch("ROLLBACK TO cmd; RELEASE cmd;");
                 if state.conn.is_autocommit() {
@@ -884,7 +1003,7 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                     resolved.push((flight, Ok(())));
                     resolved.extend(batch.map(|flight| (flight, Ok(()))));
                     fail_batch(inner, state, resolved, &error);
-                    return;
+                    return Vec::new();
                 }
                 // Low-disk advisory events intentionally accompany an
                 // `InsufficientDisk` refusal; lifecycle state transitions and
@@ -905,52 +1024,58 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
         &touched,
         &touched_vectors,
         &outbox,
-        &batch_delta,
+        &mut batch_delta,
     ) {
         Ok(new_seq) => {
             if inner.hooks.fail_point == Some(FailPoint::AfterSqliteCommit) {
                 std::process::abort();
             }
-            apply_external(inner, state);
+            if !inner.exit.stopping() {
+                apply_external(inner, state);
+            }
             if lifecycle_changed && state.counting.next.is_none() {
                 // A new generation has files to count.
                 state.counting.schedule(Duration::ZERO);
             }
-            // ADR-0070 / SPEC-0006-R44: refresh the high-DF sets on the writer
-            // connection before the new snapshots are published. A failed
-            // refresh keeps the previous set (pruning stays conservative) and
-            // never fails the commit.
-            if let Err(error) = inner.high_df.refresh_touched(&state.conn, &touched_vectors) {
-                tracing::debug!(
-                    target: "seeky::store",
-                    error = %error,
-                    "high-DF cache refresh after commit failed"
-                );
-            }
-            if lexical_rebuilt {
-                if let Err(error) = inner.high_df.refresh_active_forced(&state.conn) {
+            if !inner.exit.stopping() {
+                // ADR-0070 / SPEC-0006-R44: refresh the high-DF sets on the writer
+                // connection before the new snapshots are published. A failed
+                // refresh keeps the previous set (pruning stays conservative) and
+                // never fails the commit.
+                if let Err(error) = inner.high_df.refresh_touched(&state.conn, &touched_vectors) {
                     tracing::debug!(
                         target: "seeky::store",
                         error = %error,
-                        "high-DF cache forced refresh after lexical rebuild failed"
+                        "high-DF cache refresh after commit failed"
                     );
                 }
-            } else if lifecycle_changed
-                && let Err(error) = inner.high_df.refresh_active(&state.conn)
-            {
-                tracing::debug!(
-                    target: "seeky::store",
-                    error = %error,
-                    "high-DF cache refresh after promotion failed"
-                );
+                if lexical_rebuilt {
+                    if let Err(error) = inner.high_df.refresh_active_forced(&state.conn) {
+                        tracing::debug!(
+                            target: "seeky::store",
+                            error = %error,
+                            "high-DF cache forced refresh after lexical rebuild failed"
+                        );
+                    }
+                } else if lifecycle_changed
+                    && let Err(error) = inner.high_df.refresh_active(&state.conn)
+                {
+                    tracing::debug!(
+                        target: "seeky::store",
+                        error = %error,
+                        "high-DF cache refresh after promotion failed"
+                    );
+                }
+                if garbage_collected && let Err(error) = inner.high_df.retain_live(&state.conn) {
+                    tracing::debug!(
+                        target: "seeky::store",
+                        error = %error,
+                        "high-DF cache eviction after collection failed"
+                    );
+                }
             }
-            if garbage_collected && let Err(error) = inner.high_df.retain_live(&state.conn) {
-                tracing::debug!(
-                    target: "seeky::store",
-                    error = %error,
-                    "high-DF cache eviction after collection failed"
-                );
-            }
+            // What is committed has to be told, also at an exit.
+            inner.exit.allow_stop(false);
             // Publish before resolving: after a submission resolves, every new
             // read snapshot must observe the write (SPEC-0006-R8).
             crate::publish(inner, &state.conn, state.commit_seq);
@@ -961,16 +1086,15 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             for (flight, outcome) in resolved {
                 let _ = flight.reply.send(outcome.map(|()| new_seq));
             }
-            if vacuum_due {
+            if vacuum_due && !inner.exit.stopping() {
+                inner.exit.allow_stop(true);
                 // Outside the committed transaction: the pages a removal or a
                 // collection released go now instead of waiting for the next
                 // idle tick (SPEC-0007-R54). Bounded, so a large removal never
                 // blocks the writer thread.
-                if let Err(error) = incremental_vacuum(
-                    &state.conn,
-                    VACUUM_AFTER_DELETE_PAGES,
-                    inner.hooks.vacuum_statements.as_deref(),
-                ) {
+                if let Err(error) =
+                    incremental_vacuum(&state.conn, VACUUM_AFTER_DELETE_PAGES, inner)
+                {
                     tracing::debug!(
                         target: "seeky::store",
                         error = %error,
@@ -979,11 +1103,39 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                 }
             }
         }
+        Err(_) if inner.exit.stopped() => {
+            return undo_stopped_batch(inner, state, resolved, std::iter::empty());
+        }
         Err(error) => {
             let _ = state.conn.execute_batch("ROLLBACK");
             fail_batch(inner, state, resolved, &error);
         }
     }
+    Vec::new()
+}
+
+/// Roll back a batch that an exit stopped. Commands that had failed get their
+/// error; the others are left to do.
+fn undo_stopped_batch(
+    inner: &StoreInner,
+    state: &WriterState,
+    resolved: Vec<(InFlight, Result<()>)>,
+    rest: impl Iterator<Item = InFlight>,
+) -> Vec<InFlight> {
+    inner.exit.allow_stop(false);
+    // SQLite may have rolled back already.
+    let _ = state.conn.execute_batch("ROLLBACK");
+    let mut left = Vec::new();
+    for (flight, outcome) in resolved {
+        match outcome {
+            Ok(()) => left.push(flight),
+            Err(error) => {
+                let _ = flight.reply.send(Err(error));
+            }
+        }
+    }
+    left.extend(rest);
+    left
 }
 
 /// Answer every command of a batch that left nothing behind.
@@ -1010,7 +1162,7 @@ fn commit_batch(
     touched: &BTreeSet<i64>,
     touched_vectors: &BTreeSet<i64>,
     outbox: &[(i64, UnitKind, i64, &'static str)],
-    delta: &UnitDelta,
+    delta: &mut UnitDelta,
 ) -> Result<ChangeSeq> {
     let new_seq = ChangeSeq(state.commit_seq.saturating_add(1));
     if state.fail_sqlite_full {
@@ -1023,6 +1175,12 @@ fn commit_batch(
     if let Some(hook) = inner.hooks.before_commit.as_ref() {
         // Parks the writer inside its transaction (SPEC-0006-R9 test).
         hook();
+    }
+    if let Some(sql) = inner.hooks.before_commit_sql.as_ref().and_then(|sql| sql()) {
+        state
+            .conn
+            .execute_batch(&sql)
+            .map_err(sqlite_to_store_error)?;
     }
     let units_changed = !touched.is_empty() || !touched_vectors.is_empty();
     let totals = match state.totals {
@@ -1108,8 +1266,15 @@ fn commit_batch(
             )
             .map_err(sqlite_to_store_error)?;
     }
+    delta.lexical.before_commit(&state.conn)?;
+    if inner.exit.stopped() {
+        return Err(StoreError::WriterClosed);
+    }
     if let Err(error) = state.conn.execute_batch("COMMIT") {
         return Err(sqlite_to_store_error(error));
+    }
+    if delta.lexical.any() {
+        inner.lexical_merge_due.store(true, Ordering::SeqCst);
     }
     state.commit_seq = new_seq.0;
     state.totals = totals;
@@ -1134,12 +1299,11 @@ fn apply_external(inner: &Arc<StoreInner>, state: &mut WriterState) {
     if inner.checks.pages_pending() {
         return;
     }
-    if let Err(error) = generations::apply_outbox(
-        &state.conn,
-        &inner.index_dir,
-        state.commit_seq,
-        applier.as_ref(),
-    ) && matches!(error, StoreError::DiskFull)
+    if let Err(error) =
+        generations::apply_outbox(&state.conn, &inner.index_dir, applier.as_ref(), &|| {
+            inner.exit.stopping()
+        })
+        && matches!(error, StoreError::DiskFull)
     {
         state.paused = true;
         inner.paused.store(true, Ordering::SeqCst);
@@ -1234,6 +1398,7 @@ fn apply_one(
                 touched_vectors,
                 outbox,
                 &mut delta.vectors,
+                &mut delta.lexical,
             )?;
             Ok(())
         }
@@ -1246,7 +1411,13 @@ fn apply_one(
                 })
                 .map(|instance| instance.id)
                 .collect();
-            crate::ocr::backfill_doc_context(conn, updates, &lexical, touched_vectors)
+            crate::ocr::backfill_doc_context(
+                conn,
+                updates,
+                &lexical,
+                touched_vectors,
+                &mut delta.lexical,
+            )
         }
         WriteCommand::PrepareEncodingBackfill { file_ids, jobs } => {
             db::mark_files_need_encoding_repair(conn, file_ids)?;
@@ -1303,17 +1474,21 @@ fn apply_one(
             root_id,
             rel_path,
             path,
-        } => rename_file(
-            conn,
-            *id,
-            Some(root_id),
-            rel_path,
-            path,
-            touched,
-            touched_vectors,
-            outbox,
-            delta,
-        ),
+        } => {
+            // The folder may be on its way out (SPEC-0006-R69).
+            db::root_path(conn, root_id)?;
+            rename_file(
+                conn,
+                *id,
+                Some(root_id),
+                rel_path,
+                path,
+                touched,
+                touched_vectors,
+                outbox,
+                delta,
+            )
+        }
         WriteCommand::RenamePrefix { root_id, from, to } => rename_prefix(
             conn,
             root_id,
@@ -1435,7 +1610,9 @@ fn apply_one(
         }
         WriteCommand::ReplayOutbox => match inner.external.as_ref() {
             Some(applier) => {
-                generations::apply_outbox(conn, &inner.index_dir, 0, applier.as_ref())?;
+                generations::apply_outbox(conn, &inner.index_dir, applier.as_ref(), &|| {
+                    inner.exit.stopping()
+                })?;
                 Ok(())
             }
             None => Ok(()),
@@ -1447,37 +1624,43 @@ fn apply_one(
             Ok(())
         }
         WriteCommand::AddRoot { path } => {
-            db::insert_root(conn, path)?;
+            let root = db::insert_root(conn, path)?;
+            if root_removal::forget(conn, &root)? {
+                // As if the removal had ended and the folder were new.
+                db::set_root_watching(conn, &root, true)?;
+                let jobs = root_removal::unfinished_files(conn, &root, now_ms())?;
+                enqueue_jobs(conn, &jobs, delta)?;
+                for file in file_ids_of_root(conn, &root)? {
+                    delta.status.refresh(file);
+                }
+            }
             Ok(())
         }
         WriteCommand::RemoveRoot { id } => {
             delta.queue_changed = true;
-            // The cascade from `roots` drops files and passages but not their
-            // lexical rows or vectors, so each file is deleted the way a
-            // vanished file is, before the root row goes. Hoist live and vector
-            // instance lookups once per root and prune unshared embedding_cache
-            // entries that belonged only to the removed root.
             let files = file_ids_of_root(conn, id)?;
-            let live = live_instances(conn)?;
-            let vector_instances = all_vector_instances(conn)?;
-            let mut removed_embed_keys: Vec<(i64, Vec<u8>)> = Vec::new();
-            for file in files {
-                delete_file_with(
-                    conn,
-                    file,
-                    &live,
-                    &vector_instances,
-                    touched,
-                    touched_vectors,
-                    outbox,
-                    delta,
-                    Some(&mut removed_embed_keys),
-                )?;
+            delete_files_of_root(conn, &files, touched, touched_vectors, outbox, delta)?;
+            delete_empty_root(conn, id)
+        }
+        WriteCommand::RecordRootRemoval { id } => {
+            delta.queue_changed = true;
+            root_removal::record(conn, id)
+        }
+        WriteCommand::FinishRootRemovals { max_passages } => {
+            let Some(root) = root_removal::recorded(conn)?.into_iter().next() else {
+                return Ok(());
+            };
+            delta.queue_changed = true;
+            let files = root_removal::next_files(conn, &root, *max_passages)?;
+            delete_files_of_root(conn, &files, touched, touched_vectors, outbox, delta)?;
+            if !root_removal::next_files(conn, &root, 1)?.is_empty() {
+                return Ok(());
             }
-            db::remove_root(conn, id)?;
-            status_rows::forget_root(conn, id)?;
-            prune_removed_embedding_cache(conn, &removed_embed_keys)?;
-            Ok(())
+            match delete_empty_root(conn, &root) {
+                // An older version may have removed it already.
+                Err(StoreError::NotFound(_)) => root_removal::forget(conn, &root).map(|_| ()),
+                outcome => outcome,
+            }
         }
         WriteCommand::SetRootWatching { id, enabled } => db::set_root_watching(conn, id, *enabled),
         WriteCommand::SweepCacheOrphans {
@@ -1496,11 +1679,11 @@ fn apply_one(
             delta.queue_changed = true;
             prune_missing(conn, root_id, keep, touched, touched_vectors, outbox, delta)
         }
-        WriteCommand::IncrementalVacuum { pages } => {
-            incremental_vacuum(conn, *pages, inner.hooks.vacuum_statements.as_deref())
-        }
+        WriteCommand::IncrementalVacuum { pages } => incremental_vacuum(conn, *pages, inner),
         // Handled in the maintenance partition, outside any write transaction.
-        WriteCommand::WarmHighDf | WriteCommand::StampClean => Ok(()),
+        WriteCommand::WarmHighDf | WriteCommand::StampClean | WriteCommand::MergeLexical { .. } => {
+            Ok(())
+        }
         WriteCommand::ShrinkMemory => conn
             .execute_batch("PRAGMA shrink_memory;")
             .map_err(sqlite_to_store_error),
@@ -1569,6 +1752,46 @@ fn enqueue_jobs(conn: &Connection, jobs: &[NewJob], delta: &mut UnitDelta) -> Re
     Ok(())
 }
 
+/// Delete files of a root that goes, and what only they used.
+///
+/// The cascade from `roots` drops files and passages but not their lexical rows
+/// or vectors, so each file is deleted the way a vanished file is, before the
+/// root row goes. The live and vector instance lookups are hoisted, and
+/// `embedding_cache` rows that only these files used go at once.
+fn delete_files_of_root(
+    conn: &Connection,
+    files: &[i64],
+    touched: &mut BTreeSet<i64>,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
+) -> Result<()> {
+    let live = live_instances(conn)?;
+    let vector_instances = all_vector_instances(conn)?;
+    let mut removed_embed_keys: Vec<(i64, Vec<u8>)> = Vec::new();
+    for file in files {
+        delete_file_with(
+            conn,
+            *file,
+            &live,
+            &vector_instances,
+            touched,
+            touched_vectors,
+            outbox,
+            delta,
+            Some(&mut removed_embed_keys),
+        )?;
+    }
+    prune_removed_embedding_cache(conn, &removed_embed_keys)
+}
+
+/// Delete a root whose files are gone, with its record if an exit left one.
+fn delete_empty_root(conn: &Connection, root: &str) -> Result<()> {
+    db::remove_root(conn, root)?;
+    status_rows::forget_root(conn, root)?;
+    root_removal::forget(conn, root).map(|_| ())
+}
+
 fn file_ids_of_root(conn: &Connection, root_id: &str) -> Result<Vec<i64>> {
     conn.prepare_cached("SELECT id FROM files WHERE root_id = ?1")
         .and_then(|mut statement| {
@@ -1596,7 +1819,7 @@ const VACUUM_AFTER_DELETE_PAGES: u32 = 4_096;
 /// touches the file. The loop is bounded by `pages` (never by database size)
 /// and each step shrinks the file, which is what R54 asks for without a
 /// blocking full `VACUUM`.
-fn incremental_vacuum(conn: &Connection, pages: u32, counted: Option<&AtomicU64>) -> Result<()> {
+fn incremental_vacuum(conn: &Connection, pages: u32, inner: &StoreInner) -> Result<()> {
     if pages == 0 {
         return Ok(());
     }
@@ -1607,7 +1830,7 @@ fn incremental_vacuum(conn: &Connection, pages: u32, counted: Option<&AtomicU64>
     let budget = pages
         .min(MAX_VACUUM_PAGES)
         .min(u32::try_from(before).unwrap_or(u32::MAX));
-    vacuum_statement(conn, budget, counted)?;
+    vacuum_statement(conn, budget, inner)?;
     let after = freelist_pages(conn)?;
     let released = before.saturating_sub(after);
     if released != 1 || budget == 1 {
@@ -1619,22 +1842,26 @@ fn incremental_vacuum(conn: &Connection, pages: u32, counted: Option<&AtomicU64>
     // (rather than a build that advances 1 page per statement), the probe
     // makes no progress and we stop immediately instead of issuing up to
     // `budget - 1` redundant no-op statements.
-    vacuum_statement(conn, 1, counted)?;
+    vacuum_statement(conn, 1, inner)?;
     let after_probe = freelist_pages(conn)?;
     if after_probe >= after {
         return Ok(());
     }
     for _ in 2..budget {
-        vacuum_statement(conn, 1, counted)?;
+        // One page takes too few steps for the exit to stop it.
+        if inner.exit.stopped() {
+            break;
+        }
+        vacuum_statement(conn, 1, inner)?;
     }
     Ok(())
 }
 
 /// One `PRAGMA incremental_vacuum` statement, counted when a test asks.
-fn vacuum_statement(conn: &Connection, pages: u32, counted: Option<&AtomicU64>) -> Result<()> {
+fn vacuum_statement(conn: &Connection, pages: u32, inner: &StoreInner) -> Result<()> {
     conn.execute_batch(&format!("PRAGMA incremental_vacuum({pages});"))
         .map_err(sqlite_to_store_error)?;
-    if let Some(counted) = counted {
+    if let Some(counted) = &inner.hooks.vacuum_statements {
         counted.fetch_add(1, Ordering::Relaxed);
     }
     Ok(())
@@ -2310,6 +2537,7 @@ fn commit_file(
             None => std::borrow::Cow::Borrowed(passage.text.as_str()),
         };
         for (instance, sql) in &lexical_insert_sql {
+            delta.lexical.before_insert(conn, *instance)?;
             let mut insert_fts = conn.prepare_cached(sql).map_err(sqlite_to_store_error)?;
             insert_fts
                 .execute(params![passage_id, fts_text.as_ref()])
@@ -2684,6 +2912,7 @@ fn delete_file_with(
     crate::ocr::delete(conn, file_id)?;
     for passage_id in &passages {
         for (instance, sql) in &lexical_delete_sql {
+            delta.lexical.before_delete(conn, *instance)?;
             let mut stmt = conn.prepare_cached(sql).map_err(sqlite_to_store_error)?;
             stmt.execute(params![passage_id])
                 .map_err(sqlite_to_store_error)?;

@@ -21,6 +21,7 @@ mod preview;
 mod provider;
 pub mod rerank;
 mod session;
+mod shutdown;
 mod store_checks;
 mod watcher;
 

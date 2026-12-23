@@ -13,6 +13,7 @@
 
 use crate::db::{self, UnitKind};
 use crate::error::sqlite_to_store_error;
+use crate::lexical_merge::LexicalDeletes;
 use crate::writer::{LiveInstance, delete_unit_vectors};
 use crate::{Result, now_secs};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -243,6 +244,7 @@ pub(crate) fn reocr_candidates(
 ///
 /// Returns by how much the number of passages grew; `vector_deltas` gets the
 /// vectors that went, per instance.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn commit(
     conn: &Connection,
     commit: &OcrCommit,
@@ -251,6 +253,7 @@ pub(crate) fn commit(
     touched: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
     vector_deltas: &mut BTreeMap<i64, i64>,
+    deletes: &mut LexicalDeletes,
 ) -> Result<i64> {
     // The file must exist: an OCR row for a vanished file would be a dangling
     // record, and the write arrives from a lane that read the file earlier.
@@ -303,6 +306,7 @@ pub(crate) fn commit(
         };
         for id in &previous {
             for instance in lexical {
+                deletes.before_delete(conn, *instance)?;
                 let table = db::lexical_table_name(*instance);
                 conn.execute(
                     &format!("DELETE FROM {table} WHERE rowid = ?1"),
@@ -371,6 +375,7 @@ pub(crate) fn commit(
             std::borrow::Cow::Borrowed(passage.text.as_str())
         };
         for instance in lexical {
+            deletes.before_insert(conn, *instance)?;
             let table = db::lexical_table_name(*instance);
             conn.execute(
                 &format!("INSERT INTO {table}(rowid, text) VALUES (?1, ?2)"),
@@ -384,7 +389,7 @@ pub(crate) fn commit(
         && !inserted_ordinal_zero
         && let Some(ctx) = effective_doc_context.as_deref().filter(|c| !c.is_empty())
     {
-        refresh_ordinal_zero_fts(conn, commit.file_id, ctx, lexical, touched)?;
+        refresh_ordinal_zero_fts(conn, commit.file_id, ctx, lexical, touched, deletes)?;
     }
 
     // 3. The provenance rows: the file row is replaced, each page row is
@@ -571,6 +576,7 @@ pub(crate) fn backfill_doc_context(
     updates: &[(i64, String)],
     lexical: &[i64],
     touched: &mut BTreeSet<i64>,
+    deletes: &mut LexicalDeletes,
 ) -> Result<()> {
     for (file_id, ctx) in updates {
         if ctx.is_empty() {
@@ -583,7 +589,7 @@ pub(crate) fn backfill_doc_context(
             )
             .map_err(sqlite_to_store_error)?;
         if changed > 0 {
-            refresh_ordinal_zero_fts(conn, *file_id, ctx, lexical, touched)?;
+            refresh_ordinal_zero_fts(conn, *file_id, ctx, lexical, touched, deletes)?;
         }
     }
     conn.execute(
@@ -620,6 +626,7 @@ pub(crate) fn refresh_ordinal_zero_fts(
     doc_context: &str,
     lexical: &[i64],
     touched: &mut BTreeSet<i64>,
+    deletes: &mut LexicalDeletes,
 ) -> Result<()> {
     let row: Option<(i64, Vec<u8>)> = conn
         .query_row(
@@ -636,11 +643,13 @@ pub(crate) fn refresh_ordinal_zero_fts(
     let enriched = format!("{text}\n{doc_context}");
     for instance in lexical {
         let table = db::lexical_table_name(*instance);
+        deletes.before_delete(conn, *instance)?;
         conn.execute(
             &format!("DELETE FROM {table} WHERE rowid = ?1"),
             params![passage_id],
         )
         .map_err(sqlite_to_store_error)?;
+        deletes.before_insert(conn, *instance)?;
         conn.execute(
             &format!("INSERT INTO {table}(rowid, text) VALUES (?1, ?2)"),
             params![passage_id, enriched],

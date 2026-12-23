@@ -44,7 +44,12 @@ fn next_seq_sql() -> &'static str {
 pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> {
     let seq = next_seq_sql();
     let mut rearmed = Vec::new();
+    // A folder that an exit found being removed takes no work (SPEC-0006-R69).
+    let removed = crate::root_removal::recorded(conn)?;
     for job in jobs {
+        if removed.contains(&job.root_id) {
+            continue;
+        }
         let lane = job.lane.as_str();
         let generation = job.generation.0;
         let existing: Option<(i64, String, String, i64)> = conn

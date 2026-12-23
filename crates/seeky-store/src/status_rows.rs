@@ -15,6 +15,7 @@
 //! test at the end of this file compares the rows with a full count.
 
 use crate::error::sqlite_to_store_error;
+use crate::root_removal::NOT_REMOVED;
 use crate::{Result, db};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
@@ -921,7 +922,9 @@ pub(crate) fn root_coverage(conn: &Connection, channel: &ChannelId) -> Result<Ve
     };
     if !counted {
         return conn
-            .prepare_cached("SELECT id FROM roots ORDER BY id")
+            .prepare_cached(&format!(
+                "SELECT r.id FROM roots r WHERE {NOT_REMOVED} ORDER BY r.id"
+            ))
             .and_then(|mut statement| {
                 statement
                     .query_map([], |row| {
@@ -935,11 +938,11 @@ pub(crate) fn root_coverage(conn: &Connection, channel: &ChannelId) -> Result<Ve
             })
             .map_err(sqlite_to_store_error);
     }
-    conn.prepare_cached(
+    conn.prepare_cached(&format!(
         "SELECT r.id, COALESCE(s.passages, 0), COALESCE(s.embedded, 0) FROM roots r
          LEFT JOIN root_semantic s ON s.generation_id = ?1 AND s.root_id = r.id
-         ORDER BY r.id",
-    )
+         WHERE {NOT_REMOVED} ORDER BY r.id"
+    ))
     .and_then(|mut statement| {
         statement
             .query_map([active], |row| {
@@ -962,7 +965,11 @@ pub(crate) fn counts(conn: &Connection) -> Result<Counts> {
         None => Totals::count(conn)?,
     };
     let roots = conn
-        .query_row("SELECT COUNT(*) FROM roots", [], |row| row.get(0))
+        .query_row(
+            &format!("SELECT COUNT(*) FROM roots r WHERE {NOT_REMOVED}"),
+            [],
+            |row| row.get(0),
+        )
         .map_err(sqlite_to_store_error)?;
     Ok(Counts {
         documents: totals.files,

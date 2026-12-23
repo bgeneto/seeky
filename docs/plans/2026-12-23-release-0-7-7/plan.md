@@ -1,6 +1,6 @@
 # Release 0.7.7
 
-- **Status:** done
+- **Status:** in progress
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-23
 - **Updated:** 2026-12-23
@@ -11,14 +11,15 @@
 
 ## Current state
 
-- **Next:** none. All waves are complete; the plan is `done`.
+- **Next:** S2.2. Merge the pull request that has S2.1, wait for green CI at the
+  merge commit, then publish 0.7.7 again from it.
 - **Work in progress:** none
-- **Verify before continuing:** `gh release view v0.7.7` shows the five installers
-  and `SHA256SUMS.txt`; the live page <https://bgeneto.github.io/seeky/> shows
-  `v0.7.7`.
-- **Notes for the next agent:** `v0.7.7` points at `575cd2b2`; the site bot commit
-  `663d7ea7` follows it on `main`. Do not move the tag or re-upload an
-  artifact: a correction is a new version (SPEC-0015-R31).
+- **Verify before continuing:** `gh release view v0.7.7`, and
+  `git ls-remote origin refs/tags/v0.7.7`
+- **Notes for the next agent:** the first 0.7.7 was built from `575cd2b2`. Before the
+  release becomes a draft, download its six files and its notes. If the second build
+  fails, go back as **Risks and rollback** says: the links of the site need a public
+  release.
 
 ## Context and goal
 
@@ -77,6 +78,22 @@ download link of the live site answers and names 0.7.7.
 **Tests:** the Release workflow preflight and post-upload verification; the
 site-release test suite.
 
+### Wave 3 — publish 0.7.7 again
+
+- [x] S2.1 Move the `Unreleased` entries into the 0.7.7 section and say there that
+  0.7.7 was published twice
+- [ ] S2.2 Turn the public release back into a draft, move `v0.7.7` to the merge
+  commit, and follow the Release workflow to publication
+- [ ] S2.3 Verify that the tag, the five artifacts, `SHA256SUMS.txt`, and the live site
+  belong to that commit, and record the evidence
+
+**Acceptance:** `v0.7.7` points at a commit on `main` that has
+[`2026-12-23-bounded-fts-merge`](../2026-12-23-bounded-fts-merge/plan.md) and
+[`2026-12-22-large-index-responsiveness`](../2026-12-22-large-index-responsiveness/plan.md);
+the installers come from the workflow run of that commit; their digests differ from
+those of the first build and match `SHA256SUMS.txt`; the links of the site answer.
+**Tests:** those of Wave 2.
+
 ## Affected files and modules
 
 - `Cargo.toml`, `Cargo.lock`, `apps/desktop/package.json`,
@@ -91,9 +108,18 @@ No public contract changes in this plan.
 ## Risks and rollback
 
 - **A bundle fails:** the draft stays unpublished; fix, and tag a new commit.
+- **The second build fails** (Wave 3): the publish job replaces the notes and the files
+  of the draft before it checks them, so the draft can hold files of both builds. Put
+  back the saved notes and the six saved files, download them again and check
+  `SHA256SUMS.txt`, and make the release public. Only then move the tag back to
+  `575cd2b2`: that push starts the Release workflow, which refuses to run only when
+  the release is public.
 - **A defect after publication:** the tag and artifacts stay; the fix is a new
-  version. 0.7.7 does not change the database schema, so 0.7.6 still opens an
-  index that 0.7.7 used.
+  version. The first build of 0.7.7 does not change the database schema, so 0.7.6
+  still opens an index that it used. **The second build upgrades the index to schema
+  v15** (ADR-0097); neither 0.7.6 nor the first build of 0.7.7 opens it afterwards.
+- **While 0.7.7 is published again** it is a draft for as long as the build runs, and
+  the download links of the site do not answer.
 - **The site workflow fails:** the release is valid; dispatch `site-release.yml`
   with `tag=v0.7.7`.
 
@@ -103,9 +129,17 @@ None.
 
 ## Decisions
 
-None.
+- **D1 (2026-12-23):** 0.7.7 is published again under the same version, by direction of
+  the maintainer. SPEC-0015-R31 asks for a new version for a correction, and R33 does
+  not let the workflow overwrite a public release. Neither rule changes, and the
+  workflow keeps its check: this is one exception, made by turning the release into a
+  draft by hand. The maintainer was told that people who have 0.7.7 may not notice
+  the new build and that 0.7.8 was possible. The changelog says that there are two
+  builds. No `releases/0.7.7/` record exists that the new files could contradict.
 
 ## Release evidence
+
+### First build
 
 | Item | Value |
 |---|---|
@@ -132,3 +166,5 @@ Not checked: installing and starting the published packages on a clean machine.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.3 and S1.4 done: PR #223 merged, CI green
   at `575cd2b2`, tag pushed, five installers published and verified, live site at
   0.7.7. Plan done.
+- 2026-12-23 — llm:claude-opus-5-6 — reopened by direction of the maintainer to publish
+  0.7.7 again with the fixes made since (D1). S2.1 done.

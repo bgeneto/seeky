@@ -1,6 +1,7 @@
 //! Dedicated single-thread preview worker for PDFium and bounded image previews
 //! (SPEC-0002-R64, R65, ADR-0084).
 
+use crate::shutdown::join_within;
 use seeky_core::{PREVIEW_MAX_PIXELS, PreviewPage, PreviewPageHighlights};
 use seeky_extract::ImageDecodeCaps;
 use seeky_extract::preview::image::preview_image_file;
@@ -8,6 +9,7 @@ use seeky_extract::preview::pdf::PdfPreviewSession;
 use std::path::PathBuf;
 use std::sync::{Mutex, mpsc};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 enum PreviewJob {
     PdfPageCount {
@@ -145,19 +147,19 @@ impl PreviewWorker {
         reply_rx.recv().ok().flatten()
     }
 
-    pub(crate) fn shutdown(&self) {
+    /// End the worker; one that is busy after `limit` ends on its own.
+    pub(crate) fn shutdown(&self, limit: Duration) {
         let worker = self.state.lock().ok().and_then(|mut guard| guard.take());
         if let Some(worker) = worker {
             let _ = worker.tx.send(PreviewJob::Shutdown);
-            drop(worker.tx);
-            let _ = worker.handle.join();
+            join_within(worker.handle, limit, || {});
         }
     }
 }
 
 impl Drop for PreviewWorker {
     fn drop(&mut self) {
-        self.shutdown();
+        self.shutdown(Duration::from_secs(1));
     }
 }
 

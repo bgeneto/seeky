@@ -199,6 +199,40 @@ fn high_df_memo_waits_for_the_page_check() -> TestResult {
     Ok(())
 }
 
+// SPEC-0006-R67: a merge rewrites the index, so it waits for both checks, and
+// the merge that was due still is.
+#[test]
+fn merge_waits_for_the_store_checks() -> TestResult {
+    let dir = killed_store()?;
+    let steps = counter();
+    let store = Store::open_with(
+        StoreConfig {
+            defer_checks: true,
+            ..common::config(&dir)
+        },
+        common::disk(),
+        TestHooks {
+            lexical_merge_steps: Some(steps.clone()),
+            ..TestHooks::default()
+        },
+    )?;
+    let merge = || {
+        store
+            .writer()
+            .submit(WriteCommand::MergeLexical { pages: 64 })
+            .and_then(seeky_store::Pending::wait)
+    };
+    assert!(!store.lexical_merge_due());
+    merge()?;
+    assert_eq!(steps.load(Ordering::Relaxed), 0);
+    assert!(store.run_deferred_checks(|| {})?.finished);
+    assert!(store.lexical_merge_due());
+    merge()?;
+    assert_eq!(steps.load(Ordering::Relaxed), 1);
+    store.shutdown()?;
+    Ok(())
+}
+
 // SPEC-0006-R60: neither shutdown nor the idle tick calls an unchecked store
 // clean.
 #[test]

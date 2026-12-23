@@ -18,23 +18,12 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
-### Changed
-
-- Reading the indexing status no longer reads the whole index, also while Seeky indexes, so a large index answers as a small one does.
-- The index is upgraded to schema v15 at the first start: nothing is indexed again, and an older version cannot open it afterwards. On a large index **Local Files** says "counting" until the files are counted once in the background.
-- For contributors: `ChannelCoverage` and `RootCoverage` have a `counting` field, `Store::root_coverage_at_commit` is gone, and a test that writes files or vectors without the writer must have its status rows counted again (ADR-0097).
-- Turning **Index text in images (OCR)** off now asks for confirmation, as
-  **Index source code** does, because it removes those entries (`SPEC-0014-R99`).
-
-### Fixed
-
-- **Exit** in the tray takes the window and the icon away at once, and Seeky
-  closes in the background. The tray icon used to freeze until it had closed.
-- Removing a large deleted file no longer blocks the index for many seconds:
-  the cost per passage grew with the file, and Exit had to wait for it.
-- Semantic indexing no longer reads every vector of the index for each batch, which took over a second on a very large index.
-
 ## 0.7.7 - 2026-12-23
+
+Published twice on December 23, 2026. This is the second build, with more fixes. If
+you installed 0.7.7 earlier that day, download and install it again. A Linux package
+manager may skip the same version: use `sudo apt install --reinstall ./<file>.deb` or
+`sudo dnf reinstall ./<file>.rpm`.
 
 ### Changed
 
@@ -44,11 +33,25 @@ lines, the oldest released versions move to
 - For contributors: a caller of the store can defer its integrity checks and run them after the open (`StoreConfig::defer_checks`, ADR-0096); a damaged full-text or vector index found that way is rebuilt by itself.
 - **Index source code** and **Index text in images (OCR)** answer as soon as the choice is saved; the files are queued or removed in the background, and the last choice wins.
 - **Local Files** lists your folders at once and says when they are still loading, instead of looking empty; a Settings switch shows that its change is being saved.
+- Reading the indexing status no longer reads the whole index, also while Seeky indexes, so a large index answers as a small one does.
+- The index is upgraded to schema v15 at the first start: nothing is indexed again, and an older version, the first build of 0.7.7 included, cannot open it afterwards. On a large index **Local Files** says "counting" until the files are counted once in the background.
+- For contributors: `ChannelCoverage` and `RootCoverage` have a `counting` field, `Store::root_coverage_at_commit` is gone, and a test that writes files or vectors without the writer must have its status rows counted again (ADR-0097).
+- For contributors: `Store::shutdown_within` ends the writer within a limit, and every new `WriteCommand` must say whether an exit finishes, records, or abandons it (ADR-0099).
+- Turning **Index text in images (OCR)** off now asks for confirmation, as
+  **Index source code** does, because it removes those entries (`SPEC-0014-R99`).
 
 ### Fixed
 
 - **Pause** and **Resume** answer at once while another setting is loading a model, and reading the hardware details no longer freezes the window.
 - A file waiting in the queue is no longer processed after its kind (source code, images) is turned off, also when it would have shared a batch with another file.
+- **Exit** in the tray takes the window and the icon away at once, and Seeky
+  closes in the background. The tray icon used to freeze until it had closed.
+- Removing a large deleted file no longer blocks the index for many seconds:
+  the cost per passage grew with the file, and Exit had to wait for it.
+- **Exit** no longer waits for a long piece of indexing work: it is stopped and done again at the next start. A setting or a folder change made just before is kept, and a folder removal that was stopped is finished at the next start (ADR-0099).
+- Removing large files or a whole folder no longer rewrites the search index in one long step; the index is tidied up in small steps while Seeky has nothing else to do (ADR-0098).
+- Semantic indexing no longer reads every vector of the index for each batch, which took over a second on a very large index.
+- Closing or losing Seeky in the middle of a very large update no longer leaves a part of it out of the semantic index.
 
 ## 0.7.6 - 2026-12-11
 

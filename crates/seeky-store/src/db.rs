@@ -10,6 +10,7 @@
 
 use crate::error::sqlite_to_store_error;
 use crate::index::{MAX_INLINE_FILE_BINDS, push_file_predicate};
+use crate::root_removal::NOT_REMOVED;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
@@ -177,18 +178,26 @@ const ROOT_SELECT: &str = "SELECT r.id, r.path,
             r.watch_enabled
      FROM roots r";
 
+/// The path of a root that files may be written for.
 pub(crate) fn root_path(conn: &Connection, id: &str) -> Result<String> {
-    conn.query_row("SELECT path FROM roots WHERE id = ?1", params![id], |row| {
-        row.get::<_, String>(0)
+    find_root_path(conn, id)?.ok_or(StoreError::NotFound(EntityKind::Root))
+}
+
+pub(crate) fn find_root_path(conn: &Connection, id: &str) -> Result<Option<String>> {
+    conn.prepare_cached(&format!(
+        "SELECT r.path FROM roots r WHERE r.id = ?1 AND {NOT_REMOVED}"
+    ))
+    .and_then(|mut statement| {
+        statement
+            .query_row(params![id], |row| row.get(0))
+            .optional()
     })
-    .optional()
-    .map_err(sqlite_to_store_error)?
-    .ok_or(StoreError::NotFound(EntityKind::Root))
+    .map_err(sqlite_to_store_error)
 }
 
 pub(crate) fn get_root(conn: &Connection, id: &str) -> Result<Option<Root>> {
     conn.query_row(
-        &format!("{ROOT_SELECT} WHERE r.id = ?1"),
+        &format!("{ROOT_SELECT} WHERE r.id = ?1 AND {NOT_REMOVED}"),
         params![id],
         root_from_row,
     )
@@ -198,7 +207,7 @@ pub(crate) fn get_root(conn: &Connection, id: &str) -> Result<Option<Root>> {
 
 pub(crate) fn get_root_by_path(conn: &Connection, path: &str) -> Result<Option<Root>> {
     conn.query_row(
-        &format!("{ROOT_SELECT} WHERE r.path = ?1"),
+        &format!("{ROOT_SELECT} WHERE r.path = ?1 AND {NOT_REMOVED}"),
         params![path],
         root_from_row,
     )
@@ -208,7 +217,9 @@ pub(crate) fn get_root_by_path(conn: &Connection, path: &str) -> Result<Option<R
 
 pub(crate) fn list_roots(conn: &Connection) -> Result<Vec<Root>> {
     let mut statement = conn
-        .prepare(&format!("{ROOT_SELECT} ORDER BY r.path"))
+        .prepare(&format!(
+            "{ROOT_SELECT} WHERE {NOT_REMOVED} ORDER BY r.path"
+        ))
         .map_err(sqlite_to_store_error)?;
     let rows = statement
         .query_map([], root_from_row)
@@ -217,7 +228,8 @@ pub(crate) fn list_roots(conn: &Connection) -> Result<Vec<Root>> {
         .map_err(sqlite_to_store_error)
 }
 
-pub(crate) fn insert_root(conn: &Connection, path: &str) -> Result<Root> {
+/// Register `path`; returns its id, also when it was registered before.
+pub(crate) fn insert_root(conn: &Connection, path: &str) -> Result<String> {
     let id = crate::hash_key(path.as_bytes());
     conn.execute(
         "INSERT INTO roots(id, path, created_at) VALUES (?1, ?2, ?3)
@@ -225,7 +237,12 @@ pub(crate) fn insert_root(conn: &Connection, path: &str) -> Result<Root> {
         params![id, path, now_secs()],
     )
     .map_err(sqlite_to_store_error)?;
-    get_root_by_path(conn, path)?.ok_or(StoreError::NotFound(EntityKind::Root))
+    conn.query_row(
+        "SELECT id FROM roots WHERE path = ?1",
+        params![path],
+        |row| row.get(0),
+    )
+    .map_err(sqlite_to_store_error)
 }
 
 pub(crate) fn set_root_watching(conn: &Connection, id: &str, enabled: bool) -> Result<()> {
