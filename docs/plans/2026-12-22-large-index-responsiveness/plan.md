@@ -9,8 +9,9 @@
 
 ## Current state
 
-- **Next:** S2.1, ADR-0096 and the SPEC-0006 amendments, then one delegated
-  review of them together with SPEC-0008 v0.24 and SPEC-0014 v0.36.
+- **Next:** S2.2, the cache sweep, while a delegated reviewer reads ADR-0096,
+  D4 and the amendments of SPEC-0006, SPEC-0007, SPEC-0008 and SPEC-0014. No
+  code that relies on them merges before acceptance.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the figures under **Measurements** came
@@ -179,6 +180,7 @@ as one patch release. Wave 3 removes the remaining cost.
 - [x] S1.5 One settings lock per group of settings that share state, instead of one for all; Pause never waits for another setting (I, D3)
 - [x] S1.6 Switches show a pending state at once and restore the confirmed value on failure (J)
 - [x] S1.7 Commands that probe hardware or wait on an engine lock leave the UI thread
+- [ ] S1.8 Update `serde`, `serde_core` and `serde_derive` from the yanked 1.0.229 to 1.0.230, lockfile only (D4)
 
 **Acceptance:** on the S1.1 store with an active backlog, folders are visible
 within 200 ms of the application mounting, and a class switch answers within
@@ -192,7 +194,7 @@ within 200 ms of the application mounting, and a class switch answers within
 
 ### Wave 2 — Opening does not depend on index size
 
-- [ ] S2.1 ADR-0096 and the SPEC-0006 R19 and R60 amendments, accepted
+- [~] S2.1 ADR-0096 and the SPEC-0006 R19 and R60 amendments, accepted
 - [ ] S2.2 The cache sweep seeks distinct spaces and deletes only stale ones (C)
 - [ ] S2.3 The page check runs per ordinary table, without the FTS5 method; the FTS5 check moves to a background task that rebuilds the instance on failure (A)
 - [ ] S2.4 The page check runs in the background after an unclean stop, with the lanes paused until it passes (A, B)
@@ -244,7 +246,8 @@ sizes, hardware-free, runs in CI); `v14_store_upgrades_without_blocking_open`;
 - `crates/seeky-engine`: `engine.rs`, `indexing/scheduler.rs`
 - `apps/desktop/src-tauri/src`: `lib.rs`, `projections.rs`, `diagnostics.rs`
 - `apps/desktop/src`: `indexing/`, `settings/`, `components/Switch.tsx`, i18n
-- `docs/`: ADRs, the four specs, `benchmarks/methodology.md`
+- `Cargo.lock` (S1.8 only)
+- `docs/`: ADRs, the specs, `benchmarks/methodology.md`
 
 Public contracts: schema v14 → v15 (forward migration in place; an older build
 refuses v15 with the existing `SchemaTooNew`); additive "counting" and
@@ -300,6 +303,16 @@ settings that shares state keeps its own lock: mode, file classes, models, GPU
 device, preferences. Two writes of one group still run in order, and Pause waits
 for nothing but another Pause.
 
+### D4 — Replace the yanked serde 1.0.229 (2026-12-23)
+
+`cargo deny check` fails on `Cargo.lock` as it is on `main`: crates.io yanked
+`serde`, `serde_core` and `serde_derive` 1.0.229 on 2026-12-08, the day 1.0.230
+was published by the same maintainer. CI cannot pass without a new lockfile, so
+the change is added here as its own step and commit (S1.8). Licenses (MIT or
+Apache-2.0) and the dependency tree do not change; no manifest changes. The
+alternative, an exception in `deny.toml`, would ship a withdrawn version and is
+a hard stop.
+
 ## Log
 
 - 2026-12-22 — llm:claude-opus-5-6 — diagnosis measured on a synthetic 4.59M-passage store; plan written as draft.
@@ -308,3 +321,4 @@ for nothing but another Pause.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.1 done: the large-store harness and its baseline report. On a 4.59M-passage store 0.7.6 opens in 6.0 s after a clean stop and in 53.6 s after a kill, on a fast machine with a warm cache.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.4 done: a class switch answers once persisted; one worker sweeps in batches from the store's rows. SPEC-0008 v0.24 drafted, review pending with ADR-0096.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.5 and S1.7 done in 1776b5ac, which missed their ticks: settings locks per group (D3); capability and provider reads moved off the UI thread. S1.3 and S1.6 done: folders are shown before the slow status, switches show a saving state (SPEC-0014 v0.36). cargo deny fails on the unchanged lockfile, also on main: serde 1.0.229 was yanked upstream.
+- 2026-12-23 — llm:claude-opus-5-6 — S2.1 drafted: ADR-0096 (Proposed), SPEC-0006 v0.21, SPEC-0007 v0.24, SPEC-0014 R127. Added S1.8 and D4 for the yanked serde.
