@@ -18,6 +18,11 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Fixed
+
+- Removing a large deleted file no longer blocks the index for many seconds:
+  the cost per passage grew with the file, and Exit had to wait for it.
+
 ## 0.7.7 - 2026-12-23
 
 ### Changed
