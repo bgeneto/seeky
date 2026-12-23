@@ -739,6 +739,10 @@ impl Store {
                 if version < schema::EXTRACT_RECIPE_SCHEMA {
                     schema::migrate_v13_to_v14(&mut connection)?;
                 }
+                // ADR-0097 / SPEC-0006-R63: status rows, counted later.
+                if version < schema::STATUS_ROWS_SCHEMA {
+                    schema::migrate_v14_to_v15(&connection)?;
+                }
                 apply_pragmas(&connection)?;
                 schema_state = schema::SchemaState::Current;
                 tracing::info!(

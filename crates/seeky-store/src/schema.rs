@@ -27,8 +27,12 @@ pub(crate) const LOSSY_REPLACEMENTS_SCHEMA: u32 = 13;
 /// ADR-0091, SPEC-0006-R59).
 pub(crate) const EXTRACT_RECIPE_SCHEMA: u32 = 14;
 
+/// `user_version` at which the status rows exist (`file_semantic`,
+/// `root_semantic`, `generations.counted_through`; ADR-0097, SPEC-0006-R63).
+pub(crate) const STATUS_ROWS_SCHEMA: u32 = 15;
+
 /// Newest schema version this build writes.
-pub(crate) const LATEST_SCHEMA: u32 = EXTRACT_RECIPE_SCHEMA;
+pub(crate) const LATEST_SCHEMA: u32 = STATUS_ROWS_SCHEMA;
 
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
@@ -310,6 +314,42 @@ CREATE TABLE file_coverage (
 );
 "#;
 
+/// Schema step 15 (SPEC-0006 §4.2), except the column of `generations`.
+const STATUS_ROWS_DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS file_semantic (
+  generation_id INTEGER NOT NULL,
+  root_id TEXT NOT NULL,
+  file_id INTEGER NOT NULL,
+  passages INTEGER NOT NULL,
+  embedded INTEGER NOT NULL,
+  complete INTEGER NOT NULL,
+  partial_reason TEXT,
+  skip_reason TEXT,
+  PRIMARY KEY (generation_id, root_id, file_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_file_semantic_reasons
+  ON file_semantic(generation_id, partial_reason, skip_reason)
+  WHERE partial_reason IS NOT NULL OR skip_reason IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS root_semantic (
+  generation_id INTEGER NOT NULL,
+  root_id TEXT NOT NULL,
+  files INTEGER NOT NULL,
+  passages INTEGER NOT NULL,
+  embedded INTEGER NOT NULL,
+  complete INTEGER NOT NULL,
+  PRIMARY KEY (generation_id, root_id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_jobs_backoff
+  ON jobs(lane, not_before) WHERE state = 'pending' AND not_before IS NOT NULL;
+
+-- Whatever these held before the version was 15 was not kept by the writer.
+DELETE FROM file_semantic;
+DELETE FROM root_semantic;
+DELETE FROM store_meta WHERE key IN ('total_files', 'total_passages', 'total_vectors');
+"#;
+
 /// Tables that identify a PoC database (`chunks_fts` shadow tables ignored).
 const POC_TABLES: &[&str] = &["roots", "documents", "chunks", "embeddings", "settings"];
 
@@ -337,7 +377,7 @@ fn user_tables(conn: &Connection) -> Result<Vec<String>> {
 }
 
 /// Read a `PRAGMA user_version`-style header value, tolerating a new database.
-fn read_user_version(conn: &Connection) -> Result<u32> {
+pub(crate) fn read_user_version(conn: &Connection) -> Result<u32> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(sqlite_to_store_error)?;
@@ -494,6 +534,36 @@ pub(crate) fn migrate_v13_to_v14(conn: &mut Connection) -> Result<()> {
     }
 }
 
+/// Forward-migrate a v14 store to v15 in place (ADR-0097, SPEC-0006-R63). The
+/// status rows start empty and are counted later. A failed step leaves the
+/// store at v14.
+pub(crate) fn migrate_v14_to_v15(conn: &Connection) -> Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(sqlite_to_store_error)?;
+    let applied = add_status_rows(conn)
+        .and_then(|()| conn.execute_batch("COMMIT").map_err(sqlite_to_store_error));
+    if applied.is_err() {
+        let _ = conn.execute_batch("ROLLBACK");
+    }
+    applied
+}
+
+/// Schema step 15 in the caller's transaction.
+fn add_status_rows(conn: &Connection) -> Result<()> {
+    conn.execute_batch(STATUS_ROWS_DDL)
+        .map_err(sqlite_to_store_error)?;
+    let has_cursor = table_columns(conn, "generations")?
+        .iter()
+        .any(|name| name == "counted_through");
+    conn.execute_batch(if has_cursor {
+        "UPDATE generations SET counted_through = 0;"
+    } else {
+        "ALTER TABLE generations ADD COLUMN counted_through INTEGER DEFAULT 0;"
+    })
+    .map_err(sqlite_to_store_error)?;
+    set_user_version(conn, STATUS_ROWS_SCHEMA)
+}
+
 /// Create the newest schema in one transaction.
 pub(crate) fn create_latest_schema(
     conn: &mut Connection,
@@ -508,7 +578,7 @@ pub(crate) fn create_latest_schema(
     let applied = (|| -> Result<()> {
         conn.execute_batch(SCHEMA_V11)
             .map_err(sqlite_to_store_error)?;
-        set_user_version(conn, LATEST_SCHEMA)?;
+        add_status_rows(conn)?;
         bootstrap(conn, defaults)?;
         Ok(())
     })();
@@ -984,9 +1054,9 @@ mod tests {
     }
 
     #[test]
-    fn latest_schema_is_v14() {
-        assert_eq!(LATEST_SCHEMA, 14);
-        assert_eq!(EXTRACT_RECIPE_SCHEMA, LATEST_SCHEMA);
+    fn latest_schema_is_v15() {
+        assert_eq!(LATEST_SCHEMA, 15);
+        assert_eq!(STATUS_ROWS_SCHEMA, LATEST_SCHEMA);
     }
 
     fn open_store(data_dir: &std::path::Path) -> crate::Result<crate::Store> {
@@ -1006,9 +1076,23 @@ mod tests {
             == 1
     }
 
-    /// Turn a fresh v14 database into the v13 layout: no recipe columns, no
+    /// Turn a fresh database into the v14 layout: no status rows.
+    fn downgrade_to_v14(conn: &Connection) {
+        conn.execute_batch(
+            "DROP TABLE file_semantic;
+             DROP TABLE root_semantic;
+             DROP INDEX idx_jobs_backoff;
+             ALTER TABLE generations DROP COLUMN counted_through;
+             DELETE FROM store_meta WHERE key LIKE 'total_%';",
+        )
+        .unwrap();
+        set_user_version(conn, EXTRACT_RECIPE_SCHEMA).unwrap();
+    }
+
+    /// Turn a fresh database into the v13 layout: no recipe columns, no
     /// recipe index, `user_version = 13`, one root and one file row.
     fn downgrade_to_v13(conn: &Connection) {
+        downgrade_to_v14(conn);
         conn.execute_batch(
             "DROP INDEX idx_files_extract_recipe;
              ALTER TABLE files DROP COLUMN extract_format;
@@ -1030,9 +1114,9 @@ mod tests {
         .unwrap();
     }
 
-    fn assert_v14_with_legacy_row(data_dir: &std::path::Path) {
+    fn assert_migrated_with_legacy_row(data_dir: &std::path::Path) {
         let conn = Connection::open(data_dir.join("seeky.db")).unwrap();
-        assert_eq!(read_user_version(&conn).unwrap(), EXTRACT_RECIPE_SCHEMA);
+        assert_eq!(read_user_version(&conn).unwrap(), LATEST_SCHEMA);
         let (format, version): (Option<String>, Option<i64>) = conn
             .query_row(
                 "SELECT extract_format, extract_version FROM files WHERE doc_id = 'd1'",
@@ -1072,10 +1156,10 @@ mod tests {
             set_user_version(&conn, LOSSY_REPLACEMENTS_SCHEMA).unwrap();
         }
         drop(open_store(&data_dir).unwrap());
-        assert_v14_with_legacy_row(&data_dir);
+        assert_migrated_with_legacy_row(&data_dir);
         // A second open runs no migration and changes nothing.
         drop(open_store(&data_dir).unwrap());
-        assert_v14_with_legacy_row(&data_dir);
+        assert_migrated_with_legacy_row(&data_dir);
     }
 
     // SPEC-0006-R59: the schema 0.7.3 shipped (v11) runs v12, v13 and v14.
@@ -1096,7 +1180,7 @@ mod tests {
             set_user_version(&conn, COMPACT_STORAGE_SCHEMA).unwrap();
         }
         drop(open_store(&data_dir).unwrap());
-        assert_v14_with_legacy_row(&data_dir);
+        assert_migrated_with_legacy_row(&data_dir);
         let conn = Connection::open(data_dir.join("seeky.db")).unwrap();
         let columns = table_columns(&conn, "files").unwrap();
         for column in [
@@ -1138,15 +1222,79 @@ mod tests {
         assert_eq!(kept, 1);
     }
 
+    fn has_table(conn: &Connection, name: &str) -> bool {
+        user_tables(conn).unwrap().iter().any(|table| table == name)
+    }
+
+    fn has_cursor(conn: &Connection) -> bool {
+        table_columns(conn, "generations")
+            .unwrap()
+            .iter()
+            .any(|name| name == "counted_through")
+    }
+
+    // SPEC-0006-R63: the step can run again, also over rows that nobody kept
+    // up to date, and leaves the same empty tables.
+    #[test]
+    fn schema_v14_migrates_to_v15_and_is_idempotent() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        create_latest_schema(&mut conn, &crate::BackendDefaults::default()).unwrap();
+        downgrade_to_v14(&conn);
+        migrate_v14_to_v15(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO file_semantic VALUES (1, 'r', 1, 5, 5, 1, NULL, NULL);
+             INSERT INTO root_semantic VALUES (1, 'r', 1, 5, 5, 1);
+             INSERT INTO store_meta VALUES ('total_files', '7');
+             UPDATE generations SET counted_through = NULL;",
+        )
+        .unwrap();
+        set_user_version(&conn, EXTRACT_RECIPE_SCHEMA).unwrap();
+        migrate_v14_to_v15(&conn).unwrap();
+
+        assert_eq!(read_user_version(&conn).unwrap(), STATUS_ROWS_SCHEMA);
+        for index in ["idx_file_semantic_reasons", "idx_jobs_backoff"] {
+            assert!(has_index(&conn, index), "{index}");
+        }
+        let left: (i64, i64, i64, Option<i64>) = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM file_semantic),
+                        (SELECT COUNT(*) FROM root_semantic),
+                        (SELECT COUNT(*) FROM store_meta WHERE key LIKE 'total_%'),
+                        counted_through
+                 FROM generations",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(left, (0, 0, 0, Some(0)));
+    }
+
+    // SPEC-0006-R63, R3: a failed v15 step rolls back to v14.
+    #[test]
+    fn failed_v15_step_leaves_the_v14_store_unchanged() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        create_latest_schema(&mut conn, &crate::BackendDefaults::default()).unwrap();
+        downgrade_to_v14(&conn);
+        // A table that owns the index's name makes a late DDL statement fail.
+        conn.execute_batch("CREATE TABLE idx_jobs_backoff (x INTEGER);")
+            .unwrap();
+        assert!(migrate_v14_to_v15(&conn).is_err());
+        assert!(conn.is_autocommit(), "no transaction is left open");
+        assert_eq!(read_user_version(&conn).unwrap(), EXTRACT_RECIPE_SCHEMA);
+        assert!(!has_table(&conn, "file_semantic"));
+        assert!(!has_table(&conn, "root_semantic"));
+        assert!(!has_cursor(&conn));
+    }
+
     // SPEC-0006-R59
     #[test]
-    fn fresh_store_is_created_at_v14_with_extract_recipe_columns() {
+    fn fresh_store_has_the_extract_recipe_columns() {
         let directory = tempfile::tempdir().unwrap();
         let data_dir = directory.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
         drop(open_store(&data_dir).unwrap());
         let conn = Connection::open(data_dir.join("seeky.db")).unwrap();
-        assert_eq!(read_user_version(&conn).unwrap(), EXTRACT_RECIPE_SCHEMA);
+        assert_eq!(read_user_version(&conn).unwrap(), LATEST_SCHEMA);
         let files = table_columns(&conn, "files").unwrap();
         assert!(files.iter().any(|name| name == "extract_format"));
         assert!(files.iter().any(|name| name == "extract_version"));

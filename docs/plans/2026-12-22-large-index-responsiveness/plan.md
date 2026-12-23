@@ -9,9 +9,9 @@
 
 ## Current state
 
-- **Next:** S3.2, schema v15 and its upgrade.
+- **Next:** S3.3, the writer keeps the rows.
 - **Work in progress:** none
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
+- **Verify before continuing:** `cargo test -p seeky-store --lib schema`
 - **Notes for the next agent:** the figures under **Measurements** came
   from throwaway scripts; the committed baseline is
   [this report](../../benchmarks/results/2026-12-23-large-index-baseline/report.md),
@@ -220,7 +220,7 @@ a clean stop and a kill; every existing corruption test still passes.
 
 - [x] S3.0 The harness writes partial, skipped, and OCR files, and times the reads while a writer commits (D8)
 - [x] S3.1 ADR-0097 with the new budget, and the SPEC-0006, SPEC-0007 R14, SPEC-0013 R19, SPEC-0014 R32, R36 and R101, and SPEC-0017 R10 amendments, accepted
-- [ ] S3.2 Schema v15: `file_semantic`, created empty, with the upgrade and idempotence tests
+- [x] S3.2 Schema v15: `file_semantic`, created empty, with the upgrade and idempotence tests
 - [ ] S3.3 The writer keeps the rows in every transaction that changes passages, vectors, semantic jobs, or generations
 - [ ] S3.4 A paced background backfill for existing stores; coverage reports "counting" until it ends
 - [ ] S3.5 `coverage`, `root_coverage`, `counts`, and `diagnostics_tick` read the rows and the writer's counters; the `commit_seq` caches and their mutexes go
@@ -417,3 +417,4 @@ ADR-0097 covers them.
 - 2026-12-23 — llm:claude-opus-5-6 — Wave 3 claimed on plan/2026-12-22-large-index-wave-3, at the maintainer's request; S3.0 added and the outline refined (D8).
 - 2026-12-23 — llm:claude-opus-5-6 — S3.0 done. 0.7.7 while the writer indexes: a status read takes 9.2 s at the median and 10.2 s at p95; the writer alone commits 47.0 ± 2.5 files per second.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.1 done: ADR-0097 and the amendments accepted by a delegated reviewer. Its three blocking findings (the rule for a batch of embeddings, totals after an open that collects, a failed upgrade at open) and its remarks are applied.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.2 done: schema v15 with empty status rows. The step runs again safely, and a failed one leaves v14.
