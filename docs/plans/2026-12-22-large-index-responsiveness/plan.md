@@ -1,17 +1,15 @@
 # Keep Seeky responsive on multi-million-passage indexes
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** llm:claude-opus-5-6
+- **Approved:** maintainer, 2026-12-22 (approved in session; Waves 1 and 2 to implement now)
 - **Updated:** 2026-12-22
 - **Branch:** plan/2026-12-22-large-index-responsiveness
 - **Records:** ADR-0096 (new: integrity checks off the open path; supersedes part of ADR-0095 decision 3), ADR-0097 (new: per-file coverage rows and large-index budgets), SPEC-0006 R19 and R60, SPEC-0007 R14, SPEC-0013 R19, SPEC-0014 R35 (amendments)
 
 ## Current state
 
-- **Next:** review and approval. Q1 (integrity policy) and Q2 (schema v15) need
-  the maintainer's or a delegated reviewer's answer. No product code is
-  changed.
+- **Next:** S1.1, the large-store harness and its baseline report.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the measurements below were made with
@@ -274,8 +272,17 @@ build cannot open it afterwards.
 
 ## Decisions
 
-None yet.
+### D1 — Q1 to Q3 (2026-12-22)
+
+- By: maintainer, approving the plan with its recommendations
+- Options: as listed under Open questions
+- Chosen: Q1 (a), searches run during the background page check while the
+  lanes stay paused; Q2 (a), schema v15; Q3 (a), Waves 1 and 2 land first.
+  Only Waves 1 and 2 are to be implemented now
+- Revert: Q1's fallback (b) keeps the page check synchronous; Wave 3 has not
+  started
 
 ## Log
 
 - 2026-12-22 — llm:claude-opus-5-6 — diagnosis measured on a synthetic 4.59M-passage store; plan written as draft.
+- 2026-12-22 — llm:claude-opus-5-6 — approved by the maintainer; Waves 1 and 2 claimed, next S1.1.
