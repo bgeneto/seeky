@@ -1549,6 +1549,54 @@ fn rebuild_after_measurement<T>(
     report
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The phases of the opens on this thread, for a test to read.
+    static NAMED_PHASES: std::cell::RefCell<Vec<(&'static str, Duration)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Names every part of `Engine::open` in the startup log. A phase begins where
+/// the one before it ended, so no part of the total goes without a name.
+struct OpenPhases {
+    started: Instant,
+    phase_started: Instant,
+}
+
+impl OpenPhases {
+    fn start() -> Self {
+        let started = Instant::now();
+        Self {
+            started,
+            phase_started: started,
+        }
+    }
+
+    fn end(&mut self, step: &'static str) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.phase_started);
+        self.phase_started = now;
+        #[cfg(test)]
+        NAMED_PHASES.with_borrow_mut(|named| named.push((step, elapsed)));
+        tracing::info!(
+            target: "seeky::startup",
+            step,
+            elapsed_ms = elapsed.as_millis() as u64,
+        );
+    }
+
+    fn finish(self) {
+        let total = self.phase_started.duration_since(self.started);
+        #[cfg(test)]
+        NAMED_PHASES.with_borrow_mut(|named| named.push(("engine.open_total", total)));
+        tracing::info!(
+            target: "seeky::startup",
+            step = "engine.open_total",
+            total_ms = total.as_millis() as u64,
+        );
+    }
+}
+
 /// Make the loaded model's text generation the one the lanes fill.
 ///
 /// A restart with a `building` generation resumes it rather than starting over,
@@ -2668,14 +2716,14 @@ impl Engine {
         injected_ocr: Option<Arc<crate::indexing::OcrLane>>,
         injected_extraction: Option<Arc<dyn ExtractionService>>,
     ) -> Result<Engine> {
-        let open_started = Instant::now();
+        let mut phases = OpenPhases::start();
         std::fs::create_dir_all(&config.data_dir).ok();
         // R13: the instance lock is taken before the store is opened, so a
         // refused open creates nothing but the lock file.
         std::fs::create_dir_all(&config.data_dir).ok();
         let instance_lock =
             InstanceLock::acquire(&config.data_dir).map_err(|error| map_lock_error(&error))?;
-        let step = Instant::now();
+        phases.end("engine.instance_lock");
         // ADR-0096: the checks that read the whole index run after the open.
         let store = Store::open(
             StoreConfig {
@@ -2685,11 +2733,7 @@ impl Engine {
             Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
         )?;
         let unchecked = store.page_check_pending();
-        tracing::info!(
-            target: "seeky::startup",
-            step = "engine.store_open",
-            elapsed_ms = step.elapsed().as_millis() as u64,
-        );
+        phases.end("engine.store_open");
         // ADR-0095: a missing or stale high-DF memo is rebuilt on the writer
         // while the window is already usable. This never waits; the search
         // path runs unpruned until the writer publishes the set.
@@ -2702,13 +2746,8 @@ impl Engine {
                 .ok()
                 .as_deref(),
         )?;
-        let step = Instant::now();
         crate::analyzer::apply(&store, analyzer_policy)?;
-        tracing::info!(
-            target: "seeky::startup",
-            step = "engine.analyzer_apply",
-            elapsed_ms = step.elapsed().as_millis() as u64,
-        );
+        phases.end("engine.analyzer_apply");
         // A test-injected embedder and its semantic generation are in place
         // before the lanes start, so no pending job is claimed against an empty
         // slot (which would defer it with `ModelUnavailable`).
@@ -2772,6 +2811,7 @@ impl Engine {
                 ocr_enabled,
             )
         };
+        phases.end("engine.read_settings");
         let (watch_tx, watch_rx) = mpsc::channel();
         let watcher = Arc::new(WatchManager::new(watch_tx));
         let health = Arc::new(Mutex::new(IndexHealth {
@@ -3065,6 +3105,7 @@ impl Engine {
             preview: crate::preview::PreviewWorker::new(),
         });
         let _ = engine_state.set(Arc::downgrade(&inner));
+        phases.end("engine.build_pipeline");
         // Start scheduler lanes only after `engine_state` is bound so the
         // semantic lane can never race ahead of initialization and fail with
         // `ModelUnavailable`.
@@ -3111,9 +3152,8 @@ impl Engine {
         // matching `activate_installed_ocr()` (ADR-0049); searches before it
         // finishes keep the refined ordering (SPEC-0010-R48).
 
-        let step = Instant::now();
+        phases.end("engine.start_threads");
         let mut has_roots = false;
-        let root_count = roots.len();
         for root in roots {
             has_roots = true;
             // ADR-0092 §3: a failure leaves the preference alone; the root
@@ -3124,13 +3164,9 @@ impl Engine {
                 note_watch_failure(&engine.inner, &root.id, &root.path, failure.class);
             }
         }
-        tracing::info!(
-            target: "seeky::startup",
-            step = "engine.start_watchers",
-            root_count,
-            elapsed_ms = step.elapsed().as_millis() as u64,
-        );
+        phases.end("engine.start_watchers");
         update_health(&engine.inner, |_| {});
+        phases.end("engine.first_health");
         // SPEC-0007-R27: reconcile the filesystem against the committed
         // signatures on every open; the walk runs off the caller's thread so
         // `Engine::open` stays cheap. A paused governor defers it to resume, and
@@ -3165,11 +3201,8 @@ impl Engine {
         if let Ok(mut slot) = engine.inner.store_checks.lock() {
             *slot = Some(store_checks);
         }
-        tracing::info!(
-            target: "seeky::startup",
-            step = "engine.open_total",
-            total_ms = open_started.elapsed().as_millis() as u64,
-        );
+        phases.end("engine.start_background_work");
+        phases.finish();
         Ok(engine)
     }
 
@@ -9269,6 +9302,46 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Plan 2026-12-22-large-index-responsiveness, S2.6: the startup log accounts
+    // for the whole open, the first health value included.
+    #[test]
+    fn every_phase_of_the_open_is_named() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let dir = std::env::temp_dir().join(format!("seeky-open-phases-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let _ = NAMED_PHASES.take();
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut phases = NAMED_PHASES.take();
+        let total = phases.pop();
+        let sum = phases.iter().map(|(_, elapsed)| *elapsed).sum();
+        assert_eq!(total, Some(("engine.open_total", sum)));
+        assert_eq!(
+            phases.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            [
+                "engine.instance_lock",
+                "engine.store_open",
+                "engine.analyzer_apply",
+                "engine.read_settings",
+                "engine.build_pipeline",
+                "engine.start_threads",
+                "engine.start_watchers",
+                "engine.first_health",
+                "engine.start_background_work",
+            ]
+        );
     }
 
     #[test]

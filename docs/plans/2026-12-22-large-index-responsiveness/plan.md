@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** S2.6, a name for every phase of `Engine::open`. Then the re-review
-  of ADR-0096 and the amendments, and the report after Waves 1 and 2.
+- **Next:** the re-review of ADR-0096 and the amendments (S2.1), and the
+  report after Waves 1 and 2.
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the figures under **Measurements** came
@@ -200,7 +200,7 @@ within 200 ms of the application mounting, and a class switch answers within
 - [x] S2.3 The store can defer its checks: the page check runs without the FTS5 method, and the FTS5 check that follows rebuilds the instance on failure (A)
 - [x] S2.4 The page check runs in the background after an unclean stop, with the lanes paused until it passes (A, B)
 - [x] S2.5 Vector segments: size and manifest at open, one background hash per segment, no merge before it, and the rebuild of a damaged instance (D)
-- [ ] S2.6 Name every phase of `Engine::open` in `seeky::startup`, including the first health value
+- [x] S2.6 Name every phase of `Engine::open` in `seeky::startup`, including the first health value
 
 **Acceptance:** on the S1.1 store, `Engine::open` meets R5 (≤ 1.5 s) after both
 a clean stop and a kill; every existing corruption test still passes.
@@ -345,3 +345,4 @@ method. On the S1.1 store it takes 9.6 s, against 18.3 s table by table and
 - 2026-12-23 — llm:claude-opus-5-6 — S2.3 and S2.5 done: the store can defer the page check, the FTS5 check and the segment checksums, holds the outbox replay and the recovery until the pages pass, and rebuilds damaged instances. Answers items B1, B2, B5 and B6 of the delegated review of 0241754d (changes requested).
 - 2026-12-23 — llm:claude-opus-5-6 — S2.4 done: after an unclean stop the engine opens, answers searches and commands, and starts no write of its own until the page check passes; damage stops indexing and is reported. Closing during the check does not wait for it. The status bar names the check. Answers item B3 of the delegated review.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.8 done: serde, serde_core and serde_derive 1.0.230 in the workspace lockfile; `cargo deny check` passes again.
+- 2026-12-23 — llm:claude-opus-5-6 — S2.6 done: the startup log names nine phases of `Engine::open` that add up to its total.
