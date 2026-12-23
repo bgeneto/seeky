@@ -32,7 +32,8 @@ blake3.workspace = true
 fs4.workspace = true
 fst = { workspace = true, optional = true }
 memmap2.workspace = true
-rusqlite.workspace = true
+# `hooks`: the progress handler ends a statement at an exit (ADR-0099).
+rusqlite = { workspace = true, features = ["hooks"] }
 seeky-core = { path = "../seeky-core" }
 serde.workspace = true
 serde_json.workspace = true
@@ -45,8 +46,6 @@ zstd.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-# The progress handler counts the steps of a status read (SPEC-0006-R64).
-rusqlite = { workspace = true, features = ["hooks"] }
 tempfile.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 

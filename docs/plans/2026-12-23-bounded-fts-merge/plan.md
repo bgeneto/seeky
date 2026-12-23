@@ -9,7 +9,8 @@
 
 ## Current state
 
-- **Next:** S2.2, `Store::shutdown_within` (ADR-0099, SPEC-0006-R68).
+- **Next:** S2.3, one deadline for `Engine::shutdown`, recorded removals
+  finished after an open (ADR-0099, SPEC-0007-R66, R67).
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store -p seeky-engine`
 - **Notes for the next agent:** the branch starts from
@@ -184,7 +185,7 @@ removal and the search latency.
 ### Wave 2 — The exit has a limit
 
 - [x] S2.1 Record, hide, cancel, and finish a folder removal in steps
-- [ ] S2.2 `Store::shutdown_within`: stop the batch, keep the user's writes
+- [x] S2.2 `Store::shutdown_within`: stop the batch, keep the user's writes
 - [ ] S2.3 One deadline for `Engine::shutdown`; finish recorded removals after open
 
 **Acceptance:** with a statement that never ends in flight, shutdown returns; what
@@ -202,6 +203,7 @@ folder removal that was stopped is finished by the next start.
 `exit_commands_are_applied_in_order`,
 `short_batch_is_finished_not_stopped`,
 `stop_during_a_savepoint_flush_commits_nothing`,
+`queued_search_history_is_kept_at_an_exit`,
 `shutdown_does_not_block_on_a_full_queue`,
 `shutdown_with_a_held_reader_is_bounded`,
 `history_rebuild_is_owed_until_it_is_done`,
@@ -329,3 +331,10 @@ None.
   `FinishRootRemovals`; a recorded folder is hidden, takes no file and no job,
   and comes back when it is added again. `cargo test -p seeky-store` passes (421
   tests). R69 stays open until an exit records a removal (S2.2).
+- 2026-12-23 — llm:claude-opus-5-6 — S2.2: `Store::shutdown_within` stops the
+  writer after the grace through a progress handler and keeps settings, added
+  folders, small job batches, and search history; a stopped folder removal is
+  recorded. A stop inside the FTS5 flush of a savepoint left the transaction
+  open; the writer now rolls back there too. The rebuild that removes deleted
+  searches is owed in `store_meta` until it is done. `cargo test` of the store
+  (433) and the engine (781) pass.

@@ -13,9 +13,8 @@ use seeky_core::{FolderFilter, MetadataFilter};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Fixed age limit (ADR-0045 decision 5). Not a setting.
 pub const SEARCH_HISTORY_MAX_AGE: Duration = Duration::from_secs(180 * 24 * 60 * 60);
@@ -335,6 +334,10 @@ enum Checkpoint {
     Truncate,
 }
 
+/// `store_meta` row from the deletion of a history entry until
+/// [`rebuild_storage`] ran (SPEC-0002-R55).
+const REBUILD_DUE_KEY: &str = "history_rebuild_due";
+
 pub(crate) enum HistoryRequest {
     Record {
         query: String,
@@ -413,7 +416,13 @@ fn read_secure_delete(conn: &Connection) -> Result<i64> {
 }
 
 /// Run one history transaction on the writer connection.
-pub(crate) fn execute(conn: &Connection, request: HistoryRequest) -> Result<HistoryEffect> {
+///
+/// `stop` ends the wait of the checkpoint for a reader.
+pub(crate) fn execute(
+    conn: &Connection,
+    request: HistoryRequest,
+    stop: &dyn Fn() -> bool,
+) -> Result<HistoryEffect> {
     if matches!(request, HistoryRequest::ProbeSecureDelete) {
         let value = read_secure_delete(conn)?;
         let mut effect = HistoryEffect::empty(false);
@@ -443,7 +452,9 @@ pub(crate) fn execute(conn: &Connection, request: HistoryRequest) -> Result<Hist
             }
             drop(guard);
             effect.secure_delete_after = read_secure_delete(conn).unwrap_or(0);
-            checkpoint(conn, effect.checkpoint);
+            if matches!(effect.checkpoint, Checkpoint::Truncate) {
+                checkpoint_truncate(conn, stop);
+            }
             Ok(effect)
         }
         Err(error) => {
@@ -460,6 +471,13 @@ fn apply_in_transaction(
     during: i64,
 ) -> Result<HistoryEffect> {
     let mut effect = dispatch(conn, request)?;
+    if effect.deleted > 0 {
+        conn.execute(
+            "INSERT OR REPLACE INTO store_meta(key, value) VALUES (?1, '1')",
+            [REBUILD_DUE_KEY],
+        )
+        .map_err(sqlite_to_store_error)?;
+    }
     effect.secure_delete_during = during;
     Ok(effect)
 }
@@ -769,26 +787,18 @@ fn overwrite_and_delete(conn: &Connection, ids: &[i64]) -> Result<u64> {
     Ok(u64::try_from(ids.len()).unwrap_or(u64::MAX))
 }
 
-fn checkpoint(conn: &Connection, mode: Checkpoint) {
-    let mode = match mode {
-        Checkpoint::None => return,
-        Checkpoint::Truncate => "TRUNCATE",
-    };
-    for _ in 0..5 {
-        let busy: i64 = conn
-            .query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |row| {
-                row.get(0)
-            })
-            .unwrap_or(1);
-        if busy == 0 {
-            break;
-        }
-    }
-}
+/// Longest time that a checkpoint waits for readers, and the time between two
+/// tries.
+const CHECKPOINT_WAIT: Duration = Duration::from_secs(25);
+const CHECKPOINT_RETRY: Duration = Duration::from_millis(20);
 
-/// WAL truncate used when the writer thread exits (SPEC-0002-R55).
-pub(crate) fn checkpoint_truncate(conn: &Connection) {
-    checkpoint(conn, Checkpoint::Truncate);
+/// Truncate the WAL, waiting for readers until `stop` (SPEC-0002-R55,
+/// SPEC-0006-R68).
+pub(crate) fn checkpoint_truncate(conn: &Connection, stop: &dyn Fn() -> bool) {
+    let until = Instant::now() + CHECKPOINT_WAIT;
+    while try_checkpoint(conn).is_ok_and(|done| !done) && !stop() && Instant::now() < until {
+        std::thread::sleep(CHECKPOINT_RETRY);
+    }
 }
 
 /// One `TRUNCATE` checkpoint attempt for the idle clean stamp (ADR-0095).
@@ -796,19 +806,22 @@ pub(crate) fn checkpoint_truncate(conn: &Connection) {
 /// Returns `true` only when SQLite reported no busy reader/writer, so the
 /// caller may write a stamp only for a file state that is truly quiescent.
 pub(crate) fn checkpoint_truncate_once(conn: &Connection) -> bool {
+    try_checkpoint(conn).unwrap_or(false)
+}
+
+/// `false` while a reader or another writer is in the way.
+fn try_checkpoint(conn: &Connection) -> rusqlite::Result<bool> {
     // Fail fast instead of holding the writer thread for the 5 s busy timeout
-    // when a search snapshot is active; the idle tick retries later.
+    // when a search snapshot is active; the caller tries again.
     let previous: i64 = conn
         .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
         .unwrap_or(5_000);
     let _ = conn.execute_batch("PRAGMA busy_timeout=0;");
-    let result = conn
-        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-            row.get::<_, i64>(0)
-        })
-        .is_ok_and(|busy| busy == 0);
+    let busy = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+        row.get::<_, i64>(0)
+    });
     let _ = conn.execute_batch(&format!("PRAGMA busy_timeout={previous};"));
-    result
+    busy.map(|busy| busy == 0)
 }
 
 /// Rewrite only the history table after a deletion.
@@ -834,6 +847,7 @@ pub(crate) fn rebuild_storage(conn: &Connection) -> Result<()> {
              ALTER TABLE search_history_compact RENAME TO search_history;
              CREATE INDEX idx_search_history_recorded_at
                ON search_history(recorded_at_ms, id);
+             DELETE FROM store_meta WHERE key = 'history_rebuild_due';
              COMMIT;",
         )
         .map_err(sqlite_to_store_error);
@@ -844,7 +858,18 @@ pub(crate) fn rebuild_storage(conn: &Connection) -> Result<()> {
     result
 }
 
+/// Whether a deletion still has to be followed by [`rebuild_storage`].
+fn rebuild_due(conn: &Connection) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM store_meta WHERE key = ?1)",
+        [REBUILD_DUE_KEY],
+        |row| row.get(0),
+    )
+    .map_err(sqlite_to_store_error)
+}
+
 /// Age, cap, malformed-row, and disabled-key retention before the writer starts.
+/// Returns whether [`rebuild_storage`] is due, now or since an earlier exit.
 pub(crate) fn retain_on_open(conn: &Connection) -> Result<bool> {
     if FAIL_OPEN.with(|cell| cell.replace(false)) {
         return Err(StoreError::Io(std::io::ErrorKind::Other));
@@ -863,6 +888,7 @@ pub(crate) fn retain_on_open(conn: &Connection) -> Result<bool> {
         HistoryRequest::Retain {
             now_ms: history_now_ms(),
         },
+        &|| false,
     )?;
     span.record("deleted", effect.deleted);
     span.record("remaining", effect.remaining);
@@ -871,13 +897,12 @@ pub(crate) fn retain_on_open(conn: &Connection) -> Result<bool> {
         "duration_ns",
         u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
     );
-    Ok(effect.deleted > 0)
+    rebuild_due(conn)
 }
 
 struct Handle {
     writer: WriterHandle,
     readers: Arc<crate::reader::ReaderPool>,
-    deleted: Arc<AtomicBool>,
 }
 
 /// Removes the registry entry when the last [`crate::Store`] clone drops.
@@ -919,32 +944,21 @@ pub(crate) fn install(
         Handle {
             writer: writer.clone(),
             readers: Arc::clone(&inner.readers),
-            deleted: Arc::clone(&inner.history_deleted),
         },
     );
     Arc::new(RegistryGuard { key })
 }
 
-fn lookup(
-    db_path: &Path,
-) -> Result<(
-    WriterHandle,
-    Arc<crate::reader::ReaderPool>,
-    Arc<AtomicBool>,
-)> {
+fn lookup(db_path: &Path) -> Result<(WriterHandle, Arc<crate::reader::ReaderPool>)> {
     let map = registry();
     let handle = map
         .get(&canonical_key(db_path))
         .ok_or(StoreError::WriterClosed)?;
-    Ok((
-        handle.writer.clone(),
-        Arc::clone(&handle.readers),
-        Arc::clone(&handle.deleted),
-    ))
+    Ok((handle.writer.clone(), Arc::clone(&handle.readers)))
 }
 
 fn submit(db_path: &Path, request: HistoryRequest) -> Result<HistoryEffect> {
-    let (writer, _readers, deleted) = lookup(db_path)?;
+    let (writer, _readers) = lookup(db_path)?;
     let (sender, receiver) = std::sync::mpsc::channel();
     writer
         .sender
@@ -953,15 +967,11 @@ fn submit(db_path: &Path, request: HistoryRequest) -> Result<HistoryEffect> {
             reply: sender,
         })
         .map_err(|_| StoreError::WriterClosed)?;
-    let effect = receiver.recv().map_err(|_| StoreError::WriterClosed)??;
-    if effect.deleted > 0 {
-        deleted.store(true, Ordering::SeqCst);
-    }
-    Ok(effect)
+    receiver.recv().map_err(|_| StoreError::WriterClosed)?
 }
 
 fn with_reader<T>(db_path: &Path, body: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-    let (_writer, readers, _deleted) = lookup(db_path)?;
+    let (_writer, readers) = lookup(db_path)?;
     let connection = readers.acquire()?;
     let result = body(&connection);
     readers.release(connection);
@@ -1146,7 +1156,7 @@ pub fn insert_raw_history_row_for_test(
 /// Write the settings key without deleting history rows.
 #[doc(hidden)]
 pub fn set_history_setting_for_test(db_path: &Path, value: &str) -> Result<()> {
-    let (writer, _readers, _deleted) = lookup(db_path)?;
+    let (writer, _readers) = lookup(db_path)?;
     writer
         .submit(crate::WriteCommand::Settings(vec![(
             HISTORY_ENABLED_KEY.to_string(),
@@ -1988,6 +1998,54 @@ mod tests {
         assert_eq!(during, 1);
         assert_eq!(after, 0);
         store.shutdown().unwrap();
+        absent(dir.path(), needle);
+    }
+
+    // SPEC-0002-R55, SPEC-0006-R68: a kill and a reader both keep the exit from
+    // removing the last traces; the next exit does it.
+    #[test]
+    fn history_rebuild_is_owed_until_it_is_done() {
+        let _hooks = Hooks;
+        let due = |db: &Path| rebuild_due(&Connection::open(db).unwrap()).unwrap();
+        let needle = "owed-sentinel-7f3a9c2e";
+        let (dir, store, db) = fresh();
+        let record = || record_history(&db, needle, empty_history_filter_json(), 1).unwrap();
+        delete_history(&db, record().id.unwrap()).unwrap();
+        assert!(due(&db));
+        store.simulate_crash_for_test().unwrap();
+        let store = open_dir(dir.path());
+        assert!(due(&db));
+        store.shutdown().unwrap();
+        assert!(!due(&db));
+        absent(dir.path(), needle);
+
+        let store = open_dir(dir.path());
+        record();
+        let reader = store.read().unwrap();
+        let clearing = std::thread::spawn({
+            let db = db.clone();
+            move || clear_history(&db).map(|_| ())
+        });
+        // Once the rows are gone, the writer waits for the reader.
+        let raw = Connection::open(&db).unwrap();
+        while raw
+            .query_row("SELECT COUNT(*) FROM search_history", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+            > 0
+        {
+            std::thread::yield_now();
+        }
+        drop(raw);
+        let started = Instant::now();
+        let outcome = store.shutdown_within(Duration::ZERO).unwrap();
+        assert_eq!(outcome, crate::StoreShutdown::Stopped);
+        assert!(started.elapsed() < CHECKPOINT_WAIT / 2);
+        clearing.join().unwrap().unwrap();
+        drop(reader);
+        open_dir(dir.path()).shutdown().unwrap();
+        assert!(!due(&db));
         absent(dir.path(), needle);
     }
 

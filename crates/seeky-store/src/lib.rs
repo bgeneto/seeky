@@ -17,6 +17,7 @@ mod checks;
 mod codec;
 mod db;
 mod error;
+mod exit;
 #[cfg(feature = "filename-challenger")]
 mod filename_challenger;
 mod flat_vector;
@@ -57,6 +58,7 @@ pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
     PassageRecord, PassageView, StaleSelector, UnitKind,
 };
+pub use exit::StoreShutdown;
 
 /// Fold a filename or filename query term with the store's shared R45 fold
 /// (NFC, Unicode lowercase, Latin diacritics stripped, non-Latin scripts
@@ -410,6 +412,13 @@ pub struct TestHooks {
     /// asserts that a valid idle clean-shutdown stamp skips the scan.
     /// Test seam only.
     pub quick_checks: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Runs before each command of a batch, inside the transaction.
+    pub before_command: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// SQL that the writer runs inside the transaction before the commit.
+    pub before_commit_sql: Option<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
+    /// Time from the stop to the return of [`Store::shutdown_within`]; `None`
+    /// keeps the shipped 5 s (SPEC-0006-R68).
+    pub stop_limit: Option<std::time::Duration>,
     /// Counts the `MergeLexical` steps that ran (SPEC-0006-R67). Test seam only.
     pub lexical_merge_steps: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// How fast the store counts the files that have no status row yet.
@@ -606,6 +615,8 @@ pub(crate) struct StoreInner {
     pub(crate) history_deleted: Arc<AtomicBool>,
     /// The full-text index may have deleted rows to merge away (ADR-0098).
     pub(crate) lexical_merge_due: AtomicBool,
+    /// Ends the writer at an exit (ADR-0099).
+    pub(crate) exit: Arc<exit::ExitSignal>,
 }
 
 impl StoreInner {
@@ -646,7 +657,7 @@ pub struct Store {
     registry_guard: Arc<history::RegistryGuard>,
     inner: Arc<StoreInner>,
     writer: WriterHandle,
-    writer_thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+    writer_thread: Arc<Mutex<Option<exit::WriterThread>>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -1022,7 +1033,12 @@ impl Store {
             checks: checks::Checks::new(pages_deferred, lexical_deferred),
             history_deleted: Arc::new(AtomicBool::new(history_deleted_on_open)),
             lexical_merge_due: AtomicBool::new(true),
+            exit: Arc::new(exit::ExitSignal::default()),
         });
+        inner
+            .exit
+            .watch(&mut connection)
+            .map_err(error::sqlite_to_store_error)?;
         let writer = WriterHandle { sender, paused };
         let registry_guard = history::install(&inner, &writer, &db_path);
         let state = writer::writer_state(
@@ -1032,15 +1048,21 @@ impl Store {
             inner.hooks.counting,
         );
         let thread_inner = inner.clone();
+        let (running, done) = std::sync::mpsc::channel::<()>();
         let handle = std::thread::Builder::new()
             .name("seeky-store-writer".to_string())
-            .spawn(move || writer::run_writer(&thread_inner, &receiver, state))
+            .spawn(move || {
+                let _running = running;
+                if writer::run_writer(&thread_inner, &receiver, state) {
+                    exit::finish_files(&thread_inner);
+                }
+            })
             .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
         Ok(Self {
             registry_guard,
             inner,
             writer,
-            writer_thread: Arc::new(Mutex::new(Some(handle))),
+            writer_thread: Arc::new(Mutex::new(Some(exit::WriterThread { handle, done }))),
         })
     }
 
@@ -1084,12 +1106,13 @@ impl Store {
         drop(registry_guard);
         inner.readers.close_idle();
         drop(writer);
-        let handle = writer_thread
+        let thread = writer_thread
             .lock()
             .map_err(|_| seeky_core::StoreError::WriterClosed)?
             .take();
-        if let Some(handle) = handle {
-            handle
+        if let Some(thread) = thread {
+            thread
+                .handle
                 .join()
                 .map_err(|_| seeky_core::StoreError::WriterClosed)?;
         }
@@ -1513,57 +1536,97 @@ impl Store {
         Ok(())
     }
 
-    /// Drain the writer queue, commit, and join the writer thread.
+    /// Apply every queued command and end the writer, however long that takes.
     ///
     /// # Errors
     ///
     /// A typed join or channel failure.
     pub fn shutdown(self) -> Result<()> {
+        self.close(None).map(|_| ())
+    }
+
+    /// End the writer: wait for `grace`, then stop it (ADR-0099,
+    /// SPEC-0006-R68). Returns no later than 5 s after the stop.
+    ///
+    /// # Errors
+    ///
+    /// A typed join or channel failure.
+    pub fn shutdown_within(self, grace: std::time::Duration) -> Result<StoreShutdown> {
+        self.close(Some(grace))
+    }
+
+    fn close(&self, grace: Option<std::time::Duration>) -> Result<StoreShutdown> {
         self.cancel_deferred_checks();
         // Close idle readers before stopping the writer so SQLite can cleanly
         // checkpoint and remove the WAL when the last connection closes.
         self.inner.readers.close_idle();
-        let _ = self.writer.sender.send(StoreMessage::Shutdown);
-        let handle = self
-            .writer_thread
-            .lock()
-            .map_err(|_| seeky_core::StoreError::WriterClosed)?
-            .take();
-        if let Some(handle) = handle {
-            handle
-                .join()
-                .map_err(|_| seeky_core::StoreError::WriterClosed)?;
+        let writer_thread = || {
+            self.writer_thread
+                .lock()
+                .map_err(|_| seeky_core::StoreError::WriterClosed)
+        };
+        let Some(thread) = writer_thread()?.take() else {
+            // Another clone of this store closed it.
+            return Ok(StoreShutdown::Drained);
+        };
+        if let Some(grace) = grace {
+            if !self.end_writer(&thread, grace) {
+                *writer_thread()? = Some(thread);
+                remove_clean_shutdown_stamp(&self.inner.data_dir);
+                return Ok(StoreShutdown::StillRunning);
+            }
+        } else {
+            let _ = self.writer.sender.send(StoreMessage::Shutdown);
         }
-        self.inner.readers.close_idle();
-        let db_path = self.inner.data_dir.join("seeky.db");
-        // If SQLite's last-connection checkpoint could not run, try without
-        // waiting for a surviving reader. A pinned WAL prevents the stamp.
-        if has_non_empty_wal(&db_path)
-            && let Ok(connection) = open_write_connection(&db_path)
-            && connection.busy_timeout(std::time::Duration::ZERO).is_ok()
-        {
-            history::checkpoint_truncate(&connection);
-        }
+        thread
+            .handle
+            .join()
+            .map_err(|_| seeky_core::StoreError::WriterClosed)?;
         self.inner.folded_filenames.clear();
         crate::flat_vector::invalidate_snapshot_cache_under(&self.inner.data_dir.join("index"));
-        // SPEC-0002-R55 requires a post-shutdown byte scan of the database. An
-        // 8 KiB page can keep a pre-delete row image in a page split, which
-        // `secure_delete` alone does not rewrite. Rebuilding only the small
-        // history table (and freeing the old pages under secure_delete) removes
-        // that image without a full-database VACUUM or its 2x disk requirement.
-        if self.inner.history_deleted.load(Ordering::SeqCst)
-            && let Ok(connection) = open_write_connection(&db_path)
-        {
-            let _ = history::rebuild_storage(&connection);
-            history::checkpoint_truncate(&connection);
-        }
         // The stamp says "checked", not only "closed" (ADR-0096).
         if self.inner.checks.settled() {
-            write_clean_shutdown_stamp(&self.inner.data_dir, &db_path);
+            write_clean_shutdown_stamp(&self.inner.data_dir, &self.inner.data_dir.join("seeky.db"));
         } else {
             remove_clean_shutdown_stamp(&self.inner.data_dir);
         }
-        Ok(())
+        Ok(if self.inner.exit.stopping() {
+            StoreShutdown::Stopped
+        } else {
+            StoreShutdown::Drained
+        })
+    }
+
+    /// Whether the writer thread ended in time.
+    fn end_writer(&self, thread: &exit::WriterThread, grace: std::time::Duration) -> bool {
+        const QUEUE_RETRY: std::time::Duration = std::time::Duration::from_millis(5);
+        let stop_at = std::time::Instant::now() + grace;
+        let give_up_at = stop_at + self.inner.hooks.stop_limit.unwrap_or(exit::STOP_LIMIT);
+        let mut asked = false;
+        loop {
+            // A full queue must not hold up the exit.
+            asked = asked
+                || !matches!(
+                    self.writer.sender.try_send(StoreMessage::Shutdown),
+                    Err(std::sync::mpsc::TrySendError::Full(_))
+                );
+            let now = std::time::Instant::now();
+            let next = if now < stop_at {
+                stop_at
+            } else {
+                self.inner.exit.stop();
+                give_up_at
+            };
+            if now >= give_up_at {
+                return false;
+            }
+            let wait = if asked { next - now } else { QUEUE_RETRY };
+            if thread.done.recv_timeout(wait)
+                == Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            {
+                return true;
+            }
+        }
     }
 
     /// Release idle reader connections (unmapping their SQLite mmap views and
