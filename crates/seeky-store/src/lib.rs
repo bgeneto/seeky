@@ -930,17 +930,16 @@ impl Store {
             deferred = pages_deferred,
             elapsed_ms = step.elapsed().as_millis() as u64,
         );
-        match rows {
-            Err(error @ seeky_core::StoreError::Corrupt { .. }) => {
-                checks::write_damage_marker(&config.data_dir);
+        if let Err(error) = rows {
+            checks::mark_if_damage(&config.data_dir, &error);
+            if matches!(error, seeky_core::StoreError::Corrupt { .. }) {
                 return Err(error);
             }
-            Err(error) => tracing::warn!(
+            tracing::warn!(
                 target: "seeky::startup",
                 error = %error,
                 "the status rows could not be prepared; trying again later"
-            ),
-            Ok(()) => {}
+            );
         }
         let step = std::time::Instant::now();
         for generation in schema::generations_in_states(

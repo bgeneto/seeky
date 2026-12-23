@@ -495,9 +495,8 @@ fn count_step(inner: &StoreInner, state: &mut WriterState) {
             state.counting.next = None;
             state.totals = Totals::stored(&state.conn).ok().flatten().or(state.totals);
         }
-        Err(error @ StoreError::Corrupt { .. }) => {
-            // The next open looks at every page before it returns.
-            crate::checks::write_damage_marker(&inner.data_dir);
+        // Trying again cannot help; the next open looks at every page.
+        Err(error) if crate::checks::mark_if_damage(&inner.data_dir, &error) => {
             state.counting.next = None;
             tracing::error!(error = %error, "the count found a damaged database");
         }

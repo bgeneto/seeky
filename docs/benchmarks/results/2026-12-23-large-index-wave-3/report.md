@@ -86,12 +86,13 @@ Time of each read that a lane makes, with the backlog above:
 | Choose the next fast job | 0.1 | 0.1 |
 | Choose the next semantic job | 0.2 | 0.1 to 0.2 |
 | Jobs that fill the batch | 0.6 to 0.8 | 0.6 to 1.0 |
-| **Passages of one file** | **1,389 to 1,412**, first 12,410 | 0.4 to 12.7, first 152 |
+| **Passages of the first file of a batch** | **1,389 to 1,412**, first 12,410 | 0.4 to 12.7, first 152 |
 | Files without a job, once a minute when idle | 2,258 to 2,275 | 2,049 to 2,256 |
 
 The first sample, with a cold cache, is left out unless it is named. The slow
 part was `indexed_passage_ids_for_file`: SQLite read all vectors of the index to
-answer for one file. `5a87aae1` starts from the passages of the file.
+answer for one file. The lane asks once per batch. `5a87aae1` starts from the
+passages of the file.
 
 | Run, in this order | Passages/s | Files/s | Files left at the end |
 |---|---:|---:|---:|
@@ -122,7 +123,8 @@ real model adds its own time, which this report does not measure.
   against 9 to 10 in the report on Waves 1 and 2. The likely reason is the file
   cache, which was warm there and was not warmed here. Wave 3 does not change
   that check.
-- **The semantic lane** was limited by one query, not by the status reads. This
+- **The semantic lane** was limited by one query, not by the status reads, when
+  the model takes no time. With a real model, its share was not measured. This
   fits the 0.6 and 2.8 files per second that led to the plan, but it was not
   measured on the computer that showed them.
 - The search for files without a job still takes 2 seconds. It runs once a minute

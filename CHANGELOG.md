@@ -26,7 +26,7 @@ lines, the oldest released versions move to
 
 ### Fixed
 
-- Semantic indexing no longer reads every vector of the index for each file that it takes from the queue; on a large index that took longer than the embedding itself.
+- Semantic indexing no longer reads every vector of the index for each batch, which took over a second on a very large index.
 
 ## 0.7.7 - 2026-12-23
 

@@ -101,8 +101,9 @@ F competes with the lanes, but its share is unmeasured (S4.2).
   state, the settings commands that walk roots, and a committed large-index
   gate.
 - Not in scope: embedding and extraction throughput (measured in S4.2, own
-  plan if needed); vector search latency at this scale
-  (`2026-12-05-sota-vector-and-storage-engine`); a different storage engine.
+  plan if needed; the exception is the one query of D10); vector search latency
+  at this scale (`2026-12-05-sota-vector-and-storage-engine`); a different
+  storage engine.
 
 ## Approach and rejected alternatives
 
@@ -410,22 +411,25 @@ store a wrong total, one silent failure, and three weak tests.
   that the open runs, so the next open checks every page and reports it. ADR-0097
   decision 6 tries every failed step again after 30 s; for damage, ADR-0096
   decision 5 governs, because trying again cannot help. R64 and R65 say both.
+- **A page that the disk cannot return is damage as well** (third round). The
+  counting steps took only wrong content for damage, so a bad sector would have
+  meant "counting" for the whole session and no check at the next open.
 - **A status read counts the backlog only.** Counting the finished jobs too was
   11 of its 16 ms on the large store, and nothing but the summary of once a
   minute uses them.
 
 ### D10 — What limits the semantic lane at this size (S4.2, 2026-12-23)
 
-- **One query did.** For each file that it takes from the queue, the lane asks
-  which passages already have a vector. SQLite answered from the vectors of the
-  whole index, not from the file: 1.4 s per file on the large store, 12 s with a
-  cold cache, against less than 1 ms for every other read of the lane. It has
-  been so since 0.7.1. This fits the 0.6 and 2.8 files per second of the report,
+- **One query did.** Once per batch, the lane asks which passages of its first
+  file already have a vector. SQLite answered from the vectors of the whole
+  index, not from the file: 1.4 s on the large store, 12 s with a cold cache. The
+  other reads that prepare a batch take about 1 ms or less each. It has been so
+  since 0.7.1. This fits the 0.6 and 2.8 files per second of the report,
   but nothing was measured on that computer.
 - **With a model that answers at once**, the lane of the real engine embeds 161
   and 366 passages per second with the old query, and 3,766 and 4,308 with the
-  new one (`large_open <dir> --embed`, runs in turn). What is left is the model
-  itself, which this plan does not touch.
+  new one (`large_open <dir> --embed`, runs in turn). Whether this query or the
+  model takes longer on a user's computer was not measured.
 - **Fixed here, without the separate plan that S4.2 names.** The cause is clear
   and the remedy is one query with the same result, which §4.1 of `AGENTS.md`
   calls a direct fix. It has its own commit and test, so it can be reverted
@@ -461,3 +465,4 @@ store a wrong total, one silent failure, and three weak tests.
 - 2026-12-23 — llm:claude-opus-5-6 — Independent review of Wave 3: six findings, all fixed with a test that fails without the fix (D9); the status read no longer counts finished jobs.
 - 2026-12-23 — llm:claude-opus-5-6 — S4.2 done: the semantic lane was limited by one query that read every vector of the index for each file; it starts from the file now (D10).
 - 2026-12-23 — llm:claude-opus-5-6 — S4.1 done: R7 met in three runs (p95 31.7, 49.3, and 29.4 ms while writing, against 7.4 to 11.2 s), R5 met (453 ms at the first start with a 0.7.7 index), the writer's rate a tie.
+- 2026-12-23 — llm:claude-opus-5-6 — Third round of the review: the amended R64 and R65 and the query of D10 are accepted. A page that the disk cannot return counts as damage in the counting steps too, and D10, the report, and the changelog claim only what was measured.
