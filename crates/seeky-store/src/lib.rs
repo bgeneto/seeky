@@ -31,6 +31,7 @@ mod page_check;
 mod reader;
 mod report;
 mod schema;
+mod status_rows;
 #[cfg(feature = "lexical-challenger")]
 mod tantivy_index;
 #[cfg(feature = "vector-challenger-usearch")]
@@ -407,6 +408,46 @@ pub struct TestHooks {
     /// asserts that a valid idle clean-shutdown stamp skips the scan.
     /// Test seam only.
     pub quick_checks: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// How fast the store counts the files that have no status row yet.
+    pub counting: CountingPace,
+}
+
+/// How the store counts the files of an upgraded index or a new generation
+/// (SPEC-0006-R65). Test seam; the default is what ships.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct CountingPace {
+    /// Most files of one step.
+    pub files: usize,
+    /// A step ends after this time.
+    pub time: std::time::Duration,
+    /// Least time that the writer waits for commands between two steps.
+    pub pause: std::time::Duration,
+    /// A step runs after this time even when commands are waiting.
+    pub at_least_every: std::time::Duration,
+    /// Time until a failed step is tried again.
+    pub retry: std::time::Duration,
+}
+
+impl Default for CountingPace {
+    fn default() -> Self {
+        Self {
+            files: usize::MAX,
+            time: std::time::Duration::from_millis(20),
+            pause: std::time::Duration::from_millis(5),
+            at_least_every: std::time::Duration::from_millis(250),
+            retry: std::time::Duration::from_secs(30),
+        }
+    }
+}
+
+impl CountingPace {
+    pub(crate) fn budget(self) -> status_rows::Budget {
+        status_rows::Budget {
+            files: self.files,
+            time: self.time,
+        }
+    }
 }
 
 /// The published generation snapshot of every channel.
@@ -679,15 +720,21 @@ impl Store {
         //
         // ADR-0096: a caller may defer the check. The open still runs it when
         // the last one found damage, before a migration, and when the file does
-        // not match its own header.
+        // not match its own header. The step from v14 to v15 alone can wait for
+        // the check, so it does not hold the open back (ADR-0097).
         let owes_check =
             existed && (!clean_shutdown || checks::damage_marker_exists(&config.data_dir));
         let pages_deferred = owes_check
             && config.defer_checks
             && !checks::damage_marker_exists(&config.data_dir)
             && read_db_stamp(&db_path).is_some()
-            && schema::inspect_schema(&connection)
-                .is_ok_and(|state| state == schema::SchemaState::Current);
+            && schema::inspect_schema(&connection).is_ok_and(|state| {
+                matches!(
+                    state,
+                    schema::SchemaState::Current
+                        | schema::SchemaState::Older(schema::EXTRACT_RECIPE_SCHEMA)
+                )
+            });
         let lexical_deferred = owes_check && config.defer_checks;
         if existed {
             let step = std::time::Instant::now();
@@ -739,15 +786,18 @@ impl Store {
                 if version < schema::EXTRACT_RECIPE_SCHEMA {
                     schema::migrate_v13_to_v14(&mut connection)?;
                 }
+                // The step to v15 follows below, or later on the writer thread.
                 apply_pragmas(&connection)?;
                 schema_state = schema::SchemaState::Current;
-                tracing::info!(
-                    target: "seeky::startup",
-                    step = "store.schema_migrated",
-                    from_version = version,
-                    to_version = schema::LATEST_SCHEMA,
-                    "store migrated in place"
-                );
+                if version < schema::EXTRACT_RECIPE_SCHEMA {
+                    tracing::info!(
+                        target: "seeky::startup",
+                        step = "store.schema_migrated",
+                        from_version = version,
+                        to_version = schema::EXTRACT_RECIPE_SCHEMA,
+                        "store migrated in place"
+                    );
+                }
             }
             schema::SchemaState::Older(version) => {
                 // ADR-0066 decision 1 as amended by the storage plan's D4: no
@@ -864,6 +914,33 @@ impl Store {
                 "store.open repaired index rows without a passage"
             );
         }
+        // SPEC-0006-R63, R65: the status rows, once nothing else changes the
+        // files here. They serve status only, so a full disk does not keep the
+        // store closed; the writer tries again.
+        let step = std::time::Instant::now();
+        let rows = if pages_deferred {
+            Ok(())
+        } else {
+            let first_step = config.defer_checks.then(|| hooks.counting.budget());
+            status_rows::prepare_and_count(&connection, first_step)
+        };
+        tracing::info!(
+            target: "seeky::startup",
+            step = "store.status_rows",
+            deferred = pages_deferred,
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
+        if let Err(error) = rows {
+            checks::mark_if_damage(&config.data_dir, &error);
+            if matches!(error, seeky_core::StoreError::Corrupt { .. }) {
+                return Err(error);
+            }
+            tracing::warn!(
+                target: "seeky::startup",
+                error = %error,
+                "the status rows could not be prepared; trying again later"
+            );
+        }
         let step = std::time::Instant::now();
         for generation in schema::generations_in_states(
             &connection,
@@ -941,7 +1018,12 @@ impl Store {
         });
         let writer = WriterHandle { sender, paused };
         let registry_guard = history::install(&inner, &writer, &db_path);
-        let state = writer::writer_state(connection, commit_seq, fail_sqlite_full);
+        let state = writer::writer_state(
+            connection,
+            commit_seq,
+            fail_sqlite_full,
+            inner.hooks.counting,
+        );
         let thread_inner = inner.clone();
         let handle = std::thread::Builder::new()
             .name("seeky-store-writer".to_string())
@@ -1170,43 +1252,31 @@ impl Store {
     /// Semantic coverage of the active text generation, per root
     /// (SPEC-0013-R19).
     ///
-    /// Exact counts from one grouped query: passages in the generation's
-    /// chunking and passages that carry a vector for it, with `1.0` for a root
-    /// that has nothing to embed and `0.0` with no generation when no model has
-    /// been installed yet. It opens no index backend and returns no root path,
-    /// so a status poll stays cheap.
+    /// Exact counts that the writer keeps per root (SPEC-0006-R64): passages in
+    /// the generation's chunking and passages that carry a vector for it, with
+    /// `1.0` for a root that has nothing to embed and `0.0` with no generation
+    /// when no model has been installed yet, or `counting` while the files are
+    /// counted. It scans no passage, opens no index backend, and returns no root
+    /// path, so a status poll stays cheap.
     ///
     /// # Errors
     ///
     /// A typed read failure.
     pub fn root_coverage(&self) -> Result<Vec<seeky_core::RootCoverage>> {
-        self.root_coverage_at_commit().map(|(_, coverage)| coverage)
+        let connection = self.inner.readers.acquire()?;
+        // One transaction, so that the counts belong to one commit.
+        let result = connection
+            .unchecked_transaction()
+            .map_err(error::sqlite_to_store_error)
+            .and_then(|snapshot| status_rows::root_coverage(&snapshot, &ChannelId::text()));
+        self.inner.readers.release(connection);
+        result
     }
 
     /// The last committed writer sequence, without a SQLite read.
     #[must_use]
     pub fn commit_seq(&self) -> ChangeSeq {
         ChangeSeq(self.inner.commit_seq.load(Ordering::Acquire))
-    }
-
-    /// Read coverage and the sequence that produced it in the same SQLite
-    /// transaction, so results can be cached without a concurrent write race.
-    ///
-    /// # Errors
-    ///
-    /// A typed connection, transaction, or query failure.
-    pub fn root_coverage_at_commit(&self) -> Result<(ChangeSeq, Vec<seeky_core::RootCoverage>)> {
-        let connection = self.inner.readers.acquire()?;
-        let result = (|| {
-            let snapshot = connection
-                .unchecked_transaction()
-                .map_err(error::sqlite_to_store_error)?;
-            let sequence = schema::read_commit_seq(&snapshot)?;
-            let coverage = db::root_coverage(&snapshot, &ChannelId::text())?;
-            Ok((ChangeSeq(sequence), coverage))
-        })();
-        self.inner.readers.release(connection);
-        result
     }
 
     /// Bytes per component and unit counts per generation (R14).
@@ -1676,7 +1746,10 @@ pub(crate) fn clean_shutdown_verified(data_dir: &Path, db_path: &Path) -> bool {
     let Some(current) = read_db_stamp(db_path) else {
         return false;
     };
-    saved == current && current.schema_version == schema::LATEST_SCHEMA
+    // A clean stop at v14 counts (SPEC-0006-R60): the step to v15 needs no
+    // page check then.
+    saved == current
+        && (schema::EXTRACT_RECIPE_SCHEMA..=schema::LATEST_SCHEMA).contains(&current.schema_version)
 }
 
 pub(crate) fn write_clean_shutdown_stamp(data_dir: &Path, db_path: &Path) {

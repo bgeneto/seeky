@@ -11,7 +11,10 @@
 use crate::db::{self, EmbeddedUnit, FileRecord, PassageRecord, UnitKind};
 use crate::error::sqlite_to_store_error;
 use crate::generations;
-use crate::{FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs};
+use crate::status_rows::{self, Totals};
+use crate::{
+    CountingPace, FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
     ChangeSeq, ChannelId, Coverage, EntityKind, FileId, GenerationConflict, GenerationId,
@@ -22,7 +25,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::time::{Duration, Instant};
 use unicode_normalization::UnicodeNormalization;
 
 /// Unicode NFC for stored display text (SPEC-0006-R45).
@@ -371,11 +375,22 @@ struct UnitDelta {
     files: i64,
     passages: i64,
     vectors: BTreeMap<i64, i64>,
+    /// The deltas do not say everything; count again.
     recount: bool,
     queue_changed: bool,
+    /// Files whose status row may have changed; applied with the command.
+    status: status_rows::Changes,
 }
 
 impl UnitDelta {
+    fn applied_to(&self, totals: Totals) -> Totals {
+        Totals {
+            files: totals.files + self.files,
+            passages: totals.passages + self.passages,
+            vectors: totals.vectors + self.vectors.values().sum::<i64>(),
+        }
+    }
+
     fn fold(&mut self, other: Self) {
         self.files += other.files;
         self.passages += other.passages;
@@ -394,14 +409,110 @@ pub(crate) struct WriterState {
     paused: bool,
     /// One-shot full-volume fault injected by a test hook.
     fail_sqlite_full: bool,
-    /// Cached exact `COUNT(*) FROM files` and `COUNT(*) FROM passages` so
-    /// `apply_units` runs in O(1) instead of O(N) table scans on every commit.
-    file_count: Option<i64>,
-    passage_count: Option<i64>,
+    /// Exact totals, so that no commit scans a table. `None` while the store
+    /// has none and no commit needed them.
+    totals: Option<Totals>,
     /// Cached exact `COUNT(*) FROM vector_entries WHERE instance_id = ?` per
     /// instance id so `CommitEmbeddings` never rescans `vector_entries` on
     /// every commit.
     vector_counts: BTreeMap<i64, i64>,
+    counting: Counting,
+}
+
+/// When the writer counts files that have no status row yet (SPEC-0006-R65).
+struct Counting {
+    pace: CountingPace,
+    /// `None` once every file is counted.
+    next: Option<NextStep>,
+}
+
+struct NextStep {
+    /// From here on, a step runs when no command waits.
+    when_idle: Instant,
+    /// From here on, a step runs before the next command.
+    at_latest: Instant,
+}
+
+/// How long the count waits while the pages are unchecked or writes paused.
+const COUNTING_BLOCKED: Duration = Duration::from_secs(1);
+
+impl Counting {
+    fn new(pace: CountingPace) -> Self {
+        let mut counting = Self { pace, next: None };
+        counting.schedule(pace.pause);
+        counting
+    }
+
+    fn schedule(&mut self, pause: Duration) {
+        let now = Instant::now();
+        self.next = Some(NextStep {
+            when_idle: now + pause.max(self.pace.pause),
+            at_latest: now + self.pace.at_least_every,
+        });
+    }
+
+    fn overdue(&self) -> bool {
+        self.next
+            .as_ref()
+            .is_some_and(|next| next.at_latest <= Instant::now())
+    }
+}
+
+/// The next message, with counting steps while none waits. `None` when every
+/// sender is gone.
+fn next_message(
+    inner: &StoreInner,
+    receiver: &Receiver<StoreMessage>,
+    state: &mut WriterState,
+) -> Option<StoreMessage> {
+    // At most one step, so that a command never waits for more than one.
+    if state.counting.overdue() {
+        count_step(inner, state);
+    }
+    loop {
+        let Some(next) = &state.counting.next else {
+            return receiver.recv().ok();
+        };
+        let wait = next.when_idle.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(wait) {
+            Ok(message) => return Some(message),
+            Err(RecvTimeoutError::Timeout) => count_step(inner, state),
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+fn count_step(inner: &StoreInner, state: &mut WriterState) {
+    if inner.checks.pages_pending() || inner.paused.load(Ordering::SeqCst) {
+        state.counting.schedule(COUNTING_BLOCKED);
+        return;
+    }
+    let started = Instant::now();
+    match status_rows::step(&state.conn, state.counting.pace.budget()) {
+        // Half of the time is left to whoever else wants the disk.
+        Ok(true) => state.counting.schedule(started.elapsed()),
+        Ok(false) => {
+            state.counting.next = None;
+            state.totals = Totals::stored(&state.conn).ok().flatten().or(state.totals);
+        }
+        // Trying again cannot help; the next open looks at every page.
+        Err(error) if crate::checks::mark_if_damage(&inner.data_dir, &error) => {
+            state.counting.next = None;
+            tracing::error!(error = %error, "the count found a damaged database");
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "seeky::store",
+                error = %error,
+                "the files could not be counted; trying again later"
+            );
+            let again = Instant::now() + state.counting.pace.retry;
+            state.counting.next = Some(NextStep {
+                when_idle: again,
+                at_latest: again,
+            });
+        }
+    }
 }
 
 /// Run the writer loop until shutdown, draining the queue on the way out.
@@ -414,14 +525,11 @@ pub(crate) fn run_writer(
     loop {
         let message = if let Some(message) = deferred.pop_front() {
             message
+        } else if let Some(message) = next_message(inner, receiver, &mut state) {
+            message
         } else {
-            match receiver.recv() {
-                Ok(message) => message,
-                Err(_) => {
-                    checkpoint_if_history_deleted(inner, &state.conn);
-                    return;
-                }
-            }
+            checkpoint_if_history_deleted(inner, &state.conn);
+            return;
         };
         match message {
             StoreMessage::Shutdown => {
@@ -715,7 +823,8 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
     // (SPEC-0007-R54).
     let mut vacuum_due = false;
 
-    for flight in batch {
+    let mut batch = batch.into_iter();
+    while let Some(flight) = batch.next() {
         let savepoint = state.conn.execute_batch("SAVEPOINT cmd");
         if savepoint.is_err() {
             resolved.push((
@@ -742,10 +851,17 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             &mut cmd_outbox,
             &mut cmd_events,
             &mut cmd_delta,
-        );
+        )
+        .and_then(|()| status_rows::apply(&state.conn, &cmd_delta.status))
+        // This fails when the transaction is gone, whatever the command said.
+        .and_then(|()| {
+            state
+                .conn
+                .execute_batch("RELEASE cmd")
+                .map_err(sqlite_to_store_error)
+        });
         match outcome {
             Ok(()) => {
-                let _ = state.conn.execute_batch("RELEASE cmd");
                 if matches!(
                     &flight.command,
                     WriteCommand::RemoveRoot { .. } | WriteCommand::CollectGarbage
@@ -761,6 +877,15 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             }
             Err(error) => {
                 let _ = state.conn.execute_batch("ROLLBACK TO cmd; RELEASE cmd;");
+                if state.conn.is_autocommit() {
+                    // SQLite gave up the whole transaction, as it may after an
+                    // I/O error: the commands before this one are gone, and one
+                    // after it would commit without the totals.
+                    resolved.push((flight, Ok(())));
+                    resolved.extend(batch.map(|flight| (flight, Ok(()))));
+                    fail_batch(inner, state, resolved, &error);
+                    return;
+                }
                 // Low-disk advisory events intentionally accompany an
                 // `InsufficientDisk` refusal; lifecycle state transitions and
                 // outbox/touched rows of a rolled-back savepoint are dropped.
@@ -787,6 +912,10 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                 std::process::abort();
             }
             apply_external(inner, state);
+            if lifecycle_changed && state.counting.next.is_none() {
+                // A new generation has files to count.
+                state.counting.schedule(Duration::ZERO);
+            }
             // ADR-0070 / SPEC-0006-R44: refresh the high-DF sets on the writer
             // connection before the new snapshots are published. A failed
             // refresh keeps the previous set (pruning stays conservative) and
@@ -852,19 +981,25 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
         }
         Err(error) => {
             let _ = state.conn.execute_batch("ROLLBACK");
-            if matches!(error, StoreError::DiskFull) {
-                state.paused = true;
-                inner.paused.store(true, Ordering::SeqCst);
-                inner.emit(&seeky_core::StorageEvent::DiskFull);
-                for (flight, _) in resolved {
-                    let _ = flight.reply.send(Err(StoreError::DiskFull));
-                }
-            } else {
-                for (flight, _) in resolved {
-                    let _ = flight.reply.send(Err(error.clone()));
-                }
-            }
+            fail_batch(inner, state, resolved, &error);
         }
+    }
+}
+
+/// Answer every command of a batch that left nothing behind.
+fn fail_batch(
+    inner: &Arc<StoreInner>,
+    state: &mut WriterState,
+    batch: Vec<(InFlight, Result<()>)>,
+    error: &StoreError,
+) {
+    if matches!(error, StoreError::DiskFull) {
+        state.paused = true;
+        inner.paused.store(true, Ordering::SeqCst);
+        inner.emit(&StorageEvent::DiskFull);
+    }
+    for (flight, _) in batch {
+        let _ = flight.reply.send(Err(error.clone()));
     }
 }
 
@@ -889,23 +1024,17 @@ fn commit_batch(
         // Parks the writer inside its transaction (SPEC-0006-R9 test).
         hook();
     }
-    let (next_counts, next_vector_counts) = if !touched.is_empty() || !touched_vectors.is_empty() {
-        let (files, passages) = if !delta.recount
-            && let (Some(f), Some(p)) = (state.file_count, state.passage_count)
-        {
-            ((f + delta.files).max(0), (p + delta.passages).max(0))
-        } else {
-            let files: i64 = state
-                .conn
-                .query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
-                .map_err(sqlite_to_store_error)?;
-            let passages: i64 = state
-                .conn
-                .query_row("SELECT COUNT(*) FROM passages", [], |row| row.get(0))
-                .map_err(sqlite_to_store_error)?;
-            (files, passages)
-        };
-        let mut vector_counts = BTreeMap::new();
+    let units_changed = !touched.is_empty() || !touched_vectors.is_empty();
+    let totals = match state.totals {
+        Some(totals) if !delta.recount => Some(delta.applied_to(totals)),
+        None if !delta.recount && !units_changed => None,
+        _ => Some(Totals::count(&state.conn)?),
+    };
+    if let Some(totals) = totals {
+        totals.store(&state.conn)?;
+    }
+    let mut vector_counts = BTreeMap::new();
+    if units_changed && let Some(totals) = totals {
         for &instance_id in touched_vectors {
             let count = if !delta.recount
                 && let Some(&cached) = state.vector_counts.get(&instance_id)
@@ -925,21 +1054,11 @@ fn commit_batch(
             &state.conn,
             touched,
             touched_vectors,
-            files,
-            passages,
+            totals.files,
+            totals.passages,
             &vector_counts,
         )?;
-        (Some((files, passages)), vector_counts)
-    } else if delta.recount {
-        (None, BTreeMap::new())
-    } else if let (Some(f), Some(p)) = (state.file_count, state.passage_count) {
-        (
-            Some(((f + delta.files).max(0), (p + delta.passages).max(0))),
-            BTreeMap::new(),
-        )
-    } else {
-        (None, BTreeMap::new())
-    };
+    }
     let previous_seq = state.commit_seq;
     crate::schema::write_commit_seq(&state.conn, new_seq.0)?;
     for (instance_id, unit_kind, unit_id, op) in outbox {
@@ -993,17 +1112,11 @@ fn commit_batch(
         return Err(sqlite_to_store_error(error));
     }
     state.commit_seq = new_seq.0;
-    if let Some((files, passages)) = next_counts {
-        state.file_count = Some(files);
-        state.passage_count = Some(passages);
-    } else if delta.recount {
-        state.file_count = None;
-        state.passage_count = None;
-    }
+    state.totals = totals;
     if delta.recount {
         state.vector_counts.clear();
     }
-    for (instance_id, count) in next_vector_counts {
+    for (instance_id, count) in vector_counts {
         state.vector_counts.insert(instance_id, count);
     }
     if delta.queue_changed {
@@ -1112,8 +1225,17 @@ fn apply_one(
                 })
                 .map(|instance| instance.id)
                 .collect();
-            delta.recount = true;
-            crate::ocr::commit(conn, commit, &lexical, &live, touched_vectors, outbox)
+            delta.status.recount(commit.file_id);
+            delta.passages += crate::ocr::commit(
+                conn,
+                commit,
+                &lexical,
+                &live,
+                touched_vectors,
+                outbox,
+                &mut delta.vectors,
+            )?;
+            Ok(())
         }
         WriteCommand::BackfillOcrDocContext(updates) => {
             let live = live_instances(conn)?;
@@ -1128,8 +1250,7 @@ fn apply_one(
         }
         WriteCommand::PrepareEncodingBackfill { file_ids, jobs } => {
             db::mark_files_need_encoding_repair(conn, file_ids)?;
-            delta.queue_changed = true;
-            jobs::enqueue(conn, jobs).map(|_| ())
+            enqueue_jobs(conn, jobs, delta)
         }
         WriteCommand::MarkEncodingBackfillDone => db::mark_encoding_backfill_done(conn),
         WriteCommand::MarkShortDocumentBackfillDone => db::mark_short_document_backfill_done(conn),
@@ -1237,12 +1358,10 @@ fn apply_one(
             generation,
             entries,
         } => cache_embeddings(conn, *generation, entries),
-        WriteCommand::EnqueueJobs(jobs) => {
-            delta.queue_changed = true;
-            jobs::enqueue(conn, jobs).map(|_| ())
-        }
+        WriteCommand::EnqueueJobs(jobs) => enqueue_jobs(conn, jobs, delta),
         WriteCommand::FinishJob { id, outcome } => {
             delta.queue_changed = true;
+            delta.status.job(*id);
             jobs::finish(conn, *id, outcome)
         }
         WriteCommand::DeferJob {
@@ -1252,10 +1371,14 @@ fn apply_one(
             reason,
         } => {
             delta.queue_changed = true;
+            delta.status.job(*id);
             jobs::defer(conn, *id, *attempts, *not_before_ms, *reason)
         }
         WriteCommand::PruneJobs { root_id } => {
             delta.queue_changed = true;
+            for file in file_ids_of_root(conn, root_id)? {
+                delta.status.refresh(file);
+            }
             jobs::prune(conn, root_id).map(|_| ())
         }
         WriteCommand::BeginGeneration(recipe) => {
@@ -1267,6 +1390,10 @@ fn apply_one(
                 recipe,
             )?;
             events.extend(lifecycle);
+            // A small index is counted at once and never says "counting".
+            if status_rows::kept(conn)? {
+                status_rows::count_files(conn, inner.hooks.counting.budget())?;
+            }
             Ok(())
         }
         WriteCommand::Promote(id) => {
@@ -1275,13 +1402,11 @@ fn apply_one(
             Ok(())
         }
         WriteCommand::Abandon(id) => {
-            delta.recount = true;
             let lifecycle = generations::abandon(conn, *id)?;
             events.extend(lifecycle);
             Ok(())
         }
         WriteCommand::CollectGarbage => {
-            delta.recount = true;
             let lifecycle = generations::collect_garbage(
                 conn,
                 &inner.index_dir,
@@ -1304,6 +1429,7 @@ fn apply_one(
                 }
                 applier.retain_live(&live);
             }
+            delta.recount = !lifecycle.is_empty();
             events.extend(lifecycle);
             Ok(())
         }
@@ -1325,23 +1451,13 @@ fn apply_one(
             Ok(())
         }
         WriteCommand::RemoveRoot { id } => {
-            delta.recount = true;
             delta.queue_changed = true;
             // The cascade from `roots` drops files and passages but not their
             // lexical rows or vectors, so each file is deleted the way a
             // vanished file is, before the root row goes. Hoist live and vector
             // instance lookups once per root and prune unshared embedding_cache
             // entries that belonged only to the removed root.
-            let files: Vec<i64> = {
-                let mut statement = conn
-                    .prepare_cached("SELECT id FROM files WHERE root_id = ?1")
-                    .map_err(sqlite_to_store_error)?;
-                statement
-                    .query_map(params![id], |row| row.get(0))
-                    .map_err(sqlite_to_store_error)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(sqlite_to_store_error)?
-            };
+            let files = file_ids_of_root(conn, id)?;
             let live = live_instances(conn)?;
             let vector_instances = all_vector_instances(conn)?;
             let mut removed_embed_keys: Vec<(i64, Vec<u8>)> = Vec::new();
@@ -1359,6 +1475,7 @@ fn apply_one(
                 )?;
             }
             db::remove_root(conn, id)?;
+            status_rows::forget_root(conn, id)?;
             prune_removed_embedding_cache(conn, &removed_embed_keys)?;
             Ok(())
         }
@@ -1397,6 +1514,7 @@ fn apply_one(
         }
         WriteCommand::PruneDeadRows => {
             let pruned = db::prune_dead_vectors(conn)?;
+            delta.recount = pruned > 0;
             // Rebuilding here would hold the lanes back, so a lexical table with
             // the wrong rows joins the damaged instances.
             let mismatched = db::mismatched_lexical(conn)?;
@@ -1441,6 +1559,24 @@ fn apply_one(
             Ok(())
         }
     }
+}
+
+fn enqueue_jobs(conn: &Connection, jobs: &[NewJob], delta: &mut UnitDelta) -> Result<()> {
+    delta.queue_changed = true;
+    for id in jobs::enqueue(conn, jobs)? {
+        delta.status.job(id);
+    }
+    Ok(())
+}
+
+fn file_ids_of_root(conn: &Connection, root_id: &str) -> Result<Vec<i64>> {
+    conn.prepare_cached("SELECT id FROM files WHERE root_id = ?1")
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![root_id], |row| row.get(0))?
+                .collect()
+        })
+        .map_err(sqlite_to_store_error)
 }
 
 /// Most freelist pages one `incremental_vacuum` command releases.
@@ -1642,6 +1778,10 @@ fn rename_file(
         .and_then(|extension| extension.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if root_id.is_some() {
+        // The row is kept under the root's id.
+        status_rows::forget_file(conn, id.0)?;
+    }
     let changed = conn
         .execute(
             "UPDATE files SET root_id = COALESCE(?1, root_id), rel_path = ?2, path = ?3,
@@ -1654,6 +1794,7 @@ fn rename_file(
         return Err(StoreError::NotFound(EntityKind::File));
     }
     touched.insert(id.0);
+    delta.status.refresh(id.0);
     Ok(())
 }
 
@@ -2045,6 +2186,7 @@ fn commit_file(
                     },
                 )?;
             }
+            delta.status.refresh(id);
             return Ok(());
         }
         delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
@@ -2177,6 +2319,7 @@ fn commit_file(
     }
     delta.files += 1;
     delta.passages += i64::try_from(passages.len()).unwrap_or(0);
+    delta.status.recount(file_id);
     for id in jobs_done {
         jobs::finish(
             conn,
@@ -2348,6 +2491,7 @@ pub(crate) fn delete_unit_vectors(
     live: &[LiveInstance],
     touched_vectors: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    vector_deltas: &mut BTreeMap<i64, i64>,
 ) -> Result<()> {
     let vector_instances = all_vector_instances(conn)?;
     delete_unit_vectors_tracked(
@@ -2358,7 +2502,7 @@ pub(crate) fn delete_unit_vectors(
         &vector_instances,
         touched_vectors,
         outbox,
-        None,
+        vector_deltas,
         None,
     )
 }
@@ -2372,7 +2516,7 @@ fn delete_unit_vectors_tracked(
     vector_instances: &[i64],
     touched_vectors: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
-    mut vector_deltas: Option<&mut BTreeMap<i64, i64>>,
+    vector_deltas: &mut BTreeMap<i64, i64>,
     mut removed_embed_keys: Option<&mut Vec<(i64, Vec<u8>)>>,
 ) -> Result<()> {
     if vector_instances.is_empty() {
@@ -2402,9 +2546,7 @@ fn delete_unit_vectors_tracked(
             record_cache_orphan(conn, instance_id, &embed_key)?;
         }
         touched_vectors.insert(instance_id);
-        if let Some(deltas) = vector_deltas.as_deref_mut() {
-            *deltas.entry(instance_id).or_insert(0) -= 1;
-        }
+        *vector_deltas.entry(instance_id).or_insert(0) -= 1;
         if live
             .iter()
             .any(|instance| instance.id == instance_id && instance.location != "sqlite")
@@ -2555,7 +2697,7 @@ fn delete_file_with(
             vector_instances,
             touched_vectors,
             outbox,
-            Some(&mut delta.vectors),
+            &mut delta.vectors,
             removed_embed_keys.as_deref_mut(),
         )?;
     }
@@ -2579,10 +2721,11 @@ fn delete_file_with(
             vector_instances,
             touched_vectors,
             outbox,
-            Some(&mut delta.vectors),
+            &mut delta.vectors,
             removed_embed_keys.as_deref_mut(),
         )?;
     }
+    status_rows::forget_file(conn, file_id)?;
     let deleted = {
         let mut stmt = conn
             .prepare_cached("DELETE FROM files WHERE id = ?1")
@@ -2756,20 +2899,26 @@ fn commit_embeddings(
         // file changed while it was in flight) names units that are gone; a
         // vector for them would be a leak, and a reused id would inherit it.
         // The entry is skipped and the batch is superseded (see above).
-        let (unit_table, unit_id) = match entry.unit {
-            seeky_core::UnitRef::Passage(_) => ("passages", entry.unit.id()),
-            seeky_core::UnitRef::Visual(_) => ("visual_units", entry.unit.id()),
+        let owner_sql = match entry.unit {
+            seeky_core::UnitRef::Passage(_) => {
+                "SELECT file_id, chunking_id FROM passages WHERE id = ?1"
+            }
+            seeky_core::UnitRef::Visual(_) => {
+                "SELECT file_id, NULL FROM visual_units WHERE id = ?1"
+            }
         };
-        let exists: Option<i64> = conn
-            .prepare_cached(&format!("SELECT 1 FROM {unit_table} WHERE id = ?1"))
+        let owner: Option<(i64, Option<i64>)> = conn
+            .prepare_cached(owner_sql)
             .map_err(sqlite_to_store_error)?
-            .query_row(params![unit_id], |row| row.get(0))
+            .query_row(params![entry.unit.id()], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .optional()
             .map_err(sqlite_to_store_error)?;
-        if exists.is_none() {
+        let Some((file_id, chunking_id)) = owner else {
             superseded = true;
             continue;
-        }
+        };
         // R27: vectors are partitioned by modality; a passage vector goes to
         // every text instance of the generation and a visual vector to every
         // image instance.
@@ -2819,6 +2968,9 @@ fn commit_embeddings(
                 .map_err(sqlite_to_store_error)?;
             if inserted > 0 {
                 *delta.vectors.entry(instance.id).or_insert(0) += 1;
+                if let Some(chunking_id) = chunking_id {
+                    delta.status.embedded(file_id, chunking_id, instance.id);
+                }
             } else {
                 // The row already existed, so its previous key stops being
                 // referenced by this unit. The same input keeps the same key,
@@ -2875,6 +3027,7 @@ fn commit_embeddings(
         return Ok(true);
     }
     for id in &pending_jobs {
+        delta.status.job(*id);
         jobs::finish(
             conn,
             *id,
@@ -2896,20 +3049,28 @@ fn modality_from_str(value: &str) -> Option<Modality> {
     }
 }
 
+/// Statements that the writer keeps prepared. The default of 16 is less than one
+/// file commit uses, so most of them were compiled again for every file.
+const STATEMENT_CACHE: usize = 128;
+
 /// Create the writer's initial state from an opened connection.
 pub(crate) fn writer_state(
     conn: Connection,
     commit_seq: u64,
     fail_sqlite_full: bool,
+    pace: CountingPace,
 ) -> WriterState {
+    // A failed read only means that the first commit counts.
+    let totals = Totals::stored(&conn).ok().flatten();
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     WriterState {
         conn,
         commit_seq,
         paused: false,
         fail_sqlite_full,
-        file_count: None,
-        passage_count: None,
+        totals,
         vector_counts: BTreeMap::new(),
+        counting: Counting::new(pace),
     }
 }
 
@@ -2976,6 +3137,7 @@ mod tests {
             .unwrap();
             let mut touched = BTreeSet::new();
             let mut outbox = Vec::new();
+            let mut deltas = BTreeMap::new();
             let started = std::time::Instant::now();
             for unit in 1..=UNITS {
                 delete_unit_vectors(
@@ -2985,6 +3147,7 @@ mod tests {
                     &[],
                     &mut touched,
                     &mut outbox,
+                    &mut deltas,
                 )
                 .unwrap();
             }

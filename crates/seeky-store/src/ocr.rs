@@ -17,7 +17,7 @@ use crate::writer::{LiveInstance, delete_unit_vectors};
 use crate::{Result, now_secs};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{Coverage, GenerationId, PartialReason};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One page's provenance to write (SPEC-0009 §4.3).
 #[derive(Clone, Debug, PartialEq)]
@@ -240,6 +240,9 @@ pub(crate) fn reocr_candidates(
 /// copies the outbox must refresh (SPEC-0006-R17, SPEC-0007-R22). A replaced
 /// passage's vectors go with it (`live`, `outbox`), so the new text never
 /// inherits the old text's vector through a reused passage id.
+///
+/// Returns by how much the number of passages grew; `vector_deltas` gets the
+/// vectors that went, per instance.
 pub(crate) fn commit(
     conn: &Connection,
     commit: &OcrCommit,
@@ -247,7 +250,8 @@ pub(crate) fn commit(
     live: &[LiveInstance],
     touched: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
-) -> Result<()> {
+    vector_deltas: &mut BTreeMap<i64, i64>,
+) -> Result<i64> {
     // The file must exist: an OCR row for a vanished file would be a dangling
     // record, and the write arrives from a lane that read the file earlier.
     let existing_doc_context: Option<Option<String>> = conn
@@ -282,6 +286,7 @@ pub(crate) fn commit(
     replaced.extend(commit.passages.iter().map(|passage| passage.page));
     replaced.sort_unstable();
     replaced.dedup();
+    let mut added = i64::try_from(commit.passages.len()).unwrap_or(0);
     for page in &replaced {
         let previous: Vec<i64> = {
             let mut statement = conn
@@ -306,9 +311,18 @@ pub(crate) fn commit(
                 .map_err(sqlite_to_store_error)?;
                 touched.insert(*instance);
             }
-            delete_unit_vectors(conn, UnitKind::Passage, *id, live, touched, outbox)?;
+            delete_unit_vectors(
+                conn,
+                UnitKind::Passage,
+                *id,
+                live,
+                touched,
+                outbox,
+                vector_deltas,
+            )?;
             conn.execute("DELETE FROM passages WHERE id = ?1", params![id])
                 .map_err(sqlite_to_store_error)?;
+            added -= 1;
         }
     }
 
@@ -438,15 +452,14 @@ pub(crate) fn commit(
             next_page: None,
         }),
         "partial_ocred" => {
-            let pages_committed: u32 = conn
+            let pages_committed: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM ocr_pages WHERE file_id = ?1",
                     params![commit.file_id],
-                    |row| row.get::<_, i64>(0),
+                    |row| row.get(0),
                 )
-                .ok()
-                .and_then(|count| u32::try_from(count).ok())
-                .unwrap_or(commit.pages_ocred);
+                .map_err(sqlite_to_store_error)?;
+            let pages_committed = u32::try_from(pages_committed).unwrap_or(commit.pages_ocred);
             Some(Coverage {
                 complete: false,
                 chars_indexed: characters,
@@ -463,7 +476,7 @@ pub(crate) fn commit(
     if let Some(coverage) = coverage {
         db::write_file_coverage(conn, commit.file_id, &coverage)?;
     }
-    Ok(())
+    Ok(added)
 }
 
 /// Delete a file's OCR provenance rows, used when the file itself goes.

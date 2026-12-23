@@ -576,6 +576,18 @@ pub struct JobCounts {
     pub failed: u64,
 }
 
+/// What one lane still has to do or could not do: the part of [`JobCounts`]
+/// that a status read needs, without counting finished jobs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct JobBacklog {
+    /// Jobs waiting for the lane, also those in backoff.
+    pub pending: u64,
+    /// Jobs in backoff.
+    pub in_backoff: u64,
+    /// Exhausted retries.
+    pub failed: u64,
+}
+
 /// A cooperative reindex scope (SPEC-0007 §4.2).
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum ReindexScope {
@@ -976,6 +988,10 @@ pub struct ChannelCoverage {
     pub generation: GenerationId,
     /// Whether this generation answers queries.
     pub active: bool,
+    /// The store has not counted every file yet. Every count is zero then, and
+    /// says nothing (SPEC-0006-R65).
+    #[serde(default)]
+    pub counting: bool,
     /// Files with at least one passage.
     pub files_total: u64,
     /// Files whose every passage has a committed vector.

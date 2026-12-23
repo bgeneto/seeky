@@ -4,16 +4,27 @@
 //! ```text
 //! cargo run --release -p seeky-store --example large_store -- build <data-dir> [--passages 4588446]
 //! cargo run --release -p seeky-store --example large_store -- measure <data-dir> [--unclean]
+//! cargo run --release -p seeky-store --example large_store -- write <data-dir>
+//! cargo run --release -p seeky-store --example large_store -- lanes <data-dir>
 //! ```
 //!
 //! `build` creates the schema and the generation through [`Store`], then fills
 //! the tables directly, because the writer would take hours at this size. The
 //! shape is five roots of very different sizes, one of them mostly unembedded.
-//! Text is random words from a fixed seed; no user data is involved.
+//! Text is random words from a fixed seed; no user data is involved. Every file
+//! also has the coverage row and the jobs a real one has, one in twelve is
+//! partial, and [`skipped_files`] more were skipped with nothing to index.
 //!
 //! `measure` opens the store, times each status read, and shuts down.
 //! `--unclean` first deletes the clean-shutdown stamp, as a kill would leave
 //! it. The `seeky::startup` lines name each phase of the open.
+//!
+//! `write` indexes and embeds small files as the lanes do: first alone, for the
+//! throughput of the writer, then while the status is read over and over. It
+//! removes its files at the end.
+//!
+//! `lanes` times each read that the lanes make to choose a job and to prepare a
+//! batch, with the backlog of the store.
 //!
 //! What the store does not represent: a real vocabulary, fragmentation left by
 //! months of edits, or a slow disk.
@@ -21,13 +32,18 @@
 
 use rusqlite::{Connection, params};
 use seeky_core::{
-    ChangeSeq, ChannelId, FileId, GenerationRecipe, Metric, Modality, PassageId, SpaceRecipe,
-    UnitRef, VectorChange, VectorChoice, VectorIndexWriter, VectorSpace,
+    ChangeSeq, ChannelId, Coverage, FileId, GenerationId, GenerationRecipe, JobTrigger, Lane,
+    Metric, Modality, NewJob, PassageId, RelPath, SpaceRecipe, UnitRef, VectorChange, VectorChoice,
+    VectorIndexWriter, VectorSpace,
 };
-use seeky_store::{BackendDefaults, FlatInt8MmapVectorWriter, Store, StoreConfig, VolumeDiskSpace};
-use std::path::Path;
+use seeky_store::{
+    BackendDefaults, EmbedRequest, EmbeddedUnit, FileRecord, FlatInt8MmapVectorWriter,
+    PassageRecord, Store, StoreConfig, VolumeDiskSpace, WriteCommand,
+};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -56,7 +72,9 @@ fn main() {
     let result = match arguments.first().map(String::as_str) {
         Some("build") => build_command(&arguments[1..]),
         Some("measure") => measure_command(&arguments[1..]),
-        _ => Err("usage: large_store build|measure <data-dir> [options]".into()),
+        Some("write") => write_command(&arguments[1..]),
+        Some("lanes") => lanes_command(&arguments[1..]),
+        _ => Err("usage: large_store build|measure|write|lanes <data-dir> [options]".into()),
     };
     if let Err(error) = result {
         eprintln!("large_store: {error}");
@@ -328,6 +346,10 @@ fn build_command(arguments: &[String]) -> AnyResult<()> {
             }
         }
         flush(&mut vectors, &target, &texts, &mut pending, applied)?;
+        for position in 0..skipped_files(scale(files)) {
+            file_id += 1;
+            insert_skipped_file(&connection, file_id, &root_id, &root_path, position)?;
+        }
         connection.execute_batch("COMMIT")?;
         println!(
             "{:>5}s root {index}: files={file_id} passages={passage_id} embedded={embedded_total}",
@@ -369,6 +391,12 @@ fn build_command(arguments: &[String]) -> AnyResult<()> {
     Ok(())
 }
 
+/// Files without a passage per root: one for every five with some, the share of
+/// a real index of 24,000 files.
+fn skipped_files(files: u64) -> usize {
+    usize::try_from(files / 5).unwrap_or(0)
+}
+
 fn insert_file(
     connection: &Connection,
     target: &Target,
@@ -378,11 +406,67 @@ fn insert_file(
     position: usize,
     has_vectors: bool,
 ) -> AnyResult<()> {
+    let rel_path = insert_file_row(
+        connection, file_id, root_id, root_path, position, "document",
+    )?;
+    let partial = position.is_multiple_of(12);
+    insert_coverage(connection, file_id, partial.then_some("char_budget"))?;
+    if position % 10 == 1 {
+        connection
+            .prepare_cached(
+                "INSERT INTO ocr_files(file_id, engine_id, engine_revision, preprocessing_version,
+                   outcome, pages_total, pages_ocred, updated_at)
+                 VALUES (?1, 'synthetic', 'r1', 1, 'ocred', 1, 1, 0)",
+            )?
+            .execute([file_id])?;
+    }
+    insert_job(connection, root_id, &rel_path, "fast", 0, "done", None)?;
+    let state = if has_vectors { "done" } else { "pending" };
+    insert_job(
+        connection,
+        root_id,
+        &rel_path,
+        "semantic",
+        target.generation,
+        state,
+        None,
+    )
+}
+
+/// A file the fast lane skipped: it has a name and no passage.
+fn insert_skipped_file(
+    connection: &Connection,
+    file_id: i64,
+    root_id: &str,
+    root_path: &Path,
+    position: usize,
+) -> AnyResult<()> {
+    let rel_path = insert_file_row(connection, file_id, root_id, root_path, position, "skipped")?;
+    insert_coverage(connection, file_id, Some("hard_skip"))?;
+    let reason = ["image_only", "corrupt", "empty", "encrypted"][position % 4];
+    insert_job(
+        connection,
+        root_id,
+        &rel_path,
+        "fast",
+        0,
+        "skipped",
+        Some(reason),
+    )
+}
+
+fn insert_file_row(
+    connection: &Connection,
+    file_id: i64,
+    root_id: &str,
+    root_path: &Path,
+    position: usize,
+    stem: &str,
+) -> AnyResult<String> {
     let rel_path = format!(
-        "folder-{:04}/sub-{:03}/{:0>52}-{position}.pdf",
+        "folder-{:04}/sub-{:03}/{stem:0>52}-{position}.pdf",
         position % 997,
         position % 89,
-        "document"
     );
     connection
         .prepare_cached(
@@ -396,22 +480,38 @@ fn insert_file(
             root_id,
             rel_path,
             root_path.join(&rel_path).to_string_lossy(),
-            format!("document title {position}"),
+            format!("{stem} title {position}"),
             "x".repeat(51),
         ])?;
-    let mut job = connection.prepare_cached(
-        "INSERT INTO jobs(root_id, rel_path, lane, generation_id, state, trigger, priority,
-           enqueued_at) VALUES (?1, ?2, ?3, ?4, ?5, 'BulkScan', 3, 0)",
-    )?;
-    job.execute(params![root_id, rel_path, "fast", 0, "done"])?;
-    let state = if has_vectors { "done" } else { "pending" };
-    job.execute(params![
-        root_id,
-        rel_path,
-        "semantic",
-        target.generation,
-        state
-    ])?;
+    Ok(rel_path)
+}
+
+/// The extraction coverage row; `partial` names why it is incomplete.
+fn insert_coverage(connection: &Connection, file_id: i64, partial: Option<&str>) -> AnyResult<()> {
+    connection
+        .prepare_cached(
+            "INSERT INTO file_coverage(file_id, complete, reason, updated_at)
+             VALUES (?1, ?2, ?3, 0)",
+        )?
+        .execute(params![file_id, partial.is_none(), partial])?;
+    Ok(())
+}
+
+fn insert_job(
+    connection: &Connection,
+    root_id: &str,
+    rel_path: &str,
+    lane: &str,
+    generation: i64,
+    state: &str,
+    reason: Option<&str>,
+) -> AnyResult<()> {
+    connection
+        .prepare_cached(
+            "INSERT INTO jobs(root_id, rel_path, lane, generation_id, state, trigger, priority,
+               last_error_kind, enqueued_at) VALUES (?1, ?2, ?3, ?4, ?5, 'BulkScan', 3, ?6, 0)",
+        )?
+        .execute(params![root_id, rel_path, lane, generation, state, reason])?;
     Ok(())
 }
 
@@ -529,6 +629,10 @@ fn measure_command(arguments: &[String]) -> AnyResult<()> {
     time("list_roots", || Ok(store.read()?.list_roots()?.len()))?;
     time("counts", || Ok(store.read()?.counts()?.chunks as usize))?;
     time("job_counts", || Ok(store.read()?.job_counts()?.len()))?;
+    time("job_backlog", || Ok(store.read()?.job_backlog()?.len()))?;
+    time("queued_since", || {
+        Ok(store.read()?.queued_since_ms()?.map_or(0, |_| 1))
+    })?;
     time("coverage", || Ok(store.read()?.coverage()?.len()))?;
     time("root_coverage", || Ok(store.root_coverage()?.len()))?;
     let started = Instant::now();
@@ -541,13 +645,310 @@ fn measure_command(arguments: &[String]) -> AnyResult<()> {
 }
 
 fn time(name: &str, mut run: impl FnMut() -> AnyResult<usize>) -> AnyResult<()> {
-    let mut samples = Vec::with_capacity(3);
+    let mut samples = Vec::with_capacity(5);
     let mut result = 0;
-    for _ in 0..3 {
+    for _ in 0..5 {
         let started = Instant::now();
         result = run()?;
         samples.push(format!("{:.1}", started.elapsed().as_secs_f64() * 1_000.0));
     }
     println!("{name}: {} ms (result {result})", samples.join(", "));
     Ok(())
+}
+
+/// Passages of each file that `write` indexes: the mean of the store.
+const WRITTEN_PASSAGES: usize = 34;
+const WRITTEN_CHUNKS: usize = 10;
+const FILES_PER_CHUNK: usize = 100;
+const STATUS_READS: usize = 100;
+const STATUS_TIME: Duration = Duration::from_secs(60);
+
+/// Indexes files one after the other, as the two lanes do.
+struct Load<'a> {
+    store: &'a Store,
+    texts: &'a Texts,
+    root_id: String,
+    root_path: PathBuf,
+    generation: GenerationId,
+    written: usize,
+}
+
+impl<'a> Load<'a> {
+    fn new(store: &'a Store, texts: &'a Texts, root_path: PathBuf) -> AnyResult<Self> {
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let snapshot = store.read()?;
+        Ok(Self {
+            store,
+            texts,
+            root_id: snapshot
+                .get_root_by_path(&root_path.to_string_lossy())?
+                .ok_or("the root was not added")?
+                .id,
+            root_path,
+            generation: snapshot.text().ok_or("no text generation")?.generation,
+            written: 0,
+        })
+    }
+
+    fn write_file(&mut self) -> AnyResult<()> {
+        let position = self.written;
+        self.written += 1;
+        let rel_path = format!("folder-{:03}/written-{position}.txt", position % 100);
+        let text = |ordinal: usize| (position * WRITTEN_PASSAGES + ordinal) % TEXTS;
+        let job = |lane, generation| NewJob {
+            root_id: self.root_id.clone(),
+            rel_path: RelPath::from(rel_path.as_str()),
+            lane,
+            trigger: JobTrigger::BulkScan,
+            priority: 3,
+            generation,
+            enqueued_at_ms: 1,
+        };
+        let writer = self.store.writer();
+        writer
+            .submit(WriteCommand::EnqueueJobs(vec![
+                job(Lane::Fast, GenerationId(0)),
+                job(Lane::Semantic, self.generation),
+            ]))?
+            .wait()?;
+        let snapshot = self.store.read()?;
+        let job_id = |lane, generation| -> AnyResult<_> {
+            Ok(snapshot
+                .job_row(&self.root_id, &rel_path, lane, generation)?
+                .ok_or("the job was not queued")?
+                .id)
+        };
+        let fast = job_id(Lane::Fast, GenerationId(0))?;
+        let semantic = job_id(Lane::Semantic, self.generation)?;
+        drop(snapshot);
+        writer
+            .submit(WriteCommand::CommitFileWithCoverage {
+                file: self.file(&rel_path),
+                passages: (0..WRITTEN_PASSAGES)
+                    .map(|ordinal| passage(ordinal, &self.texts.plain[text(ordinal)]))
+                    .collect(),
+                coverage: Coverage::complete(),
+                pending_job: Some(fast),
+                jobs_done: vec![fast],
+            })?
+            .wait()?;
+        let snapshot = self.store.read()?;
+        let file = snapshot
+            .file_id_by_rel_path(&self.root_id, &rel_path)?
+            .ok_or("the file was not committed")?;
+        let stored = snapshot.passages_for_file(file)?;
+        drop(snapshot);
+        writer
+            .submit(WriteCommand::CommitEmbeddings {
+                generation: self.generation,
+                entries: stored
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ordinal, passage)| EmbeddedUnit {
+                        unit: UnitRef::Passage(PassageId(passage.id)),
+                        parity_group: "pg-synthetic".into(),
+                        // Unlike any text of the store, so that the cache misses.
+                        input: format!("{position} {ordinal} {}", passage.text),
+                        values: self.texts.vectors[text(ordinal)].clone(),
+                    })
+                    .collect(),
+                jobs_done: vec![semantic],
+            })?
+            .wait()?;
+        Ok(())
+    }
+
+    fn file(&self, rel_path: &str) -> FileRecord {
+        FileRecord {
+            root_id: self.root_id.clone(),
+            path: self.root_path.join(rel_path),
+            title: rel_path.into(),
+            ext: "txt".into(),
+            size: 4_096,
+            modified: 0,
+            modified_ns: 0,
+            file_key: None,
+            language: None,
+            doc_context: None,
+            lossy_replacements: 0,
+            extract_recipe: None,
+            content: rel_path.into(),
+        }
+    }
+}
+
+fn passage(ordinal: usize, text: &str) -> PassageRecord {
+    PassageRecord {
+        ordinal: ordinal as i64,
+        text: text.into(),
+        page: None,
+        start: ordinal as i64 * 900,
+        end: ordinal as i64 * 900 + 1_000,
+        token_len: None,
+        locator: None,
+        heading_path: None,
+    }
+}
+
+/// What the desktop asks for every two seconds, and the totals of Settings.
+fn status_read(store: &Store) -> AnyResult<()> {
+    let snapshot = store.read()?;
+    snapshot.job_backlog()?;
+    snapshot.queued_since_ms()?;
+    snapshot.coverage()?;
+    snapshot.counts()?;
+    drop(snapshot);
+    store.root_coverage()?;
+    Ok(())
+}
+
+fn write_command(arguments: &[String]) -> AnyResult<()> {
+    let data_dir = Path::new(arguments.first().ok_or("missing <data-dir>")?);
+    let texts = Texts::new(&mut Random(0x5EEC_4A11_0000_0002))?;
+    let store = Store::open(
+        StoreConfig::new(data_dir),
+        Arc::new(VolumeDiskSpace::new(data_dir)),
+    )?;
+    let root_path = data_dir.with_extension("missing").join("written");
+    let mut load = Load::new(&store, &texts, root_path)?;
+    for _ in 0..FILES_PER_CHUNK {
+        load.write_file()?;
+    }
+    let mut rates = Vec::with_capacity(WRITTEN_CHUNKS);
+    for _ in 0..WRITTEN_CHUNKS {
+        let started = Instant::now();
+        for _ in 0..FILES_PER_CHUNK {
+            load.write_file()?;
+        }
+        rates.push(FILES_PER_CHUNK as f64 / started.elapsed().as_secs_f64());
+    }
+    print_rate("files per second, alone", &rates);
+
+    let stop = AtomicBool::new(false);
+    let mut reads = std::thread::scope(|scope| -> AnyResult<Vec<f64>> {
+        let reader = scope.spawn(|| {
+            let started = Instant::now();
+            let mut reads = Vec::with_capacity(STATUS_READS);
+            while reads.len() < STATUS_READS && started.elapsed() < STATUS_TIME {
+                let read = Instant::now();
+                if let Err(error) = status_read(&store) {
+                    eprintln!("status read: {error}");
+                    break;
+                }
+                reads.push(read.elapsed().as_secs_f64() * 1_000.0);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            stop.store(true, Ordering::SeqCst);
+            reads
+        });
+        let (first, started) = (load.written, Instant::now());
+        while !stop.load(Ordering::SeqCst) {
+            load.write_file()?;
+        }
+        print_rate(
+            "files per second, with status reads",
+            &[(load.written - first) as f64 / started.elapsed().as_secs_f64()],
+        );
+        reader.join().map_err(|_| "the reader panicked".into())
+    })?;
+    reads.sort_by(f64::total_cmp);
+    if let Some(last) = reads.len().checked_sub(1) {
+        println!(
+            "status read while writing: p50 {:.1} ms, p95 {:.1} ms, max {:.1} ms ({} reads)",
+            reads[last / 2],
+            reads[last * 95 / 100],
+            reads[last],
+            reads.len()
+        );
+    }
+    let root_id = load.root_id.clone();
+    store
+        .writer()
+        .submit(WriteCommand::RemoveRoot { id: root_id })?
+        .wait()?;
+    store.shutdown()?;
+    Ok(())
+}
+
+/// Mean with its 95 % confidence interval (Student's t for ten samples).
+/// The reads of one pass of the lanes, as `seeky-engine` makes them: the window
+/// of its scheduler, and the most companions that one batch asks for.
+fn lanes_command(arguments: &[String]) -> AnyResult<()> {
+    const WINDOW: usize = 64;
+    const COMPANIONS: usize = 256;
+    const AGING_MS: i64 = 60_000;
+    let data_dir = Path::new(arguments.first().ok_or("missing <data-dir>")?);
+    let store = Store::open(
+        StoreConfig::new(data_dir),
+        Arc::new(VolumeDiskSpace::new(data_dir)),
+    )?;
+    let snapshot = store.read()?;
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let generation = snapshot.text().ok_or("no text generation")?.generation;
+    let space = snapshot
+        .generation_space(generation)?
+        .and_then(|space| space.space_key)
+        .ok_or("no embedding space")?;
+    println!("jobs: {:?}", snapshot.job_counts()?);
+    time("next fast job", || {
+        Ok(snapshot
+            .ready_jobs_aged(Lane::Fast, None, now, AGING_MS, WINDOW)?
+            .len())
+    })?;
+    time("next semantic job", || {
+        Ok(snapshot
+            .ready_semantic_jobs_aged(Some(generation), now, AGING_MS, WINDOW)?
+            .len())
+    })?;
+    time("jobs that fill the batch", || {
+        Ok(snapshot
+            .ready_semantic_companions(Some(generation), i32::MAX, COMPANIONS)?
+            .len())
+    })?;
+    let candidates = snapshot.ready_semantic_companions(Some(generation), i32::MAX, 5)?;
+    let mut files = candidates.iter().cycle();
+    time("passages of one file", || {
+        let (_, file) = files.next().ok_or("no semantic job")?;
+        let passages = snapshot.passages_for_file(*file)?;
+        let indexed = snapshot.indexed_passage_ids_for_file(generation, *file)?;
+        let requests: Vec<_> = passages
+            .into_iter()
+            .filter(|passage| !indexed.contains(&passage.id))
+            .map(|passage| EmbedRequest {
+                unit: UnitRef::Passage(PassageId(passage.id)),
+                input: passage.text,
+            })
+            .collect();
+        Ok(snapshot.lookup_embeddings(&space, &requests)?.len())
+    })?;
+    time("files without a job, once a minute when idle", || {
+        Ok(snapshot.backfill_targets(generation)?.len())
+    })?;
+    drop(snapshot);
+    store.shutdown()?;
+    Ok(())
+}
+
+fn print_rate(name: &str, rates: &[f64]) {
+    let count = rates.len() as f64;
+    let mean = rates.iter().sum::<f64>() / count;
+    if rates.len() < 2 {
+        println!("{name}: {mean:.1}");
+        return;
+    }
+    let variance = rates.iter().map(|rate| (rate - mean).powi(2)).sum::<f64>() / (count - 1.0);
+    let interval = 2.262 * (variance / count).sqrt();
+    println!(
+        "{name}: {mean:.1} ± {interval:.1} ({} samples)",
+        rates.len()
+    );
 }

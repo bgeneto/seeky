@@ -678,6 +678,18 @@ describe("typed health issues (SPEC-0014-R36 v0.30)", () => {
     assert.equal(Object.hasOwn(en, "folders.health.lastError"), false);
   });
 
+  test("extraction_issues_are_left_out_while_counting", () => {
+    // SPEC-0014-R36: the counts say nothing until every file is counted.
+    const view = healthView(
+      sampleHealth(),
+      partialStatus().coverage.map((entry) => ({ ...entry, counting: true })),
+    );
+    assert.equal(view.extractionIssues, 0);
+    assert.equal(view.partialFiles, 0);
+    assert.deepEqual(view.partialReasons, []);
+    assert.deepEqual(view.skippedReasons, []);
+  });
+
   test("extraction_issue_count_uses_coverage_not_details", () => {
     const withDetails = {
       ...sampleHealth(),

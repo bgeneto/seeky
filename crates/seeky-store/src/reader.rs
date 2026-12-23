@@ -611,7 +611,7 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn counts(&self) -> Result<seeky_core::Counts> {
-        self.with(db::counts)
+        self.with(crate::status_rows::counts)
     }
 
     /// Indexed signature of one path.
@@ -856,6 +856,16 @@ impl ReadSnapshot {
     /// Typed store errors only.
     pub fn job_counts(&self) -> Result<[seeky_core::JobCounts; 3]> {
         self.with(crate::jobs::counts)
+    }
+
+    /// [`Self::job_counts`] without the finished jobs: what a status read needs,
+    /// at a cost that follows the backlog (SPEC-0007-R14).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn job_backlog(&self) -> Result<[seeky_core::JobBacklog; 3]> {
+        self.with(crate::jobs::backlog)
     }
 
     /// The oldest pending enqueue instant, when any job waits.
@@ -1182,18 +1192,7 @@ impl ReadSnapshot {
     ) -> Result<std::collections::HashSet<i64>> {
         self.with(|connection| {
             let mut statement = connection
-                .prepare_cached(
-                    "SELECT ve.unit_id
-                       FROM vector_entries ve
-                       JOIN generation_components gc ON gc.instance_id = ve.instance_id
-                       JOIN index_instances i ON i.id = ve.instance_id
-                       JOIN passages p ON p.id = ve.unit_id
-                      WHERE gc.generation_id = ?1
-                        AND i.kind = 'vector'
-                        AND i.modality = 'text'
-                        AND ve.unit_kind = 'passage'
-                        AND p.file_id = ?2",
-                )
+                .prepare_cached(crate::db::INDEXED_PASSAGES_SQL)
                 .map_err(sqlite_to_store_error)?;
             let ids = statement
                 .query_map(rusqlite::params![generation.0, file.0], |row| row.get(0))
@@ -1309,7 +1308,7 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn coverage(&self) -> Result<Vec<seeky_core::ChannelCoverage>> {
-        self.with(crate::db::coverage)
+        self.with(crate::status_rows::coverage)
     }
 
     /// Files whose passages still lack a vector in one generation, for a

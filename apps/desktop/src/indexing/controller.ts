@@ -98,9 +98,11 @@ export type IndexingControllerOptions = {
   >;
 };
 
+/** Whether the status can change soon, so that it is read more often. */
 function indexingActive(state: IndexingState): boolean {
   const status = state.index?.status;
   return (
+    state.index?.coverage.some((entry) => entry.counting === true) === true ||
     state.status?.health.indexing === true ||
     state.firstRun.busy ||
     state.repairing ||

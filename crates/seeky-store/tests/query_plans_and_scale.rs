@@ -262,6 +262,7 @@ fn coverage_handles_multiple_vector_instances_without_overcounting() -> TestResu
         )?;
     }
 
+    let store = recount(&test_dir, store)?;
     let snapshot = store.read()?;
     let text = snapshot
         .coverage()?

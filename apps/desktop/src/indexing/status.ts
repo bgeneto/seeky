@@ -78,7 +78,7 @@ export function displayRatio(ratio: number): number {
 }
 
 export type CoverageState =
-  "unknown" | "not_ready" | "not_indexed" | "partial" | "complete";
+  "unknown" | "counting" | "not_ready" | "not_indexed" | "partial" | "complete";
 
 export type CoverageView = {
   state: CoverageState;
@@ -98,6 +98,7 @@ export type CoverageView = {
 
 const COVERAGE_KEYS: Record<CoverageState, MessageKey> = {
   unknown: "folders.coverage.notReported",
+  counting: "folders.coverage.counting",
   not_ready: "folders.coverage.notReady",
   not_indexed: "folders.coverage.notIndexed",
   partial: "folders.coverage.partial",
@@ -111,7 +112,9 @@ const COVERAGE_KEYS: Record<CoverageState, MessageKey> = {
  * complete, unless the shell says it holds no indexed document, which is the
  * "not indexed yet" state (F3, SPEC-0014-R32 v0.13): the engine's `1.0` for a
  * root with no passages never reads as "fully embedded 100 %" for a folder
- * nothing was indexed from. Nothing here is an error state.
+ * nothing was indexed from. While the store counts its files the engine sends
+ * zeros, which must read neither as empty nor as not ready. Nothing here is an
+ * error state.
  */
 export function coverageView(
   coverage:
@@ -120,6 +123,7 @@ export function coverageView(
         passages_total?: number;
         passages_embedded?: number;
         coverage?: number;
+        counting?: boolean;
       }
     | null
     | undefined,
@@ -152,7 +156,9 @@ export function coverageView(
       : null;
 
   let state: CoverageState;
-  if (generationId === null) {
+  if (coverage.counting === true) {
+    state = "counting";
+  } else if (generationId === null) {
     state = "not_ready";
   } else if (total === 0 && documents === 0) {
     state = "not_indexed";
@@ -169,7 +175,10 @@ export function coverageView(
   // counts (SPEC-0014-R32, §5.9; F2 of the 2026-12-01 validation).
   // Nothing indexed is likewise nothing to measure: no `100 %`, no full bar.
   const measurable =
-    state !== "not_ready" && state !== "not_indexed" && ratio !== null;
+    state !== "counting" &&
+    state !== "not_ready" &&
+    state !== "not_indexed" &&
+    ratio !== null;
   return {
     state,
     stateKey: COVERAGE_KEYS[state],
@@ -639,16 +648,18 @@ export function indexIssueView(
  * No `last_message`, `last_error`, `details[]`, or `current_file` value crosses
  * into the view: only counts, booleans, the timestamp, and localized keys. The
  * coverage projection supplies the active text channel's partial and skipped
- * per-reason counts; a missing or older projection is simply no reason line.
+ * per-reason counts; a missing or older projection is simply no reason line,
+ * and so is one that the store is still counting.
  */
 export function healthView(
   health: IndexHealth | null | undefined,
   coverage?: readonly ChannelCoverage[] | null,
 ): HealthView {
-  const extraction =
+  const active =
     coverage?.find((entry) => entry.active && entry.channel === "text") ??
     coverage?.find((entry) => entry.active) ??
     null;
+  const extraction = active?.counting === true ? null : active;
   const partialReasons = (extraction?.truncated_reasons ?? [])
     .filter(
       (entry) =>
@@ -879,7 +890,8 @@ function ocrPages(
  *
  * The sum, not the mean of ratios: the counts are the engine's own, and a root
  * with no generation or no passage has nothing to measure, so it is left out
- * and a bar with no measurable root shows no percentage at all (R32).
+ * and a bar with no measurable root shows no percentage at all (R32). A root
+ * that is still being counted would be missing from the sum, so there is none.
  */
 function coverageRatio(
   coverage: readonly RootCoverage[] | null | undefined,
@@ -888,6 +900,7 @@ function coverageRatio(
   let total = 0;
   for (const entry of Array.isArray(coverage) ? coverage : []) {
     if (!entry || typeof entry !== "object") continue;
+    if (entry.counting === true) return null;
     if (typeof entry.generation_id !== "number") continue;
     const rootTotal = count(entry.passages_total);
     const rootEmbedded = count(entry.passages_embedded);

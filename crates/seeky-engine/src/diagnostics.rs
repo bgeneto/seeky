@@ -430,10 +430,11 @@ pub(crate) struct LaneSummary {
 pub(crate) struct IndexSummary {
     pub interval_s: f64,
     pub lanes: [LaneSummary; 3],
-    /// Passages that gained a vector in the active text generation.
-    pub passages_settled: u64,
-    pub passages_embedded: u64,
-    pub passages_total: u64,
+    /// Passages that gained a vector in the active text generation; `None` when
+    /// the interval starts or ends while the store counts.
+    pub passages_settled: Option<u64>,
+    /// Embedded and all passages; `None` while the store counts them.
+    pub coverage: Option<(u64, u64)>,
     pub mode: &'static str,
     pub power: String,
     pub rss_mb: u64,
@@ -444,8 +445,8 @@ pub(crate) struct SummaryInput<'a> {
     pub now_ms: i64,
     pub counts: &'a [JobCounts; 3],
     pub in_flight: [u64; 3],
-    pub passages_embedded: u64,
-    pub passages_total: u64,
+    /// Embedded and all passages; `None` while the store counts them.
+    pub coverage: Option<(u64, u64)>,
     pub mode: &'static str,
     pub power: String,
     pub rss_bytes: u64,
@@ -462,7 +463,7 @@ pub(crate) struct SummaryMonitor {
 struct Baseline {
     at_ms: i64,
     settled: [u64; 3],
-    passages_embedded: u64,
+    passages_embedded: Option<u64>,
 }
 
 fn settled(counts: &JobCounts) -> u64 {
@@ -491,7 +492,7 @@ impl SummaryMonitor {
         let now = Baseline {
             at_ms: input.now_ms,
             settled: [0, 1, 2].map(|index| settled(&input.counts[index])),
-            passages_embedded: input.passages_embedded,
+            passages_embedded: input.coverage.map(|(embedded, _)| embedded),
         };
         let previous = self.baseline.replace(now)?;
         let busy =
@@ -516,9 +517,9 @@ impl SummaryMonitor {
             lanes,
             passages_settled: now
                 .passages_embedded
-                .saturating_sub(previous.passages_embedded),
-            passages_embedded: input.passages_embedded,
-            passages_total: input.passages_total,
+                .zip(previous.passages_embedded)
+                .map(|(now, before)| now.saturating_sub(before)),
+            coverage: input.coverage,
             mode: input.mode,
             power: input.power.clone(),
             rss_mb: input.rss_bytes / (1024 * 1024),
@@ -529,6 +530,10 @@ impl SummaryMonitor {
 /// Emit one `index.summary` event (R10).
 pub(crate) fn index_summary(summary: &IndexSummary) {
     let [fast, semantic, visual] = summary.lanes;
+    let coverage = summary.coverage.map_or_else(
+        || "counting".to_owned(),
+        |(embedded, total)| format!("{embedded}/{total}"),
+    );
     tracing::info!(
         event = "index.summary",
         interval_s = summary.interval_s.round() as u64,
@@ -548,7 +553,7 @@ pub(crate) fn index_summary(summary: &IndexSummary) {
         visual_settled = visual.settled,
         visual_rate = format_args!("{:.2}", visual.rate_per_s),
         passages_settled = summary.passages_settled,
-        coverage = format_args!("{}/{}", summary.passages_embedded, summary.passages_total),
+        coverage = %coverage,
         mode = summary.mode,
         power = %summary.power,
         rss_mb = summary.rss_mb,
@@ -1031,8 +1036,7 @@ mod tests {
                 now_ms,
                 counts,
                 in_flight: [1, 2, 0],
-                passages_embedded: embedded,
-                passages_total: 1_000,
+                coverage: Some((embedded, 1_000)),
                 mode: "default",
                 power: "Ac".into(),
                 rss_bytes: 300 * 1024 * 1024,
@@ -1052,7 +1056,7 @@ mod tests {
         assert_eq!(summary.lanes[0].failed, 2);
         assert_eq!(summary.lanes[1].settled, 30);
         assert_eq!(summary.lanes[1].in_flight, 2);
-        assert_eq!(summary.passages_settled, 240);
+        assert_eq!(summary.passages_settled, Some(240));
         assert_eq!(summary.rss_mb, 300);
 
         let idle = [counts(0, 98, 2), counts(0, 100, 0), JobCounts::default()];
@@ -1097,6 +1101,39 @@ mod tests {
         );
         assert_eq!(found[0].get("coverage"), Some("240/1000"));
         assert_eq!(found[0].get("fast_rate"), Some("1.00"));
+    }
+
+    // SPEC-0017-R10, SPEC-0006-R65: zeros that mean "not counted yet" are never
+    // logged as a coverage, nor is the jump at the end of the count as progress.
+    #[test]
+    fn summary_names_an_index_that_is_being_counted() {
+        let mut monitor = SummaryMonitor::default();
+        let busy = [counts(10, 0, 0), JobCounts::default(), JobCounts::default()];
+        let mut at = |now_ms, coverage| {
+            monitor.observe(&SummaryInput {
+                now_ms,
+                counts: &busy,
+                in_flight: [0; 3],
+                coverage,
+                mode: "default",
+                power: "Ac".into(),
+                rss_bytes: 0,
+            })
+        };
+        assert_eq!(at(0, Some((500, 1_000))), None);
+        let starts = at(60_000, None).expect("a summary");
+        let ends = at(120_000, Some((600, 1_000))).expect("a summary");
+        let after = at(180_000, Some((640, 1_000))).expect("a summary");
+        assert_eq!(
+            (starts.passages_settled, ends.passages_settled),
+            (None, None)
+        );
+        assert_eq!(after.passages_settled, Some(40));
+
+        let events = capture(|| index_summary(&starts));
+        let found = named(&events, "index.summary");
+        assert_eq!(found[0].get("coverage"), Some("counting"));
+        assert_eq!(found[0].get("passages_settled"), None);
     }
 
     // SPEC-0017-R11: counts and nearest-rank p50/p95 per emitted stage; the

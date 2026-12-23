@@ -15,8 +15,8 @@ use crate::error::sqlite_to_store_error;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    GenerationId, IndexJob, JobCounts, JobErrorKind, JobId, JobOutcome, JobState, JobTrigger, Lane,
-    NewJob, RelPath, RootId, StoreComponent, band_for_change,
+    GenerationId, IndexJob, JobBacklog, JobCounts, JobErrorKind, JobId, JobOutcome, JobState,
+    JobTrigger, Lane, NewJob, RelPath, RootId, StoreComponent, band_for_change,
 };
 
 fn next_seq_sql() -> &'static str {
@@ -39,9 +39,11 @@ fn next_seq_sql() -> &'static str {
 ///
 /// Whether a `done` row should be re-armed at all is the caller's decision: the
 /// observed signature must differ from the committed one (SPEC-0007 §5.2).
+///
+/// Returns the jobs that had ended and wait again.
 pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> {
     let seq = next_seq_sql();
-    let mut ids = Vec::with_capacity(jobs.len());
+    let mut rearmed = Vec::new();
     for job in jobs {
         let lane = job.lane.as_str();
         let generation = job.generation.0;
@@ -62,15 +64,12 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
             .optional()
             .map_err(sqlite_to_store_error)?;
         match existing {
-            Some((id, state, _, _))
+            Some((_, state, _, _))
                 if state == JobState::Pending.as_str()
                     && matches!(
                         job.trigger,
                         JobTrigger::OcrBackfill | JobTrigger::ExtractorUpgrade
-                    ) =>
-            {
-                ids.push(JobId(id));
-            }
+                    ) => {}
             Some((id, state, trigger, priority)) if state == JobState::Pending.as_str() => {
                 // Escalate the trigger and keep the strongest band.
                 let existing_trigger = JobTrigger::parse(&trigger).unwrap_or(job.trigger);
@@ -91,7 +90,6 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
                     params![escalated.as_str(), priority, id],
                 )
                 .map_err(sqlite_to_store_error)?;
-                ids.push(JobId(id));
             }
             Some((id, _, _, _)) => {
                 // A terminal row is re-armed in place: never a second row for one
@@ -112,7 +110,7 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
                     ],
                 )
                 .map_err(sqlite_to_store_error)?;
-                ids.push(JobId(id));
+                rearmed.push(JobId(id));
             }
             None => {
                 conn.execute(
@@ -134,11 +132,10 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
                     ],
                 )
                 .map_err(sqlite_to_store_error)?;
-                ids.push(JobId(conn.last_insert_rowid()));
             }
         }
     }
-    Ok(ids)
+    Ok(rearmed)
 }
 
 /// Record one job's terminal outcome (SPEC-0007-R10).
@@ -527,52 +524,70 @@ pub(crate) fn ready_semantic_companions(
     Ok(rows)
 }
 
-/// Per-lane job counts (SPEC-0007-R14).
+/// Jobs per lane and state. An index holds every column that this and the next
+/// three read, so they touch no job row (SPEC-0006-R64).
+pub(crate) const COUNTS_SQL: &str = "SELECT lane, state, COUNT(*) FROM jobs GROUP BY lane, state";
+/// The same without the finished jobs, which are most of a settled index.
+pub(crate) const BACKLOG_SQL: &str = "SELECT lane, state, COUNT(*) FROM jobs
+     WHERE lane IN ('fast', 'semantic', 'visual') AND state IN ('pending', 'failed')
+     GROUP BY lane, state";
+/// Pending jobs per lane that wait for a retry later than `?1`.
+pub(crate) const BACKOFF_SQL: &str = "SELECT lane, COUNT(*) FROM jobs
+     WHERE state = 'pending' AND not_before IS NOT NULL AND not_before > ?1 GROUP BY lane";
+/// The oldest pending enqueue instant.
+pub(crate) const QUEUED_SINCE_SQL: &str = "SELECT MIN(enqueued_at) FROM jobs
+     WHERE lane IN ('fast', 'semantic', 'visual') AND state = 'pending'";
+
+/// Every job of each lane, by state (SPEC-0007-R14).
 pub(crate) fn counts(conn: &Connection) -> Result<[JobCounts; 3]> {
+    counted(conn, COUNTS_SQL)
+}
+
+/// What each lane still has to do or could not do (SPEC-0007-R14).
+pub(crate) fn backlog(conn: &Connection) -> Result<[JobBacklog; 3]> {
+    Ok(counted(conn, BACKLOG_SQL)?.map(|counts| JobBacklog {
+        pending: counts.pending,
+        in_backoff: counts.in_backoff,
+        failed: counts.failed,
+    }))
+}
+
+fn counted(conn: &Connection, sql: &str) -> Result<[JobCounts; 3]> {
+    const CORRUPT: StoreError = StoreError::Corrupt {
+        component: StoreComponent::Database,
+    };
     let mut result = [JobCounts::default(); 3];
-    let now = crate::schema::now_ms();
-    let mut statement = conn
-        .prepare(
-            "SELECT lane, state, COUNT(*),
-                    SUM(CASE WHEN state = 'pending' AND not_before IS NOT NULL
-                                  AND not_before > ?1 THEN 1 ELSE 0 END)
-             FROM jobs GROUP BY lane, state",
-        )
-        .map_err(sqlite_to_store_error)?;
-    let rows = statement
-        .query_map(params![now], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
+    let states: Vec<(String, String, i64)> = conn
+        .prepare_cached(sql)
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect()
         })
-        .map_err(sqlite_to_store_error)?
-        .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)?;
-    for (lane, state, count, in_backoff) in rows {
-        let Some(lane) = Lane::parse(&lane) else {
-            return Err(StoreError::Corrupt {
-                component: StoreComponent::Database,
-            });
-        };
-        let slot = &mut result[lane_index(lane)];
+    for (lane, state, count) in states {
+        let slot = &mut result[lane_index(Lane::parse(&lane).ok_or(CORRUPT)?)];
         let count = u64::try_from(count).unwrap_or(0);
-        match JobState::parse(&state) {
-            Some(JobState::Pending) => {
-                slot.pending = count;
-                slot.in_backoff = u64::try_from(in_backoff).unwrap_or(0);
-            }
-            Some(JobState::Done) => slot.done = count,
-            Some(JobState::Skipped) => slot.skipped = count,
-            Some(JobState::Failed) => slot.failed = count,
-            None => {
-                return Err(StoreError::Corrupt {
-                    component: StoreComponent::Database,
-                });
-            }
+        match JobState::parse(&state).ok_or(CORRUPT)? {
+            JobState::Pending => slot.pending = count,
+            JobState::Done => slot.done = count,
+            JobState::Skipped => slot.skipped = count,
+            JobState::Failed => slot.failed = count,
         }
+    }
+    let waiting: Vec<(String, i64)> = conn
+        .prepare_cached(BACKOFF_SQL)
+        .and_then(|mut statement| {
+            statement
+                .query_map([crate::schema::now_ms()], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect()
+        })
+        .map_err(sqlite_to_store_error)?;
+    for (lane, count) in waiting {
+        let slot = &mut result[lane_index(Lane::parse(&lane).ok_or(CORRUPT)?)];
+        slot.in_backoff = u64::try_from(count).unwrap_or(0);
     }
     Ok(result)
 }
@@ -588,12 +603,9 @@ pub(crate) fn lane_index(lane: Lane) -> usize {
 
 /// The oldest pending enqueue instant, when any job waits (SPEC-0007-R14).
 pub(crate) fn queued_since(conn: &Connection) -> Result<Option<i64>> {
-    conn.query_row(
-        "SELECT MIN(enqueued_at) FROM jobs WHERE state = 'pending'",
-        [],
-        |row| row.get::<_, Option<i64>>(0),
-    )
-    .map_err(sqlite_to_store_error)
+    conn.prepare_cached(QUEUED_SINCE_SQL)
+        .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
+        .map_err(sqlite_to_store_error)
 }
 
 /// Every row of one key, for tests and status checks.

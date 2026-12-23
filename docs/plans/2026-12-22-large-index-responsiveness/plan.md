@@ -1,25 +1,26 @@
 # Keep Seeky responsive on multi-million-passage indexes
 
-- **Status:** in progress
-- **Owner:** unassigned
+- **Status:** done
+- **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer, 2026-12-22 (approved in session; Waves 1 and 2 to implement now)
 - **Updated:** 2026-12-23
-- **Branch:** plan/2026-12-22-large-index-responsiveness
-- **Records:** ADR-0096 (new: integrity checks off the open path; supersedes part of ADR-0095 decision 3), ADR-0097 (new: per-file coverage rows and large-index budgets), SPEC-0006 R19 and R60, SPEC-0007 R14, SPEC-0008 R6 and R33, SPEC-0013 R19, SPEC-0014 R35 (amendments)
+- **Branch:** plan/2026-12-22-large-index-wave-3
+- **Records:** ADR-0096 (new: integrity checks off the open path; supersedes part of ADR-0095 decision 3), ADR-0097 (new: per-file coverage rows and large-index budgets), SPEC-0006 R19, R60 and R63 to R65, SPEC-0007 R14, SPEC-0008 R6 and R33, SPEC-0013 R19, SPEC-0014 R32, R35, R36 and R101, SPEC-0017 R10 (amendments)
 
 ## Current state
 
-- **Next:** Wave 3 (schema v15, exact coverage without a scan), then Wave 4.
-  Waves 1 and 2 land with pull request 222 and ship in 0.7.7. Wave 3 starts
-  with ADR-0097 on a new branch from main.
+- **Next:** none. All steps are done; the branch lands by pull request.
 - **Work in progress:** none
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
-- **Notes for the next agent:** the figures under **Measurements** came
-  from throwaway scripts; the committed baseline is
-  [this report](../../benchmarks/results/2026-12-23-large-index-baseline/report.md),
-  its section 5 gives the commands that repeat it, and the figures after Waves 1
-  and 2 are in
-  [this one](../../benchmarks/results/2026-12-23-large-index-waves-1-2/report.md).
+- **Verify before continuing:** `cargo test -p seeky-store --lib status_rows`
+- **Notes for the next agent:** what waits for a person is the manual check in
+  [`../maintainer-queue.md`](../maintainer-queue.md). The reports are the
+  [baseline](../../benchmarks/results/2026-12-23-large-index-baseline/report.md),
+  the one after
+  [Waves 1 and 2](../../benchmarks/results/2026-12-23-large-index-waves-1-2/report.md),
+  and the one after
+  [Wave 3](../../benchmarks/results/2026-12-23-large-index-wave-3/report.md), whose
+  section 6 gives the commands. The figures under **Measurements** came from
+  throwaway scripts.
 
 ## Context and goal
 
@@ -103,8 +104,9 @@ F competes with the lanes, but its share is unmeasured (S4.2).
   state, the settings commands that walk roots, and a committed large-index
   gate.
 - Not in scope: embedding and extraction throughput (measured in S4.2, own
-  plan if needed); vector search latency at this scale
-  (`2026-12-05-sota-vector-and-storage-engine`); a different storage engine.
+  plan if needed; the exception is the one query of D10); vector search latency
+  at this scale (`2026-12-05-sota-vector-and-storage-engine`); a different
+  storage engine.
 
 ## Approach and rejected alternatives
 
@@ -220,12 +222,13 @@ a clean stop and a kill; every existing corruption test still passes.
 
 ### Wave 3 — Status is read, not computed
 
-- [ ] S3.1 ADR-0097 with the new budgets, and the SPEC-0007 R14, SPEC-0013 R19, and SPEC-0014 R35 amendments, accepted
-- [ ] S3.2 Schema v15: `file_semantic`, created empty, with the upgrade and idempotence tests
-- [ ] S3.3 The writer keeps the rows in every transaction that changes passages, vectors, semantic jobs, or generations
-- [ ] S3.4 A paced background backfill for existing stores; coverage reports "counting" until it ends
-- [ ] S3.5 `coverage`, `root_coverage`, `counts`, and `diagnostics_tick` read the rows and the writer's counters; the `commit_seq` caches and their mutexes go
-- [ ] S3.6 The UI shows "counting" in place of a missing percentage, en and pt
+- [x] S3.0 The harness writes partial, skipped, and OCR files, and times the reads while a writer commits (D8)
+- [x] S3.1 ADR-0097 with the new budget, and the SPEC-0006, SPEC-0007 R14, SPEC-0013 R19, SPEC-0014 R32, R36 and R101, and SPEC-0017 R10 amendments, accepted
+- [x] S3.2 Schema v15: `file_semantic`, created empty, with the upgrade and idempotence tests
+- [x] S3.3 The writer keeps the rows in every transaction that changes passages, vectors, semantic jobs, or generations
+- [x] S3.4 A paced background backfill for existing stores; coverage reports "counting" until it ends
+- [x] S3.5 `coverage`, `root_coverage`, `counts`, and `diagnostics_tick` read the rows and the writer's counters; the `commit_seq` caches and their mutexes go
+- [x] S3.6 The UI shows "counting" in place of a missing percentage, en and pt
 
 **Acceptance:** proposed budgets at 4.6M passages on the reference machine:
 status and coverage read p95 ≤ 50 ms while indexing; indexing throughput not
@@ -238,9 +241,9 @@ sizes, hardware-free, runs in CI); `v14_store_upgrades_without_blocking_open`;
 
 ### Wave 4 — Prove it at scale
 
-- [ ] S4.1 Rerun the S1.1 harness and commit the before and after report
-- [ ] S4.2 Trace lane throughput with a large backlog and state what limits it; write a separate plan if it is not the status reads
-- [ ] S4.3 Queue the manual check on a large real index, both themes, en and pt
+- [x] S4.1 Rerun the S1.1 harness and commit the before and after report
+- [x] S4.2 Trace lane throughput with a large backlog and state what limits it; write a separate plan if it is not the status reads
+- [x] S4.3 Queue the manual check on a large real index, both themes, en and pt
 
 **Acceptance:** the report shows every budget as met or missed.
 **Tests:** none new; S1.1 and the CI step counter are the gate.
@@ -268,7 +271,7 @@ are enqueued or removed.
 
 | Risk | Shows as | Mitigation and rollback |
 |---|---|---|
-| `file_semantic` drifts from the truth | Wrong percentage | Property test and rebuild on demand; derived data, safe to drop |
+| `file_semantic` drifts from the truth | Wrong percentage | Property test; a new row version counts everything again; derived data, safe to drop |
 | A search reads a bad page before the check ends | Typed `Corrupt` error | Lanes paused; Q1's fallback keeps the page check synchronous |
 | Extra write per file slows indexing | Wave 3 throughput gate | One row per file, not per passage; revert Wave 3 alone |
 | Background checks compete with search | Search latency | Table by table, low priority, yields to queries |
@@ -369,6 +372,80 @@ failure screen. Today the user removes the index by hand.
   the reconcile that follows, and the next one finds the changes; a class switched
   while its folder is away is swept only if Seeky stays open until the check ends.
 
+### D8 — How Wave 3 differs from its outline (2026-12-23)
+
+Reading the code for Wave 3 changed four points. The delegated review of
+ADR-0097 covers them.
+
+- **The row also holds why a file is partial or was skipped.** `coverage` reports
+  both breakdowns, and building them at read time takes a lookup in several tables
+  for each such file. Two nullable columns are added to the approved table.
+- **A second small table, `root_semantic`, holds the sum per folder.** Summing the
+  rows of 160,000 files at each read costs 32 ms on a fast machine, and the whole
+  status read 48 ms with nothing else running, which leaves no room under R7.
+- **S3.6 lands before S3.5.** The interface takes a total of zero for a folder
+  with nothing to embed, so it must know "counting" before the engine sends it.
+- **The clean-stop stamp of 0.7.7 must count.** The stamp was only accepted for the
+  newest schema, so each schema step made the first start after an update look like
+  a start after a kill, with its page check. Found by the delegated review.
+- **The rows carry a version.** The risk table promises a rebuild on demand; a
+  version in `store_meta` gives it without a new command. Found by the review.
+- **Every OCR commit counts the whole store in the writer** (three `COUNT(*)`).
+  It gets exact differences, as file commits have.
+- **A store at v14 is not checked in front of the window.** ADR-0096 checks the
+  pages before any migration, and an updater often ends Seeky without a clean
+  stop, so the upgrade itself would show the wait that Wave 2 removed. The writer
+  migrates such a store right after the background check instead.
+- **The harness of S1.1 had no partial, skipped, or OCR file**, so it made the
+  breakdowns look free. S3.0 adds them, in the shares of a real index of 24,000
+  files, and measures 0.7.7 again.
+
+### D9 — What the review of the finished Wave 3 changed (2026-12-23)
+
+A separate session read the whole change and found one regression, one way to
+store a wrong total, one silent failure, and three weak tests.
+
+- **A store at v14 without a model failed every status read**, because the
+  coverage per folder looked in a table that such a store does not have.
+- **A batch whose transaction SQLite gives up now fails as a whole.** It used to
+  go on with the next command. Before Wave 3 the totals were counted again at
+  each start; now that they are stored, the error would have stayed.
+- **Damage that the count meets leaves the marker of ADR-0096**, also in the step
+  that the open runs, so the next open checks every page and reports it. ADR-0097
+  decision 6 tries every failed step again after 30 s; for damage, ADR-0096
+  decision 5 governs, because trying again cannot help. R64 and R65 say both.
+- **A page that the disk cannot return is damage as well** (third round). The
+  counting steps took only wrong content for damage, so a bad sector would have
+  meant "counting" for the whole session and no check at the next open.
+- **A status read counts the backlog only.** Counting the finished jobs too was
+  11 of its 16 ms on the large store, and nothing but the summary of once a
+  minute uses them.
+
+### D10 — What limits the semantic lane at this size (S4.2, 2026-12-23)
+
+- **One query did.** Once per batch, the lane asks which passages of its first
+  file already have a vector. SQLite answered from the vectors of the whole
+  index, not from the file: 1.4 s on the large store, 12 s with a cold cache. The
+  other reads that prepare a batch take about 1 ms or less each. It has been so
+  since 0.7.1. This fits the 0.6 and 2.8 files per second of the report,
+  but nothing was measured on that computer.
+- **With a model that answers at once**, the lane of the real engine embeds 161
+  and 366 passages per second with the old query, and 3,766 and 4,308 with the
+  new one (`large_open <dir> --embed`, runs in turn). Whether this query or the
+  model takes longer on a user's computer was not measured.
+- **Fixed here, without the separate plan that S4.2 names.** The cause is clear
+  and the remedy is one query with the same result, which §4.1 of `AGENTS.md`
+  calls a direct fix. It has its own commit and test, so it can be reverted
+  alone.
+
+### D11 — The writer's rate is compared with runs made in turn (S4.1, 2026-12-23)
+
+The acceptance of Wave 3 compares the rate with the baseline, 47.0 ± 2.5 files
+per second. Hours later neither version reached it: 0.7.7 committed 26 to 36 and
+this branch 26 to 38. The computer had changed, not the code, so the gate is the
+comparison of the two versions run in turn, which is a tie. The report gives both
+readings.
+
 ## Log
 
 - 2026-12-22 — llm:claude-opus-5-6 — diagnosis measured on a synthetic 4.59M-passage store; plan written as draft.
@@ -387,3 +464,17 @@ failure screen. Today the user removes the index by hand.
 - 2026-12-23 — llm:claude-opus-5-6 — Second delegated review (8f3223bc): ADR-0096, SPEC-0014, SPEC-0008 and SPEC-0001 accepted; F1 to F3 against SPEC-0006 and SPEC-0007 fixed (D6).
 - 2026-12-23 — llm:claude-opus-5-6 — Report after Waves 1 and 2: Engine::open 48 to 56 ms on the 4.59M-passage store, clean and after a kill; R5 holds there. The status read stays at about 4 s until Wave 3.
 - 2026-12-23 — llm:claude-opus-5-6 — Third delegated review (28008c87): no blocking finding; its remarks on a stop with a queued reconcile, segment merges, and the generation lock are fixed. S2.1 accepted (D7). Handed off after Wave 2.
+- 2026-12-23 — llm:claude-opus-5-6 — Wave 3 claimed on plan/2026-12-22-large-index-wave-3, at the maintainer's request; S3.0 added and the outline refined (D8).
+- 2026-12-23 — llm:claude-opus-5-6 — S3.0 done. 0.7.7 while the writer indexes: a status read takes 9.2 s at the median and 10.2 s at p95; the writer alone commits 47.0 ± 2.5 files per second.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.1 done: ADR-0097 and the amendments accepted by a delegated reviewer. Its three blocking findings (the rule for a batch of embeddings, totals after an open that collects, a failed upgrade at open) and its remarks are applied.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.2 done: schema v15 with empty status rows. The step runs again safely, and a failed one leaves v14.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.3 done: the writer keeps the rows, the sums, and the totals. The property test runs random commands, reopens, and partial counts; it fails for each of a set of deliberate mistakes in the bookkeeping.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.4 done: the open upgrades to v15 and counts for one step of 20 ms; the writer counts the rest between commands, and only after the page check. A failed upgrade or step fails neither the open nor a command.
+- 2026-12-23 — llm:claude-opus-5-6 — Writer microbenchmark (a 35-passage file and one vector, two commits, median of 5): 1.30 ms without the rows, 1.79 ms with them, 1.61 ms after the writer's statement cache grew from 16 to 128. The gate of Wave 3 is the large store, measured in S4.1.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.6 done: `counting` in both coverage payloads; a folder that is being counted says so and shows no number, and the interface reads the status every 2 s until the count ends.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.5 done: coverage, coverage per folder, and the counts come from the rows and totals; job counts come from the indexes alone; the two caches by commit sequence and their locks are gone. The old full count now lives in the tests as the reference. Two older store tests that seed rows by hand count again first, since they had become vacuous.
+- 2026-12-23 — llm:claude-opus-5-6 — Independent review of Wave 3: six findings, all fixed with a test that fails without the fix (D9); the status read no longer counts finished jobs.
+- 2026-12-23 — llm:claude-opus-5-6 — S4.2 done: the semantic lane was limited by one query that read every vector of the index for each file; it starts from the file now (D10).
+- 2026-12-23 — llm:claude-opus-5-6 — S4.1 done: R7 met in three runs (p95 31.7, 49.3, and 29.4 ms while writing, against 7.4 to 11.2 s), R5 met (453 ms at the first start with a 0.7.7 index), the writer's rate a tie.
+- 2026-12-23 — llm:claude-opus-5-6 — Third round of the review: the amended R64 and R65 and the query of D10 are accepted. A page that the disk cannot return counts as damage in the counting steps too, and D10, the report, and the changelog claim only what was measured.
+- 2026-12-23 — llm:claude-opus-5-6 — S4.3 done: the manual check in the maintainer queue covers the counting state with an index from 0.7.7. All waves are done; the check in the native window waits for the maintainer.

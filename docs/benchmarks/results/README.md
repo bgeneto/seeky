@@ -40,5 +40,7 @@ The baseline for a very large index (4.59M passages) is in
 opening, status, and coverage reads on a synthetic store, before the plan
 `2026-12-22-large-index-responsiveness`. The same measurements after Waves 1 and
 2 of that plan are in
-[`2026-12-23-large-index-waves-1-2/`](2026-12-23-large-index-waves-1-2/report.md).
-Both are latency records, not retrieval-quality gates.
+[`2026-12-23-large-index-waves-1-2/`](2026-12-23-large-index-waves-1-2/report.md),
+and the status and the semantic lane after Wave 3 in
+[`2026-12-23-large-index-wave-3/`](2026-12-23-large-index-wave-3/report.md).
+All three are latency records, not retrieval-quality gates.

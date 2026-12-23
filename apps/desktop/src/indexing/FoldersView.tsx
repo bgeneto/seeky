@@ -71,6 +71,7 @@ function CoverageBlock({
   if (coverage.state === "unknown") return null;
 
   const counts =
+    coverage.state !== "counting" &&
     coverage.state !== "not_ready" &&
     coverage.state !== "not_indexed" &&
     coverage.total !== null &&

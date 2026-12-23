@@ -368,7 +368,6 @@ struct Inner {
     code_indexing: Arc<AtomicBool>,
     /// Live `index.image_ocr` flag (ADR-0078). Kept in sync with reconcile.
     image_ocr: Arc<AtomicBool>,
-    committed_status: Mutex<Option<CommittedStatus>>,
     reconcile: Arc<super::ReconcileCoordinator>,
     /// The idle embedding-cache sweep's cadence (SPEC-0007-R51).
     cache_sweep: Mutex<CacheSweepState>,
@@ -379,8 +378,8 @@ struct Inner {
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
-/// Coverage scans the current thread ran, so a test can prove that a path does
-/// not pay for one.
+/// Coverage reads of the current thread, so a test can prove that a path does
+/// not depend on them.
 #[cfg(test)]
 pub(crate) mod coverage_reads {
     use std::cell::Cell;
@@ -398,45 +397,26 @@ pub(crate) mod coverage_reads {
     }
 }
 
-#[derive(Clone, Default)]
-struct CommittedStatus {
-    commit: seeky_core::ChangeSeq,
-    counts: [seeky_core::JobCounts; 3],
+/// What the store says about one commit.
+#[derive(Default)]
+struct StoredStatus {
+    backlog: [seeky_core::JobBacklog; 3],
     queued_since: Option<i64>,
     coverage: Vec<seeky_core::ChannelCoverage>,
 }
 
 impl Inner {
-    fn committed_status(&self) -> seeky_store::Result<CommittedStatus> {
-        let mut cached = self
-            .committed_status
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(status) = cached.as_ref()
-            && status.commit == self.store.commit_seq()
-            // A wall-clock change can move a pending job into or out of backoff.
-            && status.counts.iter().all(|counts| counts.pending == 0)
-        {
-            return Ok(status.clone());
-        }
+    /// Read in one snapshot and not cached: the store keeps these numbers, and
+    /// the read costs milliseconds at any index size (ADR-0097).
+    fn stored_status(&self) -> seeky_store::Result<StoredStatus> {
         let snapshot = self.store.read()?;
-        let commit = snapshot.commit_seq();
-        let coverage = match cached.as_ref() {
-            Some(status) if status.commit == commit => status.coverage.clone(),
-            _ => {
-                #[cfg(test)]
-                coverage_reads::note();
-                snapshot.coverage()?
-            }
-        };
-        let status = CommittedStatus {
-            commit,
-            counts: snapshot.job_counts()?,
+        #[cfg(test)]
+        coverage_reads::note();
+        Ok(StoredStatus {
+            backlog: snapshot.job_backlog()?,
             queued_since: snapshot.queued_since_ms()?,
-            coverage,
-        };
-        *cached = Some(status.clone());
-        Ok(status)
+            coverage: snapshot.coverage()?,
+        })
     }
 }
 
@@ -488,7 +468,6 @@ impl Scheduler {
             diagnostics: Mutex::new(LaneDiagnostics::default()),
             code_indexing,
             image_ocr,
-            committed_status: Mutex::new(None),
             reconcile,
             cache_sweep: Mutex::new(CacheSweepState::default()),
             vacuum: Mutex::new(VacuumState::default()),
@@ -1119,16 +1098,15 @@ impl Scheduler {
     /// It reads the committed job rows and counters only: no user file, no
     /// extractor, and no index backend.
     pub fn status(&self) -> IndexStatus {
-        let CommittedStatus {
-            counts,
+        let StoredStatus {
+            backlog,
             queued_since,
             coverage,
-            ..
-        } = self.inner.committed_status().unwrap_or_default();
+        } = self.inner.stored_status().unwrap_or_default();
         let reconcile = self.inner.reconcile.state();
         IndexStatus {
             governor: self.inner.governor.status(),
-            lanes: self.lanes_from(&counts, &reconcile),
+            lanes: self.lanes_from(&backlog, &reconcile),
             coverage,
             cache: self.inner.metrics.counters(),
             reconcile,
@@ -1136,22 +1114,21 @@ impl Scheduler {
         }
     }
 
-    /// The lanes of [`Self::status`] without the coverage scan, for callers
-    /// that only need backlog and activity. Its cost follows the job rows,
-    /// never the passages, and it does not wait for a scan in progress.
+    /// The lanes of [`Self::status`] without the coverage, for callers that only
+    /// need backlog and activity.
     pub(crate) fn lanes(&self) -> [LaneStatus; 3] {
-        let counts = self
+        let backlog = self
             .inner
             .store
             .read()
-            .and_then(|snapshot| snapshot.job_counts())
+            .and_then(|snapshot| snapshot.job_backlog())
             .unwrap_or_default();
-        self.lanes_from(&counts, &self.inner.reconcile.state())
+        self.lanes_from(&backlog, &self.inner.reconcile.state())
     }
 
     fn lanes_from(
         &self,
-        counts: &[seeky_core::JobCounts; 3],
+        backlog: &[seeky_core::JobBacklog; 3],
         reconcile: &seeky_core::ReconcileState,
     ) -> [LaneStatus; 3] {
         let mut in_flight = [0_u64; 3];
@@ -1173,9 +1150,9 @@ impl Scheduler {
             })
             .unwrap_or(([0.0; 3], [None; 3]));
         let ready = |index: usize| {
-            counts[index]
+            backlog[index]
                 .pending
-                .saturating_sub(counts[index].in_backoff)
+                .saturating_sub(backlog[index].in_backoff)
         };
         let mut lanes = [
             LaneStatus::idle(Lane::Fast),
@@ -1185,9 +1162,9 @@ impl Scheduler {
         for (index, lane) in Lane::ALL.into_iter().enumerate() {
             lanes[index] = LaneStatus {
                 lane,
-                pending: counts[index].pending,
+                pending: backlog[index].pending,
                 in_flight: in_flight[index],
-                failed: counts[index].failed,
+                failed: backlog[index].failed,
                 throughput_per_s: throughput[index],
                 eta_s: None,
                 paused: None,
@@ -2887,13 +2864,13 @@ fn backoff_ms(config: SchedulerConfig, job: &seeky_core::IndexJob, attempts: u32
 }
 
 fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
-    let counts = inner
+    let backlog = inner
         .store
         .read()
         .ok()
-        .and_then(|snapshot| snapshot.job_counts().ok());
-    let idle = counts.is_none_or(|counts| {
-        let slot = &counts[lane_slot(lane)];
+        .and_then(|snapshot| snapshot.job_backlog().ok());
+    let idle = backlog.is_none_or(|backlog| {
+        let slot = &backlog[lane_slot(lane)];
         slot.pending == 0 && slot.in_backoff == 0
     }) && inner
         .in_flight
@@ -2993,30 +2970,32 @@ fn diagnostics_tick(inner: &Arc<Inner>) {
         return;
     }
     // R10: what the lanes did over the last interval.
-    if let Ok(status) = inner.committed_status() {
+    let stored = inner
+        .store
+        .read()
+        .and_then(|snapshot| Ok((snapshot.job_counts()?, snapshot.coverage()?)));
+    if let Ok((counts, coverage)) = stored {
         let mut in_flight = [0_u64; 3];
         if let Ok(ids) = inner.in_flight.lock() {
             for lane in ids.values() {
                 in_flight[lane_slot(*lane)] += 1;
             }
         }
-        let (passages_embedded, passages_total) = status
-            .coverage
+        let coverage = coverage
             .iter()
             .filter(|coverage| coverage.active && coverage.channel == seeky_core::ChannelId::text())
-            .fold((0, 0), |(embedded, total), coverage| {
-                (
+            .try_fold((0, 0), |(embedded, total), coverage| {
+                (!coverage.counting).then_some((
                     embedded + coverage.passages_embedded,
                     total + coverage.passages_total,
-                )
+                ))
             });
         let governor = inner.governor.status();
         let input = crate::diagnostics::SummaryInput {
             now_ms,
-            counts: &status.counts,
+            counts: &counts,
             in_flight,
-            passages_embedded,
-            passages_total,
+            coverage,
             mode: governor.mode.as_str(),
             power: format!("{:?}", governor.power),
             rss_bytes: inner.memory.used_bytes(),
@@ -3365,6 +3344,18 @@ mod tests {
                 StoreConfig::new(data.clone()),
                 Arc::new(VolumeDiskSpace::new(data)),
             )?;
+            Self::over(dir, store, config, replies, default, gate, commit_file)
+        }
+
+        fn over(
+            dir: TestDir,
+            store: Store,
+            config: SchedulerConfig,
+            replies: Vec<Reply>,
+            default: Reply,
+            gate: Option<Arc<Gate>>,
+            commit_file: bool,
+        ) -> Result<Self, Box<dyn std::error::Error>> {
             let corpus = dir.join("corpus");
             std::fs::create_dir_all(&corpus)?;
             store
@@ -3486,6 +3477,128 @@ mod tests {
             std::thread::yield_now();
         }
         condition()
+    }
+
+    // SPEC-0007-R14, SPEC-0006-R65: the engine passes `counting` on, never a
+    // part, and shows the counts of the commit that completes them although a
+    // counting step does not advance the commit sequence.
+    #[test]
+    fn status_reports_counting_until_the_rows_are_complete()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const FILES: u64 = 30;
+        const HOUR: Duration = Duration::from_secs(3_600);
+        let dir = TestDir::new("status-counting")?;
+        let data = dir.join("data");
+        // One file is counted before each command and none in between.
+        let hooks = seeky_store::TestHooks {
+            counting: seeky_store::CountingPace {
+                files: 1,
+                time: HOUR,
+                pause: HOUR,
+                at_least_every: Duration::ZERO,
+                retry: HOUR,
+            },
+            ..seeky_store::TestHooks::default()
+        };
+        let store = Store::open_with(
+            StoreConfig::new(data.clone()),
+            Arc::new(VolumeDiskSpace::new(data)),
+            hooks,
+        )?;
+        let harness = Harness::over(
+            dir,
+            store,
+            retry_config(1),
+            Vec::new(),
+            Reply::Done,
+            None,
+            false,
+        )?;
+        let writer = harness.store.writer();
+        for index in 0..FILES {
+            let file = FileRecord {
+                root_id: harness.root.clone(),
+                path: harness._dir.join("corpus").join(format!("{index}.txt")),
+                title: "file".into(),
+                ext: "txt".into(),
+                size: 4,
+                modified: 1,
+                modified_ns: 1,
+                file_key: None,
+                doc_context: None,
+                lossy_replacements: 0,
+                extract_recipe: None,
+                content: "text".into(),
+                language: None,
+            };
+            let passage = seeky_store::PassageRecord {
+                ordinal: 0,
+                text: "text".into(),
+                page: None,
+                start: 0,
+                end: 4,
+                token_len: None,
+                locator: None,
+                heading_path: None,
+            };
+            writer
+                .submit(WriteCommand::CommitFile {
+                    file,
+                    passages: vec![passage],
+                    jobs_done: Vec::new(),
+                })?
+                .wait()?;
+        }
+        let defaults = seeky_store::BackendDefaults::default();
+        let recipe = |tokenizer_revision: &str| seeky_core::GenerationRecipe {
+            format: seeky_core::GenerationRecipe::FORMAT,
+            channel: seeky_core::ChannelId::text(),
+            space: Some(seeky_core::SpaceRecipe {
+                space_id: "test-space".into(),
+                model_id: "test-model".into(),
+                revision: "rev-1".into(),
+                dimension: 4,
+                tokenizer_revision: tokenizer_revision.into(),
+                input_recipe_version: seeky_store::TEXT_INPUT_RECIPE_VERSION,
+                parity_group: "cpu".into(),
+                image_preprocessing: None,
+            }),
+            chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.into()),
+            lexical: Some(defaults.lexical.clone()),
+            filename: Some(defaults.filename.clone()),
+            vectors: vec![seeky_core::VectorChoice {
+                modality: seeky_core::Modality::Text,
+                backend: defaults.vector.clone(),
+                encoding: "f32le".into(),
+                metric: seeky_core::Metric::Dot,
+            }],
+        };
+        harness.store.ensure_text_generation(recipe("tok-1"))?;
+        writer
+            .submit(WriteCommand::BeginGeneration(recipe("tok-2")))?
+            .wait()?;
+
+        let status = harness.scheduler.status();
+        let [active, building] = status.coverage.as_slice() else {
+            return Err(format!("two generations: {:?}", status.coverage).into());
+        };
+        assert!(active.active);
+        assert!(building.counting);
+        assert_eq!((building.files_total, building.passages_total), (0, 0));
+
+        for _ in 0..=2 * FILES {
+            let setting = ("k".to_string(), "v".to_string());
+            writer
+                .submit(WriteCommand::Settings(vec![setting]))?
+                .wait()?;
+        }
+        for coverage in harness.scheduler.status().coverage {
+            assert!(!coverage.counting);
+            assert_eq!(coverage.files_total, FILES);
+            assert_eq!(coverage.passages_total, FILES);
+        }
+        harness.finish();
+        Ok(())
     }
 
     fn retry_config(max_attempts: u32) -> SchedulerConfig {

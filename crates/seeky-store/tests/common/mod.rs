@@ -332,6 +332,18 @@ pub fn raw(test_dir: &TestDir) -> rusqlite::Connection {
 }
 
 /// The text channel recipe with an embedding space of `dimension`.
+/// Count the status rows anew, for a test that wrote files, vectors, or jobs
+/// without the writer (SPEC-0006-R64).
+#[allow(dead_code)]
+pub fn recount(test_dir: &TestDir, store: Store) -> Result<Store, Box<dyn std::error::Error>> {
+    store.shutdown()?;
+    raw(test_dir).execute(
+        "DELETE FROM store_meta WHERE key = 'status_rows_version'",
+        [],
+    )?;
+    Ok(open(test_dir)?)
+}
+
 pub fn semantic_recipe(dimension: u32) -> seeky_core::GenerationRecipe {
     use seeky_core::{
         BackendChoice, ChannelId, GenerationRecipe, Metric, Modality, SpaceRecipe, VectorChoice,

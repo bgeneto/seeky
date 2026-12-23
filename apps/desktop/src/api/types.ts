@@ -424,6 +424,8 @@ export type ChannelCoverage = {
   channel: string;
   generation: number;
   active: boolean;
+  /** The store is still counting the files; every count is zero. */
+  counting?: boolean;
   files_total: number;
   files_complete: number;
   files_partial: number;
@@ -459,6 +461,8 @@ export type RootCoverage = {
   passages_total: number;
   passages_embedded: number;
   coverage: number;
+  /** The store is still counting the files; every number here is zero. */
+  counting?: boolean;
 };
 
 /** The `get_index_status` payload (SPEC-0014 §4.8.1). */
