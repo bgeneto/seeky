@@ -476,10 +476,13 @@ fn filename_substring_mode_keeps_the_as_built_order() -> Result<(), Box<dyn std:
     let store = common::open(&dir)?;
     store.ensure_text_generation(common::semantic_recipe(4))?;
     let root = common::add_root(&store, dir.path())?;
+    // The matcher also reads the full path, and the name of the temporary
+    // directory ends in six random letters and digits: a shorter number can be
+    // part of it, and then every file matches.
     for (rel, title, modified) in [
-        ("a.txt", "relatorio manutencao 31", 1_700_000_001_i64),
+        ("a.txt", "relatorio manutencao 2026031", 1_700_000_001_i64),
         ("b.txt", "outro relatorio", 1_700_000_002_i64),
-        ("c.txt", "cópia 131", 1_700_000_003_i64),
+        ("c.txt", "cópia 12026031", 1_700_000_003_i64),
         ("d.txt", "PRESTAÇÃO", 1_700_000_004_i64),
     ] {
         let mut file = common::file_record(&root, &dir.join(rel), title, "body");
@@ -499,11 +502,11 @@ fn filename_substring_mode_keeps_the_as_built_order() -> Result<(), Box<dyn std:
     let snapshot = store.read()?;
     let filename = snapshot.filename()?.expect("filename backend");
 
-    // Newer partial/substring match (`cópia 131` matches `31`) ranks ahead of
-    // older full-coverage match (`relatorio manutencao 31`), preserving the
-    // as-built `modified DESC, title, id` order.
+    // Newer partial/substring match (`cópia 12026031` matches `2026031`) ranks
+    // ahead of older full-coverage match (`relatorio manutencao 2026031`),
+    // preserving the as-built `modified DESC, title, id` order.
     let hits = filename.search(
-        &FilenameQuery::substring("relatorio manutencao 31"),
+        &FilenameQuery::substring("relatorio manutencao 2026031"),
         UnitFilter::All,
         10,
     )?;
@@ -522,7 +525,11 @@ fn filename_substring_mode_keeps_the_as_built_order() -> Result<(), Box<dyn std:
         .collect();
     assert_eq!(
         titles,
-        vec!["cópia 131", "outro relatorio", "relatorio manutencao 31"]
+        vec![
+            "cópia 12026031",
+            "outro relatorio",
+            "relatorio manutencao 2026031"
+        ]
     );
 
     // SPEC-0006-R45: `Substring` still folds Unicode case and diacritics in Rust.
