@@ -3,21 +3,22 @@
 - **Status:** in progress
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer, 2026-12-22 (approved in session; Waves 1 and 2 to implement now)
-- **Updated:** 2026-12-22
+- **Updated:** 2026-12-23
 - **Branch:** plan/2026-12-22-large-index-responsiveness
 - **Records:** ADR-0096 (new: integrity checks off the open path; supersedes part of ADR-0095 decision 3), ADR-0097 (new: per-file coverage rows and large-index budgets), SPEC-0006 R19 and R60, SPEC-0007 R14, SPEC-0008 R6 and R33, SPEC-0013 R19, SPEC-0014 R35 (amendments)
 
 ## Current state
 
-- **Next:** the report after Waves 1 and 2, then the pull request. The
-  acceptance of SPEC-0006 v0.21 and SPEC-0007 v0.24 waits in the maintainer
-  queue (D6).
+- **Next:** the pull request. The acceptance of SPEC-0006 v0.21 and SPEC-0007
+  v0.24 waits in the maintainer queue (D6).
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the figures under **Measurements** came
   from throwaway scripts; the committed baseline is
   [this report](../../benchmarks/results/2026-12-23-large-index-baseline/report.md),
-  and its section 5 gives the commands that repeat it.
+  its section 5 gives the commands that repeat it, and the figures after Waves 1
+  and 2 are in
+  [this one](../../benchmarks/results/2026-12-23-large-index-waves-1-2/report.md).
 
 ## Context and goal
 
@@ -372,3 +373,4 @@ failure screen. Today the user removes the index by hand.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.8 done: serde, serde_core and serde_derive 1.0.230 in the workspace lockfile; `cargo deny check` passes again.
 - 2026-12-23 — llm:claude-opus-5-6 — S2.6 done: the startup log names nine phases of `Engine::open` that add up to its total.
 - 2026-12-23 — llm:claude-opus-5-6 — Second delegated review (8f3223bc): ADR-0096, SPEC-0014, SPEC-0008 and SPEC-0001 accepted; F1 to F3 against SPEC-0006 and SPEC-0007 fixed (D6).
+- 2026-12-23 — llm:claude-opus-5-6 — Report after Waves 1 and 2: Engine::open 48 to 56 ms on the 4.59M-passage store, clean and after a kill; R5 holds there. The status read stays at about 4 s until Wave 3.

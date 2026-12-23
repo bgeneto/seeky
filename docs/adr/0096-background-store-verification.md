@@ -151,4 +151,7 @@ ADR-0095 stands, including the rule that the check is never removed.
 - Baseline: [report](../benchmarks/results/2026-12-23-large-index-baseline/report.md).
 - `quick_check(1)` with the modules removed, warm cache: 9.6 s on the same store;
   0.6 s against 2.5 s with FTS5 on a store of 300,000 passages.
-- The report after Waves 1 and 2 is committed with the plan before it lands.
+- After Waves 1 and 2:
+  [report](../benchmarks/results/2026-12-23-large-index-waves-1-2/report.md).
+  `Engine::open` on that store takes 48 to 56 ms, after a clean stop and after a
+  kill; the lanes are released within 12 s of the open after a kill.

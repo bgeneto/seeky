@@ -38,5 +38,7 @@ page/text range checks, and the soft-memory tests. It supports the provisional
 The baseline for a very large index (4.59M passages) is in
 [`2026-12-23-large-index-baseline/`](2026-12-23-large-index-baseline/report.md):
 opening, status, and coverage reads on a synthetic store, before the plan
-`2026-12-22-large-index-responsiveness`. It is a latency record, not a
-retrieval-quality gate.
+`2026-12-22-large-index-responsiveness`. The same measurements after Waves 1 and
+2 of that plan are in
+[`2026-12-23-large-index-waves-1-2/`](2026-12-23-large-index-waves-1-2/report.md).
+Both are latency records, not retrieval-quality gates.
