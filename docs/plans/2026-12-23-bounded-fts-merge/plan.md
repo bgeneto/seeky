@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.1, the recorded removal of a folder (ADR-0099, SPEC-0006-R69).
+- **Next:** S2.2, `Store::shutdown_within` (ADR-0099, SPEC-0006-R68).
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store -p seeky-engine`
 - **Notes for the next agent:** the branch starts from
@@ -183,7 +183,7 @@ removal and the search latency.
 
 ### Wave 2 — The exit has a limit
 
-- [ ] S2.1 Record, hide, cancel, and finish a folder removal in steps
+- [x] S2.1 Record, hide, cancel, and finish a folder removal in steps
 - [ ] S2.2 `Store::shutdown_within`: stop the batch, keep the user's writes
 - [ ] S2.3 One deadline for `Engine::shutdown`; finish recorded removals after open
 
@@ -325,3 +325,7 @@ None.
   pages; `cargo test -p seeky-store -p seeky-engine` passes (416 and 781 tests),
   clippy clean. A due merge is not reported while a store check is owed (R67
   says so now).
+- 2026-12-23 — llm:claude-opus-5-6 — S2.1: `RecordRootRemoval` and
+  `FinishRootRemovals`; a recorded folder is hidden, takes no file and no job,
+  and comes back when it is added again. `cargo test -p seeky-store` passes (421
+  tests). R69 stays open until an exit records a removal (S2.2).

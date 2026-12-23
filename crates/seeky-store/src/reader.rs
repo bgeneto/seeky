@@ -465,14 +465,20 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn root_path(&self, id: &str) -> Result<Option<std::path::PathBuf>> {
-        self.with(|connection| {
-            connection
-                .query_row("SELECT path FROM roots WHERE id = ?1", [id], |row| {
-                    row.get::<_, String>(0).map(std::path::PathBuf::from)
-                })
-                .optional()
-                .map_err(sqlite_to_store_error)
-        })
+        self.with(
+            |connection| Ok(db::find_root_path(connection, id)?.map(std::path::PathBuf::from)),
+        )
+    }
+
+    /// Whether an exit stopped the removal of a root, which
+    /// [`crate::WriteCommand::FinishRootRemovals`] has to finish
+    /// (SPEC-0006-R69).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn root_removal_pending(&self) -> Result<bool> {
+        self.with(|connection| Ok(!crate::root_removal::recorded(connection)?.is_empty()))
     }
 
     /// One registered root by its canonical path.

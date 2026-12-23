@@ -31,6 +31,7 @@ mod ocr;
 mod page_check;
 mod reader;
 mod report;
+mod root_removal;
 mod schema;
 mod status_rows;
 #[cfg(feature = "lexical-challenger")]

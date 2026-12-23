@@ -12,6 +12,7 @@ use crate::db::{self, EmbeddedUnit, FileRecord, PassageRecord, UnitKind};
 use crate::error::sqlite_to_store_error;
 use crate::generations;
 use crate::lexical_merge::LexicalDeletes;
+use crate::root_removal;
 use crate::status_rows::{self, Totals};
 use crate::{
     CountingPace, FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs,
@@ -268,6 +269,19 @@ pub enum WriteCommand {
     IncrementalVacuum {
         /// Maximum pages to release in this bounded step.
         pages: u32,
+    },
+    /// Note that a folder is to be removed, and hide it (ADR-0099,
+    /// SPEC-0006-R69). An exit turns a `RemoveRoot` that it stops into this.
+    RecordRootRemoval {
+        /// Root to remove after the next open.
+        id: RootId,
+    },
+    /// Delete files of folders whose removal an exit stopped: at least one file
+    /// and about `max_passages` passages (SPEC-0006-R69). The last step deletes
+    /// the root and its record. Does nothing when there is none.
+    FinishRootRemovals {
+        /// Passages after which the step ends.
+        max_passages: usize,
     },
     /// Merge about `pages` pages of each live full-text index, so that deleted
     /// rows leave it (ADR-0098, SPEC-0006-R67). Changes no search result and
@@ -615,6 +629,10 @@ fn checkpoint_on_shutdown(conn: &Connection) {
     crate::history::checkpoint_truncate(conn);
 }
 
+fn now_ms() -> i64 {
+    i64::try_from(system_clock()).unwrap_or(i64::MAX)
+}
+
 fn system_clock() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
@@ -883,7 +901,9 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             Ok(()) => {
                 if matches!(
                     &flight.command,
-                    WriteCommand::RemoveRoot { .. } | WriteCommand::CollectGarbage
+                    WriteCommand::RemoveRoot { .. }
+                        | WriteCommand::FinishRootRemovals { .. }
+                        | WriteCommand::CollectGarbage
                 ) {
                     vacuum_due = true;
                 }
@@ -1333,17 +1353,21 @@ fn apply_one(
             root_id,
             rel_path,
             path,
-        } => rename_file(
-            conn,
-            *id,
-            Some(root_id),
-            rel_path,
-            path,
-            touched,
-            touched_vectors,
-            outbox,
-            delta,
-        ),
+        } => {
+            // The folder may be on its way out (SPEC-0006-R69).
+            db::root_path(conn, root_id)?;
+            rename_file(
+                conn,
+                *id,
+                Some(root_id),
+                rel_path,
+                path,
+                touched,
+                touched_vectors,
+                outbox,
+                delta,
+            )
+        }
         WriteCommand::RenamePrefix { root_id, from, to } => rename_prefix(
             conn,
             root_id,
@@ -1477,37 +1501,41 @@ fn apply_one(
             Ok(())
         }
         WriteCommand::AddRoot { path } => {
-            db::insert_root(conn, path)?;
+            let root = db::insert_root(conn, path)?;
+            if root_removal::forget(conn, &root)? {
+                let jobs = root_removal::unfinished_files(conn, &root, now_ms())?;
+                enqueue_jobs(conn, &jobs, delta)?;
+                for file in file_ids_of_root(conn, &root)? {
+                    delta.status.refresh(file);
+                }
+            }
             Ok(())
         }
         WriteCommand::RemoveRoot { id } => {
             delta.queue_changed = true;
-            // The cascade from `roots` drops files and passages but not their
-            // lexical rows or vectors, so each file is deleted the way a
-            // vanished file is, before the root row goes. Hoist live and vector
-            // instance lookups once per root and prune unshared embedding_cache
-            // entries that belonged only to the removed root.
             let files = file_ids_of_root(conn, id)?;
-            let live = live_instances(conn)?;
-            let vector_instances = all_vector_instances(conn)?;
-            let mut removed_embed_keys: Vec<(i64, Vec<u8>)> = Vec::new();
-            for file in files {
-                delete_file_with(
-                    conn,
-                    file,
-                    &live,
-                    &vector_instances,
-                    touched,
-                    touched_vectors,
-                    outbox,
-                    delta,
-                    Some(&mut removed_embed_keys),
-                )?;
+            delete_files_of_root(conn, &files, touched, touched_vectors, outbox, delta)?;
+            delete_empty_root(conn, id)
+        }
+        WriteCommand::RecordRootRemoval { id } => {
+            delta.queue_changed = true;
+            root_removal::record(conn, id)
+        }
+        WriteCommand::FinishRootRemovals { max_passages } => {
+            let Some(root) = root_removal::recorded(conn)?.into_iter().next() else {
+                return Ok(());
+            };
+            delta.queue_changed = true;
+            let files = root_removal::next_files(conn, &root, *max_passages)?;
+            delete_files_of_root(conn, &files, touched, touched_vectors, outbox, delta)?;
+            if !root_removal::next_files(conn, &root, 1)?.is_empty() {
+                return Ok(());
             }
-            db::remove_root(conn, id)?;
-            status_rows::forget_root(conn, id)?;
-            prune_removed_embedding_cache(conn, &removed_embed_keys)?;
-            Ok(())
+            match delete_empty_root(conn, &root) {
+                // An older version may have removed it already.
+                Err(StoreError::NotFound(_)) => root_removal::forget(conn, &root).map(|_| ()),
+                outcome => outcome,
+            }
         }
         WriteCommand::SetRootWatching { id, enabled } => db::set_root_watching(conn, id, *enabled),
         WriteCommand::SweepCacheOrphans {
@@ -1599,6 +1627,46 @@ fn enqueue_jobs(conn: &Connection, jobs: &[NewJob], delta: &mut UnitDelta) -> Re
         delta.status.job(id);
     }
     Ok(())
+}
+
+/// Delete files of a root that goes, and what only they used.
+///
+/// The cascade from `roots` drops files and passages but not their lexical rows
+/// or vectors, so each file is deleted the way a vanished file is, before the
+/// root row goes. The live and vector instance lookups are hoisted, and
+/// `embedding_cache` rows that only these files used go at once.
+fn delete_files_of_root(
+    conn: &Connection,
+    files: &[i64],
+    touched: &mut BTreeSet<i64>,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
+) -> Result<()> {
+    let live = live_instances(conn)?;
+    let vector_instances = all_vector_instances(conn)?;
+    let mut removed_embed_keys: Vec<(i64, Vec<u8>)> = Vec::new();
+    for file in files {
+        delete_file_with(
+            conn,
+            *file,
+            &live,
+            &vector_instances,
+            touched,
+            touched_vectors,
+            outbox,
+            delta,
+            Some(&mut removed_embed_keys),
+        )?;
+    }
+    prune_removed_embedding_cache(conn, &removed_embed_keys)
+}
+
+/// Delete a root whose files are gone, with its record if an exit left one.
+fn delete_empty_root(conn: &Connection, root: &str) -> Result<()> {
+    db::remove_root(conn, root)?;
+    status_rows::forget_root(conn, root)?;
+    root_removal::forget(conn, root).map(|_| ())
 }
 
 fn file_ids_of_root(conn: &Connection, root_id: &str) -> Result<Vec<i64>> {
