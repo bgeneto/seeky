@@ -9,7 +9,8 @@
 
 ## Current state
 
-- **Next:** S1.1, the module `lexical_merge.rs` with its tests first.
+- **Next:** `MergeLexical` steps in the idle ticks (S1.2): `merge_step`, the
+  command, `Store::lexical_merge_due`, and `merge_tick` in the scheduler.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store -p seeky-engine`
 - **Notes for the next agent:** the branch starts from
@@ -160,7 +161,7 @@ ends when a step finds nothing to do.
 
 ### Wave 1 — A delete does not merge
 
-- [ ] S1.1 Keep deletes out of FTS5's merge allowance
+- [x] S1.1 Keep deletes out of FTS5's merge allowance
 - [ ] S1.2 `MergeLexical` steps in the idle ticks
 
 **Acceptance:** the commit of a large removal merges at most one unit of 64 pages
@@ -318,3 +319,6 @@ None.
   changes are made (D4).
 - 2026-12-23 — llm:claude-opus-5-6 — S0.1: a second look accepted the plan, ADR-0098,
   ADR-0099, and the spec amendments, with five wordings that are in.
+- 2026-12-23 — llm:claude-opus-5-6 — S1.1: deletes are counted per transaction
+  in `lexical_merge.rs`, at all three places that delete rows. The tests fail
+  when one of them is left out.

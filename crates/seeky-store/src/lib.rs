@@ -25,6 +25,7 @@ mod high_df;
 mod history;
 mod index;
 pub mod jobs;
+mod lexical_merge;
 mod mmap;
 mod ocr;
 mod page_check;

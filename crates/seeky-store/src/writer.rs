@@ -11,6 +11,7 @@
 use crate::db::{self, EmbeddedUnit, FileRecord, PassageRecord, UnitKind};
 use crate::error::sqlite_to_store_error;
 use crate::generations;
+use crate::lexical_merge::LexicalDeletes;
 use crate::status_rows::{self, Totals};
 use crate::{
     CountingPace, FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs,
@@ -380,6 +381,8 @@ struct UnitDelta {
     queue_changed: bool,
     /// Files whose status row may have changed; applied with the command.
     status: status_rows::Changes,
+    /// Deleted full-text rows of the whole transaction, not only of this unit.
+    lexical: LexicalDeletes,
 }
 
 impl UnitDelta {
@@ -399,6 +402,7 @@ impl UnitDelta {
         }
         self.recount |= other.recount;
         self.queue_changed |= other.queue_changed;
+        self.lexical = other.lexical;
     }
 }
 
@@ -841,7 +845,11 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
         let mut cmd_touched_vectors: BTreeSet<i64> = BTreeSet::new();
         let mut cmd_outbox: Vec<(i64, UnitKind, i64, &'static str)> = Vec::new();
         let mut cmd_events: Vec<StorageEvent> = Vec::new();
-        let mut cmd_delta = UnitDelta::default();
+        // A failed command drops its copy, as its savepoint drops its rows.
+        let mut cmd_delta = UnitDelta {
+            lexical: batch_delta.lexical.clone(),
+            ..UnitDelta::default()
+        };
         let outcome = apply_one(
             &state.conn,
             inner,
@@ -905,7 +913,7 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
         &touched,
         &touched_vectors,
         &outbox,
-        &batch_delta,
+        &mut batch_delta,
     ) {
         Ok(new_seq) => {
             if inner.hooks.fail_point == Some(FailPoint::AfterSqliteCommit) {
@@ -1010,7 +1018,7 @@ fn commit_batch(
     touched: &BTreeSet<i64>,
     touched_vectors: &BTreeSet<i64>,
     outbox: &[(i64, UnitKind, i64, &'static str)],
-    delta: &UnitDelta,
+    delta: &mut UnitDelta,
 ) -> Result<ChangeSeq> {
     let new_seq = ChangeSeq(state.commit_seq.saturating_add(1));
     if state.fail_sqlite_full {
@@ -1108,6 +1116,7 @@ fn commit_batch(
             )
             .map_err(sqlite_to_store_error)?;
     }
+    delta.lexical.before_commit(&state.conn)?;
     if let Err(error) = state.conn.execute_batch("COMMIT") {
         return Err(sqlite_to_store_error(error));
     }
@@ -1234,6 +1243,7 @@ fn apply_one(
                 touched_vectors,
                 outbox,
                 &mut delta.vectors,
+                &mut delta.lexical,
             )?;
             Ok(())
         }
@@ -1246,7 +1256,13 @@ fn apply_one(
                 })
                 .map(|instance| instance.id)
                 .collect();
-            crate::ocr::backfill_doc_context(conn, updates, &lexical, touched_vectors)
+            crate::ocr::backfill_doc_context(
+                conn,
+                updates,
+                &lexical,
+                touched_vectors,
+                &mut delta.lexical,
+            )
         }
         WriteCommand::PrepareEncodingBackfill { file_ids, jobs } => {
             db::mark_files_need_encoding_repair(conn, file_ids)?;
@@ -2310,6 +2326,7 @@ fn commit_file(
             None => std::borrow::Cow::Borrowed(passage.text.as_str()),
         };
         for (instance, sql) in &lexical_insert_sql {
+            delta.lexical.before_insert(conn, *instance)?;
             let mut insert_fts = conn.prepare_cached(sql).map_err(sqlite_to_store_error)?;
             insert_fts
                 .execute(params![passage_id, fts_text.as_ref()])
@@ -2684,6 +2701,7 @@ fn delete_file_with(
     crate::ocr::delete(conn, file_id)?;
     for passage_id in &passages {
         for (instance, sql) in &lexical_delete_sql {
+            delta.lexical.before_delete(conn, *instance)?;
             let mut stmt = conn.prepare_cached(sql).map_err(sqlite_to_store_error)?;
             stmt.execute(params![passage_id])
                 .map_err(sqlite_to_store_error)?;
