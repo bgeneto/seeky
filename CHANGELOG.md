@@ -18,6 +18,8 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+## 0.7.7 - 2026-12-23
+
 ### Changed
 
 - Opening Seeky, loading the model, and reading the engine status no longer scan the whole index, so their cost stops growing with the number of passages.
