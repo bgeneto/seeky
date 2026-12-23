@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S4.1, the before and after report; the measurements are taken.
+- **Next:** S4.3, the manual check in the maintainer queue; then close the plan and open the pull request.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store --lib indexed_passages_are_found_from_the_file`
 - **Notes for the next agent:** the figures under **Measurements** came
@@ -237,7 +237,7 @@ sizes, hardware-free, runs in CI); `v14_store_upgrades_without_blocking_open`;
 
 ### Wave 4 — Prove it at scale
 
-- [ ] S4.1 Rerun the S1.1 harness and commit the before and after report
+- [x] S4.1 Rerun the S1.1 harness and commit the before and after report
 - [x] S4.2 Trace lane throughput with a large backlog and state what limits it; write a separate plan if it is not the status reads
 - [ ] S4.3 Queue the manual check on a large real index, both themes, en and pt
 
@@ -460,3 +460,4 @@ store a wrong total, one silent failure, and three weak tests.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.5 done: coverage, coverage per folder, and the counts come from the rows and totals; job counts come from the indexes alone; the two caches by commit sequence and their locks are gone. The old full count now lives in the tests as the reference. Two older store tests that seed rows by hand count again first, since they had become vacuous.
 - 2026-12-23 — llm:claude-opus-5-6 — Independent review of Wave 3: six findings, all fixed with a test that fails without the fix (D9); the status read no longer counts finished jobs.
 - 2026-12-23 — llm:claude-opus-5-6 — S4.2 done: the semantic lane was limited by one query that read every vector of the index for each file; it starts from the file now (D10).
+- 2026-12-23 — llm:claude-opus-5-6 — S4.1 done: R7 met in three runs (p95 31.7, 49.3, and 29.4 ms while writing, against 7.4 to 11.2 s), R5 met (453 ms at the first start with a 0.7.7 index), the writer's rate a tie.

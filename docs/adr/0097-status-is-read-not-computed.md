@@ -159,5 +159,7 @@ full `COUNT(*)` scans inside the writer, about 155 ms at this size.
 - A prototype of the tables on that store: summing the 159,801 rows takes 17 ms
   for the coverage of the generation and 15 ms for that of the folders, and
   counting the 292,971 jobs from an index 12 ms. The breakdowns take 2 ms.
-- After this decision: the report of the plan's Wave 4, linked here when it is
-  committed.
+- After this decision:
+  [report](../benchmarks/results/2026-12-23-large-index-wave-3/report.md). One
+  status read while the writer commits takes 29 to 49 ms at p95 in three runs. The
+  rate of the writer is a tie with 0.7.7, measured in turn on the same day.
