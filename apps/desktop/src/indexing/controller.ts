@@ -33,8 +33,8 @@ import { governorMode } from "./status.ts";
 export type IndexingNotice = { key: MessageKey; values?: MessageValues };
 
 export type IndexingState = {
-  /** True once the first status read has answered. */
-  loaded: boolean;
+  /** True once `list_roots` has answered: only then can the list be empty. */
+  rootsLoaded: boolean;
   status: Status | null;
   roots: Root[];
   index: IndexStatusView | null;
@@ -117,7 +117,7 @@ function indexingActive(state: IndexingState): boolean {
 
 function initialState(): IndexingState {
   return {
-    loaded: false,
+    rootsLoaded: false,
     status: null,
     roots: [],
     index: null,
@@ -254,38 +254,22 @@ export function createIndexingController(
 
   async function refresh(): Promise<void> {
     lastRefreshAt = Date.now();
-    const [status, roots, index] = await Promise.allSettled([
-      api.getStatus(),
-      api.listRoots(),
-      api.getIndexStatus(),
+    // Each answer is shown when it arrives: on a large index the folder list
+    // takes milliseconds and the other two can take much longer.
+    const reads = await Promise.allSettled([
+      api.listRoots().then((roots) => {
+        publish({ ...state, roots, rootsLoaded: true });
+      }),
+      api.getStatus().then((status) => publish({ ...state, status })),
+      api.getIndexStatus().then((index) => {
+        publish({ ...state, index, governor: index.status.governor });
+      }),
     ]);
-    let next: IndexingState = {
-      ...state,
-      loaded: state.loaded || status.status === "fulfilled",
-    };
-    let failed = false;
-    if (status.status === "fulfilled") {
-      next.status = status.value;
-    } else {
-      failed = true;
-    }
-    if (roots.status === "fulfilled") {
-      next.roots = roots.value;
-    } else {
-      failed = true;
-    }
-    if (index.status === "fulfilled") {
-      next.index = index.value;
-      next.governor = index.value.status.governor;
-    } else {
-      failed = true;
-    }
-    if (failed) {
-      next.error = state.error ?? OPERATION_ERROR_KEYS.refresh;
+    if (reads.some((read) => read.status === "rejected")) {
+      publish({ ...state, error: state.error ?? OPERATION_ERROR_KEYS.refresh });
     } else if (state.error === OPERATION_ERROR_KEYS.refresh) {
-      next.error = null;
+      publish({ ...state, error: null });
     }
-    publish(next);
   }
 
   /** Read the first-run plan; a build without the command keeps the panel

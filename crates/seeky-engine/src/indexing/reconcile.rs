@@ -12,7 +12,7 @@
 //! `docs/benchmarks/results/2026-11-29-reconcile/`.
 
 use super::governor::Governor;
-use super::{Clock, EventBus, FileKey, IndexerError};
+use super::{Clock, EventBus, FileKey, IndexerError, Pages};
 use seeky_core::{
     BAND_RECONCILE, FileId, FileSignature, GenerationId, GovernorMode, IndexerEvent, JobErrorKind,
     JobTrigger, Lane, NewJob, ReconcileFile, ReconcileReport, ReconcileState, RelPath, Root,
@@ -121,6 +121,9 @@ struct QueueState {
 struct RunState {
     running: bool,
     deferred: bool,
+    /// The store's pages are unchecked: a run over every root is owed
+    /// (SPEC-0007-R64).
+    held: bool,
     /// A request made while a run was active (SPEC-0007-R63).
     queued: Option<ReconcileScope>,
     /// Whether a `spawn` thread owns the run and will take `queued`.
@@ -343,11 +346,50 @@ impl ReconcileCoordinator {
     /// queued request, and run by the same thread right after the active run
     /// (SPEC-0007-R63): a rescan or a degraded-watcher reconcile must not be
     /// dropped because another walk happened to be running.
+    ///
+    /// While the store's pages are unchecked nothing starts: a run over every
+    /// root follows the check (SPEC-0007-R64).
     pub(crate) fn spawn(self: &Arc<Self>, scope: ReconcileScope) {
+        self.start(scope, false);
+    }
+
+    /// Hold every run back until the store's pages are checked. A caller that
+    /// waits for the startup run waits for the check as well.
+    pub(crate) fn hold_for_page_check(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.held = true;
+        }
+    }
+
+    /// The pages are sound: run over every root.
+    pub(crate) fn page_check_passed(self: &Arc<Self>) {
+        self.start(ReconcileScope::All, true);
+    }
+
+    /// The pages are damaged, or the engine stops first: no run follows the
+    /// check, so nobody waits for one.
+    pub(crate) fn drop_owed_run(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.held = false;
+        }
+        self.done.notify_all();
+    }
+
+    fn start(self: &Arc<Self>, scope: ReconcileScope, check_passed: bool) {
         let scope = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
+            if check_passed {
+                state.held = false;
+                self.done.notify_all();
+            } else if state.held {
+                return;
+            }
+            let control = self.governor.control();
+            if control.pages() == Pages::Damaged || control.is_stopping() {
+                return;
+            }
             if state.running {
                 state.queued = Some(merge_scope(state.queued.take(), scope));
                 return;
@@ -407,6 +449,10 @@ impl ReconcileCoordinator {
     /// It waits for any active run and then walks, so tests and the v1
     /// `MissingOnly` scope observe a completed run.
     pub(crate) fn run_blocking(&self, scope: &ReconcileScope) -> ReconcileReport {
+        self.governor.control().wait_for_page_check(None);
+        if !self.governor.control().pages_sound() {
+            return ReconcileReport::default();
+        }
         let _guard = self.lock_run();
         if self.governor.status().mode == GovernorMode::Paused {
             if let Ok(mut state) = self.state.lock() {
@@ -422,7 +468,7 @@ impl ReconcileCoordinator {
     pub(crate) fn wait_for_idle(&self, timeout: Duration) -> Option<ReconcileReport> {
         let deadline = Instant::now() + timeout;
         let mut state = self.state.lock().ok()?;
-        while state.running {
+        while state.running || state.held {
             let now = Instant::now();
             if now >= deadline {
                 break;
@@ -899,9 +945,13 @@ impl ReconcileCoordinator {
         self.pause.release();
         self.finished_runs.fetch_add(1, Ordering::AcqRel);
         let paused = self.governor.status().mode == GovernorMode::Paused;
+        let stopping = self.governor.control().is_stopping();
         if let Ok(mut state) = self.state.lock() {
             state.failed = report.failed;
             state.last = Some(report);
+            if stopping {
+                state.queued = None;
+            }
             // Hand a queued request to the spawn thread without a gap, so
             // `wait_for_idle` waits for it too. A paused governor defers it.
             if state.queued.is_some() && state.thread_active && !paused {
@@ -1214,6 +1264,60 @@ mod tests {
         assert_eq!(config.journal, JournalMode::Off);
         assert!(config.parallelism >= 2 && config.parallelism <= 8);
         assert_eq!(config.full_walk_every_hours, 168);
+    }
+
+    // SPEC-0007-R64: a run that was queued behind the one a shutdown cancels
+    // does not start.
+    #[test]
+    fn a_queued_run_is_dropped_when_the_engine_stops() {
+        use crate::indexing::{Clock, Control, CpuOnlyProvider, SystemPower};
+        use seeky_core::GovernorCeilings;
+        for stops in [false, true] {
+            let dir = std::env::temp_dir().join(format!(
+                "seeky-reconcile-stop-{stops}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("scratch dir");
+            let store = Store::open(
+                seeky_store::StoreConfig::new(dir.join("data")),
+                Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+            )
+            .expect("store");
+            let events = Arc::new(EventBus::default());
+            let control = Control::new();
+            let clock: Arc<dyn Clock> = Arc::new(crate::indexing::FakeClock::new(1_000));
+            let governor = Governor::new(
+                GovernorCeilings::default(),
+                Arc::new(SystemPower),
+                Arc::new(CpuOnlyProvider),
+                events.clone(),
+                control.clone(),
+                clock.clone(),
+                false,
+            );
+            let coordinator = ReconcileCoordinator::new(
+                store.clone(),
+                governor,
+                events,
+                clock,
+                ReconcileConfig::default(),
+                Arc::new(AtomicBool::new(false)),
+            );
+            {
+                let mut state = coordinator.state.lock().expect("state");
+                state.running = true;
+                state.thread_active = true;
+                state.queued = Some(ReconcileScope::All);
+            }
+            if stops {
+                control.stop();
+            }
+            coordinator.finish(ReconcileReport::default());
+            assert_eq!(coordinator.claim_queued().is_none(), stops);
+            store.shutdown().expect("shutdown");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     // SPEC-0007-R28: the persisted identity is the rename signal; without it,

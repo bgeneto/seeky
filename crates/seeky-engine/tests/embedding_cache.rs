@@ -985,6 +985,22 @@ fn finished_jobs(
         .collect()
 }
 
+/// Rename a folder of the fixture. Windows refuses while any process has a file
+/// open below it, and a virus scanner opens new files for a moment.
+fn rename_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut result = std::fs::rename(from, to);
+    wait_until(|| {
+        let refused = result
+            .as_ref()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+        if refused {
+            result = std::fs::rename(from, to);
+        }
+        !refused
+    });
+    result
+}
+
 /// Feed one Windows-shaped rename through the watcher batch.
 fn watch_rename(
     engine: &Engine,
@@ -1081,7 +1097,7 @@ fn watched_folder_rename_keeps_every_file_id() -> common::TestResult {
     let embedded = embedder.passages();
     let events = engine.index_control().subscribe();
 
-    std::fs::rename(root.join("docs"), root.join("papers"))?;
+    rename_folder(&root.join("docs"), &root.join("papers"))?;
     watch_rename(&engine, &root_id, &root.join("docs"), &root.join("papers"))?;
 
     assert!(wait_for_row(&engine, &root_id, "papers/deep/b.txt"));

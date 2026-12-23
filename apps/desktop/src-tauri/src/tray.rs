@@ -205,8 +205,10 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
                         let engine = engine.inner().clone();
                         let toggle_handle = toggle_handle.clone();
                         tauri::async_runtime::spawn(async move {
-                            let result =
-                                crate::run_settings_change("tray_toggle_pause", move || {
+                            let result = crate::run_settings_change(
+                                crate::SettingsLane::Mode,
+                                "tray_toggle_pause",
+                                move || {
                                     let currently_paused =
                                         engine.index_control().mode().mode == GovernorMode::Paused;
                                     let next = if currently_paused {
@@ -218,8 +220,9 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
                                         .index_control()
                                         .set_mode(next)
                                         .map_err(|error| error.to_string())
-                                })
-                                .await;
+                                },
+                            )
+                            .await;
                             if let Ok(status) = result {
                                 let next_label = if status.mode == GovernorMode::Paused {
                                     labels.resume

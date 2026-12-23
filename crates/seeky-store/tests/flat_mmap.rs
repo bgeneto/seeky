@@ -9,7 +9,7 @@ use seeky_core::{
     BackendChoice, FileSet, GenerationRecipe, Metric, Modality, PassageId, QueryVector, Scored,
     UnitFilter, UnitRef,
 };
-use seeky_store::{FLAT_INT8_MMAP, Store, WriteCommand};
+use seeky_store::{FLAT_INT8_MMAP, Store, StoreConfig, StoreError, WriteCommand};
 
 fn flat_recipe(dimension: u32) -> GenerationRecipe {
     let mut recipe = semantic_recipe(dimension);
@@ -777,6 +777,189 @@ fn store_begin_generation_and_rebuild_preserve_configured_probe_width()
         read_probe(&manifest_path)?,
         (8, 128),
         "open_with_probe updates a stale manifest's probe width on the next commit"
+    );
+    store.shutdown()?;
+    Ok(())
+}
+
+fn open_deferred(test_dir: &TestDir) -> Result<Store, StoreError> {
+    Store::open(
+        StoreConfig {
+            defer_checks: true,
+            ..config(test_dir)
+        },
+        disk(),
+    )
+}
+
+/// The directory of the only flat component, below the data directory.
+fn component_directory(
+    test_dir: &TestDir,
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    let location: String = raw(test_dir).query_row(
+        "SELECT location FROM index_instances WHERE backend = ?1",
+        [FLAT_INT8_MMAP],
+        |row| row.get(0),
+    )?;
+    Ok(test_dir.data_dir().join("index").join(location))
+}
+
+fn segment_count(directory: &std::path::Path) -> Result<usize, Box<dyn std::error::Error>> {
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(directory.join("MANIFEST.json"))?)?;
+    Ok(manifest["segments"].as_array().expect("segments").len())
+}
+
+/// Flip one bit of the oldest codes file; its length stays the same.
+fn flip_one_bit(directory: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(directory.join("MANIFEST.json"))?)?;
+    let codes = directory.join(manifest["segments"][0]["codes"].as_str().expect("codes"));
+    let mut bytes = std::fs::read(&codes)?;
+    *bytes.last_mut().expect("a payload") ^= 1;
+    std::fs::write(&codes, bytes)?;
+    Ok(())
+}
+
+/// Embed one passage again, once per step; every commit adds a segment.
+fn rewrite(
+    store: &Store,
+    unit: PassageId,
+    dimension: usize,
+    steps: std::ops::Range<usize>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let generation = store.read()?.text().expect("generation").generation;
+    for step in steps {
+        store
+            .writer()
+            .submit(WriteCommand::CommitEmbeddings {
+                generation,
+                entries: vec![embedded(
+                    UnitRef::Passage(unit),
+                    &format!("rewrite-{step}"),
+                    vector(10_000 + step, dimension),
+                )],
+                jobs_done: Vec::new(),
+            })?
+            .wait()?;
+    }
+    Ok(())
+}
+
+// SPEC-0006-R61: the open looks at names and lengths; a wrong checksum is found
+// afterwards and costs a rebuild from the stored vectors.
+#[test]
+fn damaged_segment_is_invalidated_in_the_background() -> Result<(), Box<dyn std::error::Error>> {
+    let (test_dir, store, units) = seed_flat(8, 20)?;
+    let query = vector(999, 8);
+    let before = vector_hits(&store.read()?, &query, 5)?;
+    store.shutdown()?;
+    flip_one_bit(&component_directory(&test_dir)?)?;
+
+    let store = open_deferred(&test_dir)?;
+    assert!(store.read()?.dense_available(), "the open reads no payload");
+    let report = store.run_deferred_checks(|| {})?;
+    assert!(report.finished);
+    assert_eq!(report.rebuilt, 1);
+    let snapshot = store.read()?;
+    assert!(snapshot.dense_available());
+    assert_eq!(vector_hits(&snapshot, &query, 5)?, before);
+    assert_eq!(units.len(), 20);
+    drop(snapshot);
+    store.shutdown()?;
+
+    let store = open_deferred(&test_dir)?;
+    assert_eq!(
+        store.run_deferred_checks(|| {})?.rebuilt,
+        0,
+        "repaired once"
+    );
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R61: a merge would copy the damaged rows into a new file with a
+// fresh checksum, so none runs before the checksums are compared.
+#[test]
+fn segments_are_not_merged_before_their_checksums_pass() -> Result<(), Box<dyn std::error::Error>> {
+    let (test_dir, store, units) = seed_flat(8, 4)?;
+    rewrite(&store, units[0].0, 8, 0..24)?;
+    store.shutdown()?;
+    let directory = component_directory(&test_dir)?;
+    flip_one_bit(&directory)?;
+
+    let store = open_deferred(&test_dir)?;
+    rewrite(&store, units[0].0, 8, 24..48)?;
+    assert!(
+        segment_count(&directory)? > 32,
+        "unchecked segments are left as they are"
+    );
+    assert_eq!(store.run_deferred_checks(|| {})?.rebuilt, 1, "still found");
+
+    rewrite(&store, units[0].0, 8, 48..96)?;
+    assert!(segment_count(&directory)? <= 32, "merging is back");
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R19, R61: `GENERATION.json` is written after the component's own
+// manifest, so a kill between the two leaves it naming merged-away files.
+#[test]
+fn stale_generation_file_is_not_damage() -> Result<(), Box<dyn std::error::Error>> {
+    let (test_dir, store, units) = seed_flat(8, 4)?;
+    let generation_file = {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(test_dir.data_dir().join("index"))? {
+            let path = entry?.path().join("GENERATION.json");
+            if path.is_file() && std::fs::read_to_string(&path)?.contains(".codes") {
+                found.push(path);
+            }
+        }
+        assert_eq!(found.len(), 1, "one generation names the component");
+        found.remove(0)
+    };
+    let old = std::fs::read(&generation_file)?;
+    rewrite(&store, units[0].0, 8, 0..64)?;
+    store.shutdown()?;
+    std::fs::write(&generation_file, &old)?;
+
+    let store = open(&test_dir)?;
+    assert!(store.read()?.dense_available(), "checked inside the open");
+    store.shutdown()?;
+    std::fs::write(&generation_file, &old)?;
+    let store = open_deferred(&test_dir)?;
+    assert!(store.read()?.dense_available());
+    assert_eq!(store.run_deferred_checks(|| {})?.rebuilt, 0);
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R17, R61: vectors committed on unchecked pages stay in the outbox
+// and reach the segments before the signal.
+#[test]
+fn outbox_replay_waits_for_the_page_check() -> Result<(), Box<dyn std::error::Error>> {
+    let (test_dir, store, units) = seed_flat(8, 4)?;
+    store.shutdown()?;
+    std::fs::remove_file(test_dir.data_dir().join(".clean-shutdown"))?;
+    let directory = component_directory(&test_dir)?;
+    let segments = segment_count(&directory)?;
+
+    let store = open_deferred(&test_dir)?;
+    rewrite(&store, units[0].0, 8, 0..2)?;
+    let outbox = || -> i64 {
+        raw(&test_dir)
+            .query_row("SELECT COUNT(*) FROM index_outbox", [], |row| row.get(0))
+            .expect("outbox")
+    };
+    assert!(outbox() > 0, "nothing is applied before the check");
+    assert_eq!(segment_count(&directory)?, segments);
+    store.run_deferred_checks(|| assert_eq!(outbox(), 0, "applied before the signal"))?;
+    assert!(segment_count(&directory)? > segments);
+    let rewritten = vector(10_001, 8);
+    assert_eq!(
+        vector_hits(&store.read()?, &rewritten, 1)?[0].0,
+        units[0].0.0,
+        "the last vector is served"
     );
     store.shutdown()?;
     Ok(())

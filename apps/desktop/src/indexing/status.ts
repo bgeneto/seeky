@@ -49,6 +49,7 @@ const PAUSE_KEYS: Record<string, MessageKey> = {
   model_unavailable: "folders.pause.modelUnavailable",
   provider_unavailable: "folders.pause.providerUnavailable",
   generation_not_ready: "folders.pause.generationNotReady",
+  verifying: "folders.pause.verifying",
 };
 
 /** Normalizes one governor mode string; anything else is unknown. */
@@ -458,7 +459,11 @@ export type WatcherIssueView = {
 
 /** The indexing issue the card shows, the most severe one first. */
 export type IndexIssueView = {
-  kind: "index_failed" | "index_completed_with_errors" | "store_failed";
+  kind:
+    | "database_damaged"
+    | "index_failed"
+    | "index_completed_with_errors"
+    | "store_failed";
   bodyKey: MessageKey;
 };
 
@@ -550,12 +555,14 @@ const WATCHER_ISSUE_KEYS: Record<
 };
 
 const INDEX_ISSUE_ORDER: readonly IndexIssueView["kind"][] = [
+  "database_damaged",
   "store_failed",
   "index_failed",
   "index_completed_with_errors",
 ];
 
 const INDEX_ISSUE_KEYS: Record<IndexIssueView["kind"], MessageKey> = {
+  database_damaged: "folders.health.indexIssue.databaseDamaged",
   store_failed: "folders.health.indexIssue.storeFailed",
   index_failed: "folders.health.indexIssue.failed",
   index_completed_with_errors: "folders.health.indexIssue.completedWithErrors",
@@ -788,6 +795,7 @@ export function isReindexPending(
 export type StatusBarState =
   | "reindex"
   | "paused"
+  | "verifying"
   | "scanning"
   | "fast"
   | "ocr"
@@ -944,10 +952,11 @@ function reindexedRootName(
 /**
  * The v2 status bar (SPEC-0014-R101), a pure projection of v2 engine data.
  *
- * The first state that holds wins, in the spec's order: an explicit reindex,
- * the governor paused with work pending, a walking reconcile, the fast lane,
- * the semantic lane's OCR activity, the semantic lane's embedding, an index
- * issue, and finally the searchable count. Every count is the engine's own and
+ * The first state that holds wins, in the spec's order: a damaged index, an
+ * explicit reindex, the governor paused with work pending, the check of the
+ * index after an unexpected stop, a walking reconcile, the fast lane, the
+ * semantic lane's OCR activity, the semantic lane's embedding, an index issue,
+ * and finally the searchable count. Every count is the engine's own and
  * every string is a catalog key, so `App.tsx` holds no state logic for the bar;
  * no state fabricates a count, an ETA, or a name the engine did not report.
  */
@@ -956,6 +965,19 @@ export function statusBarView(input: StatusBarInput): StatusBarView {
   const governor = input.governor ?? status?.governor ?? null;
   const mode = governorMode(governor?.mode);
   const documents = count(input.documents);
+
+  // A damaged index ends indexing for the run, whatever still waits (R127).
+  const indexIssue: StatusBarView = {
+    state: "issue",
+    dot: "issue",
+    key: "status.indexIssue",
+    values: {},
+    percent: null,
+    barPercent: null,
+  };
+  if (indexIssueView(input.health)?.kind === "database_damaged") {
+    return indexIssue;
+  }
 
   // (1) An explicit root reindex runs: busy, the root's name only, phase bar.
   if (input.progress) {
@@ -985,6 +1007,19 @@ export function statusBarView(input: StatusBarInput): StatusBarView {
       dot: "neutral",
       key: "status.indexingPaused",
       values: { count: pending },
+      percent: null,
+      barPercent: null,
+    };
+  }
+
+  // The lanes wait for the check of the index after an unexpected stop (R127).
+  const lanes = Array.isArray(status?.lanes) ? status.lanes : [];
+  if (lanes.some((entry) => entry?.paused === "verifying")) {
+    return {
+      state: "verifying",
+      dot: "busy",
+      key: "status.verifyingIndex",
+      values: {},
       percent: null,
       barPercent: null,
     };
@@ -1070,16 +1105,7 @@ export function statusBarView(input: StatusBarInput): StatusBarView {
   // (7) Idle with an index issue: the issue dot and the existing copy.
   const issue =
     hasIndexingIssue(input.health) || count(input.health?.errors) > 0;
-  if (issue) {
-    return {
-      state: "issue",
-      dot: "issue",
-      key: "status.indexIssue",
-      values: {},
-      percent: null,
-      barPercent: null,
-    };
-  }
+  if (issue) return indexIssue;
 
   // (7b) A watcher issue: live updates are limited or off, never an index
   // issue (SPEC-0014-R36 v0.30). The dot stays neutral: search still works.

@@ -7,6 +7,7 @@
 mod analyzer;
 mod capability;
 mod chunker;
+mod class_change;
 mod config_snapshot;
 mod diagnostics;
 mod engine;
@@ -20,6 +21,7 @@ mod preview;
 mod provider;
 pub mod rerank;
 mod session;
+mod store_checks;
 mod watcher;
 
 pub use analyzer::{ANALYZER_POLICY_ENV, resolve_policy};

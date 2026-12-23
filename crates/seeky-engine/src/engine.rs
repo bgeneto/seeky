@@ -23,7 +23,7 @@ use seeky_core::{
     AssetClass, AssetEntry, Backend, CandidateDepths, CapabilityFailure, CapabilityKind,
     CapabilityState, DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService,
     FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress,
-    IndexStatus, IndexSummary, Lane, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs,
+    IndexSummary, Lane, LaneStatus, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs,
     ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
     ProviderKind, ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig,
     QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope,
@@ -66,147 +66,6 @@ fn elapsed_ns(started: Instant) -> u64 {
 /// The settings-store spelling of a boolean, matching `index.paused`.
 fn flag_setting(enabled: bool) -> &'static str {
     if enabled { "1" } else { "0" }
-}
-
-/// Enqueue files of one opt-in class already under the roots at background
-/// priority (SPEC-0008-R6/R33, SPEC-0007 band 4). Other classes are left alone.
-fn enqueue_existing_class_files(state: &Inner, target: crate::indexing::FileClass) -> Result<()> {
-    let roots = state.store.read()?.list_roots()?;
-    let now = crate::indexing::now_ms();
-    for root in roots {
-        let root_path = PathBuf::from(&root.path);
-        let files = crate::indexer::scan_root(&root_path);
-        let snapshot = state.store.read()?;
-        let generation = snapshot
-            .text()
-            .filter(|text| text.space_key.is_some())
-            .map(|text| text.generation);
-        let mut jobs = Vec::new();
-        for path in files {
-            let rel_path = crate::indexer::relative_rel_path(&root_path, &path);
-            if !rel_path.is_safe_root_relative() {
-                continue;
-            }
-            if crate::indexing::class_of_rel_path(rel_path.as_str()) != Some(target) {
-                continue;
-            }
-            let Ok(metadata) = std::fs::metadata(&path) else {
-                continue;
-            };
-            if !metadata.is_file() {
-                continue;
-            }
-            let observed = seeky_core::FileSignature::from_metadata(&metadata);
-            if snapshot.document_signature(&path)? == Some(observed) {
-                continue;
-            }
-            jobs.extend(code_jobs(&root.id, &rel_path, generation, now));
-        }
-        drop(snapshot);
-        if jobs.is_empty() {
-            continue;
-        }
-        state
-            .store
-            .writer()
-            .submit(WriteCommand::EnqueueJobs(jobs))?
-            .wait()?;
-    }
-    Ok(())
-}
-
-/// Enqueue source files already under the roots at background priority
-/// (SPEC-0008-R6, SPEC-0007 band 4). Documents are left alone.
-fn enqueue_existing_source_files(state: &Inner) -> Result<()> {
-    enqueue_existing_class_files(state, crate::indexing::FileClass::Code)
-}
-
-/// Enqueue standalone image files already under the roots at background
-/// priority (SPEC-0008-R33, ADR-0078). Documents and code are left alone.
-fn enqueue_existing_image_files(state: &Inner) -> Result<()> {
-    enqueue_existing_class_files(state, crate::indexing::FileClass::Image)
-}
-
-/// One source file's background jobs: the fast lane, and the semantic lane
-/// when a text generation has a space (SPEC-0007 §5.2).
-fn code_jobs(
-    root_id: &str,
-    rel_path: &seeky_core::RelPath,
-    generation: Option<seeky_core::GenerationId>,
-    now_ms: i64,
-) -> Vec<seeky_core::NewJob> {
-    let trigger = seeky_core::JobTrigger::BulkScan;
-    let priority = seeky_core::band_for_change(trigger, now_ms, None, None);
-    let mut jobs = vec![seeky_core::NewJob {
-        root_id: root_id.to_owned(),
-        rel_path: rel_path.clone(),
-        lane: seeky_core::Lane::Fast,
-        trigger,
-        priority,
-        generation: seeky_core::GenerationId(0),
-        enqueued_at_ms: now_ms,
-    }];
-    if let Some(generation) = generation {
-        jobs.push(seeky_core::NewJob {
-            root_id: root_id.to_owned(),
-            rel_path: rel_path.clone(),
-            lane: seeky_core::Lane::Semantic,
-            trigger,
-            priority,
-            generation,
-            enqueued_at_ms: now_ms,
-        });
-    }
-    jobs
-}
-
-/// Remove every entry of one opt-in file class. Other classes stay.
-fn remove_class_entries(state: &Inner, target: crate::indexing::FileClass) -> Result<()> {
-    let roots = state.store.read()?.list_roots()?;
-    for root in roots {
-        let root_path = PathBuf::from(&root.path);
-        let mut rel_paths = Vec::new();
-        {
-            let snapshot = state.store.read()?;
-            for file in snapshot.reconcile_files(&root.id)? {
-                if crate::indexing::class_of_rel_path(&file.rel_path) == Some(target) {
-                    rel_paths.push(file.rel_path);
-                }
-            }
-        }
-        for path in crate::indexer::scan_root(&root_path) {
-            let rel_path = crate::indexer::relative_rel_path(&root_path, &path);
-            if !rel_path.is_safe_root_relative() {
-                continue;
-            }
-            if crate::indexing::class_of_rel_path(rel_path.as_str()) == Some(target) {
-                rel_paths.push(rel_path.as_str().to_owned());
-            }
-        }
-        rel_paths.sort();
-        rel_paths.dedup();
-        for rel_path in rel_paths {
-            state
-                .store
-                .writer()
-                .submit(WriteCommand::RemovePath {
-                    root_id: root.id.clone(),
-                    rel_path,
-                })?
-                .wait()?;
-        }
-    }
-    Ok(())
-}
-
-/// Remove every source-file entry. Documents stay (SPEC-0008-R6).
-fn remove_source_entries(state: &Inner) -> Result<()> {
-    remove_class_entries(state, crate::indexing::FileClass::Code)
-}
-
-/// Remove every standalone image entry. Documents and code stay (SPEC-0008-R33, ADR-0078).
-fn remove_image_entries(state: &Inner) -> Result<()> {
-    remove_class_entries(state, crate::indexing::FileClass::Image)
 }
 
 fn map_search_error(error: seeky_search::Error) -> EngineError {
@@ -503,6 +362,8 @@ pub struct Engine {
 
 struct Inner {
     store: Store,
+    /// Applies the source-code and image switches in the background.
+    class_changes: crate::class_change::ClassChanges,
     engine: Arc<Mutex<Option<Arc<dyn TextEmbedder>>>>,
     /// Single-flight guard for multi-second ONNX model loading so `engine` is
     /// only locked for nanoseconds when reading or swapping the installed slot.
@@ -537,6 +398,8 @@ struct Inner {
     db_path: PathBuf,
     events: Arc<dyn EngineEvents>,
     watch_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Runs the store checks that the open deferred (ADR-0096).
+    store_checks: Mutex<Option<std::thread::JoinHandle<()>>>,
     test_lexical: bool,
 
     scheduler: Arc<Scheduler>,
@@ -1109,6 +972,14 @@ fn session_config_for(policy: ProviderPolicy) -> SessionConfig {
 /// transcribe (SPEC-0009-R14).
 fn install_ocr_engine(state: &Arc<Inner>, engine: Arc<dyn seeky_core::OcrEngine>) -> Result<usize> {
     state.ocr.install(engine);
+    let count = reenqueue_ocr_candidates(state)?;
+    state.control.wake();
+    Ok(count)
+}
+
+/// Queue the files whose OCR text the active OCR engine can improve
+/// (SPEC-0009-R14).
+fn reenqueue_ocr_candidates(state: &Arc<Inner>) -> Result<usize> {
     let identity = state.ocr.active_identity();
     let active = identity.as_ref().map(|identity| {
         (
@@ -1117,14 +988,12 @@ fn install_ocr_engine(state: &Arc<Inner>, engine: Arc<dyn seeky_core::OcrEngine>
             identity.preprocessing_version,
         )
     });
-    let count = state
+    state
         .scheduler
         .reenqueue_ocr_candidates(active, |rel_path| {
             state.ocr.supports_path(Path::new(rel_path))
         })
-        .map_err(|error| EngineError::Internal(indexer_error_label(&error)))?;
-    state.control.wake();
-    Ok(count)
+        .map_err(|error| EngineError::Internal(indexer_error_label(&error)))
 }
 
 /// Load the installed CPU OCR pack and install it (ADR-0049, SPEC-0009-R14,
@@ -1209,7 +1078,7 @@ fn build_installed_ocr_engine(
     report_provider_refusals(state, &decision.refusals, &key);
     let engine = registry.load_ocr_engine(
         &manifest,
-        &session_config_with_hint(decision.policy, state.control.status().governor.hint()),
+        &session_config_with_hint(decision.policy, state.control.mode().hint()),
     )?;
     Ok(Some(engine))
 }
@@ -1680,6 +1549,142 @@ fn rebuild_after_measurement<T>(
     report
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The phases of the opens on this thread, for a test to read.
+    static NAMED_PHASES: std::cell::RefCell<Vec<(&'static str, Duration)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Names every part of `Engine::open` in the startup log. A phase begins where
+/// the one before it ended, so no part of the total goes without a name.
+struct OpenPhases {
+    started: Instant,
+    phase_started: Instant,
+}
+
+impl OpenPhases {
+    fn start() -> Self {
+        let started = Instant::now();
+        Self {
+            started,
+            phase_started: started,
+        }
+    }
+
+    fn end(&mut self, step: &'static str) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.phase_started);
+        self.phase_started = now;
+        #[cfg(test)]
+        NAMED_PHASES.with_borrow_mut(|named| named.push((step, elapsed)));
+        tracing::info!(
+            target: "seeky::startup",
+            step,
+            elapsed_ms = elapsed.as_millis() as u64,
+        );
+    }
+
+    fn finish(self) {
+        let total = self.phase_started.duration_since(self.started);
+        #[cfg(test)]
+        NAMED_PHASES.with_borrow_mut(|named| named.push(("engine.open_total", total)));
+        tracing::info!(
+            target: "seeky::startup",
+            step = "engine.open_total",
+            total_ms = total.as_millis() as u64,
+        );
+    }
+}
+
+/// Make the loaded model's text generation the one the lanes fill.
+///
+/// A restart with a `building` generation resumes it rather than starting over,
+/// and fills only what is still missing (SPEC-0006-R38).
+fn prepare_text_generation(
+    state: &Inner,
+    descriptor: &seeky_core::ActiveModelDescriptor,
+) -> Result<()> {
+    ensure_semantic_generation(&state.store, descriptor, analyzer_policy(state))?;
+    crate::generations::resume_build(&state.store)?;
+    Ok(())
+}
+
+/// Do what the open left out while the store's pages were unchecked
+/// (SPEC-0007-R64): apply the analyzer, start the lanes and the reconcile, sweep
+/// the classes that were switched, resume the build, queue what a model or an
+/// OCR engine loaded meanwhile can work on, and run the one-time backfills.
+fn resume_after_page_check(state: &Arc<Inner>) {
+    if let Err(error) = crate::analyzer::apply(&state.store, analyzer_policy(state)) {
+        tracing::warn!(error = %error, "the analyzer was not applied after the page check");
+    }
+    state.scheduler.page_check_passed();
+    state.class_changes.page_check_passed();
+    // A model that is loading prepares its own generation; one of the two does
+    // it at a time.
+    let loading = state.engine_load.lock();
+    if state.scheduler.is_stopping() {
+        return;
+    }
+    let loaded = state.engine.lock().ok().and_then(|slot| slot.clone());
+    let has_model = loaded.is_some();
+    let prepared = match loaded {
+        Some(embedder) => prepare_text_generation(state, embedder.descriptor()),
+        None => crate::generations::resume_build(&state.store).map(|_| ()),
+    };
+    drop(loading);
+    if let Err(error) = prepared {
+        tracing::warn!(error = %error, "semantic build resume failed after the page check");
+    }
+    if has_model {
+        let _ = state.scheduler.reenqueue_model_failures();
+    }
+    if state.ocr.active_identity().is_some()
+        && let Err(error) = reenqueue_ocr_candidates(state)
+    {
+        tracing::warn!(error = %error, "OCR candidates were not queued after the page check");
+    }
+    start_backfills(state);
+}
+
+/// Run the one-time backfills off the caller's thread.
+fn start_backfills(state: &Inner) {
+    // ADR-0081 / D1: one-shot background backfill of `files.doc_context` for
+    // existing OCR-transcribed documents (without re-OCR), and ADR-0087 / D1:
+    // one-shot background backfill of legacy text-class files containing
+    // `U+FFFD` replacement characters, preserving the R5 cold-start budget.
+    let store = state.store.clone();
+    let scheduler = state.scheduler.clone();
+    let _ = std::thread::Builder::new()
+        .name("seeky-startup-backfill".into())
+        .spawn(move || {
+            Engine::run_ocr_doc_context_backfill(&store);
+            let _ = scheduler.reenqueue_encoding_candidates();
+            // ADR-0090: one-shot re-enqueue of files skipped as `Empty` under
+            // the old short-document floor (SPEC-0008-R35).
+            let _ = scheduler.reenqueue_short_document_candidates();
+        });
+}
+
+/// The page check found damage: indexing ends for this run and health says why
+/// (SPEC-0007-R64, ADR-0096 decision 5).
+fn stop_for_damage(state: &Inner) {
+    state.scheduler.stop_for_damage();
+    update_health(state, |health| {
+        crate::health::raise(
+            &mut health.issues,
+            crate::health::IssueInput {
+                domain: seeky_core::HealthIssueDomain::Indexing,
+                kind: seeky_core::HealthIssueKind::DatabaseDamaged,
+                root_id: None,
+                root_path: None,
+                now_unix_s: seeky_core::now_secs(),
+                retry_at_unix_s: None,
+            },
+        );
+    });
+}
+
 fn text_model_dir(state: &Inner) -> Result<PathBuf> {
     state
         .model_dir
@@ -1735,7 +1740,7 @@ fn ensure_engine(state: &Inner) -> Result<()> {
         // The text embedder serves each workload from its own session (R52), so
         // a split selection is not a refusal here.
         report_provider_refusals(state, &decision.refusals, &key);
-        let hint = state.control.status().governor.hint();
+        let hint = state.control.mode().hint();
         // Both workloads are selected even while paused, so the diagnostics show the
         // measured winner; the indexing session exists only while the indexer runs
         // (SPEC-0012-R58).
@@ -1770,10 +1775,11 @@ fn ensure_engine(state: &Inner) -> Result<()> {
             *slot = Some(embedder);
         }
         crate::diagnostics::model_loaded(&descriptor);
-        ensure_semantic_generation(&state.store, &descriptor, analyzer_policy(state))?;
-        // A restart with a `building` generation resumes it rather than starting
-        // over, and fills only what is still missing (SPEC-0006-R38).
-        crate::generations::resume_build(&state.store)?;
+        // The embedder is in its slot, so the end of a pending page check sees it
+        // there and does this instead (SPEC-0007-R64).
+        if state.scheduler.pages_sound() {
+            prepare_text_generation(state, &descriptor)?;
+        }
         // Only now can a dense query be answered, so only now does the capability
         // flip to `Ready` (one event; SPEC-0013-R18).
         report_semantic_parity(state, backend, true);
@@ -2287,9 +2293,8 @@ fn service_watchers(state: &Inner) {
 
 /// Whether any lane has work it can start or is running now. A paused lane
 /// keeps its pending jobs but is not indexing.
-fn lanes_active(status: &IndexStatus) -> bool {
-    status
-        .lanes
+fn lanes_active(lanes: &[LaneStatus]) -> bool {
+    lanes
         .iter()
         .any(|lane| lane.in_flight > 0 || (lane.pending > 0 && lane.paused.is_none()))
 }
@@ -2300,16 +2305,15 @@ fn update_health(state: &Inner, update: impl FnOnce(&mut IndexHealth)) {
     update(&mut health);
     // R14 projection: the health counters come from the scheduler status, never
     // from a second bookkeeping path.
-    let status = state.control.status();
-    health.pending = status
-        .lanes
+    let lanes = state.control.lanes();
+    health.pending = lanes
         .iter()
         .map(|lane| usize::try_from(lane.pending).unwrap_or(usize::MAX))
         .fold(0usize, usize::saturating_add);
     // The v2 scheduler drives every folder scan and reindex; the legacy
     // `indexing` flag only covers `index_path`. Lane activity is the live
     // signal the Folders panel needs.
-    health.indexing = state.indexing.load(Ordering::SeqCst) || lanes_active(&status);
+    health.indexing = state.indexing.load(Ordering::SeqCst) || lanes_active(&lanes);
     if let Ok(snapshot) = state.store.read()
         && let Ok(last_indexed) = snapshot.last_indexed_at()
     {
@@ -2508,13 +2512,12 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
         .lock()
         .map_err(|_| internal!("health lock poisoned"))?
         .clone();
-    let status = state.control.status();
-    health.pending = status
-        .lanes
+    let lanes = state.control.lanes();
+    health.pending = lanes
         .iter()
         .map(|lane| usize::try_from(lane.pending).unwrap_or(usize::MAX))
         .fold(0usize, usize::saturating_add);
-    health.indexing = state.indexing.load(Ordering::SeqCst) || lanes_active(&status);
+    health.indexing = state.indexing.load(Ordering::SeqCst) || lanes_active(&lanes);
     health.last_indexed_at = last_indexed;
     health.watched_roots = state.watcher.count();
     health.watching = health.watched_roots > 0;
@@ -2727,23 +2730,24 @@ impl Engine {
         injected_ocr: Option<Arc<crate::indexing::OcrLane>>,
         injected_extraction: Option<Arc<dyn ExtractionService>>,
     ) -> Result<Engine> {
-        let open_started = Instant::now();
+        let mut phases = OpenPhases::start();
         std::fs::create_dir_all(&config.data_dir).ok();
         // R13: the instance lock is taken before the store is opened, so a
         // refused open creates nothing but the lock file.
         std::fs::create_dir_all(&config.data_dir).ok();
         let instance_lock =
             InstanceLock::acquire(&config.data_dir).map_err(|error| map_lock_error(&error))?;
-        let step = Instant::now();
+        phases.end("engine.instance_lock");
+        // ADR-0096: the checks that read the whole index run after the open.
         let store = Store::open(
-            StoreConfig::new(config.data_dir.clone()),
+            StoreConfig {
+                defer_checks: true,
+                ..StoreConfig::new(config.data_dir.clone())
+            },
             Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
         )?;
-        tracing::info!(
-            target: "seeky::startup",
-            step = "engine.store_open",
-            elapsed_ms = step.elapsed().as_millis() as u64,
-        );
+        let unchecked = store.page_check_pending();
+        phases.end("engine.store_open");
         // ADR-0095: a missing or stale high-DF memo is rebuilt on the writer
         // while the window is already usable. This never waits; the search
         // path runs unpruned until the writer publishes the set.
@@ -2756,18 +2760,17 @@ impl Engine {
                 .ok()
                 .as_deref(),
         )?;
-        let step = Instant::now();
-        crate::analyzer::apply(&store, analyzer_policy)?;
-        tracing::info!(
-            target: "seeky::startup",
-            step = "engine.analyzer_apply",
-            elapsed_ms = step.elapsed().as_millis() as u64,
-        );
+        if !unchecked {
+            crate::analyzer::apply(&store, analyzer_policy)?;
+        }
+        phases.end("engine.analyzer_apply");
         // A test-injected embedder and its semantic generation are in place
         // before the lanes start, so no pending job is claimed against an empty
         // slot (which would defer it with `ModelUnavailable`).
-        let resume_on_ingest = injected_embedder.is_none();
-        if let Some(embedder) = &injected_embedder {
+        let resume_on_ingest = injected_embedder.is_none() && !unchecked;
+        if let Some(embedder) = &injected_embedder
+            && !unchecked
+        {
             ensure_semantic_generation(&store, embedder.descriptor(), analyzer_policy)?;
             crate::generations::resume_build(&store)?;
         }
@@ -2824,6 +2827,7 @@ impl Engine {
                 ocr_enabled,
             )
         };
+        phases.end("engine.read_settings");
         let (watch_tx, watch_rx) = mpsc::channel();
         let watcher = Arc::new(WatchManager::new(watch_tx));
         let health = Arc::new(Mutex::new(IndexHealth {
@@ -2834,6 +2838,7 @@ impl Engine {
             Arc::new(Mutex::new(injected_embedder));
         let events_bus = Arc::new(EventBus::default());
         let control_channel = Control::new();
+        let store_checks_control = control_channel.clone();
         // One clock for the whole open: the indexing stages read it, and so does
         // the query analyzer's `now` (WP-4.2; SPEC-0010-R18). A test replaces it
         // with a `FakeClock`, which both paths then honor.
@@ -3039,13 +3044,19 @@ impl Engine {
             reconcile,
         ));
         scheduler.set_image_ocr(image_ocr);
+        if unchecked {
+            scheduler.hold_for_page_check();
+        }
         let control = IndexControl::new(scheduler.clone(), governor, store.clone());
         let startup_webgpu_adapter = store
             .read()?
             .get_setting(KEY_WEBGPU_ADAPTER)?
             .filter(|value| !value.is_empty());
+        let class_changes =
+            crate::class_change::ClassChanges::new(store.clone(), scheduler.clone());
         let inner = Arc::new(Inner {
             store,
+            class_changes,
             engine: engine_slot,
             engine_load: Mutex::new(()),
             engine_load_gen: AtomicU64::new(0),
@@ -3066,6 +3077,7 @@ impl Engine {
             db_path: config.db_path,
             events,
             watch_worker: Mutex::new(None),
+            store_checks: Mutex::new(None),
             test_lexical,
             scheduler,
             control,
@@ -3109,6 +3121,7 @@ impl Engine {
             preview: crate::preview::PreviewWorker::new(),
         });
         let _ = engine_state.set(Arc::downgrade(&inner));
+        phases.end("engine.build_pipeline");
         // Start scheduler lanes only after `engine_state` is bound so the
         // semantic lane can never race ahead of initialization and fail with
         // `ModelUnavailable`.
@@ -3155,9 +3168,8 @@ impl Engine {
         // matching `activate_installed_ocr()` (ADR-0049); searches before it
         // finishes keep the refined ordering (SPEC-0010-R48).
 
-        let step = Instant::now();
+        phases.end("engine.start_threads");
         let mut has_roots = false;
-        let root_count = roots.len();
         for root in roots {
             has_roots = true;
             // ADR-0092 §3: a failure leaves the preference alone; the root
@@ -3168,43 +3180,45 @@ impl Engine {
                 note_watch_failure(&engine.inner, &root.id, &root.path, failure.class);
             }
         }
-        tracing::info!(
-            target: "seeky::startup",
-            step = "engine.start_watchers",
-            root_count,
-            elapsed_ms = step.elapsed().as_millis() as u64,
-        );
+        phases.end("engine.start_watchers");
         update_health(&engine.inner, |_| {});
+        phases.end("engine.first_health");
         // SPEC-0007-R27: reconcile the filesystem against the committed
         // signatures on every open; the walk runs off the caller's thread so
-        // `Engine::open` stays cheap. A paused governor defers it to resume.
+        // `Engine::open` stays cheap. A paused governor defers it to resume, and
+        // unchecked pages defer it to the end of their check.
         if has_roots {
             engine
                 .inner
                 .scheduler
                 .start_reconcile(crate::indexing::ReconcileScope::All);
         }
-        // ADR-0081 / D1: one-shot background backfill of `files.doc_context`
-        // for existing OCR-transcribed documents (without re-OCR), and
-        // ADR-0087 / D1: one-shot background backfill of legacy text-class
-        // files containing `U+FFFD` replacement characters, preserving the R5
-        // cold-start budget.
-        let backfill_store = engine.inner.store.clone();
-        let backfill_scheduler = engine.inner.scheduler.clone();
-        let _ = std::thread::Builder::new()
-            .name("seeky-startup-backfill".into())
-            .spawn(move || {
-                Self::run_ocr_doc_context_backfill(&backfill_store);
-                let _ = backfill_scheduler.reenqueue_encoding_candidates();
-                // ADR-0090: one-shot re-enqueue of files skipped as `Empty`
-                // under the old short-document floor (SPEC-0008-R35).
-                let _ = backfill_scheduler.reenqueue_short_document_candidates();
-            });
-        tracing::info!(
-            target: "seeky::startup",
-            step = "engine.open_total",
-            total_ms = open_started.elapsed().as_millis() as u64,
-        );
+        if !unchecked {
+            start_backfills(&engine.inner);
+        }
+        let store_checks = {
+            let sound = Arc::downgrade(&engine.inner);
+            let damaged = sound.clone();
+            crate::store_checks::spawn(
+                engine.inner.store.clone(),
+                store_checks_control,
+                move || {
+                    if unchecked && let Some(state) = sound.upgrade() {
+                        resume_after_page_check(&state);
+                    }
+                },
+                move || {
+                    if let Some(state) = damaged.upgrade() {
+                        stop_for_damage(&state);
+                    }
+                },
+            )?
+        };
+        if let Ok(mut slot) = engine.inner.store_checks.lock() {
+            *slot = Some(store_checks);
+        }
+        phases.end("engine.start_background_work");
+        phases.finish();
         Ok(engine)
     }
 
@@ -4338,20 +4352,11 @@ impl Engine {
     /// enqueue or removal, so a partial walk can be resumed by setting the
     /// value again.
     pub fn set_code_indexing(&self, enabled: bool) -> Result<bool> {
-        self.inner
-            .store
-            .writer()
-            .submit(WriteCommand::Settings(vec![(
-                "index.code_indexing".to_owned(),
-                flag_setting(enabled).to_owned(),
-            )]))?
-            .wait()?;
-        self.inner.scheduler.set_code_indexing(enabled);
-        if enabled {
-            enqueue_existing_source_files(&self.inner)?;
-        } else {
-            remove_source_entries(&self.inner)?;
-        }
+        self.inner.class_changes.set(
+            crate::indexing::FileClass::Code,
+            "index.code_indexing",
+            enabled,
+        )?;
         Ok(enabled)
     }
 
@@ -4371,21 +4376,25 @@ impl Engine {
     ///
     /// A typed store or indexing failure.
     pub fn set_image_ocr(&self, enabled: bool) -> Result<bool> {
-        self.inner
-            .store
-            .writer()
-            .submit(WriteCommand::Settings(vec![(
-                "index.image_ocr".to_owned(),
-                flag_setting(enabled).to_owned(),
-            )]))?
-            .wait()?;
-        self.inner.scheduler.set_image_ocr(enabled);
-        if enabled {
-            enqueue_existing_image_files(&self.inner)?;
-        } else {
-            remove_image_entries(&self.inner)?;
-        }
+        self.inner.class_changes.set(
+            crate::indexing::FileClass::Image,
+            "index.image_ocr",
+            enabled,
+        )?;
         Ok(enabled)
+    }
+
+    /// Wait until the index work of the class switches settled; false on
+    /// timeout. For measurements and tests: nothing in the product waits.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn wait_for_class_changes(&self, timeout: Duration) -> bool {
+        self.inner.class_changes.wait(timeout)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn class_changes(&self) -> &crate::class_change::ClassChanges {
+        &self.inner.class_changes
     }
 
     /// Whether opt-in progressive reranking is enabled (WP-4.8, D-0177). Off by default.
@@ -6429,6 +6438,15 @@ impl Engine {
         Ok(preview)
     }
 
+    /// Whether the checks that the open deferred have ended.
+    #[cfg(test)]
+    pub(crate) fn store_checks_ended(&self) -> bool {
+        let checks = self.inner.store_checks.lock().expect("checks");
+        checks
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
+    }
+
     pub fn shutdown(self) -> Result<()> {
         // SPEC-0002-R48: cancel every session, deliver no update afterwards,
         // and wait for the session workers within the scheduler's shutdown
@@ -6436,6 +6454,7 @@ impl Engine {
         // recorded as `ShutdownTimeout` and abandoned; the v1 watcher/worker
         // join below is unchanged.
         let budget = Duration::from_millis(SchedulerConfig::default().shutdown_budget_ms);
+        self.inner.store.cancel_deferred_checks();
         let sessions = self.inner.sessions.begin_shutdown();
         if !self
             .inner
@@ -6446,6 +6465,7 @@ impl Engine {
                 state.shutdown_timed_out();
             }
         }
+        self.inner.class_changes.stop();
         // SPEC-0017-R11: the searches of the last window, before the lanes stop.
         self.inner.sessions.flush_search_summary();
         clear_refined_handoff(&self.inner);
@@ -6473,6 +6493,24 @@ impl Engine {
         // writer; unfinished jobs stay pending and replay next session.
         self.inner.preview.shutdown();
         let _ = self.inner.control.shutdown(budget);
+        // The cancelled checks end at once; a rebuild ends after its batch.
+        let checks = self
+            .inner
+            .store_checks
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(checks) = checks {
+            let deadline = Instant::now() + budget;
+            while !checks.is_finished() && Instant::now() < deadline {
+                // An interrupt between two statements of a check is lost.
+                self.inner.store.cancel_deferred_checks();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if checks.is_finished() {
+                let _ = checks.join();
+            }
+        }
         let store = self.inner.store.clone();
         let _ = store.shutdown();
         // Release the instance lock LAST, after watcher, scheduler, and store
@@ -8370,6 +8408,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // SPEC-0007-R14: opening an engine and reading its status cost job rows,
+    // never a scan of the passages, so neither grows with the index.
+    #[test]
+    fn open_health_reads_no_coverage() {
+        use crate::indexing::scheduler::coverage_reads;
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let dir = scratch_dir("open-health-coverage");
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).expect("engine");
+        assert_eq!(coverage_reads::on_this_thread(), 0, "open");
+        engine.status().expect("status");
+        assert_eq!(coverage_reads::on_this_thread(), 0, "status");
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // SPEC-0007-R57, plan S4.4: the engine gives the OCR lane the factory that
     // rebuilds a released engine, so each release path genuinely frees it
     // instead of leaving the lane's own reference holding its sessions forever.
@@ -9259,6 +9320,46 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Plan 2026-12-22-large-index-responsiveness, S2.6: the startup log accounts
+    // for the whole open, the first health value included.
+    #[test]
+    fn every_phase_of_the_open_is_named() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let dir = std::env::temp_dir().join(format!("seeky-open-phases-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = EngineConfig {
+            data_dir: dir.join("data"),
+            resource_dir: None,
+        };
+        let _ = NAMED_PHASES.take();
+        let engine = Engine::open_lexical_for_test(cfg, Arc::new(NoopEvents)).unwrap();
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut phases = NAMED_PHASES.take();
+        let total = phases.pop();
+        let sum = phases.iter().map(|(_, elapsed)| *elapsed).sum();
+        assert_eq!(total, Some(("engine.open_total", sum)));
+        assert_eq!(
+            phases.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            [
+                "engine.instance_lock",
+                "engine.store_open",
+                "engine.analyzer_apply",
+                "engine.read_settings",
+                "engine.build_pipeline",
+                "engine.start_threads",
+                "engine.start_watchers",
+                "engine.first_health",
+                "engine.start_background_work",
+            ]
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@
 mod analyzer;
 mod bm25;
 mod cache_orphans;
+mod checks;
 mod codec;
 mod db;
 mod error;
@@ -26,6 +27,7 @@ mod index;
 pub mod jobs;
 mod mmap;
 mod ocr;
+mod page_check;
 mod reader;
 mod report;
 mod schema;
@@ -47,6 +49,7 @@ pub use analyzer::{
     AnalyzerError, AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting, DEFAULT_ANALYZER_CONFIG,
     LexicalAnalyzer,
 };
+pub use checks::CheckReport;
 pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
     PassageRecord, PassageView, StaleSelector, UnitKind,
@@ -266,6 +269,9 @@ pub struct StoreConfig {
     pub min_free_bytes: u64,
     /// As-built backend defaults.
     pub backends: BackendDefaults,
+    /// Open without the checks that read the whole index; the caller runs
+    /// [`Store::run_deferred_checks`] afterwards (ADR-0096).
+    pub defer_checks: bool,
 }
 
 impl Default for StoreConfig {
@@ -278,6 +284,7 @@ impl Default for StoreConfig {
             writer_queue: 1024,
             min_free_bytes: 1024 * 1024 * 1024,
             backends: BackendDefaults::default(),
+            defer_checks: false,
         }
     }
 }
@@ -359,6 +366,15 @@ pub trait ExternalIndexApplier: Send + Sync {
     /// instead of holding the retired component until the store closes. A
     /// backend without per-instance state keeps the default no-op.
     fn retain_live(&self, _live: &[i64]) {}
+
+    /// Every live component passed its checksums or was rebuilt, so the backend
+    /// may rewrite its files (SPEC-0006-R61). A backend that never rewrites
+    /// keeps the default no-op.
+    fn components_verified(&self) {}
+
+    /// End a running [`Self::rebuild`] with an error; its instance stays
+    /// invalid. A backend whose rebuild is short keeps the default no-op.
+    fn cancel_rebuild(&self) {}
 }
 
 /// Injected seams for tests and child processes.
@@ -539,6 +555,8 @@ pub(crate) struct StoreInner {
     /// (ADR-0083 Decision 5).
     pub(crate) folded_filenames: db::FoldedFilenameCache,
     pub(crate) hooks: TestHooks,
+    /// Checks this open still owes (ADR-0096).
+    pub(crate) checks: checks::Checks,
     /// Set when a history deletion must truncate the WAL on writer exit.
     pub(crate) history_deleted: Arc<AtomicBool>,
 }
@@ -637,6 +655,7 @@ impl Store {
             hooks.external = Some(crate::flat_vector::applier(
                 index_dir.clone(),
                 db_path.clone(),
+                !config.defer_checks,
             ));
         }
         let existed = db_path.is_file();
@@ -657,18 +676,37 @@ impl Store {
         // still match the recorded stamp, skip the full B-tree scan so cold
         // start stays within the R5 budget. Any crash, external edit,
         // truncation, or uncheckpointed WAL still runs full `PRAGMA quick_check(1)`.
+        //
+        // ADR-0096: a caller may defer the check. The open still runs it when
+        // the last one found damage, before a migration, and when the file does
+        // not match its own header.
+        let owes_check =
+            existed && (!clean_shutdown || checks::damage_marker_exists(&config.data_dir));
+        let pages_deferred = owes_check
+            && config.defer_checks
+            && !checks::damage_marker_exists(&config.data_dir)
+            && read_db_stamp(&db_path).is_some()
+            && schema::inspect_schema(&connection)
+                .is_ok_and(|state| state == schema::SchemaState::Current);
+        let lexical_deferred = owes_check && config.defer_checks;
         if existed {
             let step = std::time::Instant::now();
-            if !clean_shutdown {
+            if owes_check && !pages_deferred {
                 if let Some(quick_checks) = &hooks.quick_checks {
                     quick_checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
-                quick_check(&connection)?;
+                if lexical_deferred {
+                    quick_check(&page_check::open(&db_path)?)?;
+                } else {
+                    quick_check(&connection)?;
+                }
+                checks::remove_damage_marker(&config.data_dir);
             }
             tracing::info!(
                 target: "seeky::startup",
                 step = "store.quick_check",
-                skipped = clean_shutdown,
+                skipped = !owes_check,
+                deferred = pages_deferred,
                 elapsed_ms = step.elapsed().as_millis() as u64,
             );
         }
@@ -763,14 +801,23 @@ impl Store {
 
         let commit_seq = schema::read_commit_seq(&connection)?;
         let step = std::time::Instant::now();
-        let _ = generations::verify_instances(&connection, &index_dir, commit_seq)?;
+        let _ = generations::verify_instances(
+            &connection,
+            &index_dir,
+            commit_seq,
+            !config.defer_checks,
+        )?;
         tracing::info!(
             target: "seeky::startup",
             step = "store.verify_instances",
             elapsed_ms = step.elapsed().as_millis() as u64,
         );
         generations::sweep_external_components(&index_dir);
-        if let Some(applier) = hooks.external.as_ref() {
+        // A kill can leave a long outbox, and the replay writes: it waits for a
+        // deferred page check, as the two steps below do.
+        if let Some(applier) = hooks.external.as_ref()
+            && !pages_deferred
+        {
             generations::apply_outbox(&connection, &index_dir, commit_seq, applier.as_ref())?;
         }
         // Recovery finishes any interrupted collection; a bad stored location
@@ -779,7 +826,7 @@ impl Store {
         // holds no snapshot, so every retired or abandoned generation qualifies
         // here.
         let step = std::time::Instant::now();
-        if connection.execute_batch("BEGIN IMMEDIATE").is_ok() {
+        if !pages_deferred && connection.execute_batch("BEGIN IMMEDIATE").is_ok() {
             if generations::collect_garbage(&connection, &index_dir, &|_| false, false).is_ok() {
                 let _ = connection.execute_batch("COMMIT");
             } else {
@@ -789,12 +836,14 @@ impl Store {
         tracing::info!(
             target: "seeky::startup",
             step = "store.collect_garbage",
+            deferred = pages_deferred,
             elapsed_ms = step.elapsed().as_millis() as u64,
         );
         // Index rows an older build leaked when it deleted passages; counts
         // only, never content, go to the log.
         let step = std::time::Instant::now();
-        let skip_prune = clean_shutdown && matches!(schema_state, schema::SchemaState::Current);
+        let skip_prune = pages_deferred
+            || (clean_shutdown && matches!(schema_state, schema::SchemaState::Current));
         let (pruned, rebuilt) = if skip_prune {
             (0, 0)
         } else {
@@ -887,6 +936,7 @@ impl Store {
             high_df,
             folded_filenames: db::FoldedFilenameCache::default(),
             hooks,
+            checks: checks::Checks::new(pages_deferred, lexical_deferred),
             history_deleted: Arc::new(AtomicBool::new(history_deleted_on_open)),
         });
         let writer = WriterHandle { sender, paused };
@@ -912,6 +962,9 @@ impl Store {
     /// runs unpruned (exact, only a slower `OR` walk for high-DF terms).
     /// Derived data only: a failure keeps the previous set and never fails an
     /// open or a commit.
+    ///
+    /// Does nothing while the page check is owed; the check asks again when it
+    /// passes (SPEC-0006-R61).
     pub fn warm_high_df(&self) {
         let _ = self.writer.submit(WriteCommand::WarmHighDf);
     }
@@ -1376,6 +1429,7 @@ impl Store {
                 .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
         }
         remove_clean_shutdown_stamp(&config.data_dir);
+        checks::remove_damage_marker(&config.data_dir);
         let mut connection = open_write_connection(&database)?;
         schema::create_latest_schema(&mut connection, &config.backends)?;
         apply_pragmas(&connection)?;
@@ -1388,6 +1442,7 @@ impl Store {
     ///
     /// A typed join or channel failure.
     pub fn shutdown(self) -> Result<()> {
+        self.cancel_deferred_checks();
         // Close idle readers before stopping the writer so SQLite can cleanly
         // checkpoint and remove the WAL when the last connection closes.
         self.inner.readers.close_idle();
@@ -1425,7 +1480,12 @@ impl Store {
             let _ = history::rebuild_storage(&connection);
             history::checkpoint_truncate(&connection);
         }
-        write_clean_shutdown_stamp(&self.inner.data_dir, &db_path);
+        // The stamp says "checked", not only "closed" (ADR-0096).
+        if self.inner.checks.settled() {
+            write_clean_shutdown_stamp(&self.inner.data_dir, &db_path);
+        } else {
+            remove_clean_shutdown_stamp(&self.inner.data_dir);
+        }
         Ok(())
     }
 

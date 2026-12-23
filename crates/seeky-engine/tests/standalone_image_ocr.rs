@@ -293,6 +293,7 @@ fn enabling_image_ocr_enqueues_existing_images_and_indexes_text() -> TestResult 
 
     assert!(engine.set_image_ocr(true)?);
     assert!(engine.image_ocr());
+    common::settle_class_changes(&engine);
     wait_for_idle(&engine);
 
     assert_eq!(ocr.calls(), 1);
@@ -322,6 +323,7 @@ fn disabling_image_ocr_removes_image_entries_only() -> TestResult {
 
     let (engine, _ocr) = open_test_engine(&test_dir);
     engine.set_image_ocr(true)?;
+    common::settle_class_changes(&engine);
     engine.index_path(&corpus)?;
     wait_for_idle(&engine);
 
@@ -346,6 +348,7 @@ fn disabling_image_ocr_removes_image_entries_only() -> TestResult {
 
     assert!(!engine.set_image_ocr(false)?);
     assert!(!engine.image_ocr());
+    common::settle_class_changes(&engine);
     wait_for_idle(&engine);
 
     let after_bill = engine.search(&search_req("Fatura energia eletrica"))?;
@@ -393,6 +396,7 @@ fn standalone_image_ocr_end_to_end_filters_small_and_irrelevant() -> TestResult 
 
     let (engine, ocr) = open_test_engine(&test_dir);
     engine.set_image_ocr(true)?;
+    common::settle_class_changes(&engine);
     engine.index_path(&corpus)?;
     wait_for_idle(&engine);
 

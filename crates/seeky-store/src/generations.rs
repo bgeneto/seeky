@@ -758,7 +758,7 @@ pub(crate) fn promote(
             return Err(seeky_core::IndexError::SpaceMismatch.into());
         }
         // Integrity: an external instance must still be present and match its
-        // `GENERATION.json` checksums before it can become the served one.
+        // checksums before it can become the served one.
         if component.location != "sqlite" {
             let live = LiveInstance {
                 id: component.id,
@@ -773,7 +773,7 @@ pub(crate) fn promote(
                 location: component.location.clone(),
                 invalid: false,
             };
-            if instance_reason(conn, index_dir, commit_seq, &live)?.is_some() {
+            if instance_reason(conn, index_dir, commit_seq, &live, true)?.is_some() {
                 return Err(StoreError::Corrupt {
                     component: StoreComponent::Index,
                 });
@@ -1123,21 +1123,9 @@ pub(crate) fn collect_garbage(
         }
     }
     // Embedding-cache rows of a space no surviving generation references.
-    conn.execute(
-        "DELETE FROM embedding_cache WHERE space_key NOT IN (
-           SELECT space_key FROM generations
-           WHERE state != 'collected' AND space_key IS NOT NULL)",
-        [],
-    )
-    .map_err(sqlite_to_store_error)?;
+    sweep_stale_spaces(conn, "embedding_cache")?;
     // Their orphan records go with them (SPEC-0007-R51).
-    conn.execute(
-        "DELETE FROM embedding_cache_orphans WHERE space_key NOT IN (
-           SELECT space_key FROM generations
-           WHERE state != 'collected' AND space_key IS NOT NULL)",
-        [],
-    )
-    .map_err(sqlite_to_store_error)?;
+    sweep_stale_spaces(conn, "embedding_cache_orphans")?;
     tracing::debug!(
         generations = events.len(),
         bytes = freed,
@@ -1146,43 +1134,94 @@ pub(crate) fn collect_garbage(
     Ok(events)
 }
 
+/// The first space of `table` after `?1`: one seek on its `space_key` index.
+fn next_space_sql(table: &str) -> String {
+    format!("SELECT space_key FROM {table} WHERE space_key > ?1 ORDER BY space_key LIMIT 1")
+}
+
+/// Delete the rows of `table` whose space no surviving generation references
+/// (SPEC-0006-R62).
+///
+/// The cache holds one row per embedded passage and a handful of spaces, so
+/// this seeks from space to space and never visits the rows of a live one.
+fn sweep_stale_spaces(conn: &Connection, table: &str) -> Result<()> {
+    let mut next = conn
+        .prepare(&next_space_sql(table))
+        .map_err(sqlite_to_store_error)?;
+    let mut space = String::new();
+    while let Some(found) = next
+        .query_row(params![space], |row| row.get::<_, String>(0))
+        .optional()
+        .map_err(sqlite_to_store_error)?
+    {
+        space = found;
+        let live: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM generations
+                 WHERE state != 'collected' AND space_key = ?1)",
+                params![space],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_to_store_error)?;
+        if !live {
+            conn.execute(
+                &format!("DELETE FROM {table} WHERE space_key = ?1"),
+                params![space],
+            )
+            .map_err(sqlite_to_store_error)?;
+        }
+    }
+    Ok(())
+}
+
 /// Mark every instance that fails its presence, checksum, or sequence check
 /// `invalid` and report it (SPEC-0006-R19).
 pub(crate) fn verify_instances(
     conn: &Connection,
     index_dir: &Path,
     commit_seq: u64,
+    checksums: bool,
 ) -> Result<Vec<StorageEvent>> {
     let live = live_instances(conn)?;
     let mut events = Vec::new();
     for instance in &live {
-        if instance_reason(conn, index_dir, commit_seq, instance)?.is_none() {
+        if instance_reason(conn, index_dir, commit_seq, instance, checksums)?.is_none() {
             continue;
         }
-        conn.execute(
-            "UPDATE index_instances SET state = 'invalid' WHERE id = ?1",
-            params![instance.id],
-        )
-        .map_err(sqlite_to_store_error)?;
-        let generation: Option<i64> = conn
-            .query_row(
-                "SELECT g.id FROM generations g
-                 JOIN generation_components gc ON gc.generation_id = g.id
-                 WHERE gc.instance_id = ?1
-                 ORDER BY g.id DESC LIMIT 1",
-                params![instance.id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sqlite_to_store_error)?;
-        if let Some(generation) = generation {
-            events.push(StorageEvent::InstanceInvalid {
-                generation: GenerationId(generation),
-                kind: instance.kind,
-            });
-        }
+        events.extend(invalidate_instance(conn, instance.id)?);
     }
     Ok(events)
+}
+
+/// Mark one instance `invalid`; the event names the newest generation that uses
+/// it. An instance that no live generation uses is left alone.
+pub(crate) fn invalidate_instance(conn: &Connection, id: i64) -> Result<Option<StorageEvent>> {
+    let Some(instance) = live_instances(conn)?
+        .into_iter()
+        .find(|instance| instance.id == id)
+    else {
+        return Ok(None);
+    };
+    conn.execute(
+        "UPDATE index_instances SET state = 'invalid' WHERE id = ?1",
+        params![id],
+    )
+    .map_err(sqlite_to_store_error)?;
+    let generation: Option<i64> = conn
+        .query_row(
+            "SELECT g.id FROM generations g
+             JOIN generation_components gc ON gc.generation_id = g.id
+             WHERE gc.instance_id = ?1
+             ORDER BY g.id DESC LIMIT 1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    Ok(generation.map(|generation| StorageEvent::InstanceInvalid {
+        generation: GenerationId(generation),
+        kind: instance.kind,
+    }))
 }
 
 fn instance_reason(
@@ -1190,6 +1229,7 @@ fn instance_reason(
     index_dir: &Path,
     commit_seq: u64,
     instance: &crate::writer::LiveInstance,
+    checksums: bool,
 ) -> Result<Option<UnavailableReason>> {
     if instance.invalid {
         return Ok(Some(UnavailableReason::Corrupt));
@@ -1251,6 +1291,23 @@ fn instance_reason(
     let Some(component) = component else {
         return Ok(Some(UnavailableReason::Missing));
     };
+    // This backend's own manifest is replaced atomically with the files it
+    // names; `GENERATION.json` follows it, so a kill between the two leaves an
+    // old list there (ADR-0096).
+    if instance.kind == IndexKind::Vector && instance.backend == crate::flat_vector::FLAT_INT8_MMAP
+    {
+        use crate::flat_vector::SegmentCheck;
+        let check = if checksums {
+            crate::flat_vector::verify_segments(&path, &|| false)
+        } else {
+            crate::flat_vector::segments_present(&path)
+        };
+        return Ok(match check {
+            SegmentCheck::Sound | SegmentCheck::Cancelled => None,
+            SegmentCheck::Missing => Some(UnavailableReason::Missing),
+            SegmentCheck::Damaged => Some(UnavailableReason::ChecksumMismatch),
+        });
+    }
     for artifact in &component.files {
         let file = path.join(&artifact.name);
         if !crate::flat_vector::artifact_matches(&file, artifact.bytes, &artifact.blake3) {
@@ -1310,6 +1367,27 @@ pub(crate) fn sweep_external_components(index_dir: &Path) {
             crate::flat_vector::sweep_component_orphans(&entry.path());
         }
     }
+}
+
+/// Rewrite `GENERATION.json` of the newest generation that uses `instance`.
+pub(crate) fn refresh_generation_file(
+    conn: &Connection,
+    index_dir: &Path,
+    instance: i64,
+) -> Result<()> {
+    let generation: Option<i64> = conn
+        .query_row(
+            "SELECT generation_id FROM generation_components
+             WHERE instance_id = ?1 ORDER BY generation_id DESC LIMIT 1",
+            params![instance],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    if let Some(generation) = generation {
+        write_generation_file(conn, index_dir, GenerationId(generation))?;
+    }
+    Ok(())
 }
 
 /// Replay outbox rows above every external instance's `applied_through` and
@@ -1391,18 +1469,7 @@ pub(crate) fn apply_outbox(
         changed_instances.push(*instance);
     }
     for instance in changed_instances {
-        let generation: Option<i64> = conn
-            .query_row(
-                "SELECT generation_id FROM generation_components
-                 WHERE instance_id = ?1 ORDER BY generation_id DESC LIMIT 1",
-                params![instance],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(sqlite_to_store_error)?;
-        if let Some(generation) = generation {
-            write_generation_file(conn, index_dir, GenerationId(generation))?;
-        }
+        refresh_generation_file(conn, index_dir, instance)?;
     }
     // Prune rows every live external instance has applied.
     let minimum: Option<i64> = {
@@ -1463,4 +1530,94 @@ pub(crate) fn channel_generations(conn: &Connection) -> Result<Vec<ChannelGenera
         });
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::StatementStatus;
+
+    /// A store schema with `rows` cached vectors in each named space.
+    fn cache_with(spaces: &[&str], rows: usize) -> Connection {
+        let mut conn = Connection::open_in_memory().expect("memory database");
+        crate::schema::create_latest_schema(&mut conn, &crate::BackendDefaults::default())
+            .expect("schema");
+        for space in spaces {
+            for row in 0..rows {
+                let key = row.to_le_bytes().to_vec();
+                conn.execute(
+                    "INSERT INTO embedding_cache
+                       (space_key, embed_key, encoding, dimension, vector, created_at)
+                     VALUES (?1, ?2, 'i8', 1, x'00', 0)",
+                    params![space, key],
+                )
+                .expect("cache row");
+                conn.execute(
+                    "INSERT INTO embedding_cache_orphans(space_key, embed_key, orphaned_at)
+                     VALUES (?1, ?2, 0)",
+                    params![space, key],
+                )
+                .expect("orphan row");
+            }
+        }
+        conn
+    }
+
+    fn spaces_of(conn: &Connection, table: &str) -> Vec<String> {
+        conn.prepare(&format!(
+            "SELECT DISTINCT space_key FROM {table} ORDER BY 1"
+        ))
+        .expect("statement")
+        .query_map([], |row| row.get(0))
+        .expect("rows")
+        .collect::<rusqlite::Result<_>>()
+        .expect("spaces")
+    }
+
+    // SPEC-0006-R62: the sweep runs at every open, so its reads must not grow
+    // with the number of cached vectors.
+    #[test]
+    fn open_does_not_scan_the_embedding_cache() {
+        let work = |rows: usize| {
+            let conn = cache_with(&["a", "b"], rows);
+            ["embedding_cache", "embedding_cache_orphans"].map(|table| {
+                let mut next = conn.prepare(&next_space_sql(table)).expect("statement");
+                let mut space = String::new();
+                while let Some(found) = next
+                    .query_row(params![space], |row| row.get::<_, String>(0))
+                    .optional()
+                    .expect("next space")
+                {
+                    space = found;
+                }
+                assert_eq!(space, "b");
+                assert_eq!(next.get_status(StatementStatus::FullscanStep), 0, "{table}");
+                next.get_status(StatementStatus::VmStep)
+            })
+        };
+        assert_eq!(work(5), work(2_000));
+    }
+
+    // SPEC-0006-R62, SPEC-0007-R51: only a space that no surviving generation
+    // names goes, whatever its place in the order, with its orphan records.
+    #[test]
+    fn stale_space_is_still_swept() {
+        let conn = cache_with(&["a-stale", "b-live", "c-stale", "d-building"], 3);
+        for (space, state) in [
+            ("a-stale", "collected"),
+            ("b-live", "retired"),
+            ("d-building", "building"),
+        ] {
+            conn.execute(
+                "INSERT INTO generations(channel_id, state, recipe, recipe_key, space_key, created_at)
+                 SELECT channel_id, ?2, recipe, ?1, ?1, 0 FROM generations LIMIT 1",
+                params![space, state],
+            )
+            .expect("generation");
+        }
+        for table in ["embedding_cache", "embedding_cache_orphans"] {
+            sweep_stale_spaces(&conn, table).expect("sweep");
+            assert_eq!(spaces_of(&conn, table), ["b-live", "d-building"], "{table}");
+        }
+    }
 }

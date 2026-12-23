@@ -215,6 +215,7 @@ fn index_code_file(
         embedder.clone(),
     )?;
     engine.set_code_indexing(true)?;
+    common::settle_class_changes(&engine);
     engine.index_path(&corpus)?;
     assert!(
         wait_until(|| lanes_idle(&engine) && coverage_complete(&engine, 1)),
@@ -343,6 +344,7 @@ fn code_semantic_backfill_marks_file_complete_when_body_passages_are_skipped() -
         embedder.clone(),
     )?;
     engine.set_code_indexing(true)?;
+    common::settle_class_changes(&engine);
     engine.index_path(&corpus)?;
     assert!(
         wait_until(|| lanes_idle(&engine) && coverage_complete(&engine, 1)),
@@ -417,6 +419,7 @@ fn code_files_batch_together_as_semantic_companions_while_skipping_bodies() -> c
         embedder.clone(),
     )?;
     engine.set_code_indexing(true)?;
+    common::settle_class_changes(&engine);
     engine.index_path(&corpus)?;
     assert!(
         wait_until(|| lanes_idle(&engine) && coverage_complete(&engine, 8)),

@@ -326,7 +326,8 @@ export type PauseReason =
   | "writes_paused"
   | "model_unavailable"
   | "provider_unavailable"
-  | "generation_not_ready";
+  | "generation_not_ready"
+  | "verifying";
 
 /**
  * What a lane's in-flight job is doing now (SPEC-0007-R49), tagged by `stage`.

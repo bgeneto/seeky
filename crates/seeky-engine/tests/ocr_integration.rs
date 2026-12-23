@@ -822,6 +822,10 @@ fn startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr() -> Tes
             pending, TEXT_FILES,
             "the restart starts with every text file pending"
         );
+        // A clean stop: after a kill the install would wait for the page check
+        // (SPEC-0007-R64).
+        drop(snapshot);
+        store.shutdown()?;
     }
 
     // The restart. It opens paused, so the install meets the whole text

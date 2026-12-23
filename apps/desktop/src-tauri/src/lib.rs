@@ -56,14 +56,33 @@ async fn run_blocking<T: Send + 'static>(
         .map_err(|error| format!("{command} task failed: {error}"))?
 }
 
-// Async commands can overlap. Serialize mutations that publish persisted
-// settings and replace runtime state so an older write cannot win in memory.
+/// The settings that share runtime state, and so must change one at a time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SettingsLane {
+    /// Pause, Resume, and Full speed. Never behind a model that is loading.
+    Mode,
+    /// The file classes the index covers.
+    FileClasses,
+    /// Everything that can rebuild an inference session: the provider policy,
+    /// background GPU use, OCR, and reranking.
+    Models,
+    /// The physical GPU list and the choice saved for the next launch.
+    GpuDevice,
+    /// Values nothing in the engine rebuilds for.
+    Preferences,
+}
+
+/// Run one settings command. Async commands can overlap, so those that publish
+/// the same persisted setting run in order and an older write cannot win in
+/// memory. Settings that share nothing never wait for each other.
 pub(crate) async fn run_settings_change<T: Send + 'static>(
+    lane: SettingsLane,
     command: &'static str,
     run: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    static SETTINGS: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
-    let _guard = SETTINGS.lock().await;
+    use tauri::async_runtime::Mutex;
+    static LANES: [Mutex<()>; 5] = [const { Mutex::const_new(()) }; 5];
+    let _guard = LANES[lane as usize].lock().await;
     run_blocking(command, run).await
 }
 
@@ -146,7 +165,7 @@ async fn set_root_watching(
 #[tauri::command]
 async fn set_backend(state: State<'_, Engine>, backend: String) -> Result<EngineStatus, String> {
     let engine = state.inner().clone();
-    run_settings_change("set_backend", move || {
+    run_settings_change(SettingsLane::Models, "set_backend", move || {
         engine
             .set_backend_from_str(&backend)
             .map_err(|error| error.to_string())
@@ -257,10 +276,18 @@ async fn discard_calibration(state: State<'_, Engine>) -> Result<(), String> {
 
 /// SPEC-0002-R46 and SPEC-0014-R46: the capability value plus pack size and
 /// licence. The capability list is the provisioner's, unchanged.
+///
+/// The pack list depends on the hardware profile, whose first read probes the
+/// machine for seconds, so this never runs on the UI thread.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn get_capabilities(state: State<'_, Engine>) -> projections::CapabilitiesProjection {
-    projections::capabilities_projection(state.inner())
+async fn get_capabilities(
+    state: State<'_, Engine>,
+) -> Result<projections::CapabilitiesProjection, String> {
+    let engine = state.inner().clone();
+    run_blocking("get_capabilities", move || {
+        Ok(projections::capabilities_projection(&engine))
+    })
+    .await
 }
 
 // -------------------------------------------------------------- WP-7.10
@@ -417,11 +444,15 @@ async fn search_history_enabled(state: State<'_, Engine>) -> Result<bool, String
 #[tauri::command]
 async fn set_search_history_enabled(state: State<'_, Engine>, enabled: bool) -> Result<(), String> {
     let engine = state.inner().clone();
-    run_settings_change("set_search_history_enabled", move || {
-        engine
-            .set_search_history_enabled(enabled)
-            .map_err(|error| error.to_string())
-    })
+    run_settings_change(
+        SettingsLane::Preferences,
+        "set_search_history_enabled",
+        move || {
+            engine
+                .set_search_history_enabled(enabled)
+                .map_err(|error| error.to_string())
+        },
+    )
     .await
 }
 
@@ -1082,6 +1113,62 @@ mod tests {
         fn show(&self) {
             self.shows.set(self.shows.get() + 1);
             self.visible.set(true);
+        }
+    }
+
+    // SPEC-0014-R35: the engine answers a pause at once, so a model that is
+    // loading for another setting must not hold it back.
+    #[test]
+    fn pause_does_not_wait_for_a_settings_change() {
+        use std::sync::mpsc;
+        let (started, running) = mpsc::channel::<()>();
+        let (release, held) = mpsc::channel::<()>();
+        let slow = tauri::async_runtime::spawn(run_settings_change(
+            SettingsLane::Models,
+            "slow",
+            move || {
+                started.send(()).expect("announce");
+                held.recv().map_err(|error| error.to_string())
+            },
+        ));
+        running.recv().expect("the slow change is running");
+        let (answered, answer) = mpsc::channel();
+        tauri::async_runtime::spawn(async move {
+            let reply = run_settings_change(SettingsLane::Mode, "pause", || Ok("paused")).await;
+            answered.send(reply).expect("answer");
+        });
+        assert_eq!(
+            answer.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(Ok("paused"))
+        );
+        release.send(()).expect("release");
+        tauri::async_runtime::block_on(slow)
+            .expect("join")
+            .expect("slow change");
+    }
+
+    // The reason the lanes exist: two writes of one setting keep their order.
+    #[test]
+    fn changes_of_one_lane_run_one_at_a_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+        let changes: Vec<_> = (0..8)
+            .map(|_| {
+                tauri::async_runtime::spawn(run_settings_change(
+                    SettingsLane::GpuDevice,
+                    "exclusive",
+                    || {
+                        let others = ACTIVE.fetch_add(1, Ordering::SeqCst);
+                        std::thread::yield_now();
+                        ACTIVE.fetch_sub(1, Ordering::SeqCst);
+                        Ok(others)
+                    },
+                ))
+            })
+            .collect();
+        for change in changes {
+            let others = tauri::async_runtime::block_on(change).expect("join");
+            assert_eq!(others, Ok(0));
         }
     }
 

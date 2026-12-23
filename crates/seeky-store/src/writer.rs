@@ -133,6 +133,14 @@ pub enum WriteCommand {
         /// Root-relative path with `/` separators.
         rel_path: String,
     },
+    /// [`WriteCommand::RemovePath`] for several paths of one root in one
+    /// transaction.
+    RemovePaths {
+        /// Owning root.
+        root_id: RootId,
+        /// Root-relative paths with `/` separators.
+        rel_paths: Vec<String>,
+    },
     /// Rename one file, keeping its identity.
     RenameFile {
         /// File to rename.
@@ -275,6 +283,16 @@ pub enum WriteCommand {
     /// ready again (SPEC-0006-R19). The engine calls this after a checksum or
     /// presence failure.
     RebuildInvalidExternal,
+    /// Mark one live index instance invalid, so only its retriever is
+    /// unavailable until it is rebuilt (SPEC-0006-R19).
+    InvalidateInstance(i64),
+    /// Replace the FTS5 table of one in-SQLite lexical instance with one built
+    /// from the compressed passages, and mark the instance ready
+    /// (SPEC-0006-R61).
+    RebuildLexicalInstance(i64),
+    /// Remove index rows whose unit no longer exists, after a deferred page
+    /// check (SPEC-0006-R61).
+    PruneDeadRows,
 }
 
 impl WriteCommand {
@@ -289,6 +307,7 @@ impl WriteCommand {
             Self::EnqueueJobs(jobs) => 1 + jobs.len(),
             Self::Settings(pairs) => 1 + pairs.len(),
             Self::PruneMissing { keep, .. } => 1 + keep.len(),
+            Self::RemovePaths { rel_paths, .. } => 1 + rel_paths.len(),
             _ => 1,
         }
     }
@@ -572,6 +591,9 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                 *pages,
                 inner.hooks.vacuum_statements.as_deref(),
             ),
+            // The memo reads the lexical index and writes a row, so it waits for
+            // the page check, which asks for it again (SPEC-0006-R61).
+            WriteCommand::WarmHighDf if inner.checks.pages_pending() => Ok(()),
             WriteCommand::WarmHighDf => {
                 let started = std::time::Instant::now();
                 let result = inner.high_df.refresh_active(&state.conn);
@@ -583,6 +605,15 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                     "asynchronous high-DF warm finished"
                 );
                 result
+            }
+            WriteCommand::StampClean if !inner.checks.settled() => {
+                tracing::debug!(
+                    target: "seeky::startup",
+                    step = "store.clean_stamp",
+                    stamped = false,
+                    "clean stamp skipped: a store check is pending or failed"
+                );
+                Ok(())
             }
             WriteCommand::StampClean => {
                 let db_path = inner.data_dir.join("seeky.db");
@@ -670,9 +701,12 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                 | WriteCommand::CollectGarbage
         )
     });
-    let lexical_rebuilt = batch
-        .iter()
-        .any(|flight| matches!(&flight.command, WriteCommand::RebuildLexical));
+    let lexical_rebuilt = batch.iter().any(|flight| {
+        matches!(
+            &flight.command,
+            WriteCommand::RebuildLexical | WriteCommand::RebuildLexicalInstance(_)
+        )
+    });
     let garbage_collected = batch
         .iter()
         .any(|flight| matches!(&flight.command, WriteCommand::CollectGarbage));
@@ -983,6 +1017,10 @@ fn apply_external(inner: &Arc<StoreInner>, state: &mut WriterState) {
     let Some(applier) = inner.external.as_ref() else {
         return;
     };
+    // The outbox keeps the work until the pages are checked (SPEC-0006-R61).
+    if inner.checks.pages_pending() {
+        return;
+    }
     if let Err(error) = generations::apply_outbox(
         &state.conn,
         &inner.index_dir,
@@ -1103,56 +1141,28 @@ fn apply_one(
         }
         WriteCommand::RemovePath { root_id, rel_path } => {
             delta.queue_changed = true;
-            // Stored relative paths use "/" between components. In SQLite's
-            // binary collation the next character after "/" is "0", so a
-            // prefix range can use the (root_id, rel_path) indexes.
-            let descendants = format!("{rel_path}/");
-            let descendants_end = format!("{rel_path}0");
-            let jobs: Vec<i64> = {
-                let mut statement = conn
-                    .prepare_cached(
-                        "SELECT id FROM jobs WHERE root_id = ?1 AND rel_path = ?2
-                         UNION ALL
-                         SELECT id FROM jobs WHERE root_id = ?1 AND rel_path >= ?3 AND rel_path < ?4",
-                    )
-                    .map_err(sqlite_to_store_error)?;
-                statement
-                    .query_map(
-                        params![root_id, rel_path, descendants, descendants_end],
-                        |row| row.get(0),
-                    )
-                    .map_err(sqlite_to_store_error)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(sqlite_to_store_error)?
-            };
-            for id in jobs {
-                jobs::finish(
+            remove_path(
+                conn,
+                root_id,
+                rel_path,
+                touched,
+                touched_vectors,
+                outbox,
+                delta,
+            )
+        }
+        WriteCommand::RemovePaths { root_id, rel_paths } => {
+            delta.queue_changed = true;
+            for rel_path in rel_paths {
+                remove_path(
                     conn,
-                    JobId(id),
-                    &JobOutcome::Skipped {
-                        reason: JobErrorKind::Vanished,
-                    },
+                    root_id,
+                    rel_path,
+                    touched,
+                    touched_vectors,
+                    outbox,
+                    delta,
                 )?;
-            }
-            let files: Vec<i64> = {
-                let mut statement = conn
-                    .prepare_cached(
-                        "SELECT id FROM files WHERE root_id = ?1 AND rel_path = ?2
-                         UNION ALL
-                         SELECT id FROM files WHERE root_id = ?1 AND rel_path >= ?3 AND rel_path < ?4",
-                    )
-                    .map_err(sqlite_to_store_error)?;
-                statement
-                    .query_map(
-                        params![root_id, rel_path, descendants, descendants_end],
-                        |row| row.get(0),
-                    )
-                    .map_err(sqlite_to_store_error)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(sqlite_to_store_error)?
-            };
-            for id in files {
-                delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
             }
             Ok(())
         }
@@ -1378,6 +1388,30 @@ fn apply_one(
             .execute_batch("PRAGMA shrink_memory;")
             .map_err(sqlite_to_store_error),
         WriteCommand::RebuildLexical => crate::schema::rebuild_all_lexical(conn),
+        WriteCommand::InvalidateInstance(instance) => {
+            events.extend(generations::invalidate_instance(conn, *instance)?);
+            Ok(())
+        }
+        WriteCommand::RebuildLexicalInstance(instance) => {
+            crate::schema::recreate_lexical_instance(conn, *instance, &|| inner.checks.cancelled())
+        }
+        WriteCommand::PruneDeadRows => {
+            let pruned = db::prune_dead_vectors(conn)?;
+            // Rebuilding here would hold the lanes back, so a lexical table with
+            // the wrong rows joins the damaged instances.
+            let mismatched = db::mismatched_lexical(conn)?;
+            for (instance, _) in &mismatched {
+                events.extend(generations::invalidate_instance(conn, *instance)?);
+            }
+            if pruned > 0 || !mismatched.is_empty() {
+                tracing::warn!(
+                    pruned_vectors = pruned,
+                    invalid_lexical = mismatched.len(),
+                    "found index rows without a passage after the page check"
+                );
+            }
+            Ok(())
+        }
         WriteCommand::RebuildInvalidExternal => {
             let Some(applier) = inner.external.as_ref() else {
                 return Ok(());
@@ -1402,6 +1436,7 @@ fn apply_one(
                     params![instance],
                 )
                 .map_err(sqlite_to_store_error)?;
+                generations::refresh_generation_file(conn, &inner.index_dir, instance)?;
             }
             Ok(())
         }
@@ -2385,6 +2420,70 @@ fn delete_unit_vectors_tracked(
 /// references it again (SPEC-0007-R51, ADR-0065).
 fn record_cache_orphan(conn: &Connection, instance_id: i64, embed_key: &[u8]) -> Result<()> {
     crate::cache_orphans::record_for_instance(conn, instance_id, embed_key)
+}
+
+/// Finish every job and delete every file row at `rel_path` or below it.
+fn remove_path(
+    conn: &Connection,
+    root_id: &str,
+    rel_path: &str,
+    touched: &mut BTreeSet<i64>,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
+) -> Result<()> {
+    // Stored relative paths use "/" between components. In SQLite's
+    // binary collation the next character after "/" is "0", so a
+    // prefix range can use the (root_id, rel_path) indexes.
+    let descendants = format!("{rel_path}/");
+    let descendants_end = format!("{rel_path}0");
+    let jobs: Vec<i64> = {
+        let mut statement = conn
+            .prepare_cached(
+                "SELECT id FROM jobs WHERE root_id = ?1 AND rel_path = ?2
+                 UNION ALL
+                 SELECT id FROM jobs WHERE root_id = ?1 AND rel_path >= ?3 AND rel_path < ?4",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(
+                params![root_id, rel_path, descendants, descendants_end],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    for id in jobs {
+        jobs::finish(
+            conn,
+            JobId(id),
+            &JobOutcome::Skipped {
+                reason: JobErrorKind::Vanished,
+            },
+        )?;
+    }
+    let files: Vec<i64> = {
+        let mut statement = conn
+            .prepare_cached(
+                "SELECT id FROM files WHERE root_id = ?1 AND rel_path = ?2
+                 UNION ALL
+                 SELECT id FROM files WHERE root_id = ?1 AND rel_path >= ?3 AND rel_path < ?4",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(
+                params![root_id, rel_path, descendants, descendants_end],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    for id in files {
+        delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
+    }
+    Ok(())
 }
 
 fn delete_file(

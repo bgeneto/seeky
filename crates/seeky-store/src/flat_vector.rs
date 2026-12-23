@@ -27,6 +27,7 @@ use std::cmp::Ordering as Rank;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Backend name recorded in `index_instances.backend` and the recipe.
@@ -1174,28 +1175,98 @@ pub(crate) fn sweep_component_orphans(directory: &Path) {
 /// Streaming avoids loading a multi-hundred-megabyte `codes` file into heap
 /// during startup and promotion checks.
 pub(crate) fn artifact_matches(path: &Path, bytes: u64, expected: &str) -> bool {
+    artifact_matches_unless(path, bytes, expected, &|| false) == Some(true)
+}
+
+/// What a look at the segment files of one component found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SegmentCheck {
+    Sound,
+    /// No readable manifest, or a file it names is not there.
+    Missing,
+    /// A file does not have its recorded length or checksum.
+    Damaged,
+    Cancelled,
+}
+
+/// Whether every file the manifest names is there with its recorded length.
+/// Reads no payload.
+pub(crate) fn segments_present(directory: &Path) -> SegmentCheck {
+    let Ok(manifest) = read_manifest(directory) else {
+        return SegmentCheck::Missing;
+    };
+    for segment in &manifest.segments {
+        for name in [&segment.header, &segment.rows, &segment.codes] {
+            let Ok(metadata) = std::fs::metadata(directory.join(name)) else {
+                return SegmentCheck::Missing;
+            };
+            let recorded = segment.files.iter().find(|file| &file.name == name);
+            if recorded.is_some_and(|file| file.bytes != metadata.len()) {
+                return SegmentCheck::Damaged;
+            }
+        }
+    }
+    SegmentCheck::Sound
+}
+
+/// Check every file the manifest names against its recorded checksum.
+///
+/// A segment from before checksums were recorded is checked for presence only;
+/// its next merge records them.
+///
+/// The caller makes sure that no commit merges segments meanwhile, so a file
+/// that the manifest names stays as it is during the pass.
+pub(crate) fn verify_segments(directory: &Path, cancelled: &dyn Fn() -> bool) -> SegmentCheck {
+    let present = segments_present(directory);
+    let Ok(manifest) = read_manifest(directory) else {
+        return SegmentCheck::Missing;
+    };
+    if present != SegmentCheck::Sound {
+        return present;
+    }
+    for file in manifest.segments.iter().flat_map(|segment| &segment.files) {
+        let path = directory.join(&file.name);
+        match artifact_matches_unless(&path, file.bytes, &file.blake3, cancelled) {
+            Some(true) => {}
+            Some(false) => return SegmentCheck::Damaged,
+            None => return SegmentCheck::Cancelled,
+        }
+    }
+    SegmentCheck::Sound
+}
+
+/// [`artifact_matches`], or `None` when `cancelled` ended it.
+fn artifact_matches_unless(
+    path: &Path,
+    bytes: u64,
+    expected: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<bool> {
     let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
+        return Some(false);
     };
     if metadata.len() != bytes {
-        return false;
+        return Some(false);
     }
     let Ok(file) = std::fs::File::open(path) else {
-        return false;
+        return Some(false);
     };
     let mut reader = BufReader::new(file);
     let mut hasher = blake3::Hasher::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
+        if cancelled() {
+            return None;
+        }
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => {
                 hasher.update(&buffer[..read]);
             }
-            Err(_) => return false,
+            Err(_) => return Some(false),
         }
     }
-    hasher.finalize().to_hex().as_str() == expected
+    Some(hasher.finalize().to_hex().as_str() == expected)
 }
 
 fn hash_file(path: &Path) -> Result<String> {
@@ -1891,15 +1962,23 @@ pub(crate) struct FlatInt8MmapApplier {
     /// `Connection::open_with_flags` per batch rebuilt the WAL index and the
     /// schema cache on every semantic commit, which dominated the apply cost.
     reader: Mutex<Option<Connection>>,
+    /// Whether commits may merge segments. A merge copies its inputs and gives
+    /// the copy a fresh checksum, so it would hide damage that the checksum pass
+    /// of this open has not looked for yet (SPEC-0006-R61).
+    compaction: AtomicBool,
+    /// Ends a running rebuild of an invalid instance.
+    cancelled: AtomicBool,
 }
 
 impl FlatInt8MmapApplier {
-    pub(crate) fn new(index_dir: PathBuf, database: PathBuf) -> Self {
+    pub(crate) fn new(index_dir: PathBuf, database: PathBuf, verified: bool) -> Self {
         Self {
             index_dir,
             database,
             writers: Mutex::new(HashMap::new()),
             reader: Mutex::new(None),
+            compaction: AtomicBool::new(verified),
+            cancelled: AtomicBool::new(false),
         }
     }
 
@@ -2056,7 +2135,13 @@ impl FlatInt8MmapApplier {
         Ok(fetched)
     }
 
-    fn rebuild(&self, conn: &Connection, instance_id: i64, meta: &InstanceMeta) -> Result<()> {
+    fn rebuild(
+        &self,
+        conn: &Connection,
+        instance_id: i64,
+        meta: &InstanceMeta,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
         let space = meta.space();
         let probe = self.probe_config(conn, instance_id, space.modality);
         let directory = self.index_dir.join(&meta.location);
@@ -2116,6 +2201,9 @@ impl FlatInt8MmapApplier {
             writer.upsert(unit_ref, FileId(file), &values, &space.space_key)?;
             buffered += 1;
             if buffered == REBUILD_BATCH_ROWS {
+                if cancelled() {
+                    return Err(StoreError::WriterClosed);
+                }
                 writer.commit_batch(ChangeSeq(commit_seq))?;
                 buffered = 0;
             }
@@ -2192,8 +2280,10 @@ impl crate::ExternalIndexApplier for FlatInt8MmapApplier {
     fn rebuild(&self, instance_id: i64) -> std::result::Result<(), IndexError> {
         self.with_reader(|connection| {
             let meta = self.backend_meta(connection, instance_id)?;
-            self.rebuild(connection, instance_id, &meta)
-                .map_err(store_error_to_index)?;
+            self.rebuild(connection, instance_id, &meta, &|| {
+                self.cancelled.load(Ordering::SeqCst)
+            })
+            .map_err(store_error_to_index)?;
             if let Ok(mut writers) = self.writers.lock() {
                 let _ = writers.remove(&instance_id);
             }
@@ -2230,6 +2320,14 @@ impl crate::ExternalIndexApplier for FlatInt8MmapApplier {
             writers.retain(|instance, _| live.contains(instance));
         }
     }
+
+    fn components_verified(&self) {
+        self.compaction.store(true, Ordering::SeqCst);
+    }
+
+    fn cancel_rebuild(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Apply one outbox batch on the pooled read connection.
@@ -2254,7 +2352,7 @@ fn apply_entries(
         let writer = match applier.writer_for(&meta, probe) {
             Ok(writer) => writer,
             Err(StoreError::Corrupt { .. } | StoreError::Io(std::io::ErrorKind::NotFound)) => {
-                applier.rebuild(connection, instance_id, &meta)?;
+                applier.rebuild(connection, instance_id, &meta, &|| false)?;
                 applier.writer_for(&meta, probe)?
             }
             Err(error) => return Err(error),
@@ -2285,9 +2383,12 @@ fn apply_entries(
         }
     }
     let through = entries.iter().map(|entry| entry.seq.0).max().unwrap_or(0);
-    writer
-        .commit(ChangeSeq(through))
-        .map_err(store_error_to_index)?;
+    if applier.compaction.load(Ordering::SeqCst) {
+        writer.commit(ChangeSeq(through))
+    } else {
+        writer.commit_batch(ChangeSeq(through))
+    }
+    .map_err(store_error_to_index)?;
     Ok(())
 }
 
@@ -2371,8 +2472,14 @@ pub(crate) fn applied_through(directory: &Path) -> Option<u64> {
 }
 
 /// The store's applier as the `ExternalIndexApplier` trait object.
-pub(crate) fn applier(index_dir: PathBuf, database: PathBuf) -> Arc<FlatInt8MmapApplier> {
-    Arc::new(FlatInt8MmapApplier::new(index_dir, database))
+///
+/// `verified` says that the open checks every segment before the first commit.
+pub(crate) fn applier(
+    index_dir: PathBuf,
+    database: PathBuf,
+    verified: bool,
+) -> Arc<FlatInt8MmapApplier> {
+    Arc::new(FlatInt8MmapApplier::new(index_dir, database, verified))
 }
 
 #[cfg(test)]

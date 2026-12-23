@@ -162,6 +162,7 @@ fn enabling_code_indexing_enqueues_background_jobs() -> common::TestResult {
     );
     engine.index_control().set_mode(GovernorMode::Paused)?;
     assert!(engine.set_code_indexing(true)?);
+    common::settle_class_changes(&engine);
     let document = engine.search(&SearchRequest {
         query: "maintenance".into(),
         limit: Some(5),
@@ -209,6 +210,7 @@ fn disabling_code_indexing_removes_the_entries() -> common::TestResult {
     let corpus = write_corpus(&test_dir);
     let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
     assert!(engine.set_code_indexing(true)?);
+    common::settle_class_changes(&engine);
     assert!(engine.code_indexing());
     let summary = engine.index_path(&corpus)?;
     let indexed = engine.search(&SearchRequest {
@@ -220,6 +222,7 @@ fn disabling_code_indexing_removes_the_entries() -> common::TestResult {
         "enabling the setting did not index the source file: {indexed:?} summary={summary:?}"
     );
     assert!(!engine.set_code_indexing(false)?);
+    common::settle_class_changes(&engine);
     let source = engine.search(&SearchRequest {
         query: "coderustmarmot".into(),
         limit: Some(5),

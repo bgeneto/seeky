@@ -335,6 +335,9 @@ pub enum HealthIssueKind {
     IndexCompletedWithErrors,
     /// Applying watched changes to the store failed.
     StoreFailed,
+    /// The index database has damaged pages; indexing stopped for this run
+    /// (SPEC-0007-R64, ADR-0096).
+    DatabaseDamaged,
 }
 
 /// One open issue (ADR-0092). The root path is for the UI and Diagnostics

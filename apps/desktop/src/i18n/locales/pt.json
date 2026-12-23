@@ -244,6 +244,7 @@
   "folders.title": "Arquivos locais",
   "folders.description": "Pastas que o Seeky pode monitorar e pesquisar. Nada sai deste computador.",
   "folders.action.add": "Adicionar pasta",
+  "folders.loading": "Carregando suas pastas…",
   "folders.empty.title": "Nenhuma pasta ainda",
   "folders.empty.body": "Adicione uma pasta para começar a construir seu índice local.",
   "folders.root.meta.documents": {
@@ -318,6 +319,7 @@
   "folders.pause.modelUnavailable": "pausada: modelo não pronto",
   "folders.pause.providerUnavailable": "pausada: sem provedor",
   "folders.pause.generationNotReady": "pausada: aguardando a geração do índice",
+  "folders.pause.verifying": "pausada: verificando o índice após uma parada inesperada; a busca funciona enquanto isso",
   "folders.pause.unknown": "pausada",
   "folders.health.action.diagnostics": "Ver detalhes do índice",
   "folders.health.title": "Saúde do índice",
@@ -388,6 +390,7 @@
   "folders.health.indexIssue.failed": "A última indexação falhou. Use Reindexar para tentar novamente.",
   "folders.health.indexIssue.completedWithErrors": "A última indexação terminou com erros. Veja os detalhes do índice para saber quais arquivos.",
   "folders.health.indexIssue.storeFailed": "Algumas alterações não puderam ser salvas no índice. O Seeky tenta novamente; use Reindexar se isso continuar.",
+  "folders.health.indexIssue.databaseDamaged": "O índice de busca está danificado, por isso a indexação parou. Seus arquivos não foram afetados, e a busca pode continuar funcionando até você fechar o Seeky. Verifique se o disco tem erros antes de abrir o Seeky de novo: ele não abre um índice danificado.",
   "folders.supported.title": "Formatos suportados",
   "folders.supported.pdf.label": "PDF / EPUB",
   "folders.supported.pdf": "texto de PDFs, páginas digitalizadas (OCR) e capítulos de e-books",
@@ -427,6 +430,7 @@
     "other": "Verificando pastas · {scanned} verificados"
   },
   "status.scanningFoldersNoCount": "Verificando pastas",
+  "status.verifyingIndex": "Verificando o índice · a busca funciona enquanto isso",
   "status.indexingFiles": {
     "one": "Indexando arquivos · {pending} pendente",
     "other": "Indexando arquivos · {pending} pendentes"
@@ -725,6 +729,7 @@
   "settings.diagnostics.issueKind.indexFailed": "A indexação falhou",
   "settings.diagnostics.issueKind.indexCompletedWithErrors": "A indexação teve erros",
   "settings.diagnostics.issueKind.storeFailed": "Falha ao gravar no índice",
+  "settings.diagnostics.issueKind.databaseDamaged": "Banco de dados do índice danificado",
   "settings.diagnostics.issueKind.unknown": "Outro problema",
   "settings.diagnostics.issueAllFolders": "Todas as pastas",
   "settings.diagnostics.issueOccurrences": {

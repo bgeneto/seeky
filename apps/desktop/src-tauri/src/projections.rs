@@ -18,7 +18,9 @@
 //! emits one versioned envelope per provider event (§4.8.2); it is additive to
 //! the frozen v1 `index-progress`/`index-health` sink and duplicates neither.
 
-use crate::{ensure_document_exists, openable_path, resolve_document_path};
+use crate::{
+    SettingsLane, ensure_document_exists, openable_path, resolve_document_path, run_settings_change,
+};
 use seeky_engine::{
     ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, ComponentRoutingEntry, DependencyLicense, Engine,
     EngineConfigSnapshot, EngineError, GovernorMode, GovernorStatus, GpuInfo, IndexStatus,
@@ -331,13 +333,6 @@ pub(crate) async fn get_index_status(state: State<'_, Engine>) -> Result<IndexSt
     result
 }
 
-async fn run_settings_change<T: Send + 'static>(
-    command: &'static str,
-    run: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    crate::run_settings_change(command, run).await
-}
-
 /// SPEC-0014-R35: Pause, Resume, and Full speed; the engine's reply is returned.
 #[tauri::command]
 pub(crate) async fn set_index_mode(
@@ -345,7 +340,7 @@ pub(crate) async fn set_index_mode(
     mode: String,
 ) -> Result<GovernorStatus, String> {
     let engine = state.inner().clone();
-    run_settings_change("set_index_mode", move || {
+    run_settings_change(SettingsLane::Mode, "set_index_mode", move || {
         let mode = parse_index_mode(&mode).map_err(|error| error.to_string())?;
         engine
             .index_control()
@@ -478,10 +473,18 @@ pub(crate) struct ProviderPolicyView {
 }
 
 /// SPEC-0014-R43: the initial provider diagnostics read; the channel follows.
+///
+/// The first read probes the hardware and can wait for a model that is
+/// loading, so it never runs on the UI thread.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn get_provider_diagnostics(state: State<'_, Engine>) -> ProviderDiagnosticsView {
-    provider_diagnostics_view(state.inner())
+pub(crate) async fn get_provider_diagnostics(
+    state: State<'_, Engine>,
+) -> Result<ProviderDiagnosticsView, String> {
+    let engine = state.inner().clone();
+    crate::run_blocking("get_provider_diagnostics", move || {
+        Ok(provider_diagnostics_view(&engine))
+    })
+    .await
 }
 
 /// SPEC-0014-R45: the notices document, forwarded unchanged.
@@ -513,7 +516,7 @@ pub(crate) async fn set_code_indexing(
     enabled: bool,
 ) -> Result<bool, String> {
     let engine = state.inner().clone();
-    run_settings_change("set_code_indexing", move || {
+    run_settings_change(SettingsLane::FileClasses, "set_code_indexing", move || {
         engine
             .set_code_indexing(enabled)
             .map_err(|error| error.to_string())
@@ -532,7 +535,7 @@ pub(crate) fn get_image_ocr(state: State<'_, Engine>) -> bool {
 #[tauri::command]
 pub(crate) async fn set_image_ocr(state: State<'_, Engine>, enabled: bool) -> Result<bool, String> {
     let engine = state.inner().clone();
-    run_settings_change("set_image_ocr", move || {
+    run_settings_change(SettingsLane::FileClasses, "set_image_ocr", move || {
         engine
             .set_image_ocr(enabled)
             .map_err(|error| error.to_string())
@@ -554,7 +557,7 @@ pub(crate) async fn set_reranking_enabled(
     enabled: bool,
 ) -> Result<bool, String> {
     let engine = state.inner().clone();
-    run_settings_change("set_reranking_enabled", move || {
+    run_settings_change(SettingsLane::Models, "set_reranking_enabled", move || {
         engine
             .set_reranking_enabled(enabled)
             .map_err(|error| error.to_string())
@@ -576,7 +579,7 @@ pub(crate) async fn set_ocr_enabled(
     enabled: bool,
 ) -> Result<bool, String> {
     let engine = state.inner().clone();
-    run_settings_change("set_ocr_enabled", move || {
+    run_settings_change(SettingsLane::Models, "set_ocr_enabled", move || {
         engine
             .set_ocr_enabled(enabled)
             .map_err(|error| error.to_string())
@@ -591,7 +594,7 @@ pub(crate) async fn set_provider_policy(
     policy: String,
 ) -> Result<ProviderPolicyView, String> {
     let engine = state.inner().clone();
-    run_settings_change("set_provider_policy", move || {
+    run_settings_change(SettingsLane::Models, "set_provider_policy", move || {
         let parsed = parse_provider_policy(&policy).map_err(|error| error.to_string())?;
         engine
             .set_provider_policy(parsed)
@@ -607,12 +610,16 @@ pub(crate) async fn set_provider_policy(
 #[tauri::command]
 pub(crate) async fn dismiss_webgpu_pack_offer(state: State<'_, Engine>) -> Result<bool, String> {
     let engine = state.inner().clone();
-    run_settings_change("dismiss_webgpu_pack_offer", move || {
-        engine
-            .dismiss_webgpu_pack_offer()
-            .map_err(|error| error.to_string())?;
-        Ok(engine.webgpu_offer_dismissed())
-    })
+    run_settings_change(
+        SettingsLane::Preferences,
+        "dismiss_webgpu_pack_offer",
+        move || {
+            engine
+                .dismiss_webgpu_pack_offer()
+                .map_err(|error| error.to_string())?;
+            Ok(engine.webgpu_offer_dismissed())
+        },
+    )
     .await
 }
 
@@ -620,12 +627,16 @@ pub(crate) async fn dismiss_webgpu_pack_offer(state: State<'_, Engine>) -> Resul
 #[tauri::command]
 pub(crate) async fn reset_webgpu_pack_offer(state: State<'_, Engine>) -> Result<bool, String> {
     let engine = state.inner().clone();
-    run_settings_change("reset_webgpu_pack_offer", move || {
-        engine
-            .reset_webgpu_pack_offer()
-            .map_err(|error| error.to_string())?;
-        Ok(engine.webgpu_offer_dismissed())
-    })
+    run_settings_change(
+        SettingsLane::Preferences,
+        "reset_webgpu_pack_offer",
+        move || {
+            engine
+                .reset_webgpu_pack_offer()
+                .map_err(|error| error.to_string())?;
+            Ok(engine.webgpu_offer_dismissed())
+        },
+    )
     .await
 }
 
@@ -635,11 +646,15 @@ pub(crate) async fn get_gpu_device_preferences(
     state: State<'_, Engine>,
 ) -> Result<seeky_engine::GpuDevicePreferences, String> {
     let engine = state.inner().clone();
-    run_settings_change("get_gpu_device_preferences", move || {
-        engine
-            .gpu_device_preferences()
-            .map_err(|error| error.to_string())
-    })
+    run_settings_change(
+        SettingsLane::GpuDevice,
+        "get_gpu_device_preferences",
+        move || {
+            engine
+                .gpu_device_preferences()
+                .map_err(|error| error.to_string())
+        },
+    )
     .await
 }
 
@@ -649,11 +664,15 @@ pub(crate) async fn set_gpu_device_preference(
     token: Option<String>,
 ) -> Result<(), String> {
     let engine = state.inner().clone();
-    run_settings_change("set_gpu_device_preference", move || {
-        engine
-            .set_gpu_device_preference(token.as_deref())
-            .map_err(|error| error.to_string())
-    })
+    run_settings_change(
+        SettingsLane::GpuDevice,
+        "set_gpu_device_preference",
+        move || {
+            engine
+                .set_gpu_device_preference(token.as_deref())
+                .map_err(|error| error.to_string())
+        },
+    )
     .await
 }
 
@@ -671,11 +690,15 @@ pub(crate) async fn set_use_gpu_for_background_indexing(
     enabled: bool,
 ) -> Result<bool, String> {
     let engine = state.inner().clone();
-    run_settings_change("set_use_gpu_for_background_indexing", move || {
-        engine
-            .set_use_gpu_for_background_indexing(enabled)
-            .map_err(|error| error.to_string())
-    })
+    run_settings_change(
+        SettingsLane::Models,
+        "set_use_gpu_for_background_indexing",
+        move || {
+            engine
+                .set_use_gpu_for_background_indexing(enabled)
+                .map_err(|error| error.to_string())
+        },
+    )
     .await
 }
 

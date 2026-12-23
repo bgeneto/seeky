@@ -270,6 +270,12 @@ export function FoldersView({
       </div>
 
       <div className="root-list">
+        {view.loading && (
+          <div className="empty-state" role="status">
+            <span className="spinner" aria-hidden="true" />
+            <p>{t("folders.loading")}</p>
+          </div>
+        )}
         {view.empty && (
           <div className="empty-state">
             <Icon name="folder" />

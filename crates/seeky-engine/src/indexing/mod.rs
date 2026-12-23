@@ -23,7 +23,7 @@ mod ocr_lane;
 mod ocr_store;
 mod rate;
 mod reconcile;
-mod scheduler;
+pub(crate) mod scheduler;
 
 pub use batching::{Window, plan_window};
 pub use control::IndexControl;
@@ -61,7 +61,7 @@ pub use scheduler::{Scheduler, SchedulerConfig, ShutdownReport};
 use seeky_core::{
     IndexerEvent, JobErrorKind, JobOutcome, Lane, LaneActivity, ReindexScope, RelPath, RootId,
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The pipeline's only error type (SPEC-0007 §4.5, R36).
 ///
@@ -593,6 +593,29 @@ pub(crate) struct Control {
     /// Speed-test quiesce depth (SPEC-0012-R60). Not the user's pause: never
     /// persisted, never reported in `LaneStatus`, and released by the guard.
     benchmark_quiesce: Arc<std::sync::atomic::AtomicUsize>,
+    /// The file-class switches the scheduler enforces. Unset, every class is on
+    /// (an executor used without a scheduler).
+    class_switches: Arc<std::sync::OnceLock<ClassSwitches>>,
+    /// What is known about the store's pages (SPEC-0007-R64).
+    pages: Arc<(Mutex<Pages>, std::sync::Condvar)>,
+}
+
+/// What the page check of this open says about the store (SPEC-0007-R64).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Pages {
+    /// Checked, or nothing owes a check.
+    #[default]
+    Sound,
+    /// The check has not passed yet.
+    Unchecked,
+    /// The check found damage; nothing is indexed in this run.
+    Damaged,
+}
+
+/// The live file-class switches (SPEC-0008-R6, R33).
+struct ClassSwitches {
+    code: Arc<std::sync::atomic::AtomicBool>,
+    image: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for Control {
@@ -610,7 +633,75 @@ impl Control {
             cancelled: Arc::new(Mutex::new(std::collections::HashSet::new())),
             activity: Arc::new(Mutex::new([None; 3])),
             benchmark_quiesce: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            class_switches: Arc::new(std::sync::OnceLock::new()),
+            pages: Arc::default(),
         }
+    }
+
+    pub(crate) fn pages(&self) -> Pages {
+        *self.pages.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the engine may start a write of its own. A change that is dropped
+    /// while it may not is found again by the reconcile that follows the check.
+    pub(crate) fn pages_sound(&self) -> bool {
+        self.pages() == Pages::Sound
+    }
+
+    pub(crate) fn set_pages(&self, pages: Pages) {
+        *self.pages.0.lock().unwrap_or_else(PoisonError::into_inner) = pages;
+        self.pages.1.notify_all();
+    }
+
+    /// Wait until the page check has a result, the deadline passes, or the
+    /// engine stops.
+    pub(crate) fn wait_for_page_check(&self, deadline: Option<std::time::Instant>) {
+        let mut pages = self.pages.0.lock().unwrap_or_else(PoisonError::into_inner);
+        while *pages == Pages::Unchecked && !self.is_stopping() {
+            pages = match deadline {
+                None => self
+                    .pages
+                    .1
+                    .wait(pages)
+                    .unwrap_or_else(PoisonError::into_inner),
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        return;
+                    }
+                    self.pages
+                        .1
+                        .wait_timeout(pages, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+            };
+        }
+    }
+
+    /// Share the scheduler's live class switches with the lanes. The first call
+    /// wins.
+    pub(crate) fn share_class_switches(
+        &self,
+        code: Arc<std::sync::atomic::AtomicBool>,
+        image: Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let _ = self.class_switches.set(ClassSwitches { code, image });
+    }
+
+    /// Whether the path belongs to a class whose switch is off. No lane runs
+    /// such a job, neither as a head job nor as a companion; its entries are
+    /// removed behind the lanes (SPEC-0008-R6, R33).
+    pub(crate) fn class_is_off(&self, rel_path: &str) -> bool {
+        let Some(switches) = self.class_switches.get() else {
+            return false;
+        };
+        let on = match class_of_rel_path(rel_path) {
+            Some(FileClass::Code) => &switches.code,
+            Some(FileClass::Image) => &switches.image,
+            Some(FileClass::Document) | None => return false,
+        };
+        !on.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Mark a query in flight; the returned guard marks it finished on drop.
@@ -773,6 +864,9 @@ impl Control {
         self.shutdown
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.wake();
+        // Taking the lock orders this after a waiter's last look at the flag.
+        drop(self.pages.0.lock());
+        self.pages.1.notify_all();
     }
 
     pub(crate) fn is_stopping(&self) -> bool {

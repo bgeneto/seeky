@@ -249,6 +249,11 @@ fn seed_stranded(
         "the seeded state has no semantic job"
     );
     store.shutdown()?;
+    // The open's reconcile would queue these rows again (their recorded
+    // signature is not the file's), and the semantic lane's first idle check
+    // would race with it. An unavailable root is never touched (SPEC-0007 §7
+    // Q11), so the stranded state holds.
+    std::fs::remove_dir_all(&corpus)?;
     Ok(generation)
 }
 

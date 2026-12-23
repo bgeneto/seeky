@@ -12,6 +12,7 @@ use super::{
     ChangeKind, Clock, Control, EventBus, FileChangeEvent, IndexMetrics, IndexerError, JobKey,
     LaneExecutor,
 };
+use crate::indexing::Pages;
 use crate::indexing::governor::Governor;
 use crate::indexing::rate::{RateMeter, eta_seconds};
 use seeky_core::{
@@ -25,6 +26,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Every lane, for the pauses that concern the store as a whole.
+const ALL_LANES: [Lane; 3] = [Lane::Fast, Lane::Semantic, Lane::Visual];
 
 /// How long a speed test waits for in-flight indexing windows to yield before
 /// it runs anyway and records that it was contended (SPEC-0012-R60).
@@ -363,7 +367,7 @@ struct Inner {
     /// settings change is visible to the next accept and the next walk.
     code_indexing: Arc<AtomicBool>,
     /// Live `index.image_ocr` flag (ADR-0078). Kept in sync with reconcile.
-    image_ocr: AtomicBool,
+    image_ocr: Arc<AtomicBool>,
     committed_status: Mutex<Option<CommittedStatus>>,
     reconcile: Arc<super::ReconcileCoordinator>,
     /// The idle embedding-cache sweep's cadence (SPEC-0007-R51).
@@ -373,6 +377,25 @@ struct Inner {
     /// The idle clean-shutdown stamp's cadence (ADR-0095).
     stamp: Mutex<StampState>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+/// Coverage scans the current thread ran, so a test can prove that a path does
+/// not pay for one.
+#[cfg(test)]
+pub(crate) mod coverage_reads {
+    use std::cell::Cell;
+
+    thread_local! {
+        static READS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn note() {
+        READS.with(|reads| reads.set(reads.get() + 1));
+    }
+
+    pub(crate) fn on_this_thread() -> u64 {
+        READS.with(Cell::get)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -400,7 +423,11 @@ impl Inner {
         let commit = snapshot.commit_seq();
         let coverage = match cached.as_ref() {
             Some(status) if status.commit == commit => status.coverage.clone(),
-            _ => snapshot.coverage()?,
+            _ => {
+                #[cfg(test)]
+                coverage_reads::note();
+                snapshot.coverage()?
+            }
         };
         let status = CommittedStatus {
             commit,
@@ -439,6 +466,8 @@ impl Scheduler {
         reconcile: Arc<super::ReconcileCoordinator>,
     ) -> Scheduler {
         let (intake, receiver) = std::sync::mpsc::sync_channel(1024);
+        let image_ocr = Arc::new(AtomicBool::new(false));
+        control.share_class_switches(Arc::clone(&code_indexing), Arc::clone(&image_ocr));
         let inner = Arc::new(Inner {
             store,
             governor,
@@ -458,7 +487,7 @@ impl Scheduler {
             stall: Mutex::new(crate::generations::StallMonitor::default()),
             diagnostics: Mutex::new(LaneDiagnostics::default()),
             code_indexing,
-            image_ocr: AtomicBool::new(false),
+            image_ocr,
             committed_status: Mutex::new(None),
             reconcile,
             cache_sweep: Mutex::new(CacheSweepState::default()),
@@ -570,6 +599,10 @@ impl Scheduler {
         active: Option<(&str, &str, u32)>,
         supports_path: impl Fn(&str) -> bool,
     ) -> Result<usize, IndexerError> {
+        if !self.pages_sound() {
+            // Asked again when the page check passed (SPEC-0007-R64).
+            return Ok(0);
+        }
         let snapshot = self.inner.store.read()?;
         let Some(generation) = snapshot
             .text()
@@ -618,6 +651,10 @@ impl Scheduler {
     /// existing enqueue path with `JobTrigger::CapabilityReady`, which resets
     /// their attempts. Returns the number of jobs re-armed.
     pub(crate) fn reenqueue_model_failures(&self) -> Result<usize, IndexerError> {
+        if !self.pages_sound() {
+            // Asked again when the page check passed (SPEC-0007-R64).
+            return Ok(0);
+        }
         let failed = self.inner.store.read()?.semantic_jobs_failed_for_model()?;
         if failed.is_empty() {
             return Ok(0);
@@ -684,13 +721,21 @@ impl Scheduler {
     ///
     /// It performs the pure ingress classification and hands the event to the
     /// ingest thread, so a full queue is the only thing it blocks on (R20).
+    /// While the store's pages are unchecked it drops the change: the reconcile
+    /// that follows the check finds it (R64).
     pub fn submit(&self, change: FileChangeEvent) {
+        if !self.pages_sound() {
+            return;
+        }
         self.inner.control.wake();
         let _ = self.inner.intake.send(Intake::Change(change));
     }
 
     /// Submit one cross-root move paired by the watcher (SPEC-0007-R52).
     pub(crate) fn submit_move(&self, change: CrossRootMove) {
+        if !self.pages_sound() {
+            return;
+        }
         self.inner.control.wake();
         let _ = self.inner.intake.send(Intake::Move(change));
     }
@@ -700,6 +745,55 @@ impl Scheduler {
         for change in changes {
             self.submit(change.clone());
         }
+    }
+
+    /// Whether the engine may start a write of its own (SPEC-0007-R64).
+    pub(crate) fn pages_sound(&self) -> bool {
+        self.inner.control.pages_sound()
+    }
+
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.inner.control.is_stopping()
+    }
+
+    /// Hold the lanes and every write the engine starts by itself until the
+    /// store's pages are checked (SPEC-0007-R64). Called before the threads start.
+    pub(crate) fn hold_for_page_check(&self) {
+        self.inner.control.set_pages(Pages::Unchecked);
+        self.inner.reconcile.hold_for_page_check();
+        for lane in ALL_LANES {
+            self.inner
+                .governor
+                .add_lane_pause_and_emit(lane, seeky_core::PauseReason::Verifying);
+        }
+    }
+
+    /// The pages are sound: the lanes start, and every root is reconciled.
+    pub(crate) fn page_check_passed(&self) {
+        self.inner.control.set_pages(Pages::Sound);
+        for lane in ALL_LANES {
+            self.inner
+                .governor
+                .clear_lane_pause_and_emit(lane, seeky_core::PauseReason::Verifying);
+        }
+        self.wake();
+        self.inner.reconcile.page_check_passed();
+    }
+
+    /// The pages are damaged: nothing is indexed in this run, and a caller that
+    /// waits for its files gets an answer.
+    pub(crate) fn stop_for_damage(&self) {
+        self.inner.control.set_pages(Pages::Damaged);
+        for lane in ALL_LANES {
+            self.inner
+                .governor
+                .add_lane_pause_and_emit(lane, seeky_core::PauseReason::WritesPaused);
+            self.inner
+                .governor
+                .clear_lane_pause_and_emit(lane, seeky_core::PauseReason::Verifying);
+        }
+        self.inner.reconcile.drop_owed_run();
+        self.cancel(&ReindexScope::All);
     }
 
     /// Run the embedding-cache sweep to completion now, with the configured
@@ -799,7 +893,8 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `InvalidScope` when the scope names no known root, and typed store errors.
+    /// `InvalidScope` when the scope names no known root, and typed store errors;
+    /// `Corrupt { Database }` once the page check found damage (R64).
     pub fn reindex(&self, scope: ReindexScope) -> Result<super::JobHandle, IndexerError> {
         let (tracker, receiver) = ScopeTracker::new(scope.clone());
         // A new scope revives the jobs it selects (SPEC-0007-R12).
@@ -812,6 +907,15 @@ impl Scheduler {
             // (SPEC-0007-R12).
             trackers.retain(|existing| !existing.is_cancelled());
             trackers.push(tracker.clone());
+        }
+        // Looked at after the registration, so damage found meanwhile either
+        // cancels this scope or is seen here.
+        if self.inner.control.pages() == Pages::Damaged {
+            tracker.cancel();
+            return Err(seeky_store::StoreError::Corrupt {
+                component: seeky_core::StoreComponent::Database,
+            }
+            .into());
         }
         // One discovery pass at a time: a v1 `index_path` racing the startup
         // walk waits instead of walking the same root twice (SPEC-0007-R27).
@@ -1021,6 +1125,35 @@ impl Scheduler {
             coverage,
             ..
         } = self.inner.committed_status().unwrap_or_default();
+        let reconcile = self.inner.reconcile.state();
+        IndexStatus {
+            governor: self.inner.governor.status(),
+            lanes: self.lanes_from(&counts, &reconcile),
+            coverage,
+            cache: self.inner.metrics.counters(),
+            reconcile,
+            queued_since_ms: queued_since,
+        }
+    }
+
+    /// The lanes of [`Self::status`] without the coverage scan, for callers
+    /// that only need backlog and activity. Its cost follows the job rows,
+    /// never the passages, and it does not wait for a scan in progress.
+    pub(crate) fn lanes(&self) -> [LaneStatus; 3] {
+        let counts = self
+            .inner
+            .store
+            .read()
+            .and_then(|snapshot| snapshot.job_counts())
+            .unwrap_or_default();
+        self.lanes_from(&counts, &self.inner.reconcile.state())
+    }
+
+    fn lanes_from(
+        &self,
+        counts: &[seeky_core::JobCounts; 3],
+        reconcile: &seeky_core::ReconcileState,
+    ) -> [LaneStatus; 3] {
         let mut in_flight = [0_u64; 3];
         if let Ok(ids) = self.inner.in_flight.lock() {
             for lane in ids.values() {
@@ -1039,7 +1172,6 @@ impl Scheduler {
                 )
             })
             .unwrap_or(([0.0; 3], [None; 3]));
-        let reconcile = self.inner.reconcile.state();
         let ready = |index: usize| {
             counts[index]
                 .pending
@@ -1068,18 +1200,11 @@ impl Scheduler {
             }
             // The estimate is the jobs ready now over a steady measured rate,
             // and only while the backlog is final (SPEC-0007-R44).
-            if eta_offered(lane, lanes[index].paused.is_some(), &reconcile, ready(0)) {
+            if eta_offered(lane, lanes[index].paused.is_some(), reconcile, ready(0)) {
                 lanes[index].eta_s = eta_seconds(ready(index), steady[index]);
             }
         }
-        IndexStatus {
-            governor: self.inner.governor.status(),
-            lanes,
-            coverage,
-            cache: self.inner.metrics.counters(),
-            reconcile,
-            queued_since_ms: queued_since,
-        }
+        lanes
     }
 
     /// Quiesce the lanes for a speed test and wait up to `timeout` for the
@@ -1114,6 +1239,7 @@ impl Scheduler {
         let _ = self.inner.intake.send(Intake::Stop);
         self.inner.control.stop();
         self.inner.reconcile.cancel();
+        self.inner.reconcile.drop_owed_run();
         let abandoned = u64::try_from(
             self.inner
                 .in_flight
@@ -2636,9 +2762,10 @@ fn run_job(
     job: &seeky_core::IndexJob,
     in_flight_commit: &mut Option<InFlightCommit>,
 ) {
-    let code_job = super::ingress::class_of_rel_path(job.rel_path.as_str())
-        == Some(super::ingress::FileClass::Code);
-    let gated = code_job && !inner.code_indexing.load(Ordering::Acquire);
+    // A switch turned off gates its class here, before and after the work: the
+    // removal of the entries runs behind the lanes (SPEC-0008 R6, R33).
+    let class_off = || inner.control.class_is_off(job.rel_path.as_str());
+    let gated = class_off();
     let skip_ids: std::collections::HashSet<seeky_core::JobId> = inner
         .in_flight
         .lock()
@@ -2652,7 +2779,7 @@ fn run_job(
         inner.executor.execute_batch(job, &skip_ids)
     };
     let execution = batch.head;
-    if code_job && !gated && !inner.code_indexing.load(Ordering::Acquire) {
+    if !gated && class_off() {
         if let Some(pending) = batch.pending_commit {
             let _ = pending.wait();
         }
@@ -3394,6 +3521,48 @@ mod tests {
             ..swept
         };
         assert!(cache_sweep_due(&unfinished, 10_001, 2, hour), "work left");
+    }
+
+    // SPEC-0008 R6, R33: a job queued before its class was switched off settles
+    // as skipped without reaching an extractor, because the removal of the
+    // class's entries runs behind the lanes.
+    #[test]
+    fn jobs_of_a_disabled_class_never_reach_the_executor() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let harness = Harness::new(
+            "disabled-class",
+            retry_config(1),
+            Vec::new(),
+            Reply::Done,
+            None,
+            false,
+        )?;
+        assert!(wait_until(|| harness.executor.calls() == 1), "the document");
+        harness
+            .store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(
+                ["main.rs", "photo.png"]
+                    .map(|name| NewJob {
+                        root_id: harness.root.clone(),
+                        rel_path: RelPath(name.into()),
+                        lane: Lane::Fast,
+                        trigger: JobTrigger::BulkScan,
+                        priority: seeky_core::BAND_BULK,
+                        generation: GenerationId(0),
+                        enqueued_at_ms: harness.clock.now_ms(),
+                    })
+                    .to_vec(),
+            ))?
+            .wait()?;
+        assert!(
+            wait_until(|| harness.counts().is_ok_and(|counts| counts[0].skipped == 2)),
+            "both settle as skipped: {:?}",
+            harness.counts()
+        );
+        assert_eq!(harness.executor.calls(), 1, "neither was executed");
+        harness.finish();
+        Ok(())
     }
 
     // SPEC-0007-R10: a transient failure backs off (the delay grows with the

@@ -132,6 +132,64 @@ describe("folders roots (SPEC-0014-R31)", () => {
     controller.stop();
   });
 
+  test("roots_are_published_before_slow_status", async () => {
+    // Plan 2026-12-22 S1.3: `list_roots` answers in milliseconds, so the
+    // folders never wait for the status and coverage reads.
+    const fake = fakeIndexingApi();
+    const gates: (() => void)[] = [];
+    const held = () => new Promise<void>((resolve) => gates.push(resolve));
+    const controller = createIndexingController({
+      ...fake.api,
+      getStatus: () => held().then(() => fake.api.getStatus()),
+      getIndexStatus: () => held().then(() => fake.api.getIndexStatus()),
+    });
+    assert.equal(controller.getState().rootsLoaded, false);
+
+    const started = controller.start();
+    for (let step = 0; step < 12; step += 1) await Promise.resolve();
+    assert.equal(controller.getState().rootsLoaded, true);
+    assert.equal(controller.getState().roots.length, 1);
+    assert.equal(controller.getState().status, null);
+    assert.equal(controller.getState().index, null);
+
+    for (const open of gates) open();
+    await started;
+    assert.ok(controller.getState().status);
+    assert.ok(controller.getState().index);
+    assert.equal(controller.getState().error, null);
+    controller.stop();
+  });
+
+  test("unloaded_folders_are_not_empty", async () => {
+    // Plan 2026-12-22 S1.3: "No folders yet" is a claim about the index. Until
+    // the engine has answered, the view says that it is loading.
+    const input = {
+      roots: [],
+      coverage: [],
+      index: null,
+      health: null,
+      capabilities: [],
+      provisioning: { assets: [], failure: null },
+      pendingScope: null,
+    };
+    const waiting = viewOf({ ...input, rootsLoaded: false });
+    assert.equal(waiting.loading, true);
+    assert.equal(waiting.empty, false);
+    const answered = viewOf({ ...input, rootsLoaded: true });
+    assert.equal(answered.loading, false);
+    assert.equal(answered.empty, true);
+
+    // A failed first read is an error, not an empty index.
+    const fake = fakeIndexingApi();
+    const controller = createIndexingController({
+      ...fake.api,
+      listRoots: () => Promise.reject(new Error("busy")),
+    });
+    await controller.refresh();
+    assert.equal(controller.getState().rootsLoaded, false);
+    assert.equal(controller.getState().error, "errors.status.refresh");
+  });
+
   test("remove_root_tracks_in_flight_state_and_blocks_duplicate_calls", async () => {
     const fake = fakeIndexingApi();
     let finishRemove: (() => void) | null = null;

@@ -205,6 +205,7 @@ fn measure_code_distillation_vector_count() {
     engine
         .set_code_indexing(true)
         .expect("code indexing setting");
+    assert!(engine.wait_for_class_changes(std::time::Duration::from_secs(30)));
 
     let started = Instant::now();
     engine.index_path(&indexed_root).expect("index");

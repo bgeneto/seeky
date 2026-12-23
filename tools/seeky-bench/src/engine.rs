@@ -322,6 +322,12 @@ impl EngineAdapter {
         self.engine
             .set_code_indexing(corpus.code_enabled)
             .map_err(|error| Failure::engine(error.to_string()))?;
+        if !self
+            .engine
+            .wait_for_class_changes(std::time::Duration::from_secs(600))
+        {
+            return Err(Failure::engine("the source-code setting did not settle"));
+        }
         let mut labels = Vec::with_capacity(corpus.roots.len());
         for (root, label) in corpus.roots.iter().zip(&corpus.root_labels) {
             let added = self
