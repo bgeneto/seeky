@@ -1,6 +1,6 @@
 # Release 0.7.7
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-23
 - **Updated:** 2026-12-23
@@ -11,14 +11,14 @@
 
 ## Current state
 
-- **Next:** S1.3: merge the release pull request, wait for green CI on `main`,
-  and push the tag.
+- **Next:** none. All waves are complete; the plan is `done`.
 - **Work in progress:** none
-- **Verify before continuing:** `gh release view v0.7.7`; if it does not exist,
-  `gh run list --workflow ci.yml --branch main` at the release commit
-- **Notes for the next agent:** the tag must point at a commit on `main` with a
-  successful CI run, or the Release preflight fails. Do not move a tag that has a
-  public release (SPEC-0015-R31).
+- **Verify before continuing:** `gh release view v0.7.7` shows the five installers
+  and `SHA256SUMS.txt`; the live page <https://bgeneto.github.io/seeky/> shows
+  `v0.7.7`.
+- **Notes for the next agent:** `v0.7.7` points at `575cd2b2`; the site bot commit
+  `663d7ea7` follows it on `main`. Do not move the tag or re-upload an
+  artifact: a correction is a new version (SPEC-0015-R31).
 
 ## Context and goal
 
@@ -65,9 +65,9 @@ on 0.7.7.
 
 ### Wave 2 — publish and verify
 
-- [ ] S1.3 Merge the release pull request, wait for green CI at that commit on
+- [x] S1.3 Merge the release pull request, wait for green CI at that commit on
   `main`, push `v0.7.7`, and follow the Release workflow to publication
-- [ ] S1.4 Verify the five artifacts and `SHA256SUMS.txt`, confirm the live page
+- [x] S1.4 Verify the five artifacts and `SHA256SUMS.txt`, confirm the live page
   and its download links, record the evidence here, and close the plan
 
 **Acceptance:** the `v0.7.7` release contains `Seeky_0.7.7_x64-setup.exe`,
@@ -105,8 +105,30 @@ None.
 
 None.
 
+## Release evidence
+
+| Item | Value |
+|---|---|
+| Tag / commit | `v0.7.7` / `575cd2b267a228809c145b2a8c181d55aa50ebba` (merge of PR #223) |
+| CI at the release commit | run [51323162244](https://github.com/bgeneto/seeky/actions/runs/51323162244), success |
+| Release workflow | run [51327032666](https://github.com/bgeneto/seeky/actions/runs/51327032666), success |
+| Published | [Seeky 0.7.7](https://github.com/bgeneto/seeky/releases/tag/v0.7.7), 2026-12-23T12:16:32Z, not a draft |
+| Windows NSIS | `Seeky_0.7.7_x64-setup.exe`, 11,210,490 bytes |
+| Windows MSI | `Seeky_0.7.7_x64_en-US.msi`, 15,650,816 bytes |
+| Linux AppImage | `Seeky_0.7.7_amd64.AppImage`, 93,796,856 bytes |
+| Linux deb | `Seeky_0.7.7_amd64.deb`, 16,240,456 bytes |
+| Linux rpm | `Seeky-0.7.7-1.x86_64.rpm`, 16,244,888 bytes |
+| Checksums | `SHA256SUMS.txt`, 456 bytes; all five installers downloaded again and matched |
+| Site workflow | run [51330010320](https://github.com/bgeneto/seeky/actions/runs/51330010320), success |
+| Site | commit `663d7ea7`; the live page names 0.7.7 only, and its seven release links answer |
+
+Not checked: installing and starting the published packages on a clean machine.
+
 ## Log
 
 - 2026-12-23 — llm:claude-opus-5-6 — plan written; S1.1 and S1.2 done: version
   sources, changelog, user docs, and golden fixtures at 0.7.7; the hardware-free
   suite is green.
+- 2026-12-23 — llm:claude-opus-5-6 — S1.3 and S1.4 done: PR #223 merged, CI green
+  at `575cd2b2`, tag pushed, five installers published and verified, live site at
+  0.7.7. Plan done.
