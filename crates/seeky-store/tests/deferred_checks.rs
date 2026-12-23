@@ -8,8 +8,8 @@
 mod common;
 
 use common::{TestDir, TestResult, raw};
-use seeky_core::StoreComponent;
-use seeky_store::{Store, StoreConfig, StoreError, TestHooks};
+use seeky_core::{StorageEvent, StoreComponent};
+use seeky_store::{FailPoint, Store, StoreConfig, StoreError, TestHooks, WriteCommand};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -118,6 +118,83 @@ fn deferred_open_checks_the_pages_later() -> TestResult {
     let mut sound = 0;
     assert!(store.run_deferred_checks(|| sound += 1)?.finished);
     assert_eq!((sound, checks.load(Ordering::Relaxed)), (1, 1));
+    store.shutdown()?;
+    Ok(())
+}
+
+// ADR-0096 decision 2: a file that lost its end is checked before the open
+// returns, whatever the caller asked for.
+#[test]
+fn a_shortened_file_is_checked_at_once() -> TestResult {
+    let dir = killed_store()?;
+    let path = dir.data_dir().join("seeky.db");
+    let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    file.set_len(file.metadata()?.len() - 4_096)?;
+    drop(file);
+    let checks = counter();
+    assert!(open_deferred(&dir, &checks).is_err_and(|error| is_corrupt(&error)));
+    assert_eq!(checks.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+// SPEC-0006-R61, R60: a disk that fills up during the recovery stops writes, not
+// the signal; the recovery is owed to the next open, so nothing is stamped.
+#[test]
+fn full_disk_during_recovery_still_gives_the_signal() -> TestResult {
+    let dir = killed_store()?;
+    let store = Store::open_with(
+        StoreConfig {
+            defer_checks: true,
+            ..common::config(&dir)
+        },
+        common::disk(),
+        TestHooks {
+            fail_point: Some(FailPoint::SqliteFull),
+            ..TestHooks::default()
+        },
+    )?;
+    let events = store.subscribe();
+    let mut sound = 0;
+    let _ = store.run_deferred_checks(|| sound += 1);
+    assert_eq!(events.try_recv().ok(), Some(StorageEvent::DiskFull));
+    assert_eq!(sound, 1);
+    assert!(!store.page_check_pending());
+    store.shutdown()?;
+    assert!(!stamp(&dir).exists());
+    Ok(())
+}
+
+// SPEC-0006-R61: the high-DF memo is a write, so it waits for the page check.
+#[test]
+fn high_df_memo_waits_for_the_page_check() -> TestResult {
+    let dir = killed_store()?;
+    raw(&dir).execute("DELETE FROM store_meta WHERE key LIKE '%high_df%'", [])?;
+    let scans = counter();
+    let store = Store::open_with(
+        StoreConfig {
+            defer_checks: true,
+            ..common::config(&dir)
+        },
+        common::disk(),
+        TestHooks {
+            high_df_min_passages: Some(1),
+            high_df_scans: Some(scans.clone()),
+            ..TestHooks::default()
+        },
+    )?;
+    // A write that waits for its reply also waits for the warm before it.
+    let settle = || {
+        store
+            .writer()
+            .submit(WriteCommand::Settings(Vec::new()))
+            .and_then(seeky_store::Pending::wait)
+    };
+    store.warm_high_df();
+    settle()?;
+    assert_eq!(scans.load(Ordering::Relaxed), 0);
+    assert!(store.run_deferred_checks(|| {})?.finished);
+    settle()?;
+    assert!(scans.load(Ordering::Relaxed) > 0);
     store.shutdown()?;
     Ok(())
 }

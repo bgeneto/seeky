@@ -1611,20 +1611,31 @@ fn prepare_text_generation(
 }
 
 /// Do what the open left out while the store's pages were unchecked
-/// (SPEC-0007-R64): start the lanes and the reconcile, resume the build, queue
-/// what a model or an OCR engine loaded meanwhile can work on, and run the
-/// one-time backfills.
+/// (SPEC-0007-R64): apply the analyzer, start the lanes and the reconcile, sweep
+/// the classes that were switched, resume the build, queue what a model or an
+/// OCR engine loaded meanwhile can work on, and run the one-time backfills.
 fn resume_after_page_check(state: &Arc<Inner>) {
+    if let Err(error) = crate::analyzer::apply(&state.store, analyzer_policy(state)) {
+        tracing::warn!(error = %error, "the analyzer was not applied after the page check");
+    }
     state.scheduler.page_check_passed();
+    state.class_changes.page_check_passed();
+    // A model that is loading prepares its own generation; one of the two does
+    // it at a time.
+    let loading = state.engine_load.lock();
     let loaded = state.engine.lock().ok().and_then(|slot| slot.clone());
+    let has_model = loaded.is_some();
     let prepared = match loaded {
         Some(embedder) => prepare_text_generation(state, embedder.descriptor()),
         None => crate::generations::resume_build(&state.store).map(|_| ()),
     };
+    drop(loading);
     if let Err(error) = prepared {
         tracing::warn!(error = %error, "semantic build resume failed after the page check");
     }
-    let _ = state.scheduler.reenqueue_model_failures();
+    if has_model {
+        let _ = state.scheduler.reenqueue_model_failures();
+    }
     if state.ocr.active_identity().is_some()
         && let Err(error) = reenqueue_ocr_candidates(state)
     {
@@ -2746,7 +2757,9 @@ impl Engine {
                 .ok()
                 .as_deref(),
         )?;
-        crate::analyzer::apply(&store, analyzer_policy)?;
+        if !unchecked {
+            crate::analyzer::apply(&store, analyzer_policy)?;
+        }
         phases.end("engine.analyzer_apply");
         // A test-injected embedder and its semantic generation are in place
         // before the lanes start, so no pending job is claimed against an empty
@@ -6487,6 +6500,8 @@ impl Engine {
         if let Some(checks) = checks {
             let deadline = Instant::now() + budget;
             while !checks.is_finished() && Instant::now() < deadline {
+                // An interrupt between two statements of a check is lost.
+                self.inner.store.cancel_deferred_checks();
                 std::thread::sleep(Duration::from_millis(2));
             }
             if checks.is_finished() {

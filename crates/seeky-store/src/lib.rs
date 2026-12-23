@@ -962,6 +962,9 @@ impl Store {
     /// runs unpruned (exact, only a slower `OR` walk for high-DF terms).
     /// Derived data only: a failure keeps the previous set and never fails an
     /// open or a commit.
+    ///
+    /// Does nothing while the page check is owed; the check asks again when it
+    /// passes (SPEC-0006-R61).
     pub fn warm_high_df(&self) {
         let _ = self.writer.submit(WriteCommand::WarmHighDf);
     }

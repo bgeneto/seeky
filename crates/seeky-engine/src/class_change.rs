@@ -94,11 +94,6 @@ impl ClassChanges {
     }
 
     fn request(&self, class: FileClass) {
-        // The reconcile that follows the page check applies the saved value
-        // (SPEC-0007-R64).
-        if !self.shared.scheduler.pages_sound() {
-            return;
-        }
         let mut queue = locked(&self.shared.queue);
         if queue.stopping {
             return;
@@ -106,7 +101,17 @@ impl ClassChanges {
         if !queue.pending.contains(&class) {
             queue.pending.push(class);
         }
-        if queue.running {
+        self.start(queue);
+    }
+
+    /// Apply the switches that moved while the store's pages were unchecked
+    /// (SPEC-0007-R64). The reconcile would miss a folder that is not there.
+    pub(crate) fn page_check_passed(&self) {
+        self.start(locked(&self.shared.queue));
+    }
+
+    fn start(&self, mut queue: MutexGuard<'_, Queue>) {
+        if queue.running || queue.pending.is_empty() || !self.shared.scheduler.pages_sound() {
             return;
         }
         let shared = Arc::clone(&self.shared);
@@ -123,14 +128,16 @@ impl ClassChanges {
 
     /// End the worker at its next batch boundary and refuse further work.
     pub(crate) fn stop(&self) {
-        locked(&self.shared.queue).stopping = true;
+        let mut queue = locked(&self.shared.queue);
+        queue.stopping = true;
+        queue.pending.clear();
     }
 
     /// Wait until no change is queued or running; false on timeout.
     pub(crate) fn wait(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let mut queue = locked(&self.shared.queue);
-        while queue.running {
+        while queue.running || !queue.pending.is_empty() {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return false;
@@ -158,7 +165,7 @@ impl Shared {
             drop(locked(&self.gate));
             let class = {
                 let mut queue = locked(&self.queue);
-                if queue.stopping || queue.pending.is_empty() {
+                if queue.pending.is_empty() {
                     queue.running = false;
                     self.settled.notify_all();
                     return;

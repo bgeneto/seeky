@@ -591,6 +591,9 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
                 *pages,
                 inner.hooks.vacuum_statements.as_deref(),
             ),
+            // The memo reads the lexical index and writes a row, so it waits for
+            // the page check, which asks for it again (SPEC-0006-R61).
+            WriteCommand::WarmHighDf if inner.checks.pages_pending() => Ok(()),
             WriteCommand::WarmHighDf => {
                 let started = std::time::Instant::now();
                 let result = inner.high_df.refresh_active(&state.conn);

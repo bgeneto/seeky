@@ -44,6 +44,9 @@ pub(crate) struct Checks {
     pages: AtomicBool,
     /// The FTS5 integrity method has not passed.
     lexical: AtomicBool,
+    /// A recovery step after the page check failed. The next open skips that
+    /// step after a clean stop, so this run must not look like one.
+    unrecovered: AtomicBool,
     cancelled: AtomicBool,
     /// The connection that runs a check right now.
     running: Mutex<Option<InterruptHandle>>,
@@ -54,6 +57,7 @@ impl Checks {
         Self {
             pages: AtomicBool::new(pages),
             lexical: AtomicBool::new(lexical),
+            unrecovered: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             running: Mutex::new(None),
         }
@@ -62,7 +66,9 @@ impl Checks {
     /// Whether the clean-shutdown stamp may say that the database is checked
     /// (SPEC-0006-R60).
     pub(crate) fn settled(&self) -> bool {
-        !self.pages.load(Ordering::SeqCst) && !self.lexical.load(Ordering::SeqCst)
+        !self.pages.load(Ordering::SeqCst)
+            && !self.lexical.load(Ordering::SeqCst)
+            && !self.unrecovered.load(Ordering::SeqCst)
     }
 
     /// Whether the pages of this open are still unchecked.
@@ -86,7 +92,9 @@ impl Checks {
     /// Run one check that [`Self::cancel`] can interrupt; `None` when it did.
     ///
     /// The handle is published before the flag is read, so a cancellation
-    /// either finds the handle or is seen here.
+    /// either finds the handle or is seen here. An interrupt that arrives before
+    /// the first statement runs has no effect, so a caller that waits for the
+    /// end cancels until it comes.
     fn interruptible<T>(
         &self,
         connection: &Connection,
@@ -154,7 +162,11 @@ impl Store {
             Ok(Some(Vec::new()))
         };
         let lexical_checked = lexical.is_ok();
-        for outcome in [lexical, self.check_segments()] {
+        let segments = self.check_segments();
+        if matches!(&segments, Ok(Some(damaged)) if damaged.is_empty()) {
+            self.components_verified();
+        }
+        for outcome in [lexical, segments] {
             match outcome {
                 Ok(Some(instances)) => damaged.extend(instances),
                 Ok(None) => return Ok(report),
@@ -176,11 +188,16 @@ impl Store {
         if let Some(error) = failed {
             return Err(error);
         }
+        // Damaged components were rebuilt.
+        self.components_verified();
+        report.finished = true;
+        Ok(report)
+    }
+
+    fn components_verified(&self) {
         if let Some(external) = &self.inner.external {
             external.components_verified();
         }
-        report.finished = true;
-        Ok(report)
     }
 
     /// Stop [`Self::run_deferred_checks`] without waiting for it. The checks
@@ -225,17 +242,24 @@ impl Store {
             });
         }
         self.inner.checks.pages.store(false, Ordering::SeqCst);
-        // What the open left out, in its order. A step that fails leaves its
-        // work for the next open and is not a reason to keep indexing stopped.
+        // What the open left out, in its order. A step that fails, also because
+        // the disk is full, leaves its work for the next open and is not a
+        // reason to keep indexing stopped.
         for command in [
             WriteCommand::ReplayOutbox,
             WriteCommand::CollectGarbage,
             WriteCommand::PruneDeadRows,
         ] {
-            if let Err(error) = self.writer.submit(command)?.wait() {
+            let outcome = self
+                .writer
+                .submit(command)
+                .and_then(crate::writer::Pending::wait);
+            if let Err(error) = outcome {
+                self.inner.checks.unrecovered.store(true, Ordering::SeqCst);
                 tracing::warn!(error = %error, "recovery after the page check failed");
             }
         }
+        self.warm_high_df();
         Ok(true)
     }
 
@@ -407,5 +431,33 @@ mod tests {
             assert!(!is_damage(&StoreError::Sqlite(code)), "{code}");
         }
         assert!(!is_damage(&StoreError::WriterClosed));
+    }
+
+    // SPEC-0006-R61: a check ends while SQLite is still reading.
+    #[test]
+    fn a_running_check_is_interrupted() {
+        let checks = Checks::new(true, true);
+        let endless = |connection: &Connection| {
+            connection
+                .query_row(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
+                     SELECT count(*) FROM n",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(sqlite_to_store_error)
+        };
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| {
+                let connection = Connection::open_in_memory().expect("connection");
+                checks.interruptible(&connection, endless)
+            });
+            while !running.is_finished() {
+                checks.cancel();
+                std::thread::yield_now();
+            }
+            assert!(running.join().expect("the check returned").is_none());
+        });
+        assert!(!checks.settled());
     }
 }

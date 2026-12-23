@@ -38,17 +38,21 @@ Two defects weigh on the decision:
 1. **Opening does no work proportional to the index.** The engine opens the
    store with its checks deferred and runs them on one background thread. A
    caller that does not ask for this (tools, tests) keeps the open it has today:
-   the full `quick_check(1)`, the checksums, and no repair by the open.
+   the full `quick_check(1)`, the checksums, and no rebuild of a damaged
+   instance.
 2. **After an unclean stop, search works while the pages are checked; indexing
    waits.** Until the page check passes, the engine starts no write of its own:
-   the lanes are paused with the reason `verifying`, and every reconcile, watcher
-   change, backfill, class sweep, and generation resume waits. User commands are
-   not held; the jobs they queue wait like the others. The open itself keeps one
-   small write, the deletion of expired history (SPEC-0002-R59). What still fails
-   the open at once: a file that is not a database, an unknown or newer schema,
-   and damage in a page that the open reads, reported as `Corrupt { Database }`.
-   A file whose length does not match its header is checked before the open
-   returns.
+   the lanes are paused with the reason `verifying`, and every reconcile,
+   watcher change, backfill, class sweep, and generation resume waits. User
+   commands are not held; the jobs they queue wait like the others. The open
+   itself keeps two small writes: it deletes expired history (SPEC-0002-R59) and
+   marks a vector instance `invalid` when one of its files is missing or short.
+   A shutdown still rewrites the small history table after a deletion, checked
+   or not, because a deleted search must not stay readable in the file
+   (SPEC-0002-R55). What still fails the open at once: a file that is not a
+   database, an unknown or newer schema, and damage in a page that the open
+   reads, reported as `Corrupt { Database }`. A file whose length does not match
+   its header is checked before the open returns.
 3. **A schema migration never runs on unchecked pages.** After an unclean stop,
    a store that needs one is checked before `Store::open` returns.
 4. **The page check is `PRAGMA quick_check(1)` without the FTS5 method.** It runs
@@ -80,13 +84,15 @@ Two defects weigh on the decision:
    segments and merge none: a merge would copy damaged rows into a new file with
    a fresh checksum.
 8. **The clean-shutdown stamp means "checked".** It is written only when no
-   check of the pages or of FTS5 is pending or has failed. Quitting early costs
-   a new background check, never a skipped one.
+   check of the pages or of FTS5 is pending, none has failed without a completed
+   repair, and the recovery of decision 9 went through. Quitting early costs a
+   new background check, never a skipped one.
 9. **Recovery waits for the page check.** After an unclean stop, the outbox
    replay, garbage collection, and dead-row pruning run after it passes and
    before the lanes start. Until then the outbox keeps what a commit owes to the
    vector segments. A lexical table with the wrong number of rows is marked
-   `invalid` there and rebuilt with the others (decision 6).
+   `invalid` there and rebuilt with the others (decision 6). A step that fails,
+   also because the disk is full, does not keep indexing stopped.
 10. **The cache sweep finds the distinct spaces with one index seek each** and
     deletes only stale ones, instead of reading every cache row.
 
@@ -114,6 +120,11 @@ ADR-0095 stands, including the rule that the check is never removed.
   instance is damaged, a state in which Seeky does not open or loses semantic
   search today. Closing the application ends the rebuild; the instance stays
   `invalid` and the next run starts it again.
+- Nothing in the product rebuilds an index with damaged pages. The next open
+  reports `Corrupt`, as it does today, and the user has to remove the index by
+  hand. An action on the startup failure screen that rebuilds it is a follow-up.
+- While the lanes work, a commit that touches a damaged FTS5 instance can fail
+  until the instance is rebuilt, and its job can use up its attempts.
 - An older build leaves an FTS5 instance `invalid` when a newer one marked it and
   was closed before the rebuild: text search is off there until the newer build
   runs again.

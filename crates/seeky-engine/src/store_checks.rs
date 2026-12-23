@@ -36,6 +36,11 @@ pub(crate) fn spawn(
         .spawn(move || {
             #[cfg(test)]
             tests::wait_for_release(hold.as_ref(), &control);
+            let sound = || {
+                if !control.is_stopping() {
+                    sound();
+                }
+            };
             run(&control, RETRY_AFTER, || attempt(&store, &sound), damaged);
         })
 }
@@ -135,6 +140,11 @@ mod tests {
     impl Scratch {
         /// A closed index of one document that looks like a kill ended it.
         fn killed(tag: &str) -> Self {
+            Self::killed_after(tag, |_| {})
+        }
+
+        /// The same, after `more` changed the index.
+        fn killed_after(tag: &str, more: impl FnOnce(&Engine)) -> Self {
             let directory =
                 std::env::temp_dir().join(format!("seeky-checks-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&directory);
@@ -143,6 +153,7 @@ mod tests {
             scratch.write("note.txt", "the annual budget note");
             let engine = scratch.open();
             engine.index_path(&scratch.corpus()).expect("index");
+            more(&engine);
             engine.shutdown().expect("shutdown");
             std::fs::remove_file(scratch.stamp()).expect("a clean stop leaves a stamp");
             scratch
@@ -217,6 +228,9 @@ mod tests {
 
         assert_eq!(pauses(&engine), [Some(PauseReason::Verifying); 3]);
         assert!(finds(&engine, "budget"), "search does not wait");
+        let log = scratch.0.join("data").join("seeky.db-wal");
+        let written = std::fs::metadata(log).map_or(0, |file| file.len());
+        assert_eq!(written, 0, "the open wrote to the database");
         engine.set_code_indexing(true).expect("a switch answers");
         assert_eq!(
             engine.index_control().status().lanes[0].pending,
@@ -233,6 +247,33 @@ mod tests {
         assert!(wait_until(|| engine.store_checks_ended()));
         engine.shutdown().expect("shutdown");
         assert!(scratch.stamp().is_file(), "a checked index is stamped");
+    }
+
+    // SPEC-0007-R64, SPEC-0008-R6: a class that is switched off during the check
+    // leaves the index, also when its folder is away and no reconcile sees it.
+    #[test]
+    fn a_class_switched_off_during_the_check_is_removed() {
+        let source = |scratch: &Scratch| scratch.corpus().join("source.rs");
+        let scratch = Scratch::killed_after("class", |engine| {
+            let corpus = PathBuf::from(engine.list_roots().expect("roots").remove(0).path);
+            std::fs::write(corpus.join("source.rs"), "fn quarterly() {}\n").expect("source");
+            engine.set_code_indexing(true).expect("switch on");
+            assert!(engine.wait_for_class_changes(PATIENCE));
+            assert!(wait_until(|| finds(engine, "quarterly")));
+        });
+        assert!(source(&scratch).is_file());
+        let away = scratch.0.join("away");
+        std::fs::rename(scratch.corpus(), &away).expect("the folder goes away");
+        let release = hold_next_checks();
+        let engine = scratch.open();
+        engine.set_code_indexing(false).expect("a switch answers");
+        let documents = || engine.status().expect("status").counts.documents;
+        assert_eq!(documents(), 2, "nothing is removed yet");
+
+        release.send(()).expect("the checks wait");
+        assert!(engine.wait_for_class_changes(PATIENCE));
+        assert_eq!(documents(), 1);
+        engine.shutdown().expect("shutdown");
     }
 
     // SPEC-0007-R64, ADR-0096 decision 5: damage ends indexing for the run, and
@@ -306,6 +347,7 @@ mod tests {
             panic!("not damage")
         });
         assert!(attempts.is_empty());
+        assert!(!control.pages_sound(), "only the signal releases the lanes");
 
         // A stop ends the wait for the next attempt.
         control.stop();

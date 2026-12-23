@@ -390,7 +390,7 @@
   "folders.health.indexIssue.failed": "The last indexing run failed. Use Reindex to try again.",
   "folders.health.indexIssue.completedWithErrors": "The last indexing run finished with errors. View index details to see which files.",
   "folders.health.indexIssue.storeFailed": "Some changes could not be saved to the index. Seeky retries them; use Reindex if this persists.",
-  "folders.health.indexIssue.databaseDamaged": "The search index is damaged, so indexing has stopped. Your files are not affected, and search may keep working until you close Seeky. Check the disk for errors before you restart: Seeky does not open a damaged index.",
+  "folders.health.indexIssue.databaseDamaged": "The search index is damaged, so indexing has stopped. Your files are not affected, and search may keep working until you close Seeky. Check the disk for errors before you open Seeky again: it does not open a damaged index.",
   "folders.supported.title": "Supported formats",
   "folders.supported.pdf.label": "PDF / EPUB",
   "folders.supported.pdf": "PDF text, scanned PDF pages (OCR), and e-book chapters",

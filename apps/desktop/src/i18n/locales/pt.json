@@ -390,7 +390,7 @@
   "folders.health.indexIssue.failed": "A última indexação falhou. Use Reindexar para tentar novamente.",
   "folders.health.indexIssue.completedWithErrors": "A última indexação terminou com erros. Veja os detalhes do índice para saber quais arquivos.",
   "folders.health.indexIssue.storeFailed": "Algumas alterações não puderam ser salvas no índice. O Seeky tenta novamente; use Reindexar se isso continuar.",
-  "folders.health.indexIssue.databaseDamaged": "O índice de busca está danificado, por isso a indexação parou. Seus arquivos não foram afetados, e a busca pode continuar funcionando até você fechar o Seeky. Verifique se o disco tem erros antes de reiniciar: o Seeky não abre um índice danificado.",
+  "folders.health.indexIssue.databaseDamaged": "O índice de busca está danificado, por isso a indexação parou. Seus arquivos não foram afetados, e a busca pode continuar funcionando até você fechar o Seeky. Verifique se o disco tem erros antes de abrir o Seeky de novo: ele não abre um índice danificado.",
   "folders.supported.title": "Formatos suportados",
   "folders.supported.pdf.label": "PDF / EPUB",
   "folders.supported.pdf": "texto de PDFs, páginas digitalizadas (OCR) e capítulos de e-books",

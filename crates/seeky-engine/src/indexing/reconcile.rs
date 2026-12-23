@@ -386,7 +386,8 @@ impl ReconcileCoordinator {
             } else if state.held {
                 return;
             }
-            if self.governor.control().pages() == Pages::Damaged {
+            let control = self.governor.control();
+            if control.pages() == Pages::Damaged || control.is_stopping() {
                 return;
             }
             if state.running {
