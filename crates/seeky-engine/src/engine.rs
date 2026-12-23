@@ -1623,6 +1623,9 @@ fn resume_after_page_check(state: &Arc<Inner>) {
     // A model that is loading prepares its own generation; one of the two does
     // it at a time.
     let loading = state.engine_load.lock();
+    if state.scheduler.is_stopping() {
+        return;
+    }
     let loaded = state.engine.lock().ok().and_then(|slot| slot.clone());
     let has_model = loaded.is_some();
     let prepared = match loaded {

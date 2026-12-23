@@ -85,6 +85,7 @@ mod tests {
     use super::*;
     use crate::{Engine, EngineConfig, EngineEvents, HealthIssueKind, IndexHealth, IndexProgress};
     use seeky_core::{PauseReason, SearchRequest};
+    use seeky_store::{AnalyzerPolicy, AnalyzerRouting};
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -262,8 +263,11 @@ mod tests {
             assert!(wait_until(|| finds(engine, "quarterly")));
         });
         assert!(source(&scratch).is_file());
+        // Windows refuses for a moment while a virus scanner reads a new file.
         let away = scratch.0.join("away");
-        std::fs::rename(scratch.corpus(), &away).expect("the folder goes away");
+        assert!(wait_until(
+            || std::fs::rename(scratch.corpus(), &away).is_ok()
+        ));
         let release = hold_next_checks();
         let engine = scratch.open();
         engine.set_code_indexing(false).expect("a switch answers");
@@ -273,6 +277,38 @@ mod tests {
         release.send(()).expect("the checks wait");
         assert!(engine.wait_for_class_changes(PATIENCE));
         assert_eq!(documents(), 1);
+        engine.shutdown().expect("shutdown");
+    }
+
+    // SPEC-0007-R64: an index left with another analyzer is changed back, but
+    // only after its pages passed.
+    #[test]
+    fn a_changed_analyzer_waits_for_the_page_check() {
+        let scratch = Scratch::killed_after("analyzer", |engine| {
+            let corpus = PathBuf::from(engine.list_roots().expect("roots").remove(0).path);
+            for name in ["renewal.txt", "notice.txt"] {
+                let text = "The renewal of the agreement was signed by both parties, and \
+                            the notice of the renewal was sent to the tenants in the morning.";
+                std::fs::write(corpus.join(name), text).expect("document");
+            }
+            std::fs::remove_file(corpus.join("note.txt")).expect("removed");
+            engine.index_path(&corpus).expect("index");
+            let routing = engine
+                .apply_analyzer_policy(AnalyzerPolicy::ByDocumentLanguage)
+                .expect("routing");
+            assert_ne!(routing, AnalyzerRouting::Uniform);
+            assert!(finds(engine, "renewing"), "the English analyzer stems");
+        });
+        let release = hold_next_checks();
+        let engine = scratch.open();
+        let log = scratch.0.join("data").join("seeky.db-wal");
+        let written = std::fs::metadata(log).map_or(0, |file| file.len());
+        assert_eq!(written, 0, "the open wrote to the database");
+        assert!(finds(&engine, "renewing"));
+
+        release.send(()).expect("the checks wait");
+        assert!(wait_until(|| !finds(&engine, "renewing")));
+        assert!(finds(&engine, "renewal"));
         engine.shutdown().expect("shutdown");
     }
 

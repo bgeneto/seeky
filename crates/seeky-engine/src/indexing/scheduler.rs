@@ -752,6 +752,10 @@ impl Scheduler {
         self.inner.control.pages_sound()
     }
 
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.inner.control.is_stopping()
+    }
+
     /// Hold the lanes and every write the engine starts by itself until the
     /// store's pages are checked (SPEC-0007-R64). Called before the threads start.
     pub(crate) fn hold_for_page_check(&self) {

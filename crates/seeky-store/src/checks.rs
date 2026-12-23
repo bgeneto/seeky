@@ -163,6 +163,7 @@ impl Store {
         };
         let lexical_checked = lexical.is_ok();
         let segments = self.check_segments();
+        let segments_checked = matches!(&segments, Ok(Some(_)));
         if matches!(&segments, Ok(Some(damaged)) if damaged.is_empty()) {
             self.components_verified();
         }
@@ -185,11 +186,13 @@ impl Store {
         if lexical_checked {
             checks.lexical.store(false, Ordering::SeqCst);
         }
+        if segments_checked {
+            // Damaged components were rebuilt.
+            self.components_verified();
+        }
         if let Some(error) = failed {
             return Err(error);
         }
-        // Damaged components were rebuilt.
-        self.components_verified();
         report.finished = true;
         Ok(report)
     }
