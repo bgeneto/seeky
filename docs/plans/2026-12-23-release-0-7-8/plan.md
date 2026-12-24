@@ -1,6 +1,6 @@
 # Release 0.7.8
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-23
 - **Updated:** 2026-12-23
@@ -11,10 +11,10 @@
 
 ## Current state
 
-- **Next:** S1.2: merge the pull request once CI is green, wait for green CI at the
-  merge commit on `main`, and push `v0.7.8`.
+- **Next:** none. All steps are complete; the plan is `done`.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test --workspace`
+- **Verify before continuing:** `gh release view v0.7.8` shows the five installers and
+  `SHA256SUMS.txt`; the live page <https://bgeneto.github.io/seeky/> shows `v0.7.8`.
 - **Notes for the next agent:** none
 
 ## Context and goal
@@ -49,9 +49,9 @@ asked. Rejected: a tag before the merge, because the preflight requires a commit
 
 - [x] S1.1 Bump the version sources, date the changelog section, and update the README
   and user docs
-- [ ] S1.2 Merge the pull request, push `v0.7.8` at a green commit of `main`, and
+- [x] S1.2 Merge the pull request, push `v0.7.8` at a green commit of `main`, and
   follow the Release workflow to publication
-- [ ] S1.3 Verify the five artifacts, `SHA256SUMS.txt`, and the live site, and record
+- [x] S1.3 Verify the five artifacts, `SHA256SUMS.txt`, and the live site, and record
   the evidence
 
 **Acceptance:** the `v0.7.8` release contains `Seeky_0.7.8_x64-setup.exe`,
@@ -88,6 +88,29 @@ None.
 
 None.
 
+## Release evidence
+
+| Item | Value |
+|---|---|
+| Tag / commit | `v0.7.8` / `9fc7ac67dc9a15c78fab41137f612d7a7d0116b6` (merge of PR #226) |
+| CI at the release commit | run [51476786829](https://github.com/bgeneto/seeky/actions/runs/51476786829), success |
+| Release workflow | run [51479215762](https://github.com/bgeneto/seeky/actions/runs/51479215762), success |
+| Published | [Seeky 0.7.8](https://github.com/bgeneto/seeky/releases/tag/v0.7.8), 2026-12-24T01:20:59Z, not a draft |
+| Windows NSIS | `Seeky_0.7.8_x64-setup.exe`, 11,268,625 bytes |
+| Windows MSI | `Seeky_0.7.8_x64_en-US.msi`, 15,740,928 bytes |
+| Linux AppImage | `Seeky_0.7.8_amd64.AppImage`, 93,862,392 bytes |
+| Linux deb | `Seeky_0.7.8_amd64.deb`, 16,323,812 bytes |
+| Linux rpm | `Seeky-0.7.8-1.x86_64.rpm`, 16,329,823 bytes |
+| Checksums | all five installers downloaded again and matched with `SHA256SUMS.txt` |
+| Content | the program in each of the five has the log event `provider.sessions_released` of ADR-0100 |
+| Site workflow | run [51481559625](https://github.com/bgeneto/seeky/actions/runs/51481559625), success |
+| Site | commit `e071851b`; the live page names 0.7.8 only, and its seven release links answer |
+
+Not checked: installing 0.7.8, on a clean machine or over 0.7.7.
+
 ## Log
 
 - 2026-12-23 — llm:claude-opus-5-6 — plan written; S1.1 done.
+- 2026-12-23 — llm:claude-opus-5-6 — S1.2 and S1.3 done: PR #226 merged, CI green at
+  `9fc7ac67`, tag pushed, five installers published and verified, live site at 0.7.8.
+  Plan done.
