@@ -8,7 +8,7 @@ a card, so this does not show a full one. Batches of 8 passages, about 1,830 tok
 
 ## The CPU takes over
 
-Three runs, each with the query session on the card (A) and on the CPU (B, R69).
+Three runs before the review of the branch, each with the query session on the card (A) and on the CPU (B, R69).
 
 | Run | Card, tokens/s | CPU, tokens/s | Change after | Batch before | Batch after |
 |---|---:|---:|---:|---:|---:|
@@ -24,6 +24,9 @@ speed was kept, and Seeky would have stayed on the slower card until the next st
 the first win of an accelerator is now confirmed once (decision D4). These runs are from
 before that change; the tests `a_busy_moment_of_the_cpu_does_not_decide_for_good` and
 `a_fast_accelerator_is_compared_twice` cover it, no run on hardware does.
+
+One more run of A and B with the final code changed after 11.3 s and 11.9 s: 11,666 and
+11,675 tokens/s on the card, 40,801 and 40,450 on the CPU, 157 ms and then 44 ms a batch.
 
 The slowest batch, which waits for the session of the card or of the CPU, took 0.3 to
 1.6 s.

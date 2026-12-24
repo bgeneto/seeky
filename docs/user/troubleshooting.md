@@ -166,6 +166,21 @@ re-embed the index, but vectors produced on different backends must come from th
 same model space. If you change the model rather than the backend, expect a
 semantic rebuild.
 
+## The status bar says "Using the CPU"
+
+**Symptom.** The status bar shows "Using the CPU · restart Seeky to go back to the
+GPU".
+
+**Cause.** Seeky works on, but on the CPU. Hold the pointer over the notice to see
+why: the GPU stopped working, it was slower than the CPU while Seeky indexed, or
+other programs, such as a game or an AI model, use almost all of its memory.
+
+**What to do.** Nothing is required: search and indexing continue. To use the GPU
+again, close the program that fills it and restart Seeky (closing the window leaves
+Seeky in the tray, so choose **Exit** there), or run **Test speed (CPU vs GPU)** in
+Settings. If the GPU is always slower on your computer, choose **Auto** or **CPU** as
+the backend, and the notice goes away.
+
 ## The disk is full
 
 Free space before retrying. Provisioning checks required versus available space

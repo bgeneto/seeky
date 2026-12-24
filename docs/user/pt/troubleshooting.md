@@ -174,6 +174,22 @@ backend não volta a gerar embeddings do índice, mas os vetores produzidos em
 backends diferentes têm de vir do mesmo espaço de modelo. Se mudar o modelo e não
 o backend, conte com uma reconstrução semântica.
 
+## A barra de estado diz «Usando a CPU»
+
+**Sintoma.** A barra de estado mostra «Usando a CPU · reinicie o Seeky para voltar à
+GPU».
+
+**Causa.** O Seeky continua a trabalhar, mas no CPU. Pare o ponteiro sobre o aviso
+para ver o motivo: a GPU deixou de funcionar, foi mais lenta do que o CPU enquanto o
+Seeky indexava, ou outros programas, como um jogo ou um modelo de IA, usam quase toda
+a memória dela.
+
+**O que fazer.** Não é preciso fazer nada: a pesquisa e a indexação continuam. Para
+voltar a usar a GPU, feche o programa que a ocupa e reinicie o Seeky (fechar a janela
+deixa o Seeky na bandeja, por isso escolha **Sair** aí), ou corra **Testar velocidade
+(CPU vs GPU)** em Configurações. Se a GPU é sempre mais lenta no seu computador,
+escolha **Automático** ou **CPU** como backend, e o aviso desaparece.
+
 ## O disco está cheio
 
 Liberte espaço antes de tentar de novo. O aprovisionamento compara o espaço
