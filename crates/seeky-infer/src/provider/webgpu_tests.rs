@@ -19,10 +19,10 @@ use crate::session::{SessionFactory, SessionSpec};
 use crate::test_support::{self, TestDir};
 use crate::tokens::{FakeTokenizer, TokenizerBackend, TokenizerFactory};
 use seeky_core::{
-    CancelToken, EnergySample, FallbackReason, GovernorHint, GpuInfo, GpuVendor, InferEvent,
-    MEASUREMENT_SCHEMA_VERSION, MeasurementTable, PowerState, ProviderKind, ProviderPolicy,
-    ProviderRefusal, ProviderState, SelectionInputs, SessionConfig, TokenizerSpec, Workload,
-    WorkloadMetric,
+    CancelToken, CpuStandIn, EnergySample, FallbackReason, GovernorHint, GpuInfo, GpuVendor,
+    InferEvent, MEASUREMENT_SCHEMA_VERSION, MeasurementTable, PowerState, ProviderKind,
+    ProviderPolicy, ProviderRefusal, ProviderState, SelectionInputs, SessionConfig, TokenizerSpec,
+    Workload, WorkloadMetric,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1067,6 +1067,57 @@ fn a_rebuild_on_a_full_card_uses_the_cpu() {
         }
         assert_eq!(embedder.query_provider(), query_provider, "not touched");
         assert_eq!(low_memory_events(&sink), 1, "reported once");
+    }
+}
+
+// SPEC-0012-R70: R7 reports a fallback once per process, but the state goes on.
+#[test]
+fn a_second_low_memory_load_is_still_known() {
+    let dir = TestDir::new("card-stand-in");
+    let model_dir = webgpu_model(&dir, "model");
+    let factory = embedding_on_any();
+    let used = Arc::new(AtomicU64::new(GIB));
+    let (registry, sink) = registry_on_card(&dir, &factory, &used);
+    let manifest = registry.inspect_manifest(&model_dir, false).expect("ok");
+    let [config, _] = configs_on_card();
+    let stand_in = registry.cpu_stand_in();
+    let low = Some(CpuStandIn::LowMemory);
+    for (now_used, reason) in [(7 * GIB, low), (GIB, None), (7 * GIB, low)] {
+        used.store(now_used, Ordering::SeqCst);
+        registry.load_text_embedder(&manifest, &config).expect("ok");
+        assert_eq!(stand_in.reason(), reason);
+    }
+    assert_eq!(low_memory_events(&sink), 1, "reported once");
+    // A model that asks for no accelerator misses none.
+    let cpu = session_config(ProviderPolicy::Explicit(ProviderKind::Cpu));
+    registry.load_text_embedder(&manifest, &cpu).expect("ok");
+    assert_eq!(stand_in.reason(), None);
+}
+
+// SPEC-0012-R70: a restart would not bring back a card that never worked.
+#[test]
+fn a_failed_load_is_no_stand_in() {
+    let dir = TestDir::new("failed-load-stand-in");
+    let model_dir = webgpu_model(&dir, "model");
+    let factory = Arc::new(FakeFactory::new(|spec: &SessionSpec| {
+        if spec.provider == ProviderKind::WebGpu {
+            return Err(seeky_core::InferError::ProviderUnavailable {
+                provider: spec.provider,
+            });
+        }
+        Ok(Box::new(FakeRunner::embedding(
+            spec.provider,
+            spec.workload,
+            8,
+        )))
+    }));
+    let used = Arc::new(AtomicU64::new(GIB));
+    let (registry, _) = registry_on_card(&dir, &factory, &used);
+    let manifest = registry.inspect_manifest(&model_dir, false).expect("ok");
+    for config in configs_on_card() {
+        let embedder = registry.load_text_embedder(&manifest, &config).expect("ok");
+        assert_eq!(embedder.indexing_provider(), ProviderKind::Cpu);
+        assert_eq!(registry.cpu_stand_in().reason(), None);
     }
 }
 

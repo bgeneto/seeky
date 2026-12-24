@@ -25,11 +25,12 @@ use crate::sparse::{OrtSparseEncoder, SparseLimits};
 use crate::tokens::{RealTokenizerFactory, TokenizerFactory};
 use crate::vision::OrtVisionEmbedder;
 use seeky_core::{
-    ActiveModelDescriptor, AssetKind, ComponentSpec, CpuStandInState, CrossEncoderReranker,
-    EpSupplier, FallbackReason, HardwareProfile, InferError, InferEvent, InferEventSink, Modality,
-    ModelRole, ModelVariant, OcrComponentSpec, OcrEngine, OcrTranscriber, ProviderAvailability,
-    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind, ShapeMode,
-    SparseEncoder, TensorRole, TextEmbedder, TokenizerSpec, VisionEmbedder, Workload,
+    ActiveModelDescriptor, AssetKind, ComponentSpec, CpuStandIn, CpuStandInState,
+    CrossEncoderReranker, EpSupplier, FallbackReason, HardwareProfile, InferError, InferEvent,
+    InferEventSink, Modality, ModelRole, ModelVariant, OcrComponentSpec, OcrEngine, OcrTranscriber,
+    ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
+    ProviderKind, ShapeMode, SparseEncoder, TensorRole, TextEmbedder, TokenizerSpec,
+    VisionEmbedder, Workload,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -1569,6 +1570,7 @@ impl ModelRegistry {
             events: Arc::clone(&self.events),
             seen: Arc::clone(&self.fallbacks),
             refused_runtime: Arc::clone(&self.refused_runtime),
+            stand_in: Arc::clone(&self.stand_in),
             model_id: manifest.manifest().id.clone(),
             revision: manifest.manifest().revision.clone(),
             component: component.name.clone(),
@@ -1678,6 +1680,7 @@ impl ModelRegistry {
     /// retry of SPEC-0012 §5.6. A new failure is then reported again.
     pub fn retry_refused_providers(&self) {
         self.paces.forget();
+        self.stand_in.retry();
         if let Ok(mut refused) = self.refused_runtime.lock()
             && !std::mem::take(&mut *refused).is_empty()
             && let Ok(mut reported) = self.fallbacks.lock()
@@ -1757,6 +1760,7 @@ struct FallbackNotifier {
     events: Arc<dyn InferEventSink>,
     seen: Arc<Mutex<HashSet<String>>>,
     refused_runtime: Arc<Mutex<HashSet<ProviderKind>>>,
+    stand_in: Arc<CpuStandInState>,
     model_id: String,
     revision: String,
     component: String,
@@ -1779,6 +1783,10 @@ impl FallbackNotifier {
         if let Ok(mut refused) = self.refused_runtime.lock() {
             refused.insert(self.from);
         }
+        self.stand_in.stopped(match reason {
+            FallbackReason::SlowerThanCpu => CpuStandIn::Slower,
+            _ => CpuStandIn::Failed,
+        });
         self.emit(reason);
     }
 
@@ -3170,8 +3178,11 @@ mod tests {
         embedder.release_indexing_session();
         embed(&embedder);
         assert_eq!(embedder.indexing_provider(), ProviderKind::Cpu);
+        let stand_in = registry.cpu_stand_in();
+        assert_eq!(stand_in.reason(), Some(CpuStandIn::Failed));
 
         registry.retry_refused_providers();
+        assert_eq!(stand_in.reason(), None);
         let embedder = load();
         assert_eq!(embedder.descriptor().provider, ProviderKind::OpenVino);
         assert_eq!(failures(), 1);

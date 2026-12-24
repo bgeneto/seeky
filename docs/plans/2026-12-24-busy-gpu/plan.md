@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S5.1, `Engine::cpu_stand_in` (R70).
+- **Next:** S5.3, the diagnostics and the lock of the model; then S5.2.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-infer -p seeky-engine`
 - **Notes for the next agent:** ADR-0102 (idle lanes sleep) is merged. A new idle task
@@ -215,7 +215,7 @@ the rebuild of the indexing session; with room again, the next load uses it.
 
 ### Wave 5 — The notice
 
-- [ ] S5.1 `Engine::cpu_stand_in` (R70)
+- [x] S5.1 `Engine::cpu_stand_in` (R70)
 - [ ] S5.2 The field of `get_index_status`, and the status bar in en and pt
 - [ ] S5.3 Diagnostics do not hold the lock of the model while a batch runs, which would
   block a search on a slow card
@@ -305,3 +305,4 @@ None.
 - 2026-12-24 — llm:claude-opus-5-6 — S3.1: the comparison as a pure state machine, and the watch of one session.
 - 2026-12-24 — llm:claude-opus-5-6 — S3.2: the indexing session leaves an accelerator that is slower than the CPU.
 - 2026-12-24 — llm:claude-opus-5-6 — S4.1 to S4.3: a full card is not loaded, and the next load looks again. One commit: the reading has no use without the check.
+- 2026-12-24 — llm:claude-opus-5-6 — S5.1: `Engine::cpu_stand_in` names why the CPU is used.

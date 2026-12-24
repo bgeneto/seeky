@@ -7,8 +7,8 @@
 //! Requirement IDs refer to `docs/specs/SPEC-0005-model-manifest-and-ort-adapter.md`.
 
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::ModelIdentity;
@@ -1184,15 +1184,51 @@ pub enum FallbackReason {
     DeviceMemoryLow,
 }
 
-/// Why the CPU stands in for an accelerator now. The model registry writes it
-/// where it decides, and the engine reads it without waiting for a load, a
-/// search, or a batch (SPEC-0012-R70).
+/// Why the CPU replaces an accelerator that could serve again after a restart
+/// (SPEC-0012-R70).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuStandIn {
+    /// A session failed while serving (SPEC-0012-R7).
+    Failed,
+    /// The CPU indexes clearly faster (SPEC-0012-R67).
+    Slower,
+    /// The card had too little free memory for the text model (SPEC-0012-R68).
+    LowMemory,
+}
+
+/// The state behind [`CpuStandIn`]. The model registry writes it where it
+/// decides, and the engine reads it without waiting for a load, a search, or a
+/// batch (SPEC-0012-R70).
 #[derive(Debug, Default)]
 pub struct CpuStandInState {
+    /// The first loss of an accelerator that was serving.
+    stopped: Mutex<Option<CpuStandIn>>,
     text_lacks_memory: AtomicBool,
 }
 
 impl CpuStandInState {
+    /// An accelerator stopped serving. Later losses do not replace the first.
+    pub fn stopped(&self, reason: CpuStandIn) {
+        self.first_loss().get_or_insert(reason);
+    }
+
+    /// The accelerators may be tried again (SPEC-0012 §5.6).
+    pub fn retry(&self) {
+        *self.first_loss() = None;
+    }
+
+    #[must_use]
+    pub fn reason(&self) -> Option<CpuStandIn> {
+        let stopped = *self.first_loss();
+        stopped.or_else(|| self.text_lacks_memory().then_some(CpuStandIn::LowMemory))
+    }
+
+    /// One copied value: a panic elsewhere cannot leave it half written.
+    fn first_loss(&self) -> MutexGuard<'_, Option<CpuStandIn>> {
+        self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Whether the last load of the text model, or the last rebuild of its
     /// indexing session, found too little free memory on the card (SPEC-0012-R68).
     pub fn set_text_lacks_memory(&self, lacks: bool) {

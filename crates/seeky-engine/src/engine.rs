@@ -5280,6 +5280,17 @@ impl Engine {
         self.inner.provider_events.emit(event.clone());
     }
 
+    /// Why the CPU replaces an accelerator that could serve again after a
+    /// restart (SPEC-0012-R70); `None` when none is missed. A plain read: it
+    /// starts no runtime and waits for no load, search, or batch.
+    #[must_use]
+    pub fn cpu_stand_in(&self) -> Option<seeky_core::CpuStandIn> {
+        let reason = self.inner.cpu_stand_in.get()?.reason()?;
+        let backend = backend_from_state(&self.inner).ok()?;
+        let policy = effective_policy(&self.inner, backend);
+        (policy != ProviderPolicy::Explicit(ProviderKind::Cpu)).then_some(reason)
+    }
+
     /// Semantic coverage per root of the active generation (SPEC-0013-R19).
     ///
     /// Exact counts from the store; `1.0` for a root with nothing to embed,
@@ -9210,6 +9221,43 @@ mod tests {
         assert!(model_loaded(&engine), "it may be needed soon");
         clock.set(1_000 + 120_000);
         assert!(model_goes(&engine));
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    // SPEC-0012-R70
+    #[test]
+    fn cpu_stand_in_names_the_reason() {
+        use seeky_core::{CpuStandIn, CpuStandInState};
+        let (engine, _, directory) = engine_after_indexing("stand-in", ProviderKind::Cpu);
+        let with_policy = |policy| {
+            let mut settings = engine.inner.provider_settings.write().expect("settings");
+            settings.policy = Some(policy);
+        };
+        with_policy(ProviderPolicy::Auto);
+        assert_eq!(engine.cpu_stand_in(), None, "no runtime yet");
+        let state = Arc::new(CpuStandInState::default());
+        assert!(engine.inner.cpu_stand_in.set(Arc::clone(&state)).is_ok());
+        assert_eq!(engine.cpu_stand_in(), None);
+
+        state.set_text_lacks_memory(true);
+        assert_eq!(engine.cpu_stand_in(), Some(CpuStandIn::LowMemory));
+        state.stopped(CpuStandIn::Slower);
+        state.stopped(CpuStandIn::Failed);
+        // It does not wait for a load or a search, which hold this.
+        let held = engine.inner.engine.lock().expect("slot");
+        assert_eq!(engine.cpu_stand_in(), Some(CpuStandIn::Slower), "the first");
+        drop(held);
+
+        with_policy(ProviderPolicy::Explicit(ProviderKind::Cpu));
+        assert_eq!(engine.cpu_stand_in(), None, "the user chose the CPU");
+        with_policy(ProviderPolicy::Auto);
+        state.retry();
+        assert_eq!(engine.cpu_stand_in(), Some(CpuStandIn::LowMemory));
+        state.set_text_lacks_memory(false);
+        assert_eq!(engine.cpu_stand_in(), None);
+        state.stopped(CpuStandIn::Failed);
+        assert_eq!(engine.cpu_stand_in(), Some(CpuStandIn::Failed));
         engine.shutdown().expect("shutdown");
         let _ = std::fs::remove_dir_all(directory);
     }
