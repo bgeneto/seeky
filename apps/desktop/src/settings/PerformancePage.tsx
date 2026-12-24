@@ -8,6 +8,7 @@ import type { Status } from "../types.ts";
 import type { SettingsController, SettingsState } from "./controller.ts";
 import { GpuDevicePicker } from "./GpuDevicePicker.tsx";
 import { GpuOffer } from "./GpuOffer.tsx";
+import { OtherPackNotice } from "./OtherPackNotice.tsx";
 import { packEntries } from "./packs.ts";
 import {
   benchmarkGpuLabel,
@@ -147,6 +148,9 @@ export function PerformancePage({
             }
           />
         )}
+        {webgpuPack !== null && !webgpuPack.installed && (
+          <OtherPackNotice state={state} kind="webgpu" />
+        )}
         <GpuDevicePicker
           controller={controller}
           installed={webgpuPack?.installed ?? false}
@@ -193,11 +197,12 @@ export function PerformancePage({
             />
           </div>
         )}
-        {state.useGpuForBackgroundIndexingError !== null && (
-          <p className="diagnostics-error" role="alert">
-            {t(state.useGpuForBackgroundIndexingError)}
-          </p>
-        )}
+        {webgpuPack?.installed &&
+          state.useGpuForBackgroundIndexingError !== null && (
+            <p className="diagnostics-error" role="alert">
+              {t(state.useGpuForBackgroundIndexingError)}
+            </p>
+          )}
         {policies.some((p) => p.id === "webgpu" && p.available) && (
           <div className="setting-row setting-row-with-actions">
             <div className="setting-row-text">

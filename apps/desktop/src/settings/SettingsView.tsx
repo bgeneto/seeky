@@ -69,7 +69,7 @@ const SETTINGS_PAGES: Record<SettingsPage, MessageKey> = {
   indexing: "settings.navigation.indexing",
   performance: "settings.navigation.performance",
   packs: "settings.packs.title",
-  // These two hold no settings; the style puts them at the end of the bar.
+  // These two are for support; the style puts them at the end of the bar.
   diagnostics: "settings.navigation.diagnostics",
   about: "settings.about.title",
 };

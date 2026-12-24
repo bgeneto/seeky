@@ -799,6 +799,18 @@ describe("Background indexing GPU switch (SPEC-0014 R83)", () => {
         screen.getByRole("alert").textContent,
         catalog["errors.settings.backgroundGpu"],
       );
+
+      // Without the pack there is no switch, so there is no error about it.
+      fake.setReply("get_capabilities", withPacks([WEBGPU_PACK]));
+      await openSettingsPage("packs", locale);
+      await userEvent.setup().click(
+        screen.getByRole("button", {
+          name: catalog["settings.packs.webgpu.action.remove"],
+        }),
+      );
+      await settle();
+      await openSettingsPage("performance", locale);
+      assert.equal(screen.queryAllByRole("alert").length, 0);
       view.unmount();
     }
   });

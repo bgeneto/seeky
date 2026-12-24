@@ -701,6 +701,7 @@
   "settings.search.reranking.effectOn": "Enabled. The engine refines the top 10 results with the local cross-encoder when a reranker pack is installed.",
   "settings.search.reranking.note": "Improves cross-lingual and exploratory relevance at higher CPU query latency (~350 ms).",
   "settings.packs.title": "Optional packs",
+  "settings.packs.otherBusy": "Another pack is being installed or removed. This one can be installed after that.",
   "settings.packs.empty": "No optional pack is available for this computer.",
   "settings.packs.ocr.label": "Text in scanned documents (OCR)",
   "settings.packs.visual.label": "Image search (visual)",

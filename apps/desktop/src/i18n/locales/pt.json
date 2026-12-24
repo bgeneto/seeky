@@ -701,6 +701,7 @@
   "settings.search.reranking.effectOn": "Ativado. O motor refina os 10 primeiros resultados com o cross-encoder local quando um pacote de reranking está instalado.",
   "settings.search.reranking.note": "Melhora a relevância em buscas multilíngues e exploratórias com maior latência de consulta em CPU (~350 ms).",
   "settings.packs.title": "Pacotes opcionais",
+  "settings.packs.otherBusy": "Outro pacote está sendo instalado ou removido. Este pode ser instalado depois disso.",
   "settings.packs.empty": "Nenhum pacote opcional está disponível para este computador.",
   "settings.packs.ocr.label": "Texto em documentos digitalizados (OCR)",
   "settings.packs.visual.label": "Busca por imagens (visual)",

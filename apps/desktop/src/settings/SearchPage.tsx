@@ -15,6 +15,7 @@ import type {
   SettingsController,
   SettingsState,
 } from "./controller.ts";
+import { OtherPackNotice } from "./OtherPackNotice.tsx";
 import { packEntries } from "./packs.ts";
 import { rerankingView } from "./reranking.ts";
 
@@ -171,6 +172,9 @@ export function SearchPage({
             />
           )}
         </div>
+        {rerankPack !== null && !rerankPack.installed && (
+          <OtherPackNotice state={state} kind="rerank" />
+        )}
         {state.packAction === "install" &&
           state.packActionKind === "rerank" && (
             <DownloadProgress

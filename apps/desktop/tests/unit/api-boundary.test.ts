@@ -245,6 +245,14 @@ const COMPONENTS = [
   "preview/PreviewPage.tsx",
   "preview/OfficePreview.tsx",
   "settings/SettingsView.tsx",
+  "settings/GeneralPage.tsx",
+  "settings/SearchPage.tsx",
+  "settings/IndexingPage.tsx",
+  "settings/PerformancePage.tsx",
+  "settings/PacksPage.tsx",
+  "settings/GpuDevicePicker.tsx",
+  "settings/GpuOffer.tsx",
+  "settings/OtherPackNotice.tsx",
   "components/Icon.tsx",
 ];
 

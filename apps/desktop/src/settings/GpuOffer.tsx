@@ -16,7 +16,10 @@ export function GpuOffer({
   const {
     i18n: { t },
   } = useI18n();
-  if (state.offer === null) return null;
+  const installed = state.packs?.some(
+    (pack) => pack.kind === "webgpu" && pack.installed,
+  );
+  if (state.offer === null || installed) return null;
   return (
     <>
       <div className="gpu-offer" role="status">

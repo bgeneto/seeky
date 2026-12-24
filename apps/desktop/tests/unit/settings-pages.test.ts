@@ -230,6 +230,27 @@ describe("Settings pages", () => {
     assert.equal(fake.commands().includes("install_webgpu_pack"), false);
   });
 
+  // SPEC-0014-R44: the offer has nothing left to ask.
+  test("the_gpu_offer_goes_away_once_the_pack_is_installed", async () => {
+    const fake = await openSettings("en", {
+      capabilities: withPacks([PACKS.webgpu]),
+      providerDiagnostics: GPU_OFFER as never,
+    });
+    assert.ok(screen.queryByText(en["settings.gpuTier.title"]) !== null);
+    fake.setReply(
+      "get_capabilities",
+      withPacks([{ ...PACKS.webgpu, installed: true }]),
+    );
+    await openSettingsPage("performance");
+    fireEvent.click(screen.getByRole("button", { name: /^WebGPU/ }));
+    await settle();
+    assert.ok(fake.commands().includes("install_webgpu_pack"));
+    for (const page of ["performance", "general"] as const) {
+      await openSettingsPage(page);
+      assert.ok(screen.queryByText(en["settings.gpuTier.title"]) === null);
+    }
+  });
+
   // SPEC-0014-R46, R112
   test("the_packs_page_says_when_there_is_no_pack", async () => {
     for (const [locale, catalog] of [
@@ -291,14 +312,27 @@ describe("Settings pages", () => {
     assert.ok(screen.queryByRole("progressbar") === null);
     assert.equal(card().disabled, true);
     assert.ok(within(card()).getByText(en["settings.backend.webgpu.install"]));
+    assert.ok(screen.getByText(en["settings.packs.otherBusy"]));
     refuse(new Error("engine text"));
     await settle();
     assert.ok(screen.queryByRole("alert") === null);
 
     fake.setReply("install_webgpu_pack", pending());
+    assert.ok(screen.queryByText(en["settings.packs.otherBusy"]) === null);
     fireEvent.click(card());
     await settle();
     assert.ok(screen.getByRole("progressbar"));
+    assert.ok(screen.queryByText(en["settings.packs.otherBusy"]) === null);
+
+    // Search has a control for the reranker, which has to wait too.
+    await openSettingsPage("search");
+    const enable = screen.getByRole<HTMLButtonElement>("button", {
+      name: /^Install & enable/,
+    });
+    assert.equal(enable.disabled, true);
+    assert.ok(screen.getByText(en["settings.packs.otherBusy"]));
+    assert.ok(screen.queryByRole("progressbar") === null);
+    await openSettingsPage("performance");
     refuse(new Error("engine text"));
     await settle();
     assert.ok(screen.queryByRole("progressbar") === null);

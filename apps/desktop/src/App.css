@@ -3685,8 +3685,8 @@ body.resizing {
   font-weight: 600;
 }
 
-/* Diagnostics and About hold no settings, so they stay apart from the pages
-   that do. */
+/* Diagnostics and About are for support, so they stay apart from the pages of
+   settings. */
 .settings-navigation .nav-item:nth-last-child(2) {
   margin-inline-start: auto;
 }

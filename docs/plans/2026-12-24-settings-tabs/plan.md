@@ -1,6 +1,6 @@
 # Split Preferences into one page per subject
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-24
 - **Updated:** 2026-12-24
@@ -9,7 +9,8 @@
 
 ## Current state
 
-- **Next:** the pull request: CI, review, and merge by the maintainer.
+- **Next:** nothing in this plan. The maintainer merges the pull request; the check in the
+  native window is in the maintainer queue.
 - **Work in progress:** none
 - **Verify before continuing:** `npm run test:unit` in `apps/desktop`
 - **Notes for the next agent:** none
@@ -44,7 +45,7 @@ little or no scrolling.
 | Diagnostics, About | No change |
 
 - The five pages of settings are on the left of the bar. Diagnostics and About, which
-  hold no settings, are on its right edge.
+  are for support, are on its right edge.
 - Settings opens on General, from the main bar and from the tray.
 - "Use the GPU for background indexing" moves from the packs to Performance, beside
   the other GPU choices. It still shows only while the GPU pack is installed (R83).
@@ -159,3 +160,12 @@ None.
 - 2026-12-24 — llm:claude-opus-5-6 — S2.2 done. The guides also named places that had been
   gone since Settings v0.24 ("Advanced diagnostics", "Model paths"); they now name the
   current ones. Four rows of the maintainer queue changed instead of a new one.
+- 2026-12-24 — llm:claude-opus-5-6 — a separate reviewer (the same model) read the branch
+  and found nothing blocking. Fixed: the GPU offer stayed after the installation; an
+  install control that waits for another pack gave no reason; an error stayed without its
+  switch; the source guards of `api-boundary.test.ts` missed the new files; two tests
+  about all of Settings read one page. Left as it was: a refused GPU choice shows no error
+  if the user leaves Performance before the reply; it was so before this plan.
+- 2026-12-24 — llm:claude-opus-5-6 — done. 656 frontend unit tests pass, with every other
+  check of AGENTS.md section 5 that needs no hardware: the Rust tests, clippy with and
+  without `hw-tests`, `cargo deny`, and the spec and plan checks.
