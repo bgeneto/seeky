@@ -3197,6 +3197,7 @@ mod tests {
         sink: CaptureSink,
         manifest: ValidatedManifest,
         accelerator: Arc<AtomicU64>,
+        cpu: Arc<AtomicU64>,
         cpu_sessions: Arc<AtomicUsize>,
         cpu_fails: Arc<AtomicBool>,
         _dir: TestDir,
@@ -3212,6 +3213,7 @@ mod tests {
             let cpu_fails = Arc::new(AtomicBool::new(false));
             let factory = FakeFactory::new({
                 let (clock, accelerator) = (micros.clone(), Arc::clone(&accelerator));
+                let cpu = Arc::clone(&cpu);
                 let (sessions, fails) = (Arc::clone(&cpu_sessions), Arc::clone(&cpu_fails));
                 move |spec: &SessionSpec| {
                     let on_cpu = spec.provider == ProviderKind::Cpu;
@@ -3239,6 +3241,7 @@ mod tests {
                 sink,
                 manifest: parity_manifest(&dir, "model"),
                 accelerator,
+                cpu,
                 cpu_sessions,
                 cpu_fails,
                 _dir: dir,
@@ -3294,6 +3297,19 @@ mod tests {
             embed_window(embedder);
             embedder.indexing_provider() == ProviderKind::Cpu
         })
+    }
+
+    // SPEC-0012-R67: another program was busy while the CPU was measured.
+    #[test]
+    fn a_busy_moment_of_the_cpu_does_not_decide_for_good() {
+        let model = Timed::new("busy-moment", 2, 1);
+        let embedder = model.load();
+        assert_eq!(windows_until_the_cpu(&embedder, 12), None);
+        assert_eq!(model.cpu_sessions.load(Ordering::SeqCst), 1, "compared");
+        model.cpu.store(40, Ordering::SeqCst);
+        assert!(windows_until_the_cpu(&embedder, 90).is_some());
+        assert_eq!(model.cpu_sessions.load(Ordering::SeqCst), 2);
+        assert_eq!(model.taken_over(), 1);
     }
 
     // SPEC-0012-R67: a full card does not fail, it is slow. A window takes 4 s

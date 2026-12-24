@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S6.1, the runs on the integrated Intel card.
+- **Next:** S6.2, changelog, user docs, queue; the review of the whole branch.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-infer -p seeky-engine`
 - **Notes for the next agent:** ADR-0102 (idle lanes sleep) is merged. A new idle task
@@ -78,7 +78,8 @@ the indexing session of the text model and only after parity:
 - The CPU takes over when its median speed is at least 1.25 times that of the card. The
   change lasts until the next start, so a small difference is not enough.
 - Otherwise the CPU session goes, and its speed is kept for the process. A new comparison
-  starts only when a later window is so slow that the same rule would hold.
+  starts only when a later window is so slow that the same rule would hold, or once after
+  5 minutes of batches on the card, to confirm its first win (D4).
 - Three comparisons that end without a result (no memory for the CPU session, battery,
   the session goes) are the limit. A new speed test forgets everything above.
 
@@ -106,8 +107,9 @@ The change is reported as `FallbackReason::SlowerThanCpu` and handled like a fai
 the provider is refused for the process, all its sessions go (ADR-0100), the CPU serves
 until the next start or the speed test.
 
-Cost on a healthy card: one comparison per process and model, after 10 s of card time:
-one CPU session for one or two parts. S6.1 measures it. Idle cost: none, because nothing
+Cost on a healthy card: two comparisons per process and model, after 10 s and after 5
+more minutes of card time: each one CPU session for one or two batches
+([measurements](measurements.md)). Idle cost: none, because nothing
 runs without a batch.
 
 ### A full card (R68)
@@ -137,7 +139,7 @@ slower. Indexing stays on the accelerator. Without records nothing changes. The 
 then loaded by the existing path for two providers (R52), with the same graph and parity.
 
 It also makes the idle release cheaper: searches keep their session, and the memory of
-the card still goes, because no session is left on it. S6.1 checks this.
+the card still goes, because no session is left on it ([measurements](measurements.md)).
 
 ### The notice (SPEC-0014-R130)
 
@@ -191,7 +193,8 @@ the settings, where the speed test also tries the card again.
 **Acceptance:** a slow fake card is left after one comparison, all vectors are returned
 in order, and a fast one is compared once per process.
 **Tests:** `a_slow_accelerator_gives_way_to_the_cpu`,
-`a_fast_accelerator_is_compared_once`, `one_very_long_run_does_not_cause_a_change`,
+`a_fast_accelerator_is_compared_twice`,
+`a_busy_moment_of_the_cpu_does_not_decide_for_good`, `one_very_long_run_does_not_cause_a_change`,
 `a_card_that_becomes_slow_later_is_compared_again`, `an_old_window_starts_again`,
 `comparisons_without_a_result_are_limited`,
 `a_rebuilt_session_keeps_the_measured_time`, `a_comparison_goes_on_over_several_calls`,
@@ -231,7 +234,7 @@ speed test that brings the card back.
 
 ### Wave 6 — Evidence
 
-- [ ] S6.1 Runs on the integrated Intel card, which is slower than the CPU of that machine:
+- [x] S6.1 Runs on the integrated Intel card, which is slower than the CPU of that machine:
   the change to the CPU, its time and memory; the memory of the card after the idle
   release with the query on the CPU; OCR on both, to decide whether `SlowerThanCpu` may
   take the card from the other models too
@@ -299,6 +302,25 @@ None.
   long part, for example when a notebook sleeps in it, would have been kept as the speed
   of the CPU for the whole process. A window is also used once, whatever its result.
 
+### D4 — The first win of the accelerator is confirmed once (2026-12-24)
+
+- By: llm:claude-opus-5-6
+- In one of six comparisons of S6.1 the CPU was busy with something else and looked seven
+  times slower than it is. That result would have kept the slow card until the next
+  start. A second comparison after 5 minutes of batches corrects it. Not a growing or
+  endless series: the maintainer does not want periodic tests. It costs nothing while
+  idle, and its work is kept. Changes R67 and decision 1 of ADR-0103 before they land.
+
+### D5 — A slower text model still takes the card from all models (2026-12-24)
+
+- By: llm:claude-opus-5-6
+- S6.1 was to decide this. OCR was about as fast on the integrated card as on the CPU
+  (five ties, three wins of the card, one of the CPU), so nothing is lost there. On a card
+  on which the text model is only a little slower, OCR would lose some speed, but only
+  with an explicit choice of the card: `Auto` chooses per model, and the notice says so.
+  The other way round costs more: OCR and the reranker would stay on a card that a game
+  fills, where they can be many times slower, and nothing times them.
+
 ## Log
 
 - 2026-12-24 — llm:claude-opus-5-6 — plan written after the maintainer approved its content.
@@ -310,3 +332,4 @@ None.
 - 2026-12-24 — llm:claude-opus-5-6 — S5.1: `Engine::cpu_stand_in` names why the CPU is used.
 - 2026-12-24 — llm:claude-opus-5-6 — S5.3: the diagnostics read the providers without the lock of the model.
 - 2026-12-24 — llm:claude-opus-5-6 — S5.2: the notice in the status bar, seen in a browser with sample data in both themes and languages.
+- 2026-12-24 — llm:claude-opus-5-6 — S6.1: three runs on the integrated card; the first win of the accelerator is now confirmed once (D4), and the change still covers all models (D5).

@@ -26,6 +26,9 @@ const CPU_PARTS: usize = 3;
 /// The change lasts until the next start, so a small difference is not enough.
 const CLEARLY_FASTER: f64 = 1.25;
 const MAX_UNFINISHED: u32 = 3;
+/// Run time on the accelerator after which its first win is confirmed: a program
+/// that was busy during the comparison made the CPU look slow.
+const CONFIRM_TIME: Duration = Duration::from_secs(300);
 
 /// A monotonic clock that a test can set.
 pub(crate) type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
@@ -43,10 +46,20 @@ pub(crate) struct Pace {
     window_time: Duration,
     last_run: Duration,
     cpu: Option<f64>,
+    /// Comparisons with a result, and the run time since the last one.
+    compared: u32,
+    since_compared: Duration,
     unfinished: u32,
 }
 
 impl Pace {
+    /// A comparison measured the speed of the CPU.
+    fn measured(&mut self, cpu: f64) {
+        self.cpu = Some(cpu);
+        self.compared += 1;
+        self.since_compared = Duration::ZERO;
+    }
+
     /// Add one run of the accelerator. Its speed, when the CPU has to be compared
     /// with it now.
     fn ran(&mut self, speed: f64, took: Duration, now: Duration) -> Option<f64> {
@@ -57,6 +70,7 @@ impl Pace {
             self.clear();
         }
         self.last_run = now;
+        self.since_compared = self.since_compared.saturating_add(took);
         self.window.push(speed);
         self.window_time = self.window_time.saturating_add(took);
         if self.window.len() < WINDOW_RUNS || self.window_time < WINDOW_TIME {
@@ -64,9 +78,11 @@ impl Pace {
         }
         let accelerator = median(&self.window);
         self.clear();
-        self.cpu
-            .is_none_or(|cpu| clearly_faster(cpu, accelerator))
-            .then_some(accelerator)
+        let unconfirmed = self.compared == 1 && self.since_compared >= CONFIRM_TIME;
+        let compare = self
+            .cpu
+            .is_none_or(|cpu| unconfirmed || clearly_faster(cpu, accelerator));
+        compare.then_some(accelerator)
     }
 
     fn clear(&mut self) {
@@ -222,7 +238,7 @@ impl PaceWatch {
             "indexing was timed on the accelerator and on the CPU"
         );
         if let Ok(mut pace) = self.pace.lock() {
-            pace.cpu = Some(cpu);
+            pace.measured(cpu);
         }
         let session = self.comparison.take().and_then(|comparison| comparison.cpu);
         match session {
@@ -372,12 +388,15 @@ mod tests {
 
     // SPEC-0012-R67
     #[test]
-    fn a_fast_accelerator_is_compared_once() {
+    fn a_fast_accelerator_is_compared_twice() {
         let (mut pace, mut now) = (Pace::default(), Duration::ZERO);
         assert_eq!(feed(&mut pace, &mut now, &[100.0; 9]), [0.0; 0]);
         assert_eq!(feed(&mut pace, &mut now, &[100.0]), [100.0]);
-        pace.cpu = Some(40.0);
-        assert_eq!(feed(&mut pace, &mut now, &[100.0; 3_600]), [0.0; 0]);
+        pace.measured(40.0);
+        assert_eq!(feed(&mut pace, &mut now, &[100.0; 299]), [0.0; 0]);
+        assert_eq!(feed(&mut pace, &mut now, &[100.0]), [100.0]);
+        pace.measured(40.0);
+        assert_eq!(feed(&mut pace, &mut now, &[100.0; 36_000]), [0.0; 0]);
     }
 
     // SPEC-0012-R67: an hour of fast batches does not hide a card that a game
@@ -385,7 +404,8 @@ mod tests {
     #[test]
     fn a_card_that_becomes_slow_later_is_compared_again() {
         let (mut pace, mut now) = (Pace::default(), Duration::ZERO);
-        pace.cpu = Some(40.0);
+        pace.measured(40.0);
+        pace.measured(40.0);
         assert_eq!(feed(&mut pace, &mut now, &[100.0; 3_600]), [0.0; 0]);
         assert_eq!(feed(&mut pace, &mut now, &[10.0; 20])[0], 10.0);
     }

@@ -22,10 +22,11 @@ look for the moment when the card is free again.
 
 1. **Indexing compares the accelerator with the CPU on real batches.** After at least 10 s
    and 3 batches on the accelerator, some batches run on the CPU. If the median speed of
-   the CPU is at least 1.25 times that of the accelerator, it takes over. The comparison
-   happens once per process and model, and again only when the accelerator has become
-   slower than that against the known speed of the CPU. The work of the comparison is
-   kept. The time on the accelerator counts on when the session is built again, because
+   the CPU is at least 1.25 times that of the accelerator, it takes over. When the
+   accelerator wins, this is confirmed once, after 5 more minutes of work on it, because
+   another program can make the CPU look slow for a moment. After that there is a new
+   comparison only when the accelerator has become slower than that against the known
+   speed of the CPU. The work of the comparison is kept. The time on the accelerator counts on when the session is built again, because
    memory pressure, pauses, and rests rebuild it often.
 2. **Taking over is handled like a failure** (ADR-0100, decisions 3 and 4): all sessions
    of the provider go, and the CPU serves until the next start or the speed test.
@@ -52,7 +53,11 @@ Seeky never pauses because of a busy card.
 - Seeky stays on the CPU after the card is free again, until the next start. The notice
   makes that visible. A load that found too little memory is the exception: a rest of two
   minutes lets the next job read it again.
-- A healthy card pays for one comparison per process, only after 10 s of indexing.
+- A healthy card pays for two comparisons per process: after 10 s and after 5 more
+  minutes of indexing. Short work pays for one or none.
+- All models leave the card, also OCR, which on one integrated card was about as fast
+  there as on the CPU while the text model was three times slower. An explicit choice of
+  such a card can cost OCR some speed until the next start. `Auto` chooses per model.
 - The 10 s count only batches of at least 512 tokens. Single small files never cause a
   comparison, so on a full card they stay slow. They are small.
 - While memory (RAM) is short, the indexing session goes after about one batch, so it
