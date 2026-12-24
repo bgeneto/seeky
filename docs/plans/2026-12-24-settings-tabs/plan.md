@@ -1,0 +1,132 @@
+# Split Preferences into one page per subject
+
+- **Status:** draft
+- **Owner:** unassigned
+- **Approved:**
+- **Updated:** 2026-12-24
+- **Branch:** plan/2026-12-24-settings-tabs
+- **Records:** SPEC-0014 v0.40 (amends R112; new page names in R42, R103, R113, R124, and §5.11 item 1); no ADR
+
+## Current state
+
+- **Next:** maintainer approval, then S1.1.
+- **Work in progress:** none
+- **Verify before continuing:** `npm run test:unit` in `apps/desktop`
+- **Notes for the next agent:** read "What the split could break" before S1.2.
+
+## Context and goal
+
+Preferences holds every setting on one page: language, theme, shortcut, start at
+login, four indexing options, three search options, provider, GPU, speed test, and
+the optional packs. It was about 1,900 px high at the minimum window width before
+"Ignore by name" was added, and the window can be 680 px high. The user scrolls past
+unrelated subjects to find one switch.
+
+**Goal:** each setting is on a page named after its subject, and each page needs
+little or no scrolling.
+
+## Scope and non-scope
+
+- In scope: the secondary navigation of Settings, where each control is, the headings
+  that become redundant, and the user documentation that names those places.
+- Not in scope: new settings, changed defaults or behavior, Diagnostics and About, the
+  Local Files page, a search field for settings.
+
+## Approach and rejected alternatives
+
+| Page (en / pt) | Settings |
+|---|---|
+| General / Geral | Language, Theme, Global shortcut, Start at login |
+| Search / Busca | Maximum results, Progressive reranking, Save search history |
+| Indexing / Indexação | OCR in scanned PDFs, Text in images, Source code, Ignore by name |
+| Performance / Desempenho | Provider, GPU device, Speed test, Use the GPU for background indexing |
+| Optional packs / Pacotes opcionais | OCR, Reranker, GPU acceleration: size, licence, install, remove |
+| Diagnostics, About | No change |
+
+- The five pages of settings are on the left of the bar. Diagnostics and About, which
+  hold no settings, are on its right edge.
+- Settings opens on General, from the main bar and from the tray.
+- "Use the GPU for background indexing" moves from the packs to Performance, beside
+  the other GPU choices. It still shows only while the GPU pack is installed (R83).
+- Optional packs is always in the bar. When the engine names no pack, the page says so,
+  because a page that appears late would move the ones after it.
+- The page title replaces the heading of the old group. A subheading stays only where a
+  page has more than one group.
+
+Rejected:
+
+- **Keep "Search and indexing" as one page.** It is the longest group: seven settings
+  and a text field. "What is in the index" and "how search answers" are two questions.
+- **Optional packs inside Performance.** OCR and the reranker change what Seeky can do,
+  not how fast it is.
+- **A side bar.** It takes about 180 px from an 860 px page, and the three provider
+  cards become narrow.
+- **Collapsible groups on one page.** They hide the settings and keep the long page.
+
+### What the split could break
+
+1. **Unsaved patterns.** The text in "Ignore by name" lives in the component. A change
+   of page discards it without a word. That already happens on the way to Diagnostics,
+   and more pages make it likely. The draft moves to the exclusions controller.
+2. **The GPU offer (R44).** It shows at the top of Performance, which is no longer on
+   the page that opens. It shows on General and on Performance until it is dismissed.
+
+## Waves
+
+### Wave 1 — Prepare, with no visible change
+
+- [ ] S1.1 Split `PreferencesView` into one component per page, all still shown on
+  Preferences
+- [ ] S1.2 Keep an unsaved "Ignore by name" draft when the user leaves the page
+
+**Acceptance:** Settings looks and works as before; a draft is still there after a visit
+to Diagnostics, and it is gone after a save.
+**Tests:** existing settings tests pass unchanged for S1.1; new
+`an_unsaved_pattern_draft_survives_a_change_of_page` for S1.2.
+
+### Wave 2 — The pages
+
+- [ ] S2.1 Show the pages in the navigation, in en and pt, with the SPEC-0014 amendment
+  and the changed tests in the same commit
+- [ ] S2.2 Correct the places named in `docs/user/` (en and pt), add the changelog entry,
+  and queue the manual check
+
+**Acceptance:** every setting of today is on exactly one page; the bar fits on one line
+at 1000 px in en and pt; a change of page starts at the top with the focus on the title;
+the links to Index and to the speed test results still open Diagnostics.
+**Tests:** `settings_open_on_general_from_the_bar_and_the_tray`,
+`each_setting_is_on_exactly_one_page`, `the_gpu_offer_shows_on_general_and_performance`,
+`the_packs_page_says_when_there_is_no_pack`,
+`background_indexing_gpu_switch_is_on_performance`; the existing settings tests open
+their page first. A check in a browser with fake data, in both themes and both locales.
+
+## Affected files and modules
+
+- `apps/desktop/src/settings/` (`SettingsView.tsx` and one new file per page),
+  `apps/desktop/src/exclusions/{PatternExclusions.tsx,controller.ts}`,
+  `apps/desktop/src/{App.tsx,App.css}`, `apps/desktop/src/i18n/locales/`
+- `apps/desktop/tests/unit/`
+- `docs/specs/SPEC-0014-desktop-experience.md`, `docs/specs/README.md`, `docs/user/`,
+  `CHANGELOG.md`, `docs/plans/maintainer-queue.md`
+
+Public contracts: none changes. Commands, events, stored settings, and the tray item stay
+as they are, so an existing install keeps every value.
+
+## Risks and rollback
+
+- A setting is lost in the move: `each_setting_is_on_exactly_one_page` fails.
+- A user looks for a setting at its old place: the names of the old groups stay close to
+  the new page names.
+- Rollback: revert S2.1. Wave 1 can stay.
+
+## Open questions
+
+None.
+
+## Decisions
+
+None yet.
+
+## Log
+
+- 2026-12-24 — llm:claude-opus-5-6 — plan written.
