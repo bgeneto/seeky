@@ -18,6 +18,8 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+## 0.7.9 - 2026-12-24
+
 ### Added
 
 - You can leave files out of the index: **Ignored subfolders** for each folder in Local Files, and **Ignore by name** in Settings, with patterns such as `backup/` or `*draft*`. Seeky does not react to changes there, and asks before it stops ignoring a subfolder.
@@ -108,8 +110,6 @@ manager may skip the same version: use `sudo apt install --reinstall ./<file>.de
 ### Removed
 
 - Removed **Cancel indexing** from Folders. **Pause** and **Resume** remain available.
-
-## Unreleased
 
 ## 0.7.4 — 2026-12-09
 
