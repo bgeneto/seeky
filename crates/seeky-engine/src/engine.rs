@@ -1,7 +1,10 @@
 use crate::Result;
 use crate::capability::{DefaultSetPlan, ProvisioningLink, lexical_first_capabilities};
 use crate::config_snapshot::EngineConfigSnapshot;
-use crate::exclusions::RootExclusions;
+use crate::exclusions::{
+    ChangeError, ExclusionChange, ExclusionPreview, Exclusions, ExclusionsSaved, RootExclusions,
+    SavedExclusions,
+};
 use crate::indexer;
 use crate::indexing::{
     ChangeKind as IndexChangeKind, Clock, Control, EmbedderSource, EventBus, FileChangeEvent,
@@ -190,6 +193,19 @@ fn canonical_local_root(path: &Path) -> Result<PathBuf> {
         ));
     }
     Ok(canonical)
+}
+
+impl From<ChangeError> for EngineError {
+    fn from(error: ChangeError) -> Self {
+        match error {
+            ChangeError::UnknownFolder => Self::NotFound("folder not found".into()),
+            ChangeError::Unreadable => {
+                Self::InvalidInput("the saved exclusions cannot be read".into())
+            }
+            ChangeError::Io(error) => Self::Io(error),
+            ChangeError::Store(error) => error.into(),
+        }
+    }
 }
 
 impl From<seeky_core::Error> for EngineError {
@@ -1887,7 +1903,7 @@ fn reload_exclusions(state: &Inner) -> Result<()> {
 
 /// Health names every list of exclusions that cannot be read, until a readable
 /// one is saved (SPEC-0007-R70).
-fn show_unreadable_exclusions(state: &Inner, saved: &crate::exclusions::SavedExclusions) {
+fn show_unreadable_exclusions(state: &Inner, saved: &SavedExclusions) {
     let kind = seeky_core::HealthIssueKind::ExclusionsUnreadable;
     let unreadable = |list: &seeky_store::SavedList| *list == seeky_store::SavedList::Unreadable;
     let mut broken: Vec<Option<&Root>> = Vec::new();
@@ -3448,6 +3464,7 @@ impl Engine {
                 .scheduler
                 .start_reconcile(crate::indexing::ReconcileScope::All);
         }
+        engine.inner.class_changes.resume_exclusions()?;
         if !unchecked {
             finish_root_removals(&engine.inner);
             start_backfills(&engine.inner);
@@ -4658,6 +4675,51 @@ impl Engine {
             enabled,
         )?;
         Ok(enabled)
+    }
+
+    /// The exclusions of the user (SPEC-0007-R69).
+    ///
+    /// # Errors
+    ///
+    /// A typed store failure. A list that cannot be read is not one: it is
+    /// marked in the result.
+    pub fn exclusions(&self) -> Result<Exclusions> {
+        Ok(SavedExclusions::read(&self.inner.store.read()?)?.view())
+    }
+
+    /// What `change` would take out of the index, without saving it and without
+    /// reading the files (SPEC-0007-R70).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an unknown folder, `InvalidInput` for a list that cannot
+    /// be read and is not replaced, and typed store and I/O failures.
+    pub fn preview_exclusions(&self, change: &ExclusionChange) -> Result<ExclusionPreview> {
+        let snapshot = self.inner.store.read()?;
+        let saved = SavedExclusions::read(&snapshot)?;
+        Ok(match saved.changed(change)? {
+            Ok(next) => saved.preview(&next, &snapshot)?,
+            Err(refused) => ExclusionPreview {
+                refused,
+                ..ExclusionPreview::default()
+            },
+        })
+    }
+
+    /// Save `change` and put it in force (SPEC-0007-R70). It returns before the
+    /// files leave or enter the index. A change with a refused entry saves
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::preview_exclusions`].
+    pub fn set_exclusions(&self, change: &ExclusionChange) -> Result<ExclusionsSaved> {
+        let (saved, refused) = self.inner.class_changes.set_exclusions(change)?;
+        show_unreadable_exclusions(&self.inner, &saved);
+        Ok(ExclusionsSaved {
+            refused,
+            exclusions: saved.view(),
+        })
     }
 
     /// Wait until the index work of the class switches settled; false on

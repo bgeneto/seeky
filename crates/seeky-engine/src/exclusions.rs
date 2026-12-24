@@ -4,17 +4,20 @@
 //! once per change of the list and matched without backtracking over more than
 //! one wildcard, so no pattern can make a scan slow.
 
-use crate::indexer::{is_ignored_name, relative_rel_path};
+use crate::indexer::{is_ignored_name, relative_rel_path, relative_segments};
 use seeky_core::Root;
-use seeky_store::{ReadSnapshot, SavedList, Store};
-use serde::Serialize;
+use seeky_store::{ReadSnapshot, SavedList, Store, WriteCommand};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 /// The setting that holds the patterns, as a JSON array.
 pub(crate) const PATTERNS_KEY: &str = "index.exclude_patterns";
+/// `1` from the save of a list until its files have left the index, so that an
+/// interrupted change is finished after the next open.
+pub(crate) const SWEEP_KEY: &str = "index.exclusions_sweep_pending";
 
 /// What is excluded below one added folder.
 ///
@@ -104,6 +107,61 @@ pub(crate) struct SavedRoot {
     pub(crate) subfolders: SavedList,
 }
 
+impl SavedRoot {
+    fn entries_mut(&mut self) -> Result<&mut Vec<String>, ChangeError> {
+        match &mut self.subfolders {
+            SavedList::Entries(entries) => Ok(entries),
+            SavedList::Unreadable => Err(ChangeError::Unreadable),
+        }
+    }
+}
+
+/// Why a change cannot be looked at. A refusal is not one: it is an answer.
+#[derive(Debug)]
+pub(crate) enum ChangeError {
+    /// No added folder has the id.
+    UnknownFolder,
+    /// The list to change cannot be read; it has to be started anew.
+    Unreadable,
+    /// The subfolder cannot be looked up on the disk.
+    Io(std::io::Error),
+    Store(seeky_store::StoreError),
+}
+
+impl From<seeky_store::StoreError> for ChangeError {
+    fn from(error: seeky_store::StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+/// The path of `picked` below `root`, or why it cannot be excluded there.
+fn subfolder_of(
+    root: &Path,
+    picked: &Path,
+) -> Result<Result<String, RefusedExclusion>, ChangeError> {
+    let folder = std::fs::canonicalize(picked).map_err(ChangeError::Io)?;
+    let reason = match relative_segments(root, &folder) {
+        None => ExclusionRefusal::OutsideFolder,
+        Some(names) if names.is_empty() => ExclusionRefusal::FolderItself,
+        Some(names) => return Ok(Ok(names.join("/"))),
+    };
+    Ok(Err(RefusedExclusion {
+        text: picked.to_string_lossy().into_owned(),
+        reason,
+    }))
+}
+
+/// Whether `new` lets something in that `old` kept out.
+fn loosened(old: &SavedList, new: &SavedList) -> bool {
+    match (old, new) {
+        (SavedList::Unreadable, SavedList::Entries(_)) => true,
+        (SavedList::Entries(old), SavedList::Entries(new)) => {
+            old.iter().any(|entry| !new.contains(entry))
+        }
+        (_, SavedList::Unreadable) => false,
+    }
+}
+
 impl SavedExclusions {
     pub(crate) fn read(snapshot: &ReadSnapshot) -> seeky_store::Result<Self> {
         let patterns = SavedList::from_saved(snapshot.get_setting(PATTERNS_KEY)?.as_deref());
@@ -125,6 +183,141 @@ impl SavedExclusions {
             patterns: checked_patterns(patterns),
             roots,
         })
+    }
+
+    /// The lists for the interface.
+    pub(crate) fn view(&self) -> Exclusions {
+        let entries = |list: &SavedList| match list {
+            SavedList::Entries(entries) => (entries.clone(), false),
+            SavedList::Unreadable => (Vec::new(), true),
+        };
+        let (patterns, patterns_unreadable) = entries(&self.patterns);
+        Exclusions {
+            patterns,
+            patterns_unreadable,
+            folders: self
+                .roots
+                .iter()
+                .map(|saved| {
+                    let (subfolders, unreadable) = entries(&saved.subfolders);
+                    FolderExclusions {
+                        root_id: saved.root.id.clone(),
+                        subfolders,
+                        unreadable,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// These lists after `change`, or what is refused of it.
+    pub(crate) fn changed(
+        &self,
+        change: &ExclusionChange,
+    ) -> Result<Result<Self, Vec<RefusedExclusion>>, ChangeError> {
+        let mut next = self.clone();
+        match change {
+            ExclusionChange::Patterns { patterns } => {
+                let patterns = clean_patterns(patterns);
+                if let Err(refused) = PatternSet::parse(&patterns) {
+                    return Ok(Err(refused));
+                }
+                next.patterns = SavedList::Entries(patterns);
+            }
+            ExclusionChange::AddSubfolder { root_id, path } => {
+                let saved = next.root_mut(root_id)?;
+                let subfolder = match subfolder_of(Path::new(&saved.root.path), path)? {
+                    Ok(subfolder) => subfolder,
+                    Err(refused) => return Ok(Err(vec![refused])),
+                };
+                let subfolders = saved.entries_mut()?;
+                if !subfolders
+                    .iter()
+                    .any(|known| fold_folder(known) == fold_folder(&subfolder))
+                {
+                    subfolders.push(subfolder);
+                }
+            }
+            ExclusionChange::RemoveSubfolder { root_id, subfolder } => next
+                .root_mut(root_id)?
+                .entries_mut()?
+                .retain(|known| known != subfolder),
+            ExclusionChange::ClearSubfolders { root_id } => {
+                next.root_mut(root_id)?.subfolders = SavedList::Entries(Vec::new());
+            }
+        }
+        Ok(Ok(next))
+    }
+
+    fn root_mut(&mut self, root_id: &str) -> Result<&mut SavedRoot, ChangeError> {
+        self.roots
+            .iter_mut()
+            .find(|saved| saved.root.id == root_id)
+            .ok_or(ChangeError::UnknownFolder)
+    }
+
+    /// The folders that `next` lets files into that these lists kept out: the
+    /// disk has to be read again for them.
+    pub(crate) fn loosened_in(&self, next: &Self) -> Vec<String> {
+        let patterns = loosened(&self.patterns, &next.patterns);
+        self.roots
+            .iter()
+            .zip(&next.roots)
+            .filter(|(old, new)| patterns || loosened(&old.subfolders, &new.subfolders))
+            .map(|(old, _)| old.root.id.clone())
+            .collect()
+    }
+
+    /// The writes that turn these saved lists into `next`.
+    pub(crate) fn writes(&self, next: &Self) -> Vec<WriteCommand> {
+        let mut writes = Vec::new();
+        if let SavedList::Entries(patterns) = &next.patterns
+            && self.patterns != next.patterns
+        {
+            writes.push(WriteCommand::Settings(vec![(
+                PATTERNS_KEY.to_owned(),
+                SavedList::to_saved(patterns),
+            )]));
+        }
+        for (old, new) in self.roots.iter().zip(&next.roots) {
+            if let SavedList::Entries(subfolders) = &new.subfolders
+                && old.subfolders != new.subfolders
+            {
+                writes.push(WriteCommand::SetRootExclusions {
+                    id: new.root.id.clone(),
+                    subfolders: subfolders.clone(),
+                });
+            }
+        }
+        writes
+    }
+
+    /// Count the indexed files that `next` takes out, from their stored paths.
+    pub(crate) fn preview(
+        &self,
+        next: &Self,
+        snapshot: &ReadSnapshot,
+    ) -> seeky_store::Result<ExclusionPreview> {
+        let (before, after) = (self.compile(), next.compile());
+        let mut preview = ExclusionPreview::default();
+        for saved in &next.roots {
+            let (before, after) = (before.root(&saved.root.id), after.root(&saved.root.id));
+            if before == after {
+                continue;
+            }
+            for path in snapshot.file_rel_paths(&saved.root.id)? {
+                if !after.excludes(&path, false) || before.excludes(&path, false) {
+                    continue;
+                }
+                preview.files += 1;
+                if preview.examples.len() < MAX_EXAMPLES {
+                    let mut example = PathBuf::from(&saved.root.path);
+                    example.extend(path.split('/'));
+                    preview.examples.push(example);
+                }
+            }
+        }
+        Ok(preview)
     }
 
     /// The rules that these lists make.
@@ -252,7 +445,86 @@ pub enum ExclusionRefusal {
     TooLong,
     /// The list has more than 200 patterns.
     TooMany,
+    /// The subfolder is not inside the added folder.
+    OutsideFolder,
+    /// The subfolder is the added folder itself.
+    FolderItself,
 }
+
+/// The exclusions as they are saved, for the interface.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Exclusions {
+    /// The patterns for all folders, one per line of the setting.
+    pub patterns: Vec<String>,
+    /// The saved patterns cannot be read; `patterns` is empty then.
+    pub patterns_unreadable: bool,
+    /// Every added folder, with or without excluded subfolders.
+    pub folders: Vec<FolderExclusions>,
+}
+
+/// The excluded subfolders of one added folder.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct FolderExclusions {
+    /// The added folder.
+    pub root_id: String,
+    /// Paths below it, with `/`.
+    pub subfolders: Vec<String>,
+    /// The saved list cannot be read; `subfolders` is empty then.
+    pub unreadable: bool,
+}
+
+/// One change of the exclusions.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExclusionChange {
+    /// Replace the patterns for all folders.
+    Patterns {
+        /// One pattern per entry; empty lines and spaces around are dropped.
+        patterns: Vec<String>,
+    },
+    /// Exclude a subfolder.
+    AddSubfolder {
+        /// The added folder.
+        root_id: String,
+        /// The absolute path of the subfolder, as the folder picker gives it.
+        path: PathBuf,
+    },
+    /// Take a subfolder back.
+    RemoveSubfolder {
+        /// The added folder.
+        root_id: String,
+        /// The entry as [`FolderExclusions::subfolders`] has it.
+        subfolder: String,
+    },
+    /// Start a new, empty list for a folder, such as one that is unreadable.
+    ClearSubfolders {
+        /// The added folder.
+        root_id: String,
+    },
+}
+
+/// What a change would do (SPEC-0007-R70).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct ExclusionPreview {
+    /// How many indexed files would leave the index.
+    pub files: usize,
+    /// The first of them, as absolute paths; at most ten.
+    pub examples: Vec<PathBuf>,
+    /// What is refused; nothing of the change can be saved then.
+    pub refused: Vec<RefusedExclusion>,
+}
+
+/// The outcome of a change.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ExclusionsSaved {
+    /// What was refused; empty when the change is saved.
+    pub refused: Vec<RefusedExclusion>,
+    /// The lists as they are now.
+    pub exclusions: Exclusions,
+}
+
+/// The most paths that [`ExclusionPreview::examples`] has.
+const MAX_EXAMPLES: usize = 10;
 
 /// One refused exclusion and its reason.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

@@ -290,18 +290,23 @@ impl ScopeTracker {
     }
 
     fn drop_path(&self, root_id: &str, rel_path: &str) -> Vec<JobKey> {
+        let prefix = format!("{}/", rel_path.trim_end_matches('/'));
+        self.drop_keys(|key| {
+            key.root_id == root_id
+                && (key.rel_path.as_str() == rel_path || key.rel_path.as_str().starts_with(&prefix))
+        })
+    }
+
+    fn drop_keys(&self, drop: impl Fn(&JobKey) -> bool) -> Vec<JobKey> {
         let Ok(mut state) = self.state.lock() else {
             return Vec::new();
         };
         if state.resolved {
             return Vec::new();
         }
-        let prefix = format!("{}/", rel_path.trim_end_matches('/'));
         let mut dropped = Vec::new();
         state.keys.retain(|key| {
-            if key.root_id == root_id
-                && (key.rel_path.as_str() == rel_path || key.rel_path.as_str().starts_with(&prefix))
-            {
+            if drop(key) {
                 dropped.push(key.clone());
                 false
             } else {
@@ -1135,6 +1140,23 @@ impl Scheduler {
             enqueued,
         );
         Ok(enqueued)
+    }
+
+    /// Let the open scopes go of paths whose jobs were removed, so a caller
+    /// that waits for a scope does not wait for them.
+    pub(crate) fn on_paths_removed(
+        &self,
+        root_id: &str,
+        paths: &std::collections::HashSet<String>,
+    ) {
+        if let Ok(trackers) = self.inner.trackers.lock() {
+            for tracker in trackers.iter() {
+                // Not cancelled: a path can be wanted again at any time.
+                let _ = tracker.drop_keys(|key| {
+                    key.root_id == root_id && paths.contains(key.rel_path.as_str())
+                });
+            }
+        }
     }
 
     /// Settle any `ScopeTracker` keys belonging to a removed root so callers
@@ -2659,8 +2681,8 @@ fn lane_slot(lane: Lane) -> usize {
 }
 
 /// The first disk-pressure backoff, and its ceiling (SPEC-0007-R33).
-/// How long a job waits while the exclusions of its folder cannot be read.
-/// Saving a readable list wakes it at once.
+/// How long a job waits before it is looked at again while the exclusions of its
+/// folder cannot be read.
 const HOLD_MS: i64 = 10 * 60 * 1000;
 const DISK_BACKOFF_START_MS: u64 = 500;
 const DISK_BACKOFF_MAX_MS: u64 = 2_000;

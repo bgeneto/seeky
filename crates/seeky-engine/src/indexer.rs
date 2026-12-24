@@ -673,7 +673,7 @@ fn strip_verbatim_disk(normalized: &str) -> &str {
 /// Extract root-relative path segments when `path` is inside `root`, handling
 /// Windows verbatim disk prefixes (`\\?\C:\...` vs `C:\...`), mixed slashes,
 /// and case-insensitive root matching on Windows.
-fn relative_segments(root: &Path, path: &Path) -> Option<Vec<String>> {
+pub(crate) fn relative_segments(root: &Path, path: &Path) -> Option<Vec<String>> {
     if let Ok(relative) = path.strip_prefix(root) {
         return Some(
             relative

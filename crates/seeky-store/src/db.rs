@@ -508,6 +508,16 @@ pub(crate) fn reconcile_files(
         .map_err(sqlite_to_store_error)
 }
 
+pub(crate) fn file_rel_paths(conn: &Connection, root_id: &str) -> Result<Vec<String>> {
+    conn.prepare("SELECT rel_path FROM files WHERE root_id = ?1 ORDER BY rel_path")
+        .and_then(|mut statement| {
+            statement
+                .query_map([root_id], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(sqlite_to_store_error)
+}
+
 pub(crate) fn known_rel_paths(conn: &Connection, root_id: &str) -> Result<Vec<String>> {
     let mut statement = conn
         .prepare(

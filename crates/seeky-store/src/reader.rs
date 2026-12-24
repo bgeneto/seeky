@@ -645,6 +645,15 @@ impl ReadSnapshot {
         self.with(|connection| db::reconcile_files(connection, root_id))
     }
 
+    /// The root-relative path of every indexed file of one root, in order.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn file_rel_paths(&self, root_id: &str) -> Result<Vec<String>> {
+        self.with(|connection| db::file_rel_paths(connection, root_id))
+    }
+
     /// Every root-relative path the index knows under one root: committed
     /// files, and files whose first job still waits.
     ///
