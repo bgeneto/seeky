@@ -1039,6 +1039,7 @@ pub enum InferEvent {
         from: ProviderKind,
         to: ProviderKind,
         reason: FallbackReason, // LoadFailed | ParityFailed | RuntimeFailed | Unsupported
+                                // | SlowerThanCpu | DeviceMemoryLow (SPEC-0012 R67, R68)
     },
     ParityVerified {
         model_id: String,
