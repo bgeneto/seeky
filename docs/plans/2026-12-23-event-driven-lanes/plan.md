@@ -1,27 +1,29 @@
 # Let the indexing lanes sleep until there is work
 
-- **Status:** approved
-- **Owner:** unassigned
+- **Status:** in progress
+- **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-23
-- **Updated:** 2026-12-23
+- **Updated:** 2026-12-24
 - **Branch:** plan/2026-12-23-event-driven-lanes
-- **Records:** new ADR (next free number; lanes wait for events and deadlines), SPEC-0007 (one new requirement; R5, R51, R54, R59, R65, and R68 keep their behavior), methodology (a new budget only if S1.2 supports one)
+- **Records:** ADR-0102 (new: lanes wait for events and deadlines), SPEC-0007 R72 (new; R5, R51, R54, R59, R65, and R68 keep their behavior), methodology (a new budget only if S1.2 supports one)
 
 ## Current state
 
-- **Next:** S1.1.
-- **Work in progress:** none
+- **Next:** S3.4: add the hour of mixed changes to the report, then close the plan.
+- **Work in progress:** the report has the idle figures; `seeky-bench idle
+  --soak-seconds 3600` is running again.
 - **Verify before continuing:** `cargo test -p seeky-engine`
-- **Notes for the next agent:** start from `main` with 0.7.8 merged, which adds the
+- **Notes for the next agent:** ADR-0101 and SPEC-0007 R69 to R71 belong to the plan
+  `2026-12-23-user-exclusions`, which also edits `scheduler.rs` and `engine.rs`. Start from `main` with 0.7.8 merged, which adds the
   release of idle indexing memory (SPEC-0007-R68) to the tick. Read "The lost wake-up"
   before anything else.
 
 ## Context and goal
 
-Each of the three lanes (fast, semantic, visual) wakes every 50 ms when it has nothing
+Each of the two lanes (fast and semantic) wakes every 50 ms when it has nothing
 to do (`SchedulerConfig::poll_ms`), reads the memory state and the job queue, and
 sleeps again. On one desktop this cost about 0.3 % of one core per lane. The CPU time
-is small, but about 60 wake-ups a second keep a laptop processor from resting. How much
+is small, but about 40 wake-ups a second keep a laptop processor from resting. How much
 battery that costs is not known; Wave 1 measures the wake-ups.
 
 **Goal:** an idle engine wakes only for work, for a deadline, or for a rare safety
@@ -29,7 +31,7 @@ check, and no work starts later than today.
 
 ## Scope and non-scope
 
-- In scope: the waits of the three lanes; the deadlines that rely on their poll; the
+- In scope: the waits of the two lanes; the deadlines that rely on their poll; the
   1 s power reading and the disk loop, if Wave 1 shows that they matter.
 - Not in scope: the watcher, which already waits without polling; waits while a search
   or a job runs (`LANE_POLL`); the status poll of the visible window; the webview.
@@ -83,9 +85,8 @@ report, not a normal path: tests fail on it.
 
 ### Order of the change
 
-The visual lane goes first (rarely used), then the semantic lane (most deadlines), and
-the fast lane last (a delay there is what a user notices). Each is one commit that can
-be reverted alone.
+The semantic lane goes first (most deadlines), and the fast lane last (a delay there is
+what a user notices). Each is one commit that can be reverted alone.
 
 ### Rejected
 
@@ -99,10 +100,10 @@ be reverted alone.
 
 ### Wave 1 — Measure and map
 
-- [ ] S1.1 A counter of wake-ups per lane and cause, readable by tests and `seeky-bench`
-- [ ] S1.2 Baseline report: CPU time and wake-ups per second of the idle engine and app,
+- [x] S1.1 A counter of wake-ups per lane and cause, readable by tests and `seeky-bench`
+- [x] S1.2 Baseline report: CPU time and wake-ups per second of the idle engine and app,
   by thread, for 10 minutes; also the delay from a new file to its search result
-- [ ] S1.3 Complete the table above from the code; ADR, spec amendment, and review
+- [x] S1.3 Complete the table above from the code; ADR, spec amendment, and review
 
 **Acceptance:** the report shows how much of the app's wake-ups the lanes cause. If it
 is less than a fifth, the plan stops here and the maintainer decides again.
@@ -111,10 +112,10 @@ maintainer and go to the queue; the desktop baseline does not wait for them.
 
 ### Wave 2 — Make waking safe, with the 50 ms poll unchanged
 
-- [ ] S2.1 The counter in place of the shared flag
-- [ ] S2.2 Every missing wake-up of the table
-- [ ] S2.3 `next_deadline` for every timed task, as pure functions
-- [ ] S2.4 `lane.missed_wake`, active although the poll still runs
+- [x] S2.1 The counter in place of the shared flag
+- [x] S2.2 Every missing wake-up of the table
+- [x] S2.3 `next_deadline` for every timed task, as pure functions
+- [x] S2.4 `lane.missed_wake`, active although the poll still runs
 
 **Acceptance:** with the poll still at 50 ms, the whole test suite and an indexing run
 over a real-sized corpus report no missed wake-up.
@@ -128,13 +129,13 @@ them `a_retry_starts_when_it_is_due`, `resume_starts_the_lanes`,
 
 ### Wave 3 — Sleep
 
-- [ ] S3.1 Visual lane
-- [ ] S3.2 Semantic lane
-- [ ] S3.3 Fast lane
+- [-] S3.1 Visual lane: dropped, no thread runs it (D1)
+- [x] S3.2 Semantic lane
+- [x] S3.3 Fast lane
 - [ ] S3.4 Second report, with the same runs as S1.2
 
 **Acceptance:** an idle engine wakes its lanes at most twice a second in total (from
-about 60) while the 1 s power reading stays; I1 and I2 and the time of an exit do not
+about 40) while the 1 s power reading stays; I1 and I2 and the time of an exit do not
 get worse; no missed wake-up in an 8-hour run with file changes, searches, pauses, and
 retries.
 **Tests:** those of Wave 2 without the poll; `the_safety_check_finds_unannounced_work`;
@@ -142,9 +143,9 @@ the report in `docs/benchmarks/results/`.
 
 ### Wave 4 — What is left
 
-- [ ] S4.1 Power and disk readings: one reader for all lanes, or system events, if
+- [-] S4.1 Power and disk readings: one reader for all lanes, or system events, if
   S3.4 shows that they matter; otherwise dropped with the figures
-- [ ] S4.2 Changelog; laptop check (battery, standby, AC unplugged) in the queue
+- [x] S4.2 Changelog; laptop check (battery, standby, AC unplugged) in the queue
 
 **Acceptance:** after standby, and after AC is unplugged, Seeky reacts as before.
 **Tests:** `ac_loss_ends_full_speed` unchanged; `a_clock_jump_runs_what_became_due`.
@@ -178,9 +179,50 @@ Public contracts: none changes. The schema, settings, commands, and events stay.
 
 ## Decisions
 
-None.
+### D1 — There are two lane threads, not three (2026-12-23)
+
+The plan said that three lanes poll. `Scheduler::start_threads` starts the fast and the
+semantic lane only; the visual lane exists as a value until there is a visual channel.
+So the lanes cause about 40 wake-ups a second, not 60, and S3.1 has nothing to change.
+
+### D2 — The app itself is measured by the maintainer (2026-12-23)
+
+The installed app was not running, and starting it would change the user's index. The
+engine alone was measured. Whether the lanes cause a fifth of the app's wake-ups is
+to be answered by the notebook check in the maintainer queue. The saving in the engine
+does not depend on it.
+
+### D3 — What the table of S1.3 lacked (2026-12-23)
+
+Reading the code and the delegated review added these rows. Each has a test or a guard:
+
+| Relies on the poll today | After this plan |
+|---|---|
+| Any change of the job queue | the store announces each commit, instead of each caller |
+| End of a page check, of a full-text check | wake |
+| A cancelled scope that is started again | wake |
+| A model that is loaded without a search | wake, so its release gets a deadline |
+| A lost accelerator that could not be released yet | deadline: 1 s |
+| A job queue that cannot be read | deadline: 1 s |
+| A deadline that passes while the lane looks for work | due at once |
+| A job that was interrupted | 50 ms, as before |
+| New memory pressure in an idle engine | the next wake-up, at most 30 s (ADR-0102) |
+
+### D4 — S4.1 is dropped with the figures (2026-12-24)
+
+The disk thread now blocks while no lane is paused for the disk, and the power source is
+read once a second only while it can change something. An idle engine wakes 0.35 times a
+second in total, so a shared reader or system events would save nothing.
 
 ## Log
 
 - 2026-12-23 — llm:claude-opus-5-6 — plan written.
 - 2026-12-23 — llm:claude-opus-5-6 — approved by the maintainer; not started.
+- 2026-12-23 — llm:claude-opus-5-6 — S1.1: wake-up counter and `seeky-bench idle`; the number of lanes corrected (D1).
+- 2026-12-23 — llm:claude-opus-5-6 — S1.2 and S1.3: 55 wake-ups a second and 0.55 % of one core, nearly all from the lanes; ADR-0102 and SPEC-0007-R72 accepted with changes by a delegated review (D2, D3).
+- 2026-12-23 — llm:claude-opus-5-6 — S2.1 to S2.4: the whole test suite reported no missed wake-up, except the test that causes one.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.2: the semantic lane sleeps up to 30 s; the whole suite passes.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.3: the fast lane sleeps up to 30 s; the whole suite passes.
+- 2026-12-23 — llm:claude-opus-5-6 — a review of the code found no blocking defect; its small findings are fixed (margin for a deadline that passes during the look, memory watched during a long fast job, no false `lane.missed_wake` after standby).
+- 2026-12-23 — llm:claude-opus-5-6 — S4.2: changelog; the notebook check waits for the maintainer.
+- 2026-12-24 — llm:claude-opus-5-6 — S3.4, first part: 55.32 to 0.35 wake-ups a second, 328.1 to 1.9 ms of processor time a minute, new files as fast as before. S4.1 dropped (D4).

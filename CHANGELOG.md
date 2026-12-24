@@ -25,6 +25,10 @@ lines, the oldest released versions move to
 ### Changed
 
 - When a whole drive is added, the `Temp` or `tmp` folder directly on it is no longer indexed. This also holds for existing installs: its files leave the index at the next start. To keep them, add that folder on its own.
+- An idle Seeky wakes the processor far less often, which saves battery: the indexing
+  queues sleep until there is work or until a timed task is due, instead of looking 20
+  times a second (ADR-0102).
+- New `seeky-bench idle` measures what an idle engine costs.
 
 ## 0.7.8 - 2026-12-23
 

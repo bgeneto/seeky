@@ -601,7 +601,9 @@ pub(crate) struct StoreInner {
     /// `RemoveRoot`). Lets the scheduler's fast lane safely prefetch ready jobs
     /// without polling SQLite on every file.
     pub(crate) job_queue_seq: AtomicU64,
-    pub(crate) subscribers: Mutex<Vec<std::sync::mpsc::Sender<StorageEvent>>>,
+    pub(crate) subscribers: Mutex<Vec<EventSubscriber>>,
+    /// Told about every commit (SPEC-0007-R72).
+    pub(crate) commit_listeners: RwLock<Vec<CommitListener>>,
     pub(crate) paused: Arc<AtomicBool>,
     pub(crate) external: Option<Arc<dyn ExternalIndexApplier>>,
     pub(crate) backend_counts: Option<Arc<index::BackendOpenCounts>>,
@@ -621,12 +623,33 @@ pub(crate) struct StoreInner {
     pub(crate) exit: Arc<exit::ExitSignal>,
 }
 
+/// Takes one event; `false` ends the subscription.
+type EventSubscriber = Box<dyn Fn(&StorageEvent) -> bool + Send>;
+type CommitListener = Box<dyn Fn(CommitStep) + Send + Sync>;
+
+/// Where a commit is, for [`Store::on_commit`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommitStep {
+    /// Just before the transaction commits: from here on a reader may see it.
+    Committing,
+    /// Committed and published: every new read snapshot sees it.
+    Visible,
+}
+
 impl StoreInner {
     pub(crate) fn emit(&self, event: &StorageEvent) {
         let Ok(mut subscribers) = self.subscribers.lock() else {
             return;
         };
-        subscribers.retain(|sender| sender.send(event.clone()).is_ok());
+        subscribers.retain(|subscriber| subscriber(event));
+    }
+
+    pub(crate) fn announce_commit(&self, step: CommitStep) {
+        if let Ok(listeners) = self.commit_listeners.read() {
+            for listener in listeners.iter() {
+                listener(step);
+            }
+        }
     }
 
     /// Whether a read snapshot still names this generation.
@@ -1026,6 +1049,7 @@ impl Store {
             commit_seq: AtomicU64::new(commit_seq),
             job_queue_seq: AtomicU64::new(0),
             subscribers: Mutex::new(Vec::new()),
+            commit_listeners: RwLock::default(),
             paused: paused.clone(),
             external: hooks.external.clone(),
             backend_counts,
@@ -1337,10 +1361,24 @@ impl Store {
     #[must_use]
     pub fn subscribe(&self) -> Receiver<StorageEvent> {
         let (sender, receiver) = std::sync::mpsc::channel();
-        if let Ok(mut subscribers) = self.inner.subscribers.lock() {
-            subscribers.push(sender);
-        }
+        self.subscribe_with(move |event| sender.send(event.clone()).is_ok());
         receiver
+    }
+
+    /// Hand every typed store event to `subscriber`, on the writer thread, until
+    /// it returns `false`.
+    pub fn subscribe_with(&self, subscriber: impl Fn(&StorageEvent) -> bool + Send + 'static) {
+        if let Ok(mut subscribers) = self.inner.subscribers.lock() {
+            subscribers.push(Box::new(subscriber));
+        }
+    }
+
+    /// Call `listener` at both steps of every index commit, on the writer thread:
+    /// it must return at once. History writes are not index commits.
+    pub fn on_commit(&self, listener: impl Fn(CommitStep) + Send + Sync + 'static) {
+        if let Ok(mut listeners) = self.inner.commit_listeners.write() {
+            listeners.push(Box::new(listener));
+        }
     }
 
     /// Ensure the text channel serves `recipe`, starting a background build when

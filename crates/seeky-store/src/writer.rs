@@ -1092,6 +1092,7 @@ fn process_batch(
             // Publish before resolving: after a submission resolves, every new
             // read snapshot must observe the write (SPEC-0006-R8).
             crate::publish(inner, &state.conn, state.commit_seq);
+            inner.announce_commit(crate::CommitStep::Visible);
             // A lifecycle event is only true once its transaction committed.
             for event in events {
                 inner.emit(&event);
@@ -1283,6 +1284,7 @@ fn commit_batch(
     if inner.exit.stopped() {
         return Err(StoreError::WriterClosed);
     }
+    inner.announce_commit(crate::CommitStep::Committing);
     if let Err(error) = state.conn.execute_batch("COMMIT") {
         return Err(sqlite_to_store_error(error));
     }

@@ -450,6 +450,12 @@ pub trait LaneExecutor: Send + Sync {
         false
     }
 
+    /// Milliseconds until each thing that [`Self::on_idle`] releases is due, so
+    /// that an idle lane can sleep until then (SPEC-0007-R72).
+    fn idle_releases_in_ms(&self, _lane: seeky_core::Lane) -> Vec<i64> {
+        Vec::new()
+    }
+
     /// Called by a lane thread when `MemoryPressure` parks it, after the
     /// in-flight commit is flushed: release indexing-only inference sessions
     /// before waiting (ADR-0064, SPEC-0007-R50).
@@ -583,7 +589,7 @@ impl Drop for JobCancelGuard {
 #[derive(Clone)]
 pub(crate) struct Control {
     pub(crate) shutdown: Arc<std::sync::atomic::AtomicBool>,
-    pub(crate) notify: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    signal: Arc<Signal>,
     /// Queries currently being served. Lanes yield between batch windows while
     /// it is non-zero; a query never takes this as a token and never waits on
     /// it (SPEC-0007-R6, R18, R32).
@@ -633,7 +639,7 @@ impl Control {
     pub(crate) fn new() -> Self {
         Self {
             shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            notify: Arc::new((Mutex::new(false), std::sync::Condvar::new())),
+            signal: Arc::default(),
             queries: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             cancelled: Arc::new(Mutex::new(std::collections::HashSet::new())),
             activity: Arc::new(Mutex::new([None; 3])),
@@ -781,8 +787,12 @@ impl Control {
     /// served the lane parks here, and the query's completion wakes it
     /// (SPEC-0007-R6). Search never calls this, so it never waits for indexing.
     pub(crate) fn yield_to_queries(&self, poll: Duration) {
-        while self.query_active() && !self.is_stopping() {
-            self.wait_for_work(poll);
+        loop {
+            let heard = self.heard();
+            if !self.query_active() || self.is_stopping() {
+                return;
+            }
+            self.wait_past(heard, poll);
         }
     }
 
@@ -866,11 +876,9 @@ impl Control {
         (token, JobCancelGuard { done, handle })
     }
 
+    /// Tell every lane to look now: something changed that can start work.
     pub(crate) fn wake(&self) {
-        if let Ok(mut pending) = self.notify.0.lock() {
-            *pending = true;
-            self.notify.1.notify_all();
-        }
+        self.signal.event();
     }
 
     pub(crate) fn stop(&self) {
@@ -886,20 +894,184 @@ impl Control {
         self.shutdown.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Wait for work or the poll interval; never a test synchronization point.
-    pub(crate) fn wait_for_work(&self, poll: Duration) {
-        let Ok(mut pending) = self.notify.0.lock() else {
-            return;
-        };
-        if !*pending {
-            let waited = match self.notify.1.wait_timeout(pending, poll) {
-                Ok(waited) => waited,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            pending = waited.0;
-        }
-        *pending = false;
+    /// What was announced so far. A thread reads this **before** it looks for
+    /// work, so a wake-up during the look ends the wait that follows
+    /// (SPEC-0007-R72).
+    pub(crate) fn heard(&self) -> Heard {
+        self.signal.read()
     }
+
+    /// Wait until something happens that `heard` does not know, at most `limit`.
+    /// Never a test synchronization point.
+    pub(crate) fn wait_past(&self, heard: Heard, limit: Duration) -> WakeCause {
+        self.signal.wait_past(heard, limit)
+    }
+
+    /// The signal itself, for the store's commits.
+    pub(crate) fn signal(&self) -> Arc<Signal> {
+        Arc::clone(&self.signal)
+    }
+}
+
+/// How soon after its last look a lane looks again because of a commit. The
+/// commits of a busy lane then cost an idle one no more than this pace.
+const COMMIT_PACE: Duration = Duration::from_millis(50);
+
+/// Counters of what was announced to the lanes. They only grow, and nobody
+/// resets them, so no lane can take a wake-up from another (ADR-0102).
+#[derive(Debug, Default)]
+pub(crate) struct Signal {
+    state: Mutex<Announced>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Announced {
+    /// [`Control::wake`]: look now.
+    events: u64,
+    /// Steps of store commits: look within [`COMMIT_PACE`].
+    commits: u64,
+}
+
+/// What a thread knew when it began to look for work.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Heard {
+    known: Announced,
+    at: std::time::Instant,
+}
+
+impl Heard {
+    /// Milliseconds since shortly before the look began. The margin covers the
+    /// rounding of the clocks and the time between two readings of them; without
+    /// it, a deadline that passes in that time would count as seen.
+    pub(crate) fn since_ms(self) -> i64 {
+        const MARGIN_MS: i64 = 5;
+        i64::try_from(self.at.elapsed().as_millis())
+            .unwrap_or(i64::MAX)
+            .saturating_add(MARGIN_MS)
+    }
+}
+
+impl Signal {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Announced> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn read(&self) -> Heard {
+        Heard {
+            known: *self.lock(),
+            at: std::time::Instant::now(),
+        }
+    }
+
+    fn event(&self) {
+        self.lock().events += 1;
+        self.changed.notify_all();
+    }
+
+    /// Note a store commit: once before it becomes visible, and once after, so
+    /// a job that a lane finds in between was never found unannounced.
+    pub(crate) fn commit(&self, step: seeky_store::CommitStep) {
+        self.lock().commits += 1;
+        if step == seeky_store::CommitStep::Visible {
+            self.changed.notify_all();
+        }
+    }
+
+    /// Whether anything was announced since `heard`.
+    pub(crate) fn moved(&self, heard: Heard) -> bool {
+        *self.lock() != heard.known
+    }
+
+    fn wait_past(&self, heard: Heard, limit: Duration) -> WakeCause {
+        let started = std::time::Instant::now();
+        let mut state = self.lock();
+        loop {
+            if state.events != heard.known.events {
+                return WakeCause::Announced;
+            }
+            let mut left = limit.saturating_sub(started.elapsed());
+            if state.commits != heard.known.commits {
+                let pace = COMMIT_PACE.saturating_sub(heard.at.elapsed());
+                if pace.is_zero() || left.is_zero() {
+                    return WakeCause::Announced;
+                }
+                left = left.min(pace);
+            } else if left.is_zero() {
+                return WakeCause::Timed;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left.max(Duration::from_millis(1)))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+/// Why an idle wait ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WakeCause {
+    /// Something was announced.
+    Announced,
+    /// The time was up.
+    Timed,
+}
+
+/// How often one lane woke up from an idle wait since the engine started, by
+/// cause. A measurement for tests and `seeky-bench`; never stored or sent.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LaneWakes {
+    /// Something announced work or a change.
+    pub announced: u64,
+    /// A timed task became due.
+    pub deadline: u64,
+    /// Nothing happened for the longest wait.
+    pub safety: u64,
+    /// Work that the longest wait found and that nobody announced: a defect
+    /// (SPEC-0007-R72).
+    pub missed: u64,
+}
+
+/// The live [`LaneWakes`] of one lane.
+#[derive(Debug, Default)]
+pub(crate) struct WakeCounter {
+    pub(crate) announced: std::sync::atomic::AtomicU64,
+    pub(crate) deadline: std::sync::atomic::AtomicU64,
+    pub(crate) safety: std::sync::atomic::AtomicU64,
+    pub(crate) missed: std::sync::atomic::AtomicU64,
+}
+
+impl WakeCounter {
+    pub(crate) fn read(&self) -> LaneWakes {
+        let read = |counter: &std::sync::atomic::AtomicU64| {
+            counter.load(std::sync::atomic::Ordering::Relaxed)
+        };
+        LaneWakes {
+            announced: read(&self.announced),
+            deadline: read(&self.deadline),
+            safety: read(&self.safety),
+            missed: read(&self.missed),
+        }
+    }
+}
+
+/// The earliest of some deadlines, in milliseconds from now, for a lane that
+/// began to look for work `since_look_ms` ago.
+///
+/// One that had passed before the look does not count: its task saw it and did
+/// not take it, so something holds the task, and the end of that is a wake-up of
+/// its own. One that passed during the look is due now (ADR-0102).
+pub(crate) fn earliest(
+    deadlines: impl IntoIterator<Item = Option<i64>>,
+    since_look_ms: i64,
+) -> Option<i64> {
+    deadlines
+        .into_iter()
+        .flatten()
+        .filter(|in_ms| *in_ms > -since_look_ms)
+        .min()
+        .map(|in_ms| in_ms.max(1))
 }
 
 /// The in-memory activity slot of one lane (SPEC-0007-R49).

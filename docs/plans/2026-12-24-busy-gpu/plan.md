@@ -12,8 +12,8 @@
 - **Next:** S3.1, the comparison as a pure state machine.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-infer -p seeky-engine`
-- **Notes for the next agent:** `plan/2026-12-23-event-driven-lanes` (ADR-0102) also
-  edits `engine.rs`, `text_model_use.rs`, and SPEC-0007. Keep edits there small.
+- **Notes for the next agent:** ADR-0102 (idle lanes sleep) is merged. A new idle task
+  needs a deadline, and a new condition that holds a lane needs a wake-up at its end.
 
 ## Context and goal
 
@@ -71,8 +71,7 @@ the indexing session of the text model and only after parity:
   a rest, memory pressure, or a pause. A window without a batch for 5 minutes starts again.
 - With a full window and no speed of the CPU, the next batches run on a CPU session, in
   parts of at most 8,192 tokens (the CPU's own batch size), over several calls if needed.
-  This is real work: its vectors are kept. One part is warm-up and three are measured. If
-  the first measured part has less than half the speed of the card, it ends there. The
+  This is real work: its vectors are kept. One part is warm-up and three are measured. The
   session has its own place, because the normal place is cleared before every call
   (`set_accelerator_allowed`).
 - A part of fewer than 512 tokens, such as the rest of a split batch, is not measured.
@@ -281,6 +280,22 @@ None.
   the runs in the table.
 - The second pass asked for two more rules: a judged window starts again, and a session in
   warm-up takes no part. It accepted the texts with them.
+
+### D2 — The idle lanes of ADR-0102 (2026-12-24)
+
+- By: llm:claude-opus-5-6
+- PR 228 landed while this plan was in work. Checked against it: the comparison and the
+  age of a window are looked at only inside a batch, so there is no new idle task. The
+  idle drop of a model that lacked memory uses the time of R68 (`release_in_ms`), which the
+  lanes already know. The change to the CPU uses the same mark as a failure, which the
+  lane looks at again within a second. SPEC-0007 of this plan became v0.30.
+
+### D3 — The comparison always measures three parts (2026-12-24)
+
+- By: llm:claude-opus-5-6
+- The early end after one slow part is gone. A usual batch has four parts anyway, and one
+  long part, for example when a notebook sleeps in it, would have been kept as the speed
+  of the CPU for the whole process. A window is also used once, whatever its result.
 
 ## Log
 

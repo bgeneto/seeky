@@ -350,7 +350,6 @@ impl Governor {
         };
         if lanes_changed {
             self.emit_lane_pauses();
-            self.control.wake();
         }
         status
     }
@@ -363,6 +362,19 @@ impl Governor {
         self.power_poll
             .due(self.clock.now_ms())
             .then(|| self.refresh_power())
+    }
+
+    /// Whether a change of the power source would change something now although
+    /// no lane starts a job: full speed would end, or a paused lane would go on
+    /// (SPEC-0007-R72).
+    pub(crate) fn power_matters(&self) -> bool {
+        self.state.read().is_ok_and(|state| {
+            state.status.mode == GovernorMode::FullSpeed
+                || state
+                    .lane_pauses
+                    .iter()
+                    .any(|pauses| pauses.contains(PauseReason::BatteryPolicy))
+        })
     }
 
     /// Install or clear a lane pause from the ceilings (memory, disk).
@@ -729,6 +741,7 @@ impl Governor {
     }
 
     fn emit_lane_pauses(&self) {
+        self.control.wake();
         let reasons = self.lane_pauses();
         for lane in [Lane::Fast, Lane::Semantic, Lane::Visual] {
             match reasons[lane_index(lane)] {

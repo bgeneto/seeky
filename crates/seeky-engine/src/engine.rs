@@ -1216,6 +1216,27 @@ fn indexing_model(
     Some(model)
 }
 
+/// Milliseconds until the idle releases of [`release_reranker_if_idle`] and
+/// [`release_indexing_memory`] (SPEC-0007-R72).
+fn idle_releases_in_ms(state: &Inner) -> Vec<i64> {
+    let now_ms = state.clock.read().map_or(0, |clock| clock.now_ms());
+    let reranker = state
+        .reranker
+        .read()
+        .is_ok_and(|slot| slot.is_some())
+        .then(|| {
+            state
+                .reranker_last_used_ms
+                .load(Ordering::Relaxed)
+                .saturating_add(RERANKER_IDLE_MS)
+                .saturating_sub(now_ms)
+        });
+    reranker
+        .into_iter()
+        .chain(state.text_model_use.release_in_ms(now_ms))
+        .collect()
+}
+
 /// Release what indexing left in the text model once no job has needed it for
 /// a while, or at once after an accelerator failed (SPEC-0007-R68).
 fn release_indexing_memory(state: &Inner) -> bool {
@@ -2352,6 +2373,8 @@ fn stamp_reranker_served(state: &Inner) {
             .reranker_last_used_ms
             .store(clock.now_ms(), Ordering::Relaxed);
     }
+    // The idle lane may sleep past the release of a model that it did not know.
+    state.scheduler.wake();
 }
 
 /// Start the text channel's semantic generation for this model space.
@@ -3274,6 +3297,15 @@ impl Engine {
                             .is_some_and(|inner| release_indexing_memory(&inner))
                     })
                 })
+                .with_engine_releases_in_ms({
+                    let state = Arc::clone(&engine_state);
+                    Arc::new(move || {
+                        state
+                            .get()
+                            .and_then(std::sync::Weak::upgrade)
+                            .map_or_else(Vec::new, |inner| idle_releases_in_ms(&inner))
+                    })
+                })
                 .with_reranker_releaser({
                     let state = Arc::clone(&engine_state);
                     Arc::new(move || {
@@ -3684,6 +3716,14 @@ impl Engine {
     #[doc(hidden)]
     pub fn sweep_embedding_cache_for_test(&self) {
         self.inner.scheduler.sweep_cache_now();
+    }
+
+    /// How often each lane woke up from an idle wait, for tests and
+    /// `seeky-bench`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn lane_wakes(&self) -> [crate::indexing::LaneWakes; 3] {
+        self.inner.scheduler.lane_wakes()
     }
 
     /// Run one idle tick now, as a drained semantic lane would (SPEC-0009-R26,

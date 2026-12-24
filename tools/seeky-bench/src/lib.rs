@@ -12,6 +12,7 @@ pub mod corpus;
 pub mod engine;
 pub mod environment;
 pub mod gate;
+pub mod idle;
 pub mod ocr;
 pub mod perf;
 pub mod smoke_gate;
@@ -212,6 +213,7 @@ pub fn run_with_paths(paths: &BenchPaths, args: Vec<String>) -> Result<()> {
         "ocr" => command_ocr(paths, rest),
         "compare" => command_compare(paths, rest),
         "bakeoff" => bakeoff::command(paths, rest),
+        "idle" => idle::command(rest),
         "report" => command_report(rest),
         perf::startup::PROBE_COMMAND => command_startup_probe(rest),
         other => Err(Failure::usage(format!("unknown subcommand {other}"))),
@@ -228,6 +230,7 @@ fn print_usage() {
            seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--judgment-set <id>] [--tier <T0|T1|T1-emulated|T2>] [--config <path>] [--data-dir <dir>] [--confirmation <manifest.json>] [--cpus <list>] [--memory-limit <bytes>]\n\
            seeky-bench ocr     --pages <dir> --output <dir> [--repetitions <n>] [--no-text <n>] [--backend <cpu|webgpu|auto>] [--corpus <id> --config <path> --data-dir <dir>]\n\
+           seeky-bench idle    --config <path> --data-dir <empty dir> --output <dir> [--seconds <n>] [--samples <n>] [--soak-seconds <n>]\n\
            seeky-bench report  --results <results.json> --output <summary.md> [--overwrite]\n\n\
          All commands emit exit code 0 only on success."
     );

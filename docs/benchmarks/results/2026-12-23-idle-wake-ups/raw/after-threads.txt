@@ -1,0 +1,6 @@
+500 s
+pid	thread	threads	switches/s	cpu ms/min
+26236	seeky-index-semantic	1	0.21	1.9
+26236	seeky-index-fast	1	0.08	0.0
+26236	seeky-store-writer	1	0.06	0.0
+total			0.35	1.9

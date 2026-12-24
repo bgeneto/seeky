@@ -48,3 +48,6 @@ All three are latency records, not retrieval-quality gates.
 Removing large files and folders, and leaving the app during it, on a real index of
 1.23M passages, before and after ADR-0098 and ADR-0099, are in
 [`2026-12-23-bounded-fts-merge/`](2026-12-23-bounded-fts-merge/report.md).
+
+What an idle engine costs, before and after ADR-0102, is in
+[`2026-12-23-idle-wake-ups/`](2026-12-23-idle-wake-ups/report.md).
