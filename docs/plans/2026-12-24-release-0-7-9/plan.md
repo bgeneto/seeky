@@ -97,3 +97,4 @@ None.
 - 2026-12-24 — llm:claude-opus-5-6 — plan written; S1.1 done (`cargo test --workspace`: 2,836 passed, 0 failed; 660 frontend tests).
 - 2026-12-24 — llm:claude-opus-5-6 — S1.2 on hold: the maintainer prefers to test before the release.
 - 2026-12-24 — llm:claude-opus-5-6 — the maintainer's test found that choosing WebGPU answered "CPU ready"; fixed on `main` (`a09cd5b3`) and merged here. The test goes on with a new build.
+- 2026-12-24 — llm:claude-opus-5-6 — second finding of the test: an ignored subfolder left the list on one click; it now asks first, and this is merged here. Files copied into another folder were checked too: they reuse their embeddings, and a test now covers it.
