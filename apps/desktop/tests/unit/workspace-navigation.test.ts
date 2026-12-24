@@ -38,8 +38,8 @@ test("local_files_groups_pdf_with_epub_and_describes_opt_in_image_ocr", async ()
   }
 });
 
-// SPEC-0014-R112: the two new destinations belong to the Settings workspace.
-test("settings_navigation_keeps_primary_destinations_and_resets_to_preferences", async () => {
+// SPEC-0014-R112: the pages of Settings are in its own navigation.
+test("settings_navigation_keeps_primary_destinations_and_resets_to_general", async () => {
   const { fake } = renderApp("en");
   await settle();
   const workspace = screen.getByRole("navigation", { name: "Workspace" });
@@ -50,8 +50,8 @@ test("settings_navigation_keeps_primary_destinations_and_resets_to_preferences",
   );
 
   fireEvent.click(entries[2]);
-  const preferences = screen.getByRole("heading", { name: "Preferences" });
-  assert.equal(document.activeElement, preferences);
+  const general = screen.getByRole("heading", { name: "General" });
+  assert.equal(document.activeElement, general);
   const navigation = screen.getByRole("navigation", { name: "Settings pages" });
   const copy = en["settings.logs.copy"];
   assert.equal(screen.queryByRole("button", { name: copy }), null);
@@ -78,7 +78,7 @@ test("settings_navigation_keeps_primary_destinations_and_resets_to_preferences",
   await settle();
   assert.equal(
     document.activeElement,
-    screen.getByRole("heading", { name: "Preferences" }),
+    screen.getByRole("heading", { name: "General" }),
   );
 
   const user = userEvent.setup();
@@ -95,7 +95,7 @@ test("settings_navigation_keeps_primary_destinations_and_resets_to_preferences",
   fireEvent.click(entries[2]);
   assert.equal(
     document.activeElement,
-    screen.getByRole("heading", { name: "Preferences" }),
+    screen.getByRole("heading", { name: "General" }),
   );
 });
 

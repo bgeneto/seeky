@@ -48,6 +48,7 @@ import {
   measuredQuery,
 } from "./settings-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
+import { openSettingsPage, PAGES } from "../support/settings.ts";
 
 function settingsStatus(overrides: Partial<Status> = {}): Status {
   return defaultStatus({
@@ -250,12 +251,16 @@ describe("settings disclosure (SPEC-0014 R42)", () => {
       status: settingsStatus(),
       configSnapshot: defaultConfigSnapshot(),
     });
-    assert.equal(screen.queryByText("fake-embedder"), null);
-    assert.equal(
-      screen.queryByText("/home/ana/.local/share/seeky/models"),
-      null,
-    );
-    assert.equal(screen.queryByText("Model paths"), null);
+    for (const page of PAGES) {
+      await openSettingsPage(page);
+      for (const internal of [
+        "fake-embedder",
+        "/home/ana/.local/share/seeky/models",
+        "Model paths",
+      ]) {
+        assert.equal(screen.queryAllByText(internal).length, 0, page);
+      }
+    }
 
     await openDisclosure("configuration");
     assert.ok(screen.getAllByText("fake-embedder").length > 0);
@@ -346,6 +351,7 @@ describe("provider policy and diagnostics (SPEC-0014 R43)", () => {
 
   test("policy_change_does_not_need_a_restart", async () => {
     const { chosen, fake } = await mountSettings();
+    await openSettingsPage("performance");
     const cpu = screen.getByRole("button", { name: /Universal fallback/ });
     assert.equal(
       cpu.getAttribute("aria-pressed"),
@@ -470,6 +476,7 @@ describe("GPU tier offer (SPEC-0014 R44)", () => {
 
   test("gpu_tier_offer_is_shown_once_per_session", async () => {
     const { fake } = await mountSettings();
+    await openSettingsPage("performance");
     act(() => {
       fake.emitProviderDiagnostics(diagnostics([gpuOffer]));
       fake.emitProviderDiagnostics(diagnostics([gpuOffer]));
@@ -497,6 +504,7 @@ describe("GPU tier offer (SPEC-0014 R44)", () => {
     // SPEC-0014-R62: dismissal and reset go through the engine. The post-1.0
     // install confirmation is not this control.
     const { fake } = await mountSettings();
+    await openSettingsPage("performance");
     act(() => {
       fake.emitProviderDiagnostics(diagnostics([gpuOffer]));
     });
@@ -540,6 +548,7 @@ describe("GPU tier offer (SPEC-0014 R44)", () => {
 
   test("gpu_tier_never_downloads_without_confirmation", async () => {
     const { fake } = await mountSettings();
+    await openSettingsPage("performance");
     act(() => {
       fake.emitProviderDiagnostics(diagnostics([gpuOffer]));
     });
@@ -563,7 +572,8 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
 
   test("optional_packs_are_off_by_default", async () => {
     const { fake } = await mountSettings();
-    assert.equal(screen.queryByText("Optional packs"), null);
+    await openSettingsPage("packs");
+    assert.equal(document.querySelectorAll(".pack-row").length, 0);
     assert.equal(
       screen.queryByText("Text in scanned documents (OCR)"),
       null,
@@ -590,6 +600,7 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
         ],
       },
     });
+    await openSettingsPage("packs");
     const list = packList();
     assert.equal(within(list).getByText("Off").textContent, "Off");
     assert.equal(within(list).queryByText("Installed"), null);
@@ -615,6 +626,7 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
         ],
       },
     });
+    await openSettingsPage("packs");
     const list = packList();
     assert.ok(within(list).getByText("Download size"));
     assert.ok(within(list).getByText("2 KB"));
@@ -641,6 +653,7 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
         ],
       },
     });
+    await openSettingsPage("packs");
     assert.ok(screen.getByText("GPU acceleration (WebGPU)"));
     await userEvent
       .setup()
@@ -664,6 +677,7 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
         ],
       },
     });
+    await openSettingsPage("performance");
     fake.failNext("install_webgpu_pack", new Error("network unavailable"));
     const backendCard = screen.getByRole("button", { name: /WebGPU/i });
     await userEvent.setup().click(backendCard);
@@ -694,6 +708,7 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
         ],
       },
     });
+    await openSettingsPage("packs");
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: "Remove GPU pack" }));
@@ -719,6 +734,7 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
         ],
       },
     });
+    await openSettingsPage("packs");
     assert.ok(screen.getByText("Text in scanned documents (OCR)"));
     assert.equal(screen.getByText("Installed").textContent, "Installed");
     assert.equal(
@@ -798,31 +814,41 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
 
   test("no_telemetry_or_analytics_control_exists", async () => {
     await mountSettings("en");
-    assert.equal(screen.queryAllByRole("checkbox").length, 0);
-    const switches = screen.getAllByRole("switch");
+    const switches: (string | null)[] = [];
+    for (const page of PAGES) {
+      await openSettingsPage(page);
+      assert.equal(screen.queryAllByRole("checkbox").length, 0, page);
+      switches.push(
+        ...screen
+          .queryAllByRole("switch")
+          .map((control) => control.getAttribute("aria-labelledby")),
+      );
+      for (const control of [
+        ...screen.getAllByRole("button"),
+        ...screen.queryAllByRole("combobox"),
+      ]) {
+        assert.equal(
+          /telemetry|analytics|consent|tracking/i.test(
+            control.textContent ?? "",
+          ),
+          false,
+          "no consent, telemetry, or analytics control exists",
+        );
+      }
+    }
     assert.deepEqual(
-      switches.map((control) => control.getAttribute("aria-labelledby")),
+      switches,
       [
         "autostart-label",
+        "reranking-label",
+        "search-history-label",
         "ocr-enabled-label",
         "image-ocr-label",
         "code-indexing-label",
-        "reranking-label",
-        "search-history-label",
+        "detailed-logging-label",
       ],
-      "only start-at-login, PDF OCR, image OCR, source-code indexing, progressive reranking, and search history switches exist",
+      "only start-at-login, progressive reranking, search history, PDF OCR, image OCR, source-code indexing, and detailed local log switches exist",
     );
-    const controls = [
-      ...screen.getAllByRole("button"),
-      ...screen.getAllByRole("combobox"),
-    ];
-    for (const control of controls) {
-      assert.equal(
-        /telemetry|analytics|consent|tracking/i.test(control.textContent ?? ""),
-        false,
-        "no consent, telemetry, or analytics control exists",
-      );
-    }
   });
 });
 
@@ -898,6 +924,7 @@ describe("code indexing and identifiers (SPEC-0014 R48, R63)", () => {
   test("code_indexing_control_defaults_off", async () => {
     // SPEC-0014-R63: the control is offered and the engine default is off.
     const { fake } = await mountSettings("en");
+    await openSettingsPage("indexing");
     const view = codeIndexingView(false);
     assert.equal(view.value, CODE_INDEXING_DEFAULT);
     assert.equal(view.value, false);
@@ -920,6 +947,7 @@ describe("code indexing and identifiers (SPEC-0014 R48, R63)", () => {
   test("code_indexing_control_shows_the_engine_value", async () => {
     // SPEC-0014-R63: the switch shows the engine reply, not a local default.
     await mountSettings("en", { codeIndexing: true });
+    await openSettingsPage("indexing");
     const control = screen.getByRole("switch", { name: "Index source code" });
     assert.equal(control.getAttribute("aria-checked"), "true");
     assert.equal(control.textContent, "On");
@@ -934,6 +962,7 @@ describe("code indexing and identifiers (SPEC-0014 R48, R63)", () => {
   test("code_indexing_toggle_calls_the_engine", async () => {
     // SPEC-0014-R63: the desktop sends the new value and renders the reply.
     const { fake } = await mountSettings("en");
+    await openSettingsPage("indexing");
     const control = screen.getByRole("switch", { name: "Index source code" });
     fake.setReply("set_code_indexing", true);
     await userEvent.setup().click(control);
@@ -980,6 +1009,7 @@ describe("code indexing and identifiers (SPEC-0014 R48, R63)", () => {
 
   test("cancelling_the_code_indexing_dialog_keeps_it_on", async () => {
     const { fake } = await mountSettings("en");
+    await openSettingsPage("indexing");
     const control = screen.getByRole("switch", { name: "Index source code" });
     fake.setReply("set_code_indexing", true);
     await userEvent.setup().click(control);
@@ -1031,16 +1061,17 @@ describe("code indexing and identifiers (SPEC-0014 R48, R63)", () => {
 
   test("settings_view_renders_in_both_locales", async () => {
     await mountSettings("en");
-    assert.ok(screen.getByRole("heading", { name: "Preferences" }));
+    assert.ok(screen.getByRole("heading", { name: "General" }));
     resetDom();
     await mountSettings("pt");
-    assert.ok(screen.getByRole("heading", { name: "Preferências" }));
+    assert.ok(screen.getByRole("heading", { name: "Geral" }));
   });
 
   test("reranking_control_defaults_off_and_toggles_through_engine", async () => {
     // WP-4.8 / U5 (D-0177): opt-in progressive reranking (10x1) defaults off
     // and persists through the engine command.
     const { fake } = await mountSettings("en");
+    await openSettingsPage("search");
     const view = rerankingView(false);
     assert.equal(view.value, RERANKING_DEFAULT);
     assert.equal(view.value, false);
@@ -1090,6 +1121,7 @@ describe("code indexing and identifiers (SPEC-0014 R48, R63)", () => {
         ],
       },
     });
+    await openSettingsPage("search");
     assert.equal(
       screen.queryByRole("switch", { name: "Progressive reranking" }),
       null,
@@ -1116,6 +1148,7 @@ describe("standalone image OCR toggle (SPEC-0014-R99, ADR-0078)", () => {
 
   test("image_ocr_setting_defaults_off_and_persists_toggle", async () => {
     const { fake } = await mountSettings("en");
+    await openSettingsPage("indexing");
     const view = imageOcrView(false, true);
     assert.equal(view.value, IMAGE_OCR_DEFAULT);
     assert.equal(view.value, false);
@@ -1144,6 +1177,7 @@ describe("standalone image OCR toggle (SPEC-0014-R99, ADR-0078)", () => {
     // SPEC-0014-R99: like source code (R63), this deletes entries, and reading
     // the images again is slow.
     const { fake } = await mountSettings("en", { imageOcr: true });
+    await openSettingsPage("indexing");
     const user = userEvent.setup();
     const control = screen.getByRole("switch", {
       name: "Index text in images (OCR)",
@@ -1186,6 +1220,7 @@ describe("standalone image OCR toggle (SPEC-0014-R99, ADR-0078)", () => {
   test("turning_pdf_ocr_off_does_not_ask", async () => {
     // It stops new work and removes nothing (ADR-0049 decision 2).
     const { fake } = await mountSettings("en", { ocrEnabled: true });
+    await openSettingsPage("indexing");
     assert.ok(screen.getByText(/Text already read, .* unchanged/));
     await userEvent
       .setup()
@@ -1204,6 +1239,7 @@ describe("standalone image OCR toggle (SPEC-0014-R99, ADR-0078)", () => {
     // Plan 2026-12-22 S1.6: a click is acknowledged at once, the engine's
     // reply decides the value, and a failure leaves the confirmed one.
     const { fake } = await mountSettings("en");
+    await openSettingsPage("indexing");
     for (const [name, command] of [
       ["Index text in images (OCR)", "set_image_ocr"],
       ["Index source code", "set_code_indexing"],
@@ -1245,6 +1281,7 @@ describe("standalone image OCR toggle (SPEC-0014-R99, ADR-0078)", () => {
 
   test("settings_renders_image_ocr_toggle_in_en_and_pt", async () => {
     await mountSettings("en", { imageOcr: true, ocrEnabled: false });
+    await openSettingsPage("indexing");
     assert.ok(
       screen.getByRole("switch", { name: "Index text in images (OCR)" }),
     );
@@ -1256,6 +1293,7 @@ describe("standalone image OCR toggle (SPEC-0014-R99, ADR-0078)", () => {
     resetDom();
 
     await mountSettings("pt", { imageOcr: false });
+    await openSettingsPage("indexing", "pt");
     const ptControl = screen.getByRole("switch", {
       name: "Indexar texto em imagens (OCR)",
     });

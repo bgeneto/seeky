@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, test } from "node:test";
 import { createElement } from "react";
-import { act, screen } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
@@ -18,6 +18,7 @@ import { makeHit, makeUpdate } from "./search-fixtures.ts";
 import { fakeSearch } from "./desktop-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
 import { renderApp, settle } from "../support/app.tsx";
+import { openSettingsPage, PAGES } from "../support/settings.ts";
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const APP_CSS = join(desktop, "src", "App.css");
@@ -228,11 +229,16 @@ describe("focus, motion, and landmarks (SPEC-0014 R58)", () => {
     await user.click(
       screen.getByRole("button", { name: catalog["nav.settings"] }),
     );
-    assertHeadingOrder("settings");
+    for (const page of PAGES) {
+      await openSettingsPage(page);
+      assertHeadingOrder(`settings: ${page}`);
+    }
     assert.equal(screen.queryByRole("search"), null);
 
     await user.click(
-      screen.getByRole("button", { name: catalog["nav.search"] }),
+      within(
+        screen.getByRole("navigation", { name: catalog["nav.label"] }),
+      ).getByRole("button", { name: catalog["nav.search"] }),
     );
     const input = screen.getByPlaceholderText(
       catalog["search.input.placeholder"],

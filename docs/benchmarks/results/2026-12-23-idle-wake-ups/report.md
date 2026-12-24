@@ -73,8 +73,20 @@ each.
 
 ## 4. An hour of changes
 
-The first run was lost when the session that measured it ended. The result of the second
-one follows here.
+`--soak-seconds 3600`: files written, removed, and renamed, searches, pauses, and files that
+another program holds, with quiet times of up to 16 s between the steps. Each step ends only
+when the queue is empty.
+
+| Lane | Announced | Deadline | 30 s check | Work nobody had announced |
+|---|---:|---:|---:|---:|
+| Fast | 1,247 | 114 | 6 | 0 |
+| Semantic | 1,329 | 88 | 6 | 0 |
+
+364 steps in one hour, not the 8 hours that the plan asked for. An earlier run was lost when
+the session that measured it ended.
+
+During the run, other programs used up the memory of the computer for a moment. The text
+model could not be loaded, and the step went on by itself about a minute later.
 
 ## 5. What this does not show
 

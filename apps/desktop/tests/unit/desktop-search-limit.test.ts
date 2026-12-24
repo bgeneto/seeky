@@ -7,6 +7,7 @@ import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import { renderApp, resetApp, settle } from "../support/app.tsx";
 import type { FakeDesktop } from "./desktop-fixtures.ts";
 import { makeHit, makeUpdate } from "./search-fixtures.ts";
+import { openSettingsPage } from "../support/settings.ts";
 
 const STORAGE_KEY = "seeky.ui.searchLimit.v1";
 
@@ -29,11 +30,12 @@ async function submitSearch(fake: FakeDesktop, query: string) {
   return requests[0]?.args?.limit;
 }
 
-function openSlider(locale: "en" | "pt" = "en") {
+async function openSlider(locale: "en" | "pt" = "en") {
   const catalog = locale === "en" ? en : pt;
   fireEvent.click(
     screen.getByRole("button", { name: catalog["nav.settings"] }),
   );
+  await openSettingsPage("search", locale);
   const slider = screen.getByRole("slider", {
     name:
       locale === "en"
@@ -48,7 +50,7 @@ test("desktop_search_limit_defaults_to_24", async () => {
   const { fake } = renderApp();
   await settle();
   assert.equal(await submitSearch(fake, "default limit"), 24);
-  const slider = openSlider();
+  const slider = await openSlider();
   assert.equal(slider.value, "24");
   assert.equal(slider.min, "10");
   assert.equal(slider.max, "50");
@@ -63,7 +65,7 @@ test("desktop_search_limit_is_saved_and_applied_to_new_searches", async () => {
     const before = fake
       .commands()
       .filter((command) => command === "start_search").length;
-    fireEvent.change(openSlider(), { target: { value: String(limit) } });
+    fireEvent.change(await openSlider(), { target: { value: String(limit) } });
     assert.equal(window.localStorage.getItem(STORAGE_KEY), String(limit));
     assert.equal(
       fake.commands().filter((command) => command === "start_search").length,
@@ -84,7 +86,7 @@ test("desktop_search_limit_is_saved_and_applied_to_new_searches", async () => {
   view.unmount();
   const fresh = renderApp();
   await settle();
-  assert.equal(openSlider().value, "10");
+  assert.equal((await openSlider()).value, "10");
   assert.equal(await submitSearch(fresh.fake, "persisted limit"), 10);
 });
 
@@ -94,7 +96,7 @@ test("desktop_search_limit_recovers_from_invalid_storage", async () => {
     window.localStorage.setItem(STORAGE_KEY, value);
     const { fake } = renderApp();
     await settle();
-    assert.equal(openSlider().value, "24");
+    assert.equal((await openSlider()).value, "24");
     assert.equal(await submitSearch(fake, "invalid preference"), 24);
   }
 });
@@ -102,6 +104,6 @@ test("desktop_search_limit_recovers_from_invalid_storage", async () => {
 test("desktop_search_limit_is_localized_in_portuguese", async () => {
   renderApp("pt");
   await settle();
-  assert.equal(openSlider("pt").value, "24");
+  assert.equal((await openSlider("pt")).value, "24");
   assert.ok(screen.getByText("Aplica-se às próximas buscas."));
 });

@@ -177,8 +177,8 @@ build, which returns one response per query.
 - **Index health.** The panel on **Local Files** shows whether watching is
   active, pending changes, the last index time, skipped files and errors, and
   extraction issues. **Cancel indexing** stops after the current file; the
-  per-reason breakdown of skipped files is in **Settings › Advanced
-  diagnostics**.
+  per-reason breakdown of skipped files is in **Settings › Diagnostics ›
+  Index**.
 
 ### Leaving files out
 
@@ -187,8 +187,8 @@ Your files on disk are never touched.
 
 - **One subfolder.** On **Local Files**, open **Ignored subfolders** under a
   folder and choose **Ignore a subfolder…**.
-- **Files and folders by name.** In **Settings**, write one pattern per line
-  under **Ignore by name** and choose **Save list**. The list applies to all
+- **Files and folders by name.** In **Settings › Indexing**, write one pattern
+  per line under **Ignore by name** and choose **Save list**. The list applies to all
   your folders.
 
 | Pattern | Leaves out |
@@ -219,7 +219,7 @@ is a design invariant of the indexing pipeline
 | Theme | System default, Light, Dark | Exactly two themes; system default follows the OS |
 | Backend | Auto, CPU, WebGPU, NPU | Auto uses the CPU until a provider is validated and measured faster. WebGPU and NPU are only used when chosen explicitly, and neither is required |
 
-The **Active engine**, **Index**, and **Model paths** panels show what is loaded
+In **Settings › Diagnostics**, **Index** and **Engine and paths** show what is loaded
 and where the model, runtime, PDFium, and database files were found. This is the
 first place to look when semantic search or PDF extraction is unavailable.
 

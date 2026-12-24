@@ -32,10 +32,12 @@ lines, the oldest released versions move to
   queues sleep until there is work or until a timed task is due, instead of looking 20
   times a second (ADR-0102).
 - New `seeky-bench idle` measures what an idle engine costs.
+- Settings is no longer one long page: **Preferences** is now **General**, **Search**, **Indexing**, **Performance**, and **Optional packs**, next to Diagnostics and About. Every setting keeps its value.
 
 ### Fixed
 
 - Everything in Settings now lines up: each list, slider, switch, button, and status label ends on the same right edge, the list of GPUs is as wide as the WebGPU card above it, and the three provider cards start their text on the same line.
+- Settings says so when the choice to use the GPU for background indexing could not be saved, and text typed in **Ignore by name** is no longer lost when you open another page.
 
 ## 0.7.8 - 2026-12-23
 

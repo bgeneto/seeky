@@ -13,6 +13,7 @@ import userEvent from "@testing-library/user-event";
 
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import { renderApp, resetApp, settle } from "../support/app.tsx";
+import { openSettingsPage } from "../support/settings.ts";
 
 const catalog = en as Record<string, string>;
 
@@ -48,6 +49,7 @@ describe("settings lifecycle under Strict Mode", () => {
         `${command} runs when the view opens under the replay`,
       );
     }
+    await openSettingsPage("performance");
     assert.ok(
       screen.getByText(catalog["settings.provider.title"]),
       "the provider policy card renders from the read state",

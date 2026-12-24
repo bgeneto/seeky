@@ -21,6 +21,7 @@ import {
   fakeDesktopTransport,
 } from "./desktop-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
+import { openSettingsPage, PAGES } from "../support/settings.ts";
 
 function settingsStatus(overrides: Partial<Status> = {}): Status {
   return defaultStatus({
@@ -109,16 +110,14 @@ describe("1.0 offers no NPU surface (ADR-0038, ADR-0012)", () => {
       "en",
       settingsStatus({ backend: "npu", available_backends: ["cpu", "npu"] }),
     );
-    assert.equal(
-      screen.queryByText(/\bNPU\b/i),
-      null,
-      "the NPU option is not rendered",
-    );
-    assert.equal(
-      screen.queryByText(/OpenVINO/i),
-      null,
-      "the OpenVINO detail line is not rendered",
-    );
+    for (const page of PAGES) {
+      await openSettingsPage(page);
+      assert.equal(
+        screen.queryAllByText(/\bNPU\b|OpenVINO/i).length,
+        0,
+        `${page} renders no NPU option and no OpenVINO detail`,
+      );
+    }
     // Neither catalog carries retired NPU or OpenVINO copy.
     for (const [name, catalog] of [
       ["en", en],

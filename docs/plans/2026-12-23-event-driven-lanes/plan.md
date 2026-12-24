@@ -1,6 +1,6 @@
 # Let the indexing lanes sleep until there is work
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-23
 - **Updated:** 2026-12-24
@@ -9,9 +9,8 @@
 
 ## Current state
 
-- **Next:** S3.4: add the hour of mixed changes to the report, then close the plan.
-- **Work in progress:** the report has the idle figures; `seeky-bench idle
-  --soak-seconds 3600` is running again.
+- **Next:** nothing; the notebook check waits in the maintainer queue.
+- **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine`
 - **Notes for the next agent:** ADR-0101 and SPEC-0007 R69 to R71 belong to the plan
   `2026-12-23-user-exclusions`, which also edits `scheduler.rs` and `engine.rs`. Start from `main` with 0.7.8 merged, which adds the
@@ -132,7 +131,7 @@ them `a_retry_starts_when_it_is_due`, `resume_starts_the_lanes`,
 - [-] S3.1 Visual lane: dropped, no thread runs it (D1)
 - [x] S3.2 Semantic lane
 - [x] S3.3 Fast lane
-- [ ] S3.4 Second report, with the same runs as S1.2
+- [x] S3.4 Second report, with the same runs as S1.2
 
 **Acceptance:** an idle engine wakes its lanes at most twice a second in total (from
 about 40) while the 1 s power reading stays; I1 and I2 and the time of an exit do not
@@ -214,6 +213,13 @@ The disk thread now blocks while no lane is paused for the disk, and the power s
 read once a second only while it can change something. An idle engine wakes 0.35 times a
 second in total, so a shared reader or system events would save nothing.
 
+### D5 — One hour of mixed changes instead of eight (2026-12-24)
+
+The run takes a step every ten seconds, so an hour covers more changes than a normal day.
+What needs hours, such as the cache sweep, is tested with a clock that the test moves. Work
+that nobody announced would still run within 30 s and leave `lane.missed_wake` in the log,
+which the notebook check looks for.
+
 ## Log
 
 - 2026-12-23 — llm:claude-opus-5-6 — plan written.
@@ -226,3 +232,4 @@ second in total, so a shared reader or system events would save nothing.
 - 2026-12-23 — llm:claude-opus-5-6 — a review of the code found no blocking defect; its small findings are fixed (margin for a deadline that passes during the look, memory watched during a long fast job, no false `lane.missed_wake` after standby).
 - 2026-12-23 — llm:claude-opus-5-6 — S4.2: changelog; the notebook check waits for the maintainer.
 - 2026-12-24 — llm:claude-opus-5-6 — S3.4, first part: 55.32 to 0.35 wake-ups a second, 328.1 to 1.9 ms of processor time a minute, new files as fast as before. S4.1 dropped (D4).
+- 2026-12-24 — llm:claude-opus-5-6 — S3.4: 364 steps in an hour without a missed wake-up (D5). `main` with the user exclusions merged in; all 2,800 tests and the full CI on Windows and Linux pass. Done.

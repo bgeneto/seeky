@@ -3,7 +3,7 @@
 // without switching to Settings and pressing Enter again.
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
-import { act, screen } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
@@ -11,6 +11,7 @@ import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import { renderApp, resetApp, settle } from "../support/app.tsx";
 import { defaultCapabilities } from "./desktop-fixtures.ts";
 import { makeHit, makeUpdate } from "./search-fixtures.ts";
+import { openSettingsPage } from "../support/settings.ts";
 
 const EN = en as Record<string, string>;
 const PT = pt as Record<string, string>;
@@ -141,6 +142,7 @@ describe("main search bar rerank switch", () => {
 
     await user.click(screen.getByRole("button", { name: EN["nav.settings"] }));
     await settle();
+    await openSettingsPage("search");
 
     const settingsSwitch = screen.getByRole("switch", {
       name: EN["settings.search.reranking.label"],
@@ -155,7 +157,11 @@ describe("main search bar rerank switch", () => {
     await settle();
     assert.equal(settingsSwitch.getAttribute("aria-checked"), "false");
 
-    await user.click(screen.getByRole("button", { name: EN["nav.search"] }));
+    await user.click(
+      within(
+        screen.getByRole("navigation", { name: EN["nav.label"] }),
+      ).getByRole("button", { name: EN["nav.search"] }),
+    );
     await settle();
 
     assert.equal(

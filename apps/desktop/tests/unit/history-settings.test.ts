@@ -18,6 +18,7 @@ import {
   fakeDesktopTransport,
 } from "./desktop-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
+import { openSettingsPage, PAGES } from "../support/settings.ts";
 
 async function mountSettings(options: { searchHistoryEnabled?: boolean } = {}) {
   const fake = fakeDesktopTransport({
@@ -52,6 +53,7 @@ async function mountSettings(options: { searchHistoryEnabled?: boolean } = {}) {
   await act(async () => {
     await Promise.resolve();
   });
+  await openSettingsPage("search");
   return { fake, api, controller, view };
 }
 
@@ -194,13 +196,16 @@ describe("settings search-history switch (SPEC-0014-R76)", () => {
   // SPEC-0014-R76
   test("settings_has_no_history_retention_control", async () => {
     await mountSettings({ searchHistoryEnabled: true });
-    const text = document.body.textContent ?? "";
-    assert.equal(
-      /\bretention\b|\bdays to keep\b|\bmax entries\b|\bdwell\b/i.test(text),
-      false,
-      "Settings offers no retention, count, or dwell control",
-    );
     assert.ok(historySwitch());
+    for (const page of PAGES) {
+      await openSettingsPage(page);
+      const text = document.body.textContent ?? "";
+      assert.equal(
+        /\bretention\b|\bdays to keep\b|\bmax entries\b|\bdwell\b/i.test(text),
+        false,
+        `${page} offers no retention, count, or dwell control`,
+      );
+    }
     await userEvent.click(
       screen.getByRole("button", { name: en["settings.about.title"] }),
     );

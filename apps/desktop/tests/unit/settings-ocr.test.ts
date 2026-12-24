@@ -17,6 +17,7 @@ import {
   type FakeTransportOptions,
 } from "./desktop-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
+import { openSettingsPage } from "../support/settings.ts";
 
 async function settle(): Promise<void> {
   await act(async () => {
@@ -47,6 +48,7 @@ async function mountSettings(
     locale,
   );
   await settle();
+  await openSettingsPage("indexing", locale);
   return { fake, controller, view };
 }
 
