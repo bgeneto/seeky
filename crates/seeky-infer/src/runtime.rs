@@ -10,6 +10,7 @@ use crate::manifest::{
 };
 use crate::ocr::OrtOcrTranscriber;
 use crate::ocr_detrec::{CharacterTable, DetRecOcrEngine, OcrStage};
+use crate::provider::device_memory::{CardReader, lacks_room};
 use crate::provider::pace::{PaceWatch, Paces, system_clock};
 use crate::provider::{
     AssetCache, DiagnosticsLog, HardwareProbe, PlatformProbe, ProviderConfig, ProviderLayer,
@@ -24,9 +25,9 @@ use crate::sparse::{OrtSparseEncoder, SparseLimits};
 use crate::tokens::{RealTokenizerFactory, TokenizerFactory};
 use crate::vision::OrtVisionEmbedder;
 use seeky_core::{
-    ActiveModelDescriptor, AssetKind, ComponentSpec, CrossEncoderReranker, EpSupplier,
-    FallbackReason, HardwareProfile, InferError, InferEvent, InferEventSink, Modality, ModelRole,
-    ModelVariant, OcrComponentSpec, OcrEngine, OcrTranscriber, ProviderAvailability,
+    ActiveModelDescriptor, AssetKind, ComponentSpec, CpuStandInState, CrossEncoderReranker,
+    EpSupplier, FallbackReason, HardwareProfile, InferError, InferEvent, InferEventSink, Modality,
+    ModelRole, ModelVariant, OcrComponentSpec, OcrEngine, OcrTranscriber, ProviderAvailability,
     ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind, ShapeMode,
     SparseEncoder, TensorRole, TextEmbedder, TokenizerSpec, VisionEmbedder, Workload,
 };
@@ -71,6 +72,9 @@ pub struct ModelRegistry {
     /// How fast the text models index on the accelerator and on the CPU
     /// (SPEC-0012-R67).
     paces: Arc<Paces>,
+    /// The memory of the card that a session would use (SPEC-0012-R68).
+    card: CardReader,
+    stand_in: Arc<CpuStandInState>,
     provider: Arc<ProviderLayer>,
     provider_events: Arc<DiagnosticsLog>,
     device_fingerprint: String,
@@ -119,6 +123,10 @@ impl ModelRegistry {
             provider_config,
             Arc::clone(&provider_events),
         ));
+        let card: CardReader = Arc::new({
+            let selection = Arc::clone(&selection);
+            move || selection.card_memory()
+        });
         Ok(Self {
             cache_dir: config.cache_dir,
             events,
@@ -132,6 +140,8 @@ impl ModelRegistry {
             refused_runtime: Arc::new(Mutex::new(HashSet::new())),
             fallbacks: Arc::new(Mutex::new(HashSet::new())),
             paces: Arc::new(Paces::new(system_clock())),
+            card,
+            stand_in: Arc::default(),
             provider,
             provider_events,
             device_fingerprint,
@@ -166,6 +176,8 @@ impl ModelRegistry {
             refused_runtime: Arc::new(Mutex::new(HashSet::new())),
             fallbacks: Arc::new(Mutex::new(HashSet::new())),
             paces: Arc::new(Paces::new(system_clock())),
+            card: Arc::new(|| None),
+            stand_in: Arc::default(),
             provider,
             provider_events,
             device_fingerprint: device_fingerprint(),
@@ -317,6 +329,11 @@ impl ModelRegistry {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_card_reader(&mut self, card: CardReader) {
+        self.card = card;
+    }
+
     /// Load only the text component; never opens or stats vision assets (R22).
     pub fn load_text_embedder(
         &self,
@@ -332,6 +349,9 @@ impl ModelRegistry {
         let component = manifest
             .text_component()
             .ok_or(InferError::ComponentNotFound { component: "text" })?;
+        if !config.measurement {
+            self.stand_in.set_text_lacks_memory(false);
+        }
         if let Some(indexing_policy) = config.indexing_provider_policy
             && indexing_policy != config.provider_policy
         {
@@ -354,12 +374,9 @@ impl ModelRegistry {
                 }
                 continue;
             };
-            if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
-                self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
-                continue;
-            }
-            if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
-                self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
+            if let Some(reason) = self.refusal(manifest, &[variant], provider, config) {
+                self.note_text_refusal(reason);
+                self.fallback(manifest, component, provider, reason);
                 continue;
             }
             verify_component_files(manifest, component, variant)?;
@@ -470,10 +487,9 @@ impl ModelRegistry {
                 || provider == ProviderKind::WebGpu
                 || variant.providers.contains(&provider)
             {
-                if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
-                    FallbackReason::LoadFailed
-                } else if self.parity_refused(manifest, variant, provider) {
-                    FallbackReason::ParityFailed
+                if let Some(reason) = self.refusal(manifest, &[variant], provider, config) {
+                    self.note_text_refusal(reason);
+                    reason
                 } else {
                     match self.create_one(manifest, component, variant, provider, config, workload)
                     {
@@ -512,6 +528,7 @@ impl ModelRegistry {
             component,
             initial_specs[0].clone(),
             Arc::clone(&indexing_armed),
+            config.measurement,
         );
         let descriptor = self.descriptor(manifest, component, variant, query_provider, config)?;
         let mut embedder = OrtTextEmbedder::new(
@@ -594,6 +611,7 @@ impl ModelRegistry {
             component,
             final_specs[0].clone(),
             Arc::clone(&indexing_armed),
+            config.measurement,
         );
         embedder.set_indexing_rebuild(final_rebuild);
         self.selected(
@@ -654,12 +672,8 @@ impl ModelRegistry {
                 }
                 continue;
             };
-            if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
-                self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
-                continue;
-            }
-            if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
-                self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
+            if let Some(reason) = self.refusal(manifest, &[variant], provider, config) {
+                self.fallback(manifest, component, provider, reason);
                 continue;
             }
             verify_component_files(manifest, component, variant)?;
@@ -796,12 +810,8 @@ impl ModelRegistry {
                 }
                 continue;
             };
-            if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
-                self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
-                continue;
-            }
-            if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
-                self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
+            if let Some(reason) = self.refusal(manifest, &[variant], provider, config) {
+                self.fallback(manifest, component, provider, reason);
                 continue;
             }
             verify_component_files(manifest, component, variant)?;
@@ -896,12 +906,8 @@ impl ModelRegistry {
                 }
                 continue;
             };
-            if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
-                self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
-                continue;
-            }
-            if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
-                self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
+            if let Some(reason) = self.refusal(manifest, &[variant], provider, config) {
+                self.fallback(manifest, component, provider, reason);
                 continue;
             }
             verify_component_files(manifest, component, variant)?;
@@ -974,15 +980,13 @@ impl ModelRegistry {
             ) else {
                 continue;
             };
-            if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
-                self.fallback(manifest, vision, provider, FallbackReason::LoadFailed);
-                continue;
-            }
-            if provider != ProviderKind::Cpu
-                && (self.parity_refused(manifest, vision_variant, provider)
-                    || self.parity_refused(manifest, decoder_variant, provider))
-            {
-                self.fallback(manifest, vision, provider, FallbackReason::ParityFailed);
+            if let Some(reason) = self.refusal(
+                manifest,
+                &[vision_variant, decoder_variant],
+                provider,
+                config,
+            ) {
+                self.fallback(manifest, vision, provider, reason);
                 continue;
             }
             // SPEC-0005-R4: verify the two selected variants (and their
@@ -1106,15 +1110,10 @@ impl ModelRegistry {
                 }
                 continue;
             };
-            if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
-                self.fallback(manifest, rec, provider, FallbackReason::LoadFailed);
-                continue;
-            }
-            if provider != ProviderKind::Cpu
-                && (self.parity_refused(manifest, det_variant, provider)
-                    || self.parity_refused(manifest, rec_variant, provider))
+            if let Some(reason) =
+                self.refusal(manifest, &[det_variant, rec_variant], provider, config)
             {
-                self.fallback(manifest, rec, provider, FallbackReason::ParityFailed);
+                self.fallback(manifest, rec, provider, reason);
                 continue;
             }
             // SPEC-0005-R4: verify both variants and the dictionary first.
@@ -1330,8 +1329,13 @@ impl ModelRegistry {
             indexing,
             Arc::clone(&armed),
         )?;
-        let rebuild =
-            self.indexing_rebuild(manifest, component, specs[1].clone(), Arc::clone(&armed));
+        let rebuild = self.indexing_rebuild(
+            manifest,
+            component,
+            specs[1].clone(),
+            Arc::clone(&armed),
+            config.measurement,
+        );
         Ok((query, indexing, armed, rebuild))
     }
 
@@ -1343,16 +1347,28 @@ impl ModelRegistry {
         component: &ComponentSpec,
         spec: SessionSpec,
         armed: Arc<AtomicBool>,
+        measurement: bool,
     ) -> crate::embedder::IndexingRebuild {
         let factory = Arc::clone(&self.factory);
         let notifier = self.notifier(manifest, component, spec.provider);
         let paces = Arc::clone(&self.paces);
+        let card = Arc::clone(&self.card);
+        let stand_in = Arc::clone(&self.stand_in);
         Arc::new(move |limits| {
             let mut spec = spec.clone();
             spec.intra_op_threads = limits.intra_op_threads.max(1);
             spec.inter_op_threads = limits.inter_op_threads;
-            // No new session on a device that failed (SPEC-0012-R7).
-            let runner = if notifier.refused() {
+            // No new session on a device that failed (SPEC-0012-R7) or that is
+            // full now (R68).
+            let refused = notifier.refused();
+            let is_full = !refused && !measurement && lacks_room(&card, spec.provider);
+            if !measurement && spec.provider != ProviderKind::Cpu {
+                stand_in.set_text_lacks_memory(is_full);
+            }
+            if is_full {
+                notifier.emit(FallbackReason::DeviceMemoryLow);
+            }
+            let runner = if refused || is_full {
                 None
             } else {
                 Some(factory.create(&spec)?)
@@ -1619,6 +1635,43 @@ impl ModelRegistry {
                 .lock()
                 .map(|refused| refused.contains(&provider))
                 .unwrap_or(false)
+    }
+
+    /// Why no session of `variants` may be created on `provider` now
+    /// (SPEC-0012 R6, R7, R68).
+    fn refusal(
+        &self,
+        manifest: &ValidatedManifest,
+        variants: &[&ModelVariant],
+        provider: ProviderKind,
+        config: &seeky_core::SessionConfig,
+    ) -> Option<FallbackReason> {
+        if provider == ProviderKind::Cpu {
+            None
+        } else if self.runtime_refused(provider) {
+            Some(FallbackReason::LoadFailed)
+        } else if variants
+            .iter()
+            .any(|variant| self.parity_refused(manifest, variant, provider))
+        {
+            Some(FallbackReason::ParityFailed)
+        } else if !config.measurement && lacks_room(&self.card, provider) {
+            Some(FallbackReason::DeviceMemoryLow)
+        } else {
+            None
+        }
+    }
+
+    fn note_text_refusal(&self, reason: FallbackReason) {
+        if reason == FallbackReason::DeviceMemoryLow {
+            self.stand_in.set_text_lacks_memory(true);
+        }
+    }
+
+    /// Why the CPU stands in for an accelerator, now and later (SPEC-0012-R70).
+    #[must_use]
+    pub fn cpu_stand_in(&self) -> Arc<CpuStandInState> {
+        Arc::clone(&self.stand_in)
     }
 
     /// Let the providers that failed at runtime be tried again: the explicit

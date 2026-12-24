@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S4.1, the reading of the memory of a card.
+- **Next:** S5.1, `Engine::cpu_stand_in` (R70).
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-infer -p seeky-engine`
 - **Notes for the next agent:** ADR-0102 (idle lanes sleep) is merged. A new idle task
@@ -202,9 +202,9 @@ property `the_cpu_takes_over_only_when_it_is_clearly_faster`,
 
 ### Wave 4 — A full card
 
-- [ ] S4.1 The reading of the memory of a card, with its pure rule
-- [ ] S4.2 The check at each load and rebuild (R68)
-- [ ] S4.3 The idle drop of a text model that is on the CPU for lack of memory
+- [x] S4.1 The reading of the memory of a card, with its pure rule
+- [x] S4.2 The check at each load and rebuild (R68)
+- [x] S4.3 The idle drop of a text model that is on the CPU for lack of memory
 
 **Acceptance:** with a full fake card no accelerator session is created, by a load or by
 the rebuild of the indexing session; with room again, the next load uses it.
@@ -304,3 +304,4 @@ None.
 - 2026-12-24 — llm:claude-opus-5-6 — S2.1: searches of an explicit accelerator follow the records (R69).
 - 2026-12-24 — llm:claude-opus-5-6 — S3.1: the comparison as a pure state machine, and the watch of one session.
 - 2026-12-24 — llm:claude-opus-5-6 — S3.2: the indexing session leaves an accelerator that is slower than the CPU.
+- 2026-12-24 — llm:claude-opus-5-6 — S4.1 to S4.3: a full card is not loaded, and the next load looks again. One commit: the reading has no use without the check.

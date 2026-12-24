@@ -446,6 +446,8 @@ struct Inner {
     /// providers and reported fallbacks must survive a policy change, so the
     /// engine creates it once instead of once per model load.
     provider_registry: Mutex<Option<Arc<ModelRegistry>>>,
+    /// Written by the registry; empty until it starts (SPEC-0012-R70).
+    cpu_stand_in: std::sync::OnceLock<Arc<seeky_core::CpuStandInState>>,
     /// The detected hardware profile, refreshed by
     /// [`Engine::detect_hardware`] (SPEC-0012-R3, §5.2).
     provider_profile: RwLock<Option<HardwareProfile>>,
@@ -1251,8 +1253,14 @@ fn release_indexing_memory(state: &Inner) -> bool {
         state.text_model_use.fresh();
         return false;
     };
-    // The memory of an accelerator stays while the query session is on it.
-    if model.descriptor().provider != ProviderKind::Cpu && text_model_dir(state).is_ok() {
+    // The memory of an accelerator stays while the query session is on it. A
+    // model that found no room there is loaded again, to look once more.
+    let whole = model.descriptor().provider != ProviderKind::Cpu
+        || state
+            .cpu_stand_in
+            .get()
+            .is_some_and(|stand_in| stand_in.text_lacks_memory());
+    if whole && text_model_dir(state).is_ok() {
         drop(model);
         if !drop_text_model(state) {
             return false;
@@ -1432,6 +1440,7 @@ fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
     if let Some(existing) = slot.as_ref() {
         return Ok(Arc::clone(existing));
     }
+    let _ = state.cpu_stand_in.set(registry.cpu_stand_in());
     *slot = Some(Arc::clone(&registry));
     Ok(registry)
 }
@@ -3388,6 +3397,7 @@ impl Engine {
             gpu_picker: Mutex::default(),
             provider_events: Arc::new(ProviderEvents::default()),
             provider_registry: Mutex::new(None),
+            cpu_stand_in: std::sync::OnceLock::new(),
             provider_profile: RwLock::new(None),
             ranking_config: RwLock::new({
                 let mut ranking = RankingConfig::default();
@@ -9181,6 +9191,27 @@ mod tests {
             engine.shutdown().expect("shutdown");
             let _ = std::fs::remove_dir_all(directory);
         }
+    }
+
+    // SPEC-0007-R68, SPEC-0012-R68: the card was full when the model was loaded;
+    // the next load looks again.
+    #[test]
+    fn an_idle_engine_drops_a_model_that_lacked_gpu_memory() {
+        let (engine, clock, directory) = engine_after_indexing("full-card", ProviderKind::Cpu);
+        let stand_in = Arc::new(seeky_core::CpuStandInState::default());
+        stand_in.set_text_lacks_memory(true);
+        engine
+            .inner
+            .cpu_stand_in
+            .set(stand_in)
+            .expect("no registry yet");
+        assert!(model_loaded(&engine));
+        clock.set(1_000 + 119_999);
+        assert!(model_loaded(&engine), "it may be needed soon");
+        clock.set(1_000 + 120_000);
+        assert!(model_goes(&engine));
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     // SPEC-0007-R68: one changed file after a release loads the model for its own

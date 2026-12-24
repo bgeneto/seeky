@@ -44,7 +44,7 @@ pub use indexing::{
 };
 pub use infer::{
     ActiveModelDescriptor, ArtifactFile, AssetKind, CancelToken, ChannelId, ColorSpace,
-    ComponentIo, ComponentSpec, CrossEncoderReranker, CtcRecognizerSpec,
+    ComponentIo, ComponentSpec, CpuStandInState, CrossEncoderReranker, CtcRecognizerSpec,
     DEFAULT_INDEXING_BATCH_SIZE, DEFAULT_INDEXING_BATCH_TOKENS, DbDetectorSpec, EncodedImageFormat,
     EpHints, EpSupplier, FallbackReason, GovernorHint, GreedyDecodeSpec, GreedyStrategy,
     INDEXING_BATCH_ENV, ImageErrorReason, ImageInput, ImageLayout, ImagePreprocessingSpec,

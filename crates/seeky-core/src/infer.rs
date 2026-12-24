@@ -1179,6 +1179,30 @@ pub enum FallbackReason {
     Unsupported,
     /// It served, but the CPU indexes clearly faster (SPEC-0012-R67).
     SlowerThanCpu,
+    /// Other programs left too little memory on the card for a session; the next
+    /// load looks again (SPEC-0012-R68).
+    DeviceMemoryLow,
+}
+
+/// Why the CPU stands in for an accelerator now. The model registry writes it
+/// where it decides, and the engine reads it without waiting for a load, a
+/// search, or a batch (SPEC-0012-R70).
+#[derive(Debug, Default)]
+pub struct CpuStandInState {
+    text_lacks_memory: AtomicBool,
+}
+
+impl CpuStandInState {
+    /// Whether the last load of the text model, or the last rebuild of its
+    /// indexing session, found too little free memory on the card (SPEC-0012-R68).
+    pub fn set_text_lacks_memory(&self, lacks: bool) {
+        self.text_lacks_memory.store(lacks, Ordering::SeqCst);
+    }
+
+    #[must_use]
+    pub fn text_lacks_memory(&self) -> bool {
+        self.text_lacks_memory.load(Ordering::SeqCst)
+    }
 }
 
 /// Typed inference failure. No free-text catch-all variant (SPEC-0005-R9).
