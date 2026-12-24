@@ -11,9 +11,9 @@
 
 ## Current state
 
-- **Next:** S1.2, on hold: the maintainer tests a build of this branch first
-  (2026-12-24). Do not merge this branch and do not push the tag before that answer.
-  After it: merge, wait for green CI on `main`, and push `v0.7.9` at that commit.
+- **Next:** S1.2: the maintainer tested the build of `7be239a1` and approved the release
+  (2026-12-24). Merge the pull request, wait for green CI on `main`, and push `v0.7.9` at
+  that commit.
 - **Work in progress:** none
 - **Verify before continuing:** `gh run list --branch main --limit 1` shows a green CI run
   at the merge of this branch.
@@ -98,3 +98,4 @@ None.
 - 2026-12-24 — llm:claude-opus-5-6 — S1.2 on hold: the maintainer prefers to test before the release.
 - 2026-12-24 — llm:claude-opus-5-6 — the maintainer's test found that choosing WebGPU answered "CPU ready"; fixed on `main` (`a09cd5b3`) and merged here. The test goes on with a new build.
 - 2026-12-24 — llm:claude-opus-5-6 — second finding of the test: an ignored subfolder left the list on one click; it now asks first, and this is merged here. Files copied into another folder were checked too: they reuse their embeddings, and a test now covers it.
+- 2026-12-24 — llm:claude-opus-5-6 — the maintainer tested the build of `7be239a1` and approved the release. The full-card check of the maintainer queue stays open.
