@@ -448,6 +448,8 @@ struct Inner {
     provider_registry: Mutex<Option<Arc<ModelRegistry>>>,
     /// Written by the registry; empty until it starts (SPEC-0012-R70).
     cpu_stand_in: std::sync::OnceLock<Arc<seeky_core::CpuStandInState>>,
+    /// Whether the last load of the text model asked for an accelerator.
+    text_asks_accelerator: AtomicBool,
     /// The detected hardware profile, refreshed by
     /// [`Engine::detect_hardware`] (SPEC-0012-R3, §5.2).
     provider_profile: RwLock<Option<HardwareProfile>>,
@@ -2049,6 +2051,9 @@ fn ensure_engine(state: &Inner) -> Result<()> {
         // The text embedder serves each workload from its own session (R52), so
         // a split selection is not a refusal here.
         report_provider_refusals(state, &decision.refusals, &key);
+        state
+            .text_asks_accelerator
+            .store(decision.asks_accelerator(), Ordering::SeqCst);
         let hint = state.control.mode().hint();
         // Both workloads are selected even while paused, so the diagnostics show the
         // measured winner; the indexing session exists only while the indexer runs
@@ -3398,6 +3403,7 @@ impl Engine {
             provider_events: Arc::new(ProviderEvents::default()),
             provider_registry: Mutex::new(None),
             cpu_stand_in: std::sync::OnceLock::new(),
+            text_asks_accelerator: AtomicBool::new(false),
             provider_profile: RwLock::new(None),
             ranking_config: RwLock::new({
                 let mut ranking = RankingConfig::default();
@@ -5286,6 +5292,13 @@ impl Engine {
     #[must_use]
     pub fn cpu_stand_in(&self) -> Option<seeky_core::CpuStandIn> {
         let reason = self.inner.cpu_stand_in.get()?.reason()?;
+        // The other two reasons are about the text model alone. `Auto` may have
+        // chosen the CPU for it since, and a restart would not change that.
+        if reason != seeky_core::CpuStandIn::Failed
+            && !self.inner.text_asks_accelerator.load(Ordering::SeqCst)
+        {
+            return None;
+        }
         let backend = backend_from_state(&self.inner).ok()?;
         let policy = effective_policy(&self.inner, backend);
         (policy != ProviderPolicy::Explicit(ProviderKind::Cpu)).then_some(reason)
@@ -9238,6 +9251,8 @@ mod tests {
         assert_eq!(engine.cpu_stand_in(), None, "no runtime yet");
         let state = Arc::new(CpuStandInState::default());
         assert!(engine.inner.cpu_stand_in.set(Arc::clone(&state)).is_ok());
+        let asks = &engine.inner.text_asks_accelerator;
+        asks.store(true, Ordering::SeqCst);
         assert_eq!(engine.cpu_stand_in(), None);
 
         state.set_text_lacks_memory(true);
@@ -9249,6 +9264,10 @@ mod tests {
         assert_eq!(engine.cpu_stand_in(), Some(CpuStandIn::Slower), "the first");
         drop(held);
 
+        // The user followed the advice of the notice, and `Auto` chose the CPU.
+        asks.store(false, Ordering::SeqCst);
+        assert_eq!(engine.cpu_stand_in(), None);
+        asks.store(true, Ordering::SeqCst);
         with_policy(ProviderPolicy::Explicit(ProviderKind::Cpu));
         assert_eq!(engine.cpu_stand_in(), None, "the user chose the CPU");
         with_policy(ProviderPolicy::Auto);
@@ -9258,6 +9277,8 @@ mod tests {
         assert_eq!(engine.cpu_stand_in(), None);
         state.stopped(CpuStandIn::Failed);
         assert_eq!(engine.cpu_stand_in(), Some(CpuStandIn::Failed));
+        asks.store(false, Ordering::SeqCst);
+        assert_eq!(engine.cpu_stand_in(), Some(CpuStandIn::Failed), "maybe OCR");
         engine.shutdown().expect("shutdown");
         let _ = std::fs::remove_dir_all(directory);
     }

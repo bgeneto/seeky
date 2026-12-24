@@ -283,6 +283,15 @@ pub(crate) struct SessionDecision {
 }
 
 impl SessionDecision {
+    /// Whether a session of this component belongs on an accelerator, also when
+    /// it cannot be there now (SPEC-0012-R70).
+    pub(crate) fn asks_accelerator(&self) -> bool {
+        [Some(self.policy), self.indexing_policy]
+            .into_iter()
+            .flatten()
+            .any(|policy| policy != ProviderPolicy::Explicit(ProviderKind::Cpu))
+    }
+
     /// The policies a component's session configuration takes, given whether the
     /// indexer is running (SPEC-0012-R56).
     ///

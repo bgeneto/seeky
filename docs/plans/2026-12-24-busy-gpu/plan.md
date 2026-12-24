@@ -227,7 +227,8 @@ the rebuild of the indexing session; with room again, the next load uses it.
 speed test that brings the card back.
 **Tests:** engine `cpu_stand_in_names_the_reason`,
 `diagnostics_leave_the_model_to_a_search`; unit
-`a_second_low_memory_load_is_still_known`, `a_failed_load_is_no_stand_in`; shell
+`a_second_low_memory_load_is_still_known`, `a_failed_load_is_no_stand_in`,
+`a_decision_for_the_cpu_asks_for_no_accelerator`; shell
 `index_status_view_carries_the_stand_in`; UI `cpu_notice_names_the_reason`,
 `no_cpu_notice_without_a_stand_in`, `cpu_notice_ignores_an_unknown_reason`,
 `index_status_keeps_the_stand_in`.
@@ -320,6 +321,18 @@ None.
   with an explicit choice of the card: `Auto` chooses per model, and the notice says so.
   The other way round costs more: OCR and the reranker would stay on a card that a game
   fills, where they can be many times slower, and nothing times them.
+
+### D6 — What the review of the branch changed (2026-12-24)
+
+- By: llm:claude-opus-5-6
+- The same delegated reviewer read the whole diff and found nothing blocking. Changed:
+  the notice ends when `Auto` chose the CPU for the text model, as its own advice says;
+  the CPU is timed on parts of at most 32 passages, as it would get them; a result
+  forgets the comparisons without one; a CPU session of a comparison gives its scratch
+  memory back while memory is short; the texts say that the limits hold for each model,
+  variant, and number of threads.
+- Known limit: when only batches of fewer than 512 tokens follow a started comparison, its
+  CPU session stays until the idle release, two minutes after the last batch.
 
 ## Log
 

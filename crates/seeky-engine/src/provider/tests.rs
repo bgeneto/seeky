@@ -1459,6 +1459,32 @@ fn explicit_accelerator_searches_on_a_faster_cpu() {
     }
 }
 
+// SPEC-0012-R70: only then can a restart bring an accelerator back.
+#[test]
+fn a_decision_for_the_cpu_asks_for_no_accelerator() {
+    let cpu = ProviderPolicy::Explicit(ProviderKind::Cpu);
+    let gpu = ProviderPolicy::Explicit(ProviderKind::WebGpu);
+    for (policy, indexing_policy, asks) in [
+        (cpu, None, false),
+        (cpu, Some(cpu), false),
+        (cpu, Some(gpu), true),
+        (gpu, Some(cpu), true),
+        (gpu, None, true),
+    ] {
+        let decision = SessionDecision {
+            policy,
+            indexing_policy,
+            selections: Vec::new(),
+            refusals: Vec::new(),
+        };
+        assert_eq!(
+            decision.asks_accelerator(),
+            asks,
+            "{policy:?} {indexing_policy:?}"
+        );
+    }
+}
+
 // SPEC-0012-R69
 #[test]
 fn explicit_accelerator_without_records_serves_both() {
