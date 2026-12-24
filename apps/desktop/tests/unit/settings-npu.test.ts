@@ -21,6 +21,7 @@ import {
   fakeDesktopTransport,
 } from "./desktop-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
+import { openSettingsPage } from "../support/settings.ts";
 
 function settingsStatus(overrides: Partial<Status> = {}): Status {
   return defaultStatus({
@@ -109,6 +110,7 @@ describe("1.0 offers no NPU surface (ADR-0038, ADR-0012)", () => {
       "en",
       settingsStatus({ backend: "npu", available_backends: ["cpu", "npu"] }),
     );
+    await openSettingsPage("performance");
     assert.equal(
       screen.queryByText(/\bNPU\b/i),
       null,

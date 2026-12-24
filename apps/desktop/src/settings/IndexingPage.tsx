@@ -44,9 +44,8 @@ export function IndexingPage({
   const imageOcr = imageOcrView(state.imageOcr, state.ocrEnabled);
 
   return (
-    <>
+    <div className="settings-preference-group">
       <div className="setting-card">
-        <h4 className="panel-heading">{t("settings.indexing.title")}</h4>
         {/* WP-3.8 slice 4 (ADR-0049): CPU OCR switch, on by default. */}
         <div className="setting-row">
           <div className="setting-row-text">
@@ -178,6 +177,6 @@ export function IndexingPage({
           }}
         />
       )}
-    </>
+    </div>
   );
 }

@@ -5,14 +5,14 @@
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-24
 - **Updated:** 2026-12-24
 - **Branch:** plan/2026-12-24-settings-tabs
-- **Records:** SPEC-0014 v0.40 (amends R112 and R129; new page names in R42, R103, R113, R124, and §5.11 item 1); no ADR
+- **Records:** SPEC-0014 v0.41 (amends R42, R44, R46, R76, R81, R83, R103, R112, R113, R124, R126, R129, and §5.11 item 1); no ADR
 
 ## Current state
 
-- **Next:** S2.1: show the pages in the navigation. Read all of "What the split could break" first.
+- **Next:** S2.2: correct the places named in `docs/user/`, add the changelog entry, queue the manual check.
 - **Work in progress:** none
 - **Verify before continuing:** `npm run test:unit` in `apps/desktop`
-- **Notes for the next agent:** read "What the split could break" before S1.2.
+- **Notes for the next agent:** none
 
 ## Context and goal
 
@@ -75,6 +75,11 @@ Rejected:
 3. **The progress of a pack.** The WebGPU card on Performance installs the pack, and the
    progress bar is in the list of packs. Performance shows its own bar. It also stops
    showing an error or a busy state that belongs to the reranker pack.
+4. **The question before the search history is turned off.** It pauses the recording of
+   searches while it is open. The tray can open General while it is on Search, and then
+   the pause would go on unseen. Leaving the page cancels it.
+5. **An empty Optional packs page.** The page also has to say when the packs could not be
+   read.
 
 ## Waves
 
@@ -91,7 +96,7 @@ to Diagnostics, and it is gone after a save.
 
 ### Wave 2 — The pages
 
-- [ ] S2.1 Show the pages in the navigation, in en and pt, with the SPEC-0014 amendment
+- [x] S2.1 Show the pages in the navigation, in en and pt, with the SPEC-0014 amendment
   and the changed tests in the same commit
 - [ ] S2.2 Correct the places named in `docs/user/` (en and pt), add the changelog entry,
   and queue the manual check
@@ -135,6 +140,11 @@ None.
 - 2026-12-24 — R126 asks for an error when a switch is not saved. "Use the GPU for
   background indexing" never showed it. The fix is a commit of its own in this branch,
   because S2.1 moves that row.
+- 2026-12-24 — The spec goes to v0.41, not v0.40: the open plan `2026-12-24-busy-gpu`
+  already uses v0.40.
+- 2026-12-24 — Tests that say something about all of Settings (no telemetry, no model
+  internals, order of the headings, classes with a style) now visit every page, because
+  on one page they would pass for nothing.
 
 ## Log
 
@@ -143,3 +153,6 @@ None.
   page, all still on Preferences; the 646 frontend tests pass unchanged.
 - 2026-12-24 — llm:claude-opus-5-6 — S1.2 done: the draft is in the exclusions controller;
   its test failed before the change.
+- 2026-12-24 — llm:claude-opus-5-6 — S2.1 done. In a browser with fake data at 1000 x 680,
+  en and pt, light and dark: the bar fits on one line with more than 250 px to spare, and
+  only Indexing (810 px in en, 847 px in pt, in a view of 593 px) and About scroll.

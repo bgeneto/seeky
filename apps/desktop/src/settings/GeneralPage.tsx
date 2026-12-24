@@ -7,6 +7,7 @@ import { LOCALE_PREFERENCES, type LocalePreference } from "../i18n/locale.ts";
 import type { MessageKey } from "../i18n/messages.ts";
 import { THEME_PREFERENCES, type ThemePreference } from "../theme/theme.ts";
 import type { SettingsController, SettingsState } from "./controller.ts";
+import { GpuOffer } from "./GpuOffer.tsx";
 import {
   DEFAULT_GLOBAL_SHORTCUT,
   shortcutFromKeyEvent,
@@ -32,6 +33,7 @@ export function GeneralPage({
   onPreference,
   themePreference,
   onThemePreference,
+  onOpenPerformance,
 }: {
   controller: SettingsController;
   state: SettingsState;
@@ -39,6 +41,7 @@ export function GeneralPage({
   onPreference(preference: LocalePreference): void;
   themePreference: ThemePreference;
   onThemePreference(preference: ThemePreference): void;
+  onOpenPerformance(): void;
 }) {
   const {
     i18n: { t },
@@ -77,9 +80,14 @@ export function GeneralPage({
   }
 
   return (
-    <>
+    <div className="settings-preference-group">
+      <GpuOffer
+        controller={controller}
+        state={state}
+        onOpenPerformance={onOpenPerformance}
+      />
       <div className="setting-card">
-        <h4 className="panel-heading">{t("settings.navigation.appearance")}</h4>
+        <h3 className="panel-heading">{t("settings.navigation.appearance")}</h3>
         <label className="preference-row">
           <span>{t("settings.locale.label")}</span>
           <select
@@ -118,7 +126,7 @@ export function GeneralPage({
 
       {/* SPEC-0014 R108-R110 / ADR-0076: global shortcut & start at login. */}
       <div className="setting-card">
-        <h4 className="panel-heading">{t("settings.desktop.title")}</h4>
+        <h3 className="panel-heading">{t("settings.desktop.title")}</h3>
         <div className="setting-row">
           <div className="setting-row-text">
             <div id="global-shortcut-label" className="setting-row-label">
@@ -214,6 +222,6 @@ export function GeneralPage({
           </p>
         )}
       </div>
-    </>
+    </div>
   );
 }

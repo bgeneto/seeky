@@ -14,13 +14,15 @@ import type { HealthView } from "../indexing/status.ts";
 import type { ThemePreference } from "../theme/theme.ts";
 import type { Status } from "../types.ts";
 import { AboutView } from "./AboutView.tsx";
-import type { SettingsController, SettingsState } from "./controller.ts";
+import type { SettingsController } from "./controller.ts";
 import { DiagnosticsView, type DiagnosticSection } from "./DiagnosticsView.tsx";
 import { GeneralPage } from "./GeneralPage.tsx";
 import { IndexingPage } from "./IndexingPage.tsx";
 import { PacksPage } from "./PacksPage.tsx";
 import { PerformancePage } from "./PerformancePage.tsx";
 import { SearchPage } from "./SearchPage.tsx";
+
+export type SettingsDestination = "general" | "index";
 
 export type SettingsViewProps = {
   controller: SettingsController;
@@ -48,24 +50,46 @@ export type SettingsViewProps = {
    * changes `available_backends` while the app runs (SPEC-0012-R39).
    */
   onRefreshStatus?(): void;
-  initialDestination?: "preferences" | "index";
+  /** Where Settings opens; `index` is a section of Diagnostics. */
+  initialDestination?: SettingsDestination;
 };
 
-type SettingsPage = "preferences" | "diagnostics" | "about";
+type SettingsPage =
+  | "general"
+  | "search"
+  | "indexing"
+  | "performance"
+  | "packs"
+  | "diagnostics"
+  | "about";
 
 const SETTINGS_PAGES: Record<SettingsPage, MessageKey> = {
-  preferences: "settings.preferences.title",
+  general: "settings.navigation.general",
+  search: "settings.navigation.search",
+  indexing: "settings.navigation.indexing",
+  performance: "settings.navigation.performance",
+  packs: "settings.packs.title",
+  // These two hold no settings; the style puts them at the end of the bar.
   diagnostics: "settings.navigation.diagnostics",
   about: "settings.about.title",
 };
 
 export function SettingsView({
+  controller,
+  exclusions,
+  status,
   health,
+  preference,
+  onPreference,
+  themePreference,
+  onThemePreference,
+  searchLimit,
+  onSearchLimitChange,
+  probing,
+  onChoosePolicy,
   onRefreshStatus,
-  initialDestination = "preferences",
-  ...props
+  initialDestination = "general",
 }: SettingsViewProps) {
-  const { controller, status } = props;
   const {
     i18n: { t },
   } = useI18n();
@@ -76,7 +100,7 @@ export function SettingsView({
   }>(() =>
     initialDestination === "index"
       ? { page: "diagnostics", section: "index" }
-      : { page: "preferences", section: null },
+      : { page: "general", section: null },
   );
   const pageHeading = useRef<HTMLHeadingElement>(null);
   const pageRoot = useRef<HTMLDivElement>(null);
@@ -126,14 +150,48 @@ export function SettingsView({
           {t(SETTINGS_PAGES[destination.page])}
         </h2>
       </div>
-      {destination.page === "preferences" && (
-        <PreferencesView
-          {...props}
+      {destination.page === "general" && (
+        <GeneralPage
+          controller={controller}
           state={state}
+          preference={preference}
+          onPreference={onPreference}
+          themePreference={themePreference}
+          onThemePreference={onThemePreference}
+          onOpenPerformance={() =>
+            setDestination({ page: "performance", section: null })
+          }
+        />
+      )}
+      {destination.page === "search" && (
+        <SearchPage
+          controller={controller}
+          state={state}
+          searchLimit={searchLimit}
+          onSearchLimitChange={onSearchLimitChange}
+        />
+      )}
+      {destination.page === "indexing" && (
+        <IndexingPage
+          controller={controller}
+          state={state}
+          exclusions={exclusions}
+        />
+      )}
+      {destination.page === "performance" && (
+        <PerformancePage
+          controller={controller}
+          state={state}
+          status={status}
+          probing={probing}
+          onChoosePolicy={onChoosePolicy}
           onShowBenchmark={() =>
             setDestination({ page: "diagnostics", section: "providers" })
           }
         />
+      )}
+      {destination.page === "packs" && (
+        <PacksPage controller={controller} state={state} />
       )}
       {destination.page === "diagnostics" && (
         <DiagnosticsView
@@ -148,72 +206,5 @@ export function SettingsView({
         <AboutView controller={controller} state={state} />
       )}
     </div>
-  );
-}
-
-function PreferencesView({
-  controller,
-  exclusions,
-  status,
-  preference,
-  onPreference,
-  themePreference,
-  onThemePreference,
-  searchLimit,
-  onSearchLimitChange,
-  probing,
-  onChoosePolicy,
-  state,
-  onShowBenchmark,
-}: Omit<
-  SettingsViewProps,
-  "health" | "onRefreshStatus" | "initialDestination"
-> & {
-  state: SettingsState;
-  onShowBenchmark(): void;
-}) {
-  const {
-    i18n: { t },
-  } = useI18n();
-  return (
-    <>
-      <section className="settings-preference-group">
-        <h3>{t("settings.navigation.application")}</h3>
-        <GeneralPage
-          controller={controller}
-          state={state}
-          preference={preference}
-          onPreference={onPreference}
-          themePreference={themePreference}
-          onThemePreference={onThemePreference}
-        />
-      </section>
-      <section className="settings-preference-group">
-        <h3>{t("settings.navigation.searchIndex")}</h3>
-        <IndexingPage
-          controller={controller}
-          state={state}
-          exclusions={exclusions}
-        />
-        <SearchPage
-          controller={controller}
-          state={state}
-          searchLimit={searchLimit}
-          onSearchLimitChange={onSearchLimitChange}
-        />
-      </section>
-      <section className="settings-preference-group">
-        <h3>{t("settings.navigation.performance")}</h3>
-        <PerformancePage
-          controller={controller}
-          state={state}
-          status={status}
-          probing={probing}
-          onChoosePolicy={onChoosePolicy}
-          onShowBenchmark={onShowBenchmark}
-        />
-        <PacksPage controller={controller} state={state} />
-      </section>
-    </>
   );
 }

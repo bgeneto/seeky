@@ -70,7 +70,10 @@ import { parseSearchLimit, SEARCH_LIMIT_KEY } from "./search/resultLimit.ts";
 import { isSearching } from "./search/store.ts";
 import { useSearchState } from "./search/useSearchState.ts";
 import { createSettingsController } from "./settings/controller.ts";
-import { SettingsView } from "./settings/SettingsView.tsx";
+import {
+  SettingsView,
+  type SettingsDestination,
+} from "./settings/SettingsView.tsx";
 import { useTheme } from "./theme/ThemeProvider";
 import type { DocumentView, SearchHit } from "./types";
 
@@ -99,11 +102,11 @@ function App({ api }: { api: DesktopApi }) {
   const { t } = i18n;
   const [view, setView] = useState<View>("search");
   const [settingsEntry, setSettingsEntry] = useState<{
-    destination: "preferences" | "index";
+    destination: SettingsDestination;
     revision: number;
-  }>({ destination: "preferences", revision: 0 });
+  }>({ destination: "general", revision: 0 });
   const openSettings = useCallback(
-    (destination: "preferences" | "index" = "preferences") => {
+    (destination: SettingsDestination = "general") => {
       setSettingsEntry((entry) => ({
         destination,
         revision: entry.revision + 1,

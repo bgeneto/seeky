@@ -2661,6 +2661,10 @@ body.resizing {
   line-height: 1.5;
 }
 
+.gpu-offer .setting-row-actions {
+  flex: none;
+}
+
 .gpu-reset {
   display: flex;
   align-items: center;
@@ -3657,6 +3661,8 @@ body.resizing {
 /* Settings shares the workspace scroller, with its destinations always in view. */
 .settings-area {
   padding-top: 0;
+  /* A page that scrolls and one that does not keep the bar in one place. */
+  scrollbar-gutter: stable;
   scroll-padding-top: 60px;
 }
 
@@ -3677,6 +3683,12 @@ body.resizing {
   background: var(--color-panelRaised);
   color: var(--color-text);
   font-weight: 600;
+}
+
+/* Diagnostics and About hold no settings, so they stay apart from the pages
+   that do. */
+.settings-navigation .nav-item:nth-last-child(2) {
+  margin-inline-start: auto;
 }
 
 .settings-page-heading h2 {

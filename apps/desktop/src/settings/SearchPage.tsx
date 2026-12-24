@@ -47,6 +47,10 @@ export function SearchPage({
     }
   }, [state.searchHistoryDisableDialogOpen]);
 
+  // The open question pauses the recording of searches (R76), so it does not
+  // outlive the page that shows it.
+  useEffect(() => () => controller.cancelDisableSearchHistory(), [controller]);
+
   function cancelDisable() {
     controller.cancelDisableSearchHistory();
     historySwitchRef.current?.focus();
@@ -92,10 +96,10 @@ export function SearchPage({
   }
 
   return (
-    <>
+    <div className="settings-preference-group">
       {/* WP-4.8 / U5 (D-0177): opt-in progressive reranking (10x1). Off by default. */}
       <div className="setting-card">
-        <h4 className="panel-heading">{t("settings.search.title")}</h4>
+        <h3 className="panel-heading">{t("settings.search.title")}</h3>
         {/* SPEC-0014-R113: the cap applies when a new search starts. */}
         <div className="setting-row">
           <div className="setting-row-text">
@@ -184,7 +188,7 @@ export function SearchPage({
 
       {/* R76: one search-history switch, separate from the R47 privacy card. */}
       <div className="setting-card">
-        <h4 className="panel-heading">{t("settings.history.label")}</h4>
+        <h3 className="panel-heading">{t("settings.history.label")}</h3>
         <div className="setting-row">
           <div className="setting-row-text">
             <div id="search-history-label" className="setting-row-label">
@@ -252,6 +256,6 @@ export function SearchPage({
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 }

@@ -28,6 +28,7 @@ import {
 } from "./desktop-fixtures.ts";
 import { CPU, diagnostics } from "./settings-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
+import { openSettingsPage } from "../support/settings.ts";
 
 const WEBGPU = {
   kind: "webgpu" as const,
@@ -165,6 +166,7 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
         active_name: null,
       },
     });
+    await openSettingsPage("performance");
     const picker = screen.getByRole("combobox", {
       name: en["settings.gpuDevice.label"],
     });
@@ -190,6 +192,7 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
         active_name: null,
       },
     });
+    await openSettingsPage("performance");
     const picker = screen.getByRole("combobox", {
       name: en["settings.gpuDevice.label"],
     });
@@ -217,6 +220,7 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
         active_name: "Intel Graphics",
       },
     });
+    await openSettingsPage("performance");
     const picker = screen.getByRole("combobox", {
       name: en["settings.gpuDevice.label"],
     });
@@ -239,6 +243,7 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
         active_name: null,
       },
     });
+    await openSettingsPage("performance", "pt");
     const picker = screen.getByRole("combobox", {
       name: pt["settings.gpuDevice.label"],
     });
@@ -250,6 +255,7 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
 
   test("legacy_webgpu_pack_offers_only_automatic_selection", async () => {
     await mountSettings();
+    await openSettingsPage("performance");
     assert.equal(
       screen.queryByRole("combobox", { name: en["settings.gpuDevice.label"] }),
       null,
@@ -289,6 +295,7 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
 
     const user = userEvent.setup();
     const { fake } = await mountSettings("en", { benchmarkReport: report });
+    await openSettingsPage("performance");
 
     const button = screen.getByRole("button", {
       name: en["settings.benchmark.action"],
@@ -355,6 +362,7 @@ describe("Settings routing and multi-GPU diagnostics (SPEC-0014 R103–R104)", (
         ],
       },
     });
+    await openSettingsPage("performance");
     await user.click(
       screen.getByRole("button", { name: en["settings.benchmark.action"] }),
     );

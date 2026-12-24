@@ -18,6 +18,7 @@ import {
   fakeDesktopTransport,
 } from "./desktop-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
+import { openSettingsPage } from "../support/settings.ts";
 
 async function mountSettings(options: { searchHistoryEnabled?: boolean } = {}) {
   const fake = fakeDesktopTransport({
@@ -52,6 +53,7 @@ async function mountSettings(options: { searchHistoryEnabled?: boolean } = {}) {
   await act(async () => {
     await Promise.resolve();
   });
+  await openSettingsPage("search");
   return { fake, api, controller, view };
 }
 

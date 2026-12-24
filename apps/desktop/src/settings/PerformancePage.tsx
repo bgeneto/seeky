@@ -1,8 +1,13 @@
-// Settings: where the models run, and how fast (SPEC-0014 R42-R44, R82, R103).
+// Settings: where the models run, and how fast (SPEC-0014 R42-R44, R82, R83,
+// R103, R112).
+import { Switch } from "../components/Switch.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
+import { DownloadProgress } from "../provisioning/DownloadProgress.tsx";
+import { downloadProgress } from "../provisioning/status.ts";
 import type { Status } from "../types.ts";
 import type { SettingsController, SettingsState } from "./controller.ts";
 import { GpuDevicePicker } from "./GpuDevicePicker.tsx";
+import { GpuOffer } from "./GpuOffer.tsx";
 import { packEntries } from "./packs.ts";
 import {
   benchmarkGpuLabel,
@@ -34,28 +39,15 @@ export function PerformancePage({
   const policies = policyOptions(status?.available_backends);
   const selected = selectedPolicy(status?.backend);
   // The WebGPU card installs the pack directly when the engine offers it but
-  // it is not installed yet; the pack row stays the detailed view.
+  // it is not installed yet; Optional packs stays the detailed view.
   const webgpuPack =
     packEntries(state.packs).find((pack) => pack.kind === "webgpu") ?? null;
+  const installingWebgpu =
+    state.packAction === "install" && state.packActionKind === "webgpu";
 
   return (
-    <>
-      {/* R44: at most one offer per session; nothing is downloaded. */}
-      {state.offer !== null && (
-        <div className="gpu-offer" role="status">
-          <div>
-            <strong>{t("settings.gpuTier.title")}</strong>
-            <p>{t("settings.gpuTier.body")}</p>
-          </div>
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => controller.dismissGpuOffer()}
-          >
-            {t("common.action.dismiss")}
-          </button>
-        </div>
-      )}
+    <div className="settings-preference-group">
+      <GpuOffer controller={controller} state={state} />
       {/* Only after a dismissal: a way to bring the suggestion back. */}
       {state.offer === null && state.offerDismissed && (
         <div className="gpu-reset">
@@ -69,7 +61,7 @@ export function PerformancePage({
           </button>
         </div>
       )}
-      {state.offerError !== null && (
+      {state.offer === null && state.offerError !== null && (
         <p className="diagnostics-error" role="alert">
           {t(state.offerError)}
         </p>
@@ -77,7 +69,7 @@ export function PerformancePage({
 
       {/* R42/R43: Auto, CPU, and each validated backend the engine reports. */}
       <div className="setting-card">
-        <h4 className="panel-heading">{t("settings.provider.title")}</h4>
+        <h3 className="panel-heading">{t("settings.provider.title")}</h3>
         <p className="muted">{t("settings.provider.description")}</p>
         <div className="backend-grid">
           {policies.map((policy) => {
@@ -89,7 +81,7 @@ export function PerformancePage({
             const gpuPack =
               policy.id === "webgpu" && !policy.available ? webgpuPack : null;
             const installable = gpuPack !== null && !gpuPack.installed;
-            const installing = installable && state.packAction === "install";
+            const installing = installable && installingWebgpu;
             return (
               <button
                 key={policy.id}
@@ -147,6 +139,14 @@ export function PerformancePage({
             );
           })}
         </div>
+        {installingWebgpu && (
+          <DownloadProgress
+            label={t("settings.packs.webgpu.title")}
+            progress={
+              state.packProgress && downloadProgress(state.packProgress)
+            }
+          />
+        )}
         <GpuDevicePicker
           controller={controller}
           installed={webgpuPack?.installed ?? false}
@@ -156,13 +156,48 @@ export function PerformancePage({
             {t(state.policyError)}
           </p>
         )}
-        {state.packError !== null &&
+        {state.packError === "errors.settings.pack" &&
           webgpuPack !== null &&
           !webgpuPack.installed && (
             <p className="diagnostics-error" role="alert">
               {t(state.packError)}
             </p>
           )}
+        {/* SPEC-0014-R83: shown only while the WebGPU pack is installed. */}
+        {webgpuPack?.installed && (
+          <div className="setting-row">
+            <div className="setting-row-text">
+              <div
+                id="background-indexing-gpu-label"
+                className="setting-row-label"
+              >
+                {t("settings.packs.webgpu.backgroundIndexing.label")}
+              </div>
+              <p className="muted">
+                {t("settings.packs.webgpu.backgroundIndexing.hint")}
+              </p>
+            </div>
+            <Switch
+              checked={state.useGpuForBackgroundIndexing ?? true}
+              busy={state.savingSwitches.includes("backgroundGpu")}
+              labelledBy="background-indexing-gpu-label"
+              stateLabel={t(
+                (state.useGpuForBackgroundIndexing ?? true)
+                  ? "settings.indexing.code.on"
+                  : "settings.indexing.code.off",
+              )}
+              onToggle={() => {
+                const current = state.useGpuForBackgroundIndexing ?? true;
+                void controller.setUseGpuForBackgroundIndexing(!current);
+              }}
+            />
+          </div>
+        )}
+        {state.useGpuForBackgroundIndexingError !== null && (
+          <p className="diagnostics-error" role="alert">
+            {t(state.useGpuForBackgroundIndexingError)}
+          </p>
+        )}
         {policies.some((p) => p.id === "webgpu" && p.available) && (
           <div className="setting-row setting-row-with-actions">
             <div className="setting-row-text">
@@ -223,6 +258,6 @@ export function PerformancePage({
           </div>
         )}
       </div>
-    </>
+    </div>
   );
 }

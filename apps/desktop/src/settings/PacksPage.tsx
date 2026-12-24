@@ -1,13 +1,8 @@
-// Settings: the optional packs (SPEC-0014 R46, R80, R83).
-import { Switch } from "../components/Switch.tsx";
+// Settings: the optional packs (SPEC-0014 R46, R80, R81, R112).
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { DownloadProgress } from "../provisioning/DownloadProgress.tsx";
 import { downloadProgress } from "../provisioning/status.ts";
-import type {
-  SavedSwitch,
-  SettingsController,
-  SettingsState,
-} from "./controller.ts";
+import type { SettingsController, SettingsState } from "./controller.ts";
 import { packEntries } from "./packs.ts";
 
 export function PacksPage({
@@ -19,17 +14,23 @@ export function PacksPage({
 }) {
   const { i18n } = useI18n();
   const { t } = i18n;
-  const saving = (name: SavedSwitch) => state.savingSwitches.includes(name);
   const packProgress =
     state.packProgress && downloadProgress(state.packProgress);
   // R46: only a pack the engine's capability list supports is rendered.
   const packs = packEntries(state.packs);
 
   return (
-    <>
+    <div className="settings-preference-group">
+      {state.packs?.length === 0 && (
+        <p className="muted">{t("settings.packs.empty")}</p>
+      )}
+      {state.packs === null && state.packsError !== null && (
+        <p className="diagnostics-error" role="alert">
+          {t(state.packsError)}
+        </p>
+      )}
       {packs.length > 0 && (
         <div className="setting-card">
-          <h4 className="panel-heading">{t("settings.packs.title")}</h4>
           <p className="muted">{t("settings.packs.note")}</p>
           <ul className="pack-list">
             {packs.map((pack) => (
@@ -141,43 +142,8 @@ export function PacksPage({
               {t("settings.packs.webgpu.notice.restartToCpu")}
             </p>
           )}
-          {/* SPEC-0014-R83: shown only while the WebGPU pack is installed. */}
-          {packs.some((pack) => pack.kind === "webgpu" && pack.installed) && (
-            <div className="setting-row">
-              <div className="setting-row-text">
-                <div
-                  id="background-indexing-gpu-label"
-                  className="setting-row-label"
-                >
-                  {t("settings.packs.webgpu.backgroundIndexing.label")}
-                </div>
-                <p className="muted">
-                  {t("settings.packs.webgpu.backgroundIndexing.hint")}
-                </p>
-              </div>
-              <Switch
-                checked={state.useGpuForBackgroundIndexing ?? true}
-                busy={saving("backgroundGpu")}
-                labelledBy="background-indexing-gpu-label"
-                stateLabel={t(
-                  (state.useGpuForBackgroundIndexing ?? true)
-                    ? "settings.indexing.code.on"
-                    : "settings.indexing.code.off",
-                )}
-                onToggle={() => {
-                  const current = state.useGpuForBackgroundIndexing ?? true;
-                  void controller.setUseGpuForBackgroundIndexing(!current);
-                }}
-              />
-            </div>
-          )}
-          {state.useGpuForBackgroundIndexingError !== null && (
-            <p className="diagnostics-error" role="alert">
-              {t(state.useGpuForBackgroundIndexingError)}
-            </p>
-          )}
         </div>
       )}
-    </>
+    </div>
   );
 }
