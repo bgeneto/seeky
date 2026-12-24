@@ -1,6 +1,6 @@
 # Give idle memory back, and let code folders reach 100 %
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** 2026-12-23, delegated: llm:claude-opus-5-6@revision-unavailable (ADR-0029), a separate session that did not write it (the same model; no other family was at hand)
 - **Updated:** 2026-12-23
@@ -9,7 +9,8 @@
 
 ## Current state
 
-- **Next:** S1.4.
+- **Next:** none. All steps are complete; the plan is `done`. The memory of an idle
+  Seeky on a discrete GPU waits in the maintainer queue.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store -p seeky-infer -p seeky-engine`
 - **Notes for the next agent:** do not measure GPU memory on a GPU that another
@@ -71,7 +72,7 @@ failed batch of changes is made up for.
 - [x] S1.1 Coverage per folder leaves out what the lane leaves out
 - [x] S1.2 A runtime failure keeps later loads off the provider
 - [x] S1.3 The engine releases indexing memory when idle and after a lost accelerator
-- [ ] S1.4 A failed watch batch reconciles its folders
+- [x] S1.4 A failed watch batch reconciles its folders
 
 **Acceptance:** the named tests pass; on a copy of the reporter's index every folder
 reads 100 % after the background count; a run of the engine on a GPU shows
@@ -169,3 +170,4 @@ None.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.2 done.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.3 done: the GPU memory of an idle engine fell from 2,001 MB to 9 MB
   (**Evidence**).
+- 2026-12-23 — llm:claude-opus-5-6 — S1.4 done: the test fails without the owed walk. Plan done; it ships in 0.7.8.

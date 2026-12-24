@@ -215,6 +215,18 @@ struct DegradedRoot {
 #[derive(Debug, Default)]
 pub(crate) struct WatchRecovery {
     roots: HashMap<String, DegradedRoot>,
+    /// Roots with a batch of changes that could not be applied.
+    lost_batches: HashMap<String, LostBatch>,
+}
+
+/// The walks that make up for the lost batches of a root.
+#[derive(Debug)]
+struct LostBatch {
+    /// When the next walk is due; `None` when none is owed.
+    walk_at: Option<Instant>,
+    /// The earliest time of the walk for a batch that is lost later.
+    not_before: Instant,
+    walks: u32,
 }
 
 impl WatchRecovery {
@@ -254,6 +266,26 @@ impl WatchRecovery {
         Transition::Entered
     }
 
+    /// A batch of changes of `root_id` was lost: owe a walk of the root. The
+    /// first is due at once; later ones keep the fallback backoff, so a store
+    /// that keeps failing does not walk a busy folder without a pause.
+    pub(crate) fn owe_walk(&mut self, root_id: &str, now: Instant) {
+        let batch = self
+            .lost_batches
+            .entry(root_id.to_string())
+            .or_insert(LostBatch {
+                walk_at: None,
+                not_before: now,
+                walks: 0,
+            });
+        // A quiet time as long as the last step starts the backoff again.
+        let last = FALLBACK_RECONCILE_BACKOFF[FALLBACK_RECONCILE_BACKOFF.len() - 1];
+        if now.saturating_duration_since(batch.not_before) >= last {
+            batch.walks = 0;
+        }
+        batch.walk_at.get_or_insert(now.max(batch.not_before));
+    }
+
     /// A due retry failed again with `class`.
     pub(crate) fn retry_failed(&mut self, root_id: &str, class: WatchErrorClass, now: Instant) {
         if let Some(root) = self.roots.get_mut(root_id) {
@@ -285,6 +317,7 @@ impl WatchRecovery {
         self.roots
             .values()
             .flat_map(|root| [root.retry_at, Some(root.fallback_at)])
+            .chain(self.lost_batches.values().map(|batch| batch.walk_at))
             .flatten()
             .min()
     }
@@ -306,7 +339,16 @@ impl WatchRecovery {
                 actions.push(RecoveryAction::Reconcile(root_id.clone()));
             }
         }
+        for (root_id, batch) in &mut self.lost_batches {
+            if batch.walk_at.is_some_and(|at| at <= now) {
+                batch.walk_at = None;
+                batch.not_before = now + backoff(&FALLBACK_RECONCILE_BACKOFF, batch.walks);
+                batch.walks = batch.walks.saturating_add(1);
+                actions.push(RecoveryAction::Reconcile(root_id.clone()));
+            }
+        }
         actions.sort();
+        actions.dedup();
         actions
     }
 }
@@ -339,6 +381,34 @@ mod tests {
         assert_eq!(kinds, notify::EventKindMask::CORE);
         assert!(!kinds.contains(notify::EventKindMask::ACCESS_OPEN));
         assert!(!kinds.contains(notify::EventKindMask::ACCESS_CLOSE));
+    }
+
+    // SPEC-0007-R63
+    #[test]
+    fn a_lost_batch_owes_one_walk_and_then_waits() {
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+        let walk = || vec![RecoveryAction::Reconcile("root".to_string())];
+        let start = Instant::now();
+        let mut recovery = WatchRecovery::default();
+        recovery.owe_walk("root", start);
+        recovery.owe_walk("root", start);
+        assert_eq!(recovery.next_deadline(), Some(start));
+        assert_eq!(recovery.due(start), walk());
+        assert_eq!(recovery.next_deadline(), None, "nothing is owed");
+
+        recovery.owe_walk("root", start + minutes(1));
+        assert_eq!(recovery.due(start + minutes(9)), Vec::new());
+        assert_eq!(recovery.due(start + minutes(10)), walk());
+        recovery.owe_walk("root", start + minutes(11));
+        assert_eq!(recovery.next_deadline(), Some(start + minutes(40)));
+        assert_eq!(recovery.due(start + minutes(40)), walk());
+
+        // After a long quiet time the next one is due at once again.
+        let later = start + minutes(24 * 60);
+        recovery.owe_walk("root", later);
+        assert_eq!(recovery.due(later), walk());
+        recovery.owe_walk("root", later);
+        assert_eq!(recovery.next_deadline(), Some(later + minutes(10)));
     }
 
     // SPEC-0007-R63

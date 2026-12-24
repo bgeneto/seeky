@@ -815,6 +815,8 @@ struct WatchManager {
     test_start_failures: Mutex<std::collections::VecDeque<TestWatchError>>,
     /// Test hook: the worker panics after its next batch.
     panic_next_batch: AtomicBool,
+    /// Test hook: the next batch is not applied and fails.
+    fail_next_batch: AtomicBool,
 }
 
 impl WatchManager {
@@ -830,6 +832,7 @@ impl WatchManager {
             clock_offset_ms: AtomicU64::new(0),
             test_start_failures: Mutex::new(std::collections::VecDeque::new()),
             panic_next_batch: AtomicBool::new(false),
+            fail_next_batch: AtomicBool::new(false),
         }
     }
 
@@ -5186,6 +5189,15 @@ impl Engine {
             .store(true, Ordering::SeqCst);
     }
 
+    /// Make the watch worker's next batch fail before it is applied.
+    #[doc(hidden)]
+    pub fn fail_next_watch_batch_for_test(&self) {
+        self.inner
+            .watcher
+            .fail_next_batch
+            .store(true, Ordering::SeqCst);
+    }
+
     /// How often the watch worker restarted.
     #[doc(hidden)]
     #[must_use]
@@ -8325,6 +8337,26 @@ fn note_watch_batch_failure(state: &Inner, error: &EngineError) {
     });
 }
 
+/// The folders that a batch has messages of.
+fn watched_roots(messages: &[WatchMessage]) -> Vec<String> {
+    let mut roots: Vec<String> = Vec::new();
+    for message in messages {
+        if let WatchMessage::Fs { root_id, .. } | WatchMessage::Error { root_id, .. } = message
+            && !roots.contains(root_id)
+        {
+            roots.push(root_id.clone());
+        }
+    }
+    roots
+}
+
+fn apply_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()> {
+    if state.watcher.fail_next_batch.swap(false, Ordering::SeqCst) {
+        return Err(internal!("synthetic watch batch failure (test hook)"));
+    }
+    process_watch_batch(state, messages)
+}
+
 /// The watch worker: debounce events into batches (ADR-0005), apply them,
 /// and run the recovery work that is due (ADR-0092 §3, §4).
 fn run_watch_worker(
@@ -8385,11 +8417,19 @@ fn run_watch_worker(
                 true
             }
         });
+        let roots = watched_roots(&messages);
         let applied = messages.is_empty()
-            || match process_watch_batch(state, messages) {
+            || match apply_watch_batch(state, messages) {
                 Ok(()) => true,
                 Err(err) => {
                     note_watch_batch_failure(state, &err);
+                    // The changes of the batch are lost: its folders are walked
+                    // by `service_watchers` below.
+                    let now = state.watcher.now();
+                    let mut recovery = state.watcher.recovery();
+                    for root_id in &roots {
+                        recovery.owe_walk(root_id, now);
+                    }
                     false
                 }
             };
