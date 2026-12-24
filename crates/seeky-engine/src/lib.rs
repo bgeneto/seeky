@@ -11,6 +11,7 @@ mod class_change;
 mod config_snapshot;
 mod diagnostics;
 mod engine;
+mod exclusions;
 pub mod extraction;
 mod generations;
 mod health;
@@ -39,6 +40,7 @@ pub use engine::{
     GpuDevicePreferences, ResolvedEngineConfig, TestWatchError, TestWatchEvent,
     pdfium_library_name,
 };
+pub use exclusions::{ExclusionRefusal, RefusedExclusion};
 pub use history::{SearchHistoryEntry, SearchHistoryId};
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
 pub use rerank::{
