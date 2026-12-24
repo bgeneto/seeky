@@ -13,6 +13,7 @@
 
 use super::governor::Governor;
 use super::{Clock, EventBus, FileKey, IndexerError, Pages};
+use crate::exclusions::RootExclusions;
 use seeky_core::{
     BAND_RECONCILE, FileId, FileSignature, GenerationId, GovernorMode, IndexerEvent, JobErrorKind,
     JobTrigger, Lane, NewJob, ReconcileFile, ReconcileReport, ReconcileState, RelPath, Root,
@@ -584,8 +585,10 @@ impl ReconcileCoordinator {
             }
             report.roots += 1;
             let root_path = PathBuf::from(&root.path);
+            let exclusions = self.governor.control().exclusions.root(&root.id);
             let walk = walk_root(
                 &root_path,
+                &exclusions,
                 self.config.parallelism,
                 self.code_indexing.load(Ordering::Acquire),
                 self.image_ocr.load(Ordering::Acquire),
@@ -1064,8 +1067,10 @@ fn maybe_abort_after_batch(batch: u64) {
 
 /// Walk one root with bounded parallelism and no store lock held (SPEC-0007
 /// §5.6 steps 1-2).
+#[allow(clippy::too_many_arguments)]
 fn walk_root(
     root_path: &Path,
+    exclusions: &RootExclusions,
     parallelism: usize,
     code_indexing: bool,
     image_ocr: bool,
@@ -1103,6 +1108,7 @@ fn walk_root(
             scope.spawn(move || {
                 walk_worker(
                     root,
+                    exclusions,
                     queue,
                     ready,
                     files,
@@ -1133,6 +1139,7 @@ fn walk_root(
 #[allow(clippy::too_many_arguments)]
 fn walk_worker(
     root: &Path,
+    exclusions: &RootExclusions,
     queue: &Mutex<QueueState>,
     ready: &Condvar,
     files: &Mutex<Vec<ObservedFile>>,
@@ -1182,7 +1189,8 @@ fn walk_worker(
                     let Ok(file_type) = entry.file_type() else {
                         continue;
                     };
-                    if crate::indexer::is_ignored(&path) {
+                    let relative = crate::indexer::relative_rel_path(root, &path);
+                    if exclusions.excludes_found(relative.as_str(), file_type.is_dir()) {
                         continue;
                     }
                     if file_type.is_dir() {
@@ -1202,7 +1210,6 @@ fn walk_worker(
                     if !file_type.is_file() {
                         continue;
                     }
-                    let relative = crate::indexer::relative_rel_path(root, &path);
                     let Some(class) = super::ingress::class_of_rel_path(relative.as_str()) else {
                         continue;
                     };

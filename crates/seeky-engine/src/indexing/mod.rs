@@ -596,6 +596,8 @@ pub(crate) struct Control {
     /// The file-class switches the scheduler enforces. Unset, every class is on
     /// (an executor used without a scheduler).
     class_switches: Arc<std::sync::OnceLock<ClassSwitches>>,
+    /// What no lane, scan, or watched change takes in (SPEC-0007-R69).
+    pub(crate) exclusions: crate::exclusions::LiveExclusions,
     /// What is known about the store's pages (SPEC-0007-R64).
     pages: Arc<(Mutex<Pages>, std::sync::Condvar)>,
 }
@@ -634,6 +636,7 @@ impl Control {
             activity: Arc::new(Mutex::new([None; 3])),
             benchmark_quiesce: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             class_switches: Arc::new(std::sync::OnceLock::new()),
+            exclusions: crate::exclusions::LiveExclusions::default(),
             pages: Arc::default(),
         }
     }

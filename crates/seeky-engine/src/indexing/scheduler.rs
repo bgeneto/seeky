@@ -712,6 +712,11 @@ impl Scheduler {
         self.inner.code_indexing.load(Ordering::Acquire)
     }
 
+    /// The exclusions in force (SPEC-0007-R69).
+    pub(crate) fn exclusions(&self) -> Arc<crate::exclusions::ExclusionSet> {
+        self.inner.control.exclusions.current()
+    }
+
     /// Publish the standalone image OCR setting (SPEC-0008-R33, ADR-0078).
     pub(crate) fn set_image_ocr(&self, enabled: bool) {
         self.inner.image_ocr.store(enabled, Ordering::Release);
@@ -1384,7 +1389,7 @@ fn rename_path(
     if metadata.is_dir() {
         return rename_folder(inner, root, from, to, observed_at_ms);
     }
-    if !path_accepted(inner, to) {
+    if !path_accepted(inner, root, to) {
         // R40/R42: renamed to an extension the index does not take.
         remove_path(inner, root, from)?;
         return Ok(());
@@ -1446,7 +1451,7 @@ fn move_path(inner: &Arc<Inner>, change: &CrossRootMove) -> Result<(), IndexerEr
         .filter(std::fs::Metadata::is_file);
     let observed = metadata.as_ref().map(FileSignature::from_metadata);
     let (file, had_pending) = match observed {
-        Some(observed) if path_accepted(inner, to) && same_extension(from, to) => {
+        Some(observed) if path_accepted(inner, &to_root, to) && same_extension(from, to) => {
             let snapshot = inner.store.read()?;
             let from_path = absolute_path(&from_root.path, from.as_str());
             let unchanged = snapshot.document_signature(&from_path)? == Some(observed);
@@ -1521,8 +1526,13 @@ fn rename_folder(
     }
     // Files the store did not hold yet (a new file in the moved folder).
     let to_path = absolute_path(&root.path, to.as_str());
-    for file in crate::indexer::scan_root(&to_path) {
-        let rel = rel_path_of(std::path::Path::new(&root.path), &file);
+    let root_path = std::path::Path::new(&root.path);
+    let exclusions = inner.control.exclusions.root(&root.id);
+    if exclusions.excludes(to.as_str(), true) {
+        return Ok(());
+    }
+    for file in crate::indexer::scan_root(root_path, &to_path, &exclusions) {
+        let rel = rel_path_of(root_path, &file);
         let known = inner
             .store
             .read()?
@@ -1544,8 +1554,16 @@ fn rebase_rel_path(old: &str, from: &str, to: &str) -> Option<String> {
     Some(format!("{to}/{rest}"))
 }
 
-/// Whether the ingress gate takes this path (SPEC-0007-R40).
-fn path_accepted(inner: &Arc<Inner>, rel_path: &RelPath) -> bool {
+/// Whether the ingress gate takes this path (SPEC-0007-R40, R69).
+fn path_accepted(inner: &Arc<Inner>, root: &seeky_core::Root, rel_path: &RelPath) -> bool {
+    if inner
+        .control
+        .exclusions
+        .root(&root.id)
+        .excludes(rel_path.as_str(), false)
+    {
+        return false;
+    }
     match super::ingress::class_of_rel_path(rel_path.as_str()) {
         None => false,
         Some(super::ingress::FileClass::Code) => inner.code_indexing.load(Ordering::Acquire),
@@ -1575,7 +1593,7 @@ fn rearm_path(
     observed_at_ms: i64,
     observed: Option<FileSignature>,
 ) -> Result<(), IndexerError> {
-    if !path_accepted(inner, rel_path) {
+    if !path_accepted(inner, root, rel_path) {
         return Ok(());
     }
     let jobs = {
@@ -1618,13 +1636,8 @@ fn accept_path(
     observed_at_ms: i64,
     tracker: Option<&Arc<ScopeTracker>>,
 ) -> Result<(), IndexerError> {
-    let Some(class) = super::ingress::class_of_rel_path(rel_path.as_str()) else {
-        // Not accepted (SPEC-0007-R40): no job, no file row, no filename entry.
-        return Ok(());
-    };
-    if (class == super::ingress::FileClass::Code && !inner.code_indexing.load(Ordering::Acquire))
-        || (class == super::ingress::FileClass::Image && !inner.image_ocr.load(Ordering::Acquire))
-    {
+    if !path_accepted(inner, root, rel_path) {
+        // No job, no file row, no filename entry.
         return Ok(());
     }
     let path = absolute_path(&root.path, rel_path.as_str());
@@ -1756,7 +1769,8 @@ fn walk_root(
     let root_path = PathBuf::from(&root.path);
     let code_indexing = inner.code_indexing.load(Ordering::Acquire);
     let image_ocr = inner.image_ocr.load(Ordering::Acquire);
-    let files = crate::indexer::scan_root(&root_path);
+    let exclusions = inner.control.exclusions.root(&root.id);
+    let files = crate::indexer::scan_root(&root_path, &root_path, &exclusions);
     tracker.scanned(files.len());
     for paths in files.chunks(128) {
         if tracker.is_cancelled() || inner.control.is_stopping() {

@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.1, one `ExclusionSet` that every entry point asks. Before it, take the scan-rate baseline with `seeky-bench`.
+- **Next:** S2.2, the patterns and the subfolders in the set, the check when a job is claimed, and what an unreadable list blocks.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test exclusions_r61`
 - **Notes for the next agent:** checked against the code: the column
@@ -130,7 +130,7 @@ properties `matching_never_panics` and `a_folder_match_covers_everything_below`;
 
 ### Wave 2 — Engine
 
-- [ ] S2.1 `ExclusionSet` at every entry point, still with the fixed rules only
+- [x] S2.1 `ExclusionSet` at every entry point, still with the fixed rules only
 - [ ] S2.2 Subfolders and patterns in the set, and the check when a job is claimed
 - [ ] S2.3 Apply a change in the background; `Engine` calls to list, preview, and set
 - [ ] S2.4 `Temp` and `tmp` directly under the root of a drive
@@ -224,3 +224,4 @@ None.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.1: ADR-0101 and the spec amendments, accepted with changes by a delegated review; next S1.2.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.2: pattern parser and matcher; per path 137 ns with 200 plain names and 3.2 µs with 200 mixed patterns (release build, one run).
 - 2026-12-23 — llm:claude-opus-5-6 — S1.3: `roots.exclusions` is read and written, an unreadable list is its own value; the patterns setting uses the same `SavedList` form under `index.exclude_patterns` and is read by the engine in S2.2.
+- 2026-12-23 — llm:claude-opus-5-6 — S2.1: the scan, the reconcile, the watcher, the renames, the ingress gate and the class sweep ask one `RootExclusions`, still with the name rules of R61; `exclusions_r61` unchanged, 805 engine tests pass. `class_of_rel_path` and `prepare_file` keep the name rules of their own as a second line.

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
+use crate::exclusions::RootExclusions;
 use seeky_core::{
     CancelToken, Coverage, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
     ExtractionService, JobErrorKind,
@@ -89,21 +90,28 @@ impl PrepareError {
     }
 }
 
-/// Every supported file under `root_path`, in walk order.
-pub fn scan_root(root_path: &Path) -> Vec<PathBuf> {
+/// Every supported file under `start`, in walk order. `start` is `root_path` or
+/// a folder in it that is not excluded; `exclusions` are those of the root.
+pub(crate) fn scan_root(
+    root_path: &Path,
+    start: &Path,
+    exclusions: &RootExclusions,
+) -> Vec<PathBuf> {
     let span = tracing::info_span!("index.scan", files = tracing::field::Empty);
     let _entered = span.enter();
     let mut files = Vec::new();
-    for entry in WalkDir::new(root_path)
+    for entry in WalkDir::new(start)
         .follow_links(false)
         .follow_root_links(false)
         .into_iter()
         .filter_entry(|entry| {
             entry.depth() == 0
-                || (!is_ignored(entry.path())
-                    && !entry
-                        .metadata()
-                        .is_ok_and(|metadata| is_hidden_metadata(&metadata)))
+                || (!exclusions.excludes_found(
+                    relative_rel_path(root_path, entry.path()).as_str(),
+                    entry.file_type().is_dir(),
+                ) && !entry
+                    .metadata()
+                    .is_ok_and(|metadata| is_hidden_metadata(&metadata)))
         })
     {
         let Ok(entry) = entry else {
@@ -711,17 +719,6 @@ fn relative_segments(root: &Path, path: &Path) -> Option<Vec<String>> {
     )
 }
 
-/// Whether an absolute path lives under an ignored directory or has an ignored
-/// filename strictly below `root` (ADR-0079, SPEC-0007-R61).
-#[must_use]
-pub fn is_ignored_under(root: &Path, path: &Path) -> bool {
-    if let Some(segments) = relative_segments(root, path) {
-        return segments.iter().any(|segment| is_ignored_name(segment));
-    }
-    path.components()
-        .any(|component| is_ignored(Path::new(component.as_os_str())))
-}
-
 /// One absolute path as a root-relative path with `/` separators
 /// (SPEC-0002 §9.5.5).
 #[must_use]
@@ -740,6 +737,10 @@ pub fn relative_rel_path(root: &Path, path: &Path) -> seeky_core::RelPath {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn is_ignored_under(root: &Path, path: &Path) -> bool {
+        RootExclusions::default().excludes_path(root, path, false)
+    }
 
     #[test]
     fn relative_paths_use_forward_slashes() {
@@ -776,7 +777,7 @@ mod tests {
         let sibling = Path::new(r"C:\Users\example\Work2\other.pdf");
         assert!(!relative_rel_path(verbatim_root, sibling).is_safe_root_relative());
 
-        // `is_ignored_under` handles the same verbatim/plain mismatch.
+        // `excludes_path` handles the same verbatim/plain mismatch.
         assert!(is_ignored_under(
             verbatim_root,
             Path::new(r"C:\Users\example\Work\node_modules\a.txt")

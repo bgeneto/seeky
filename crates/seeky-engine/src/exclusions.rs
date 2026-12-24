@@ -9,9 +9,71 @@
     expect(dead_code, reason = "used from step S2.2 of the plan")
 )]
 
+use crate::indexer::{is_ignored_name, relative_rel_path};
 use serde::Serialize;
 use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Arc, PoisonError, RwLock};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
+
+/// What is excluded below one added folder.
+///
+/// Every way into the index asks this one value, so a rule cannot be missing
+/// in one of them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct RootExclusions {}
+
+impl RootExclusions {
+    /// Whether the entry, or a folder above it, is excluded. `rel_path` is
+    /// below the added folder, with `/`.
+    pub(crate) fn excludes(&self, rel_path: &str, is_dir: bool) -> bool {
+        let _ = is_dir;
+        rel_path.split('/').any(is_ignored_name)
+    }
+
+    /// [`Self::excludes`] for a walk, which never enters an excluded folder:
+    /// only the last name still has to pass the name rules.
+    pub(crate) fn excludes_found(&self, rel_path: &str, is_dir: bool) -> bool {
+        let _ = is_dir;
+        is_ignored_name(rel_path.rsplit('/').next().unwrap_or(rel_path))
+    }
+
+    /// [`Self::excludes`] for a path that the system reported.
+    pub(crate) fn excludes_path(&self, root: &Path, path: &Path, is_dir: bool) -> bool {
+        // A path outside the folder keeps its whole form and passes the name
+        // rules only by itself.
+        self.excludes(relative_rel_path(root, path).as_str(), is_dir)
+    }
+}
+
+/// The exclusions of every added folder. Replaced as a whole, so one check
+/// never sees half a change.
+#[derive(Debug, Default)]
+pub(crate) struct ExclusionSet {
+    /// For a folder with nothing of its own.
+    shared: Arc<RootExclusions>,
+}
+
+impl ExclusionSet {
+    pub(crate) fn root(&self, root_id: &str) -> Arc<RootExclusions> {
+        let _ = root_id;
+        Arc::clone(&self.shared)
+    }
+}
+
+/// The set in force, shared by the scan, the watcher, and the lanes.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LiveExclusions(Arc<RwLock<Arc<ExclusionSet>>>);
+
+impl LiveExclusions {
+    pub(crate) fn current(&self) -> Arc<ExclusionSet> {
+        Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub(crate) fn root(&self, root_id: &str) -> Arc<RootExclusions> {
+        self.current().root(root_id)
+    }
+}
 
 /// The most patterns one list may have.
 pub(crate) const MAX_PATTERNS: usize = 200;

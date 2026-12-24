@@ -1,6 +1,7 @@
 use crate::Result;
 use crate::capability::{DefaultSetPlan, ProvisioningLink, lexical_first_capabilities};
 use crate::config_snapshot::EngineConfigSnapshot;
+use crate::exclusions::RootExclusions;
 use crate::indexer;
 use crate::indexing::{
     ChangeKind as IndexChangeKind, Clock, Control, EmbedderSource, EventBus, FileChangeEvent,
@@ -869,7 +870,11 @@ impl WatchManager {
 
     /// Install the root's recursive watcher (ADR-0005), built from
     /// [`crate::watcher::watcher_config`] (ADR-0092 §1).
-    fn start(&self, root: &Root) -> std::result::Result<(), WatchStartFailure> {
+    fn start(
+        &self,
+        root: &Root,
+        exclusions: &RootExclusions,
+    ) -> std::result::Result<(), WatchStartFailure> {
         if !root.watch_enabled {
             return Ok(());
         }
@@ -881,7 +886,7 @@ impl WatchManager {
         }
         let root_path = Path::new(&root.path);
         let fail = |error: &notify::Error| WatchStartFailure {
-            class: classify(error, root_path, true),
+            class: classify(error, root_path, exclusions, true),
         };
         let injected = self
             .test_start_failures
@@ -920,9 +925,13 @@ impl WatchManager {
     }
 
     /// Re-install a root's watcher: a Retry of a partial root (ADR-0092 §3).
-    fn restart(&self, root: &Root) -> std::result::Result<(), WatchStartFailure> {
+    fn restart(
+        &self,
+        root: &Root,
+        exclusions: &RootExclusions,
+    ) -> std::result::Result<(), WatchStartFailure> {
         self.stop(&root.id);
-        self.start(root)
+        self.start(root, exclusions)
     }
 
     fn is_watching(&self, root_id: &str) -> bool {
@@ -2419,9 +2428,13 @@ fn forget_watch_state(state: &Inner, root_id: &str) {
 /// the outcome (ADR-0092 §3). A success reconciles the root (SPEC-0007-R27).
 fn try_watch(state: &Inner, root: &Root, restart: bool) -> bool {
     let result = if restart {
-        state.watcher.restart(root)
+        state
+            .watcher
+            .restart(root, &state.scheduler.exclusions().root(&root.id))
     } else {
-        state.watcher.start(root)
+        state
+            .watcher
+            .start(root, &state.scheduler.exclusions().root(&root.id))
     };
     match result {
         Ok(()) => {
@@ -3360,7 +3373,10 @@ impl Engine {
             // ADR-0092 §3: a failure leaves the preference alone; the root
             // retries on its backoff and is reconciled meanwhile.
             if root.watch_enabled
-                && let Err(failure) = engine.inner.watcher.start(&root)
+                && let Err(failure) = engine
+                    .inner
+                    .watcher
+                    .start(&root, &engine.inner.scheduler.exclusions().root(&root.id))
             {
                 note_watch_failure(&engine.inner, &root.id, &root.path, failure.class);
             }
@@ -5242,7 +5258,10 @@ impl Engine {
         }
 
         if root.watch_enabled
-            && let Err(failure) = self.inner.watcher.start(&root)
+            && let Err(failure) = self
+                .inner
+                .watcher
+                .start(&root, &self.inner.scheduler.exclusions().root(&root.id))
         {
             note_watch_failure(&self.inner, &root.id, &root.path, failure.class);
         }
@@ -5434,7 +5453,8 @@ impl Engine {
             // A partial root keeps its running watcher and its issue; a root
             // whose watcher was dropped recovers when this start succeeds.
             let was_watching = self.inner.watcher.is_watching(&root.id);
-            match self.inner.watcher.start(&root) {
+            let exclusions = self.inner.scheduler.exclusions().root(&root.id);
+            match self.inner.watcher.start(&root, &exclusions) {
                 Ok(()) if !was_watching && self.inner.watcher.recovery().is_degraded(&root.id) => {
                     note_watch_recovered(&self.inner, &root.id);
                 }
@@ -7939,20 +7959,28 @@ enum RenameMapping {
 
 /// Each endpoint is checked on its own, so a rename into an ignored path
 /// still removes the source, and one out of an ignored path is a create.
-fn rename_event(root_path: &Path, from: &Path, to: &Path) -> RenameMapping {
+fn rename_event(
+    root_path: &Path,
+    exclusions: &RootExclusions,
+    from: &Path,
+    to: &Path,
+) -> RenameMapping {
     let from_rel = indexer::relative_rel_path(root_path, from);
     let to_rel = indexer::relative_rel_path(root_path, to);
-    let from_ok = from_rel.is_safe_root_relative() && !indexer::is_ignored_under(root_path, from);
+    let from_ok =
+        from_rel.is_safe_root_relative() && !exclusions.excludes(from_rel.as_str(), false);
     let to_ok = to_rel.is_safe_root_relative()
-        && !indexer::is_ignored_under(root_path, to)
+        && !exclusions.excludes(to_rel.as_str(), false)
         && !indexer::is_hidden_under(root_path, to);
     match (from_ok, to_ok) {
         (true, true) => {
             let mut path = root_path.to_path_buf();
             path.extend(to_rel.as_str().split('/'));
             match indexer::local_metadata(root_path, &path) {
-                Ok(_) => RenameMapping::Renamed(from_rel),
-                Err(_) => RenameMapping::RemoveSource(from_rel),
+                Ok(metadata) if !exclusions.excludes(to_rel.as_str(), metadata.is_dir()) => {
+                    RenameMapping::Renamed(from_rel)
+                }
+                _ => RenameMapping::RemoveSource(from_rel),
             }
         }
         (true, false) => RenameMapping::RemoveSource(from_rel),
@@ -8073,7 +8101,8 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
         if !root.watch_enabled {
             continue;
         }
-        let class = classify(&error, Path::new(&root.path), false);
+        let exclusions = state.scheduler.exclusions().root(&root.id);
+        let class = classify(&error, Path::new(&root.path), &exclusions, false);
         note_watch_failure(state, &root.id, &root.path, class);
     }
     for root_id in rescans {
@@ -8091,6 +8120,8 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
     let now = crate::indexing::now_ms();
     let mut events = Vec::with_capacity(changes.len());
     let mut roots: HashMap<String, Option<Root>> = HashMap::new();
+    // One set for the batch.
+    let excluded = state.scheduler.exclusions();
     for change in changes {
         let root = match roots.entry(change.root_id.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -8103,35 +8134,38 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
             continue;
         };
         let root_path = Path::new(&root.path);
+        let exclusions = excluded.root(&root.id);
         let kind = match change.kind {
-            ChangeKind::Rename { from } => match rename_event(root_path, &from, &change.path) {
-                RenameMapping::Renamed(from) => {
-                    events.push(FileChangeEvent {
-                        root_id: change.root_id.clone(),
-                        rel_path: indexer::relative_rel_path(root_path, &change.path),
-                        kind: IndexChangeKind::Renamed { from },
-                        observed_at_ms: now,
-                        file_key: None,
-                    });
-                    continue;
+            ChangeKind::Rename { from } => {
+                match rename_event(root_path, &exclusions, &from, &change.path) {
+                    RenameMapping::Renamed(from) => {
+                        events.push(FileChangeEvent {
+                            root_id: change.root_id.clone(),
+                            rel_path: indexer::relative_rel_path(root_path, &change.path),
+                            kind: IndexChangeKind::Renamed { from },
+                            observed_at_ms: now,
+                            file_key: None,
+                        });
+                        continue;
+                    }
+                    RenameMapping::RemoveSource(from) => {
+                        events.push(FileChangeEvent {
+                            root_id: change.root_id.clone(),
+                            rel_path: from,
+                            kind: IndexChangeKind::Removed,
+                            observed_at_ms: now,
+                            file_key: None,
+                        });
+                        continue;
+                    }
+                    RenameMapping::Create => ChangeKind::Upsert { scan_dir: true },
+                    RenameMapping::Nothing => continue,
                 }
-                RenameMapping::RemoveSource(from) => {
-                    events.push(FileChangeEvent {
-                        root_id: change.root_id.clone(),
-                        rel_path: from,
-                        kind: IndexChangeKind::Removed,
-                        observed_at_ms: now,
-                        file_key: None,
-                    });
-                    continue;
-                }
-                RenameMapping::Create => ChangeKind::Upsert { scan_dir: true },
-                RenameMapping::Nothing => continue,
-            },
+            }
             ChangeKind::MovedAway => continue,
             other => other,
         };
-        if indexer::is_ignored_under(root_path, &change.path) {
+        if exclusions.excludes_path(root_path, &change.path, false) {
             continue;
         }
         match kind {
@@ -8155,8 +8189,8 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
                 }
                 if indexer::local_metadata(root_path, &path).is_ok_and(|metadata| metadata.is_dir())
                 {
-                    if scan_dir {
-                        for file in indexer::scan_root(&path) {
+                    if scan_dir && !exclusions.excludes(rel_path.as_str(), true) {
+                        for file in indexer::scan_root(root_path, &path, &exclusions) {
                             events.push(FileChangeEvent {
                                 root_id: change.root_id.clone(),
                                 rel_path: indexer::relative_rel_path(root_path, &file),
