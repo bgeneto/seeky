@@ -508,6 +508,16 @@ pub(crate) fn reconcile_files(
         .map_err(sqlite_to_store_error)
 }
 
+pub(crate) fn file_rel_paths(conn: &Connection, root_id: &str) -> Result<Vec<String>> {
+    conn.prepare("SELECT rel_path FROM files WHERE root_id = ?1 ORDER BY rel_path")
+        .and_then(|mut statement| {
+            statement
+                .query_map([root_id], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(sqlite_to_store_error)
+}
+
 pub(crate) fn known_rel_paths(conn: &Connection, root_id: &str) -> Result<Vec<String>> {
     let mut statement = conn
         .prepare(
@@ -3347,6 +3357,43 @@ pub(crate) fn stale_extractions(
         rows.extend(found);
     }
     Ok(rows)
+}
+
+/// The excluded subfolders of every root (ADR-0101, SPEC-0006-R70).
+pub(crate) fn root_exclusions(conn: &Connection) -> Result<Vec<(String, crate::SavedList)>> {
+    conn.prepare("SELECT id, exclusions FROM roots ORDER BY id")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| {
+                    let text = match row.get_ref(1)? {
+                        rusqlite::types::ValueRef::Null => None,
+                        // Anything that is not text reads as damaged.
+                        value => Some(value.as_str().unwrap_or_default()),
+                    };
+                    Ok((row.get(0)?, crate::SavedList::from_saved(text)))
+                })?
+                .collect()
+        })
+        .map_err(sqlite_to_store_error)
+}
+
+/// Replace the excluded subfolders of `root_id`; NULL when there are none.
+pub(crate) fn set_root_exclusions(
+    conn: &Connection,
+    root_id: &str,
+    subfolders: &[String],
+) -> Result<()> {
+    let saved = (!subfolders.is_empty()).then(|| crate::SavedList::to_saved(subfolders));
+    let changed = conn
+        .execute(
+            "UPDATE roots SET exclusions = ?2 WHERE id = ?1",
+            params![root_id, saved],
+        )
+        .map_err(sqlite_to_store_error)?;
+    if changed == 0 {
+        return Err(StoreError::NotFound(EntityKind::Root));
+    }
+    Ok(())
 }
 
 /// The canonical recipe table `root_id` was last swept against; `None` when

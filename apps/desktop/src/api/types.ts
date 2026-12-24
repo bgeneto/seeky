@@ -925,3 +925,55 @@ export type PreviewOffice =
       truncated: boolean;
       bytes_read: number;
     };
+
+// ------------------------------------------------- exclusions (ADR-0101)
+
+/** Why an exclusion is refused (SPEC-0007-R69). */
+export type ExclusionRefusal =
+  | "no_letter_or_digit"
+  | "parent_folder"
+  | "absolute"
+  | "too_long"
+  | "too_many"
+  | "outside_folder"
+  | "folder_itself";
+
+export type RefusedExclusion = {
+  /** The entry as the user gave it. */
+  text: string;
+  reason: ExclusionRefusal;
+};
+
+export type FolderExclusions = {
+  root_id: string;
+  /** Paths below the folder, with `/`. */
+  subfolders: string[];
+  /** The saved list cannot be read; `subfolders` is empty then. */
+  unreadable: boolean;
+};
+
+export type Exclusions = {
+  patterns: string[];
+  patterns_unreadable: boolean;
+  folders: FolderExclusions[];
+};
+
+export type ExclusionChange =
+  | { kind: "patterns"; patterns: string[] }
+  | { kind: "add_subfolder"; root_id: string; path: string }
+  | { kind: "remove_subfolder"; root_id: string; subfolder: string }
+  | { kind: "clear_subfolders"; root_id: string };
+
+export type ExclusionPreview = {
+  /** How many indexed files would leave the index. */
+  files: number;
+  /** The first of them, at most ten. */
+  examples: string[];
+  refused: RefusedExclusion[];
+};
+
+export type ExclusionsSaved = {
+  /** Not empty when nothing was saved. */
+  refused: RefusedExclusion[];
+  exclusions: Exclusions;
+};

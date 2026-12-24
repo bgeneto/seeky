@@ -204,6 +204,12 @@ pub enum WriteCommand {
         /// The transient failure class.
         reason: JobErrorKind,
     },
+    /// End the wait of every job that was put off for `reason`, because the
+    /// reason is gone (SPEC-0007-R70).
+    ReleaseDeferredJobs {
+        /// The reason that no longer holds.
+        reason: JobErrorKind,
+    },
     /// Delete every job row of one root (root-scoped, SPEC-0007 §4.6).
     PruneJobs {
         /// Root whose jobs are dropped.
@@ -243,6 +249,13 @@ pub enum WriteCommand {
         id: String,
         /// Whether to watch.
         enabled: bool,
+    },
+    /// Replace the excluded subfolders of a root (ADR-0101, SPEC-0006-R70).
+    SetRootExclusions {
+        /// Root identifier.
+        id: String,
+        /// Paths below the root, with `/`; empty for none.
+        subfolders: Vec<String>,
     },
     /// Replay outbox rows to every external instance (SPEC-0006-R17).
     ReplayOutbox,
@@ -1549,6 +1562,10 @@ fn apply_one(
             delta.status.job(*id);
             jobs::defer(conn, *id, *attempts, *not_before_ms, *reason)
         }
+        WriteCommand::ReleaseDeferredJobs { reason } => {
+            delta.queue_changed = true;
+            jobs::release_deferred(conn, *reason)
+        }
         WriteCommand::PruneJobs { root_id } => {
             delta.queue_changed = true;
             for file in file_ids_of_root(conn, root_id)? {
@@ -1628,6 +1645,7 @@ fn apply_one(
             if root_removal::forget(conn, &root)? {
                 // As if the removal had ended and the folder were new.
                 db::set_root_watching(conn, &root, true)?;
+                db::set_root_exclusions(conn, &root, &[])?;
                 let jobs = root_removal::unfinished_files(conn, &root, now_ms())?;
                 enqueue_jobs(conn, &jobs, delta)?;
                 for file in file_ids_of_root(conn, &root)? {
@@ -1663,6 +1681,9 @@ fn apply_one(
             }
         }
         WriteCommand::SetRootWatching { id, enabled } => db::set_root_watching(conn, id, *enabled),
+        WriteCommand::SetRootExclusions { id, subfolders } => {
+            db::set_root_exclusions(conn, id, subfolders)
+        }
         WriteCommand::SweepCacheOrphans {
             older_than_secs,
             limit,

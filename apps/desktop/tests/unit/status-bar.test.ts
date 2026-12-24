@@ -742,6 +742,23 @@ test("database_damage_has_its_own_copy", () => {
   assert.equal(bar.dot, "issue");
 });
 
+// SPEC-0014-R128
+test("an_unreadable_ignore_list_has_its_own_copy", () => {
+  const health: IndexHealth = {
+    ...CLEAN,
+    issues: [
+      sampleHealthIssue({ kind: "index_completed_with_errors" }),
+      sampleHealthIssue({ kind: "exclusions_unreadable" }),
+    ],
+  };
+  const issue = indexIssueView(health);
+  assert.equal(issue?.kind, "exclusions_unreadable");
+  assert.ok(issue);
+  assert.match(i18n("en").t(issue.bodyKey), /Start a new list/);
+  assert.match(i18n("pt").t(issue.bodyKey), /Comece uma nova lista/);
+  assert.equal(statusBarView(barInput({ health })).state, "issue");
+});
+
 test("status_bar_distinguishes_watcher_and_index_issues", () => {
   const watcher = (
     kind: "partial" | "unavailable" | "resource_limit" | "internal",

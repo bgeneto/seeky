@@ -1644,6 +1644,104 @@ body.resizing {
   margin-top: 8px;
 }
 
+/* What Seeky ignores: Local Files and Settings (SPEC-0014-R128, R129) */
+.exclusions {
+  margin-top: 10px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.exclusions .health-hint {
+  margin-top: 0;
+}
+
+.exclusions > button {
+  margin-top: 10px;
+}
+
+.exclusion-list,
+.exclusion-examples,
+.exclusion-refused ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.exclusion-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--color-text);
+}
+
+.exclusion-examples {
+  max-height: 220px;
+  overflow-y: auto;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.exclusion-list li + li {
+  margin-top: 6px;
+}
+
+.exclusion-patterns {
+  padding: 14px 0 0;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.exclusion-patterns ul:not(.exclusion-examples) {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.exclusion-patterns textarea {
+  display: block;
+  width: 100%;
+  min-height: 96px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--control-radius);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.exclusion-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.exclusion-actions [aria-disabled="true"] {
+  border-color: var(--color-border);
+  background: var(--color-disabled);
+  color: var(--color-onDisabled);
+  cursor: default;
+}
+
+.exclusion-refused {
+  margin-top: 10px;
+  color: var(--color-danger);
+  font-size: 12px;
+}
+
+.exclusion-refused p {
+  margin: 0 0 6px;
+}
+
 .coverage-line {
   display: flex;
   flex-wrap: wrap;

@@ -1178,6 +1178,9 @@ impl FileLaneExecutor {
                 && !skip_ids.contains(&candidate.id)
                 && !self.control.is_cancelled(&JobKey::of(candidate))
                 && !self.control.class_is_off(candidate.rel_path.as_str())
+                && !self
+                    .control
+                    .leaves_out(&candidate.root_id, candidate.rel_path.as_str())
                 && !ocr_candidate_in(&snapshot, candidate)
         });
         candidates.sort_by_key(|(candidate, _)| {

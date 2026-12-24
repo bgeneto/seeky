@@ -29,6 +29,8 @@ import type {
 } from "./controller.ts";
 import { AboutView } from "./AboutView.tsx";
 import { DiagnosticsView, type DiagnosticSection } from "./DiagnosticsView.tsx";
+import type { ExclusionsController } from "../exclusions/controller.ts";
+import { PatternExclusions } from "../exclusions/PatternExclusions.tsx";
 import { codeIndexingView } from "./codeIndexing.ts";
 import { imageOcrView } from "./imageOcr.ts";
 import { packEntries } from "./packs.ts";
@@ -59,6 +61,8 @@ const THEME_OPTIONS: Record<ThemePreference, MessageKey> = {
 
 export type SettingsViewProps = {
   controller: SettingsController;
+  /** "Ignore by name" (R129); absent hides the control. */
+  exclusions?: ExclusionsController;
   /** The shared `Status` view model, not a settings-local derivation (R48). */
   status: Status | null;
   /**
@@ -295,6 +299,7 @@ function GpuDevicePicker({
 
 function PreferencesView({
   controller,
+  exclusions,
   status,
   preference,
   onPreference,
@@ -686,6 +691,7 @@ function PreferencesView({
               {t(state.codeIndexingError)}
             </p>
           )}
+          {exclusions && <PatternExclusions controller={exclusions} />}
         </div>
 
         {/* WP-4.8 / U5 (D-0177): opt-in progressive reranking (10x1). Off by default. */}

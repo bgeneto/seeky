@@ -82,6 +82,9 @@ pub enum IndexerError {
     /// A producer supplied a path that could escape its root.
     #[error("root-relative path is invalid")]
     InvalidRelPath,
+    /// The saved exclusions of the folder cannot be read (SPEC-0007-R70).
+    #[error("the saved exclusions cannot be read")]
+    ExclusionsUnreadable,
     /// A store failure.
     #[error("store error: {0}")]
     Store(#[from] seeky_store::StoreError),
@@ -596,6 +599,8 @@ pub(crate) struct Control {
     /// The file-class switches the scheduler enforces. Unset, every class is on
     /// (an executor used without a scheduler).
     class_switches: Arc<std::sync::OnceLock<ClassSwitches>>,
+    /// What no lane, scan, or watched change takes in (SPEC-0007-R69).
+    pub(crate) exclusions: crate::exclusions::LiveExclusions,
     /// What is known about the store's pages (SPEC-0007-R64).
     pages: Arc<(Mutex<Pages>, std::sync::Condvar)>,
 }
@@ -634,6 +639,7 @@ impl Control {
             activity: Arc::new(Mutex::new([None; 3])),
             benchmark_quiesce: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             class_switches: Arc::new(std::sync::OnceLock::new()),
+            exclusions: crate::exclusions::LiveExclusions::default(),
             pages: Arc::default(),
         }
     }
@@ -702,6 +708,13 @@ impl Control {
             Some(FileClass::Document) | None => return false,
         };
         !on.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether the exclusions keep the lanes from the path for now or for good
+    /// (SPEC-0007-R69, R70).
+    pub(crate) fn leaves_out(&self, root_id: &str, rel_path: &str) -> bool {
+        let exclusions = self.exclusions.root(root_id);
+        exclusions.blocked() || exclusions.excludes(rel_path, false)
     }
 
     /// Mark a query in flight; the returned guard marks it finished on drop.

@@ -27,11 +27,12 @@ export function tauriTransport(): DesktopTransport {
     ): Promise<Unsubscribe> {
       return listen<T>(event, (received) => handler(received.payload));
     },
-    async pickDirectory(title: string) {
+    async pickDirectory(title: string, startAt?: string) {
       const picked = await open({
         directory: true,
         multiple: false,
         title,
+        defaultPath: startAt,
       });
       return typeof picked === "string" ? picked : null;
     },

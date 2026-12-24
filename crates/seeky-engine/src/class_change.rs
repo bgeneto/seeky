@@ -8,11 +8,18 @@
 //! woke it: however often a switch moves, the last value wins. A sweep that a
 //! shutdown interrupts needs no record of its own, because the next reconcile
 //! compares the roots with the persisted setting (SPEC-0007-R27).
+//!
+//! The same worker applies changed exclusions (SPEC-0007-R70). Their sweep does
+//! keep a record, because it also reaches a folder whose disk is not there.
 
+use crate::exclusions::{
+    ChangeError, ExclusionChange, RefusedExclusion, SWEEP_KEY, SavedExclusions,
+};
 use crate::indexing::FileClass;
 use crate::indexing::scheduler::Scheduler;
 use seeky_core::Root;
 use seeky_store::{Store, WriteCommand};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -42,8 +49,17 @@ struct Shared {
 #[derive(Default)]
 struct Queue {
     pending: Vec<FileClass>,
+    /// A change of the exclusions to apply, with the folders to read again
+    /// afterwards because something was taken out of a list.
+    exclusions: Option<HashSet<String>>,
     running: bool,
     stopping: bool,
+}
+
+impl Queue {
+    fn is_empty(&self) -> bool {
+        self.pending.is_empty() && self.exclusions.is_none()
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -104,6 +120,63 @@ impl ClassChanges {
         self.start(queue);
     }
 
+    /// Save changed exclusions, put them in force, and leave the index work to
+    /// the worker (SPEC-0007-R70). A refused change saves nothing.
+    pub(crate) fn set_exclusions(
+        &self,
+        change: &ExclusionChange,
+    ) -> Result<(SavedExclusions, Vec<RefusedExclusion>), ChangeError> {
+        let live = self.shared.scheduler.live_exclusions();
+        let changing = live.lock();
+        let saved = SavedExclusions::read(&self.shared.store.read()?)?;
+        let next = match saved.changed(change)? {
+            Ok(next) => next,
+            Err(refused) => return Ok((saved, refused)),
+        };
+        let mut writes = saved.writes(&next);
+        if writes.is_empty() {
+            return Ok((saved, Vec::new()));
+        }
+        writes.insert(0, sweep_pending(true));
+        for write in writes {
+            self.shared.store.writer().submit(write)?.wait()?;
+        }
+        live.publish(next.compile());
+        if saved.is_unreadable() {
+            // The jobs that waited for a readable list.
+            self.shared
+                .store
+                .writer()
+                .submit(WriteCommand::ReleaseDeferredJobs {
+                    reason: seeky_core::JobErrorKind::Busy,
+                })?
+                .wait()?;
+            self.shared.scheduler.wake();
+        }
+        drop(changing);
+        self.request_exclusions(saved.loosened_in(&next));
+        Ok((next, Vec::new()))
+    }
+
+    /// Finish a change of the exclusions that the last run could not. The
+    /// reconcile of the open reads every folder again by itself.
+    pub(crate) fn resume_exclusions(&self) -> Result<(), seeky_store::StoreError> {
+        let pending = self.shared.store.read()?.get_setting(SWEEP_KEY)?;
+        if pending.as_deref() == Some("1") {
+            self.request_exclusions(Vec::new());
+        }
+        Ok(())
+    }
+
+    fn request_exclusions(&self, walk: Vec<String>) {
+        let mut queue = locked(&self.shared.queue);
+        if queue.stopping {
+            return;
+        }
+        queue.exclusions.get_or_insert_default().extend(walk);
+        self.start(queue);
+    }
+
     /// Apply the switches that moved while the store's pages were unchecked
     /// (SPEC-0007-R64). The reconcile would miss a folder that is not there.
     pub(crate) fn page_check_passed(&self) {
@@ -111,7 +184,7 @@ impl ClassChanges {
     }
 
     fn start(&self, mut queue: MutexGuard<'_, Queue>) {
-        if queue.running || queue.pending.is_empty() || !self.shared.scheduler.pages_sound() {
+        if queue.running || queue.is_empty() || !self.shared.scheduler.pages_sound() {
             return;
         }
         let shared = Arc::clone(&self.shared);
@@ -131,13 +204,14 @@ impl ClassChanges {
         let mut queue = locked(&self.shared.queue);
         queue.stopping = true;
         queue.pending.clear();
+        queue.exclusions = None;
     }
 
     /// Wait until no change is queued or running; false on timeout.
     pub(crate) fn wait(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let mut queue = locked(&self.shared.queue);
-        while queue.running || !queue.pending.is_empty() {
+        while queue.running || !queue.is_empty() {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return false;
@@ -165,10 +239,15 @@ impl Shared {
             drop(locked(&self.gate));
             let class = {
                 let mut queue = locked(&self.queue);
-                if queue.pending.is_empty() {
+                if queue.is_empty() {
                     queue.running = false;
                     self.settled.notify_all();
                     return;
+                }
+                if let Some(walk) = queue.exclusions.take() {
+                    drop(queue);
+                    self.apply_exclusions(walk);
+                    continue;
                 }
                 queue.pending.remove(0)
             };
@@ -190,6 +269,112 @@ impl Shared {
                 }
             }
         }
+    }
+
+    /// Take out what the exclusions in force leave out, then read again the
+    /// folders in `walk` and those that share files with a changed one.
+    fn apply_exclusions(&self, mut walk: HashSet<String>) {
+        let started = Instant::now();
+        let outcome = self.remove_excluded(&mut walk);
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match outcome {
+            Ok(files) => {
+                tracing::info!(
+                    files,
+                    folders = walk.len(),
+                    elapsed_ms,
+                    "index.exclusions_change"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(elapsed_ms, error = %error, "index.exclusions_change");
+                // The walk finds the rest, and the next open tries again.
+                self.scheduler
+                    .start_reconcile(crate::indexing::ReconcileScope::All);
+                return;
+            }
+        }
+        for root_id in walk {
+            self.scheduler
+                .start_reconcile(crate::indexing::ReconcileScope::Root(root_id));
+        }
+    }
+
+    fn remove_excluded(
+        &self,
+        walk: &mut HashSet<String>,
+    ) -> Result<usize, seeky_store::StoreError> {
+        let live = self.scheduler.live_exclusions();
+        let mut removed = 0;
+        loop {
+            let set = live.current();
+            let is_current = || Arc::ptr_eq(&set, &live.current());
+            let roots = self.store.read()?.list_roots()?;
+            for root in &roots {
+                let rules = set.root(&root.id);
+                if rules.blocked() {
+                    continue;
+                }
+                let paths: Vec<String> = self
+                    .store
+                    .read()?
+                    .known_rel_paths(&root.id)?
+                    .into_iter()
+                    .filter(|path| rules.excludes(path, false))
+                    .collect();
+                if paths.is_empty() {
+                    continue;
+                }
+                // Another added folder that shares files with this one may
+                // still want them.
+                walk.extend(
+                    roots
+                        .iter()
+                        .filter(|other| other.id != root.id && share_files(other, root))
+                        .map(|other| other.id.clone()),
+                );
+                let gone = self.remove_paths(root, &paths, || is_current() && !self.stopping())?;
+                removed += gone;
+                self.scheduler
+                    .on_paths_removed(&root.id, &paths.into_iter().take(gone).collect());
+            }
+            if self.stopping() {
+                return Ok(removed);
+            }
+            let _changing = live.lock();
+            if is_current() {
+                self.store.writer().submit(sweep_pending(false))?.wait()?;
+                return Ok(removed);
+            }
+        }
+    }
+
+    fn stopping(&self) -> bool {
+        locked(&self.queue).stopping
+    }
+
+    /// Remove the paths in small transactions while `wanted` holds.
+    fn remove_paths(
+        &self,
+        root: &Root,
+        paths: &[String],
+        wanted: impl Fn() -> bool,
+    ) -> Result<usize, seeky_store::StoreError> {
+        let mut removed = 0;
+        for batch in paths.chunks(REMOVE_BATCH) {
+            if !wanted() {
+                break;
+            }
+            self.store
+                .writer()
+                .submit(WriteCommand::RemovePaths {
+                    root_id: root.id.clone(),
+                    rel_paths: batch.to_vec(),
+                })?
+                .wait()?;
+            removed += batch.len();
+        }
+        Ok(removed)
     }
 
     fn enabled(&self, class: FileClass) -> bool {
@@ -214,16 +399,21 @@ impl Shared {
             if self.superseded(class, true) {
                 break;
             }
+            let exclusions = self.scheduler.exclusions().root(&root.id);
+            if exclusions.blocked() {
+                continue;
+            }
             let root_path = PathBuf::from(&root.path);
-            let files: Vec<(PathBuf, seeky_core::RelPath)> = crate::indexer::scan_root(&root_path)
-                .into_iter()
-                .filter_map(|path| {
-                    let rel_path = crate::indexer::relative_rel_path(&root_path, &path);
-                    (rel_path.is_safe_root_relative()
-                        && crate::indexing::class_of_rel_path(rel_path.as_str()) == Some(class))
-                    .then_some((path, rel_path))
-                })
-                .collect();
+            let files: Vec<(PathBuf, seeky_core::RelPath)> =
+                crate::indexer::scan_root(&root_path, &root_path, &exclusions)
+                    .into_iter()
+                    .filter_map(|path| {
+                        let rel_path = crate::indexer::relative_rel_path(&root_path, &path);
+                        (rel_path.is_safe_root_relative()
+                            && crate::indexing::class_of_rel_path(rel_path.as_str()) == Some(class))
+                        .then_some((path, rel_path))
+                    })
+                    .collect();
             for batch in files.chunks(ENQUEUE_BATCH) {
                 if self.superseded(class, true) {
                     return Ok(queued);
@@ -281,22 +471,21 @@ impl Shared {
                 .into_iter()
                 .filter(|path| crate::indexing::class_of_rel_path(path) == Some(class))
                 .collect();
-            for batch in paths.chunks(REMOVE_BATCH) {
-                if self.superseded(class, false) {
-                    return Ok(removed);
-                }
-                self.store
-                    .writer()
-                    .submit(WriteCommand::RemovePaths {
-                        root_id: root.id.clone(),
-                        rel_paths: batch.to_vec(),
-                    })?
-                    .wait()?;
-                removed += batch.len();
-            }
+            removed += self.remove_paths(&root, &paths, || !self.superseded(class, false))?;
         }
         Ok(removed)
     }
+}
+
+fn sweep_pending(pending: bool) -> WriteCommand {
+    let value = if pending { "1" } else { "0" };
+    WriteCommand::Settings(vec![(SWEEP_KEY.to_owned(), value.to_owned())])
+}
+
+/// Whether one of two added folders lies in the other.
+fn share_files(one: &Root, other: &Root) -> bool {
+    let (one, other) = (Path::new(&one.path), Path::new(&other.path));
+    one.starts_with(other) || other.starts_with(one)
 }
 
 fn signature(path: &Path) -> Option<seeky_core::FileSignature> {
