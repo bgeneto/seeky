@@ -79,14 +79,19 @@ fn second_engine_open_is_refused_before_the_store_opens() -> common::TestResult 
     write_documents(&corpus, 1)?;
     let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
     engine.index_path(&corpus)?;
-    let db = test_dir.join("data").join("seeky.db");
-    let before = std::fs::read(&db)?;
-
     let second =
-        Engine::open_lexical_for_test(common::config(&test_dir), Arc::new(common::NoopEvents));
-    assert!(matches!(second, Err(EngineError::Io(_))));
-    assert_eq!(std::fs::read(&db)?, before, "the store file is unchanged");
+        || Engine::open_lexical_for_test(common::config(&test_dir), Arc::new(common::NoopEvents));
+    assert!(matches!(second(), Err(EngineError::Io(_))));
+
+    // The live engine writes to its store at any time, so the file is compared
+    // while only the lock is held.
     engine.shutdown()?;
+    let data_dir = test_dir.join("data");
+    let _held = InstanceLock::acquire(&data_dir).map_err(|_| "first lock")?;
+    let db = data_dir.join("seeky.db");
+    let before = std::fs::read(&db)?;
+    assert!(matches!(second(), Err(EngineError::Io(_))));
+    assert_eq!(std::fs::read(&db)?, before, "the store file is unchanged");
     Ok(())
 }
 
@@ -244,27 +249,28 @@ fn reindex_updates_health_without_a_restart() -> common::TestResult {
         .index_control()
         .reindex(ReindexScope::Root(root.id.clone()))?;
     handle.wait();
+    // The scan of the added folder may still queue the file once more, so one
+    // status has to show the end of all work.
+    let mut status = engine.status()?;
     assert!(
         wait_until(|| {
-            let status = engine.index_control().status();
-            status
-                .lanes
-                .iter()
-                .all(|lane| lane.pending == 0 && lane.in_flight == 0)
-                && status
+            let Ok(now) = engine.status() else {
+                return false;
+            };
+            status = now;
+            !status.health.indexing
+                && status.health.pending == 0
+                && status.health.last_indexed_at.is_some()
+                && engine
+                    .index_control()
+                    .status()
                     .coverage
                     .iter()
                     .any(|coverage| coverage.files_total == 1)
         }),
-        "the reindex drained"
+        "the v2 reindex and its end are visible without a restart: {:?}",
+        engine.index_control().status()
     );
-
-    let status = engine.status()?;
-    assert!(
-        status.health.last_indexed_at.is_some(),
-        "the v2 reindex is visible without a restart"
-    );
-    assert!(!status.health.indexing, "the drain ended");
     assert!(
         status.health.issues.iter().any(|issue| {
             issue.domain == seeky_engine::HealthIssueDomain::Watcher
