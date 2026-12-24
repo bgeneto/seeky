@@ -1644,6 +1644,56 @@ body.resizing {
   margin-top: 8px;
 }
 
+/* What Seeky ignores: Local Files and Settings (SPEC-0014-R128, R129) */
+.exclusions {
+  margin-top: 10px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.exclusions .health-hint {
+  margin-top: 0;
+}
+
+.exclusions > button {
+  margin-top: 10px;
+}
+
+.exclusion-list,
+.exclusion-examples,
+.exclusion-refused ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.exclusion-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--color-text);
+}
+
+.exclusion-examples {
+  max-height: 220px;
+  overflow-y: auto;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.exclusion-refused {
+  margin-top: 10px;
+  color: var(--color-danger);
+  font-size: 12px;
+}
+
+.exclusion-refused p {
+  margin: 0 0 6px;
+}
+
 .coverage-line {
   display: flex;
   flex-wrap: wrap;

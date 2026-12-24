@@ -31,7 +31,8 @@ export type HealthIssueKind =
   | "index_failed"
   | "index_completed_with_errors"
   | "store_failed"
-  | "database_damaged";
+  | "database_damaged"
+  | "exclusions_unreadable";
 
 /** One deduplicated health issue (SPEC-0014-R36 v0.30, ADR-0092). */
 export type HealthIssue = {

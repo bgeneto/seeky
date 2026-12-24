@@ -19,13 +19,15 @@
 //! the frozen v1 `index-progress`/`index-health` sink and duplicates neither.
 
 use crate::{
-    SettingsLane, ensure_document_exists, openable_path, resolve_document_path, run_settings_change,
+    SettingsLane, ensure_document_exists, openable_path, resolve_document_path, run_blocking,
+    run_settings_change,
 };
 use seeky_engine::{
     ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, ComponentRoutingEntry, DependencyLicense, Engine,
-    EngineConfigSnapshot, EngineError, GovernorMode, GovernorStatus, GpuInfo, IndexStatus,
-    OptionalPack, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics,
-    ProviderEvent, ProviderKind, ProviderPolicy, ProvisionCapabilities, ReindexScope, RootCoverage,
+    EngineConfigSnapshot, EngineError, ExclusionChange, ExclusionPreview, Exclusions,
+    ExclusionsSaved, GovernorMode, GovernorStatus, GpuInfo, IndexStatus, OptionalPack,
+    PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
+    ProviderKind, ProviderPolicy, ProvisionCapabilities, ReindexScope, RootCoverage,
     SequencedProviderEventSink, ThirdPartyNotices,
 };
 use serde::Serialize;
@@ -519,6 +521,46 @@ pub(crate) async fn set_code_indexing(
     run_settings_change(SettingsLane::FileClasses, "set_code_indexing", move || {
         engine
             .set_code_indexing(enabled)
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+/// SPEC-0014-R128, R129 (ADR-0101): the excluded subfolders and patterns.
+#[tauri::command]
+pub(crate) async fn get_exclusions(state: State<'_, Engine>) -> Result<Exclusions, String> {
+    let engine = state.inner().clone();
+    run_blocking("get_exclusions", move || {
+        engine.exclusions().map_err(|error| error.to_string())
+    })
+    .await
+}
+
+/// SPEC-0007-R70: what a change would take out of the index. Saves nothing.
+#[tauri::command]
+pub(crate) async fn preview_exclusions(
+    state: State<'_, Engine>,
+    change: ExclusionChange,
+) -> Result<ExclusionPreview, String> {
+    let engine = state.inner().clone();
+    run_blocking("preview_exclusions", move || {
+        engine
+            .preview_exclusions(&change)
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+/// SPEC-0007-R70: save a change. The index follows in the background.
+#[tauri::command]
+pub(crate) async fn set_exclusions(
+    state: State<'_, Engine>,
+    change: ExclusionChange,
+) -> Result<ExclusionsSaved, String> {
+    let engine = state.inner().clone();
+    run_settings_change(SettingsLane::FileClasses, "set_exclusions", move || {
+        engine
+            .set_exclusions(&change)
             .map_err(|error| error.to_string())
     })
     .await

@@ -472,7 +472,8 @@ export type IndexIssueView = {
     | "database_damaged"
     | "index_failed"
     | "index_completed_with_errors"
-    | "store_failed";
+    | "store_failed"
+    | "exclusions_unreadable";
   bodyKey: MessageKey;
 };
 
@@ -566,6 +567,7 @@ const WATCHER_ISSUE_KEYS: Record<
 const INDEX_ISSUE_ORDER: readonly IndexIssueView["kind"][] = [
   "database_damaged",
   "store_failed",
+  "exclusions_unreadable",
   "index_failed",
   "index_completed_with_errors",
 ];
@@ -573,6 +575,7 @@ const INDEX_ISSUE_ORDER: readonly IndexIssueView["kind"][] = [
 const INDEX_ISSUE_KEYS: Record<IndexIssueView["kind"], MessageKey> = {
   database_damaged: "folders.health.indexIssue.databaseDamaged",
   store_failed: "folders.health.indexIssue.storeFailed",
+  exclusions_unreadable: "folders.health.indexIssue.exclusionsUnreadable",
   index_failed: "folders.health.indexIssue.failed",
   index_completed_with_errors: "folders.health.indexIssue.completedWithErrors",
 };

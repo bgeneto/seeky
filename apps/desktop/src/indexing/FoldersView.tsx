@@ -1,11 +1,13 @@
 // The Folders screen (SPEC-0014-R31-R36). It renders one `FoldersView`: every
 // value, count, and state comes from the engine through the view model, and the
 // component only chooses a localized message and dispatches an intent.
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider";
 import type { MessageKey } from "../i18n/messages";
+import type { ExclusionsController } from "../exclusions/controller.ts";
+import { SubfolderExclusions } from "../exclusions/SubfolderExclusions.tsx";
 import { FirstRunPanel } from "../provisioning/FirstRunPanel.tsx";
 import { DownloadProgress } from "../provisioning/DownloadProgress.tsx";
 import {
@@ -55,6 +57,10 @@ export type FoldersViewProps = {
   /** Verify and repair corrupt or missing assets (SPEC-0014-R61). */
   onRepair?(): void;
   onIndexDiagnostics?(): void;
+  /** Ignored subfolders (R128); absent hides the control. */
+  exclusions?: ExclusionsController;
+  /** The folder dialog, opened at `startAt`; null when it was cancelled. */
+  onPickSubfolder?(startAt: string): Promise<string | null>;
 };
 
 function CoverageBlock({
@@ -216,6 +222,8 @@ export function FoldersView({
   onApplyFirstRun,
   onRepair,
   onIndexDiagnostics,
+  exclusions,
+  onPickSubfolder,
 }: FoldersViewProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
@@ -227,6 +235,13 @@ export function FoldersView({
     removing === null
       ? null
       : (view.rows.find((row) => row.id === removing && !row.removing) ?? null);
+  // A folder that was just added is not in an earlier answer.
+  const rootIds = view.rows.map((row) => row.id).join();
+  useEffect(() => {
+    if (exclusions === undefined || rootIds === "") return;
+    void exclusions.load();
+    return () => exclusions.cancel();
+  }, [exclusions, rootIds]);
   const governor = view.governor;
   const indexIssue = view.health.hasRecordedError;
   // One download figure for the whole first-run set (no row per file).
@@ -314,6 +329,15 @@ export function FoldersView({
                 hint={hint}
                 onDownload={onApplyFirstRun}
               />
+              {exclusions && onPickSubfolder && !row.removing && (
+                <SubfolderExclusions
+                  controller={exclusions}
+                  rootId={row.id}
+                  folder={row.name}
+                  path={row.path}
+                  onPick={() => onPickSubfolder(row.path)}
+                />
+              )}
             </div>
             <div className="root-actions">
               {row.removing ? (

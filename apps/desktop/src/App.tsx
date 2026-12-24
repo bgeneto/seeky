@@ -31,6 +31,7 @@ import type { MessageKey, MessageValues } from "./i18n/messages";
 import { OPERATION_ERROR_KEYS } from "./i18n/operations";
 import { createIndexingController } from "./indexing/controller.ts";
 import { foldersView } from "./indexing/folders.ts";
+import { createExclusionsController } from "./exclusions/controller.ts";
 import { FoldersView } from "./indexing/FoldersView.tsx";
 import { statusBarView, type StatusBarDot } from "./indexing/status.ts";
 import { useIndexingState } from "./indexing/useIndexing.ts";
@@ -223,6 +224,11 @@ function App({ api }: { api: DesktopApi }) {
   const indexingController = useMemo(
     () => createIndexingController(api, { visibility: document }),
     [api],
+  );
+  const exclusionsController = useMemo(
+    () =>
+      createExclusionsController(api, () => void indexingController.refresh()),
+    [api, indexingController],
   );
   const indexing = useIndexingState(indexingController);
   useEffect(() => {
@@ -1019,6 +1025,10 @@ function App({ api }: { api: DesktopApi }) {
                 }}
                 onApplyFirstRun={() => void indexingController.applyFirstRun()}
                 onRepair={() => void indexingController.repairAssets()}
+                exclusions={exclusionsController}
+                onPickSubfolder={(startAt) =>
+                  api.pickFolder(t("folders.exclusions.dialog"), startAt)
+                }
               />
             )}
 

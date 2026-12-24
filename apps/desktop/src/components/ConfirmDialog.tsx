@@ -5,6 +5,7 @@ import {
   useEffect,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
 } from "react";
 
 export type ConfirmDialogProps = {
@@ -15,6 +16,8 @@ export type ConfirmDialogProps = {
   cancelLabel: string;
   onConfirm(): void;
   onCancel(): void;
+  /** Details under the body; no controls, focus stays on the two buttons. */
+  children?: ReactNode;
 };
 
 export function ConfirmDialog({
@@ -25,6 +28,7 @@ export function ConfirmDialog({
   cancelLabel,
   onConfirm,
   onCancel,
+  children,
 }: ConfirmDialogProps) {
   const cancelRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
@@ -72,6 +76,7 @@ export function ConfirmDialog({
       >
         <h3 id={`${id}-title`}>{title}</h3>
         <p id={`${id}-body`}>{body}</p>
+        {children}
         <div className="history-dialog-actions">
           <button
             ref={cancelRef}

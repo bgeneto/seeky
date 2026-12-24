@@ -883,6 +883,7 @@ const ISSUE_KIND_KEYS: Record<string, MessageKey> = {
     "settings.diagnostics.issueKind.indexCompletedWithErrors",
   store_failed: "settings.diagnostics.issueKind.storeFailed",
   database_damaged: "settings.diagnostics.issueKind.databaseDamaged",
+  exclusions_unreadable: "settings.diagnostics.issueKind.exclusionsUnreadable",
 };
 
 /** The typed issues as localized rows; an unknown kind stays generic. */
