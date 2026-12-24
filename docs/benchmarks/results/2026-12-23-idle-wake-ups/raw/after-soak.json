@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "semantic": true,
+  "files": 269,
+  "idle_seconds": 5.000455,
+  "idle_cpu_ms": 0,
+  "idle_wakes_per_second": 0.0,
+  "idle_lanes": [
+    {
+      "lane": "fast",
+      "announced": 0,
+      "deadline": 0,
+      "safety": 0,
+      "missed": 0
+    },
+    {
+      "lane": "semantic",
+      "announced": 0,
+      "deadline": 0,
+      "safety": 0,
+      "missed": 0
+    }
+  ],
+  "new_file_ms": [
+    609.4329,
+    610.1248,
+    611.1497,
+    611.4908,
+    613.2866
+  ],
+  "new_file_semantic_ms": [
+    626.8648,
+    627.2374,
+    629.3759,
+    630.3221,
+    644.4916000000001
+  ],
+  "shutdown_ms": 79.9484,
+  "soak_seconds": 3600,
+  "soak_steps": 364,
+  "soak_lanes": [
+    {
+      "lane": "fast",
+      "announced": 1247,
+      "deadline": 114,
+      "safety": 6,
+      "missed": 0
+    },
+    {
+      "lane": "semantic",
+      "announced": 1329,
+      "deadline": 88,
+      "safety": 6,
+      "missed": 0
+    }
+  ]
+}
