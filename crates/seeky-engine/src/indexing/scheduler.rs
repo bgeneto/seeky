@@ -398,6 +398,8 @@ struct Inner {
     /// The idle full-text merge's cadence (ADR-0098).
     merge: Mutex<MergeState>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// How often each idle lane woke up, and why.
+    wakes: [super::WakeCounter; 3],
 }
 
 /// Coverage reads of the current thread, so a test can prove that a path does
@@ -496,6 +498,7 @@ impl Scheduler {
             stamp: Mutex::new(StampState::default()),
             merge: Mutex::new(MergeState::default()),
             threads: Mutex::new(Vec::new()),
+            wakes: Default::default(),
         });
         Scheduler { inner }
     }
@@ -585,6 +588,11 @@ impl Scheduler {
     /// Wake every lane after rows were enqueued (SPEC-0009-R14).
     pub(crate) fn wake(&self) {
         self.inner.control.wake();
+    }
+
+    /// How often each lane woke up from an idle wait since the start.
+    pub(crate) fn lane_wakes(&self) -> [super::LaneWakes; 3] {
+        std::array::from_fn(|index| self.inner.wakes[index].read())
     }
 
     /// Re-enqueue the files whose OCR text can differ from the active engine's
@@ -2229,9 +2237,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
                 continue;
             }
             inner.executor.on_idle(lane);
-            inner
-                .control
-                .wait_for_work(Duration::from_millis(inner.config.poll_ms));
+            rest(inner, lane);
             continue;
         }
         // A speed test holds the lanes without presenting as the user's pause
@@ -2239,9 +2245,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         if inner.control.benchmark_quiesced() {
             flush_commit(inner, lane, &mut in_flight_commit);
             fast_prefetch.1.clear();
-            inner
-                .control
-                .wait_for_work(Duration::from_millis(inner.config.poll_ms));
+            rest(inner, lane);
             continue;
         }
         if lane == Lane::Fast {
@@ -2265,9 +2269,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
                 vacuum_tick(inner);
                 stamp_tick(inner);
             }
-            inner
-                .control
-                .wait_for_work(Duration::from_millis(inner.config.poll_ms));
+            rest(inner, lane);
             continue;
         };
         clear_drained(inner, lane);
@@ -2282,6 +2284,14 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
                 .note_indexing_window_completed_snapshot(inner.memory.snapshot());
         }
     }
+}
+
+/// Let a lane without work sleep until a wake-up or its poll.
+fn rest(inner: &Inner, lane: Lane) {
+    let cause = inner
+        .control
+        .wait_for_work(Duration::from_millis(inner.config.poll_ms));
+    inner.wakes[lane_slot(lane)].note(cause);
 }
 
 /// Whether the idle cache sweep is due (SPEC-0007-R51, ADR-0065 decision 3):
@@ -4019,6 +4029,40 @@ mod tests {
             "the lane records the outcome"
         );
         let _ = harness.store.clone().shutdown();
+        Ok(())
+    }
+
+    #[test]
+    fn an_idle_lane_reports_its_wake_ups() -> Result<(), Box<dyn std::error::Error>> {
+        let harness = Harness::new(
+            "lane-wakes",
+            SchedulerConfig::default(),
+            Vec::new(),
+            Reply::Done,
+            None,
+            false,
+        )?;
+        assert!(
+            wait_until(|| {
+                let wakes = harness.scheduler.lane_wakes();
+                wakes[0].timed > 0 && wakes[1].timed > 0
+            }),
+            "both lanes count the end of a timed wait"
+        );
+        assert!(
+            wait_until(|| {
+                harness.scheduler.wake();
+                let wakes = harness.scheduler.lane_wakes();
+                wakes[0].announced > 0 && wakes[1].announced > 0
+            }),
+            "both lanes count a wake-up"
+        );
+        assert_eq!(
+            harness.scheduler.lane_wakes()[2],
+            crate::indexing::LaneWakes::default(),
+            "no thread runs the visual lane"
+        );
+        harness.finish();
         Ok(())
     }
 

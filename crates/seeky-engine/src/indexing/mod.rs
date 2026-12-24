@@ -874,9 +874,9 @@ impl Control {
     }
 
     /// Wait for work or the poll interval; never a test synchronization point.
-    pub(crate) fn wait_for_work(&self, poll: Duration) {
+    pub(crate) fn wait_for_work(&self, poll: Duration) -> WakeCause {
         let Ok(mut pending) = self.notify.0.lock() else {
-            return;
+            return WakeCause::Timed;
         };
         if !*pending {
             let waited = match self.notify.1.wait_timeout(pending, poll) {
@@ -885,7 +885,57 @@ impl Control {
             };
             pending = waited.0;
         }
-        *pending = false;
+        if std::mem::take(&mut *pending) {
+            WakeCause::Announced
+        } else {
+            WakeCause::Timed
+        }
+    }
+}
+
+/// Why an idle wait ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WakeCause {
+    /// Something called [`Control::wake`].
+    Announced,
+    /// The time was up.
+    Timed,
+}
+
+/// How often one lane woke up from an idle wait since the engine started, by
+/// cause. A measurement for tests and `seeky-bench`; never stored or sent.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LaneWakes {
+    /// Something announced work or a change.
+    pub announced: u64,
+    /// The time was up.
+    pub timed: u64,
+}
+
+/// The live [`LaneWakes`] of one lane.
+#[derive(Debug, Default)]
+pub(crate) struct WakeCounter {
+    announced: std::sync::atomic::AtomicU64,
+    timed: std::sync::atomic::AtomicU64,
+}
+
+impl WakeCounter {
+    pub(crate) fn note(&self, cause: WakeCause) {
+        let counter = match cause {
+            WakeCause::Announced => &self.announced,
+            WakeCause::Timed => &self.timed,
+        };
+        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn read(&self) -> LaneWakes {
+        let read = |counter: &std::sync::atomic::AtomicU64| {
+            counter.load(std::sync::atomic::Ordering::Relaxed)
+        };
+        LaneWakes {
+            announced: read(&self.announced),
+            timed: read(&self.timed),
+        }
     }
 }
 

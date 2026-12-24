@@ -3582,6 +3582,14 @@ impl Engine {
         self.inner.scheduler.sweep_cache_now();
     }
 
+    /// How often each lane woke up from an idle wait, for tests and
+    /// `seeky-bench`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn lane_wakes(&self) -> [crate::indexing::LaneWakes; 3] {
+        self.inner.scheduler.lane_wakes()
+    }
+
     /// Run one idle tick now, as a drained semantic lane would (SPEC-0009-R26,
     /// SPEC-0007-R59), so a test proves the idle releases without waiting for
     /// the poll cadence. Returns whether the tick released anything.
