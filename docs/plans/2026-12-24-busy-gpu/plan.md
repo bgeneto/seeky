@@ -1,6 +1,6 @@
 # Use the CPU when the graphics card is full or slow
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** delegated review by llm:claude-opus-5-6@revision-unavailable, 2026-12-24 (ADR-0029; a separate agent of the same model family as the author); the maintainer approved the content
 - **Updated:** 2026-12-24
@@ -9,7 +9,8 @@
 
 ## Current state
 
-- **Next:** S6.2, changelog, user docs, queue; the review of the whole branch.
+- **Next:** nothing; the checks on a card that another program fills wait in the
+  maintainer queue.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-infer -p seeky-engine`
 - **Notes for the next agent:** ADR-0102 (idle lanes sleep) is merged. A new idle task
@@ -123,7 +124,7 @@ text model in this state.
 Windows gives the numbers in microseconds: `D3DKMTQueryStatistics` for the segments of
 the card, and `IDXGIAdapter3::QueryVideoMemoryInfo` for Seeky's own part, which does not
 count as used. On one desktop the first returned 3,864 MB and `nvidia-smi` 3,860 MiB. The
-`windows` crate already has both, so there is no new dependency. When a value is missing,
+`windows` crate already has both, so the product gets no new dependency (the tests of `seeky-infer` use `proptest`, which the workspace has). When a value is missing,
 there is no check. The adapter is the one the user chose, or the only discrete one.
 
 Not checked: cards below 3 GiB, whose sessions rely on shared memory today; AMD adapters,
@@ -241,7 +242,7 @@ speed test that brings the card back.
   the change to the CPU, its time and memory; the memory of the card after the idle
   release with the query on the CPU; OCR on both, to decide whether `SlowerThanCpu` may
   take the card from the other models too
-- [ ] S6.2 Changelog, user docs, and the checks for the maintainer in the queue (a card
+- [x] S6.2 Changelog, user docs, and the checks for the maintainer in the queue (a card
   filled by another program, for R67 and R68; the notice in both themes); close
 
 **Acceptance:** the numbers are in this folder; no claim beyond them.
@@ -348,3 +349,4 @@ None.
 - 2026-12-24 — llm:claude-opus-5-6 — S5.3: the diagnostics read the providers without the lock of the model.
 - 2026-12-24 — llm:claude-opus-5-6 — S5.2: the notice in the status bar, seen in a browser with sample data in both themes and languages.
 - 2026-12-24 — llm:claude-opus-5-6 — S6.1: three runs on the integrated card; the first win of the accelerator is now confirmed once (D4), and the change still covers all models (D5).
+- 2026-12-24 — llm:claude-opus-5-6 — S6.2: changelog, user docs, and the queue. The review of the branch found nothing blocking; its findings are in D6, and the reviewer accepted the amendment of D4 with the changes made there. `cargo test --workspace`: 2,836 passed, 0 failed. Not verified: a dedicated card that another program fills, the confirming comparison on hardware, and the notice in the native window.
