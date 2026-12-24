@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.2, the semantic lane: `longest_sleep_ms` 50 to 30,000 for it.
+- **Next:** S3.3, the fast lane: `longest_sleep_ms` 50 to 30,000 for it.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine`
 - **Notes for the next agent:** ADR-0101 and SPEC-0007 R69 to R71 belong to the plan
@@ -129,7 +129,7 @@ them `a_retry_starts_when_it_is_due`, `resume_starts_the_lanes`,
 ### Wave 3 — Sleep
 
 - [-] S3.1 Visual lane: dropped, no thread runs it (D1)
-- [ ] S3.2 Semantic lane
+- [x] S3.2 Semantic lane
 - [ ] S3.3 Fast lane
 - [ ] S3.4 Second report, with the same runs as S1.2
 
@@ -213,3 +213,4 @@ Reading the code and the delegated review added these rows. Each has a test or a
 - 2026-12-23 — llm:claude-opus-5-6 — S1.1: wake-up counter and `seeky-bench idle`; the number of lanes corrected (D1).
 - 2026-12-23 — llm:claude-opus-5-6 — S1.2 and S1.3: 55 wake-ups a second and 0.55 % of one core, nearly all from the lanes; ADR-0102 and SPEC-0007-R72 accepted with changes by a delegated review (D2, D3).
 - 2026-12-23 — llm:claude-opus-5-6 — S2.1 to S2.4: the whole test suite reported no missed wake-up, except the test that causes one.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.2: the semantic lane sleeps up to 30 s; the whole suite passes.

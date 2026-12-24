@@ -93,7 +93,7 @@ impl Default for SchedulerConfig {
             backoff_base_ms: 500,
             backoff_cap_ms: 60_000,
             aging_ms: 60_000,
-            longest_sleep_ms: [50; 3],
+            longest_sleep_ms: [50, 30_000, 30_000],
             ready_window: 64,
             shutdown_budget_ms: 2_000,
             reconcile: super::ReconcileConfig::default(),
@@ -4287,7 +4287,10 @@ mod tests {
     fn an_idle_lane_reports_its_wake_ups() -> Result<(), Box<dyn std::error::Error>> {
         let harness = Harness::new(
             "lane-wakes",
-            SchedulerConfig::default(),
+            SchedulerConfig {
+                longest_sleep_ms: [1; 3],
+                ..SchedulerConfig::default()
+            },
             Vec::new(),
             Reply::Done,
             None,
