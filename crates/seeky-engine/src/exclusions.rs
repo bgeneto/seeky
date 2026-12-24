@@ -28,6 +28,9 @@ pub(crate) struct RootExclusions {
     patterns: Arc<PatternSet>,
     /// The segments of each excluded subfolder, as [`fold_folder`] gives them.
     subfolders: Vec<Vec<String>>,
+    /// The added folder is a whole drive, whose temporary folder is left out
+    /// (SPEC-0007-R71).
+    whole_drive: bool,
     /// A saved list cannot be read, so nothing new is taken in and nothing is
     /// removed (SPEC-0007-R70).
     blocked: bool,
@@ -37,13 +40,16 @@ impl RootExclusions {
     /// Whether the entry, or a folder above it, is excluded. `rel_path` is
     /// below the added folder, with `/`.
     pub(crate) fn excludes(&self, rel_path: &str, is_dir: bool) -> bool {
-        rel_path.split('/').any(is_ignored_name) || self.user_excludes(rel_path, is_dir)
+        rel_path.split('/').any(is_ignored_name)
+            || self.is_in_drive_temp(rel_path, is_dir)
+            || self.user_excludes(rel_path, is_dir)
     }
 
     /// [`Self::excludes`] for a walk, which never enters an excluded folder:
     /// only the last name still has to pass the name rules.
     pub(crate) fn excludes_found(&self, rel_path: &str, is_dir: bool) -> bool {
         is_ignored_name(rel_path.rsplit('/').next().unwrap_or(rel_path))
+            || self.is_in_drive_temp(rel_path, is_dir)
             || self.user_excludes(rel_path, is_dir)
     }
 
@@ -57,6 +63,22 @@ impl RootExclusions {
     /// Whether a list that cannot be read stops this folder.
     pub(crate) fn blocked(&self) -> bool {
         self.blocked
+    }
+
+    /// Programs write all day to a `Temp` or `tmp` folder directly on a drive.
+    /// A deeper one, or a file of that name, may be the user's own.
+    fn is_in_drive_temp(&self, rel_path: &str, is_dir: bool) -> bool {
+        if !self.whole_drive {
+            return false;
+        }
+        let (top, is_folder) = match rel_path.split_once('/') {
+            Some((top, _)) => (top, true),
+            None => (rel_path, is_dir),
+        };
+        is_folder
+            && ["temp", "tmp"]
+                .iter()
+                .any(|name| top.eq_ignore_ascii_case(name))
     }
 
     fn user_excludes(&self, rel_path: &str, is_dir: bool) -> bool {
@@ -330,12 +352,14 @@ impl SavedExclusions {
             blocked: patterns.is_none(),
             patterns: Arc::new(patterns.unwrap_or_default()),
             subfolders: Vec::new(),
+            whole_drive: false,
         };
         let roots = self
             .roots
             .iter()
             .map(|saved| {
                 let mut rules = shared.clone();
+                rules.whole_drive = Path::new(&saved.root.path).parent().is_none();
                 match &saved.subfolders {
                     SavedList::Entries(paths) => {
                         rules.subfolders = paths
@@ -982,6 +1006,58 @@ mod tests {
         assert!(rules(list(&["*"]), list(&[])).blocked());
         assert!(rules(SavedList::Unreadable, list(&[])).blocked());
         assert!(!rules(list(&["*.tmp"]), list(&["a/b"])).blocked());
+    }
+
+    // SPEC-0007-R71
+    #[test]
+    fn only_a_temp_folder_at_a_drive_root_is_excluded() {
+        let rules_of = |path: &str| {
+            let root = Root {
+                id: "root".to_owned(),
+                path: path.to_owned(),
+                watch_enabled: true,
+                documents: 0,
+            };
+            let saved = SavedExclusions {
+                patterns: list(&[]),
+                roots: vec![SavedRoot {
+                    root,
+                    subfolders: list(&[]),
+                }],
+            };
+            saved.compile().root("root")
+        };
+        let drives: &[&str] = if cfg!(windows) {
+            &["D:\\", "\\\\?\\D:\\"]
+        } else {
+            &["/"]
+        };
+        for drive in drives {
+            let rules = rules_of(drive);
+            for path in ["Temp/a.txt", "tmp/b/c.txt", "TEMP/a.txt"] {
+                assert!(rules.excludes(path, false), "{drive} {path}");
+                assert!(rules.excludes_found(path, false), "{drive} {path}");
+            }
+            assert!(rules.excludes("Temp", true) && rules.excludes_found("tmp", true));
+            for path in [
+                "Temp",
+                "tmp",
+                "docs/Temp/a.txt",
+                "Temporary/a.txt",
+                "tmp.txt",
+            ] {
+                assert!(!rules.excludes(path, false), "{drive} {path}");
+            }
+        }
+        // The folder of that name that the user added, and one inside a folder.
+        let folders: &[&str] = if cfg!(windows) {
+            &["D:\\Temp", "\\\\?\\D:\\docs"]
+        } else {
+            &["/tmp", "/home"]
+        };
+        for folder in folders {
+            assert!(!rules_of(folder).excludes("Temp/a.txt", false), "{folder}");
+        }
     }
 
     // Two wildcards that both fit in many places do not multiply the cost.

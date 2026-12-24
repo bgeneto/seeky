@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.4, `Temp` and `tmp` directly under the root of a drive; then the gate of Wave 2 (I4 and the scan rate with 0 and 200 patterns).
+- **Next:** S3.1, the commands, the TypeScript wrappers, and "Ignored subfolders" in **Local Files**.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test exclusions_r61`
 - **Notes for the next agent:** checked against the code: the column
@@ -133,7 +133,7 @@ properties `matching_never_panics` and `a_folder_match_covers_everything_below`;
 - [x] S2.1 `ExclusionSet` at every entry point, still with the fixed rules only
 - [x] S2.2 Subfolders and patterns in the set, and the check when a job is claimed
 - [x] S2.3 Apply a change in the background; `Engine` calls to list, preview, and set
-- [ ] S2.4 `Temp` and `tmp` directly under the root of a drive
+- [x] S2.4 `Temp` and `tmp` directly under the root of a drive
 
 **Acceptance:** an excluded file creates no job, row, or filename entry by any way in;
 taking an exclusion back brings every file back; search keeps answering meanwhile.
@@ -227,3 +227,4 @@ None.
 - 2026-12-23 — llm:claude-opus-5-6 — S2.1: the scan, the reconcile, the watcher, the renames, the ingress gate and the class sweep ask one `RootExclusions`, still with the name rules of R61; `exclusions_r61` unchanged, 805 engine tests pass. `class_of_rel_path` and `prepare_file` keep the name rules of their own as a second line.
 - 2026-12-23 — llm:claude-opus-5-6 — S2.2: patterns and subfolders in the set; a claimed job of an excluded path leaves no job and no entry; an unreadable list holds the jobs of its folder, skips it in the reconcile, and raises `exclusions_unreadable`. Tests `user_exclusions` (6) with a counting extractor: excluded files are never read, and 10,000 changes in an excluded folder make no commit. The tests that change the lists while the engine runs come with S2.3.
 - 2026-12-23 — llm:claude-opus-5-6 — S2.3: `Engine::exclusions`, `preview_exclusions`, `set_exclusions`; the class-change worker removes by stored paths in batches of 32, then the changed folders are reconciled. `index.exclusions_sweep_pending` marks an unfinished change, so it also ends for a folder that is offline. 14 tests in `user_exclusions`.
+- 2026-12-23 — llm:claude-opus-5-6 — S2.4: `Temp` and `tmp` directly under a root without a parent folder. Gate of Wave 2 (harness of I4, 20,000 small files in 800 folders, startup reconcile without changes, five alternating runs, release build): before this plan 41 ms (34 to 48), with 0 patterns 32 ms (all runs), with 200 mixed patterns 48 ms (44 to 57). The scan is not slower without patterns; 200 patterns cost about 0.8 µs per file. The budget is 5 s for `sdc-s`, which is not on this machine.
