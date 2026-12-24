@@ -103,6 +103,18 @@ impl Paces {
         }
     }
 
+    /// Forget all speeds, also those of live sessions: the user asked for a new
+    /// try (SPEC-0012 §5.6).
+    pub(crate) fn forget(&self) {
+        if let Ok(by_session) = self.by_session.lock() {
+            for pace in by_session.values() {
+                if let Ok(mut pace) = pace.lock() {
+                    *pace = Pace::default();
+                }
+            }
+        }
+    }
+
     /// The watch of a new session. `key` names what decides the speed of the CPU.
     pub(crate) fn watch(&self, key: String) -> Option<PaceWatch> {
         let pace = Arc::clone(self.by_session.lock().ok()?.entry(key).or_default());
@@ -340,10 +352,10 @@ fn join_rows(joined: &mut Vec<NamedTensor>, part: Vec<NamedTensor>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::FakeRunner;
+    use crate::fake::{FakeRunner, Micros, TimedRunner};
     use proptest::prelude::*;
     use seeky_core::{ProviderKind, TensorDtype, TensorRole, Workload};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
 
     const SECOND: Duration = Duration::from_secs(1);
 
@@ -438,45 +450,10 @@ mod tests {
         ]
     }
 
-    /// A clock that only the runs of a [`TimedRunner`] move.
-    #[derive(Clone, Default)]
-    struct Micros(Arc<AtomicU64>);
-
-    impl Micros {
-        fn clock(&self) -> Clock {
-            let micros = Arc::clone(&self.0);
-            Arc::new(move || Duration::from_micros(micros.load(Ordering::SeqCst)))
-        }
-    }
-
-    struct TimedRunner {
-        micros: Micros,
-        tokens_per_ms: u64,
-        inner: FakeRunner,
-    }
-
-    impl SessionRunner for TimedRunner {
-        fn run(
-            &mut self,
-            inputs: &[NamedTensor],
-            outputs: &[TensorSpec],
-        ) -> Result<Vec<NamedTensor>> {
-            let tokens = batch_tokens(inputs).unwrap_or(0) as u64;
-            self.micros
-                .0
-                .fetch_add(tokens * 1_000 / self.tokens_per_ms, Ordering::SeqCst);
-            self.inner.run(inputs, outputs)
-        }
-
-        fn reconfigure(&mut self, _limits: crate::session::SessionLimits) -> Result<()> {
-            Ok(())
-        }
-    }
-
     fn cpu(micros: &Micros, tokens_per_ms: u64) -> Result<Box<dyn SessionRunner>> {
         Ok(Box::new(TimedRunner {
             micros: micros.clone(),
-            tokens_per_ms,
+            tokens_per_ms: Arc::new(AtomicU64::new(tokens_per_ms)),
             inner: FakeRunner::embedding(ProviderKind::Cpu, Workload::Indexing, 4),
         }))
     }

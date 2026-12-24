@@ -1177,6 +1177,8 @@ pub enum FallbackReason {
     ParityFailed,
     RuntimeFailed,
     Unsupported,
+    /// It served, but the CPU indexes clearly faster (SPEC-0012-R67).
+    SlowerThanCpu,
 }
 
 /// Typed inference failure. No free-text catch-all variant (SPEC-0005-R9).

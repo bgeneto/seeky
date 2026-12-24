@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.2, the comparison in the registry and the indexing session.
+- **Next:** S4.1, the reading of the memory of a card.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-infer -p seeky-engine`
 - **Notes for the next agent:** ADR-0102 (idle lanes sleep) is merged. A new idle task
@@ -185,7 +185,7 @@ the settings, where the speed test also tries the card again.
 ### Wave 3 — A slow card
 
 - [x] S3.1 `Pace`, pure, with property tests
-- [ ] S3.2 `Pace` in the registry and the indexing session, `SlowerThanCpu`, and the
+- [x] S3.2 `Pace` in the registry and the indexing session, `SlowerThanCpu`, and the
   release of the sessions
 
 **Acceptance:** a slow fake card is left after one comparison, all vectors are returned
@@ -303,3 +303,4 @@ None.
 - 2026-12-24 — llm:claude-opus-5-6 — S1.1: two review passes; plan, ADR-0103, and specs accepted.
 - 2026-12-24 — llm:claude-opus-5-6 — S2.1: searches of an explicit accelerator follow the records (R69).
 - 2026-12-24 — llm:claude-opus-5-6 — S3.1: the comparison as a pure state machine, and the watch of one session.
+- 2026-12-24 — llm:claude-opus-5-6 — S3.2: the indexing session leaves an accelerator that is slower than the CPU.

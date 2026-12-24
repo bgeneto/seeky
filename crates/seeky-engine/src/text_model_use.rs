@@ -62,7 +62,7 @@ impl TextModelUse {
         })
     }
 
-    /// An accelerator failed; its sessions have to go.
+    /// An accelerator failed or was too slow; its sessions have to go.
     pub(crate) fn lost(&self) {
         self.accelerator_lost.store(true, Ordering::SeqCst);
     }
@@ -77,7 +77,7 @@ impl TextModelUse {
 impl InferEventSink for TextModelUse {
     fn emit(&self, event: InferEvent) {
         if let InferEvent::ProviderFallback {
-            reason: FallbackReason::RuntimeFailed,
+            reason: FallbackReason::RuntimeFailed | FallbackReason::SlowerThanCpu,
             ..
         } = event
         {
@@ -120,18 +120,29 @@ mod tests {
         assert!(!model.release_due(i64::MAX));
     }
 
-    // SPEC-0012-R7
-    #[test]
-    fn only_a_failure_while_serving_is_a_loss() {
-        let model = TextModelUse::default();
-        let fallback = |reason| InferEvent::ProviderFallback {
+    fn fallback(reason: FallbackReason) -> InferEvent {
+        InferEvent::ProviderFallback {
             model_id: "model".into(),
             revision: "1".into(),
             component: "text".into(),
             from: ProviderKind::WebGpu,
             to: ProviderKind::Cpu,
             reason,
-        };
+        }
+    }
+
+    // SPEC-0012-R67: the sessions on the card would only keep its memory.
+    #[test]
+    fn slower_than_the_cpu_is_a_loss() {
+        let model = TextModelUse::default();
+        model.emit(fallback(FallbackReason::SlowerThanCpu));
+        assert!(model.take_loss());
+    }
+
+    // SPEC-0012-R7
+    #[test]
+    fn only_a_failure_while_serving_is_a_loss() {
+        let model = TextModelUse::default();
         model.emit(fallback(FallbackReason::LoadFailed));
         assert!(!model.take_loss());
         model.emit(fallback(FallbackReason::RuntimeFailed));
