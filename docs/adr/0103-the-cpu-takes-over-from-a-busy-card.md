@@ -1,8 +1,8 @@
 # ADR-0103 — The CPU takes over from a busy graphics card
 
-- **Status:** Proposed
+- **Status:** Accepted (delegated: llm:claude-opus-5-6@revision-unavailable, 2026-12-24, ADR-0029)
 - **Date:** 2026-12-24
-- **Related:** [ADR-0016](0016-cpu-first-npu-ready-execution.md), [ADR-0053](0053-webgpu-replaces-cuda.md), [ADR-0061](0061-speed-test-methodology-and-auto-tie-rule.md), [ADR-0100](0100-indexing-memory-goes-when-idle.md), SPEC-0012 R7, R8, R52 and R67 to R69, SPEC-0007 R68, SPEC-0014 R130, plan `2026-12-24-busy-gpu`
+- **Related:** [ADR-0016](0016-cpu-first-npu-ready-execution.md), [ADR-0053](0053-webgpu-replaces-cuda.md), [ADR-0061](0061-speed-test-methodology-and-auto-tie-rule.md), [ADR-0100](0100-indexing-memory-goes-when-idle.md), SPEC-0012 R7, R8, R52 and R67 to R70, SPEC-0007 R68, SPEC-0014 R130, plan `2026-12-24-busy-gpu`
 
 ## Context
 
@@ -20,21 +20,27 @@ look for the moment when the card is free again.
 
 ## Decision
 
-1. **Indexing compares the accelerator with the CPU on real batches.** After 10 s of run
-   time on the accelerator, some batches run on the CPU. If the CPU has at least 1.25
-   times the speed, it takes over. The comparison happens once per process and model, and
-   again only when the accelerator has become slower than that against the known speed of
-   the CPU. The work of the comparison is kept.
+1. **Indexing compares the accelerator with the CPU on real batches.** After at least 10 s
+   and 3 batches on the accelerator, some batches run on the CPU. If the median speed of
+   the CPU is at least 1.25 times that of the accelerator, it takes over. The comparison
+   happens once per process and model, and again only when the accelerator has become
+   slower than that against the known speed of the CPU. The work of the comparison is
+   kept. The time on the accelerator counts on when the session is built again, because
+   memory pressure, pauses, and rests rebuild it often.
 2. **Taking over is handled like a failure** (ADR-0100, decisions 3 and 4): all sessions
    of the provider go, and the CPU serves until the next start or the speed test.
 3. **Before a session is created on a dedicated card, its free memory is read.** With less
    than 1.5 GiB for Seeky, that load uses the CPU. The next load reads it again. Cards
-   below 3 GiB and integrated graphics are not checked. Where the system does not give the
-   numbers, decision 1 has to do.
+   below 3 GiB are not checked, and neither are AMD adapters: their integrated graphics
+   can report several GiB that are system memory, and no signal tells them apart that we
+   could test. Where the numbers are missing, decision 1 has to do.
 4. **An explicit accelerator serves searches only while it is not slower.** When the
    records of the speed test show that the CPU embeds a query at least as fast, the query
    session is on the CPU. Indexing stays where the user put it. This narrows SPEC-0012-R8.
 5. **The status bar says that the CPU replaces the accelerator**, why, and how to go back.
+   It says so only when a restart can help: after a failure while serving, after decision
+   1, and after decision 3 for the text model. An accelerator that never loaded or failed
+   the parity check gives no notice.
 6. **Nothing of this runs while Seeky is idle.** There is no timer, no probe, and no
    watch on the card.
 
@@ -47,9 +53,13 @@ Seeky never pauses because of a busy card.
   makes that visible. A load that found too little memory is the exception: a rest of two
   minutes lets the next job read it again.
 - A healthy card pays for one comparison per process, only after 10 s of indexing.
-- The 10 s count only batches of at least 2,048 tokens. Single small files never cause a
+- The 10 s count only batches of at least 512 tokens. Single small files never cause a
   comparison, so on a full card they stay slow. They are small.
-- The limits (10 s, 1.25, 2,048 tokens, 1.5 GiB, 3 GiB) are choices, not measured optima.
+- While memory (RAM) is short, the indexing session goes after about one batch, so it
+  never finishes its warm-up, and there is no comparison. The rests between the batches
+  cost more time there than the card, and decision 3 still holds at each new session.
+- The limits (10 s, 1.25, 512 tokens, 1.5 GiB, 3 GiB) are choices. The runs in the plan
+  support the 512 tokens; the others are not measured optima.
 
 ## Alternatives considered
 

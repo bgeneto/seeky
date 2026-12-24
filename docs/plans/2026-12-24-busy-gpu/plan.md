@@ -1,15 +1,15 @@
 # Use the CPU when the graphics card is full or slow
 
-- **Status:** draft
+- **Status:** in progress
 - **Owner:** llm:claude-opus-5-6
-- **Approved:**
+- **Approved:** delegated review by llm:claude-opus-5-6@revision-unavailable, 2026-12-24 (ADR-0029; a separate agent of the same model family as the author); the maintainer approved the content
 - **Updated:** 2026-12-24
 - **Branch:** plan/2026-12-24-busy-gpu
-- **Records:** ADR-0103 (new), SPEC-0012 (R67 to R69 new; R7, R8, §5.3 and §5.6 amended), SPEC-0014 (R130 new), SPEC-0007 (R68 amended), SPEC-0005 (§4.4 reasons)
+- **Records:** ADR-0103 (new), SPEC-0012 (R67 to R70 new; R7, R8, §5.3 and §5.6 amended), SPEC-0014 (R130 new), SPEC-0007 (R68 amended), SPEC-0005 (§4.4 reasons)
 
 ## Current state
 
-- **Next:** S1.1, the review of this plan, of ADR-0103, and of the spec amendments.
+- **Next:** S2.1, the query session of an explicit accelerator (R69).
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-infer -p seeky-engine`
 - **Notes for the next agent:** `plan/2026-12-23-event-driven-lanes` (ADR-0102) also
@@ -59,17 +59,49 @@ next start").
 the change to the CPU. It gets a `Pace`, a pure state machine without a clock, only for
 the indexing session of the text model and only after parity:
 
-- It counts padded tokens and run time of batches with at least 2,048 tokens. Small
-  batches are slower on any card, and they say nothing about large ones.
-- The first 3 counted runs of a session, or its first 10 s, are warm-up.
-- After 10 s of counted run time without a CPU speed for this model, the next batch runs
-  on a CPU session instead, in parts of at most 8,192 tokens (the CPU's own batch size).
+- It takes the speed (padded tokens per run time) of batches with at least 512 tokens.
+  Smaller ones say little about large ones (see the table).
+- The first 3 of them in a session, or its first 10 s if they come first, are warm-up. A
+  session in warm-up adds nothing and starts nothing.
+- The speed of the card is the median of a window of at least 10 s and 3 batches. One very
+  long run, for example when a notebook sleeps in the middle of it, changes nothing. A
+  judged window starts again, so an hour of fast batches does not hide a slow card.
+- The window and the speed of the CPU live in the `ModelRegistry`, by model, variant, and
+  number of threads. The runner is built again too often to hold them: after new limits,
+  a rest, memory pressure, or a pause. A window without a batch for 5 minutes starts again.
+- With a full window and no speed of the CPU, the next batches run on a CPU session, in
+  parts of at most 8,192 tokens (the CPU's own batch size), over several calls if needed.
   This is real work: its vectors are kept. One part is warm-up and three are measured. If
-  the first measured part has less than half the speed of the card, it ends there.
-- The CPU is used from then on when its speed is at least 1.25 times that of the card in
-  those 10 s. The change lasts until the next start, so a small difference is not enough.
+  the first measured part has less than half the speed of the card, it ends there. The
+  session has its own place, because the normal place is cleared before every call
+  (`set_accelerator_allowed`).
+- A part of fewer than 512 tokens, such as the rest of a split batch, is not measured.
+- The CPU takes over when its median speed is at least 1.25 times that of the card. The
+  change lasts until the next start, so a small difference is not enough.
 - Otherwise the CPU session goes, and its speed is kept for the process. A new comparison
-  starts only when 10 s of card time are so slow that the same rule would hold.
+  starts only when a later window is so slow that the same rule would hold.
+- Three comparisons that end without a result (no memory for the CPU session, battery,
+  the session goes) are the limit. A new speed test forgets everything above.
+
+Speed on one desktop, one run each, median of 15, padded tokens per ms:
+
+| Tokens in the batch | Integrated Intel | RTX 3090 | CPU |
+|---:|---:|---:|---:|
+| 18 | 3 | 5 | 17 |
+| 196 | 10 | 44 | 35 |
+| 392 | 12 | 68 | 39 |
+| 776 | 11 | 88 | 44 |
+| 1,552 | 11 | 113 | 44 |
+| 3,104 | 11 | 107 | 39 |
+
+From about 400 tokens the order of the providers no longer changes.
+
+Known limit: while RAM is short, the indexing session goes after about one batch
+(`governor.rs`), so it never leaves its warm-up, and nothing is compared. To count that
+first batch would make each cold start look like a slow card. The check of the free memory
+of the card (below) still runs at each new session.
+
+The integrated card is a real example of an accelerator that is slower than its CPU.
 
 The change is reported as `FallbackReason::SlowerThanCpu` and handled like a failure:
 the provider is refused for the process, all its sessions go (ADR-0100), the CPU serves
@@ -81,7 +113,7 @@ runs without a batch.
 
 ### A full card (R68)
 
-Before a session is created on a dedicated card with at least 3 GiB, Seeky reads how much
+Before a session is created on a separate card with at least 3 GiB, Seeky reads how much
 of its memory other programs use. With less than 1.5 GiB left for Seeky, this load uses
 the CPU (`FallbackReason::DeviceMemoryLow`). Nothing is refused: the next load checks
 again. So that there is a next load, the idle release of SPEC-0007-R68 drops the whole
@@ -91,10 +123,12 @@ Windows gives the numbers in microseconds: `D3DKMTQueryStatistics` for the segme
 the card, and `IDXGIAdapter3::QueryVideoMemoryInfo` for Seeky's own part, which does not
 count as used. On one desktop the first returned 3,864 MB and `nvidia-smi` 3,860 MiB. The
 `windows` crate already has both, so there is no new dependency. When a value is missing,
-there is no check. The adapter is the one the user chose, or the only dedicated one.
+there is no check. The adapter is the one the user chose, or the only discrete one.
 
-Not checked: cards below 3 GiB, whose sessions rely on shared memory today; integrated
-graphics, whose memory is the system's; the speed test, which has to measure the card.
+Not checked: cards below 3 GiB, whose sessions rely on shared memory today; AMD adapters,
+because integrated ones can report several GiB of system memory as their own and
+`is_discrete` cannot tell (`gpu_probe.rs`); the speed test, which has to measure the card.
+DXCore could tell them apart, but nobody here can test it on such a machine.
 
 ### Searches on the CPU (R69)
 
@@ -108,8 +142,12 @@ the card still goes, because no session is left on it. S6.1 checks this.
 
 ### The notice (SPEC-0014-R130)
 
-`Engine::cpu_stand_in()` says why the CPU replaces a chosen accelerator: failed, slower,
-or low memory. `get_index_status` carries it as an additive field; the frozen v1
+`Engine::cpu_stand_in()` says why the CPU replaces an accelerator (SPEC-0012-R70): failed
+while serving, slower, or low memory for the text model. The registry keeps this next to
+the refused providers, where it is decided; the events are reported only once per process
+and cannot carry it. An accelerator that never loaded or failed parity gives no notice: a
+restart would not help. Reading it takes neither the runtime nor the lock of the model,
+which can be held for as long as a batch runs. `get_index_status` carries it as an additive field; the frozen v1
 `get_status` does not change. The status bar shows one line at its right side, "Using the
 CPU · restart Seeky to go back to the GPU", and the reason as its tooltip. A click opens
 the settings, where the speed test also tries the card again.
@@ -131,7 +169,7 @@ the settings, where the speed test also tries the card again.
 
 ### Wave 1 — Rules
 
-- [ ] S1.1 Plan, ADR-0103, and spec amendments reviewed and accepted
+- [x] S1.1 Plan, ADR-0103, and spec amendments reviewed and accepted
 
 **Acceptance:** a delegated reviewer accepts them.
 **Tests:** `python tools/spec-tests/spec_tests.py --check`, `plan_status.py --check`.
@@ -148,19 +186,26 @@ the settings, where the speed test also tries the card again.
 ### Wave 3 — A slow card
 
 - [ ] S3.1 `Pace`, pure, with property tests
-- [ ] S3.2 `Pace` in the indexing session, `SlowerThanCpu`, and the release of the sessions
+- [ ] S3.2 `Pace` in the registry and the indexing session, `SlowerThanCpu`, and the
+  release of the sessions
 
 **Acceptance:** a slow fake card is left after one comparison, all vectors are returned
 in order, and a fast one is compared once per process.
 **Tests:** `a_slow_accelerator_gives_way_to_the_cpu`,
-`a_fast_accelerator_is_compared_once`, `small_batches_never_cause_a_change`,
+`a_fast_accelerator_is_compared_once`, `one_very_long_run_does_not_cause_a_change`,
+`a_card_that_becomes_slow_later_is_compared_again`, `an_old_window_starts_again`,
+`comparisons_without_a_result_are_limited`,
+`a_rebuilt_session_keeps_the_measured_time`, `a_comparison_goes_on_over_several_calls`,
+`small_batches_never_cause_a_change`,
 `a_close_result_keeps_the_accelerator`, `a_failed_comparison_keeps_the_accelerator`,
 property `the_cpu_takes_over_only_when_it_is_clearly_faster`,
 `a_split_batch_keeps_its_rows`, `slower_than_the_cpu_is_a_loss`.
 
 ### Wave 4 — A full card
 
-- [ ] S4.1 The memory check at each load (R68), and the idle drop of a model that is on the CPU for it
+- [ ] S4.1 The reading of the memory of a card, with its pure rule
+- [ ] S4.2 The check at each load and rebuild (R68)
+- [ ] S4.3 The idle drop of a text model that is on the CPU for lack of memory
 
 **Acceptance:** with a full fake card no accelerator session is created, by a load or by
 the rebuild of the indexing session; with room again, the next load uses it.
@@ -171,19 +216,26 @@ the rebuild of the indexing session; with room again, the next load uses it.
 
 ### Wave 5 — The notice
 
-- [ ] S5.1 `Engine::cpu_stand_in`, the field of `get_index_status`, and the status bar in en and pt
+- [ ] S5.1 `Engine::cpu_stand_in` (R70)
+- [ ] S5.2 The field of `get_index_status`, and the status bar in en and pt
+- [ ] S5.3 Diagnostics do not hold the lock of the model while a batch runs, which would
+  block a search on a slow card
 
 **Acceptance:** each reason shows its text; no notice with the CPU policy or after a
 speed test that brings the card back.
-**Tests:** engine `cpu_stand_in_names_the_reason`; shell
+**Tests:** engine `cpu_stand_in_names_the_reason`; unit
+`a_second_low_memory_load_is_still_known`, `a_failed_load_is_no_stand_in`; shell
 `index_status_view_carries_the_stand_in`; UI `cpu_notice_names_the_reason`,
 `no_cpu_notice_without_a_stand_in`, `cpu_notice_ignores_an_unknown_reason`.
 
 ### Wave 6 — Evidence
 
-- [ ] S6.1 Runs on a real card (integrated Intel): the comparison on a healthy card, its
-  time and memory; the memory of the card after the idle release with the query on the CPU
-- [ ] S6.2 Changelog, user docs, the manual check in the queue, close
+- [ ] S6.1 Runs on the integrated Intel card, which is slower than the CPU of that machine:
+  the change to the CPU, its time and memory; the memory of the card after the idle
+  release with the query on the CPU; OCR on both, to decide whether `SlowerThanCpu` may
+  take the card from the other models too
+- [ ] S6.2 Changelog, user docs, and the checks for the maintainer in the queue (a card
+  filled by another program, for R67 and R68; the notice in both themes); close
 
 **Acceptance:** the numbers are in this folder; no claim beyond them.
 **Tests:** the whole of AGENTS.md §5.
@@ -218,6 +270,19 @@ None.
 
 ## Decisions
 
+### D1 — What the review changed (2026-12-24)
+
+- By: llm:claude-opus-5-6
+- The delegated review found six gaps in the first text: a single long run could cause the
+  change, the window was lost with each session, the CPU session of a comparison was
+  cleared between calls, the reason of the notice had no place, the notice would have
+  followed failures that a restart cannot repair, and `is_discrete` counts AMD integrated
+  graphics as a card. All are changed above. The limit of 2,048 tokens became 512 after
+  the runs in the table.
+- The second pass asked for two more rules: a judged window starts again, and a session in
+  warm-up takes no part. It accepted the texts with them.
+
 ## Log
 
 - 2026-12-24 — llm:claude-opus-5-6 — plan written after the maintainer approved its content.
+- 2026-12-24 — llm:claude-opus-5-6 — S1.1: two review passes; plan, ADR-0103, and specs accepted.
