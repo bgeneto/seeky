@@ -22,7 +22,7 @@ use seeky_store::{Store, WriteCommand};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Which roots one reconcile run covers.
@@ -236,6 +236,9 @@ pub(crate) struct ReconcileCoordinator {
     /// Live `index.image_ocr` flag (ADR-0078).
     image_ocr: AtomicBool,
     run_lock: Mutex<()>,
+    /// Whether a [`RunGuard`] holds `run_lock`. Trying the lock instead would
+    /// make two readers see a walk in each other.
+    held: AtomicBool,
     state: Mutex<RunState>,
     done: Condvar,
     scanned: AtomicU64,
@@ -268,6 +271,7 @@ impl ReconcileCoordinator {
             code_indexing,
             image_ocr: AtomicBool::new(false),
             run_lock: Mutex::new(()),
+            held: AtomicBool::new(false),
             state: Mutex::new(RunState::default()),
             done: Condvar::new(),
             scanned: AtomicU64::new(0),
@@ -317,7 +321,7 @@ impl ReconcileCoordinator {
             .lock()
             .map(|state| state.running)
             .unwrap_or(false);
-        running || self.run_lock.try_lock().is_err()
+        running || self.held.load(Ordering::SeqCst)
     }
 
     /// The status snapshot's reconcile view (SPEC-0007-R14).
@@ -530,16 +534,18 @@ impl ReconcileCoordinator {
 
     /// Serialize a bulk walk with a reconcile run (one discovery pass at a
     /// time, so a v1 `index_path` racing the startup walk cannot double-walk).
-    pub(crate) fn lock_run(&self) -> Option<MutexGuard<'_, ()>> {
-        self.run_lock.lock().ok()
+    pub(crate) fn lock_run(&self) -> RunGuard<'_> {
+        let walk = self.run_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.held.store(true, Ordering::SeqCst);
+        RunGuard {
+            _walk: walk,
+            coordinator: self,
+        }
     }
 
     // The scheduler owns the `Arc`; this is the thread body.
     pub(crate) fn run_locked(self: Arc<Self>, scope: &ReconcileScope) {
-        let _guard = match self.run_lock.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let _guard = self.lock_run();
         self.execute(scope);
     }
 
@@ -968,11 +974,26 @@ impl ReconcileCoordinator {
             }
         }
         self.done.notify_all();
+        self.governor.control().wake();
         self.events.emit(IndexerEvent::ReconcileFinished {
             scanned: report.scanned,
             enqueued: report.enqueued,
             duration_ms: report.duration_ms,
         });
+    }
+}
+
+/// Holds the one walk that may run. Its end is a wake-up: the cache sweep, the
+/// vacuum, the full-text merge, and the clean stamp wait for it (SPEC-0007-R72).
+pub(crate) struct RunGuard<'a> {
+    _walk: MutexGuard<'a, ()>,
+    coordinator: &'a ReconcileCoordinator,
+}
+
+impl Drop for RunGuard<'_> {
+    fn drop(&mut self) {
+        self.coordinator.held.store(false, Ordering::SeqCst);
+        self.coordinator.governor.control().wake();
     }
 }
 

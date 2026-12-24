@@ -9,8 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.1 to S2.4, in one commit: the counter, the wake-ups, and the deadlines are one
-  mechanism, and none of them is safe to test without the others.
+- **Next:** S3.2, the semantic lane: `longest_sleep_ms` 50 to 30,000 for it.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine`
 - **Notes for the next agent:** ADR-0101 and SPEC-0007 R69 to R71 belong to the plan
@@ -112,10 +111,10 @@ maintainer and go to the queue; the desktop baseline does not wait for them.
 
 ### Wave 2 — Make waking safe, with the 50 ms poll unchanged
 
-- [ ] S2.1 The counter in place of the shared flag
-- [ ] S2.2 Every missing wake-up of the table
-- [ ] S2.3 `next_deadline` for every timed task, as pure functions
-- [ ] S2.4 `lane.missed_wake`, active although the poll still runs
+- [x] S2.1 The counter in place of the shared flag
+- [x] S2.2 Every missing wake-up of the table
+- [x] S2.3 `next_deadline` for every timed task, as pure functions
+- [x] S2.4 `lane.missed_wake`, active although the poll still runs
 
 **Acceptance:** with the poll still at 50 ms, the whole test suite and an indexing run
 over a real-sized corpus report no missed wake-up.
@@ -213,3 +212,4 @@ Reading the code and the delegated review added these rows. Each has a test or a
 - 2026-12-23 — llm:claude-opus-5-6 — approved by the maintainer; not started.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.1: wake-up counter and `seeky-bench idle`; the number of lanes corrected (D1).
 - 2026-12-23 — llm:claude-opus-5-6 — S1.2 and S1.3: 55 wake-ups a second and 0.55 % of one core, nearly all from the lanes; ADR-0102 and SPEC-0007-R72 accepted with changes by a delegated review (D2, D3).
+- 2026-12-23 — llm:claude-opus-5-6 — S2.1 to S2.4: the whole test suite reported no missed wake-up, except the test that causes one.

@@ -539,9 +539,33 @@ pub(crate) const BACKLOG_SQL: &str = "SELECT lane, state, COUNT(*) FROM jobs
 /// Pending jobs per lane that wait for a retry later than `?1`.
 pub(crate) const BACKOFF_SQL: &str = "SELECT lane, COUNT(*) FROM jobs
      WHERE state = 'pending' AND not_before IS NOT NULL AND not_before > ?1 GROUP BY lane";
+/// The next moment after `?2` at which a job of lane `?1` may be tried again.
+/// The index hint keeps it one seek (`idx_jobs_backoff`).
+pub(crate) const NEXT_RETRY_SQL: &str = "SELECT MIN(not_before) FROM jobs
+     WHERE lane = ?1 AND state = 'pending' AND not_before IS NOT NULL AND not_before > ?2";
 /// The oldest pending enqueue instant.
 pub(crate) const QUEUED_SINCE_SQL: &str = "SELECT MIN(enqueued_at) FROM jobs
      WHERE lane IN ('fast', 'semantic', 'visual') AND state = 'pending'";
+
+/// Milliseconds until the next job of `lane` that waits for a retry is ready, on
+/// the clock that gates it (SPEC-0007-R72). It is negative for a job that became
+/// ready in the last `since_ms`.
+pub(crate) fn next_retry_in_ms(
+    conn: &Connection,
+    lane: Lane,
+    since_ms: i64,
+) -> Result<Option<i64>> {
+    let now_ms = crate::schema::now_ms();
+    conn.prepare_cached(NEXT_RETRY_SQL)
+        .and_then(|mut statement| {
+            statement.query_row(
+                params![lane.as_str(), now_ms.saturating_sub(since_ms)],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+        })
+        .map(|at_ms| at_ms.map(|at_ms| at_ms.saturating_sub(now_ms)))
+        .map_err(sqlite_to_store_error)
+}
 
 /// Every job of each lane, by state (SPEC-0007-R14).
 pub(crate) fn counts(conn: &Connection) -> Result<[JobCounts; 3]> {

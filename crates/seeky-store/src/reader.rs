@@ -874,6 +874,16 @@ impl ReadSnapshot {
         self.with(crate::jobs::backlog)
     }
 
+    /// Milliseconds until the next job of `lane` that waits for a retry is ready;
+    /// zero or less for one that became ready in the last `since_ms`.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn next_retry_in_ms(&self, lane: seeky_core::Lane, since_ms: i64) -> Result<Option<i64>> {
+        self.with(|connection| crate::jobs::next_retry_in_ms(connection, lane, since_ms))
+    }
+
     /// The oldest pending enqueue instant, when any job waits.
     ///
     /// # Errors

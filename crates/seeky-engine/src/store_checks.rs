@@ -42,6 +42,8 @@ pub(crate) fn spawn(
                 }
             };
             run(&control, RETRY_AFTER, || attempt(&store, &sound), damaged);
+            // The full-text merge and the clean stamp wait for the checks.
+            control.wake();
         })
 }
 

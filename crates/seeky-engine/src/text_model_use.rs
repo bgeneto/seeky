@@ -47,6 +47,21 @@ impl TextModelUse {
         since_ms != 0 && now_ms.saturating_sub(since_ms) >= TEXT_MODEL_IDLE_MS
     }
 
+    /// Milliseconds until [`Self::release_due`]; `None` when nothing is owed, and
+    /// zero or less when it is due. A loss that could not be handled yet is tried
+    /// again every second.
+    pub(crate) fn release_in_ms(&self, now_ms: i64) -> Option<i64> {
+        if self.accelerator_lost.load(Ordering::SeqCst) {
+            return Some(1_000);
+        }
+        let since_ms = self.idle_since_ms.load(Ordering::SeqCst);
+        (since_ms != 0).then(|| {
+            since_ms
+                .saturating_add(TEXT_MODEL_IDLE_MS)
+                .saturating_sub(now_ms)
+        })
+    }
+
     /// An accelerator failed; its sessions have to go.
     pub(crate) fn lost(&self) {
         self.accelerator_lost.store(true, Ordering::SeqCst);

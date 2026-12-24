@@ -28,7 +28,9 @@ struct LaneReport {
 #[derive(Serialize)]
 struct Wakes {
     announced: u64,
-    timed: u64,
+    deadline: u64,
+    safety: u64,
+    missed: u64,
 }
 
 #[derive(Serialize)]
@@ -103,7 +105,7 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
     let idle_lanes = lanes(before, engine.lane_wakes());
     let total: u64 = idle_lanes
         .iter()
-        .map(|lane| lane.wakes.announced + lane.wakes.timed)
+        .map(|lane| lane.wakes.announced + lane.wakes.deadline + lane.wakes.safety)
         .sum();
 
     let (new_file_ms, new_file_semantic_ms) = delays(engine, &folder, samples, config.semantic)?;
@@ -168,7 +170,9 @@ fn lanes(before: [LaneWakes; 3], after: [LaneWakes; 3]) -> Vec<LaneReport> {
             lane,
             wakes: Wakes {
                 announced: after.announced - before.announced,
-                timed: after.timed - before.timed,
+                deadline: after.deadline - before.deadline,
+                safety: after.safety - before.safety,
+                missed: after.missed - before.missed,
             },
         })
         .collect()
