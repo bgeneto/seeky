@@ -1014,7 +1014,7 @@ export function createSettingsController(
         useGpuForBackgroundIndexing,
         useGpuForBackgroundIndexingError: null,
       }),
-      { useGpuForBackgroundIndexingError: "errors.settings.pack" },
+      { useGpuForBackgroundIndexingError: "errors.settings.backgroundGpu" },
     );
     if (saved) await refreshRouting();
   }

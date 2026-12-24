@@ -171,6 +171,11 @@ export function PacksPage({
               />
             </div>
           )}
+          {state.useGpuForBackgroundIndexingError !== null && (
+            <p className="diagnostics-error" role="alert">
+              {t(state.useGpuForBackgroundIndexingError)}
+            </p>
+          )}
         </div>
       )}
     </>

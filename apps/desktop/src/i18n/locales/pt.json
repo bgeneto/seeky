@@ -896,6 +896,7 @@
   "settings.provider.option.webgpu": "WebGPU (qualquer GPU compatível)",
   "provisioning.error.webgpuPackUnavailable": "Esta plataforma não tem pacote WebGPU. O Seeky usará a CPU.",
   "provisioning.error.webgpuPackIncomplete": "Um arquivo obrigatório do pacote de GPU está ausente ou corrompido. Tente instalar novamente.",
+  "errors.settings.backgroundGpu": "Não foi possível alterar o uso da GPU na indexação em segundo plano.",
   "errors.settings.pack": "Não foi possível atualizar o pacote de GPU.",
   "settings.packs.webgpu.status.removing": "Removendo pacote de GPU…",
   "settings.packs.rerank.label": "Reranker progressivo (hs-rerank-1)",

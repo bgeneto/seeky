@@ -896,6 +896,7 @@
   "settings.provider.option.webgpu": "WebGPU (any supported GPU)",
   "provisioning.error.webgpuPackUnavailable": "This platform has no WebGPU pack. Seeky will use the CPU.",
   "provisioning.error.webgpuPackIncomplete": "A required GPU pack file is missing or corrupt. Try installing again.",
+  "errors.settings.backgroundGpu": "Couldn’t change the use of the GPU for background indexing.",
   "errors.settings.pack": "Couldn’t update the GPU pack.",
   "settings.packs.webgpu.status.removing": "Removing GPU pack…",
   "settings.packs.rerank.label": "Progressive reranker (hs-rerank-1)",

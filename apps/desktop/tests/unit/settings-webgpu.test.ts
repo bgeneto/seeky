@@ -761,6 +761,30 @@ describe("Background indexing GPU switch (SPEC-0014 R83)", () => {
     assert.deepEqual(calls[0]?.args, { enabled: false });
     assert.equal(sw.getAttribute("aria-checked"), "false");
   });
+
+  // SPEC-0014-R126: a refused save is not silent.
+  test("background_indexing_gpu_switch_shows_an_error_when_it_is_not_saved", async () => {
+    for (const [locale, catalog] of [
+      ["en", en],
+      ["pt", pt],
+    ] as const) {
+      const { fake, view } = await mountSettings(locale, {
+        capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
+      });
+      fake.failNext("set_use_gpu_for_background_indexing", new Error("engine"));
+      const sw = screen.getByRole("switch", {
+        name: catalog["settings.packs.webgpu.backgroundIndexing.label"],
+      });
+      await userEvent.setup().click(sw);
+      await settle();
+      assert.equal(sw.getAttribute("aria-checked"), "true");
+      assert.equal(
+        screen.getByRole("alert").textContent,
+        catalog["errors.settings.backgroundGpu"],
+      );
+      view.unmount();
+    }
+  });
 });
 
 describe("WebGPU pack offer banner (SPEC-0014 R84)", () => {
