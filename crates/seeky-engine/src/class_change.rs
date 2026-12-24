@@ -214,20 +214,21 @@ impl Shared {
             if self.superseded(class, true) {
                 break;
             }
+            let exclusions = self.scheduler.exclusions().root(&root.id);
+            if exclusions.blocked() {
+                continue;
+            }
             let root_path = PathBuf::from(&root.path);
-            let files: Vec<(PathBuf, seeky_core::RelPath)> = crate::indexer::scan_root(
-                &root_path,
-                &root_path,
-                &self.scheduler.exclusions().root(&root.id),
-            )
-            .into_iter()
-            .filter_map(|path| {
-                let rel_path = crate::indexer::relative_rel_path(&root_path, &path);
-                (rel_path.is_safe_root_relative()
-                    && crate::indexing::class_of_rel_path(rel_path.as_str()) == Some(class))
-                .then_some((path, rel_path))
-            })
-            .collect();
+            let files: Vec<(PathBuf, seeky_core::RelPath)> =
+                crate::indexer::scan_root(&root_path, &root_path, &exclusions)
+                    .into_iter()
+                    .filter_map(|path| {
+                        let rel_path = crate::indexer::relative_rel_path(&root_path, &path);
+                        (rel_path.is_safe_root_relative()
+                            && crate::indexing::class_of_rel_path(rel_path.as_str()) == Some(class))
+                        .then_some((path, rel_path))
+                    })
+                    .collect();
             for batch in files.chunks(ENQUEUE_BATCH) {
                 if self.superseded(class, true) {
                     return Ok(queued);

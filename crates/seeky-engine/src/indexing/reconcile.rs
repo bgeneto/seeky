@@ -586,6 +586,13 @@ impl ReconcileCoordinator {
             report.roots += 1;
             let root_path = PathBuf::from(&root.path);
             let exclusions = self.governor.control().exclusions.root(&root.id);
+            if exclusions.blocked() {
+                // Without its exclusions the walk would take in what the user
+                // left out, and remove nothing it should (SPEC-0007-R70).
+                report.failed = Some(JobErrorKind::Busy);
+                report.degraded = true;
+                continue;
+            }
             let walk = walk_root(
                 &root_path,
                 &exclusions,

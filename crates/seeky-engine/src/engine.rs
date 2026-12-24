@@ -1878,6 +1878,57 @@ fn start_backfills(state: &Inner) {
         });
 }
 
+/// Put the saved exclusions in force after a folder was added or removed.
+fn reload_exclusions(state: &Inner) -> Result<()> {
+    let saved = state.scheduler.live_exclusions().reload(&state.store)?;
+    show_unreadable_exclusions(state, &saved);
+    Ok(())
+}
+
+/// Health names every list of exclusions that cannot be read, until a readable
+/// one is saved (SPEC-0007-R70).
+fn show_unreadable_exclusions(state: &Inner, saved: &crate::exclusions::SavedExclusions) {
+    let kind = seeky_core::HealthIssueKind::ExclusionsUnreadable;
+    let unreadable = |list: &seeky_store::SavedList| *list == seeky_store::SavedList::Unreadable;
+    let mut broken: Vec<Option<&Root>> = Vec::new();
+    if unreadable(&saved.patterns) {
+        broken.push(None);
+    }
+    broken.extend(
+        saved
+            .roots
+            .iter()
+            .filter(|saved| unreadable(&saved.subfolders))
+            .map(|saved| Some(&saved.root)),
+    );
+    let shown = state
+        .health
+        .lock()
+        .is_ok_and(|health| health.issues.iter().any(|issue| issue.kind == kind));
+    if broken.is_empty() && !shown {
+        return;
+    }
+    if !broken.is_empty() {
+        tracing::warn!(lists = broken.len(), "saved exclusions cannot be read");
+    }
+    update_health(state, |health| {
+        crate::health::clear_indexing_kind(&mut health.issues, kind);
+        for root in broken {
+            crate::health::raise(
+                &mut health.issues,
+                crate::health::IssueInput {
+                    domain: seeky_core::HealthIssueDomain::Indexing,
+                    kind,
+                    root_id: root.map(|root| root.id.as_str()),
+                    root_path: root.map(|root| root.path.as_str()),
+                    now_unix_s: seeky_core::now_secs(),
+                    retry_at_unix_s: None,
+                },
+            );
+        }
+    });
+}
+
 /// The page check found damage: indexing ends for this run and health says why
 /// (SPEC-0007-R64, ADR-0096 decision 5).
 fn stop_for_damage(state: &Inner) {
@@ -3055,6 +3106,8 @@ impl Engine {
             Arc::new(Mutex::new(injected_embedder));
         let events_bus = Arc::new(EventBus::default());
         let control_channel = Control::new();
+        // In force before a lane, a walk, or a watcher starts.
+        let saved_exclusions = control_channel.exclusions.reload(&store)?;
         let store_checks_control = control_channel.clone();
         // One clock for the whole open: the indexing stages read it, and so does
         // the query analyzer's `now` (WP-4.2; SPEC-0010-R18). A test replaces it
@@ -3383,6 +3436,7 @@ impl Engine {
         }
         phases.end("engine.start_watchers");
         update_health(&engine.inner, |_| {});
+        show_unreadable_exclusions(&engine.inner, &saved_exclusions);
         phases.end("engine.first_health");
         // SPEC-0007-R27: reconcile the filesystem against the committed
         // signatures on every open; the walk runs off the caller's thread so
@@ -3589,6 +3643,23 @@ impl Engine {
             .read()?
             .file_id_by_rel_path(root_id, rel_path)?
             .map(|id| id.0))
+    }
+
+    /// Every path of a root that has a row or a waiting job.
+    ///
+    /// # Errors
+    ///
+    /// Store errors.
+    #[doc(hidden)]
+    pub fn known_paths_for_test(&self, root_id: &str) -> Result<Vec<String>> {
+        Ok(self.inner.store.read()?.known_rel_paths(root_id)?)
+    }
+
+    /// Wait until every watched change handed over so far is applied.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn wait_for_changes_for_test(&self, timeout: Duration) -> bool {
+        self.inner.scheduler.wait_for_intake(timeout)
     }
 
     /// Run the embedding-cache orphan sweep to completion now, as an idle
@@ -5253,6 +5324,7 @@ impl Engine {
                 .get_root_by_path(path)?
                 .ok_or_else(|| EngineError::NotFound("folder not found".into()))?
         };
+        reload_exclusions(&self.inner)?;
         if root.documents > 0 {
             resume_added_root(&self.inner);
         }
@@ -5282,6 +5354,7 @@ impl Engine {
             .submit(WriteCommand::RemoveRoot { id: id.clone() })?
             .wait()?;
         self.inner.scheduler.on_root_removed(id);
+        reload_exclusions(&self.inner)?;
         update_health(&self.inner, |_| {});
         Ok(())
     }
@@ -5448,6 +5521,7 @@ impl Engine {
                 .get_root_by_path(path)?
                 .ok_or_else(|| EngineError::NotFound("folder not found".into()))?
         };
+        reload_exclusions(&self.inner)?;
         // R41: start watching when the root's setting is enabled.
         if root.watch_enabled {
             // A partial root keeps its running watcher and its issue; a root
@@ -8234,6 +8308,7 @@ fn indexer_error_label(error: &IndexerError) -> String {
         IndexerError::ModeRejected => "mode rejected".to_string(),
         IndexerError::InvalidScope => "invalid scope".to_string(),
         IndexerError::InvalidRelPath => "invalid relative path".to_string(),
+        IndexerError::ExclusionsUnreadable => "exclusions unreadable".to_string(),
         IndexerError::Store(_) => "store error".to_string(),
         IndexerError::Inference(_) => "inference error".to_string(),
         IndexerError::Extraction(_) => "extraction error".to_string(),

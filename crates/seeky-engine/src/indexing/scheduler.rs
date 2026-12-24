@@ -339,6 +339,8 @@ impl ScopeTracker {
 enum Intake {
     Change(FileChangeEvent),
     Move(CrossRootMove),
+    /// Answered once everything before it is applied.
+    Barrier(std::sync::mpsc::Sender<()>),
     Stop,
 }
 
@@ -712,9 +714,21 @@ impl Scheduler {
         self.inner.code_indexing.load(Ordering::Acquire)
     }
 
+    /// Wait until every change handed over so far is applied, for tests.
+    pub(crate) fn wait_for_intake(&self, timeout: Duration) -> bool {
+        let (reached, wait) = std::sync::mpsc::channel();
+        self.inner.intake.send(Intake::Barrier(reached)).is_ok()
+            && wait.recv_timeout(timeout).is_ok()
+    }
+
     /// The exclusions in force (SPEC-0007-R69).
     pub(crate) fn exclusions(&self) -> Arc<crate::exclusions::ExclusionSet> {
         self.inner.control.exclusions.current()
+    }
+
+    /// The exclusions, to change them.
+    pub(crate) fn live_exclusions(&self) -> &crate::exclusions::LiveExclusions {
+        &self.inner.control.exclusions
     }
 
     /// Publish the standalone image OCR setting (SPEC-0008-R33, ADR-0078).
@@ -939,6 +953,9 @@ impl Scheduler {
                     return Err(IndexerError::InvalidScope);
                 }
                 for root in roots {
+                    if self.inner.control.exclusions.root(&root.id).blocked() {
+                        continue;
+                    }
                     walk_root(&self.inner, &tracker, &root)?;
                     self.inner.reconcile.mark_walked(&root.id);
                 }
@@ -950,6 +967,7 @@ impl Scheduler {
                     .read()?
                     .get_root(root_id)?
                     .ok_or(IndexerError::InvalidScope)?;
+                self.refuse_blocked(&root, &tracker)?;
                 walk_root(&self.inner, &tracker, &root)?;
                 self.inner.reconcile.mark_walked(&root.id);
             }
@@ -960,6 +978,7 @@ impl Scheduler {
                     .read()?
                     .get_root(root)?
                     .ok_or(IndexerError::InvalidScope)?;
+                self.refuse_blocked(&root, &tracker)?;
                 tracker.scanned(1);
                 accept_path(
                     &self.inner,
@@ -976,6 +995,19 @@ impl Scheduler {
         tracker.finish_walk();
         self.inner.control.wake();
         Ok(super::JobHandle::new(scope, receiver))
+    }
+
+    /// A folder whose exclusions cannot be read is not indexed (SPEC-0007-R70).
+    fn refuse_blocked(
+        &self,
+        root: &seeky_core::Root,
+        tracker: &ScopeTracker,
+    ) -> Result<(), IndexerError> {
+        if self.inner.control.exclusions.root(&root.id).blocked() {
+            tracker.cancel();
+            return Err(IndexerError::ExclusionsUnreadable);
+        }
+        Ok(())
     }
 
     /// One-time startup backfill (ADR-0087, SPEC-0006-R58, Decision D1):
@@ -1324,6 +1356,9 @@ fn ingest_loop(inner: &Arc<Inner>, receiver: &Receiver<Intake>) {
                 }
                 inner.control.wake();
             }
+            Intake::Barrier(reached) => {
+                let _ = reached.send(());
+            }
             Intake::Move(change) => {
                 if inner.control.is_stopping() {
                     break;
@@ -1386,6 +1421,10 @@ fn rename_path(
         remove_path(inner, root, from)?;
         return Ok(());
     };
+    if inner.control.exclusions.root(&root.id).blocked() {
+        // Nothing new is taken in; the old path is gone all the same.
+        return remove_path(inner, root, from);
+    }
     if metadata.is_dir() {
         return rename_folder(inner, root, from, to, observed_at_ms);
     }
@@ -1512,13 +1551,20 @@ fn rename_folder(
         })?
         .wait()?;
     remove_path(inner, root, from)?;
+    let exclusions = inner.control.exclusions.root(&root.id);
+    if exclusions.excludes(to.as_str(), true) {
+        return remove_path(inner, root, to);
+    }
     let pending: std::collections::HashSet<String> = pending.into_iter().collect();
     for old in moved {
         let Some(new) = rebase_rel_path(&old, from.as_str(), to.as_str()) else {
             continue;
         };
         let new = RelPath(new);
-        if pending.contains(&old) {
+        if exclusions.excludes(new.as_str(), false) {
+            // A rule names the new place, and the row has already moved there.
+            remove_path(inner, root, &new)?;
+        } else if pending.contains(&old) {
             rearm_path(inner, root, &new, observed_at_ms, None)?;
         } else {
             accept_path(inner, root, &new, JobTrigger::Watcher, observed_at_ms, None)?;
@@ -1527,10 +1573,6 @@ fn rename_folder(
     // Files the store did not hold yet (a new file in the moved folder).
     let to_path = absolute_path(&root.path, to.as_str());
     let root_path = std::path::Path::new(&root.path);
-    let exclusions = inner.control.exclusions.root(&root.id);
-    if exclusions.excludes(to.as_str(), true) {
-        return Ok(());
-    }
     for file in crate::indexer::scan_root(root_path, &to_path, &exclusions) {
         let rel = rel_path_of(root_path, &file);
         let known = inner
@@ -1554,14 +1596,10 @@ fn rebase_rel_path(old: &str, from: &str, to: &str) -> Option<String> {
     Some(format!("{to}/{rest}"))
 }
 
-/// Whether the ingress gate takes this path (SPEC-0007-R40, R69).
+/// Whether the ingress gate takes this path (SPEC-0007-R40, R69, R70).
 fn path_accepted(inner: &Arc<Inner>, root: &seeky_core::Root, rel_path: &RelPath) -> bool {
-    if inner
-        .control
-        .exclusions
-        .root(&root.id)
-        .excludes(rel_path.as_str(), false)
-    {
+    let exclusions = inner.control.exclusions.root(&root.id);
+    if exclusions.blocked() || exclusions.excludes(rel_path.as_str(), false) {
         return false;
     }
     match super::ingress::class_of_rel_path(rel_path.as_str()) {
@@ -2621,6 +2659,9 @@ fn lane_slot(lane: Lane) -> usize {
 }
 
 /// The first disk-pressure backoff, and its ceiling (SPEC-0007-R33).
+/// How long a job waits while the exclusions of its folder cannot be read.
+/// Saving a readable list wakes it at once.
+const HOLD_MS: i64 = 10 * 60 * 1000;
 const DISK_BACKOFF_START_MS: u64 = 500;
 const DISK_BACKOFF_MAX_MS: u64 = 2_000;
 
@@ -2839,10 +2880,18 @@ fn run_job(
     job: &seeky_core::IndexJob,
     in_flight_commit: &mut Option<InFlightCommit>,
 ) {
+    let exclusions = || inner.control.exclusions.root(&job.root_id);
+    if exclusions().blocked() {
+        hold_job(inner, lane, job, in_flight_commit);
+        return;
+    }
     // A switch turned off gates its class here, before and after the work: the
-    // removal of the entries runs behind the lanes (SPEC-0008 R6, R33).
+    // removal of the entries runs behind the lanes (SPEC-0008 R6, R33). So do
+    // the exclusions, which leave no job behind either (SPEC-0007-R69).
     let class_off = || inner.control.class_is_off(job.rel_path.as_str());
-    let gated = class_off();
+    let excluded = || exclusions().excludes(job.rel_path.as_str(), false);
+    let left_out = excluded();
+    let gated = left_out || class_off();
     let skip_ids: std::collections::HashSet<seeky_core::JobId> = inner
         .in_flight
         .lock()
@@ -2856,7 +2905,7 @@ fn run_job(
         inner.executor.execute_batch(job, &skip_ids)
     };
     let execution = batch.head;
-    if !gated && class_off() {
+    if left_out || (!gated && (class_off() || excluded())) {
         if let Some(pending) = batch.pending_commit {
             let _ = pending.wait();
         }
@@ -2944,6 +2993,29 @@ fn run_job(
         let _ = pending.wait();
     }
     finalize_settled_jobs(inner, lane, job, outcome, execution.ocr, &batch.companions);
+}
+
+/// Put a job off without counting an attempt, because its folder's exclusions
+/// cannot be read (SPEC-0007-R70). It waits in the store, so it neither ends
+/// nor hides the jobs of other folders.
+fn hold_job(
+    inner: &Arc<Inner>,
+    lane: Lane,
+    job: &seeky_core::IndexJob,
+    in_flight_commit: &mut Option<InFlightCommit>,
+) {
+    flush_commit(inner, lane, in_flight_commit);
+    if let Ok(pending) = inner.store.writer().submit(WriteCommand::DeferJob {
+        id: job.id,
+        attempts: job.attempts,
+        not_before_ms: inner.clock.now_ms() + HOLD_MS,
+        reason: seeky_core::JobErrorKind::Busy,
+    }) {
+        let _ = pending.wait();
+    }
+    if let Ok(mut ids) = inner.in_flight.lock() {
+        ids.remove(&job.id);
+    }
 }
 
 /// `min(base * 4^(n-1), cap)` with a deterministic ±20 % jitter per job.

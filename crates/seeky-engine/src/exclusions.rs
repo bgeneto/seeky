@@ -4,38 +4,44 @@
 //! once per change of the list and matched without backtracking over more than
 //! one wildcard, so no pattern can make a scan slow.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used from step S2.2 of the plan")
-)]
-
 use crate::indexer::{is_ignored_name, relative_rel_path};
+use seeky_core::Root;
+use seeky_store::{ReadSnapshot, SavedList, Store};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use unicode_normalization::{UnicodeNormalization, is_nfc};
+
+/// The setting that holds the patterns, as a JSON array.
+pub(crate) const PATTERNS_KEY: &str = "index.exclude_patterns";
 
 /// What is excluded below one added folder.
 ///
 /// Every way into the index asks this one value, so a rule cannot be missing
 /// in one of them.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct RootExclusions {}
+pub(crate) struct RootExclusions {
+    patterns: Arc<PatternSet>,
+    /// The segments of each excluded subfolder, as [`fold_folder`] gives them.
+    subfolders: Vec<Vec<String>>,
+    /// A saved list cannot be read, so nothing new is taken in and nothing is
+    /// removed (SPEC-0007-R70).
+    blocked: bool,
+}
 
 impl RootExclusions {
     /// Whether the entry, or a folder above it, is excluded. `rel_path` is
     /// below the added folder, with `/`.
     pub(crate) fn excludes(&self, rel_path: &str, is_dir: bool) -> bool {
-        let _ = is_dir;
-        rel_path.split('/').any(is_ignored_name)
+        rel_path.split('/').any(is_ignored_name) || self.user_excludes(rel_path, is_dir)
     }
 
     /// [`Self::excludes`] for a walk, which never enters an excluded folder:
     /// only the last name still has to pass the name rules.
     pub(crate) fn excludes_found(&self, rel_path: &str, is_dir: bool) -> bool {
-        let _ = is_dir;
         is_ignored_name(rel_path.rsplit('/').next().unwrap_or(rel_path))
+            || self.user_excludes(rel_path, is_dir)
     }
 
     /// [`Self::excludes`] for a path that the system reported.
@@ -44,34 +50,185 @@ impl RootExclusions {
         // rules only by itself.
         self.excludes(relative_rel_path(root, path).as_str(), is_dir)
     }
+
+    /// Whether a list that cannot be read stops this folder.
+    pub(crate) fn blocked(&self) -> bool {
+        self.blocked
+    }
+
+    fn user_excludes(&self, rel_path: &str, is_dir: bool) -> bool {
+        self.is_below_subfolder(rel_path)
+            || (!self.patterns.is_empty()
+                && self
+                    .patterns
+                    .matches(&fold(rel_path).split('/').collect::<Vec<_>>(), is_dir))
+    }
+
+    fn is_below_subfolder(&self, rel_path: &str) -> bool {
+        if self.subfolders.is_empty() {
+            return false;
+        }
+        let path = fold_folder(rel_path);
+        self.subfolders.iter().any(|subfolder| {
+            let mut names = path.split('/');
+            subfolder.iter().all(|name| names.next() == Some(name))
+        })
+    }
 }
 
 /// The exclusions of every added folder. Replaced as a whole, so one check
 /// never sees half a change.
 #[derive(Debug, Default)]
 pub(crate) struct ExclusionSet {
-    /// For a folder with nothing of its own.
+    roots: HashMap<String, Arc<RootExclusions>>,
+    /// For a folder that the set does not know: the patterns hold for it too.
     shared: Arc<RootExclusions>,
 }
 
 impl ExclusionSet {
     pub(crate) fn root(&self, root_id: &str) -> Arc<RootExclusions> {
-        let _ = root_id;
-        Arc::clone(&self.shared)
+        Arc::clone(self.roots.get(root_id).unwrap_or(&self.shared))
+    }
+}
+
+/// The lists as they are saved.
+#[derive(Clone, Debug)]
+pub(crate) struct SavedExclusions {
+    pub(crate) patterns: SavedList,
+    pub(crate) roots: Vec<SavedRoot>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SavedRoot {
+    pub(crate) root: Root,
+    pub(crate) subfolders: SavedList,
+}
+
+impl SavedExclusions {
+    pub(crate) fn read(snapshot: &ReadSnapshot) -> seeky_store::Result<Self> {
+        let patterns = SavedList::from_saved(snapshot.get_setting(PATTERNS_KEY)?.as_deref());
+        let mut lists: HashMap<String, SavedList> =
+            snapshot.root_exclusions()?.into_iter().collect();
+        let roots = snapshot
+            .list_roots()?
+            .into_iter()
+            .map(|root| SavedRoot {
+                subfolders: checked_subfolders(
+                    lists
+                        .remove(&root.id)
+                        .unwrap_or(SavedList::Entries(Vec::new())),
+                ),
+                root,
+            })
+            .collect();
+        Ok(Self {
+            patterns: checked_patterns(patterns),
+            roots,
+        })
+    }
+
+    /// The rules that these lists make.
+    pub(crate) fn compile(&self) -> ExclusionSet {
+        let patterns = match &self.patterns {
+            SavedList::Entries(texts) => PatternSet::parse(texts).ok(),
+            SavedList::Unreadable => None,
+        };
+        let shared = RootExclusions {
+            blocked: patterns.is_none(),
+            patterns: Arc::new(patterns.unwrap_or_default()),
+            subfolders: Vec::new(),
+        };
+        let roots = self
+            .roots
+            .iter()
+            .map(|saved| {
+                let mut rules = shared.clone();
+                match &saved.subfolders {
+                    SavedList::Entries(paths) => {
+                        rules.subfolders = paths
+                            .iter()
+                            .map(|path| fold_folder(path).split('/').map(str::to_owned).collect())
+                            .collect();
+                    }
+                    SavedList::Unreadable => rules.blocked = true,
+                }
+                (saved.root.id.clone(), Arc::new(rules))
+            })
+            .collect();
+        ExclusionSet {
+            roots,
+            shared: Arc::new(shared),
+        }
+    }
+}
+
+/// A saved list that breaks the rules says nothing about what the user wanted,
+/// so it counts as unreadable.
+fn checked_patterns(saved: SavedList) -> SavedList {
+    match &saved {
+        SavedList::Entries(texts) if PatternSet::parse(texts).is_err() => SavedList::Unreadable,
+        _ => saved,
+    }
+}
+
+fn checked_subfolders(saved: SavedList) -> SavedList {
+    match &saved {
+        SavedList::Entries(paths) if !paths.iter().all(|path| is_subfolder(path)) => {
+            SavedList::Unreadable
+        }
+        _ => saved,
+    }
+}
+
+/// Whether the text is the path of a folder below the added one.
+fn is_subfolder(path: &str) -> bool {
+    path.split('/')
+        .all(|name| !matches!(name, "" | "." | "..") && !name.contains('\\'))
+}
+
+/// The form in which subfolders are compared: names that differ only in case
+/// are one folder on Windows and macOS, and two on Linux.
+fn fold_folder(path: &str) -> String {
+    if cfg!(any(windows, target_os = "macos")) {
+        fold(path)
+    } else {
+        path.to_owned()
     }
 }
 
 /// The set in force, shared by the scan, the watcher, and the lanes.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct LiveExclusions(Arc<RwLock<Arc<ExclusionSet>>>);
+pub(crate) struct LiveExclusions {
+    current: Arc<RwLock<Arc<ExclusionSet>>>,
+    /// Keeps the saved lists and the set in force in one order.
+    changing: Arc<Mutex<()>>,
+}
 
 impl LiveExclusions {
     pub(crate) fn current(&self) -> Arc<ExclusionSet> {
-        Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub(crate) fn root(&self, root_id: &str) -> Arc<RootExclusions> {
         self.current().root(root_id)
+    }
+
+    /// Keep others from changing the lists or the set meanwhile.
+    pub(crate) fn lock(&self) -> MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Put the set in force; the caller holds [`Self::lock`].
+    pub(crate) fn publish(&self, set: ExclusionSet) {
+        *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(set);
+    }
+
+    /// Read the saved lists again, after a folder was added or removed.
+    pub(crate) fn reload(&self, store: &Store) -> seeky_store::Result<SavedExclusions> {
+        let _changing = self.lock();
+        let saved = SavedExclusions::read(&store.read()?)?;
+        self.publish(saved.compile());
+        Ok(saved)
     }
 }
 
@@ -501,6 +658,58 @@ mod tests {
         let refused = PatternSet::parse(&many).expect_err("one too many");
         assert_eq!(refused.len(), 1);
         assert_eq!(refused[0].reason, TooMany);
+    }
+
+    fn rules(patterns: SavedList, subfolders: SavedList) -> RootExclusions {
+        let root = Root {
+            id: "root".to_owned(),
+            path: "C:/docs".to_owned(),
+            watch_enabled: true,
+            documents: 0,
+        };
+        let saved = SavedExclusions {
+            patterns: checked_patterns(patterns),
+            roots: vec![SavedRoot {
+                root,
+                subfolders: checked_subfolders(subfolders),
+            }],
+        };
+        RootExclusions::clone(&saved.compile().root("root"))
+    }
+
+    fn list(texts: &[&str]) -> SavedList {
+        SavedList::Entries(texts.iter().map(|text| (*text).to_owned()).collect())
+    }
+
+    // SPEC-0007-R69
+    #[test]
+    fn a_subfolder_is_a_literal_path() {
+        let rules = rules(list(&[]), list(&["old", "a/b*", "Notes"]));
+        for excluded in ["old", "old/x.txt", "a/b*/x.txt", "Notes/deep/x.txt"] {
+            assert!(rules.excludes(excluded, false), "{excluded}");
+            assert!(rules.excludes_found(excluded, false), "{excluded}");
+        }
+        for kept in ["older/x.txt", "old.txt", "x/old/y.txt", "a/bc/x.txt", "a"] {
+            assert!(!rules.excludes(kept, false), "{kept}");
+        }
+        let ignores_case = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(rules.excludes("notes/x.txt", false), ignores_case);
+        // The fixed rules still hold.
+        assert!(rules.excludes("kept/.git/config", false));
+    }
+
+    // SPEC-0007-R70: a list that breaks the rules says nothing.
+    #[test]
+    fn a_list_that_breaks_the_rules_blocks_its_folder() {
+        for subfolders in [&[""][..], &["a//b"], &["/a"], &["../x"], &["a", "."]] {
+            assert!(
+                rules(list(&[]), list(subfolders)).blocked(),
+                "{subfolders:?}"
+            );
+        }
+        assert!(rules(list(&["*"]), list(&[])).blocked());
+        assert!(rules(SavedList::Unreadable, list(&[])).blocked());
+        assert!(!rules(list(&["*.tmp"]), list(&["a/b"])).blocked());
     }
 
     // Two wildcards that both fit in many places do not multiply the cost.

@@ -82,6 +82,9 @@ pub enum IndexerError {
     /// A producer supplied a path that could escape its root.
     #[error("root-relative path is invalid")]
     InvalidRelPath,
+    /// The saved exclusions of the folder cannot be read (SPEC-0007-R70).
+    #[error("the saved exclusions cannot be read")]
+    ExclusionsUnreadable,
     /// A store failure.
     #[error("store error: {0}")]
     Store(#[from] seeky_store::StoreError),
@@ -705,6 +708,13 @@ impl Control {
             Some(FileClass::Document) | None => return false,
         };
         !on.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether the exclusions keep the lanes from the path for now or for good
+    /// (SPEC-0007-R69, R70).
+    pub(crate) fn leaves_out(&self, root_id: &str, rel_path: &str) -> bool {
+        let exclusions = self.exclusions.root(root_id);
+        exclusions.blocked() || exclusions.excludes(rel_path, false)
     }
 
     /// Mark a query in flight; the returned guard marks it finished on drop.
