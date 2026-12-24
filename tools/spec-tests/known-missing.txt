@@ -19,7 +19,6 @@ SPEC-0015-R25 cargo_deny_licenses_green_at_tag  # not written yet
 SPEC-0004-R25 changed_target_text_invalidates_qrel  # not written yet
 SPEC-0004-R12 code_queries_require_code_enabled_configuration  # not written yet
 SPEC-0003-R24 constructed_cross_lingual_pairs_are_stable  # not written yet
-SPEC-0007-R24 copy_of_an_indexed_file_embeds_no_new_passages  # not written yet
 SPEC-0003-R23 dataset_download_rejects_hash_or_terms_mismatch  # not written yet
 SPEC-0003-R23 dataset_manifest_requires_license_source_and_hashes  # not written yet
 SPEC-0007-R42 deleted_file_is_absent_from_the_next_snapshot  # not written yet
