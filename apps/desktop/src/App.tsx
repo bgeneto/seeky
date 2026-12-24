@@ -1037,6 +1037,7 @@ function App({ api }: { api: DesktopApi }) {
                 key={settingsEntry.revision}
                 initialDestination={settingsEntry.destination}
                 controller={settingsController}
+                exclusions={exclusionsController}
                 status={status}
                 health={folders.health}
                 preference={preference}

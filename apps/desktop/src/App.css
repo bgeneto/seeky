@@ -1684,6 +1684,54 @@ body.resizing {
   line-height: 1.6;
 }
 
+.exclusion-list li + li {
+  margin-top: 6px;
+}
+
+.exclusion-patterns {
+  padding: 14px 0 0;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.exclusion-patterns ul:not(.exclusion-examples) {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.exclusion-patterns textarea {
+  display: block;
+  width: 100%;
+  min-height: 96px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--control-radius);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.exclusion-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.exclusion-actions [aria-disabled="true"] {
+  border-color: var(--color-border);
+  background: var(--color-disabled);
+  color: var(--color-onDisabled);
+  cursor: default;
+}
+
 .exclusion-refused {
   margin-top: 10px;
   color: var(--color-danger);

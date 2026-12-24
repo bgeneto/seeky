@@ -49,6 +49,7 @@ export interface ExclusionsController {
    */
   propose(change: ExclusionChange): Promise<boolean>;
   confirm(): Promise<boolean>;
+  /** Drop the waiting change and what the last action left to show. */
   cancel(): void;
 }
 
@@ -177,7 +178,9 @@ export function createExclusionsController(
       return save(state.pending.change);
     },
     cancel() {
-      if (state.pending !== null) publish({ pending: null });
+      if (state.pending !== null || state.outcome !== null) {
+        publish({ pending: null, outcome: null });
+      }
     },
   };
 }

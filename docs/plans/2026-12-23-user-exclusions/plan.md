@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.2, "Ignore by name" in **Settings**, on the controller of S3.1 (`apps/desktop/src/exclusions/`).
+- **Next:** S3.3, whether Linux can leave excluded directories out of the watch.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test exclusions_r61`
 - **Notes for the next agent:** checked against the code: the column
@@ -151,7 +151,7 @@ pass unchanged. Gate: I4 and the scan rate do not get worse (`seeky-bench`, with
 ### Wave 3 — Interface and watcher
 
 - [x] S3.1 Commands, TypeScript wrappers, and "Ignored subfolders" in **Local Files**
-- [ ] S3.2 "Ignore by name" in **Settings**, with the preview and the messages in en/pt
+- [x] S3.2 "Ignore by name" in **Settings**, with the preview and the messages in en/pt
 - [ ] S3.3 Linux: leave excluded directories out of the watch, or record why not
 - [ ] S3.4 User docs in en/pt, changelog, manual check in the maintainer queue
 
@@ -229,3 +229,4 @@ None.
 - 2026-12-23 — llm:claude-opus-5-6 — S2.3: `Engine::exclusions`, `preview_exclusions`, `set_exclusions`; the class-change worker removes by stored paths in batches of 32, then the changed folders are reconciled. `index.exclusions_sweep_pending` marks an unfinished change, so it also ends for a folder that is offline. 14 tests in `user_exclusions`.
 - 2026-12-23 — llm:claude-opus-5-6 — S2.4: `Temp` and `tmp` directly under a root without a parent folder. Gate of Wave 2 (harness of I4, 20,000 small files in 800 folders, startup reconcile without changes, five alternating runs, release build): before this plan 41 ms (34 to 48), with 0 patterns 32 ms (all runs), with 200 mixed patterns 48 ms (44 to 57). The scan is not slower without patterns; 200 patterns cost about 0.8 µs per file. The budget is 5 s for `sdc-s`, which is not on this machine.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.1: `get_exclusions`, `preview_exclusions`, `set_exclusions`; one controller for both screens; "Ignored subfolders" on each folder card; own copy for `exclusions_unreadable`. 7 new frontend tests.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.2: "Ignore by name" under **Search and index** in Settings: one pattern per line, saved by its button, with three examples. Both controls were looked at in a browser with a scripted engine, in light and dark and in en and pt. 4 new frontend tests.
