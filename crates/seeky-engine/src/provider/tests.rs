@@ -1372,7 +1372,7 @@ fn explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback() {
                 workloads,
             );
             assert_eq!(
-                decision.policy,
+                decision.indexing_policy.unwrap_or(decision.policy),
                 ProviderPolicy::Explicit(ProviderKind::WebGpu),
                 "an explicit request reaches `seeky-infer` with {label}"
             );
@@ -1400,6 +1400,98 @@ fn explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback() {
             .refusals
             .iter()
             .any(|(_, id, reason)| *id == webgpu() && *reason == ProviderRefusal::NotProvisioned)
+    );
+}
+
+fn decide_explicit_webgpu(
+    settings: &ProviderSettings,
+    table: &MeasurementTable,
+    workloads: ComponentWorkloads,
+) -> (ProviderPolicy, Option<ProviderPolicy>) {
+    let decision = decide(
+        settings,
+        ProviderPolicy::Explicit(ProviderKind::WebGpu),
+        &profile(vec![discrete_intel()], PowerState::Ac),
+        &measured_webgpu(),
+        table,
+        GovernorHint::default(),
+        workloads,
+    );
+    decision.session_policies(false)
+}
+
+/// The mixed table with the batch-1 latency of the GPU replaced.
+fn table_with_webgpu_query(p50_us: u64) -> MeasurementTable {
+    let mut table = mixed_webgpu_table();
+    table.records[1].metric = WorkloadMetric::QueryLatency {
+        p50_us,
+        p95_us: p50_us,
+    };
+    table
+}
+
+// SPEC-0012-R69
+#[test]
+fn explicit_accelerator_searches_on_a_faster_cpu() {
+    let cpu = ProviderPolicy::Explicit(ProviderKind::Cpu);
+    let gpu = ProviderPolicy::Explicit(ProviderKind::WebGpu);
+    let settings = ProviderSettings::default();
+    for webgpu_us in [8_000, 2_000] {
+        assert_eq!(
+            decide_explicit_webgpu(
+                &settings,
+                &table_with_webgpu_query(webgpu_us),
+                ComponentWorkloads::QueryAndIndexing
+            ),
+            (cpu, Some(gpu)),
+            "the CPU takes 2,000 us"
+        );
+    }
+    // The other components follow the setting (R8).
+    for workloads in [
+        ComponentWorkloads::QueryOnly,
+        ComponentWorkloads::IndexingOnly,
+    ] {
+        assert_eq!(
+            decide_explicit_webgpu(&settings, &mixed_webgpu_table(), workloads),
+            (gpu, None)
+        );
+    }
+}
+
+// SPEC-0012-R69
+#[test]
+fn explicit_accelerator_without_records_serves_both() {
+    let both = (ProviderPolicy::Explicit(ProviderKind::WebGpu), None);
+    let settings = ProviderSettings::default();
+    let mut without_cpu = mixed_webgpu_table();
+    without_cpu.records.remove(0);
+    let mut other_driver = mixed_webgpu_table();
+    other_driver.records[1].driver_version = Some("1.0".to_string());
+    for (label, table) in [
+        ("no record", MeasurementTable::empty()),
+        ("no record of the CPU", without_cpu),
+        ("a record of another driver", other_driver),
+        ("a faster accelerator", table_with_webgpu_query(1_999)),
+    ] {
+        assert_eq!(
+            decide_explicit_webgpu(&settings, &table, ComponentWorkloads::QueryAndIndexing),
+            both,
+            "{label}"
+        );
+    }
+    let opted_out = ProviderSettings {
+        measure_on_first_use: false,
+        ..settings
+    };
+    assert_eq!(
+        decide_explicit_webgpu(
+            &opted_out,
+            &mixed_webgpu_table(),
+            ComponentWorkloads::QueryAndIndexing
+        ),
+        both,
+        "measuring is off"
     );
 }
 

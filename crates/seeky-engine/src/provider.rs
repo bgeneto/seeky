@@ -361,10 +361,19 @@ pub(crate) fn session_decision(
     if let ProviderPolicy::Explicit(kind) = requested {
         // Explicit policies are honoured for every workload; only availability
         // and the power policy can stop them, and `seeky-infer` reports the
-        // CPU fallback for those (SPEC-0012-R8).
+        // CPU fallback for those (SPEC-0012-R8). The exception is a search that
+        // the CPU answers at least as fast (R69).
+        let searches_on_cpu = workloads == ComponentWorkloads::QueryAndIndexing
+            && settings.measure_on_first_use
+            && cpu_searches_as_fast(runtime, kind, model_revision, variant_id);
+        let (policy, indexing_policy) = if searches_on_cpu {
+            (ProviderKind::Cpu, Some(ProviderPolicy::Explicit(kind)))
+        } else {
+            (kind, None)
+        };
         return SessionDecision {
-            policy: ProviderPolicy::Explicit(kind),
-            indexing_policy: None,
+            policy: ProviderPolicy::Explicit(policy),
+            indexing_policy,
             selections: Vec::new(),
             refusals: Vec::new(),
         };
@@ -442,6 +451,38 @@ pub(crate) fn session_decision(
         selections,
         refusals,
     }
+}
+
+/// Whether valid records of both show that `kind` does not answer a query
+/// faster than the CPU (SPEC-0012-R69).
+fn cpu_searches_as_fast(
+    runtime: &ProviderRuntime<'_>,
+    kind: ProviderKind,
+    model_revision: &str,
+    variant_id: &str,
+) -> bool {
+    if kind == ProviderKind::Cpu {
+        return false;
+    }
+    let query = |provider: ProviderId, driver_version: Option<&str>| {
+        runtime.measurements.record_for_driver(
+            provider,
+            model_revision,
+            variant_id,
+            Workload::Query,
+            driver_version,
+        )
+    };
+    let Some(cpu) = query(ProviderId::cpu(), None) else {
+        return false;
+    };
+    runtime
+        .availability
+        .iter()
+        .filter(|provider| provider.id.kind == kind)
+        .find_map(|provider| query(provider.id, provider.driver_version.as_deref()))
+        .and_then(|accelerator| accelerator.metric.improvement_over(&cpu.metric))
+        .is_some_and(|improvement| improvement <= 0.0)
 }
 
 fn select_for(

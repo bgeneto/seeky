@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.1, the query session of an explicit accelerator (R69).
+- **Next:** S3.1, the comparison as a pure state machine.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-infer -p seeky-engine`
 - **Notes for the next agent:** `plan/2026-12-23-event-driven-lanes` (ADR-0102) also
@@ -176,7 +176,7 @@ the settings, where the speed test also tries the card again.
 
 ### Wave 2 — Searches
 
-- [ ] S2.1 The query session of an explicit accelerator follows the records (R69)
+- [x] S2.1 The query session of an explicit accelerator follows the records (R69)
 
 **Acceptance:** with records like those above, an explicit WebGPU gives `Query` CPU and
 `Indexing` WebGPU; without records, or with a faster card, both stay on WebGPU.
@@ -286,3 +286,4 @@ None.
 
 - 2026-12-24 — llm:claude-opus-5-6 — plan written after the maintainer approved its content.
 - 2026-12-24 — llm:claude-opus-5-6 — S1.1: two review passes; plan, ADR-0103, and specs accepted.
+- 2026-12-24 — llm:claude-opus-5-6 — S2.1: searches of an explicit accelerator follow the records (R69).
