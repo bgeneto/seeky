@@ -338,6 +338,16 @@ describe("one typed IPC module (SPEC-0014 R53)", () => {
     );
   });
 
+  // SPEC-0014-R130
+  test("index_status_keeps_the_stand_in", async () => {
+    const fake = fakeDesktopTransport();
+    const api = createDesktopApi(fake.transport);
+    const status = { governor: { mode: "default" } };
+    const view = { status, coverage: [], cpu_stand_in: "slower" };
+    fake.setReply("get_index_status", view);
+    assert.deepEqual(await api.getIndexStatus(), view);
+  });
+
   test("injected_client_routes_indexing_commands_and_events", async () => {
     const fake = fakeDesktopTransport();
     const api = createDesktopApi(fake.transport);
@@ -346,7 +356,11 @@ describe("one typed IPC module (SPEC-0014 R53)", () => {
     fake.setReply("set_index_mode", status.governor);
     fake.setReply("reindex", status);
 
-    assert.deepEqual(await api.getIndexStatus(), { status, coverage: [] });
+    assert.deepEqual(await api.getIndexStatus(), {
+      status,
+      coverage: [],
+      cpu_stand_in: null,
+    });
     assert.deepEqual(await api.setIndexMode("paused"), status.governor);
     assert.deepEqual(await api.reindex("all"), status);
     assert.deepEqual(fake.invocations, [

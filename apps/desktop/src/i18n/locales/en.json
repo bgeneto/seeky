@@ -476,6 +476,10 @@
     "one": "Embedding · {pending} file left",
     "other": "Embedding · {pending} files left"
   },
+  "status.cpuInstead": "Using the CPU · restart Seeky to go back to the GPU",
+  "status.cpuInstead.failed": "The GPU stopped working, so Seeky uses the CPU until you restart it. The speed test in Settings also tries the GPU again.",
+  "status.cpuInstead.slower": "The GPU was slower than the CPU, so Seeky uses the CPU until you restart it. The speed test in Settings also tries the GPU again. If the CPU is always faster here, choose Auto or CPU in Settings.",
+  "status.cpuInstead.lowMemory": "Other programs use almost all of the GPU's memory, so Seeky uses the CPU. It looks again when it next loads the model, and the speed test in Settings also tries the GPU again.",
   "status.watching": "Watching",
   "status.openFolders": "Open Local Files",
   "status.indexIssue": "Indexing needs attention",

@@ -2175,6 +2175,29 @@ body.resizing {
   white-space: nowrap;
 }
 
+.status-cpu {
+  min-width: 0;
+  min-height: 26px;
+  margin-left: auto;
+  padding: 0 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-cpu:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.status-cpu + .status-help {
+  margin-left: 0;
+}
+
 .status-help {
   margin-left: auto;
   min-height: 26px;

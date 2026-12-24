@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S5.2, the field of `get_index_status` and the notice in the status bar.
+- **Next:** S6.1, the runs on the integrated Intel card.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-infer -p seeky-engine`
 - **Notes for the next agent:** ADR-0102 (idle lanes sleep) is merged. A new idle task
@@ -216,7 +216,7 @@ the rebuild of the indexing session; with room again, the next load uses it.
 ### Wave 5 — The notice
 
 - [x] S5.1 `Engine::cpu_stand_in` (R70)
-- [ ] S5.2 The field of `get_index_status`, and the status bar in en and pt
+- [x] S5.2 The field of `get_index_status`, and the status bar in en and pt
 - [x] S5.3 Diagnostics do not hold the lock of the model while a batch runs, which would
   block a search on a slow card
 
@@ -226,7 +226,8 @@ speed test that brings the card back.
 `diagnostics_leave_the_model_to_a_search`; unit
 `a_second_low_memory_load_is_still_known`, `a_failed_load_is_no_stand_in`; shell
 `index_status_view_carries_the_stand_in`; UI `cpu_notice_names_the_reason`,
-`no_cpu_notice_without_a_stand_in`, `cpu_notice_ignores_an_unknown_reason`.
+`no_cpu_notice_without_a_stand_in`, `cpu_notice_ignores_an_unknown_reason`,
+`index_status_keeps_the_stand_in`.
 
 ### Wave 6 — Evidence
 
@@ -308,3 +309,4 @@ None.
 - 2026-12-24 — llm:claude-opus-5-6 — S4.1 to S4.3: a full card is not loaded, and the next load looks again. One commit: the reading has no use without the check.
 - 2026-12-24 — llm:claude-opus-5-6 — S5.1: `Engine::cpu_stand_in` names why the CPU is used.
 - 2026-12-24 — llm:claude-opus-5-6 — S5.3: the diagnostics read the providers without the lock of the model.
+- 2026-12-24 — llm:claude-opus-5-6 — S5.2: the notice in the status bar, seen in a browser with sample data in both themes and languages.

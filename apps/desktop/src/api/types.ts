@@ -465,10 +465,14 @@ export type RootCoverage = {
   counting?: boolean;
 };
 
+/** Why the CPU replaces an accelerator until a restart (SPEC-0012-R70). */
+export type CpuStandIn = "failed" | "slower" | "low_memory";
+
 /** The `get_index_status` payload (SPEC-0014 §4.8.1). */
 export type IndexStatusView = {
   status: IndexStatus;
   coverage: RootCoverage[];
+  cpu_stand_in?: CpuStandIn | null;
 };
 
 /** One `IndexerEvent` (SPEC-0007 §4.4), unversioned and externally tagged. */
