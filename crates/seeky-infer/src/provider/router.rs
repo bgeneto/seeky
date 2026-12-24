@@ -18,13 +18,13 @@ type FallbackHook = Box<dyn Fn() + Send + Sync>;
 /// Runs on the accelerator until it fails, then on CPU for the rest of the
 /// process.
 pub(crate) struct ResilientRunner {
-    primary: Box<dyn SessionRunner>,
+    /// `None` once it failed: a dead session holds memory of its device.
+    primary: Option<Box<dyn SessionRunner>>,
     fallback_factory: FallbackFactory,
     fallback: Option<Box<dyn SessionRunner>>,
     on_fallback: FallbackHook,
     armed: Arc<AtomicBool>,
     accelerator_allowed: bool,
-    failed: bool,
 }
 
 impl ResilientRunner {
@@ -37,48 +37,63 @@ impl ResilientRunner {
         armed: Arc<AtomicBool>,
     ) -> Self {
         Self {
-            primary,
+            primary: Some(primary),
             fallback_factory,
             fallback: None,
             on_fallback,
             armed,
             accelerator_allowed: true,
-            failed: false,
+        }
+    }
+
+    /// A runner for an accelerator that failed before: the CPU serves.
+    pub(crate) fn on_cpu(
+        fallback_factory: FallbackFactory,
+        on_fallback: FallbackHook,
+        armed: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            primary: None,
+            fallback_factory,
+            fallback: None,
+            on_fallback,
+            armed,
+            accelerator_allowed: true,
         }
     }
 }
 
 impl SessionRunner for ResilientRunner {
     fn run(&mut self, inputs: &[NamedTensor], outputs: &[TensorSpec]) -> Result<Vec<NamedTensor>> {
-        if self.serving_cpu_fallback() {
-            if self.fallback.is_none() {
-                self.fallback = Some((self.fallback_factory)()?);
+        if self.accelerator_allowed
+            && let Some(primary) = self.primary.as_mut()
+        {
+            // Borrowed inputs: an accelerator call copies no tensor to reach
+            // the session, and the rare CPU fallback re-reads the same buffers
+            // (S4.2). Load-time failures must reach the caller so parity and
+            // fallback can classify them (R6, §5.9).
+            let result = primary.run(inputs, outputs);
+            if result.is_ok() || !self.armed.load(Ordering::SeqCst) {
+                return result;
             }
-            if let Some(fallback) = self.fallback.as_mut() {
-                return fallback.run(inputs, outputs);
-            }
+            // Emit before the retry so the event is reported even if the CPU
+            // runner also fails; the registry dedupes per tuple.
+            (self.on_fallback)();
+            self.primary = None;
         }
-        if !self.armed.load(Ordering::SeqCst) {
-            // Load-time failures must reach the caller so parity/fallback can
-            // classify them (R6, §5.9).
-            return self.primary.run(inputs, outputs);
-        }
-        // Borrowed inputs: an accelerator call copies no tensor to reach the
-        // session, and the rare CPU fallback re-reads the same buffers (S4.2).
-        match self.primary.run(inputs, outputs) {
-            Ok(rows) => Ok(rows),
-            Err(_accelerator_failure) => {
-                // Emit before the retry so the event is reported even if the
-                // CPU runner also fails; the registry dedupes per tuple.
-                (self.on_fallback)();
-                self.failed = true;
-                self.run(inputs, outputs)
-            }
-        }
+        let mut fallback = match self.fallback.take() {
+            Some(fallback) => fallback,
+            None => (self.fallback_factory)()?,
+        };
+        let result = fallback.run(inputs, outputs);
+        self.fallback = Some(fallback);
+        result
     }
 
     fn reconfigure(&mut self, limits: SessionLimits) -> Result<()> {
-        self.primary.reconfigure(limits)?;
+        if let Some(primary) = self.primary.as_mut() {
+            primary.reconfigure(limits)?;
+        }
         if let Some(fallback) = self.fallback.as_mut() {
             fallback.reconfigure(limits)?;
         }
@@ -87,17 +102,19 @@ impl SessionRunner for ResilientRunner {
 
     fn set_accelerator_allowed(&mut self, allowed: bool) {
         self.accelerator_allowed = allowed;
-        if allowed && !self.failed {
+        if allowed && self.primary.is_some() {
             self.fallback = None;
         }
     }
 
     fn serving_cpu_fallback(&self) -> bool {
-        self.failed || !self.accelerator_allowed
+        self.primary.is_none() || !self.accelerator_allowed
     }
 
     fn set_shrink_arena(&mut self, shrink: bool) {
-        self.primary.set_shrink_arena(shrink);
+        if let Some(primary) = self.primary.as_mut() {
+            primary.set_shrink_arena(shrink);
+        }
         if let Some(fallback) = self.fallback.as_mut() {
             fallback.set_shrink_arena(shrink);
         }
