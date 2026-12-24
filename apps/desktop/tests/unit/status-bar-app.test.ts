@@ -142,7 +142,7 @@ describe("status bar wiring (SPEC-0014-R101)", () => {
       fake.emit("index-event", { backlog_drained: { lane: "semantic" } });
     });
     await settle();
-    assert.equal(statusText(), "Embedding · 99.9% (9 files left)");
+    assert.equal(statusText(), "Semantic indexing · 99.9% (9 files left)");
     assert.doesNotMatch(statusText(), /100/);
   });
 

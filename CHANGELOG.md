@@ -27,6 +27,7 @@ lines, the oldest released versions move to
 
 - When another program fills the GPU or keeps it busy, Seeky no longer stays on it: with less than 1.5 GB free it loads its model on the CPU, and when the CPU indexes clearly faster it takes over until the next start or speed test ([ADR-0103](docs/adr/0103-the-cpu-takes-over-from-a-busy-card.md)).
 - With the backend set to WebGPU, searches run their text model on the CPU when the speed test measured it to be at least as fast there. Indexing stays on the GPU, and the message after you choose WebGPU says where each of them runs.
+- The status bar says **Semantic indexing** in place of **Embedding**: copied files pass through it too, and they reuse the embeddings that exist.
 - When a whole drive is added, the `Temp` or `tmp` folder directly on it is no longer indexed. This also holds for existing installs: its files leave the index at the next start. To keep them, add that folder on its own.
 - An idle Seeky wakes the processor far less often, which saves battery: the indexing
   queues sleep until there is work or until a timed task is due, instead of looking 20
