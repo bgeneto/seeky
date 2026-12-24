@@ -34,6 +34,7 @@ import {
   type FakeTransportOptions,
 } from "./desktop-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
+import { openSettingsPage } from "../support/settings.ts";
 
 const WEBGPU_PACK = {
   id: "ep/webgpu/0.6.0-windows-x64",
@@ -126,15 +127,17 @@ describe("WebGPU pack row (SPEC-0014 R80)", () => {
     const { view } = await mountSettings("en", {
       capabilities: withPacks([]),
     });
+    await openSettingsPage("packs");
     assert.equal(
       screen.queryByText(en["settings.packs.webgpu.title"]),
       null,
       "no pack row without an offered pack",
     );
-    assert.equal(screen.queryByText(en["settings.packs.title"]), null);
+    assert.equal(document.querySelectorAll(".pack-row").length, 0);
     view.unmount();
 
     await mountSettings("en", { capabilities: withPacks([WEBGPU_PACK]) });
+    await openSettingsPage("packs");
     assert.ok(screen.getByText(en["settings.packs.webgpu.title"]));
     assert.ok(screen.getByText(en["settings.packs.webgpu.action.install"]));
   });
@@ -153,6 +156,7 @@ describe("WebGPU pack row (SPEC-0014 R80)", () => {
     );
 
     await mountSettings("en", { capabilities: withPacks([WEBGPU_PACK]) });
+    await openSettingsPage("packs");
     const row = packRow();
     assert.ok(within(row).getByText("MIT"), "the SPDX licence is shown");
     assert.ok(
@@ -180,6 +184,7 @@ describe("WebGPU pack row (SPEC-0014 R80)", () => {
   // R80: there is no vendor terms checkbox and no acceptance step for the pack.
   test("webgpu_pack_row_has_no_vendor_terms_gate", async () => {
     await mountSettings("en", { capabilities: withPacks([WEBGPU_PACK]) });
+    await openSettingsPage("packs");
     const row = packRow();
     assert.equal(row.querySelectorAll('input[type="checkbox"]').length, 0);
     assert.equal(row.querySelectorAll("input").length, 0);
@@ -214,6 +219,7 @@ describe("provider override (SPEC-0014 R82)", () => {
       status: settingsStatus({ available_backends: ["cpu", "webgpu"] }),
       capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
     });
+    await openSettingsPage("performance");
     fake.failNext("benchmark_providers", "model_unavailable");
     await userEvent
       .setup()
@@ -231,6 +237,7 @@ describe("provider override (SPEC-0014 R82)", () => {
       status: settingsStatus({ available_backends: ["cpu", "webgpu"] }),
       capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
     });
+    await openSettingsPage("performance", "pt");
     fake.setReply("benchmark_providers", {
       winner: "web_gpu",
       weighted_speedup: 1.5,
@@ -299,6 +306,7 @@ describe("provider override (SPEC-0014 R82)", () => {
       status: settingsStatus({ available_backends: ["cpu", "webgpu"] }),
       capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
     });
+    await openSettingsPage("performance");
     fake.setReply("benchmark_providers", {
       winner: "cpu",
       weighted_speedup: 0,
@@ -333,6 +341,7 @@ describe("provider override (SPEC-0014 R82)", () => {
     );
 
     await mountSettings("en", { capabilities: withPacks([]) });
+    await openSettingsPage("performance");
     const disabled = screen.getByRole("button", {
       name: new RegExp(en["settings.backend.webgpu.label"]),
     });
@@ -349,6 +358,7 @@ describe("provider override (SPEC-0014 R82)", () => {
       status: settingsStatus({ available_backends: ["cpu", "webgpu"] }),
       capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
     });
+    await openSettingsPage("performance");
     assert.equal(selectedPolicy("webgpu"), "webgpu");
     const button = screen.getByRole("button", {
       name: new RegExp(en["settings.backend.webgpu.label"]),
@@ -591,6 +601,7 @@ describe("WebGPU pack install, progress, and removal (SPEC-0014 R81)", () => {
     const { fake } = await mountSettings("en", {
       capabilities: withPacks([WEBGPU_PACK]),
     });
+    await openSettingsPage("packs");
     fake.setReply("install_webgpu_pack", installPending);
 
     await userEvent.setup().click(
@@ -646,6 +657,7 @@ describe("WebGPU pack install, progress, and removal (SPEC-0014 R81)", () => {
     const { fake, statusRefreshes } = await mountSettings("en", {
       capabilities: withPacks([WEBGPU_PACK]),
     });
+    await openSettingsPage("packs");
     fake.setReply(
       "get_capabilities",
       withPacks([{ ...WEBGPU_PACK, installed: true }]),
@@ -681,6 +693,7 @@ describe("WebGPU pack install, progress, and removal (SPEC-0014 R81)", () => {
     const { fake } = await mountSettings("en", {
       capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
     });
+    await openSettingsPage("packs");
     fake.setReply("get_capabilities", withPacks([WEBGPU_PACK]));
 
     await userEvent.setup().click(
@@ -715,6 +728,7 @@ describe("Background indexing GPU switch (SPEC-0014 R83)", () => {
     const { view } = await mountSettings("en", {
       capabilities: withPacks([WEBGPU_PACK]),
     });
+    await openSettingsPage("performance");
     assert.equal(
       screen.queryByRole("switch", {
         name: en["settings.packs.webgpu.backgroundIndexing.label"],
@@ -727,6 +741,7 @@ describe("Background indexing GPU switch (SPEC-0014 R83)", () => {
     await mountSettings("en", {
       capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
     });
+    await openSettingsPage("performance");
     const sw = screen.getByRole("switch", {
       name: en["settings.packs.webgpu.backgroundIndexing.label"],
     });
@@ -744,6 +759,7 @@ describe("Background indexing GPU switch (SPEC-0014 R83)", () => {
       capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
       useGpuForBackgroundIndexing: true,
     });
+    await openSettingsPage("performance");
     assert.ok(
       screen.getByText(en["settings.packs.webgpu.backgroundIndexing.hint"]),
       "explains AC power only unless Full speed is active",
@@ -760,6 +776,43 @@ describe("Background indexing GPU switch (SPEC-0014 R83)", () => {
     assert.equal(calls.length, 1);
     assert.deepEqual(calls[0]?.args, { enabled: false });
     assert.equal(sw.getAttribute("aria-checked"), "false");
+  });
+
+  // SPEC-0014-R126: a refused save is not silent.
+  test("background_indexing_gpu_switch_shows_an_error_when_it_is_not_saved", async () => {
+    for (const [locale, catalog] of [
+      ["en", en],
+      ["pt", pt],
+    ] as const) {
+      const { fake, view } = await mountSettings(locale, {
+        capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
+      });
+      await openSettingsPage("performance", locale);
+      fake.failNext("set_use_gpu_for_background_indexing", new Error("engine"));
+      const sw = screen.getByRole("switch", {
+        name: catalog["settings.packs.webgpu.backgroundIndexing.label"],
+      });
+      await userEvent.setup().click(sw);
+      await settle();
+      assert.equal(sw.getAttribute("aria-checked"), "true");
+      assert.equal(
+        screen.getByRole("alert").textContent,
+        catalog["errors.settings.backgroundGpu"],
+      );
+
+      // Without the pack there is no switch, so there is no error about it.
+      fake.setReply("get_capabilities", withPacks([WEBGPU_PACK]));
+      await openSettingsPage("packs", locale);
+      await userEvent.setup().click(
+        screen.getByRole("button", {
+          name: catalog["settings.packs.webgpu.action.remove"],
+        }),
+      );
+      await settle();
+      await openSettingsPage("performance", locale);
+      assert.equal(screen.queryAllByRole("alert").length, 0);
+      view.unmount();
+    }
   });
 });
 

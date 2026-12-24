@@ -54,6 +54,8 @@ export type SettingsState = {
   capabilities: ProvisionCapabilities | null;
   /** Optional packs from the same read. `null` until it returns (R46). */
   packs: OptionalPack[] | null;
+  /** Why `packs` could not be read. */
+  packsError: MessageKey | null;
   /** The schema-2 snapshot, read only when the disclosure opens (R42). */
   snapshot: ConfigSnapshotView | null;
   snapshotLoading: boolean;
@@ -221,6 +223,7 @@ export function initialSettingsState(): SettingsState {
     diagnosticsUnsupported: false,
     capabilities: null,
     packs: null,
+    packsError: null,
     snapshot: null,
     snapshotLoading: false,
     snapshotError: null,
@@ -352,10 +355,12 @@ export function createSettingsController(
           ...state,
           capabilities: projection.capabilities,
           packs: projection.packs,
+          packsError: null,
         });
       }
     } catch {
       // A failed read invents no pack (R46).
+      if (!stopped) publish({ ...state, packsError: "errors.settings.packs" });
     }
   }
 
@@ -1014,7 +1019,7 @@ export function createSettingsController(
         useGpuForBackgroundIndexing,
         useGpuForBackgroundIndexingError: null,
       }),
-      { useGpuForBackgroundIndexingError: "errors.settings.pack" },
+      { useGpuForBackgroundIndexingError: "errors.settings.backgroundGpu" },
     );
     if (saved) await refreshRouting();
   }

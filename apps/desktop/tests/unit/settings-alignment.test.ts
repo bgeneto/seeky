@@ -19,6 +19,7 @@ import {
   fakeDesktopTransport,
 } from "./desktop-fixtures.ts";
 import { renderLocalized, resetDom } from "../support/render.tsx";
+import { openSettingsPage, PAGES } from "../support/settings.ts";
 
 const css = readFileSync(new URL("../../src/App.css", import.meta.url), "utf8");
 
@@ -93,6 +94,7 @@ async function mountPerformance() {
     }),
   );
   await settle();
+  await openSettingsPage("performance");
   await userEvent
     .setup()
     .click(
@@ -122,16 +124,18 @@ describe("Settings alignment", () => {
     assert.match(card, /justify-content:\s*flex-start/);
   });
 
-  test("performance_section_uses_only_classes_with_a_style", async () => {
+  test("settings_pages_use_only_classes_with_a_style", async () => {
     await mountPerformance();
-    const section = screen
-      .getByRole("heading", { name: en["settings.navigation.performance"] })
-      .closest("section");
-    assert.ok(section);
     const unstyled = new Set<string>();
-    for (const element of section.querySelectorAll("[class]")) {
-      for (const name of element.classList) {
-        if (!new RegExp(`\\.${name}(?![\\w-])`).test(css)) unstyled.add(name);
+    for (const page of PAGES) {
+      await openSettingsPage(page);
+      for (const element of document.querySelectorAll(
+        ".settings-preference-group [class]",
+      )) {
+        for (const name of element.classList) {
+          if (!new RegExp(`\\.${name}(?![\\w-])`).test(css))
+            unstyled.add(`${page}: ${name}`);
+        }
       }
     }
     assert.deepEqual([...unstyled], []);
@@ -164,6 +168,7 @@ describe("Settings alignment", () => {
 
   test("pack_action_sits_beside_the_pack_details", async () => {
     await mountPerformance();
+    await openSettingsPage("packs");
     const action = screen.getByRole("button", {
       name: en["settings.packs.rerank.action.remove"],
     });

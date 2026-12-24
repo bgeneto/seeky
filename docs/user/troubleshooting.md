@@ -24,7 +24,8 @@ and must wait. Do not delete `seeky.db` while Seeky is running.
 ## Semantic search is unavailable or results say "BM25 only"
 
 **Symptom.** Results show the `BM25 only` label, no result ever carries the
-`semantic` tag, or **Settings** shows no loaded engine.
+`semantic` tag, or **Settings › Diagnostics › Engine and paths** shows no
+loaded engine.
 
 **Cause.** The embedding model and ONNX Runtime are not configured or did not
 load. In the current build they are read from the explicit paths documented in
@@ -37,8 +38,8 @@ provisioning screen yet. Possible reasons:
 
 **What to do.**
 
-1. Open **Settings** and read **Active engine** and **Model paths**. A `-` or
-   "not found" entry identifies the missing piece.
+1. Open **Settings › Diagnostics › Engine and paths** and read **Active engine**
+   and **Model paths**. A `-` or "not found" entry identifies the missing piece.
 2. Filename and word search keep working; the semantic stage is an addition, not
    a replacement.
 3. In a development build, point Seeky at the assets with the paths and
@@ -62,8 +63,8 @@ cannot be read by content.
 
 **What to do.**
 
-1. Confirm PDFium is found: **Settings → Model paths → PDFium** should show a
-   path, not `-`.
+1. Confirm PDFium is found: **PDFium** in **Settings › Diagnostics › Engine and
+   paths** should show a path, not `-`.
 2. The target installer ships PDFium as a Tier-0 dependency, because lexical
    search on PDFs must work before any model download
    ([ADR-0018](../adr/0018-lexical-first-availability.md)). In the current build,
@@ -110,7 +111,7 @@ more on a CPU, especially for a large folder.
 ## Some files were skipped
 
 The **Index health** panel reports skipped and error counts. The per-reason
-breakdown is in **Settings › Advanced diagnostics**. Common reasons:
+breakdown is in **Settings › Diagnostics › Index**. Common reasons:
 
 | Reason | What to do |
 |---|---|
@@ -127,12 +128,12 @@ does not silently delete a working entry.
 ## A file is missing from the index
 
 Look at **Ignored subfolders** of its folder on **Local Files** and at **Ignore by
-name** in **Settings**. `Temp` or `tmp` directly on a drive is also left out when
+name** in **Settings › Indexing**. `Temp` or `tmp` directly on a drive is also left out when
 the whole drive is the added folder.
 
 If Seeky says that one of these lists can't be read, it keeps what is indexed and
 adds nothing new where the list applies. Choose **Start a new list**, or save the
-list in **Settings** again.
+list in **Settings › Indexing** again.
 
 ## A folder is added but not watched
 

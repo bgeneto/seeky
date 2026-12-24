@@ -1,6 +1,6 @@
 // "Ignore by name" in Settings (SPEC-0014 R129, ADR-0101): one pattern per line
 // for all folders, saved by an explicit action.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useI18n } from "../i18n/I18nProvider";
 import type { MessageKey } from "../i18n/messages.ts";
 import { PATTERNS_SCOPE, type ExclusionsController } from "./controller.ts";
@@ -21,8 +21,6 @@ export function PatternExclusions({
 }) {
   const { t } = useI18n().i18n;
   const state = useExclusionsState(controller);
-  // What the user typed; null shows the saved list.
-  const [draft, setDraft] = useState<string | null>(null);
   const save = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -33,15 +31,10 @@ export function PatternExclusions({
   const loaded = state.exclusions;
   const unreadable = loaded?.patterns_unreadable ?? false;
   const saved = loaded?.patterns.join("\n") ?? "";
-  const text = draft ?? saved;
+  const text = state.patternsDraft ?? saved;
   const changed = unreadable || text !== saved;
   const outcome =
     state.outcome?.scope === PATTERNS_SCOPE ? state.outcome : null;
-
-  // Once saved, the field shows the list as the engine keeps it.
-  useEffect(() => {
-    if (outcome?.saved) setDraft(null);
-  }, [outcome]);
 
   return (
     <div className="exclusion-patterns">
@@ -78,7 +71,7 @@ export function PatternExclusions({
         disabled={loaded === null}
         readOnly={state.busy}
         value={text}
-        onChange={(event) => setDraft(event.currentTarget.value)}
+        onChange={(event) => controller.editPatterns(event.currentTarget.value)}
       />
       <div className="exclusion-actions">
         <button

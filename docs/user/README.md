@@ -39,7 +39,7 @@ describing them as working features.
 ## Choosing a GPU
 
 When the installed WebGPU pack offers at least two selectable named adapters,
-**Settings > Preferences > Performance** shows **GPU device** on Windows and
+**Settings > Performance** shows **GPU device** on Windows and
 Linux. **Automatic** is the default. Selecting a device stores the choice and
 asks you to quit and reopen Seeky; the row shows the device currently in use.
 On Windows Seeky verifies the adapter's LUID; on Linux it verifies the Vulkan
