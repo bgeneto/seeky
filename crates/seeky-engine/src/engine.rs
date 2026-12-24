@@ -14,6 +14,7 @@ use crate::provider::{
 };
 use crate::session::{SearchSession, SessionError, SessionOutcome, SessionRegistry, SessionState};
 use crate::shutdown::{Deadline, close_store, join_within};
+use crate::text_model_use::TextModelUse;
 use crate::watcher::{
     RecoveryAction, Transition, WORKER_RESTART_BACKOFF, WatchErrorClass, WatchRecovery, backoff,
     classify,
@@ -373,6 +374,9 @@ struct Inner {
     /// mode change, backend/policy change, calibration discard) so an in-flight
     /// `ensure_engine` load never publishes a stale embedder into `engine`.
     engine_load_gen: AtomicU64,
+    /// When the text model leaves memory (SPEC-0007-R68); also hears from the
+    /// model runtime that an accelerator failed.
+    text_model_use: Arc<TextModelUse>,
     /// Single-flight guard for `benchmark_providers` so concurrent speed tests
     /// cannot race each other or overlap session rebuilds.
     benchmark_lock: Mutex<()>,
@@ -492,7 +496,7 @@ struct Inner {
     /// Cooldown timestamp after a failed lazy model load, shared with the
     /// semantic lane's `embedder_source` so provisioning or asset installation
     /// can clear it immediately instead of waiting for `MODEL_LOAD_RETRY`.
-    model_load_last_failure: Arc<Mutex<Option<Instant>>>,
+    model_load_last_failure: Mutex<Option<Instant>>,
     /// The OCR step the semantic lane runs, and the engine a capability
     /// transition installs into it (SPEC-0009-R14, R22).
     ocr: Arc<crate::indexing::OcrLane>,
@@ -1106,6 +1110,111 @@ fn rebuild_sessions_for_governor_mode(state: &Arc<Inner>) {
     }
 }
 
+/// Empty the slot of the text model, unless a search is under way: it may be
+/// about to use the model (ADR-0071). The model is dropped after the lock.
+/// Returns whether the slot is empty now.
+fn drop_text_model(state: &Inner) -> bool {
+    let model = match state.engine.lock() {
+        Ok(mut slot) if !state.scheduler.query_active() => slot.take(),
+        _ => return false,
+    };
+    drop(model);
+    true
+}
+
+/// After an accelerator failed, release every session on it, so that the memory
+/// of the lost device goes too. The models load again when needed, on CPU
+/// (SPEC-0012-R7). Waits for a search to end: the next job or idle tick calls
+/// again. Returns whether there was a loss to handle.
+fn release_lost_accelerator(state: &Inner) -> bool {
+    if state.scheduler.query_active() || !state.text_model_use.take_loss() {
+        return false;
+    }
+    // Only a model that can be loaded again goes: a test injects one that cannot.
+    if text_model_dir(state).is_ok() {
+        // A load under way may have opened sessions before the loss.
+        state.engine_load_gen.fetch_add(1, Ordering::SeqCst);
+        if !drop_text_model(state) {
+            state.text_model_use.lost();
+            return false;
+        }
+        // The next job loads the model at once, also after an earlier failure.
+        if let Ok(mut last) = state.model_load_last_failure.lock() {
+            *last = None;
+        }
+    }
+    tracing::warn!(
+        event = "provider.sessions_released",
+        "an accelerator failed; its sessions are released and the models use the CPU"
+    );
+    if state.ocr.active_identity().is_some() {
+        let _ = state.ocr.release_now();
+    }
+    release_idle_reranker(state);
+    true
+}
+
+/// The text model for an indexing job. It is loaded when the slot is empty (at
+/// open, after a backend or provider-policy change emptied it, or after an idle
+/// release), so indexing never depends on a search having loaded it first. A
+/// failed load is retried at most every `MODEL_LOAD_RETRY`.
+fn indexing_model(
+    state: &Inner,
+    load: impl FnOnce(&Inner) -> Result<()>,
+) -> Option<Arc<dyn TextEmbedder>> {
+    release_lost_accelerator(state);
+    let loaded = || state.engine.lock().ok().and_then(|slot| slot.clone());
+    let model = if let Some(model) = loaded() {
+        model
+    } else {
+        let last_failure = &state.model_load_last_failure;
+        if last_failure
+            .lock()
+            .ok()?
+            .is_some_and(|at| at.elapsed() < MODEL_LOAD_RETRY)
+        {
+            return None;
+        }
+        let result = load(state);
+        if let Ok(mut last) = last_failure.lock() {
+            *last = result.is_err().then(Instant::now);
+        }
+        result.ok()?;
+        loaded()?
+    };
+    // Also for a model that this job loaded: its memory has to go again.
+    state.text_model_use.indexed();
+    indexing_embedder_power(state, model.as_ref());
+    Some(model)
+}
+
+/// Release what indexing left in the text model once no job has needed it for
+/// a while, or at once after an accelerator failed (SPEC-0007-R68).
+fn release_indexing_memory(state: &Inner) -> bool {
+    if release_lost_accelerator(state) {
+        return true;
+    }
+    let now_ms = state.clock.read().map_or(0, |clock| clock.now_ms());
+    if !state.text_model_use.release_due(now_ms) {
+        return false;
+    }
+    let Some(model) = state.engine.lock().ok().and_then(|slot| slot.clone()) else {
+        state.text_model_use.fresh();
+        return false;
+    };
+    // The memory of an accelerator stays while the query session is on it.
+    if model.descriptor().provider != ProviderKind::Cpu && text_model_dir(state).is_ok() {
+        drop(model);
+        if !drop_text_model(state) {
+            return false;
+        }
+    } else {
+        model.release_indexing_session();
+    }
+    state.text_model_use.fresh();
+    true
+}
+
 /// A session configuration that carries the governor's indexing hint
 /// (SPEC-0012-R55: an `IndexingOnly` component's CPU session takes its thread
 /// count from it).
@@ -1256,7 +1365,7 @@ fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
             cache_dir: state.cache_dir.clone(),
             webgpu_library_path: webgpu_library,
         },
-        Arc::new(seeky_core::NoopEventSink),
+        Arc::clone(&state.text_model_use) as Arc<dyn seeky_core::InferEventSink>,
         state.startup_webgpu_adapter.as_deref(),
     )?);
     registry
@@ -1864,6 +1973,7 @@ fn ensure_engine(state: &Inner) -> Result<()> {
                 continue;
             }
             *slot = Some(embedder);
+            state.text_model_use.fresh();
         }
         crate::diagnostics::model_loaded(&descriptor);
         // The embedder is in its slot, so the end of a pending page check sees it
@@ -2962,42 +3072,14 @@ impl Engine {
             clock.clone(),
             start_paused,
         );
-        // The semantic lane loads the model itself when the slot is empty (at
-        // open, or after a backend or provider-policy change emptied it), so
-        // indexing never depends on a search having loaded it first. The
-        // engine state is bound below, once it exists; a failed load is
-        // retried at most every `MODEL_LOAD_RETRY`.
+        // The engine state is bound below, once it exists.
         let engine_state: Arc<std::sync::OnceLock<std::sync::Weak<Inner>>> =
             Arc::new(std::sync::OnceLock::new());
-        let model_load_last_failure: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
         let embedder_source: EmbedderSource = {
-            let slot = engine_slot.clone();
             let engine_state = engine_state.clone();
-            let last_failure = Arc::clone(&model_load_last_failure);
             Arc::new(move || {
                 let state = engine_state.get()?.upgrade()?;
-                if let Some(embedder) = slot.lock().ok().and_then(|slot| slot.clone()) {
-                    indexing_embedder_power(&state, embedder.as_ref());
-                    return Some(embedder);
-                }
-                {
-                    let last = last_failure.lock().ok()?;
-                    if last.is_some_and(|at| at.elapsed() < MODEL_LOAD_RETRY) {
-                        return None;
-                    }
-                }
-                if ensure_engine(&state).is_err() {
-                    if let Ok(mut last) = last_failure.lock() {
-                        *last = Some(Instant::now());
-                    }
-                    return None;
-                }
-                if let Ok(mut last) = last_failure.lock() {
-                    *last = None;
-                }
-                let embedder = slot.lock().ok().and_then(|slot| slot.clone())?;
-                indexing_embedder_power(&state, embedder.as_ref());
-                Some(embedder)
+                indexing_model(&state, ensure_engine)
             })
         };
         let metrics = Arc::new(crate::indexing::IndexMetrics::default());
@@ -3098,6 +3180,15 @@ impl Engine {
                             .is_some_and(|inner| release_reranker_if_idle(&inner))
                     })
                 })
+                .with_indexing_memory_releaser({
+                    let state = Arc::clone(&engine_state);
+                    Arc::new(move || {
+                        state
+                            .get()
+                            .and_then(std::sync::Weak::upgrade)
+                            .is_some_and(|inner| release_indexing_memory(&inner))
+                    })
+                })
                 .with_reranker_releaser({
                     let state = Arc::clone(&engine_state);
                     Arc::new(move || {
@@ -3151,6 +3242,7 @@ impl Engine {
             engine: engine_slot,
             engine_load: Mutex::new(()),
             engine_load_gen: AtomicU64::new(0),
+            text_model_use: Arc::default(),
             benchmark_lock: Mutex::new(()),
             calibration_epoch: AtomicU64::new(0),
             calibration_snapshot: Mutex::new(None),
@@ -3204,7 +3296,7 @@ impl Engine {
             analyzer_policy: RwLock::new(analyzer_policy),
             clock: RwLock::new(clock),
             extensions: Mutex::new(None),
-            model_load_last_failure,
+            model_load_last_failure: Mutex::new(None),
             ocr,
             ocr_enabled: AtomicBool::new(ocr_enabled),
             ocr_dir: RwLock::new(None),
@@ -4211,6 +4303,9 @@ impl Engine {
             .inner
             .scheduler
             .begin_benchmark(crate::indexing::BENCHMARK_QUIESCE_WAIT);
+        // The test is the user's retry of a provider that failed (SPEC-0012 §5.6).
+        release_lost_accelerator(&self.inner);
+        registry.retry_refused_providers();
         let measured = registry.benchmark_providers(
             &embedder_dir,
             reranker_dir.as_deref(),
@@ -8764,6 +8859,147 @@ mod tests {
         ) -> std::result::Result<(), seeky_core::InferError> {
             Ok(())
         }
+    }
+
+    /// An engine whose text model was loaded on `provider`, can be loaded again,
+    /// and was just used for indexing.
+    fn engine_after_indexing(
+        name: &str,
+        provider: ProviderKind,
+    ) -> (Engine, Arc<crate::indexing::FakeClock>, PathBuf) {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        let directory = scratch_dir(name);
+        let mut config = EngineConfig {
+            data_dir: directory.join("data"),
+            resource_dir: None,
+        }
+        .resolve()
+        .expect("config");
+        config.model_dir = Some(directory.join("model"));
+        let model = ProviderTaggedEmbedder::loaded_on(provider);
+        let engine =
+            Engine::open_resolved(config, Arc::new(NoopEvents), false, Some(model)).expect("open");
+        let clock = Arc::new(crate::indexing::FakeClock::new(1_000));
+        engine.set_clock_for_test(Arc::clone(&clock) as Arc<dyn Clock>);
+        engine.inner.text_model_use.indexed();
+        (engine, clock, directory)
+    }
+
+    /// Whether the text model is loaded after an idle tick. The semantic lane
+    /// ticks by itself too, so a release may be under way on its thread.
+    fn model_loaded(engine: &Engine) -> bool {
+        engine.idle_tick_for_test();
+        engine.inner.engine.lock().expect("slot").is_some()
+    }
+
+    fn model_goes(engine: &Engine) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while model_loaded(engine) {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
+    // SPEC-0007-R68: the memory of an accelerator goes only with the whole
+    // model, so an idle engine releases that; on CPU searches keep the model.
+    #[test]
+    fn an_idle_engine_gives_the_accelerator_back() {
+        for provider in [ProviderKind::WebGpu, ProviderKind::Cpu] {
+            let (engine, clock, directory) = engine_after_indexing("idle-model", provider);
+            assert!(model_loaded(&engine));
+            clock.set(1_000 + 119_999);
+            assert!(model_loaded(&engine), "it may be needed soon");
+            let search = engine.inner.scheduler.query_guard();
+            clock.set(1_000 + 120_000);
+            assert!(model_loaded(&engine), "a search may be about to use it");
+            if provider == ProviderKind::Cpu {
+                drop(search);
+                assert!(model_loaded(&engine));
+            } else {
+                assert!(!drop_text_model(&engine.inner));
+                drop(search);
+                assert!(model_goes(&engine));
+            }
+            engine.shutdown().expect("shutdown");
+            let _ = std::fs::remove_dir_all(directory);
+        }
+    }
+
+    // SPEC-0007-R68: one changed file after a release loads the model for its own
+    // job, and that memory goes again too.
+    #[test]
+    fn a_model_that_a_job_loaded_goes_again() {
+        let (engine, clock, directory) = engine_after_indexing("job-model", ProviderKind::WebGpu);
+        engine.inner.text_model_use.fresh();
+        assert!(drop_text_model(&engine.inner));
+        let model = indexing_model(&engine.inner, |state| {
+            *state.engine.lock().expect("slot") =
+                Some(ProviderTaggedEmbedder::loaded_on(ProviderKind::WebGpu));
+            state.text_model_use.fresh();
+            Ok(())
+        });
+        assert!(model.is_some());
+        drop(model);
+        assert!(model_loaded(&engine));
+        clock.set(1_000 + 120_000);
+        assert!(model_goes(&engine));
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    // SPEC-0007-R68: a load that failed a moment ago does not keep a job from the
+    // model that it needs in place of the one on the lost accelerator.
+    #[test]
+    fn a_job_loads_the_model_again_after_a_loss() {
+        let (engine, _clock, directory) = engine_after_indexing("job-loss", ProviderKind::WebGpu);
+        // Stops the lanes, whose idle tick would handle the loss too.
+        let state = Arc::clone(&engine.inner);
+        engine.shutdown().expect("shutdown");
+        *state.model_load_last_failure.lock().expect("time") = Some(Instant::now());
+        state.text_model_use.lost();
+        let model = indexing_model(&state, |state| {
+            *state.engine.lock().expect("slot") =
+                Some(ProviderTaggedEmbedder::loaded_on(ProviderKind::Cpu));
+            Ok(())
+        });
+        assert_eq!(
+            model.map(|model| model.descriptor().provider),
+            Some(ProviderKind::Cpu)
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    // SPEC-0007-R68, SPEC-0012-R7: a lost device keeps its memory while any
+    // session is on it, so the sessions go without waiting for the idle time.
+    #[test]
+    fn a_lost_accelerator_is_released_at_once() {
+        use seeky_core::InferEventSink as _;
+        let (engine, _clock, directory) = engine_after_indexing("lost-gpu", ProviderKind::WebGpu);
+        assert!(model_loaded(&engine));
+        let search = engine.inner.scheduler.query_guard();
+        engine
+            .inner
+            .text_model_use
+            .emit(seeky_core::InferEvent::ProviderFallback {
+                model_id: "model".into(),
+                revision: "1".into(),
+                component: "text".into(),
+                from: ProviderKind::WebGpu,
+                to: ProviderKind::Cpu,
+                reason: seeky_core::FallbackReason::RuntimeFailed,
+            });
+        assert!(model_loaded(&engine), "a search may be about to use it");
+        drop(search);
+        assert!(model_goes(&engine));
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     // SPEC-0012-R51: after the speed test the cached embedder (built before the

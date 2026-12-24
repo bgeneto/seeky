@@ -693,6 +693,11 @@ impl Scheduler {
         self.inner.control.query_guard()
     }
 
+    /// Whether a search is under way.
+    pub(crate) fn query_active(&self) -> bool {
+        self.inner.control.query_active()
+    }
+
     /// Publish the source-code setting (SPEC-0008-R6, ADR-0024).
     ///
     /// The ingest loop and the bulk walk read this on the next change, so

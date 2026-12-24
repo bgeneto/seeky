@@ -23,6 +23,7 @@ pub mod rerank;
 mod session;
 mod shutdown;
 mod store_checks;
+mod text_model_use;
 mod watcher;
 
 pub use analyzer::{ANALYZER_POLICY_ENV, resolve_policy};

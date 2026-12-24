@@ -116,6 +116,9 @@ pub struct FileLaneExecutor {
     /// Idle eviction hook: release the reranker once nothing has needed it for
     /// `RERANKER_IDLE_MS` (SPEC-0007-R59).
     evict_idle_reranker: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Idle hook: release what indexing left in the text model once no job has
+    /// needed it for `TEXT_MODEL_IDLE_MS` (SPEC-0007-R68).
+    release_indexing_memory: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// Stage 3 relief hook: drop an idle cached embedder slot when no query is
     /// active (ADR-0071).
     release_idle_embedder: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
@@ -157,6 +160,7 @@ impl FileLaneExecutor {
             loaded_embedder: None,
             release_reranker: None,
             evict_idle_reranker: None,
+            release_indexing_memory: None,
             release_idle_embedder: None,
             trim_memory: Arc::new(crate::extraction::trim_process_memory),
             ocr_revalidated: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -191,6 +195,17 @@ impl FileLaneExecutor {
         evict: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         self.evict_idle_reranker = Some(evict);
+        self
+    }
+
+    /// Attach the idle release of the text model's indexing memory
+    /// (SPEC-0007-R68).
+    #[must_use]
+    pub(crate) fn with_indexing_memory_releaser(
+        mut self,
+        release: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        self.release_indexing_memory = Some(release);
         self
     }
 
@@ -1524,11 +1539,14 @@ impl LaneExecutor for FileLaneExecutor {
         // A query in flight holds its own `Arc` to the model, so eviction would
         // not interrupt it; it would still make the next pair reload a model the
         // user is actively using, so the tick waits for the lane to be free
-        // (SPEC-0007-R59).
-        if !self.control.query_active()
-            && let Some(evict) = &self.evict_idle_reranker
-        {
-            released |= evict();
+        // (SPEC-0007-R59, R68).
+        if !self.control.query_active() {
+            if let Some(evict) = &self.evict_idle_reranker {
+                released |= evict();
+            }
+            if let Some(release) = &self.release_indexing_memory {
+                released |= release();
+            }
         }
         released
     }
