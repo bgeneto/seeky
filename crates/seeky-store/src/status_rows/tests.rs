@@ -622,8 +622,9 @@ impl World {
                    SELECT generation_id, root_id, SUM(files), SUM(passages), SUM(embedded),
                           SUM(complete)
                    FROM (
-                     SELECT generation_id, root_id, passages > 0 AS files, passages, embedded,
-                            complete FROM file_semantic
+                     SELECT generation_id, root_id, passages > 0 AS files,
+                            CASE WHEN complete THEN embedded ELSE passages END AS passages,
+                            embedded, complete FROM file_semantic
                      UNION ALL
                      SELECT generation_id, root_id, -files, -passages, -embedded, -complete
                      FROM root_semantic)
@@ -856,6 +857,29 @@ fn a_finished_job_completes_a_code_file() {
     assert_eq!(files_complete(&run(ops.clone())), 1);
     ops.push(Op::PruneJobs { root: 0 });
     assert_eq!(files_complete(&run(ops)), 0);
+}
+
+// SPEC-0013-R19, ADR-0075: what a finished source file leaves without a vector
+// is not owed, so its folder reaches 100 %; until the job is done it counts.
+#[test]
+fn a_folder_of_finished_code_is_fully_covered() {
+    let read = |world: &World| {
+        let root = root_coverage(&world.conn, &ChannelId::text())
+            .unwrap()
+            .into_iter()
+            .find(|root| root.passages_embedded > 0)
+            .unwrap();
+        (root.passages_embedded, root.passages_total, root.coverage)
+    };
+    let mut ops = code_file_with_a_job();
+    let (embedded, total, _) = read(&run(ops.clone()));
+    assert_eq!((embedded, total), (1, 3));
+    ops.push(embed(false, true));
+    assert_eq!(read(&run(ops.clone())), (1, 1, 1.0));
+    // A change of the file makes it owe its vectors again.
+    ops.push(Op::PruneJobs { root: 0 });
+    let (embedded, total, _) = read(&run(ops));
+    assert_eq!((embedded, total), (1, 3));
 }
 
 // SPEC-0006-R64: the totals lose the vectors of a collected generation.

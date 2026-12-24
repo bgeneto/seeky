@@ -1010,7 +1010,8 @@ pub struct ChannelCoverage {
     /// Per-reason breakdown of `files_skipped`.
     #[serde(default)]
     pub skipped_reasons: Vec<SkippedReasonCount>,
-    /// Passages in the generation's chunking.
+    /// Passages in the generation's chunking that have a vector or still owe
+    /// one: not those that a finished source file leaves out on purpose.
     pub passages_total: u64,
     /// Passages with a committed vector.
     pub passages_embedded: u64,

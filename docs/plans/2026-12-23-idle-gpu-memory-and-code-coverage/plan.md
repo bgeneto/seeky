@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.1.
+- **Next:** S1.2.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store -p seeky-infer -p seeky-engine`
 - **Notes for the next agent:** do not measure GPU memory on a GPU that another
@@ -68,7 +68,7 @@ failed batch of changes is made up for.
 
 ### Wave 1 — Corrections
 
-- [ ] S1.1 Coverage per folder leaves out what the lane leaves out
+- [x] S1.1 Coverage per folder leaves out what the lane leaves out
 - [ ] S1.2 A runtime failure keeps later loads off the provider
 - [ ] S1.3 The engine releases indexing memory when idle and after a lost accelerator
 - [ ] S1.4 A failed watch batch reconciles its folders
@@ -164,3 +164,5 @@ None.
 - 2026-12-23 — llm:claude-opus-5-6 — plan written, with the code drafted on the branch.
 - 2026-12-23 — llm:claude-opus-5-6 — accepted after two reviews; the findings are corrected in the drafted
   code.
+- 2026-12-23 — llm:claude-opus-5-6 — S1.1 done: `a_folder_of_finished_code_is_fully_covered`; five folders of a real index
+  read 100 % after the count.

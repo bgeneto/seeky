@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 /// Version of the rules that make a row. Raise it when a row would come out
 /// different for the same stored data, also when the list of source-code
 /// extensions changes: every store then counts its files again.
-pub(crate) const RULES_VERSION: &str = "1";
+pub(crate) const RULES_VERSION: &str = "2";
 
 /// `store_meta` key of the version that made the stored rows.
 pub(crate) const RULES_VERSION_KEY: &str = "status_rows_version";
@@ -283,6 +283,19 @@ struct Row {
     skip_reason: Option<String>,
 }
 
+impl Row {
+    /// The passages that have a vector or still owe one. A finished source file
+    /// owes none for what the lane left out (ADR-0075), so a folder of code
+    /// reaches 100 % (SPEC-0013-R19).
+    fn owed(&self) -> i64 {
+        if self.complete {
+            self.embedded
+        } else {
+            self.passages
+        }
+    }
+}
+
 /// The row that the stored data gives for a file with these counts.
 fn row_of(
     conn: &Connection,
@@ -387,8 +400,8 @@ fn recounted(
     row_of(conn, generation, facts, count_file(conn, generation, file)?)
 }
 
-/// Differences for `root_semantic`, by `(generation, root)`: files, passages,
-/// embedded, complete.
+/// Differences for `root_semantic`, by `(generation, root)`: files, passages
+/// that take a vector, embedded, complete.
 #[derive(Default)]
 struct Sums(BTreeMap<(i64, String), [i64; 4]>);
 
@@ -397,7 +410,7 @@ impl Sums {
         let sums = self.0.entry((generation, root.to_owned())).or_default();
         let values = [
             i64::from(row.passages > 0),
-            row.passages,
+            row.owed(),
             row.embedded,
             i64::from(row.complete),
         ];

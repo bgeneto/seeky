@@ -18,6 +18,10 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Fixed
+
+- Folders with source code reach 100 %. The parts of code that Seeky leaves out of semantic search on purpose no longer count as missing. Seeky counts the files once more after the update.
+
 ## 0.7.7 - 2026-12-23
 
 Published twice on December 23, 2026. This is the second build, with more fixes. If
