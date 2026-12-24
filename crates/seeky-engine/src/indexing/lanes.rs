@@ -119,6 +119,8 @@ pub struct FileLaneExecutor {
     /// Idle hook: release what indexing left in the text model once no job has
     /// needed it for `TEXT_MODEL_IDLE_MS` (SPEC-0007-R68).
     release_indexing_memory: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// When the engine's own idle releases are due, in milliseconds from now.
+    engine_releases_in_ms: Option<Arc<dyn Fn() -> Vec<i64> + Send + Sync>>,
     /// Stage 3 relief hook: drop an idle cached embedder slot when no query is
     /// active (ADR-0071).
     release_idle_embedder: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
@@ -161,6 +163,7 @@ impl FileLaneExecutor {
             release_reranker: None,
             evict_idle_reranker: None,
             release_indexing_memory: None,
+            engine_releases_in_ms: None,
             release_idle_embedder: None,
             trim_memory: Arc::new(crate::extraction::trim_process_memory),
             ocr_revalidated: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -206,6 +209,17 @@ impl FileLaneExecutor {
         release: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         self.release_indexing_memory = Some(release);
+        self
+    }
+
+    /// Attach the times of the releases of the two hooks above
+    /// (SPEC-0007-R72).
+    #[must_use]
+    pub(crate) fn with_engine_releases_in_ms(
+        mut self,
+        releases_in_ms: Arc<dyn Fn() -> Vec<i64> + Send + Sync>,
+    ) -> Self {
+        self.engine_releases_in_ms = Some(releases_in_ms);
         self
     }
 
@@ -1552,6 +1566,20 @@ impl LaneExecutor for FileLaneExecutor {
             }
         }
         released
+    }
+
+    fn idle_releases_in_ms(&self, lane: Lane) -> Vec<i64> {
+        if lane != Lane::Semantic {
+            return Vec::new();
+        }
+        let ocr = self.ocr.as_ref().map(|ocr| ocr.release_in_ms());
+        let engine = self
+            .engine_releases_in_ms
+            .as_ref()
+            .map(|releases_in_ms| releases_in_ms());
+        ocr.into_iter()
+            .chain(engine.into_iter().flatten())
+            .collect()
     }
 }
 

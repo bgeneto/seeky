@@ -22,13 +22,22 @@ pub fn process_affinity() -> Option<Vec<u32>> {
     imp::process_affinity()
 }
 
+/// Processor time this process used so far, in milliseconds.
+#[must_use]
+pub fn process_cpu_ms() -> Option<u64> {
+    imp::process_cpu_ms()
+}
+
 #[cfg(windows)]
 mod imp {
+    use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessAffinityMask, GetProcessTimes,
+    };
 
     #[allow(unsafe_code)]
     pub(super) fn current_rss_bytes() -> Option<u64> {
@@ -46,6 +55,30 @@ mod imp {
             }
             u64::try_from(counters.WorkingSetSize).ok()
         }
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn process_cpu_ms() -> Option<u64> {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: `GetCurrentProcess` returns an always-valid pseudo-handle; the
+        // four out-pointers refer to live, writable locals that are read only
+        // after the call reports success.
+        let ok = unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &raw mut created,
+                &raw mut exited,
+                &raw mut kernel,
+                &raw mut user,
+            )
+        };
+        let ticks =
+            |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+        (ok != 0).then(|| (ticks(kernel) + ticks(user)) / 10_000)
     }
 
     #[allow(unsafe_code)]
@@ -96,6 +129,16 @@ mod imp {
         super::kib_field(&status, "VmRSS:")
     }
 
+    pub(super) fn process_cpu_ms() -> Option<u64> {
+        // User and system time are fields 14 and 15, in ticks of 10 ms; the
+        // name in field 2 may hold spaces.
+        let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+        let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+        let user: u64 = fields.next()?.parse().ok()?;
+        let system: u64 = fields.next()?.parse().ok()?;
+        Some((user + system) * 10)
+    }
+
     pub(super) fn total_memory_bytes() -> Option<u64> {
         let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
         super::kib_field(&meminfo, "MemTotal:")
@@ -112,6 +155,10 @@ mod imp {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
+    pub(super) fn process_cpu_ms() -> Option<u64> {
+        None
+    }
+
     pub(super) fn current_rss_bytes() -> Option<u64> {
         None
     }

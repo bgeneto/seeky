@@ -48,9 +48,9 @@ pub struct SchedulerConfig {
     pub backoff_cap_ms: i64,
     /// `indexing.jobs.aging_ms`.
     pub aging_ms: i64,
-    /// Idle wait between durable-queue reads; a production cadence, never a test
-    /// synchronization point.
-    pub poll_ms: u64,
+    /// The longest an idle lane sleeps, by lane, when no wake-up and no deadline
+    /// comes first (SPEC-0007-R72). Never a test synchronization point.
+    pub longest_sleep_ms: [u64; 3],
     /// Ready rows fetched per claim, so aging can be applied.
     pub ready_window: usize,
     /// `indexing.shutdown_budget_ms`.
@@ -93,7 +93,7 @@ impl Default for SchedulerConfig {
             backoff_base_ms: 500,
             backoff_cap_ms: 60_000,
             aging_ms: 60_000,
-            poll_ms: 50,
+            longest_sleep_ms: [30_000; 3],
             ready_window: 64,
             shutdown_budget_ms: 2_000,
             reconcile: super::ReconcileConfig::default(),
@@ -378,6 +378,9 @@ struct Inner {
     memory: Arc<dyn crate::indexing::MemoryGauge>,
     intake: SyncSender<Intake>,
     intake_rx: Mutex<Option<Receiver<Intake>>>,
+    /// Store events for the disk-pressure thread; `None` ends it.
+    disk: std::sync::mpsc::Sender<Option<seeky_core::StorageEvent>>,
+    disk_rx: Mutex<Option<Receiver<Option<seeky_core::StorageEvent>>>>,
     trackers: Mutex<Vec<Arc<ScopeTracker>>>,
     /// In-flight jobs and their lanes, so the status reports each lane's own
     /// count (SPEC-0007-R14).
@@ -405,6 +408,8 @@ struct Inner {
     /// The idle full-text merge's cadence (ADR-0098).
     merge: Mutex<MergeState>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// How often each idle lane woke up, and why.
+    wakes: [super::WakeCounter; 3],
 }
 
 /// Coverage reads of the current thread, so a test can prove that a path does
@@ -476,6 +481,11 @@ impl Scheduler {
     ) -> Scheduler {
         let (intake, receiver) = std::sync::mpsc::sync_channel(INTAKE_CAPACITY);
         let image_ocr = Arc::new(AtomicBool::new(false));
+        let (disk, disk_rx) = std::sync::mpsc::channel();
+        let events_of_the_store = disk.clone();
+        store.subscribe_with(move |event| events_of_the_store.send(Some(event.clone())).is_ok());
+        let signal = control.signal();
+        store.on_commit(move |step| signal.commit(step));
         control.share_class_switches(Arc::clone(&code_indexing), Arc::clone(&image_ocr));
         let inner = Arc::new(Inner {
             store,
@@ -489,6 +499,8 @@ impl Scheduler {
             memory,
             intake,
             intake_rx: Mutex::new(Some(receiver)),
+            disk,
+            disk_rx: Mutex::new(Some(disk_rx)),
             trackers: Mutex::new(Vec::new()),
             in_flight: Mutex::new(std::collections::HashMap::new()),
             rates: Mutex::new(Default::default()),
@@ -503,6 +515,7 @@ impl Scheduler {
             stamp: Mutex::new(StampState::default()),
             merge: Mutex::new(MergeState::default()),
             threads: Mutex::new(Vec::new()),
+            wakes: Default::default(),
         });
         Scheduler { inner }
     }
@@ -540,9 +553,11 @@ impl Scheduler {
         // Disk pressure pauses both lanes and resumes them on a backoff
         // (SPEC-0007-R33): a paused pipeline never retries in a tight loop.
         let disk_inner = self.inner.clone();
-        if let Ok(handle) = std::thread::Builder::new()
-            .name("seeky-index-disk".to_string())
-            .spawn(move || disk_loop(&disk_inner))
+        let disk_events = self.inner.disk_rx.lock().ok().and_then(|mut rx| rx.take());
+        if let Some(disk_events) = disk_events
+            && let Ok(handle) = std::thread::Builder::new()
+                .name("seeky-index-disk".to_string())
+                .spawn(move || disk_loop(&disk_inner, &disk_events))
         {
             threads.push(handle);
         }
@@ -592,6 +607,11 @@ impl Scheduler {
     /// Wake every lane after rows were enqueued (SPEC-0009-R14).
     pub(crate) fn wake(&self) {
         self.inner.control.wake();
+    }
+
+    /// How often each lane woke up from an idle wait since the start.
+    pub(crate) fn lane_wakes(&self) -> [super::LaneWakes; 3] {
+        std::array::from_fn(|index| self.inner.wakes[index].read())
     }
 
     /// Re-enqueue the files whose OCR text can differ from the active engine's
@@ -930,6 +950,7 @@ impl Scheduler {
         let (tracker, receiver) = ScopeTracker::new(scope.clone());
         // A new scope revives the jobs it selects (SPEC-0007-R12).
         self.inner.control.uncancel_scope(&scope);
+        self.inner.control.wake();
         // Register before walking so a lane that finishes a job immediately
         // still finds the scope (the tracker's keys are added per batch).
         if let Ok(mut trackers) = self.inner.trackers.lock() {
@@ -1282,6 +1303,7 @@ impl Scheduler {
         let guard = self.inner.control.begin_benchmark_quiesce();
         let deadline = Instant::now() + timeout;
         loop {
+            let heard = self.inner.control.heard();
             if self
                 .inner
                 .in_flight
@@ -1294,7 +1316,9 @@ impl Scheduler {
             if Instant::now() >= deadline {
                 return (guard, true);
             }
-            self.inner.control.wait_for_work(Duration::from_millis(5));
+            self.inner
+                .control
+                .wait_past(heard, Duration::from_millis(5));
         }
     }
 
@@ -1303,6 +1327,7 @@ impl Scheduler {
         self.inner.control.stop();
         // A full queue wakes the ingest thread too, which then sees the stop.
         let _ = self.inner.intake.try_send(Intake::Stop);
+        let _ = self.inner.disk.send(None);
         self.inner.reconcile.cancel();
         self.inner.reconcile.drop_owed_run();
         let abandoned = u64::try_from(
@@ -1327,7 +1352,9 @@ impl Scheduler {
                     completed = false;
                     break;
                 }
-                self.inner.control.wait_for_work(Duration::from_millis(5));
+                self.inner
+                    .control
+                    .wait_past(self.inner.control.heard(), Duration::from_millis(5));
             }
             if thread.is_finished() {
                 let _ = thread.join();
@@ -2185,7 +2212,10 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
     let mut in_flight_commit: Option<InFlightCommit> = None;
     let mut fast_prefetch: (u64, std::collections::VecDeque<seeky_core::IndexJob>) =
         (u64::MAX, std::collections::VecDeque::new());
+    let mut unannounced: Option<Unannounced> = None;
     loop {
+        // Before everything that a wake-up can be about (ADR-0102).
+        let heard = inner.control.heard();
         if inner.control.is_stopping() {
             flush_commit(inner, lane, &mut in_flight_commit);
             break;
@@ -2222,7 +2252,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
                 }
             }
         }
-        // Power is read at most once per poll interval across all lanes: AC
+        // Power is read at most once a second across all lanes: AC
         // loss ends full speed and the battery policy pauses the semantic
         // lane (SPEC-0007-R5, §5.8, WP-8.5).
         inner.governor.poll_power();
@@ -2303,9 +2333,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
                 continue;
             }
             inner.executor.on_idle(lane);
-            inner
-                .control
-                .wait_for_work(Duration::from_millis(inner.config.poll_ms));
+            unannounced = rest(inner, lane, heard, Rest::Held);
             continue;
         }
         // A speed test holds the lanes without presenting as the user's pause
@@ -2313,9 +2341,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         if inner.control.benchmark_quiesced() {
             flush_commit(inner, lane, &mut in_flight_commit);
             fast_prefetch.1.clear();
-            inner
-                .control
-                .wait_for_work(Duration::from_millis(inner.config.poll_ms));
+            unannounced = rest(inner, lane, heard, Rest::Held);
             continue;
         }
         if lane == Lane::Fast {
@@ -2324,13 +2350,27 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         if lane != Lane::Fast && inner.control.query_active() {
             flush_commit(inner, lane, &mut in_flight_commit);
         }
-        let job = if lane == Lane::Fast {
+        let claimed = if lane == Lane::Fast {
             claim_fast(inner, &mut fast_prefetch)
         } else {
             claim(inner, lane)
         };
+        let job = match claimed {
+            Ok(job) => job,
+            Err(error) => {
+                tracing::debug!(error = ?error, "the job queue could not be read");
+                flush_commit(inner, lane, &mut in_flight_commit);
+                unannounced = rest(inner, lane, heard, Rest::Unread);
+                continue;
+            }
+        };
         let Some(job) = job else {
-            flush_commit(inner, lane, &mut in_flight_commit);
+            if in_flight_commit.is_some() {
+                // What it leaves pending was hidden from the look above, and its
+                // commit may have been announced before that look.
+                flush_commit(inner, lane, &mut in_flight_commit);
+                continue;
+            }
             mark_drained(inner, lane);
             inner.executor.on_idle(lane);
             if lane == Lane::Semantic {
@@ -2339,11 +2379,12 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
                 vacuum_tick(inner);
                 stamp_tick(inner);
             }
-            inner
-                .control
-                .wait_for_work(Duration::from_millis(inner.config.poll_ms));
+            unannounced = rest(inner, lane, heard, Rest::Drained);
             continue;
         };
+        if let Some(sleep) = unannounced.take() {
+            report_missed_wake(inner, lane, &job, sleep);
+        }
         clear_drained(inner, lane);
         if let Ok(mut meters) = inner.rates.lock() {
             meters[index].start(inner.clock.now_ms());
@@ -2356,6 +2397,179 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
                 .note_indexing_window_completed_snapshot(inner.memory.snapshot());
         }
     }
+}
+
+/// How soon a job that was interrupted is tried again.
+const INTERRUPTED_PAUSE_MS: u64 = 50;
+/// How often a lane that is paused for memory looks at the memory, and how often
+/// the power source is read while it matters.
+const WATCH_MS: i64 = 1_000;
+/// The pause between two parts of one cache sweep.
+const SWEEP_PAUSE_MS: i64 = 50;
+
+/// Why a lane has nothing to do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Rest {
+    /// It may not work now: a pause, or a speed test.
+    Held,
+    /// It found no work.
+    Drained,
+    /// The queue could not be read.
+    Unread,
+}
+
+/// The end of a sleep that nothing announced.
+#[derive(Clone, Copy, Debug)]
+struct Unannounced {
+    heard: super::Heard,
+    since_ms: i64,
+}
+
+/// Let a lane without work sleep until a wake-up, its next deadline, or the
+/// longest sleep (SPEC-0007-R72). `heard` is from before the lane looked for
+/// work.
+fn rest(inner: &Inner, lane: Lane, heard: super::Heard, why: Rest) -> Option<Unannounced> {
+    let longest_ms = inner.config.longest_sleep_ms[lane_slot(lane)];
+    let deadline_ms = next_deadline(inner, lane, why, heard.since_ms())
+        .and_then(|in_ms| u64::try_from(in_ms).ok())
+        .filter(|in_ms| *in_ms < longest_ms);
+    let since_ms = inner.clock.now_ms();
+    let started = Instant::now();
+    let planned = Duration::from_millis(deadline_ms.unwrap_or(longest_ms));
+    let cause = inner.control.wait_past(heard, planned);
+    let wakes = &inner.wakes[lane_slot(lane)];
+    let counter = match (cause, deadline_ms) {
+        (super::WakeCause::Announced, _) => &wakes.announced,
+        (super::WakeCause::Timed, Some(_)) => &wakes.deadline,
+        (super::WakeCause::Timed, None) => &wakes.safety,
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
+    // After a standby everything is late, and nobody could have announced it.
+    let slept_ms = i64::try_from(started.elapsed().as_millis())
+        .unwrap_or(i64::MAX)
+        .max(inner.clock.now_ms().saturating_sub(since_ms));
+    let overslept =
+        slept_ms.saturating_sub(i64::try_from(planned.as_millis()).unwrap_or(i64::MAX)) >= WATCH_MS;
+    // A queue that could not be read may hold work that was announced before.
+    (cause == super::WakeCause::Timed && !overslept && why != Rest::Unread)
+        .then_some(Unannounced { heard, since_ms })
+}
+
+/// Report a job that a lane found only because its sleep ended. A retry is
+/// announced by its deadline, so it is reported when it is late.
+fn report_missed_wake(inner: &Inner, lane: Lane, job: &seeky_core::IndexJob, sleep: Unannounced) {
+    let now_ms = inner.clock.now_ms();
+    let in_time = job
+        .not_before_ms
+        .is_some_and(|due_ms| now_ms.saturating_sub(due_ms) < WATCH_MS);
+    if in_time || inner.control.signal().moved(sleep.heard) {
+        return;
+    }
+    inner.wakes[lane_slot(lane)]
+        .missed
+        .fetch_add(1, Ordering::Relaxed);
+    let ready_ms = job.not_before_ms.unwrap_or(job.enqueued_at_ms);
+    tracing::warn!(
+        target: "seeky_engine::diagnostics",
+        event = "lane.missed_wake",
+        lane = lane.as_str(),
+        delay_ms = now_ms.saturating_sub(sleep.since_ms.max(ready_ms)),
+        "work was found that nobody had announced"
+    );
+}
+
+/// Milliseconds until the next timed task of an idle lane (SPEC-0007-R72).
+///
+/// Every task that an idle lane does by itself has a line here, except the
+/// once-a-minute diagnostics, which may wait for the longest sleep.
+fn next_deadline(inner: &Inner, lane: Lane, why: Rest, since_look_ms: i64) -> Option<i64> {
+    let retry = (why == Rest::Drained)
+        .then(|| {
+            let snapshot = inner.store.read().ok()?;
+            snapshot.next_retry_in_ms(lane, since_look_ms).ok()?
+        })
+        .flatten();
+    let unread = (why == Rest::Unread).then_some(WATCH_MS);
+    // Both lanes watch, because the other one can be in a long job. The source is
+    // still read once a second at most.
+    let power = watches_power(inner).then_some(WATCH_MS);
+    // Only the semantic lane looks at the memory without a pause, so it also
+    // does it during a long job of the fast lane.
+    let memory = (inner
+        .governor
+        .lane_has_pause(lane, seeky_core::PauseReason::MemoryPressure)
+        || lane == Lane::Semantic && !lane_drained(inner, Lane::Fast))
+    .then_some(WATCH_MS);
+    let housekeeping = if lane == Lane::Semantic && why == Rest::Drained {
+        housekeeping_in_ms(inner)
+    } else {
+        [None; 4]
+    };
+    let releases = inner.executor.idle_releases_in_ms(lane);
+    super::earliest(
+        [retry, unread, power, memory]
+            .into_iter()
+            .chain(housekeeping)
+            .chain(releases.into_iter().map(Some)),
+        since_look_ms,
+    )
+}
+
+/// Whether an unplugged or plugged cable would change something before a lane
+/// starts its next job, which reads the power source by itself.
+fn watches_power(inner: &Inner) -> bool {
+    let indexing = !lane_drained(inner, Lane::Semantic)
+        && inner.governor.status().mode != seeky_core::GovernorMode::Paused;
+    indexing || inner.governor.power_matters()
+}
+
+/// Whether `lane` found no work the last time it looked.
+fn lane_drained(inner: &Inner, lane: Lane) -> bool {
+    inner
+        .drained
+        .lock()
+        .is_ok_and(|drained| drained[lane_slot(lane)])
+}
+
+/// Milliseconds until each of the idle ticks: cache sweep, vacuum, clean
+/// stamp, full-text merge. The first run of each needs no deadline: it is due at
+/// once, or it waits for something that announces its end.
+fn housekeeping_in_ms(inner: &Inner) -> [Option<i64>; 4] {
+    let now_ms = inner.clock.now_ms();
+    let config = &inner.config;
+    let after = |last_ms: Option<i64>, interval_ms: i64| {
+        last_ms.map(|last_ms| last_ms.saturating_add(interval_ms).saturating_sub(now_ms))
+    };
+    let sweep = inner.cache_sweep.lock().ok().and_then(|state| {
+        let pause_ms = if state.unfinished {
+            SWEEP_PAUSE_MS
+        } else {
+            config.cache_sweep_interval_ms
+        };
+        after(state.last_ms, pause_ms)
+    });
+    let vacuum = inner
+        .vacuum
+        .lock()
+        .ok()
+        .and_then(|state| after(state.last_ms, vacuum_interval_ms(&state, config)));
+    let stamp = inner
+        .stamp
+        .lock()
+        .ok()
+        .and_then(|state| after(state.last_ms, config.stamp_interval_ms));
+    let merge = inner
+        .store
+        .lexical_merge_due()
+        .then(|| {
+            inner
+                .merge
+                .lock()
+                .ok()
+                .and_then(|state| after(state.last_ms, config.merge_pause_ms))
+        })
+        .flatten();
+    [sweep, vacuum, stamp, merge]
 }
 
 /// Whether the idle cache sweep is due (SPEC-0007-R51, ADR-0065 decision 3):
@@ -2412,7 +2626,7 @@ fn cache_sweep_tick(inner: &Arc<Inner>) {
 /// While the previous batch made progress and left free pages (`retry`), the
 /// next batch waits `retry_interval_ms` (`vacuum_interval_ms`, 30 s) so
 /// removing a root reclaims its pages over a few idle ticks without spinning
-/// at the lane poll rate. Otherwise it checks on the regular
+/// in between. Otherwise it checks on the regular
 /// `idle_interval_ms` (`cache_sweep_interval_ms`, 1 h) cadence.
 fn vacuum_due(
     state: &VacuumState,
@@ -2428,6 +2642,17 @@ fn vacuum_due(
     state
         .last_ms
         .is_none_or(|last| now_ms.saturating_sub(last) >= interval_ms)
+}
+
+/// The interval of [`vacuum_due`] that is in force.
+fn vacuum_interval_ms(state: &VacuumState, config: &SchedulerConfig) -> i64 {
+    if state.retry {
+        config.vacuum_interval_ms
+    } else {
+        config
+            .cache_sweep_interval_ms
+            .max(config.vacuum_interval_ms)
+    }
 }
 
 /// Re-arm the fast idle-vacuum cadence only when freelist pages remain and the
@@ -2697,19 +2922,27 @@ fn next_disk_backoff(current_ms: u64) -> u64 {
 /// A successful `resume_writes` clears the pause; if the volume is still full
 /// the next commit fails again and the pause returns, so a paused pipeline never
 /// retries in a tight loop.
-fn disk_loop(inner: &Arc<Inner>) {
-    let receiver = inner.store.subscribe();
+fn disk_loop(inner: &Arc<Inner>, receiver: &Receiver<Option<seeky_core::StorageEvent>>) {
     let mut backoff = Duration::from_millis(DISK_BACKOFF_START_MS);
     let mut paused = false;
     loop {
         if inner.control.is_stopping() {
             return;
         }
-        match receiver.recv_timeout(backoff) {
-            Ok(
+        // Only a pause has something to try again after a while.
+        let message = if paused {
+            receiver.recv_timeout(backoff)
+        } else {
+            receiver
+                .recv()
+                .map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected)
+        };
+        match message {
+            Ok(None) => return,
+            Ok(Some(
                 event @ (seeky_core::StorageEvent::DiskFull
                 | seeky_core::StorageEvent::LowDisk { .. }),
-            ) => {
+            )) => {
                 // SPEC-0017-R8: logged when the pause begins, not on every
                 // retry that finds the volume still full.
                 if !paused {
@@ -2726,7 +2959,7 @@ fn disk_loop(inner: &Arc<Inner>) {
                 ));
             }
             // SPEC-0017-R8: generation begun, promoted, collected, …
-            Ok(event) => crate::diagnostics::storage_event(&event),
+            Ok(Some(event)) => crate::diagnostics::storage_event(&event),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 if paused {
                     // Retry writes: `resume_writes` only clears the flag, so a
@@ -2751,7 +2984,7 @@ fn disk_loop(inner: &Arc<Inner>) {
 fn claim_fast(
     inner: &Arc<Inner>,
     prefetch: &mut (u64, std::collections::VecDeque<seeky_core::IndexJob>),
-) -> Option<seeky_core::IndexJob> {
+) -> seeky_store::Result<Option<seeky_core::IndexJob>> {
     let seq = inner.store.job_queue_seq();
     let now = inner.clock.now_ms();
     if prefetch.0 == seq {
@@ -2768,14 +3001,14 @@ fn claim_fast(
                 }
                 ids.insert(job.id, Lane::Fast);
             }
-            return Some(job);
+            return Ok(Some(job));
         }
     } else {
         prefetch.1.clear();
     }
 
     let seq_before = inner.store.job_queue_seq();
-    let snapshot = inner.store.read().ok()?;
+    let snapshot = inner.store.read()?;
     let in_flight_len = inner.in_flight.lock().map_or(0, |ids| ids.len());
     let window = inner
         .config
@@ -2784,13 +3017,14 @@ fn claim_fast(
         .saturating_add(inner.control.cancelled_len())
         .saturating_add(in_flight_len);
     // The window is the top `window` by aged priority (SPEC-0007-R48).
-    let mut candidates = snapshot
-        .ready_jobs_aged(Lane::Fast, None, now, inner.config.aging_ms, window)
-        .ok()?;
+    let mut candidates =
+        snapshot.ready_jobs_aged(Lane::Fast, None, now, inner.config.aging_ms, window)?;
     drop(snapshot);
     let mut seen = std::collections::HashSet::with_capacity(candidates.len());
     candidates.retain(|job| seen.insert(job.id));
-    let in_flight = inner.in_flight.lock().ok()?;
+    let Ok(in_flight) = inner.in_flight.lock() else {
+        return Ok(None);
+    };
     candidates.retain(|job| !in_flight.contains_key(&job.id));
     drop(in_flight);
     candidates.retain(|job| !inner.control.is_cancelled(&JobKey::of(job)));
@@ -2799,13 +3033,15 @@ fn claim_fast(
         candidates.into_iter().enumerate().collect();
     indexed.sort_by_key(|(index, job)| (job.sort_key(now, aging_ms), *index));
     let mut iter = indexed.into_iter().map(|(_, job)| job);
-    let first = iter.next()?;
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
     prefetch.0 = seq_before;
     prefetch.1.extend(iter);
     if let Ok(mut ids) = inner.in_flight.lock() {
         ids.insert(first.id, Lane::Fast);
     }
-    Some(first)
+    Ok(Some(first))
 }
 
 /// The next ready job, active generation first, aging applied (R11, R21).
@@ -2813,8 +3049,8 @@ fn claim_fast(
 /// Each window the store returns is the top `window` of its generation by
 /// aged priority (R48), so a full window of a lower stored priority never
 /// hides a row that aging promoted.
-fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
-    let snapshot = inner.store.read().ok()?;
+fn claim(inner: &Arc<Inner>, lane: Lane) -> seeky_store::Result<Option<seeky_core::IndexJob>> {
+    let snapshot = inner.store.read()?;
     let in_flight_len = inner.in_flight.lock().map_or(0, |ids| ids.len());
     let window = inner
         .config
@@ -2826,13 +3062,9 @@ fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
     let aging_ms = inner.config.aging_ms;
     let active = snapshot.text().map(|text| text.generation.0);
     let mut candidates = if lane == Lane::Semantic {
-        snapshot
-            .ready_semantic_jobs_aged(None, now, aging_ms, window)
-            .ok()?
+        snapshot.ready_semantic_jobs_aged(None, now, aging_ms, window)?
     } else {
-        snapshot
-            .ready_jobs_aged(lane, None, now, aging_ms, window)
-            .ok()?
+        snapshot.ready_jobs_aged(lane, None, now, aging_ms, window)?
     };
     if lane == Lane::Semantic {
         // The active generation's backlog strictly first; a building
@@ -2846,18 +3078,20 @@ fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
             .map(|generation| generation.0)
             .collect();
         if let Some(active) = active {
-            candidates.extend(
-                snapshot
-                    .ready_semantic_jobs_aged(Some(GenerationId(active)), now, aging_ms, window)
-                    .ok()?,
-            );
+            candidates.extend(snapshot.ready_semantic_jobs_aged(
+                Some(GenerationId(active)),
+                now,
+                aging_ms,
+                window,
+            )?);
         }
         for generation in building {
-            candidates.extend(
-                snapshot
-                    .ready_semantic_jobs_aged(Some(GenerationId(generation)), now, aging_ms, window)
-                    .ok()?,
-            );
+            candidates.extend(snapshot.ready_semantic_jobs_aged(
+                Some(GenerationId(generation)),
+                now,
+                aging_ms,
+                window,
+            )?);
         }
     }
     // A row can be returned by more than one generation query only if the
@@ -2865,7 +3099,9 @@ fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
     // deterministic anyway.
     let mut seen = std::collections::HashSet::new();
     candidates.retain(|job| seen.insert(job.id));
-    let in_flight = inner.in_flight.lock().ok()?;
+    let Ok(in_flight) = inner.in_flight.lock() else {
+        return Ok(None);
+    };
     candidates.retain(|job| !in_flight.contains_key(&job.id));
     drop(in_flight);
     // A cancelled scope's remaining rows are not claimed until a new scope
@@ -2884,15 +3120,18 @@ fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
             _ => 2,
         }
     };
-    let cursor = candidates
+    let Some(cursor) = candidates
         .iter()
         .enumerate()
         .min_by_key(|(index, job)| (generation_rank(job), job.sort_key(now, aging_ms), *index))
-        .map(|(_, job)| job.clone())?;
+        .map(|(_, job)| job.clone())
+    else {
+        return Ok(None);
+    };
     if let Ok(mut ids) = inner.in_flight.lock() {
         ids.insert(cursor.id, lane);
     }
-    Some(cursor)
+    Ok(Some(cursor))
 }
 
 /// Run one job, record its outcome, and notify the scopes it belongs to.
@@ -2977,9 +3216,11 @@ fn run_job(
             ids.remove(&job.id);
         }
         if execution.interrupted {
+            // The job is still ready; what interrupted it may not be over.
+            let pause = INTERRUPTED_PAUSE_MS.min(inner.config.longest_sleep_ms[lane_slot(lane)]);
             inner
                 .control
-                .wait_for_work(Duration::from_millis(inner.config.poll_ms));
+                .wait_past(inner.control.heard(), Duration::from_millis(pause));
         }
         return;
     }
@@ -3087,6 +3328,10 @@ fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
     drained[index] = true;
     let mut both = drained[0] && drained[1];
     drop(drained);
+    if both {
+        // The stamp and the merge of the semantic lane wait for both.
+        inner.control.wake();
+    }
     // Files whose fast jobs were queued before the first semantic generation
     // existed (e.g. a folder added while first-run download was in progress)
     // commit without a semantic job. Backfill the active generation once the
@@ -3216,8 +3461,15 @@ fn diagnostics_tick(inner: &Arc<Inner>) {
 }
 
 fn clear_drained(inner: &Arc<Inner>, lane: Lane) {
-    if let Ok(mut drained) = inner.drained.lock() {
-        drained[lane_slot(lane)] = false;
+    let Ok(mut drained) = inner.drained.lock() else {
+        return;
+    };
+    let was_drained = std::mem::replace(&mut drained[lane_slot(lane)], false);
+    drop(drained);
+    if was_drained {
+        // The other lane, if it is idle, watches the power source and the memory
+        // during this work.
+        inner.control.wake();
     }
 }
 
@@ -3301,7 +3553,7 @@ mod tests {
     #[test]
     fn vacuum_due_respects_interval_while_retrying_and_stops_on_zero_progress() {
         // SPEC-0007-R54: retrying still obeys vacuum_interval_ms instead of
-        // spinning at the 50 ms lane poll rate, and zero progress clears retry.
+        // spinning, and zero progress clears retry.
         let retry_interval_ms = 30_000;
         let idle_interval_ms = 3_600_000;
 
@@ -3359,6 +3611,8 @@ mod tests {
         assert!(!vacuum_should_retry(500, 600));
     }
     use std::time::{Duration, Instant};
+
+    mod idle;
 
     static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -3436,6 +3690,10 @@ mod tests {
         pressure_calls: AtomicUsize,
         /// On a pressure hook, lower this gauge to the given value.
         pressure_gauge: Mutex<Option<(Arc<AtomicU64>, u64)>>,
+        /// Idle ticks of the semantic lane.
+        idle_ticks: AtomicUsize,
+        /// The clock time of an idle release, for the deadline of the lane.
+        release_at: Mutex<Option<(Arc<FakeClock>, i64)>>,
     }
 
     impl ScriptedExecutor {
@@ -3450,6 +3708,8 @@ mod tests {
                 park_at: Mutex::new(None),
                 pressure_calls: AtomicUsize::new(0),
                 pressure_gauge: Mutex::new(None),
+                idle_ticks: AtomicUsize::new(0),
+                release_at: Mutex::new(None),
             }
         }
 
@@ -3494,6 +3754,23 @@ mod tests {
             };
             self.completed.fetch_add(1, Ordering::SeqCst);
             JobExecution::uncommitted(outcome)
+        }
+
+        fn on_idle(&self, lane: Lane) -> bool {
+            if lane == Lane::Semantic {
+                self.idle_ticks.fetch_add(1, Ordering::SeqCst);
+            }
+            false
+        }
+
+        fn idle_releases_in_ms(&self, lane: Lane) -> Vec<i64> {
+            self.release_at
+                .lock()
+                .expect("release")
+                .iter()
+                .filter(|_| lane == Lane::Semantic)
+                .map(|(clock, at_ms)| at_ms - clock.now_ms())
+                .collect()
         }
 
         fn on_memory_pressure(&self, _lane: seeky_core::Lane) {
@@ -3800,7 +4077,7 @@ mod tests {
             max_attempts,
             backoff_base_ms: 0,
             backoff_cap_ms: 0,
-            poll_ms: 1,
+            longest_sleep_ms: [1; 3],
             ..SchedulerConfig::default()
         }
     }
@@ -4130,6 +4407,43 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn an_idle_lane_reports_its_wake_ups() -> Result<(), Box<dyn std::error::Error>> {
+        let harness = Harness::new(
+            "lane-wakes",
+            SchedulerConfig {
+                longest_sleep_ms: [1; 3],
+                ..SchedulerConfig::default()
+            },
+            Vec::new(),
+            Reply::Done,
+            None,
+            false,
+        )?;
+        assert!(
+            wait_until(|| {
+                let wakes = harness.scheduler.lane_wakes();
+                wakes[0].safety + wakes[0].deadline > 0 && wakes[1].safety + wakes[1].deadline > 0
+            }),
+            "both lanes count the end of a timed wait"
+        );
+        assert!(
+            wait_until(|| {
+                harness.scheduler.wake();
+                let wakes = harness.scheduler.lane_wakes();
+                wakes[0].announced > 0 && wakes[1].announced > 0
+            }),
+            "both lanes count a wake-up"
+        );
+        assert_eq!(
+            harness.scheduler.lane_wakes()[2],
+            crate::indexing::LaneWakes::default(),
+            "no thread runs the visual lane"
+        );
+        harness.finish();
+        Ok(())
+    }
+
     // SPEC-0007-R67: the exit does not wait for room in a queue that the ingest
     // thread no longer empties.
     #[test]
@@ -4224,7 +4538,7 @@ mod tests {
             max_attempts: 5,
             backoff_base_ms: 3_600_000,
             backoff_cap_ms: 3_600_000,
-            poll_ms: 1,
+            longest_sleep_ms: [1; 3],
             ..SchedulerConfig::default()
         };
         let harness = Harness::new(
@@ -4530,7 +4844,7 @@ mod tests {
             control,
             clock,
             SchedulerConfig {
-                poll_ms: 5,
+                longest_sleep_ms: [5; 3],
                 ..SchedulerConfig::default()
             },
             code_indexing,
@@ -4622,7 +4936,7 @@ mod tests {
             control,
             clock,
             SchedulerConfig {
-                poll_ms: 5,
+                longest_sleep_ms: [5; 3],
                 ..SchedulerConfig::default()
             },
             code_indexing,
@@ -4746,7 +5060,7 @@ mod tests {
             control,
             clock,
             SchedulerConfig {
-                poll_ms: 5,
+                longest_sleep_ms: [5; 3],
                 ..SchedulerConfig::default()
             },
             code_indexing,
@@ -4859,7 +5173,7 @@ mod tests {
             control,
             clock,
             SchedulerConfig {
-                poll_ms: 5,
+                longest_sleep_ms: [5; 3],
                 ..SchedulerConfig::default()
             },
             code_indexing,
@@ -5360,7 +5674,7 @@ mod tests {
             control,
             clock,
             SchedulerConfig {
-                poll_ms: 5,
+                longest_sleep_ms: [5; 3],
                 max_attempts: 4,
                 ..SchedulerConfig::default()
             },
@@ -5488,7 +5802,7 @@ mod tests {
         );
 
         let mut prefetch = (u64::MAX, VecDeque::new());
-        let claimed = claim_fast(&scheduler.inner, &mut prefetch);
+        let claimed = claim_fast(&scheduler.inner, &mut prefetch).expect("claim");
         assert_eq!(
             claimed.as_ref().map(|j| j.rel_path.as_str()),
             Some("live.txt"),
@@ -5568,7 +5882,7 @@ mod tests {
             Arc::clone(&code_indexing),
         );
         let config = SchedulerConfig {
-            poll_ms: 1,
+            longest_sleep_ms: [1; 3],
             ..SchedulerConfig::default()
         };
         let interval_ms = config.vacuum_interval_ms;
@@ -5724,6 +6038,11 @@ mod tests {
             while store.lexical_merge_due() {
                 clock.advance(pause_ms);
                 merge_tick(&scheduler.inner);
+                if store.lexical_merge_due() {
+                    // SPEC-0007-R72: an idle lane sleeps until the next step.
+                    let merge = housekeeping_in_ms(&scheduler.inner)[3];
+                    assert_eq!(merge, Some(pause_ms));
+                }
                 assert!(ran() < before + 1_000, "the steps must come to an end");
             }
             ran() - before

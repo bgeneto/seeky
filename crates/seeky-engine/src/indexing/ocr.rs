@@ -719,6 +719,14 @@ impl OcrPass {
         idle >= idle_ms
     }
 
+    /// Milliseconds until [`Self::idle_elapsed`]; zero or less after it.
+    pub(crate) fn idle_in_ms(&self) -> i64 {
+        self.last_used_ms
+            .load(Ordering::SeqCst)
+            .saturating_add(i64::from(self.config.session_idle_seconds).saturating_mul(1_000))
+            .saturating_sub(self.clock.now_ms())
+    }
+
     /// Record the current clock reading as the latest engine activity so the
     /// idle timeout counts from now (SPEC-0009-R26).
     pub fn touch_last_used(&self) {

@@ -374,6 +374,11 @@ impl OcrLane {
         self.drop_installed() || cached
     }
 
+    /// Milliseconds until [`Self::release_if_idle`] has something to release.
+    pub(crate) fn release_in_ms(&self) -> i64 {
+        self.pass.idle_in_ms()
+    }
+
     /// Release the loaded OCR engine on a memory-pressure signal
     /// (SPEC-0009-R26).
     pub fn release_on_pressure(&self) -> bool {
