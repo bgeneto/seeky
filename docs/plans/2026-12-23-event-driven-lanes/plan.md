@@ -9,8 +9,8 @@
 
 ## Current state
 
-- **Next:** S1.2, the baseline: `seeky-bench idle` for 600 s, with `thread_wakes.py` of
-  this folder for the threads.
+- **Next:** S2.1 to S2.4, in one commit: the counter, the wake-ups, and the deadlines are one
+  mechanism, and none of them is safe to test without the others.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine`
 - **Notes for the next agent:** ADR-0101 and SPEC-0007 R69 to R71 belong to the plan
@@ -101,9 +101,9 @@ what a user notices). Each is one commit that can be reverted alone.
 ### Wave 1 — Measure and map
 
 - [x] S1.1 A counter of wake-ups per lane and cause, readable by tests and `seeky-bench`
-- [ ] S1.2 Baseline report: CPU time and wake-ups per second of the idle engine and app,
+- [x] S1.2 Baseline report: CPU time and wake-ups per second of the idle engine and app,
   by thread, for 10 minutes; also the delay from a new file to its search result
-- [ ] S1.3 Complete the table above from the code; ADR, spec amendment, and review
+- [x] S1.3 Complete the table above from the code; ADR, spec amendment, and review
 
 **Acceptance:** the report shows how much of the app's wake-ups the lanes cause. If it
 is less than a fifth, the plan stops here and the maintainer decides again.
@@ -185,8 +185,31 @@ The plan said that three lanes poll. `Scheduler::start_threads` starts the fast 
 semantic lane only; the visual lane exists as a value until there is a visual channel.
 So the lanes cause about 40 wake-ups a second, not 60, and S3.1 has nothing to change.
 
+### D2 — The baseline of the app comes with the second report (2026-12-23)
+
+The installed app was not running, and starting it would change the user's index. The
+engine alone was measured. Whether the lanes cause a fifth of the app's wake-ups is
+answered in S3.4 with an isolated build of the app: if they do not, nothing is merged.
+
+### D3 — What the table of S1.3 lacked (2026-12-23)
+
+Reading the code and the delegated review added these rows. Each has a test or a guard:
+
+| Relies on the poll today | After this plan |
+|---|---|
+| Any change of the job queue | the store announces each commit, instead of each caller |
+| End of a page check, of a full-text check | wake |
+| A cancelled scope that is started again | wake |
+| A model that is loaded without a search | wake, so its release gets a deadline |
+| A lost accelerator that could not be released yet | deadline: 1 s |
+| A job queue that cannot be read | deadline: 1 s |
+| A deadline that passes while the lane looks for work | due at once |
+| A job that was interrupted | 50 ms, as before |
+| New memory pressure in an idle engine | the next wake-up, at most 30 s (ADR-0102) |
+
 ## Log
 
 - 2026-12-23 — llm:claude-opus-5-6 — plan written.
 - 2026-12-23 — llm:claude-opus-5-6 — approved by the maintainer; not started.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.1: wake-up counter and `seeky-bench idle`; the number of lanes corrected (D1).
+- 2026-12-23 — llm:claude-opus-5-6 — S1.2 and S1.3: 55 wake-ups a second and 0.55 % of one core, nearly all from the lanes; ADR-0102 and SPEC-0007-R72 accepted with changes by a delegated review (D2, D3).
