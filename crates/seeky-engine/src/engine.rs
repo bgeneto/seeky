@@ -1175,7 +1175,7 @@ fn release_lost_accelerator(state: &Inner) -> bool {
     }
     tracing::warn!(
         event = "provider.sessions_released",
-        "an accelerator failed; its sessions are released and the models use the CPU"
+        "an accelerator failed or was slower; its sessions are released and the models use the CPU"
     );
     if state.ocr.active_identity().is_some() {
         let _ = state.ocr.release_now();
@@ -3948,9 +3948,9 @@ impl Engine {
         seeky_core::ComponentRoutingEntry,
         seeky_core::ComponentRoutingEntry,
     ) {
-        if let Ok(slot) = self.inner.engine.lock()
-            && let Some(embedder) = slot.as_ref()
-        {
+        // The model answers between two batches; a search needs the slot now.
+        let loaded = self.inner.engine.lock().ok().and_then(|slot| slot.clone());
+        if let Some(embedder) = loaded {
             let desc = embedder.descriptor();
             let q_provider = provider_id_for_kind(embedder.query_provider());
             let i_provider = provider_id_for_kind(embedder.indexing_provider());
@@ -9258,6 +9258,73 @@ mod tests {
         assert_eq!(engine.cpu_stand_in(), None);
         state.stopped(CpuStandIn::Failed);
         assert_eq!(engine.cpu_stand_in(), Some(CpuStandIn::Failed));
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    // ADR-0103: the provider of the indexing session is known only between two
+    // batches, and a search needs the slot of the model meanwhile.
+    #[test]
+    fn diagnostics_leave_the_model_to_a_search() {
+        struct Busy {
+            asked: std::sync::mpsc::SyncSender<()>,
+            batch: Mutex<std::sync::mpsc::Receiver<()>>,
+            model: Arc<dyn TextEmbedder>,
+        }
+        impl TextEmbedder for Busy {
+            fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+                self.model.descriptor()
+            }
+            fn indexing_provider(&self) -> ProviderKind {
+                self.asked.send(()).expect("test waits");
+                let _ = self.batch.lock().expect("batch").recv();
+                ProviderKind::WebGpu
+            }
+            fn dimension(&self) -> u32 {
+                self.model.dimension()
+            }
+            fn embed_query(
+                &self,
+                text: &str,
+            ) -> std::result::Result<seeky_core::TaggedVector, seeky_core::InferError> {
+                self.model.embed_query(text)
+            }
+            fn embed_passages(
+                &self,
+                passages: &[&str],
+                cancel: &seeky_core::CancelToken,
+            ) -> std::result::Result<Vec<seeky_core::TaggedVector>, seeky_core::InferError>
+            {
+                self.model.embed_passages(passages, cancel)
+            }
+            fn apply_governor_hint(
+                &self,
+                hint: seeky_core::GovernorHint,
+            ) -> std::result::Result<(), seeky_core::InferError> {
+                self.model.apply_governor_hint(hint)
+            }
+        }
+
+        let (engine, _, directory) = engine_after_indexing("busy-diagnostics", ProviderKind::Cpu);
+        let (asked, is_asked) = std::sync::mpsc::sync_channel(1);
+        let (batch_ends, batch) = std::sync::mpsc::sync_channel(1);
+        *engine.inner.engine.lock().expect("slot") = Some(Arc::new(Busy {
+            asked,
+            batch: Mutex::new(batch),
+            model: ProviderTaggedEmbedder::loaded_on(ProviderKind::Cpu),
+        }));
+        std::thread::scope(|scope| {
+            let routing = scope.spawn(|| engine.component_routing());
+            is_asked.recv().expect("the diagnostics ask the model");
+            let free = engine.inner.engine.try_lock().is_ok();
+            batch_ends.send(()).expect("the model waits");
+            let entries = routing.join().expect("routing");
+            assert_eq!(
+                entries[1].provider.map(|provider| provider.kind),
+                Some(ProviderKind::WebGpu)
+            );
+            assert!(free, "a search would wait for the batch");
+        });
         engine.shutdown().expect("shutdown");
         let _ = std::fs::remove_dir_all(directory);
     }
