@@ -928,9 +928,14 @@ pub(crate) struct Heard {
 }
 
 impl Heard {
-    /// Milliseconds since the look began.
+    /// Milliseconds since shortly before the look began. The margin covers the
+    /// rounding of the clocks and the time between two readings of them; without
+    /// it, a deadline that passes in that time would count as seen.
     pub(crate) fn since_ms(self) -> i64 {
-        i64::try_from(self.at.elapsed().as_millis()).unwrap_or(i64::MAX)
+        const MARGIN_MS: i64 = 5;
+        i64::try_from(self.at.elapsed().as_millis())
+            .unwrap_or(i64::MAX)
+            .saturating_add(MARGIN_MS)
     }
 }
 
@@ -975,7 +980,7 @@ impl Signal {
             let mut left = limit.saturating_sub(started.elapsed());
             if state.commits != heard.known.commits {
                 let pace = COMMIT_PACE.saturating_sub(heard.at.elapsed());
-                if pace.is_zero() {
+                if pace.is_zero() || left.is_zero() {
                     return WakeCause::Announced;
                 }
                 left = left.min(pace);

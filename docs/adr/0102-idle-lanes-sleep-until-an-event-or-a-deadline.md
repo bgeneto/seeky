@@ -42,9 +42,9 @@ power reading.
    semantic lane has work, in full speed, or while the battery policy pauses a lane.
    Otherwise a lane reads it when it wakes up, so before it starts a job.
    As before, one reading serves for a second.
-6. **Memory pressure is looked at once a second while a lane is paused for it.** An idle
-   lane sees new pressure at its next wake-up, after at most 30 s. A search, a job, and a
-   commit are such wake-ups, so what Seeky itself uses is seen at once.
+6. **Memory pressure is looked at once a second while a lane is paused for it, and while the
+   fast lane works.** An idle engine sees new pressure at its next wake-up, after at most
+   30 s. A search, a job, and a commit are such wake-ups.
 
 ## Consequences
 

@@ -188,6 +188,8 @@ fn a_deadline_that_passes_during_the_look_is_due_now() -> Result<(), Box<dyn std
         })?
         .wait()?;
     let inner = &harness.scheduler.inner;
+    // A look that began just now still covers the last few milliseconds.
+    assert!(inner.control.heard().since_ms() >= 5);
     let next = |since_look_ms| {
         next_deadline(inner, Lane::Fast, Rest::Drained, since_look_ms).filter(|ms| *ms < WATCH_MS)
     };
@@ -195,6 +197,21 @@ fn a_deadline_that_passes_during_the_look_is_due_now() -> Result<(), Box<dyn std
     assert_eq!(next(60_000), Some(1), "it became ready during the look");
     harness.finish();
     Ok(())
+}
+
+// A wait that is shorter than the pace of the commits still ends in time.
+#[test]
+fn a_commit_does_not_stretch_a_short_wait() {
+    let control = Control::new();
+    // Several tries, because a busy computer can stop the thread for longer.
+    let in_time = (0..20).any(|_| {
+        let heard = control.heard();
+        control.signal().commit(seeky_store::CommitStep::Committing);
+        let cause = control.wait_past(heard, Duration::ZERO);
+        assert_eq!(cause, WakeCause::Announced);
+        heard.since_ms() < 45
+    });
+    assert!(in_time, "it does not wait for the pace of 50 ms");
 }
 
 #[test]
@@ -399,14 +416,7 @@ fn every_idle_task_has_a_deadline() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(next(), Some(config.vacuum_interval_ms), "pages are left");
     set(None, None, Some(now_ms), None);
     assert_eq!(next(), Some(config.stamp_interval_ms));
-    set(None, None, None, Some(now_ms));
-    assert_eq!(
-        next(),
-        inner
-            .store
-            .lexical_merge_due()
-            .then_some(config.merge_pause_ms)
-    );
+    // The merge is in `idle_merge_runs_only_when_idle_and_stops_when_nothing_is_due`.
     harness.finish();
     Ok(())
 }
@@ -416,6 +426,8 @@ fn every_idle_task_has_a_deadline() -> Result<(), Box<dyn std::error::Error>> {
 fn the_power_source_is_watched_only_while_it_matters() -> Result<(), Box<dyn std::error::Error>> {
     let harness = asleep("idle-power", long_sleep())?;
     let inner = &harness.scheduler.inner;
+    // Stops the lanes, which would change what this test sets.
+    let _ = harness.scheduler.shutdown(Duration::from_secs(8));
     assert!(!watches_power(inner), "nothing to index");
     inner
         .governor
@@ -426,11 +438,18 @@ fn the_power_source_is_watched_only_while_it_matters() -> Result<(), Box<dyn std
         .clear_lane_pause_and_emit(Lane::Semantic, PauseReason::BatteryPolicy);
     clear_drained(&harness.scheduler.inner, Lane::Semantic);
     assert!(watches_power(inner), "a semantic job can take long");
+    // The memory is watched during a long job of the fast lane, too.
+    let watched = || next_deadline(inner, Lane::Semantic, Rest::Held, 0) == Some(WATCH_MS);
+    inner.drained.lock().expect("drained")[lane_slot(Lane::Semantic)] = true;
+    assert!(!watched(), "both lanes are idle");
+    clear_drained(inner, Lane::Fast);
+    assert!(watched());
     harness.finish();
     Ok(())
 }
 
-// After standby the clock is far ahead. The first look runs what became due.
+// After standby the clock is far ahead. The first look runs what became due, and
+// the safety check brings that look within 30 s if nothing else does.
 #[test]
 fn a_clock_jump_runs_what_became_due() -> Result<(), Box<dyn std::error::Error>> {
     let harness = asleep("idle-jump", long_sleep())?;

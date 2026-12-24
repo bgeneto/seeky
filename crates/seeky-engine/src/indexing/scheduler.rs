@@ -2360,10 +2360,9 @@ fn rest(inner: &Inner, lane: Lane, heard: super::Heard, why: Rest) -> Option<Una
         .and_then(|in_ms| u64::try_from(in_ms).ok())
         .filter(|in_ms| *in_ms < longest_ms);
     let since_ms = inner.clock.now_ms();
-    let cause = inner.control.wait_past(
-        heard,
-        Duration::from_millis(deadline_ms.unwrap_or(longest_ms)),
-    );
+    let started = Instant::now();
+    let planned = Duration::from_millis(deadline_ms.unwrap_or(longest_ms));
+    let cause = inner.control.wait_past(heard, planned);
     let wakes = &inner.wakes[lane_slot(lane)];
     let counter = match (cause, deadline_ms) {
         (super::WakeCause::Announced, _) => &wakes.announced,
@@ -2371,7 +2370,15 @@ fn rest(inner: &Inner, lane: Lane, heard: super::Heard, why: Rest) -> Option<Una
         (super::WakeCause::Timed, None) => &wakes.safety,
     };
     counter.fetch_add(1, Ordering::Relaxed);
-    (cause == super::WakeCause::Timed).then_some(Unannounced { heard, since_ms })
+    // After a standby everything is late, and nobody could have announced it.
+    let slept_ms = i64::try_from(started.elapsed().as_millis())
+        .unwrap_or(i64::MAX)
+        .max(inner.clock.now_ms().saturating_sub(since_ms));
+    let overslept =
+        slept_ms.saturating_sub(i64::try_from(planned.as_millis()).unwrap_or(i64::MAX)) >= WATCH_MS;
+    // A queue that could not be read may hold work that was announced before.
+    (cause == super::WakeCause::Timed && !overslept && why != Rest::Unread)
+        .then_some(Unannounced { heard, since_ms })
 }
 
 /// Report a job that a lane found only because its sleep ended. A retry is
@@ -2412,10 +2419,13 @@ fn next_deadline(inner: &Inner, lane: Lane, why: Rest, since_look_ms: i64) -> Op
     // Both lanes watch, because the other one can be in a long job. The source is
     // still read once a second at most.
     let power = watches_power(inner).then_some(WATCH_MS);
-    let memory = inner
+    // Only the semantic lane looks at the memory without a pause, so it also
+    // does it during a long job of the fast lane.
+    let memory = (inner
         .governor
         .lane_has_pause(lane, seeky_core::PauseReason::MemoryPressure)
-        .then_some(WATCH_MS);
+        || lane == Lane::Semantic && !lane_drained(inner, Lane::Fast))
+    .then_some(WATCH_MS);
     let housekeeping = if lane == Lane::Semantic && why == Rest::Drained {
         housekeeping_in_ms(inner)
     } else {
@@ -2434,12 +2444,17 @@ fn next_deadline(inner: &Inner, lane: Lane, why: Rest, since_look_ms: i64) -> Op
 /// Whether an unplugged or plugged cable would change something before a lane
 /// starts its next job, which reads the power source by itself.
 fn watches_power(inner: &Inner) -> bool {
-    let indexing = inner
-        .drained
-        .lock()
-        .is_ok_and(|drained| !drained[lane_slot(Lane::Semantic)])
+    let indexing = !lane_drained(inner, Lane::Semantic)
         && inner.governor.status().mode != seeky_core::GovernorMode::Paused;
     indexing || inner.governor.power_matters()
+}
+
+/// Whether `lane` found no work the last time it looked.
+fn lane_drained(inner: &Inner, lane: Lane) -> bool {
+    inner
+        .drained
+        .lock()
+        .is_ok_and(|drained| drained[lane_slot(lane)])
 }
 
 /// Milliseconds until each of the idle ticks: cache sweep, vacuum, clean
@@ -3343,8 +3358,9 @@ fn clear_drained(inner: &Arc<Inner>, lane: Lane) {
     };
     let was_drained = std::mem::replace(&mut drained[lane_slot(lane)], false);
     drop(drained);
-    if was_drained && lane == Lane::Semantic {
-        // An idle fast lane watches the power source from now on.
+    if was_drained {
+        // The other lane, if it is idle, watches the power source and the memory
+        // during this work.
         inner.control.wake();
     }
 }
@@ -5914,6 +5930,11 @@ mod tests {
             while store.lexical_merge_due() {
                 clock.advance(pause_ms);
                 merge_tick(&scheduler.inner);
+                if store.lexical_merge_due() {
+                    // SPEC-0007-R72: an idle lane sleeps until the next step.
+                    let merge = housekeeping_in_ms(&scheduler.inner)[3];
+                    assert_eq!(merge, Some(pause_ms));
+                }
                 assert!(ran() < before + 1_000, "the steps must come to an end");
             }
             ran() - before
