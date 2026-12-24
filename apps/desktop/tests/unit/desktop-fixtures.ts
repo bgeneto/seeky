@@ -252,13 +252,13 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
           true) as T;
       }
       if (command === "get_gpu_device_preferences") {
-        return {
+        return (replies.get(command) ?? {
           choices: [],
           saved_token: null,
           unavailable: false,
           restart_required: false,
           active_name: null,
-        } as T;
+        }) as T;
       }
       if (command === "set_use_gpu_for_background_indexing") {
         if (replies.has(command)) return replies.get(command) as T;

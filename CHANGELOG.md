@@ -33,6 +33,10 @@ lines, the oldest released versions move to
   times a second (ADR-0102).
 - New `seeky-bench idle` measures what an idle engine costs.
 
+### Fixed
+
+- Everything in Settings now lines up: each list, slider, switch, button, and status label ends on the same right edge, the list of GPUs is as wide as the WebGPU card above it, and the three provider cards start their text on the same line.
+
 ## 0.7.8 - 2026-12-23
 
 ### Fixed

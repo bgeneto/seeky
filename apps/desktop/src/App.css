@@ -1568,29 +1568,35 @@ body.resizing {
 
 .preference-row {
   display: grid;
-  grid-template-columns: 140px minmax(0, 300px);
+  grid-template-columns: minmax(0, 1fr) 280px;
   align-items: center;
-  gap: 8px 14px;
-  font-size: 12px;
+  gap: 24px;
+  padding: 8px 0;
+  font-size: 13px;
 }
 
 .preference-row + .preference-row {
-  margin-top: 10px;
+  border-top: 1px solid var(--color-border);
 }
 
 .preference-row span {
-  color: var(--color-subtle);
+  color: var(--color-text);
+  font-weight: 600;
 }
 
 .preference-row select,
 .gpu-device-picker {
+  width: 100%;
   min-width: 0;
-  padding: 6px 8px;
+  height: var(--button-height);
+  padding: 0 8px;
   border: 1px solid var(--color-borderStrong);
-  border-radius: 8px;
+  border-radius: var(--control-radius);
   color: var(--color-text);
   background: var(--color-panelRaised);
   font: inherit;
+  font-size: 13px;
+  text-overflow: ellipsis;
 }
 
 .preference-row select:focus-visible,
@@ -1603,14 +1609,16 @@ body.resizing {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
 }
 
 .shortcut-recorder {
   min-width: 150px;
-  padding: 6px 12px;
+  min-height: var(--button-height);
+  padding: 0 12px;
   border: 1px solid var(--color-borderStrong);
-  border-radius: 8px;
+  border-radius: var(--control-radius);
   background: var(--color-panelRaised);
   color: var(--color-text);
   font-family: var(--font-mono);
@@ -1689,10 +1697,15 @@ body.resizing {
 }
 
 .exclusion-patterns {
-  padding: 14px 0 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--color-border);
   color: var(--color-muted);
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1.55;
+}
+
+.exclusion-patterns .setting-row-label + div > p {
+  margin: 6px 0 0;
 }
 
 .exclusion-patterns ul:not(.exclusion-examples) {
@@ -1716,8 +1729,10 @@ body.resizing {
   resize: vertical;
 }
 
+/* The button comes first and sits on the right edge; its status is beside it. */
 .exclusion-actions {
   display: flex;
+  flex-direction: row-reverse;
   align-items: center;
   gap: 12px;
   margin-top: 10px;
@@ -1985,8 +2000,14 @@ body.resizing {
   gap: 10px;
 }
 
+/* A button centres its content; the cards start at the top so that their
+   titles share one line whatever the length of the text below. */
 .backend-option {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: stretch;
   padding: 15px;
   border: 1px solid var(--color-border);
   border-radius: 12px;
@@ -2011,6 +2032,12 @@ body.resizing {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  /* The height of the pill, so an active card keeps the same title line. */
+  min-height: 22px;
+}
+
+.backend-grid + .setting-row {
+  margin-top: 8px;
 }
 
 .backend-option-head strong {
@@ -2678,7 +2705,10 @@ body.resizing {
   overflow-wrap: anywhere;
 }
 
-/* A settings row: name and explanation on the left, the switch on the right. */
+/* A settings row: name and explanation on the left, the control on the right.
+   Every control, status pill, and action in Settings ends on the right edge of
+   the page column. Selects and sliders fill the 280px column, which is as wide
+   as one provider card, so their left edges line up as well. */
 .setting-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 280px;
@@ -2687,18 +2717,32 @@ body.resizing {
   padding: 14px 0;
 }
 
-/* The control owns a fixed column so it sits beside its label instead of
-   drifting to the far edge of a full-width card (F7 of the 2026-12-03
-   critique). */
 .setting-row > :last-child {
-  justify-self: start;
+  justify-self: end;
+}
+
+/* Buttons keep their text on one line, so this column fits its content. */
+.setting-row-with-actions {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.setting-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .setting-row-detail {
   margin-top: 6px;
   color: var(--color-muted);
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1.55;
+}
+
+.setting-row-detail:first-child {
+  margin-top: 0;
 }
 
 /* A pending GPU choice only takes effect after a restart, so it is stated as
@@ -2751,7 +2795,7 @@ body.resizing {
 
 .setting-range {
   display: grid;
-  width: min(100%, 224px);
+  width: 100%;
   grid-template-columns: minmax(0, 1fr) 3ch;
   align-items: center;
   column-gap: 12px;
@@ -2886,21 +2930,46 @@ body.resizing {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 4px;
-  padding: 8px 0;
+  gap: 6px;
+  padding: 12px 0;
   border-top: 1px solid var(--color-border);
 }
 
 .pack-row-head,
-.pack-meta {
+.pack-row-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 24px;
+}
+
+.pack-row-head strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pack-row p {
+  margin: 0;
+  line-height: 1.55;
 }
 
 .pack-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
   color: var(--color-muted);
+  font-size: 12px;
+}
+
+.pack-meta-label::after {
+  content: ": ";
+}
+
+.pack-list + .setting-row {
+  border-top: 1px solid var(--color-border);
+}
+
+.setting-card .download-progress {
   font-size: 12px;
 }
 
@@ -3673,10 +3742,6 @@ body.resizing {
 
 .settings-preference-group .preference-row:first-of-type {
   margin-top: 0;
-}
-
-.settings-benchmark-link {
-  margin-top: 8px;
 }
 
 .settings-version {
