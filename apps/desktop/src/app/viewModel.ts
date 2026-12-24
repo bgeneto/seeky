@@ -2,6 +2,7 @@
 // app renders. Keeping them here — pure, with no React or Tauri import — leaves
 // `App.tsx` to render view models and dispatch intents, and lets the rules be
 // tested without a renderer or a runtime.
+import type { ComponentRole, ComponentRoutingEntry } from "../api/types.ts";
 import type { I18n, MessageKey, MessageValues } from "../i18n/messages.ts";
 import { cleanPath } from "../lib/paths.ts";
 import type {
@@ -15,16 +16,44 @@ import type {
 export type Notice =
   { key: MessageKey; values?: MessageValues } | { summary: IndexSummary };
 
+/**
+ * What the user reads after choosing a provider policy (SPEC-0014-R82).
+ *
+ * `info` tells only where searches run. With WebGPU they may stay on the CPU
+ * while indexing uses the GPU (SPEC-0012-R69), so that notice comes from the
+ * routing, which names the provider of each task.
+ */
 export function backendNotice(
   policy: string,
   info: { backend: string; device: string },
+  routing?: ComponentRoutingEntry[],
 ): Extract<Notice, { key: MessageKey }> {
-  return policy === "auto"
-    ? { key: "settings.backend.noticeAuto" }
-    : {
-        key: "settings.backend.noticeReady",
-        values: { backend: info.backend, device: info.device },
-      };
+  if (policy === "auto") return { key: "settings.backend.noticeAuto" };
+  if (policy === "webgpu") return { key: webgpuNoticeKey(routing) };
+  return {
+    key: "settings.backend.noticeReady",
+    values: { backend: info.backend, device: info.device },
+  };
+}
+
+function webgpuNoticeKey(
+  routing: ComponentRoutingEntry[] | undefined,
+): MessageKey {
+  const provider = (role: ComponentRole) =>
+    routing?.find((entry) => entry.role === role)?.provider?.kind;
+  const search = provider("query_embedding");
+  const indexing = provider("indexing_embedding");
+  if (search === undefined || indexing === undefined) {
+    return "settings.backend.noticeWebgpu.selected";
+  }
+  if (indexing === "webgpu") {
+    return search === "webgpu"
+      ? "settings.backend.noticeWebgpu.both"
+      : "settings.backend.noticeWebgpu.indexing";
+  }
+  return search === "webgpu"
+    ? "settings.backend.noticeWebgpu.search"
+    : "settings.backend.noticeWebgpu.none";
 }
 
 /** Only a missing timestamp is "never"; epoch zero is a valid time (§4.2). */
