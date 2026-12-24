@@ -49,6 +49,9 @@ impl ExtractionService for Counting {
 /// One added folder whose exclusions are written while no engine runs.
 struct World {
     dir: TestDir,
+    /// The added folder as the engine saves it. The watcher reports paths below
+    /// this form, which differs from `dir` when that has a short (8.3) name.
+    corpus: PathBuf,
     reads: Arc<Counting>,
 }
 
@@ -61,8 +64,10 @@ impl World {
     fn new(name: &str, files: &[&str]) -> Outcome<Self> {
         let dir = TestDir::new(name)?;
         std::fs::create_dir_all(dir.join("corpus"))?;
+        let corpus = std::fs::canonicalize(dir.join("corpus"))?;
         let world = Self {
             dir,
+            corpus,
             reads: Arc::new(Counting {
                 inner: seeky_extract::InProcessExtraction::new(),
                 files: AtomicUsize::new(0),
@@ -84,7 +89,7 @@ impl World {
 
     fn path(&self, rel: &str) -> PathBuf {
         rel.split('/')
-            .fold(self.dir.join("corpus"), |path, name| path.join(name))
+            .fold(self.corpus.clone(), |path, name| path.join(name))
     }
 
     fn store(&self) -> Outcome<Store> {
@@ -117,8 +122,7 @@ impl World {
     /// the system is wanted: each test hands over its own changes.
     fn save(&self, patterns: &str, subfolders: &[&str]) -> TestResult {
         let store = self.store()?;
-        let path = std::fs::canonicalize(self.dir.join("corpus"))?;
-        let path = path.to_string_lossy().into_owned();
+        let path = self.corpus.to_string_lossy().into_owned();
         let submit = |command| -> TestResult {
             store.writer().submit(command)?.wait()?;
             Ok(())
