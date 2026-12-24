@@ -186,7 +186,8 @@ Seeky does not index what you leave out, and does not react to changes in it.
 Your files on disk are never touched.
 
 - **One subfolder.** On **Local Files**, open **Ignored subfolders** under a
-  folder and choose **Ignore a subfolder…**.
+  folder and choose **Ignore a subfolder…**. The **X** beside an entry takes it
+  off the list, after a confirmation, and Seeky indexes that subfolder again.
 - **Files and folders by name.** In **Settings › Indexing**, write one pattern
   per line under **Ignore by name** and choose **Save list**. The list applies to all
   your folders.
