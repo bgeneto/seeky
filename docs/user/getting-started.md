@@ -180,6 +180,32 @@ build, which returns one response per query.
   per-reason breakdown of skipped files is in **Settings › Advanced
   diagnostics**.
 
+### Leaving files out
+
+Seeky does not index what you leave out, and does not react to changes in it.
+Your files on disk are never touched.
+
+- **One subfolder.** On **Local Files**, open **Ignored subfolders** under a
+  folder and choose **Ignore a subfolder…**.
+- **Files and folders by name.** In **Settings**, write one pattern per line
+  under **Ignore by name** and choose **Save list**. The list applies to all
+  your folders.
+
+| Pattern | Leaves out |
+|---|---|
+| `backup/` or `*/backup/*` | Every folder named `backup`, with everything in it |
+| `*draft*` | Every file and folder whose name contains `draft` |
+| `*.log.txt` | Every file whose name ends in `.log.txt` |
+| `/Photos/2019/` | Only the `Photos/2019` directly inside a folder you added |
+
+`*` stands for any characters inside one name, and `?` for exactly one. Upper and
+lower case are the same. If indexed files would leave the index, Seeky first says
+how many and shows some of them. When you take an entry out of a list, Seeky
+indexes its files again.
+
+If you add a whole drive, the `Temp` or `tmp` folder directly on it is left out
+by itself. To index such a folder, add it as a folder of its own.
+
 Renames and moves do not change the meaning of a passage, so a rename must not
 cause the file to be re-embedded; the filename index is updated separately. This
 is a design invariant of the indexing pipeline
@@ -203,7 +229,7 @@ first place to look when semantic search or PDF extraction is unavailable.
 |---|---|
 | Background provisioning, repair, offline bundle import | WP-6.3 (the downloader and verifier exist, WP-6.2) |
 | Progressive results and keyboard-first result navigation | WP-7.3 |
-| Folder coverage, exclusions, and semantic-indexing status | WP-7.4 |
+| Folder coverage and semantic-indexing status | WP-7.4 |
 | Retrieval-backed folder, type, date, and size filters | WP-7.5 |
 | Code-indexing opt-in control, advanced diagnostics, third-party notices | WP-7.6 |
 | Reranking | Phase 4 |

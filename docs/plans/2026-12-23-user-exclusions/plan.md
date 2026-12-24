@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.4, the user docs in en and pt, the changelog, and the manual check.
+- **Next:** the full checks of AGENTS.md §5, an independent review, and the PR.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test exclusions_r61`
 - **Notes for the next agent:** checked against the code: the column
@@ -153,7 +153,7 @@ pass unchanged. Gate: I4 and the scan rate do not get worse (`seeky-bench`, with
 - [x] S3.1 Commands, TypeScript wrappers, and "Ignored subfolders" in **Local Files**
 - [x] S3.2 "Ignore by name" in **Settings**, with the preview and the messages in en/pt
 - [x] S3.3 Linux: leave excluded directories out of the watch, or record why not
-- [ ] S3.4 User docs in en/pt, changelog, manual check in the maintainer queue
+- [x] S3.4 User docs in en/pt, changelog, manual check in the maintainer queue
 
 **Acceptance:** both controls work with the keyboard, in both themes and languages;
 10,000 changes in an excluded folder create no job and read no file.
@@ -243,3 +243,4 @@ None.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.1: `get_exclusions`, `preview_exclusions`, `set_exclusions`; one controller for both screens; "Ignored subfolders" on each folder card; own copy for `exclusions_unreadable`. 7 new frontend tests.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.2: "Ignore by name" under **Search and index** in Settings: one pattern per line, saved by its button, with three examples. Both controls were looked at in a browser with a scripted engine, in light and dark and in en and pt. 4 new frontend tests.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.3: Recorded why not (D4): the watcher library has no filter for a recursive watch.
+- 2026-12-23 — llm:claude-opus-5-6 — S3.4: User docs in en and pt, changelog, manual check queued.

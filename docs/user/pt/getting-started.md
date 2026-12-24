@@ -194,6 +194,33 @@ atual, que devolve uma resposta por consulta.
   problemas de extração. **Cancel indexing** interrompe depois do ficheiro
   atual; o detalhe por motivo está em **Definições › Diagnósticos avançados**.
 
+### Deixar ficheiros de fora
+
+O Seeky não indexa o que deixar de fora nem reage a alterações nesses locais. Os
+seus ficheiros no disco nunca são alterados.
+
+- **Uma subpasta.** Em **Arquivos locais**, abra **Subpastas ignoradas** numa
+  pasta e escolha **Ignorar uma subpasta…**.
+- **Ficheiros e pastas pelo nome.** Nas **Configurações**, escreva um padrão por
+  linha em **Ignorar por nome** e escolha **Salvar lista**. A lista vale para
+  todas as suas pastas.
+
+| Padrão | Deixa de fora |
+|---|---|
+| `backup/` ou `*/backup/*` | Todas as pastas chamadas `backup`, com tudo o que têm dentro |
+| `*draft*` | Todos os ficheiros e pastas cujo nome contém `draft` |
+| `*.log.txt` | Todos os ficheiros cujo nome termina em `.log.txt` |
+| `/Photos/2019/` | Só a `Photos/2019` que está diretamente dentro de uma pasta adicionada |
+
+`*` vale por quaisquer caracteres dentro de um nome, e `?` por exatamente um.
+Maiúsculas e minúsculas são iguais. Se houver ficheiros indexados que sairiam do
+índice, o Seeky diz primeiro quantos são e mostra alguns. Quando retira uma
+entrada de uma lista, o Seeky volta a indexar os seus ficheiros.
+
+Se adicionar uma unidade inteira, a pasta `Temp` ou `tmp` que está diretamente
+nela fica de fora por si só. Para indexar uma pasta dessas, adicione-a como uma
+pasta própria.
+
 Renomear ou mover um ficheiro não altera o significado de um trecho, por isso uma
 renomeação não deve voltar a gerar embeddings; o índice de nomes é atualizado em
 separado. É uma invariante do desenho do pipeline de indexação
@@ -218,7 +245,7 @@ de PDF não estão disponíveis.
 |---|---|
 | Aprovisionamento em segundo plano, reparação, importação de pacote offline | WP-6.3 (a transferência e a verificação existem, WP-6.2) |
 | Resultados progressivos e navegação por teclado | WP-7.3 |
-| Cobertura por pasta, exclusões e estado da indexação semântica | WP-7.4 |
+| Cobertura por pasta e estado da indexação semântica | WP-7.4 |
 | Filtros por pasta, tipo, data e tamanho ligados à recuperação | WP-7.5 |
 | Controlo de indexação de código, diagnóstico avançado, avisos de terceiros | WP-7.6 |
 | Reranking | Fase 4 |
