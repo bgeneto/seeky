@@ -342,7 +342,7 @@ describe("status bar (SPEC-0014-R101)", () => {
     assert.equal(view.dot, "busy");
     assert.equal(view.percent, 0.999);
     assert.equal(view.barPercent, 99);
-    assert.equal(barText(view), "Embedding · 99.9% (9 files left)");
+    assert.equal(barText(view), "Semantic indexing · 99.9% (9 files left)");
     assert.equal(
       barText(view, "pt"),
       `Indexação semântica · ${percent("pt", 0.999)} (9 arquivos restantes)`,
@@ -372,7 +372,7 @@ describe("status bar (SPEC-0014-R101)", () => {
     );
     assert.equal(summed.percent, 0.5);
     assert.equal(summed.barPercent, 50);
-    assert.equal(barText(summed), "Embedding · 50% (1 file left)");
+    assert.equal(barText(summed), "Semantic indexing · 50% (1 file left)");
   });
 
   test("status_bar_embedding_without_coverage_omits_the_percentage", () => {
@@ -395,7 +395,7 @@ describe("status bar (SPEC-0014-R101)", () => {
       assert.equal(view.key, "status.embeddingPending");
       assert.equal(view.percent, null);
       assert.equal(view.barPercent, null);
-      assert.equal(barText(view), "Embedding · 9 files left");
+      assert.equal(barText(view), "Semantic indexing · 9 files left");
       assert.equal(
         barText(view, "pt"),
         "Indexação semântica · 9 arquivos restantes",
@@ -430,7 +430,7 @@ describe("status bar (SPEC-0014-R101)", () => {
     assert.equal(view.key, "status.embeddingPending");
     assert.equal(view.percent, null);
     assert.equal(view.barPercent, null);
-    assert.equal(barText(view), "Embedding · 9 files left");
+    assert.equal(barText(view), "Semantic indexing · 9 files left");
   });
 
   test("status_bar_idle_shows_issue_or_searchable_count", () => {
@@ -617,7 +617,7 @@ describe("status bar (SPEC-0014-R101)", () => {
     // A malformed embedded count cannot inflate the percentage past 100 %.
     const inflated = statusBarView(inputs[3]);
     assert.equal(inflated.percent, 1);
-    assert.equal(barText(inflated), "Embedding · 100% (2 files left)");
+    assert.equal(barText(inflated), "Semantic indexing · 100% (2 files left)");
   });
 
   test("status_bar_counts_in_flight_file_instead_of_zero_remaining", () => {
@@ -659,7 +659,7 @@ describe("status bar (SPEC-0014-R101)", () => {
     );
     assert.equal(embedding.state, "embedding");
     assert.equal(embedding.values.count, 1);
-    assert.equal(barText(embedding), "Embedding · 1 file left");
+    assert.equal(barText(embedding), "Semantic indexing · 1 file left");
 
     // Out-of-bounds OCR page (0 or > total_pages) must fall through to embedding.
     const badOcr = statusBarView(
