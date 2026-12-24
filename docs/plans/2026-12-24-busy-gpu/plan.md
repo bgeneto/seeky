@@ -70,7 +70,7 @@ the indexing session of the text model and only after parity:
   number of threads. The runner is built again too often to hold them: after new limits,
   a rest, memory pressure, or a pause. A window without a batch for 5 minutes starts again.
 - With a full window and no speed of the CPU, the next batches run on a CPU session, in
-  parts of at most 8,192 tokens (the CPU's own batch size), over several calls if needed.
+  parts of at most 32 passages and 8,192 tokens (the CPU's own batch size), over several calls if needed.
   This is real work: its vectors are kept. One part is warm-up and three are measured. The
   session has its own place, because the normal place is cleared before every call
   (`set_accelerator_allowed`).
@@ -80,7 +80,7 @@ the indexing session of the text model and only after parity:
 - Otherwise the CPU session goes, and its speed is kept for the process. A new comparison
   starts only when a later window is so slow that the same rule would hold, or once after
   5 minutes of batches on the card, to confirm its first win (D4).
-- Three comparisons that end without a result (no memory for the CPU session, battery,
+- Three comparisons in a row that end without a result (no memory for the CPU session, battery,
   the session goes) are the limit. A new speed test forgets everything above.
 
 Speed on one desktop, one run each, median of 15, padded tokens per ms:
@@ -107,8 +107,8 @@ The change is reported as `FallbackReason::SlowerThanCpu` and handled like a fai
 the provider is refused for the process, all its sessions go (ADR-0100), the CPU serves
 until the next start or the speed test.
 
-Cost on a healthy card: two comparisons per process and model, after 10 s and after 5
-more minutes of card time: each one CPU session for one or two batches
+Cost on a healthy card: two comparisons per process, model, and number of CPU threads,
+after 10 s and after 5 more minutes of card time: each one CPU session for one or two batches
 ([measurements](measurements.md)). Idle cost: none, because nothing
 runs without a batch.
 
@@ -201,7 +201,9 @@ in order, and a fast one is compared once per process.
 `small_batches_never_cause_a_change`,
 `a_close_result_keeps_the_accelerator`, `a_failed_comparison_keeps_the_accelerator`,
 property `the_cpu_takes_over_only_when_it_is_clearly_faster`,
-`a_split_batch_keeps_its_rows`, `slower_than_the_cpu_is_a_loss`.
+`a_split_batch_keeps_its_rows`, `slower_than_the_cpu_is_a_loss`,
+`a_result_forgets_the_comparisons_without_one`, `another_number_of_threads_is_compared_again`,
+`the_cpu_is_timed_on_batches_of_its_own_size`, `a_comparison_obeys_memory_pressure`.
 
 ### Wave 4 — A full card
 

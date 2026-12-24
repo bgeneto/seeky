@@ -175,6 +175,9 @@ impl SessionRunner for ResilientRunner {
         if let Some(fallback) = self.fallback.as_mut() {
             fallback.set_shrink_arena(shrink);
         }
+        if let Some(pace) = self.pace.as_mut() {
+            pace.set_shrink_arena(shrink);
+        }
     }
 }
 

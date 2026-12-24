@@ -31,9 +31,9 @@ pub(crate) type IndexingRebuild =
 
 /// The measured CPU micro-batch beneath the pipeline window (SPEC-0005-R12,
 /// ADR-0056 and the 2026-12-01 batch sweep).
-const MICRO_BATCH_SIZE: usize = 32;
+pub(crate) const MICRO_BATCH_SIZE: usize = 32;
 /// Token cap of one micro-batch.
-const MICRO_BATCH_TOKENS: usize = 8192;
+pub(crate) const MICRO_BATCH_TOKENS: usize = 8192;
 /// Window an accelerator (or full-speed indexing) may fill per call
 /// (ADR-0056 decision 1, ADR-0025 item 4).
 const ACCELERATOR_WINDOW_PASSAGES: usize = 128;

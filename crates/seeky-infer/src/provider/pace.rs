@@ -6,6 +6,7 @@
 //! nothing happens here.
 
 use crate::Result;
+use crate::embedder::{MICRO_BATCH_SIZE, MICRO_BATCH_TOKENS};
 use crate::session::{NamedTensor, SessionRunner, TensorValues};
 use seeky_core::{InferError, TensorSpec};
 use std::collections::HashMap;
@@ -14,8 +15,6 @@ use std::time::Duration;
 
 /// Smaller batches say little about the speed of large ones.
 pub(crate) const MIN_BATCH_TOKENS: usize = 512;
-/// The batch size of the CPU (ADR-0056).
-const MAX_PART_TOKENS: usize = 8_192;
 const WARM_UP_RUNS: u32 = 3;
 const WARM_UP_TIME: Duration = Duration::from_secs(10);
 const WINDOW_RUNS: usize = 3;
@@ -58,6 +57,7 @@ impl Pace {
         self.cpu = Some(cpu);
         self.compared += 1;
         self.since_compared = Duration::ZERO;
+        self.unfinished = 0;
     }
 
     /// Add one run of the accelerator. Its speed, when the CPU has to be compared
@@ -139,6 +139,7 @@ impl Paces {
             clock: Arc::clone(&self.clock),
             warm_runs: 0,
             warm_time: Duration::ZERO,
+            shrink_arena: false,
             comparison: None,
         })
     }
@@ -181,6 +182,7 @@ pub(crate) struct PaceWatch {
     clock: Clock,
     warm_runs: u32,
     warm_time: Duration,
+    shrink_arena: bool,
     comparison: Option<Comparison>,
 }
 
@@ -191,6 +193,15 @@ impl PaceWatch {
 
     pub(crate) fn comparing(&self) -> bool {
         self.comparison.is_some()
+    }
+
+    /// Memory is short: a CPU session of a comparison gives its scratch memory
+    /// back after each run, as every other session does.
+    pub(crate) fn set_shrink_arena(&mut self, shrink: bool) {
+        self.shrink_arena = shrink;
+        if let Some(session) = self.comparison.as_mut().and_then(|it| it.cpu.as_mut()) {
+            session.set_shrink_arena(shrink);
+        }
     }
 
     /// A batch of `tokens` ran on the accelerator since `started`.
@@ -258,7 +269,11 @@ impl PaceWatch {
         comparison.started = true;
         let session = match comparison.cpu.as_mut() {
             Some(session) => session,
-            None => comparison.cpu.insert(create()?),
+            None => {
+                let mut session = create()?;
+                session.set_shrink_arena(self.shrink_arena);
+                comparison.cpu.insert(session)
+            }
         };
         let mut run = |part: &[NamedTensor]| -> Result<Vec<NamedTensor>> {
             let started = clock();
@@ -273,7 +288,8 @@ impl PaceWatch {
             Ok(rows)
         };
         let (rows, len) = batch_shape(inputs).unwrap_or((1, 1));
-        let part_rows = (MAX_PART_TOKENS / len.max(1)).max(1);
+        // As the CPU would get them if it took over (ADR-0056).
+        let part_rows = (MICRO_BATCH_TOKENS / len.max(1)).clamp(1, MICRO_BATCH_SIZE);
         if rows <= part_rows {
             return run(inputs);
         }
@@ -536,5 +552,88 @@ mod tests {
         let mut pace = watch.pace.lock().expect("pace");
         let mut now = Duration::ZERO;
         assert_eq!(feed(&mut pace, &mut now, &[1.0; 60]), [0.0; 0]);
+    }
+
+    // SPEC-0012-R67: weeks in the tray bring harmless ends of a comparison.
+    #[test]
+    fn a_result_forgets_the_comparisons_without_one() {
+        let micros = Micros::default();
+        let paces = Paces::new(micros.clock());
+        let no_memory = || Err(InferError::Cancelled);
+        for _ in 0..3 {
+            for _ in 1..MAX_UNFINISHED {
+                comparing(&paces, 1.0).compare(&no_memory, &batch(4, 256), &output());
+            }
+            let result =
+                comparing(&paces, 100.0).compare(&|| cpu(&micros, 40), &batch(128, 256), &output());
+            assert!(matches!(result, Compared::Outputs(_)));
+        }
+        let watch = paces.watch("model".to_string()).expect("watch");
+        assert_eq!(watch.pace.lock().expect("pace").unfinished, 0);
+    }
+
+    // SPEC-0012-R67: short memory before and during a comparison.
+    #[test]
+    fn a_comparison_obeys_memory_pressure() {
+        struct Shrinks(Arc<Mutex<Vec<bool>>>, Box<dyn SessionRunner>);
+        impl SessionRunner for Shrinks {
+            fn run(
+                &mut self,
+                inputs: &[NamedTensor],
+                outputs: &[TensorSpec],
+            ) -> Result<Vec<NamedTensor>> {
+                self.1.run(inputs, outputs)
+            }
+            fn reconfigure(&mut self, limits: crate::session::SessionLimits) -> Result<()> {
+                self.1.reconfigure(limits)
+            }
+            fn set_shrink_arena(&mut self, shrink: bool) {
+                self.0.lock().expect("shrinks").push(shrink);
+            }
+        }
+        let micros = Micros::default();
+        let paces = Paces::new(micros.clock());
+        let shrinks = Arc::new(Mutex::new(Vec::new()));
+        let create = || -> Result<Box<dyn SessionRunner>> {
+            Ok(Box::new(Shrinks(Arc::clone(&shrinks), cpu(&micros, 40)?)))
+        };
+        let mut watch = comparing(&paces, 100.0);
+        watch.set_shrink_arena(true);
+        watch.compare(&create, &batch(4, 256), &output());
+        watch.set_shrink_arena(false);
+        assert_eq!(*shrinks.lock().expect("shrinks"), [true, false]);
+    }
+
+    // SPEC-0012-R67, ADR-0056: larger batches are slower on the CPU.
+    #[test]
+    fn the_cpu_is_timed_on_batches_of_its_own_size() {
+        struct Sizes(Arc<Mutex<Vec<usize>>>, Box<dyn SessionRunner>);
+        impl SessionRunner for Sizes {
+            fn run(
+                &mut self,
+                inputs: &[NamedTensor],
+                outputs: &[TensorSpec],
+            ) -> Result<Vec<NamedTensor>> {
+                self.0.lock().expect("sizes").push(inputs[0].shape[0]);
+                self.1.run(inputs, outputs)
+            }
+            fn reconfigure(&mut self, limits: crate::session::SessionLimits) -> Result<()> {
+                self.1.reconfigure(limits)
+            }
+        }
+        let micros = Micros::default();
+        let paces = Paces::new(micros.clock());
+        for (rows, len, parts) in [
+            (100, 64, vec![32, 32, 32, 4]),
+            (40, 512, vec![16, 16, 8]),
+            (2, 9_000, vec![1, 1]),
+        ] {
+            let sizes = Arc::new(Mutex::new(Vec::new()));
+            let create = || -> Result<Box<dyn SessionRunner>> {
+                Ok(Box::new(Sizes(Arc::clone(&sizes), cpu(&micros, 40)?)))
+            };
+            comparing(&paces, 100.0).compare(&create, &batch(rows, len), &output());
+            assert_eq!(*sizes.lock().expect("sizes"), parts, "{rows} x {len}");
+        }
     }
 }

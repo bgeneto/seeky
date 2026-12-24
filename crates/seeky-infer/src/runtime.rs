@@ -3312,6 +3312,23 @@ mod tests {
         assert_eq!(model.taken_over(), 1);
     }
 
+    // SPEC-0012-R67: full speed gives the CPU more threads, so it is another CPU.
+    #[test]
+    fn another_number_of_threads_is_compared_again() {
+        let model = Timed::new("threads", 2, 1);
+        let embedder = model.load();
+        let hint = |indexing_threads| GovernorHint {
+            indexing_threads,
+            ..GovernorHint::default()
+        };
+        for (threads, sessions) in [(2, 1), (4, 2), (2, 2), (4, 2)] {
+            embedder.apply_governor_hint(hint(threads)).expect("hint");
+            embedder.release_indexing_session();
+            assert_eq!(windows_until_the_cpu(&embedder, 12), None);
+            assert_eq!(model.cpu_sessions.load(Ordering::SeqCst), sessions);
+        }
+    }
+
     // SPEC-0012-R67: a full card does not fail, it is slow. A window takes 4 s
     // here: 3 warm up, 3 are measured, and 4 run on the CPU.
     #[test]
