@@ -5,11 +5,11 @@
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-24
 - **Updated:** 2026-12-24
 - **Branch:** plan/2026-12-24-settings-tabs
-- **Records:** SPEC-0014 v0.40 (amends R112; new page names in R42, R103, R113, R124, and §5.11 item 1); no ADR
+- **Records:** SPEC-0014 v0.40 (amends R112 and R129; new page names in R42, R103, R113, R124, and §5.11 item 1); no ADR
 
 ## Current state
 
-- **Next:** S1.2: move the draft of "Ignore by name" to the exclusions controller.
+- **Next:** S2.1: show the pages in the navigation. Read all of "What the split could break" first.
 - **Work in progress:** none
 - **Verify before continuing:** `npm run test:unit` in `apps/desktop`
 - **Notes for the next agent:** read "What the split could break" before S1.2.
@@ -69,7 +69,12 @@ Rejected:
    of page discards it without a word. That already happens on the way to Diagnostics,
    and more pages make it likely. The draft moves to the exclusions controller.
 2. **The GPU offer (R44).** It shows at the top of Performance, which is no longer on
-   the page that opens. It shows on General and on Performance until it is dismissed.
+   the page that opens. It shows on General and on Performance until it is dismissed. Its
+   text says to click WebGPU under Provider policy, so on General it also opens
+   Performance.
+3. **The progress of a pack.** The WebGPU card on Performance installs the pack, and the
+   progress bar is in the list of packs. Performance shows its own bar. It also stops
+   showing an error or a busy state that belongs to the reranker pack.
 
 ## Waves
 
@@ -77,7 +82,7 @@ Rejected:
 
 - [x] S1.1 Split `PreferencesView` into one component per page, all still shown on
   Preferences
-- [ ] S1.2 Keep an unsaved "Ignore by name" draft when the user leaves the page
+- [x] S1.2 Keep an unsaved "Ignore by name" draft when the user leaves the page
 
 **Acceptance:** Settings looks and works as before; a draft is still there after a visit
 to Diagnostics, and it is gone after a save.
@@ -125,10 +130,16 @@ None.
 
 ## Decisions
 
-None yet.
+- 2026-12-24 — SPEC-0014-R129 also says that an unsaved draft stays while the app runs,
+  because S1.2 makes it behavior.
+- 2026-12-24 — R126 asks for an error when a switch is not saved. "Use the GPU for
+  background indexing" never showed it. The fix is a commit of its own in this branch,
+  because S2.1 moves that row.
 
 ## Log
 
 - 2026-12-24 — llm:claude-opus-5-6 — plan written.
 - 2026-12-24 — llm:claude-opus-5-6 — approved by the maintainer. S1.1 done: one file per
   page, all still on Preferences; the 646 frontend tests pass unchanged.
+- 2026-12-24 — llm:claude-opus-5-6 — S1.2 done: the draft is in the exclusions controller;
+  its test failed before the change.

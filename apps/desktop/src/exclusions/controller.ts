@@ -37,19 +37,29 @@ export type ExclusionsState = {
   /** A change that removes files and waits for the user. */
   pending: { change: ExclusionChange; preview: ExclusionPreview } | null;
   outcome: ExclusionOutcome | null;
+  /**
+   * Patterns typed and not saved yet, one per line; null shows the saved list.
+   * Kept here so that leaving the page does not lose them.
+   */
+  patternsDraft: string | null;
 };
 
 export interface ExclusionsController {
   getState(): ExclusionsState;
   subscribe(listener: () => void): Unsubscribe;
   load(): Promise<void>;
+  /** Keep what the user typed; nothing is saved. */
+  editPatterns(draft: string): void;
   /**
    * Save `change`, or stop at `pending` when files would leave the index. True
    * when it is saved.
    */
   propose(change: ExclusionChange): Promise<boolean>;
   confirm(): Promise<boolean>;
-  /** Drop the waiting change and what the last action left to show. */
+  /**
+   * Drop the waiting change and what the last action left to show. The draft
+   * stays.
+   */
   cancel(): void;
 }
 
@@ -84,6 +94,7 @@ export function createExclusionsController(
     busy: false,
     pending: null,
     outcome: null,
+    patternsDraft: null,
   };
   // An answer to a read that began before a save is older than the save's own.
   let revision = 0;
@@ -118,6 +129,8 @@ export function createExclusionsController(
         exclusions,
         loadError: null,
         outcome: outcome(change, { refused, saved }),
+        // Once saved, the field shows the list as the engine keeps it.
+        ...(saved && change.kind === "patterns" && { patternsDraft: null }),
       });
       if (saved) onSaved();
       return saved;
@@ -146,6 +159,9 @@ export function createExclusionsController(
           publish({ loadError: "errors.exclusions.load" });
         }
       }
+    },
+    editPatterns(draft) {
+      publish({ patternsDraft: draft });
     },
     async propose(change) {
       if (state.busy) return false;
