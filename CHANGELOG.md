@@ -18,6 +18,8 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+## 0.7.8 - 2026-12-23
+
 ### Fixed
 
 - Seeky gives the memory of the text model back two minutes after indexing ends. Until now an idle Seeky could keep several gigabytes, most of it GPU memory. The first search after that waits a little longer for its semantic results.
