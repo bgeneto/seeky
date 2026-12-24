@@ -125,12 +125,22 @@ motivo está em **Definições › Diagnósticos avançados**. Motivos comuns:
 | Extensão não suportada | Consulte a lista em [Primeiros passos](getting-started.md); renomeie ou converta se o conteúdo for importante |
 | Conteúdo binário ou não textual | Nada a fazer; o ficheiro não é um documento que o Seeky consiga ler |
 | Ficheiro corrompido ou encriptado | Repare ou desencripte fora do Seeky e use **Reindex** |
-| Ficheiro demasiado grande para o limite configurado | Divida-o ou exclua-o da pasta indexada |
+| Ficheiro demasiado grande para o limite configurado | Divida-o ou [deixe-o de fora](getting-started.md#deixar-ficheiros-de-fora) |
 | Permissão negada | Conceda acesso de leitura e use **Reindex** |
 | Ficheiro desapareceu durante a indexação | Normal para ficheiros movidos ou eliminados a meio; a entrada é descartada |
 
 Um ficheiro ignorado mantém a versão indexada anterior quando existe, pelo que
 um erro não apaga silenciosamente uma entrada válida.
+
+## Falta um ficheiro no índice
+
+Veja **Subpastas ignoradas** da pasta dele em **Arquivos locais** e **Ignorar por
+nome** nas **Configurações**. A pasta `Temp` ou `tmp` que está diretamente numa
+unidade também fica de fora quando a pasta adicionada é a unidade inteira.
+
+Se o Seeky disser que não foi possível ler uma destas listas, mantém o que já está
+indexado e não acrescenta nada de novo onde a lista vale. Escolha **Começar uma
+nova lista**, ou salve de novo a lista nas **Configurações**.
 
 ## Uma pasta foi adicionada mas não está a ser vigiada
 

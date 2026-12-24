@@ -117,12 +117,22 @@ breakdown is in **Settings › Advanced diagnostics**. Common reasons:
 | Extension not supported | Check the supported list in [Getting started](getting-started.md#supported-formats); rename or convert if the content matters |
 | Binary or non-text content | Nothing to do; the file is not a document Seeky can read |
 | Corrupt or encrypted file | Repair or decrypt it outside Seeky, then **Reindex** |
-| File too large for the configured limit | Split it, or exclude it from the indexed folder |
+| File too large for the configured limit | Split it, or [leave it out](getting-started.md#leaving-files-out) |
 | Permission denied | Grant read access, then **Reindex** |
 | File vanished during indexing | Expected for files moved or deleted mid-run; the entry is dropped |
 
 A skipped file keeps its previous indexed version when one exists, so an error
 does not silently delete a working entry.
+
+## A file is missing from the index
+
+Look at **Ignored subfolders** of its folder on **Local Files** and at **Ignore by
+name** in **Settings**. `Temp` or `tmp` directly on a drive is also left out when
+the whole drive is the added folder.
+
+If Seeky says that one of these lists can't be read, it keeps what is indexed and
+adds nothing new where the list applies. Choose **Start a new list**, or save the
+list in **Settings** again.
 
 ## A folder is added but not watched
 

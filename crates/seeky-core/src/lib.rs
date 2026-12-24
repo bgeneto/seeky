@@ -338,6 +338,10 @@ pub enum HealthIssueKind {
     /// The index database has damaged pages; indexing stopped for this run
     /// (SPEC-0007-R64, ADR-0096).
     DatabaseDamaged,
+    /// A saved list of exclusions cannot be read, so its folder takes in
+    /// nothing new (SPEC-0007-R70, ADR-0101). Without a root it is the list of
+    /// patterns, which holds for every folder.
+    ExclusionsUnreadable,
 }
 
 /// One open issue (ADR-0092). The root path is for the UI and Diagnostics

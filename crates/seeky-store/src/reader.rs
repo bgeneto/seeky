@@ -645,6 +645,15 @@ impl ReadSnapshot {
         self.with(|connection| db::reconcile_files(connection, root_id))
     }
 
+    /// The root-relative path of every indexed file of one root, in order.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn file_rel_paths(&self, root_id: &str) -> Result<Vec<String>> {
+        self.with(|connection| db::file_rel_paths(connection, root_id))
+    }
+
     /// Every root-relative path the index knows under one root: committed
     /// files, and files whose first job still waits.
     ///
@@ -1128,6 +1137,18 @@ impl ReadSnapshot {
         limit: usize,
     ) -> Result<Vec<(String, String)>> {
         self.with(|connection| crate::db::stale_extractions(connection, root_id, selectors, limit))
+    }
+
+    /// The excluded subfolders of every root, by root id (ADR-0101,
+    /// SPEC-0006-R70).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only; a damaged list is [`SavedList::Unreadable`].
+    ///
+    /// [`SavedList::Unreadable`]: crate::SavedList::Unreadable
+    pub fn root_exclusions(&self) -> Result<Vec<(String, crate::SavedList)>> {
+        self.with(crate::db::root_exclusions)
     }
 
     /// The recipe table `root_id` was last swept against (ADR-0091).

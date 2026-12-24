@@ -17,6 +17,10 @@
 import type {
   AutostartStatus,
   ConfigSnapshotView,
+  ExclusionChange,
+  ExclusionPreview,
+  Exclusions,
+  ExclusionsSaved,
   GlobalShortcutStatus,
   GpuDevicePreferences,
   GovernorMode,
@@ -78,7 +82,7 @@ export interface DesktopTransport {
    * The native folder dialog (SPEC-0014 §4.5: user-initiated only). It lives
    * on the transport so a component never imports the dialog plugin.
    */
-  pickDirectory(title: string): Promise<string | null>;
+  pickDirectory(title: string, startAt?: string): Promise<string | null>;
 }
 
 /**
@@ -125,6 +129,10 @@ export const COMMANDS = {
   getNotices: "get_notices",
   getCodeIndexing: "get_code_indexing",
   setCodeIndexing: "set_code_indexing",
+  // SPEC-0014 R128, R129 (ADR-0101): excluded subfolders and patterns.
+  getExclusions: "get_exclusions",
+  previewExclusions: "preview_exclusions",
+  setExclusions: "set_exclusions",
   getImageOcr: "get_image_ocr",
   setImageOcr: "set_image_ocr",
   getRerankingEnabled: "get_reranking_enabled",
@@ -401,9 +409,18 @@ export interface SettingsApi {
   ): Promise<Unsubscribe>;
 }
 
+/** The excluded subfolders and patterns (SPEC-0014 R128, R129; ADR-0101). */
+export interface ExclusionsApi {
+  getExclusions(): Promise<Exclusions>;
+  /** What `change` would take out of the index. Nothing is saved. */
+  previewExclusions(change: ExclusionChange): Promise<ExclusionPreview>;
+  /** Saves `change`, unless an entry of it is refused. */
+  setExclusions(change: ExclusionChange): Promise<ExclusionsSaved>;
+}
+
 /** The typed surface the shell renders: one method per declared item. */
 export interface DesktopApi
-  extends SearchApi, SettingsApi, IndexingApi, HistoryApi {
+  extends SearchApi, SettingsApi, IndexingApi, HistoryApi, ExclusionsApi {
   getStatus(): Promise<Status>;
   listRoots(): Promise<Root[]>;
   /** The v1 command keeps taking the path the native dialog returned. */
@@ -474,7 +491,7 @@ export interface DesktopApi
    */
   getFileTypeIcon(extension: string): Promise<Uint8Array>;
   /** The native folder dialog; a component only passes the localized title. */
-  pickFolder(title: string): Promise<string | null>;
+  pickFolder(title: string, startAt?: string): Promise<string | null>;
   /**
    * SPEC-0017-R14: write one shown error or notice key to the local log. The
    * shell rejects any key outside the en catalog's `errors.*` and
@@ -716,8 +733,8 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       if (reply instanceof ArrayBuffer) return new Uint8Array(reply);
       return new Uint8Array(0);
     },
-    pickFolder(title) {
-      return transport.pickDirectory(title);
+    pickFolder(title, startAt) {
+      return transport.pickDirectory(title, startAt);
     },
     async startSearch(request, onMessage) {
       // The channel is created before the call: messages that arrive while the
@@ -779,6 +796,19 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
         throw new Error("set_code_indexing returned no value");
       }
       return value;
+    },
+    getExclusions() {
+      return transport.invoke<Exclusions>(COMMANDS.getExclusions);
+    },
+    previewExclusions(change) {
+      return transport.invoke<ExclusionPreview>(COMMANDS.previewExclusions, {
+        change,
+      });
+    },
+    setExclusions(change) {
+      return transport.invoke<ExclusionsSaved>(COMMANDS.setExclusions, {
+        change,
+      });
     },
     async getImageOcr() {
       const value = await transport.invoke<unknown>(COMMANDS.getImageOcr);

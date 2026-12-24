@@ -11,6 +11,7 @@ mod class_change;
 mod config_snapshot;
 mod diagnostics;
 mod engine;
+mod exclusions;
 pub mod extraction;
 mod generations;
 mod health;
@@ -38,6 +39,10 @@ pub use engine::{
     ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, Engine, EngineConfig, EngineError, EngineEvents,
     GpuDevicePreferences, ResolvedEngineConfig, TestWatchError, TestWatchEvent,
     pdfium_library_name,
+};
+pub use exclusions::{
+    ExclusionChange, ExclusionPreview, ExclusionRefusal, Exclusions, ExclusionsSaved,
+    FolderExclusions, RefusedExclusion,
 };
 pub use history::{SearchHistoryEntry, SearchHistoryId};
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};

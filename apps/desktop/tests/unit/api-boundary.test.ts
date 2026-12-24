@@ -82,6 +82,9 @@ const COMMAND_INVENTORY = new Set([
   "get_notices",
   "get_code_indexing",
   "set_code_indexing",
+  "get_exclusions",
+  "preview_exclusions",
+  "set_exclusions",
   "get_image_ocr",
   "set_image_ocr",
   "get_reranking_enabled",
@@ -165,6 +168,9 @@ const METHOD_BY_COMMAND: Record<
   get_notices: "getNotices",
   get_code_indexing: "getCodeIndexing",
   set_code_indexing: "setCodeIndexing",
+  get_exclusions: "getExclusions",
+  preview_exclusions: "previewExclusions",
+  set_exclusions: "setExclusions",
   get_image_ocr: "getImageOcr",
   set_image_ocr: "setImageOcr",
   get_reranking_enabled: "getRerankingEnabled",
@@ -228,6 +234,7 @@ const PURE_MODULES = [
   "settings/providers.ts",
   "settings/status.ts",
   "settings/controller.ts",
+  "exclusions/controller.ts",
 ];
 
 const COMPONENTS = [

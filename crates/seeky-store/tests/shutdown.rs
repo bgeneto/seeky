@@ -10,7 +10,7 @@ mod common;
 use common::{TestDir, TestResult, raw};
 use seeky_core::{EntityKind, GenerationId, JobId, JobTrigger, Lane, NewJob, RelPath};
 use seeky_store::{
-    Pending, Store, StoreConfig, StoreError, StoreShutdown, TestHooks, WriteCommand,
+    Pending, SavedList, Store, StoreConfig, StoreError, StoreShutdown, TestHooks, WriteCommand,
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -238,6 +238,10 @@ fn user_writes_survive_a_stopped_batch() -> TestResult {
                 id: root.clone(),
                 enabled: false,
             },
+            WriteCommand::SetRootExclusions {
+                id: root.clone(),
+                subfolders: vec!["old".to_owned()],
+            },
         ],
     )?;
     let writer = world.store.writer();
@@ -249,7 +253,7 @@ fn user_writes_survive_a_stopped_batch() -> TestResult {
     let outcome = world.store.clone().shutdown_within(Duration::ZERO)?;
     assert_eq!(outcome, StoreShutdown::Stopped);
     let done: Vec<bool> = replies.into_iter().map(|reply| !refused(reply)).collect();
-    assert_eq!(done, [false, true, true, true, true, true, false]);
+    assert_eq!(done, [false, true, true, true, true, true, true, false]);
 
     let store = world.reopen()?;
     assert_eq!(stored(&store, "in the batch").as_deref(), Some("1"));
@@ -257,6 +261,8 @@ fn user_writes_survive_a_stopped_batch() -> TestResult {
     let snapshot = store.read()?;
     assert!(snapshot.get_root_by_path(&added)?.is_some());
     assert!(!snapshot.get_root(&root)?.unwrap().watch_enabled);
+    let excluded = SavedList::Entries(vec!["old".to_owned()]);
+    assert!(snapshot.root_exclusions()?.contains(&(root, excluded)));
     let jobs = snapshot.ready_jobs(Lane::Fast, None, 1_000)?;
     assert_eq!(jobs.len(), 1);
     assert_eq!(world.count("SELECT COUNT(*) FROM files"), 0);

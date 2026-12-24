@@ -33,6 +33,7 @@ mod page_check;
 mod reader;
 mod report;
 mod root_removal;
+mod saved_list;
 mod schema;
 mod status_rows;
 #[cfg(feature = "lexical-challenger")]
@@ -97,6 +98,7 @@ pub use reader::{
     Retriever,
 };
 pub use report::{ComponentStatus, GenerationStatus, InstanceStorage, StorageReport};
+pub use saved_list::SavedList;
 pub use seeky_core::{
     BackendChoice, ChangeSeq, ChannelId, ChunkContext, EntityKind, FileId, FileSet,
     GenerationConflict, GenerationId, GenerationRecipe, GenerationState, IndexError, IndexKind,

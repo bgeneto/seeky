@@ -1,6 +1,10 @@
 use crate::Result;
 use crate::capability::{DefaultSetPlan, ProvisioningLink, lexical_first_capabilities};
 use crate::config_snapshot::EngineConfigSnapshot;
+use crate::exclusions::{
+    ChangeError, ExclusionChange, ExclusionPreview, Exclusions, ExclusionsSaved, RootExclusions,
+    SavedExclusions,
+};
 use crate::indexer;
 use crate::indexing::{
     ChangeKind as IndexChangeKind, Clock, Control, EmbedderSource, EventBus, FileChangeEvent,
@@ -189,6 +193,19 @@ fn canonical_local_root(path: &Path) -> Result<PathBuf> {
         ));
     }
     Ok(canonical)
+}
+
+impl From<ChangeError> for EngineError {
+    fn from(error: ChangeError) -> Self {
+        match error {
+            ChangeError::UnknownFolder => Self::NotFound("folder not found".into()),
+            ChangeError::Unreadable => {
+                Self::InvalidInput("the saved exclusions cannot be read".into())
+            }
+            ChangeError::Io(error) => Self::Io(error),
+            ChangeError::Store(error) => error.into(),
+        }
+    }
 }
 
 impl From<seeky_core::Error> for EngineError {
@@ -869,7 +886,11 @@ impl WatchManager {
 
     /// Install the root's recursive watcher (ADR-0005), built from
     /// [`crate::watcher::watcher_config`] (ADR-0092 §1).
-    fn start(&self, root: &Root) -> std::result::Result<(), WatchStartFailure> {
+    fn start(
+        &self,
+        root: &Root,
+        exclusions: &RootExclusions,
+    ) -> std::result::Result<(), WatchStartFailure> {
         if !root.watch_enabled {
             return Ok(());
         }
@@ -881,7 +902,7 @@ impl WatchManager {
         }
         let root_path = Path::new(&root.path);
         let fail = |error: &notify::Error| WatchStartFailure {
-            class: classify(error, root_path, true),
+            class: classify(error, root_path, exclusions, true),
         };
         let injected = self
             .test_start_failures
@@ -920,9 +941,13 @@ impl WatchManager {
     }
 
     /// Re-install a root's watcher: a Retry of a partial root (ADR-0092 §3).
-    fn restart(&self, root: &Root) -> std::result::Result<(), WatchStartFailure> {
+    fn restart(
+        &self,
+        root: &Root,
+        exclusions: &RootExclusions,
+    ) -> std::result::Result<(), WatchStartFailure> {
         self.stop(&root.id);
-        self.start(root)
+        self.start(root, exclusions)
     }
 
     fn is_watching(&self, root_id: &str) -> bool {
@@ -1890,6 +1915,57 @@ fn start_backfills(state: &Inner) {
         });
 }
 
+/// Put the saved exclusions in force after a folder was added or removed.
+fn reload_exclusions(state: &Inner) -> Result<()> {
+    let saved = state.scheduler.live_exclusions().reload(&state.store)?;
+    show_unreadable_exclusions(state, &saved);
+    Ok(())
+}
+
+/// Health names every list of exclusions that cannot be read, until a readable
+/// one is saved (SPEC-0007-R70).
+fn show_unreadable_exclusions(state: &Inner, saved: &SavedExclusions) {
+    let kind = seeky_core::HealthIssueKind::ExclusionsUnreadable;
+    let unreadable = |list: &seeky_store::SavedList| *list == seeky_store::SavedList::Unreadable;
+    let mut broken: Vec<Option<&Root>> = Vec::new();
+    if unreadable(&saved.patterns) {
+        broken.push(None);
+    }
+    broken.extend(
+        saved
+            .roots
+            .iter()
+            .filter(|saved| unreadable(&saved.subfolders))
+            .map(|saved| Some(&saved.root)),
+    );
+    let shown = state
+        .health
+        .lock()
+        .is_ok_and(|health| health.issues.iter().any(|issue| issue.kind == kind));
+    if broken.is_empty() && !shown {
+        return;
+    }
+    if !broken.is_empty() {
+        tracing::warn!(lists = broken.len(), "saved exclusions cannot be read");
+    }
+    update_health(state, |health| {
+        crate::health::clear_indexing_kind(&mut health.issues, kind);
+        for root in broken {
+            crate::health::raise(
+                &mut health.issues,
+                crate::health::IssueInput {
+                    domain: seeky_core::HealthIssueDomain::Indexing,
+                    kind,
+                    root_id: root.map(|root| root.id.as_str()),
+                    root_path: root.map(|root| root.path.as_str()),
+                    now_unix_s: seeky_core::now_secs(),
+                    retry_at_unix_s: None,
+                },
+            );
+        }
+    });
+}
+
 /// The page check found damage: indexing ends for this run and health says why
 /// (SPEC-0007-R64, ADR-0096 decision 5).
 fn stop_for_damage(state: &Inner) {
@@ -2442,9 +2518,13 @@ fn forget_watch_state(state: &Inner, root_id: &str) {
 /// the outcome (ADR-0092 §3). A success reconciles the root (SPEC-0007-R27).
 fn try_watch(state: &Inner, root: &Root, restart: bool) -> bool {
     let result = if restart {
-        state.watcher.restart(root)
+        state
+            .watcher
+            .restart(root, &state.scheduler.exclusions().root(&root.id))
     } else {
-        state.watcher.start(root)
+        state
+            .watcher
+            .start(root, &state.scheduler.exclusions().root(&root.id))
     };
     match result {
         Ok(()) => {
@@ -3065,6 +3145,8 @@ impl Engine {
             Arc::new(Mutex::new(injected_embedder));
         let events_bus = Arc::new(EventBus::default());
         let control_channel = Control::new();
+        // In force before a lane, a walk, or a watcher starts.
+        let saved_exclusions = control_channel.exclusions.reload(&store)?;
         let store_checks_control = control_channel.clone();
         // One clock for the whole open: the indexing stages read it, and so does
         // the query analyzer's `now` (WP-4.2; SPEC-0010-R18). A test replaces it
@@ -3392,13 +3474,17 @@ impl Engine {
             // ADR-0092 §3: a failure leaves the preference alone; the root
             // retries on its backoff and is reconciled meanwhile.
             if root.watch_enabled
-                && let Err(failure) = engine.inner.watcher.start(&root)
+                && let Err(failure) = engine
+                    .inner
+                    .watcher
+                    .start(&root, &engine.inner.scheduler.exclusions().root(&root.id))
             {
                 note_watch_failure(&engine.inner, &root.id, &root.path, failure.class);
             }
         }
         phases.end("engine.start_watchers");
         update_health(&engine.inner, |_| {});
+        show_unreadable_exclusions(&engine.inner, &saved_exclusions);
         phases.end("engine.first_health");
         // SPEC-0007-R27: reconcile the filesystem against the committed
         // signatures on every open; the walk runs off the caller's thread so
@@ -3410,6 +3496,7 @@ impl Engine {
                 .scheduler
                 .start_reconcile(crate::indexing::ReconcileScope::All);
         }
+        engine.inner.class_changes.resume_exclusions()?;
         if !unchecked {
             finish_root_removals(&engine.inner);
             start_backfills(&engine.inner);
@@ -3605,6 +3692,23 @@ impl Engine {
             .read()?
             .file_id_by_rel_path(root_id, rel_path)?
             .map(|id| id.0))
+    }
+
+    /// Every path of a root that has a row or a waiting job.
+    ///
+    /// # Errors
+    ///
+    /// Store errors.
+    #[doc(hidden)]
+    pub fn known_paths_for_test(&self, root_id: &str) -> Result<Vec<String>> {
+        Ok(self.inner.store.read()?.known_rel_paths(root_id)?)
+    }
+
+    /// Wait until every watched change handed over so far is applied.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn wait_for_changes_for_test(&self, timeout: Duration) -> bool {
+        self.inner.scheduler.wait_for_intake(timeout)
     }
 
     /// Run the embedding-cache orphan sweep to completion now, as an idle
@@ -4613,6 +4717,51 @@ impl Engine {
         Ok(enabled)
     }
 
+    /// The exclusions of the user (SPEC-0007-R69).
+    ///
+    /// # Errors
+    ///
+    /// A typed store failure. A list that cannot be read is not one: it is
+    /// marked in the result.
+    pub fn exclusions(&self) -> Result<Exclusions> {
+        Ok(SavedExclusions::read(&self.inner.store.read()?)?.view())
+    }
+
+    /// What `change` would take out of the index, without saving it and without
+    /// reading the files (SPEC-0007-R70).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an unknown folder, `InvalidInput` for a list that cannot
+    /// be read and is not replaced, and typed store and I/O failures.
+    pub fn preview_exclusions(&self, change: &ExclusionChange) -> Result<ExclusionPreview> {
+        let snapshot = self.inner.store.read()?;
+        let saved = SavedExclusions::read(&snapshot)?;
+        Ok(match saved.changed(change)? {
+            Ok(next) => saved.preview(&next, &snapshot)?,
+            Err(refused) => ExclusionPreview {
+                refused,
+                ..ExclusionPreview::default()
+            },
+        })
+    }
+
+    /// Save `change` and put it in force (SPEC-0007-R70). It returns before the
+    /// files leave or enter the index. A change with a refused entry saves
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::preview_exclusions`].
+    pub fn set_exclusions(&self, change: &ExclusionChange) -> Result<ExclusionsSaved> {
+        let (saved, refused) = self.inner.class_changes.set_exclusions(change)?;
+        show_unreadable_exclusions(&self.inner, &saved);
+        Ok(ExclusionsSaved {
+            refused,
+            exclusions: saved.view(),
+        })
+    }
+
     /// Wait until the index work of the class switches settled; false on
     /// timeout. For measurements and tests: nothing in the product waits.
     #[doc(hidden)]
@@ -5277,12 +5426,16 @@ impl Engine {
                 .get_root_by_path(path)?
                 .ok_or_else(|| EngineError::NotFound("folder not found".into()))?
         };
+        reload_exclusions(&self.inner)?;
         if root.documents > 0 {
             resume_added_root(&self.inner);
         }
 
         if root.watch_enabled
-            && let Err(failure) = self.inner.watcher.start(&root)
+            && let Err(failure) = self
+                .inner
+                .watcher
+                .start(&root, &self.inner.scheduler.exclusions().root(&root.id))
         {
             note_watch_failure(&self.inner, &root.id, &root.path, failure.class);
         }
@@ -5303,6 +5456,7 @@ impl Engine {
             .submit(WriteCommand::RemoveRoot { id: id.clone() })?
             .wait()?;
         self.inner.scheduler.on_root_removed(id);
+        reload_exclusions(&self.inner)?;
         update_health(&self.inner, |_| {});
         Ok(())
     }
@@ -5469,12 +5623,14 @@ impl Engine {
                 .get_root_by_path(path)?
                 .ok_or_else(|| EngineError::NotFound("folder not found".into()))?
         };
+        reload_exclusions(&self.inner)?;
         // R41: start watching when the root's setting is enabled.
         if root.watch_enabled {
             // A partial root keeps its running watcher and its issue; a root
             // whose watcher was dropped recovers when this start succeeds.
             let was_watching = self.inner.watcher.is_watching(&root.id);
-            match self.inner.watcher.start(&root) {
+            let exclusions = self.inner.scheduler.exclusions().root(&root.id);
+            match self.inner.watcher.start(&root, &exclusions) {
                 Ok(()) if !was_watching && self.inner.watcher.recovery().is_degraded(&root.id) => {
                     note_watch_recovered(&self.inner, &root.id);
                 }
@@ -7979,20 +8135,28 @@ enum RenameMapping {
 
 /// Each endpoint is checked on its own, so a rename into an ignored path
 /// still removes the source, and one out of an ignored path is a create.
-fn rename_event(root_path: &Path, from: &Path, to: &Path) -> RenameMapping {
+fn rename_event(
+    root_path: &Path,
+    exclusions: &RootExclusions,
+    from: &Path,
+    to: &Path,
+) -> RenameMapping {
     let from_rel = indexer::relative_rel_path(root_path, from);
     let to_rel = indexer::relative_rel_path(root_path, to);
-    let from_ok = from_rel.is_safe_root_relative() && !indexer::is_ignored_under(root_path, from);
+    let from_ok =
+        from_rel.is_safe_root_relative() && !exclusions.excludes(from_rel.as_str(), false);
     let to_ok = to_rel.is_safe_root_relative()
-        && !indexer::is_ignored_under(root_path, to)
+        && !exclusions.excludes(to_rel.as_str(), false)
         && !indexer::is_hidden_under(root_path, to);
     match (from_ok, to_ok) {
         (true, true) => {
             let mut path = root_path.to_path_buf();
             path.extend(to_rel.as_str().split('/'));
             match indexer::local_metadata(root_path, &path) {
-                Ok(_) => RenameMapping::Renamed(from_rel),
-                Err(_) => RenameMapping::RemoveSource(from_rel),
+                Ok(metadata) if !exclusions.excludes(to_rel.as_str(), metadata.is_dir()) => {
+                    RenameMapping::Renamed(from_rel)
+                }
+                _ => RenameMapping::RemoveSource(from_rel),
             }
         }
         (true, false) => RenameMapping::RemoveSource(from_rel),
@@ -8113,7 +8277,8 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
         if !root.watch_enabled {
             continue;
         }
-        let class = classify(&error, Path::new(&root.path), false);
+        let exclusions = state.scheduler.exclusions().root(&root.id);
+        let class = classify(&error, Path::new(&root.path), &exclusions, false);
         note_watch_failure(state, &root.id, &root.path, class);
     }
     for root_id in rescans {
@@ -8131,6 +8296,8 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
     let now = crate::indexing::now_ms();
     let mut events = Vec::with_capacity(changes.len());
     let mut roots: HashMap<String, Option<Root>> = HashMap::new();
+    // One set for the batch.
+    let excluded = state.scheduler.exclusions();
     for change in changes {
         let root = match roots.entry(change.root_id.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -8143,35 +8310,38 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
             continue;
         };
         let root_path = Path::new(&root.path);
+        let exclusions = excluded.root(&root.id);
         let kind = match change.kind {
-            ChangeKind::Rename { from } => match rename_event(root_path, &from, &change.path) {
-                RenameMapping::Renamed(from) => {
-                    events.push(FileChangeEvent {
-                        root_id: change.root_id.clone(),
-                        rel_path: indexer::relative_rel_path(root_path, &change.path),
-                        kind: IndexChangeKind::Renamed { from },
-                        observed_at_ms: now,
-                        file_key: None,
-                    });
-                    continue;
+            ChangeKind::Rename { from } => {
+                match rename_event(root_path, &exclusions, &from, &change.path) {
+                    RenameMapping::Renamed(from) => {
+                        events.push(FileChangeEvent {
+                            root_id: change.root_id.clone(),
+                            rel_path: indexer::relative_rel_path(root_path, &change.path),
+                            kind: IndexChangeKind::Renamed { from },
+                            observed_at_ms: now,
+                            file_key: None,
+                        });
+                        continue;
+                    }
+                    RenameMapping::RemoveSource(from) => {
+                        events.push(FileChangeEvent {
+                            root_id: change.root_id.clone(),
+                            rel_path: from,
+                            kind: IndexChangeKind::Removed,
+                            observed_at_ms: now,
+                            file_key: None,
+                        });
+                        continue;
+                    }
+                    RenameMapping::Create => ChangeKind::Upsert { scan_dir: true },
+                    RenameMapping::Nothing => continue,
                 }
-                RenameMapping::RemoveSource(from) => {
-                    events.push(FileChangeEvent {
-                        root_id: change.root_id.clone(),
-                        rel_path: from,
-                        kind: IndexChangeKind::Removed,
-                        observed_at_ms: now,
-                        file_key: None,
-                    });
-                    continue;
-                }
-                RenameMapping::Create => ChangeKind::Upsert { scan_dir: true },
-                RenameMapping::Nothing => continue,
-            },
+            }
             ChangeKind::MovedAway => continue,
             other => other,
         };
-        if indexer::is_ignored_under(root_path, &change.path) {
+        if exclusions.excludes_path(root_path, &change.path, false) {
             continue;
         }
         match kind {
@@ -8195,8 +8365,8 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
                 }
                 if indexer::local_metadata(root_path, &path).is_ok_and(|metadata| metadata.is_dir())
                 {
-                    if scan_dir {
-                        for file in indexer::scan_root(&path) {
+                    if scan_dir && !exclusions.excludes(rel_path.as_str(), true) {
+                        for file in indexer::scan_root(root_path, &path, &exclusions) {
                             events.push(FileChangeEvent {
                                 root_id: change.root_id.clone(),
                                 rel_path: indexer::relative_rel_path(root_path, &file),
@@ -8240,6 +8410,7 @@ fn indexer_error_label(error: &IndexerError) -> String {
         IndexerError::ModeRejected => "mode rejected".to_string(),
         IndexerError::InvalidScope => "invalid scope".to_string(),
         IndexerError::InvalidRelPath => "invalid relative path".to_string(),
+        IndexerError::ExclusionsUnreadable => "exclusions unreadable".to_string(),
         IndexerError::Store(_) => "store error".to_string(),
         IndexerError::Inference(_) => "inference error".to_string(),
         IndexerError::Extraction(_) => "extraction error".to_string(),

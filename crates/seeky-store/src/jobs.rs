@@ -198,6 +198,20 @@ pub(crate) fn defer(
     Ok(())
 }
 
+/// Make every waiting job with `reason` ready now; attempts stay as they are.
+pub(crate) fn release_deferred(conn: &Connection, reason: JobErrorKind) -> Result<()> {
+    let seq = next_seq_sql();
+    conn.execute(
+        &format!(
+            "UPDATE jobs SET not_before = NULL, updated_seq = {seq}
+             WHERE state = ?1 AND not_before IS NOT NULL AND last_error_kind = ?2"
+        ),
+        params![JobState::Pending.as_str(), reason.as_str()],
+    )
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
 /// Delete every job row of one root (SPEC-0007 §4.6 `PruneJobs`).
 ///
 /// The path-scoped mechanism is [`finish`] with `Skipped { Vanished }`; this one

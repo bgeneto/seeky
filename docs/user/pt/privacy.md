@@ -83,7 +83,8 @@ caminhos completos nem um registo não tratado; o Seeky não os envia por si.
 
 ## Acesso aos ficheiros
 
-- O Seeky lê apenas as pastas que adicionar.
+- O Seeky lê apenas as pastas que adicionar, sem os ficheiros e as subpastas que
+  [deixar de fora](getting-started.md#deixar-ficheiros-de-fora).
 - A interface não pode tocar no sistema de ficheiros diretamente: abrir um
   ficheiro e qualquer outra ação sobre ficheiros são comandos estreitos e
   explícitos do motor

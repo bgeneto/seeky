@@ -53,6 +53,7 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         WriteCommand::Settings(_)
         | WriteCommand::AddRoot { .. }
         | WriteCommand::SetRootWatching { .. }
+        | WriteCommand::SetRootExclusions { .. }
         | WriteCommand::InvalidateInstance(_) => Some(command),
         WriteCommand::EnqueueJobs(ref jobs) => {
             (jobs.len() <= MOST_JOBS_OF_A_REQUEST).then_some(command)
@@ -83,6 +84,7 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::PruneDeadRows
         | WriteCommand::FinishJob { .. }
         | WriteCommand::DeferJob { .. }
+        | WriteCommand::ReleaseDeferredJobs { .. }
         | WriteCommand::BeginGeneration(_)
         | WriteCommand::Promote(_)
         | WriteCommand::Abandon(_)

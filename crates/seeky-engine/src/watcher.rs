@@ -9,6 +9,7 @@
 //! - [`WatchRecovery`] is the per-root runtime state of degraded roots: when to
 //!   retry the watcher and when to reconcile the root instead.
 
+use crate::exclusions::RootExclusions;
 use crate::indexer;
 use seeky_core::HealthIssueKind;
 use std::collections::HashMap;
@@ -96,7 +97,12 @@ const SYMLINK_LOOP: &str = "symbolic link loop";
 ///
 /// `at_start` marks an error from installing the root's watch: nothing is
 /// installed then, so no class that keeps watching applies.
-pub(crate) fn classify(error: &notify::Error, root: &Path, at_start: bool) -> WatchErrorClass {
+pub(crate) fn classify(
+    error: &notify::Error,
+    root: &Path,
+    exclusions: &RootExclusions,
+    at_start: bool,
+) -> WatchErrorClass {
     use notify::ErrorKind;
     let names_root = error.paths.iter().any(|path| path == root);
     let class = match &error.kind {
@@ -111,7 +117,10 @@ pub(crate) fn classify(error: &notify::Error, root: &Path, at_start: bool) -> Wa
             if names_root {
                 WatchErrorClass::Unavailable
             } else if !error.paths.is_empty()
-                && error.paths.iter().all(|path| is_excluded(root, path))
+                && error
+                    .paths
+                    .iter()
+                    .all(|path| is_excluded(root, exclusions, path))
             {
                 WatchErrorClass::Ignored
             } else {
@@ -137,10 +146,11 @@ pub(crate) fn classify(error: &notify::Error, root: &Path, at_start: bool) -> Wa
 }
 
 /// Whether the indexer excludes `path` under `root` (ADR-0079).
-fn is_excluded(root: &Path, path: &Path) -> bool {
+fn is_excluded(root: &Path, exclusions: &RootExclusions, path: &Path) -> bool {
+    // Only a folder can refuse a watch.
     path.starts_with(root)
         && path != root
-        && (indexer::is_ignored_under(root, path) || indexer::is_hidden_under(root, path))
+        && (exclusions.excludes_path(root, path, true) || indexer::is_hidden_under(root, path))
 }
 
 /// `ENOSPC` from `inotify_add_watch`: the per-user watch limit.
@@ -416,23 +426,37 @@ mod tests {
     fn path_not_found_is_ignored() {
         let root = root();
         let stale = notify::Error::path_not_found().add_path(root.join("gone.txt"));
-        assert_eq!(classify(&stale, &root, false), WatchErrorClass::Benign);
-        assert_eq!(classify(&stale, &root, false).issue_kind(), None);
+        assert_eq!(
+            classify(&stale, &root, &RootExclusions::default(), false),
+            WatchErrorClass::Benign
+        );
+        assert_eq!(
+            classify(&stale, &root, &RootExclusions::default(), false).issue_kind(),
+            None
+        );
         let vanished = io(std::io::ErrorKind::NotFound).add_path(root.join("tmp"));
-        assert_eq!(classify(&vanished, &root, false), WatchErrorClass::Benign);
+        assert_eq!(
+            classify(&vanished, &root, &RootExclusions::default(), false),
+            WatchErrorClass::Benign
+        );
         let stale_watch = notify::Error::watch_not_found();
         assert_eq!(
-            classify(&stale_watch, &root, false),
+            classify(&stale_watch, &root, &RootExclusions::default(), false),
             WatchErrorClass::Benign
         );
         // The root itself missing is not stale: the watcher cannot run.
         let missing_root = notify::Error::path_not_found().add_path(root.clone());
         assert_eq!(
-            classify(&missing_root, &root, false),
+            classify(&missing_root, &root, &RootExclusions::default(), false),
             WatchErrorClass::Unavailable
         );
         assert_eq!(
-            classify(&notify::Error::path_not_found(), &root, true),
+            classify(
+                &notify::Error::path_not_found(),
+                &root,
+                &RootExclusions::default(),
+                true
+            ),
             WatchErrorClass::Unavailable
         );
     }
@@ -442,7 +466,7 @@ mod tests {
     fn symlink_loop_is_not_a_health_issue() {
         let root = root();
         let looped = notify::Error::generic(SYMLINK_LOOP).add_path(root.join("loop"));
-        let class = classify(&looped, &root, false);
+        let class = classify(&looped, &root, &RootExclusions::default(), false);
         assert_eq!(class, WatchErrorClass::Benign);
         assert_eq!(class.issue_kind(), None);
         assert!(!class.drops_watcher());
@@ -454,19 +478,25 @@ mod tests {
         let root = root();
         let excluded =
             io(std::io::ErrorKind::PermissionDenied).add_path(root.join(".cache/secret"));
-        assert_eq!(classify(&excluded, &root, false), WatchErrorClass::Ignored);
+        assert_eq!(
+            classify(&excluded, &root, &RootExclusions::default(), false),
+            WatchErrorClass::Ignored
+        );
         let build = io(std::io::ErrorKind::PermissionDenied).add_path(root.join("node_modules/x"));
-        assert_eq!(classify(&build, &root, false), WatchErrorClass::Ignored);
+        assert_eq!(
+            classify(&build, &root, &RootExclusions::default(), false),
+            WatchErrorClass::Ignored
+        );
         let included =
             io(std::io::ErrorKind::PermissionDenied).add_path(root.join("Documents/private"));
-        let class = classify(&included, &root, false);
+        let class = classify(&included, &root, &RootExclusions::default(), false);
         assert_eq!(class, WatchErrorClass::Partial);
         assert_eq!(class.issue_kind(), Some(HealthIssueKind::Partial));
         assert!(!class.drops_watcher());
         assert!(!class.retries_automatically());
         let denied_root = io(std::io::ErrorKind::PermissionDenied).add_path(root.clone());
         assert_eq!(
-            classify(&denied_root, &root, false),
+            classify(&denied_root, &root, &RootExclusions::default(), false),
             WatchErrorClass::Unavailable
         );
     }
@@ -493,7 +523,10 @@ mod tests {
                 WatchErrorClass::InternalPermanent,
             ),
         ] {
-            assert_eq!(classify(&error, &root, false), class);
+            assert_eq!(
+                classify(&error, &root, &RootExclusions::default(), false),
+                class
+            );
             assert!(class.drops_watcher());
         }
         assert!(!WatchErrorClass::InternalPermanent.retries_automatically());

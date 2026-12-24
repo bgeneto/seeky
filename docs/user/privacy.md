@@ -74,7 +74,8 @@ for you.
 
 ## File access
 
-- Seeky reads only the folders you add.
+- Seeky reads only the folders you add, without the files and subfolders that you
+  [leave out](getting-started.md#leaving-files-out).
 - The interface cannot touch the filesystem directly: opening a file and any
   other file action are narrow, explicit engine commands
   ([ADR-0006](../adr/0006-narrow-webview-capabilities.md)).
