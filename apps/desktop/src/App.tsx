@@ -546,8 +546,12 @@ function App({ api }: { api: DesktopApi }) {
     setError(null);
     try {
       const info = await api.probeBackend(backend);
-      await indexingController.refresh();
-      showToast(backendNotice(backend, info));
+      // The choice is made; not knowing where each task runs is no failure.
+      const [diagnostics] = await Promise.all([
+        api.getProviderDiagnostics().catch(() => null),
+        indexingController.refresh(),
+      ]);
+      showToast(backendNotice(backend, info, diagnostics?.routing));
     } catch {
       setError(OPERATION_ERROR_KEYS.probeBackend);
       await indexingController.refresh();

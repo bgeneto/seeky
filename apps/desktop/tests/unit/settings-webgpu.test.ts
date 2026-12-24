@@ -6,13 +6,15 @@ import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { backendNotice } from "../../src/app/viewModel.ts";
 import { createElement } from "react";
-import { act, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { createDesktopApi } from "../../src/api/desktop.ts";
 import type {
   CapabilitiesProjection,
   ComponentBenchmarkResult,
+  ComponentRoutingEntry,
+  ProviderKind,
 } from "../../src/api/types.ts";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
@@ -33,6 +35,7 @@ import {
   fakeDesktopTransport,
   type FakeTransportOptions,
 } from "./desktop-fixtures.ts";
+import { renderApp, resetApp, settle as settleApp } from "../support/app.tsx";
 import { renderLocalized, resetDom } from "../support/render.tsx";
 import { openSettingsPage } from "../support/settings.ts";
 
@@ -44,6 +47,25 @@ const WEBGPU_PACK = {
   spdx: "MIT",
   installed: false,
 } as const;
+
+/** The routing after a load: where searches and indexing run. */
+function routing(
+  search: ProviderKind,
+  indexing: ProviderKind,
+): ComponentRoutingEntry[] {
+  const entry = (
+    role: ComponentRoutingEntry["role"],
+    kind: ProviderKind,
+  ): ComponentRoutingEntry => ({
+    role,
+    status: "active",
+    provider: { kind, supplier: "native", device_index: 0 },
+  });
+  return [
+    entry("query_embedding", search),
+    entry("indexing_embedding", indexing),
+  ];
+}
 
 function settingsStatus(overrides: Partial<Status> = {}): Status {
   return defaultStatus({
@@ -212,6 +234,62 @@ describe("provider override (SPEC-0014 R82)", () => {
     const cpu = { backend: "CPU", device: "ONNX Runtime · cpu" };
     assert.equal(backendNotice("auto", cpu).key, "settings.backend.noticeAuto");
     assert.equal(backendNotice("cpu", cpu).key, "settings.backend.noticeReady");
+  });
+
+  // Each task has its own provider, so the notice names both (SPEC-0012-R69).
+  test("webgpu_notice_says_where_each_task_runs", () => {
+    const cpu = { backend: "CPU", device: "ONNX Runtime · cpu" };
+    const on = (search: ProviderKind, indexing: ProviderKind) =>
+      backendNotice("webgpu", cpu, routing(search, indexing)).key;
+    assert.equal(on("webgpu", "webgpu"), "settings.backend.noticeWebgpu.both");
+    assert.equal(on("cpu", "webgpu"), "settings.backend.noticeWebgpu.indexing");
+    assert.equal(on("webgpu", "cpu"), "settings.backend.noticeWebgpu.search");
+    assert.equal(on("cpu", "cpu"), "settings.backend.noticeWebgpu.none");
+    for (const unknown of [undefined, [], routing("cpu", "webgpu").slice(1)]) {
+      assert.equal(
+        backendNotice("webgpu", cpu, unknown).key,
+        "settings.backend.noticeWebgpu.selected",
+      );
+    }
+  });
+
+  test("choosing_webgpu_never_answers_that_the_cpu_is_ready", async () => {
+    const texts = {
+      en: /^WebGPU ready · Indexing runs on the GPU\. Searches stay on the CPU/,
+      pt: /^WebGPU pronto · A indexação usa a GPU\. As buscas ficam na CPU/,
+    };
+    for (const locale of ["en", "pt"] as const) {
+      const { fake } = renderApp(locale, {
+        status: settingsStatus({ available_backends: ["cpu", "webgpu"] }),
+        capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
+        providerDiagnostics: {
+          schema_version: 2,
+          first_seq: 0,
+          events: [],
+          routing: routing("cpu", "webgpu"),
+        },
+      });
+      fake.setReply("probe_backend", {
+        backend: "CPU",
+        device: "ONNX Runtime · cpu",
+        model: "fake-embedder",
+      });
+      await settleApp();
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: { en, pt }[locale]["nav.settings"],
+        }),
+      );
+      await settleApp();
+      await openSettingsPage("performance", locale);
+      fireEvent.click(screen.getByRole("button", { name: /^WebGPU/ }));
+      await settleApp();
+      assert.match(
+        document.querySelector(".toast p")?.textContent ?? "",
+        texts[locale],
+      );
+      resetApp();
+    }
   });
 
   test("speed_test_explains_missing_models_in_an_alert", async () => {
