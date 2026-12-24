@@ -1125,7 +1125,7 @@ function App({ api }: { api: DesktopApi }) {
             <button
               type="button"
               className="status-cpu"
-              onClick={() => openSettings()}
+              onClick={() => openSettings("performance")}
               title={t(cpuNotice)}
             >
               {t("status.cpuInstead")}

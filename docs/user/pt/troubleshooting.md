@@ -188,8 +188,9 @@ a memória dela.
 **O que fazer.** Não é preciso fazer nada: a pesquisa e a indexação continuam. Para
 voltar a usar a GPU, feche o programa que a ocupa e reinicie o Seeky (fechar a janela
 deixa o Seeky na bandeja, por isso escolha **Sair** aí), ou corra **Testar velocidade
-(CPU vs GPU)** em Configurações. Se a GPU é sempre mais lenta no seu computador,
-escolha **Automático** ou **CPU** como backend, e o aviso desaparece.
+(CPU vs GPU)** em **Configurações › Desempenho**, que o aviso abre. Se a GPU é sempre
+mais lenta no seu computador, escolha aí **Automático** ou **CPU** como backend, e o
+aviso desaparece.
 
 ## O disco está cheio
 

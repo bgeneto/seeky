@@ -337,6 +337,14 @@ None.
 - Known limit: when only batches of fewer than 512 tokens follow a started comparison, its
   CPU session stays until the idle release, two minutes after the last batch.
 
+### D7 — The notice opens Performance (2026-12-24)
+
+- By: llm:claude-opus-5-6
+- Plan `2026-12-24-settings-tabs` landed first and split Settings into pages. The speed
+  test and the backend, which the notice advises, are now on Performance, and Settings
+  opens on General. R130 now names Performance. This is a consequence of the merge and had
+  no review of its own.
+
 ## Log
 
 - 2026-12-24 — llm:claude-opus-5-6 — plan written after the maintainer approved its content.
@@ -350,3 +358,4 @@ None.
 - 2026-12-24 — llm:claude-opus-5-6 — S5.2: the notice in the status bar, seen in a browser with sample data in both themes and languages.
 - 2026-12-24 — llm:claude-opus-5-6 — S6.1: three runs on the integrated card; the first win of the accelerator is now confirmed once (D4), and the change still covers all models (D5).
 - 2026-12-24 — llm:claude-opus-5-6 — S6.2: changelog, user docs, and the queue. The review of the branch found nothing blocking; its findings are in D6, and the reviewer accepted the amendment of D4 with the changes made there. `cargo test --workspace`: 2,836 passed, 0 failed. Not verified: a dedicated card that another program fills, the confirming comparison on hardware, and the notice in the native window.
+- 2026-12-24 — llm:claude-opus-5-6 — merged `main` with the new pages of Settings; the notice opens Performance (D7).

@@ -22,7 +22,7 @@ import { PacksPage } from "./PacksPage.tsx";
 import { PerformancePage } from "./PerformancePage.tsx";
 import { SearchPage } from "./SearchPage.tsx";
 
-export type SettingsDestination = "general" | "index";
+export type SettingsDestination = "general" | "performance" | "index";
 
 export type SettingsViewProps = {
   controller: SettingsController;
@@ -100,7 +100,7 @@ export function SettingsView({
   }>(() =>
     initialDestination === "index"
       ? { page: "diagnostics", section: "index" }
-      : { page: "general", section: null },
+      : { page: initialDestination, section: null },
   );
   const pageHeading = useRef<HTMLHeadingElement>(null);
   const pageRoot = useRef<HTMLDivElement>(null);

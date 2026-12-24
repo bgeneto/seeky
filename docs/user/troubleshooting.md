@@ -179,8 +179,8 @@ other programs, such as a game or an AI model, use almost all of its memory.
 **What to do.** Nothing is required: search and indexing continue. To use the GPU
 again, close the program that fills it and restart Seeky (closing the window leaves
 Seeky in the tray, so choose **Exit** there), or run **Test speed (CPU vs GPU)** in
-Settings. If the GPU is always slower on your computer, choose **Auto** or **CPU** as
-the backend, and the notice goes away.
+**Settings › Performance**, which the notice opens. If the GPU is always slower on your
+computer, choose **Auto** or **CPU** as the backend there, and the notice goes away.
 
 ## The disk is full
 

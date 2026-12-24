@@ -19,6 +19,7 @@ import {
   sampleIndexView,
   sampleRoot,
 } from "./folders-fixtures.ts";
+import { settingsNavigation } from "../support/settings.ts";
 import type { CpuStandIn, LaneStatus } from "../../src/api/types.ts";
 import type { IndexProgress } from "../../src/types.ts";
 
@@ -282,9 +283,11 @@ describe("the notice that the CPU replaces the GPU", () => {
         assert.match(statusText(), /12/);
         fireEvent.click(button);
         await settle();
-        assert.ok(
-          document.querySelector(".settings-workspace"),
-          "opens settings",
+        // The page with the speed test and the backend that it advises.
+        assert.equal(
+          settingsNavigation(locale).querySelector("[aria-current='page']")
+            ?.textContent,
+          { en: "Performance", pt: "Desempenho" }[locale],
         );
         resetApp();
       }
