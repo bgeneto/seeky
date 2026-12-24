@@ -1,19 +1,21 @@
 # Let the user exclude subfolders and name patterns
 
-- **Status:** approved
-- **Owner:** unassigned
+- **Status:** in progress
+- **Owner:** llm:claude-opus-5-6@user-exclusions
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-23
 - **Updated:** 2026-12-23
 - **Branch:** plan/2026-12-23-user-exclusions
-- **Records:** new ADR (next free number; user exclusions), SPEC-0007 R61 (amended) and one new requirement, SPEC-0014 (new requirements for the two controls), SPEC-0006 (use of `roots.exclusions`)
+- **Records:** ADR-0101 (new: user exclusions), SPEC-0007 R69 to R71 (new), SPEC-0014 R128 and R129 (new: the two controls), SPEC-0006 R70 (new: use of `roots.exclusions`)
 
 ## Current state
 
-- **Next:** S1.1.
+- **Next:** S1.2, the pattern parser and matcher.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test exclusions_r61`
-- **Notes for the next agent:** start from `main` with 0.7.8 merged. The column
-  `roots.exclusions` exists in the schema, and no code reads or writes it.
+- **Notes for the next agent:** checked against the code: the column
+  `roots.exclusions` exists in the schema, and no code reads or writes it. The test
+  names of ADR-0101's requirements in SPEC-0007 are the full list; the review added
+  some to those below.
 
 ## Context and goal
 
@@ -114,7 +116,7 @@ interrupted sweep to the next reconcile. Exclusions use the same worker.
 
 ### Wave 1 — Rules and storage
 
-- [ ] S1.1 ADR, spec amendments, and their review
+- [x] S1.1 ADR, spec amendments, and their review
 - [ ] S1.2 Pattern parser and matcher in `exclusions.rs`, with a microbenchmark
 - [ ] S1.3 Store: read and write `roots.exclusions`; the setting for the patterns
 
@@ -188,6 +190,17 @@ None.
 
 ## Decisions
 
+### D3 — Findings of the review of ADR-0101 (2026-12-23)
+
+- By: llm:claude-opus-5-6, after the delegated review (llm:claude-sonnet-5-6)
+- Chosen: all of them. While a list is unreadable, waiting jobs are held, a health issue
+  says so, and the save of a valid list reconciles what was blocked. An interrupted change
+  is finished from the stored paths, so also for an offline folder. The `Temp` rule is a
+  requirement of its own (R71), so R61 stays as implemented.
+- Also found in the code: a folder rename moves all rows first, so files that land under
+  an exclusion must be removed afterwards; two added folders may overlap.
+- Revert: a superseding ADR
+
 ### D2 — `Temp` directly under a drive (2026-12-23)
 
 - By: the maintainer, with the approval of this plan
@@ -208,3 +221,4 @@ None.
 
 - 2026-12-23 — llm:claude-opus-5-6 — plan written.
 - 2026-12-23 — llm:claude-opus-5-6 — approved by the maintainer; not started.
+- 2026-12-23 — llm:claude-opus-5-6 — S1.1: ADR-0101 and the spec amendments, accepted with changes by a delegated review; next S1.2.
