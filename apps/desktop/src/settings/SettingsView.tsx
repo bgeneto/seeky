@@ -230,7 +230,7 @@ function GpuDevicePicker({
   return (
     <div className="setting-row">
       <div className="setting-row-text">
-        <label className="setting-row-title" htmlFor="gpu-device">
+        <label className="setting-row-label" htmlFor="gpu-device">
           {t("settings.gpuDevice.label")}
         </label>
         <div id="gpu-device-hint" className="setting-row-detail">
@@ -743,7 +743,7 @@ function PreferencesView({
             {rerankPack !== null && !rerankPack.installed ? (
               <button
                 type="button"
-                className="pack-action secondary"
+                className="secondary"
                 disabled={state.packAction !== null}
                 onClick={() => void controller.installAndEnableRerankerPack()}
               >
@@ -1012,9 +1012,15 @@ function PreferencesView({
               </p>
             )}
           {policies.some((p) => p.id === "webgpu" && p.available) && (
-            <div className="setting-row">
+            <div className="setting-row setting-row-with-actions">
               <div className="setting-row-text">
-                <div className="setting-row-detail">
+                <div
+                  className={
+                    state.benchmarkReport === null
+                      ? "setting-row-detail"
+                      : "setting-row-label"
+                  }
+                >
                   {state.benchmarkReport === null
                     ? t("settings.benchmark.hint")
                     : (() => {
@@ -1031,18 +1037,9 @@ function PreferencesView({
                       })()}
                 </div>
                 {benchmarkGpu !== null && (
-                  <div className="muted">
+                  <div className="setting-row-detail">
                     {t("settings.benchmark.gpuTested", { gpu: benchmarkGpu })}
                   </div>
-                )}
-                {state.benchmarkReport !== null && (
-                  <button
-                    type="button"
-                    className="secondary settings-benchmark-link"
-                    onClick={onShowBenchmark}
-                  >
-                    {t("settings.navigation.viewSpeedTest")}
-                  </button>
                 )}
                 {state.benchmarkError !== null && (
                   <div className="benchmark-error" role="alert">
@@ -1050,18 +1047,29 @@ function PreferencesView({
                   </div>
                 )}
               </div>
-              <button
-                type="button"
-                className="secondary"
-                disabled={state.benchmarkRunning}
-                onClick={() => {
-                  void controller.runProviderBenchmark();
-                }}
-              >
-                {state.benchmarkRunning
-                  ? t("settings.benchmark.running")
-                  : t("settings.benchmark.action")}
-              </button>
+              <div className="setting-row-actions">
+                {state.benchmarkReport !== null && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={onShowBenchmark}
+                  >
+                    {t("settings.navigation.viewSpeedTest")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={state.benchmarkRunning}
+                  onClick={() => {
+                    void controller.runProviderBenchmark();
+                  }}
+                >
+                  {state.benchmarkRunning
+                    ? t("settings.benchmark.running")
+                    : t("settings.benchmark.action")}
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -1082,32 +1090,82 @@ function PreferencesView({
                   {pack.description !== null && (
                     <p className="muted">{t(pack.description)}</p>
                   )}
-                  {pack.kind === "webgpu" ? (
-                    <>
-                      <div className="pack-meta">
-                        <span>
-                          {t("settings.packs.webgpu.downloadSize", {
-                            size: i18n.bytes(pack.bytes),
-                          })}
-                        </span>
-                      </div>
-                      <div className="pack-meta">
-                        <span>
-                          {t("settings.packs.webgpu.installedSize", {
-                            size: i18n.bytes(pack.installedBytes),
-                          })}
-                        </span>
-                      </div>
-                    </>
-                  ) : (
+                  <div className="pack-row-foot">
                     <div className="pack-meta">
-                      <span>{t("settings.packs.size")}</span>
-                      <span>{i18n.bytes(pack.bytes)}</span>
+                      {pack.kind === "webgpu" ? (
+                        <>
+                          <span>
+                            {t("settings.packs.webgpu.downloadSize", {
+                              size: i18n.bytes(pack.bytes),
+                            })}
+                          </span>
+                          <span>
+                            {t("settings.packs.webgpu.installedSize", {
+                              size: i18n.bytes(pack.installedBytes),
+                            })}
+                          </span>
+                        </>
+                      ) : (
+                        <span>
+                          <span className="pack-meta-label">
+                            {t("settings.packs.size")}
+                          </span>
+                          <span>{i18n.bytes(pack.bytes)}</span>
+                        </span>
+                      )}
+                      <span>
+                        <span className="pack-meta-label">
+                          {t("settings.packs.licence")}
+                        </span>
+                        <span>{pack.spdx}</span>
+                      </span>
                     </div>
-                  )}
-                  <div className="pack-meta">
-                    <span>{t("settings.packs.licence")}</span>
-                    <code>{pack.spdx}</code>
+                    {pack.action !== null && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={state.packAction !== null}
+                        onClick={() => {
+                          if (pack.kind === "rerank") {
+                            if (pack.action === "install") {
+                              void controller.installRerankerPack();
+                            } else if (pack.action === "remove") {
+                              void controller.removeRerankerPack();
+                            }
+                          } else if (pack.action === "install") {
+                            void controller.installWebgpuPack();
+                          } else if (pack.action === "remove") {
+                            void controller.removeWebgpuPack();
+                          }
+                        }}
+                      >
+                        {state.packAction === "install" &&
+                        state.packActionKind === pack.kind &&
+                        pack.action === "install"
+                          ? t(
+                              pack.kind === "rerank"
+                                ? "settings.packs.rerank.status.installing"
+                                : "settings.packs.webgpu.status.installing",
+                            )
+                          : state.packAction === "remove" &&
+                              state.packActionKind === pack.kind &&
+                              pack.action === "remove"
+                            ? t(
+                                pack.kind === "rerank"
+                                  ? "settings.packs.rerank.status.removing"
+                                  : "settings.packs.webgpu.status.removing",
+                              )
+                            : t(
+                                pack.kind === "rerank"
+                                  ? pack.action === "install"
+                                    ? "settings.packs.rerank.action.install"
+                                    : "settings.packs.rerank.action.remove"
+                                  : pack.action === "install"
+                                    ? "settings.packs.webgpu.action.install"
+                                    : "settings.packs.webgpu.action.remove",
+                              )}
+                      </button>
+                    )}
                   </div>
                   {(pack.kind === "webgpu" || pack.kind === "rerank") &&
                     state.packAction === "install" &&
@@ -1117,52 +1175,6 @@ function PreferencesView({
                         progress={packProgress}
                       />
                     )}
-                  {pack.action !== null && (
-                    <button
-                      type="button"
-                      className="pack-action secondary"
-                      disabled={state.packAction !== null}
-                      onClick={() => {
-                        if (pack.kind === "rerank") {
-                          if (pack.action === "install") {
-                            void controller.installRerankerPack();
-                          } else if (pack.action === "remove") {
-                            void controller.removeRerankerPack();
-                          }
-                        } else if (pack.action === "install") {
-                          void controller.installWebgpuPack();
-                        } else if (pack.action === "remove") {
-                          void controller.removeWebgpuPack();
-                        }
-                      }}
-                    >
-                      {state.packAction === "install" &&
-                      state.packActionKind === pack.kind &&
-                      pack.action === "install"
-                        ? t(
-                            pack.kind === "rerank"
-                              ? "settings.packs.rerank.status.installing"
-                              : "settings.packs.webgpu.status.installing",
-                          )
-                        : state.packAction === "remove" &&
-                            state.packActionKind === pack.kind &&
-                            pack.action === "remove"
-                          ? t(
-                              pack.kind === "rerank"
-                                ? "settings.packs.rerank.status.removing"
-                                : "settings.packs.webgpu.status.removing",
-                            )
-                          : t(
-                              pack.kind === "rerank"
-                                ? pack.action === "install"
-                                  ? "settings.packs.rerank.action.install"
-                                  : "settings.packs.rerank.action.remove"
-                                : pack.action === "install"
-                                  ? "settings.packs.webgpu.action.install"
-                                  : "settings.packs.webgpu.action.remove",
-                            )}
-                    </button>
-                  )}
                 </li>
               ))}
             </ul>
