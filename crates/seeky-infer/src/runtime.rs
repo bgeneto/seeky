@@ -1339,33 +1339,20 @@ impl ModelRegistry {
         armed: Arc<AtomicBool>,
     ) -> crate::embedder::IndexingRebuild {
         let factory = Arc::clone(&self.factory);
-        let events = Arc::clone(&self.events);
-        let fallbacks = Arc::clone(&self.fallbacks);
-        let refused_runtime = Arc::clone(&self.refused_runtime);
-        let model_id = manifest.manifest().id.clone();
-        let revision = manifest.manifest().revision.clone();
-        let component_name = component.name.clone();
+        let notifier = self.notifier(manifest, component, spec.provider);
         Arc::new(move |limits| {
             let mut spec = spec.clone();
             spec.intra_op_threads = limits.intra_op_threads.max(1);
             spec.inter_op_threads = limits.inter_op_threads;
             // No new session on a device that failed (SPEC-0012-R7).
-            let refused = refused_runtime
-                .lock()
-                .is_ok_and(|refused| refused.contains(&spec.provider));
-            let runner = if refused {
+            let runner = if notifier.refused() {
                 None
             } else {
                 Some(factory.create(&spec)?)
             };
             Ok(wrap_resilient_runner(
                 Arc::clone(&factory),
-                Arc::clone(&events),
-                Arc::clone(&fallbacks),
-                Arc::clone(&refused_runtime),
-                model_id.clone(),
-                revision.clone(),
-                component_name.clone(),
+                notifier.clone(),
                 spec,
                 runner,
                 &armed,
@@ -1401,12 +1388,7 @@ impl ModelRegistry {
     ) -> Result<(Box<dyn SessionRunner>, Arc<AtomicBool>)> {
         let runner = wrap_resilient_runner(
             Arc::clone(&self.factory),
-            Arc::clone(&self.events),
-            Arc::clone(&self.fallbacks),
-            Arc::clone(&self.refused_runtime),
-            manifest.manifest().id.clone(),
-            manifest.manifest().revision.clone(),
-            component.name.clone(),
+            self.notifier(manifest, component, spec.provider),
             spec,
             Some(runner),
             &armed,
@@ -1544,6 +1526,15 @@ impl ModelRegistry {
         from: ProviderKind,
         reason: FallbackReason,
     ) {
+        self.notifier(manifest, component, from).emit(reason);
+    }
+
+    fn notifier(
+        &self,
+        manifest: &ValidatedManifest,
+        component: &ComponentSpec,
+        from: ProviderKind,
+    ) -> FallbackNotifier {
         FallbackNotifier {
             events: Arc::clone(&self.events),
             seen: Arc::clone(&self.fallbacks),
@@ -1553,7 +1544,6 @@ impl ModelRegistry {
             component: component.name.clone(),
             from,
         }
-        .emit(reason);
     }
 
     /// Report a success that is not a fallback: which provider serves what
@@ -1706,6 +1696,13 @@ struct FallbackNotifier {
 }
 
 impl FallbackNotifier {
+    /// Whether the provider failed while serving earlier in this process.
+    fn refused(&self) -> bool {
+        self.refused_runtime
+            .lock()
+            .is_ok_and(|refused| refused.contains(&self.from))
+    }
+
     /// A session that was serving failed. Its device may be gone for the whole
     /// process, so no later load of any model tries the provider again
     /// (SPEC-0012-R7); [`ModelRegistry::retry_refused_providers`] lifts that.
@@ -1746,15 +1743,9 @@ impl FallbackNotifier {
 /// after parity passes (SPEC-0012-R6, R7). Shared by the initial load and the
 /// lazy indexing rebuild (ADR-0064). Without a session its provider failed
 /// already, and the CPU serves from the start.
-#[allow(clippy::too_many_arguments)]
 fn wrap_resilient_runner(
     factory: Arc<dyn SessionFactory>,
-    events: Arc<dyn InferEventSink>,
-    fallbacks: Arc<Mutex<HashSet<String>>>,
-    refused_runtime: Arc<Mutex<HashSet<ProviderKind>>>,
-    model_id: String,
-    revision: String,
-    component: String,
+    notifier: FallbackNotifier,
     spec: SessionSpec,
     runner: Option<Box<dyn SessionRunner>>,
     armed: &Arc<AtomicBool>,
@@ -1766,7 +1757,6 @@ fn wrap_resilient_runner(
         }
         runner => runner,
     };
-    let from = spec.provider;
     let cpu_cache_path = spec
         .cache_path
         .as_ref()
@@ -1777,15 +1767,6 @@ fn wrap_resilient_runner(
         cache_path: cpu_cache_path,
         shared_weights: None,
         ..spec
-    };
-    let notifier = FallbackNotifier {
-        events,
-        seen: fallbacks,
-        refused_runtime,
-        model_id,
-        revision,
-        component,
-        from,
     };
     let armed_for_runner = Arc::clone(armed);
     let fallback_factory = Box::new(move || factory.create(&cpu_spec));
