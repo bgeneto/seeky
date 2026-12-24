@@ -1,15 +1,15 @@
 # Split Preferences into one page per subject
 
-- **Status:** draft
-- **Owner:** unassigned
-- **Approved:**
+- **Status:** in progress
+- **Owner:** llm:claude-opus-5-6
+- **Approved:** maintainer (bgeneto) via session directive, 2026-12-24
 - **Updated:** 2026-12-24
 - **Branch:** plan/2026-12-24-settings-tabs
 - **Records:** SPEC-0014 v0.40 (amends R112; new page names in R42, R103, R113, R124, and §5.11 item 1); no ADR
 
 ## Current state
 
-- **Next:** maintainer approval, then S1.1.
+- **Next:** S1.2: move the draft of "Ignore by name" to the exclusions controller.
 - **Work in progress:** none
 - **Verify before continuing:** `npm run test:unit` in `apps/desktop`
 - **Notes for the next agent:** read "What the split could break" before S1.2.
@@ -75,7 +75,7 @@ Rejected:
 
 ### Wave 1 — Prepare, with no visible change
 
-- [ ] S1.1 Split `PreferencesView` into one component per page, all still shown on
+- [x] S1.1 Split `PreferencesView` into one component per page, all still shown on
   Preferences
 - [ ] S1.2 Keep an unsaved "Ignore by name" draft when the user leaves the page
 
@@ -130,3 +130,5 @@ None yet.
 ## Log
 
 - 2026-12-24 — llm:claude-opus-5-6 — plan written.
+- 2026-12-24 — llm:claude-opus-5-6 — approved by the maintainer. S1.1 done: one file per
+  page, all still on Preferences; the 646 frontend tests pass unchanged.
