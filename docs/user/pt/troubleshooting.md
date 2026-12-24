@@ -25,7 +25,8 @@ ocupado e tem de esperar. Não elimine `seeky.db` com o Seeky em execução.
 ## A pesquisa semântica não está disponível ou os resultados dizem «BM25 only»
 
 **Sintoma.** Os resultados mostram a etiqueta `BM25 only`, nenhum resultado tem a
-etiqueta `semantic`, ou as definições não mostram nenhum motor carregado.
+etiqueta `semantic`, ou **Configurações › Diagnósticos › Motor e caminhos** não
+mostra nenhum motor carregado.
 
 **Causa.** O modelo de embeddings e o ONNX Runtime não estão configurados ou não
 carregaram. Na compilação atual são lidos dos caminhos explícitos documentados em
@@ -39,8 +40,8 @@ ecrã de aprovisionamento. Motivos possíveis:
 
 **O que fazer.**
 
-1. Abra as definições e leia **Active engine** e **Model paths**. Uma entrada `-`
-   ou «not found» identifica a peça em falta.
+1. Abra **Configurações › Diagnósticos › Motor e caminhos** e leia **Motor ativo** e
+   **Caminhos dos modelos**. Uma entrada `-` ou «not found» identifica a peça em falta.
 2. A pesquisa por nome e por palavras continua a funcionar; a fase semântica é um
    acrescento, não uma substituição.
 3. Numa compilação de desenvolvimento, aponte o Seeky para os recursos com os
@@ -66,8 +67,8 @@ Sem ela, um PDF não pode ser lido pelo conteúdo.
 
 **O que fazer.**
 
-1. Confirme que o PDFium é encontrado: **Model paths → PDFium** deve mostrar um
-   caminho, não `-`.
+1. Confirme que o PDFium é encontrado: **PDFium**, em **Configurações ›
+   Diagnósticos › Motor e caminhos**, deve mostrar um caminho, não `-`.
 2. O instalador previsto inclui o PDFium como dependência de nível 0, porque a
    pesquisa lexical em PDF tem de funcionar antes de qualquer transferência de
    modelo ([ADR-0018](../../adr/0018-lexical-first-availability.md)). Na
@@ -118,7 +119,7 @@ grande.
 ## Alguns ficheiros foram ignorados
 
 O painel **Index health** indica uma contagem de ignorados/erros. O detalhe por
-motivo está em **Definições › Diagnósticos avançados**. Motivos comuns:
+motivo está em **Configurações › Diagnósticos › Índice**. Motivos comuns:
 
 | Motivo | O que fazer |
 |---|---|
@@ -135,12 +136,12 @@ um erro não apaga silenciosamente uma entrada válida.
 ## Falta um ficheiro no índice
 
 Veja **Subpastas ignoradas** da pasta dele em **Arquivos locais** e **Ignorar por
-nome** nas **Configurações**. A pasta `Temp` ou `tmp` que está diretamente numa
+nome** em **Configurações › Indexação**. A pasta `Temp` ou `tmp` que está diretamente numa
 unidade também fica de fora quando a pasta adicionada é a unidade inteira.
 
 Se o Seeky disser que não foi possível ler uma destas listas, mantém o que já está
 indexado e não acrescenta nada de novo onde a lista vale. Escolha **Começar uma
-nova lista**, ou salve de novo a lista nas **Configurações**.
+nova lista**, ou salve de novo a lista em **Configurações › Indexação**.
 
 ## Uma pasta foi adicionada mas não está a ser vigiada
 

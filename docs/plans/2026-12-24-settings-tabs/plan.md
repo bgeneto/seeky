@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.2: correct the places named in `docs/user/`, add the changelog entry, queue the manual check.
+- **Next:** the pull request: CI, review, and merge by the maintainer.
 - **Work in progress:** none
 - **Verify before continuing:** `npm run test:unit` in `apps/desktop`
 - **Notes for the next agent:** none
@@ -98,7 +98,7 @@ to Diagnostics, and it is gone after a save.
 
 - [x] S2.1 Show the pages in the navigation, in en and pt, with the SPEC-0014 amendment
   and the changed tests in the same commit
-- [ ] S2.2 Correct the places named in `docs/user/` (en and pt), add the changelog entry,
+- [x] S2.2 Correct the places named in `docs/user/` (en and pt), add the changelog entry,
   and queue the manual check
 
 **Acceptance:** every setting of today is on exactly one page; the bar fits on one line
@@ -156,3 +156,6 @@ None.
 - 2026-12-24 — llm:claude-opus-5-6 — S2.1 done. In a browser with fake data at 1000 x 680,
   en and pt, light and dark: the bar fits on one line with more than 250 px to spare, and
   only Indexing (810 px in en, 847 px in pt, in a view of 593 px) and About scroll.
+- 2026-12-24 — llm:claude-opus-5-6 — S2.2 done. The guides also named places that had been
+  gone since Settings v0.24 ("Advanced diagnostics", "Model paths"); they now name the
+  current ones. Four rows of the maintainer queue changed instead of a new one.

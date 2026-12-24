@@ -192,7 +192,7 @@ atual, que devolve uma resposta por consulta.
 - **Saúde do índice.** O painel em **Local Files** mostra se a vigilância está
   ativa, alterações pendentes, a última indexação, ficheiros ignorados e erros, e
   problemas de extração. **Cancel indexing** interrompe depois do ficheiro
-  atual; o detalhe por motivo está em **Definições › Diagnósticos avançados**.
+  atual; o detalhe por motivo está em **Configurações › Diagnósticos › Índice**.
 
 ### Deixar ficheiros de fora
 
@@ -201,8 +201,8 @@ seus ficheiros no disco nunca são alterados.
 
 - **Uma subpasta.** Em **Arquivos locais**, abra **Subpastas ignoradas** numa
   pasta e escolha **Ignorar uma subpasta…**.
-- **Ficheiros e pastas pelo nome.** Nas **Configurações**, escreva um padrão por
-  linha em **Ignorar por nome** e escolha **Salvar lista**. A lista vale para
+- **Ficheiros e pastas pelo nome.** Em **Configurações › Indexação**, escreva um
+  padrão por linha em **Ignorar por nome** e escolha **Salvar lista**. A lista vale para
   todas as suas pastas.
 
 | Padrão | Deixa de fora |
@@ -234,7 +234,7 @@ separado. É uma invariante do desenho do pipeline de indexação
 | Tema | Predefinição do sistema, Claro, Escuro | Exatamente dois temas; a predefinição segue o sistema |
 | Backend | Automático, CPU, WebGPU, NPU | O automático usa o CPU enquanto nenhum fornecedor for validado e medido como mais rápido. WebGPU e NPU só são usados quando escolhidos, e nenhum é necessário |
 
-Os painéis **Active engine**, **Index** e **Model paths** mostram o que está
+Em **Configurações › Diagnósticos**, **Índice** e **Motor e caminhos** mostram o que está
 carregado e onde foram encontrados o modelo, o runtime, o PDFium e a base de
 dados. São o primeiro sítio a consultar quando a pesquisa semântica ou a extração
 de PDF não estão disponíveis.

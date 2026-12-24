@@ -40,7 +40,7 @@ descrever como funcionalidades disponíveis.
 ## Escolher uma GPU
 
 Quando o pacote WebGPU instalado oferece pelo menos dois adaptadores nomeados
-selecionáveis, **Configurações > Preferências > Desempenho** mostra **GPU** no
+selecionáveis, **Configurações > Desempenho** mostra **GPU** no
 Windows e no Linux. **Automática** é a predefinição. Escolher um dispositivo
 guarda a escolha e pede para sair e reabrir o Seeky; a linha mostra o
 dispositivo em uso. No Windows o Seeky verifica o LUID; no Linux verifica os

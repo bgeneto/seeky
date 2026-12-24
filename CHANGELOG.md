@@ -29,6 +29,7 @@ lines, the oldest released versions move to
   queues sleep until there is work or until a timed task is due, instead of looking 20
   times a second (ADR-0102).
 - New `seeky-bench idle` measures what an idle engine costs.
+- Settings is no longer one long page: **Preferences** is now **General**, **Search**, **Indexing**, **Performance**, and **Optional packs**, next to Diagnostics and About. Every setting keeps its value.
 
 ### Fixed
 
