@@ -476,6 +476,10 @@
     "one": "Indexação semântica · {pending} arquivo restante",
     "other": "Indexação semântica · {pending} arquivos restantes"
   },
+  "status.cpuInstead": "Usando a CPU · reinicie o Seeky para voltar à GPU",
+  "status.cpuInstead.failed": "A GPU parou de funcionar, então o Seeky usa a CPU até ser reiniciado. O teste de velocidade em Configurações também tenta a GPU de novo.",
+  "status.cpuInstead.slower": "A GPU estava mais lenta que a CPU, então o Seeky usa a CPU até ser reiniciado. O teste de velocidade em Configurações também tenta a GPU de novo. Se a CPU é sempre mais rápida aqui, escolha Automático ou CPU em Configurações.",
+  "status.cpuInstead.lowMemory": "Outros programas usam quase toda a memória da GPU, então o Seeky usa a CPU. Ele verifica de novo quando carregar o modelo outra vez, e o teste de velocidade em Configurações também tenta a GPU de novo.",
   "status.watching": "Monitorando",
   "status.openFolders": "Abrir Arquivos locais",
   "status.indexIssue": "A indexação precisa de atenção",

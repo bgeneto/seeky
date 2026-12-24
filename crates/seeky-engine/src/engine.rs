@@ -446,6 +446,10 @@ struct Inner {
     /// providers and reported fallbacks must survive a policy change, so the
     /// engine creates it once instead of once per model load.
     provider_registry: Mutex<Option<Arc<ModelRegistry>>>,
+    /// Written by the registry; empty until it starts (SPEC-0012-R70).
+    cpu_stand_in: std::sync::OnceLock<Arc<seeky_core::CpuStandInState>>,
+    /// Whether the last load of the text model asked for an accelerator.
+    text_asks_accelerator: AtomicBool,
     /// The detected hardware profile, refreshed by
     /// [`Engine::detect_hardware`] (SPEC-0012-R3, §5.2).
     provider_profile: RwLock<Option<HardwareProfile>>,
@@ -1173,7 +1177,7 @@ fn release_lost_accelerator(state: &Inner) -> bool {
     }
     tracing::warn!(
         event = "provider.sessions_released",
-        "an accelerator failed; its sessions are released and the models use the CPU"
+        "an accelerator failed or was slower; its sessions are released and the models use the CPU"
     );
     if state.ocr.active_identity().is_some() {
         let _ = state.ocr.release_now();
@@ -1251,8 +1255,14 @@ fn release_indexing_memory(state: &Inner) -> bool {
         state.text_model_use.fresh();
         return false;
     };
-    // The memory of an accelerator stays while the query session is on it.
-    if model.descriptor().provider != ProviderKind::Cpu && text_model_dir(state).is_ok() {
+    // The memory of an accelerator stays while the query session is on it. A
+    // model that found no room there is loaded again, to look once more.
+    let whole = model.descriptor().provider != ProviderKind::Cpu
+        || state
+            .cpu_stand_in
+            .get()
+            .is_some_and(|stand_in| stand_in.text_lacks_memory());
+    if whole && text_model_dir(state).is_ok() {
         drop(model);
         if !drop_text_model(state) {
             return false;
@@ -1432,6 +1442,7 @@ fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
     if let Some(existing) = slot.as_ref() {
         return Ok(Arc::clone(existing));
     }
+    let _ = state.cpu_stand_in.set(registry.cpu_stand_in());
     *slot = Some(Arc::clone(&registry));
     Ok(registry)
 }
@@ -2040,6 +2051,9 @@ fn ensure_engine(state: &Inner) -> Result<()> {
         // The text embedder serves each workload from its own session (R52), so
         // a split selection is not a refusal here.
         report_provider_refusals(state, &decision.refusals, &key);
+        state
+            .text_asks_accelerator
+            .store(decision.asks_accelerator(), Ordering::SeqCst);
         let hint = state.control.mode().hint();
         // Both workloads are selected even while paused, so the diagnostics show the
         // measured winner; the indexing session exists only while the indexer runs
@@ -3388,6 +3402,8 @@ impl Engine {
             gpu_picker: Mutex::default(),
             provider_events: Arc::new(ProviderEvents::default()),
             provider_registry: Mutex::new(None),
+            cpu_stand_in: std::sync::OnceLock::new(),
+            text_asks_accelerator: AtomicBool::new(false),
             provider_profile: RwLock::new(None),
             ranking_config: RwLock::new({
                 let mut ranking = RankingConfig::default();
@@ -3938,9 +3954,9 @@ impl Engine {
         seeky_core::ComponentRoutingEntry,
         seeky_core::ComponentRoutingEntry,
     ) {
-        if let Ok(slot) = self.inner.engine.lock()
-            && let Some(embedder) = slot.as_ref()
-        {
+        // The model answers between two batches; a search needs the slot now.
+        let loaded = self.inner.engine.lock().ok().and_then(|slot| slot.clone());
+        if let Some(embedder) = loaded {
             let desc = embedder.descriptor();
             let q_provider = provider_id_for_kind(embedder.query_provider());
             let i_provider = provider_id_for_kind(embedder.indexing_provider());
@@ -5268,6 +5284,24 @@ impl Engine {
     #[doc(hidden)]
     pub fn emit_provider_event_for_test(&self, event: &ProviderEvent) {
         self.inner.provider_events.emit(event.clone());
+    }
+
+    /// Why the CPU replaces an accelerator that could serve again after a
+    /// restart (SPEC-0012-R70); `None` when none is missed. A plain read: it
+    /// starts no runtime and waits for no load, search, or batch.
+    #[must_use]
+    pub fn cpu_stand_in(&self) -> Option<seeky_core::CpuStandIn> {
+        let reason = self.inner.cpu_stand_in.get()?.reason()?;
+        // The other two reasons are about the text model alone. `Auto` may have
+        // chosen the CPU for it since, and a restart would not change that.
+        if reason != seeky_core::CpuStandIn::Failed
+            && !self.inner.text_asks_accelerator.load(Ordering::SeqCst)
+        {
+            return None;
+        }
+        let backend = backend_from_state(&self.inner).ok()?;
+        let policy = effective_policy(&self.inner, backend);
+        (policy != ProviderPolicy::Explicit(ProviderKind::Cpu)).then_some(reason)
     }
 
     /// Semantic coverage per root of the active generation (SPEC-0013-R19).
@@ -9181,6 +9215,139 @@ mod tests {
             engine.shutdown().expect("shutdown");
             let _ = std::fs::remove_dir_all(directory);
         }
+    }
+
+    // SPEC-0007-R68, SPEC-0012-R68: the card was full when the model was loaded;
+    // the next load looks again.
+    #[test]
+    fn an_idle_engine_drops_a_model_that_lacked_gpu_memory() {
+        let (engine, clock, directory) = engine_after_indexing("full-card", ProviderKind::Cpu);
+        let stand_in = Arc::new(seeky_core::CpuStandInState::default());
+        stand_in.set_text_lacks_memory(true);
+        engine
+            .inner
+            .cpu_stand_in
+            .set(stand_in)
+            .expect("no registry yet");
+        assert!(model_loaded(&engine));
+        clock.set(1_000 + 119_999);
+        assert!(model_loaded(&engine), "it may be needed soon");
+        clock.set(1_000 + 120_000);
+        assert!(model_goes(&engine));
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    // SPEC-0012-R70
+    #[test]
+    fn cpu_stand_in_names_the_reason() {
+        use seeky_core::{CpuStandIn, CpuStandInState};
+        let (engine, _, directory) = engine_after_indexing("stand-in", ProviderKind::Cpu);
+        let with_policy = |policy| {
+            let mut settings = engine.inner.provider_settings.write().expect("settings");
+            settings.policy = Some(policy);
+        };
+        with_policy(ProviderPolicy::Auto);
+        assert_eq!(engine.cpu_stand_in(), None, "no runtime yet");
+        let state = Arc::new(CpuStandInState::default());
+        assert!(engine.inner.cpu_stand_in.set(Arc::clone(&state)).is_ok());
+        let asks = &engine.inner.text_asks_accelerator;
+        asks.store(true, Ordering::SeqCst);
+        assert_eq!(engine.cpu_stand_in(), None);
+
+        state.set_text_lacks_memory(true);
+        assert_eq!(engine.cpu_stand_in(), Some(CpuStandIn::LowMemory));
+        state.stopped(CpuStandIn::Slower);
+        state.stopped(CpuStandIn::Failed);
+        // It does not wait for a load or a search, which hold this.
+        let held = engine.inner.engine.lock().expect("slot");
+        assert_eq!(engine.cpu_stand_in(), Some(CpuStandIn::Slower), "the first");
+        drop(held);
+
+        // The user followed the advice of the notice, and `Auto` chose the CPU.
+        asks.store(false, Ordering::SeqCst);
+        assert_eq!(engine.cpu_stand_in(), None);
+        asks.store(true, Ordering::SeqCst);
+        with_policy(ProviderPolicy::Explicit(ProviderKind::Cpu));
+        assert_eq!(engine.cpu_stand_in(), None, "the user chose the CPU");
+        with_policy(ProviderPolicy::Auto);
+        state.retry();
+        assert_eq!(engine.cpu_stand_in(), Some(CpuStandIn::LowMemory));
+        state.set_text_lacks_memory(false);
+        assert_eq!(engine.cpu_stand_in(), None);
+        state.stopped(CpuStandIn::Failed);
+        assert_eq!(engine.cpu_stand_in(), Some(CpuStandIn::Failed));
+        asks.store(false, Ordering::SeqCst);
+        assert_eq!(engine.cpu_stand_in(), Some(CpuStandIn::Failed), "maybe OCR");
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    // ADR-0103: the provider of the indexing session is known only between two
+    // batches, and a search needs the slot of the model meanwhile.
+    #[test]
+    fn diagnostics_leave_the_model_to_a_search() {
+        struct Busy {
+            asked: std::sync::mpsc::SyncSender<()>,
+            batch: Mutex<std::sync::mpsc::Receiver<()>>,
+            model: Arc<dyn TextEmbedder>,
+        }
+        impl TextEmbedder for Busy {
+            fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+                self.model.descriptor()
+            }
+            fn indexing_provider(&self) -> ProviderKind {
+                self.asked.send(()).expect("test waits");
+                let _ = self.batch.lock().expect("batch").recv();
+                ProviderKind::WebGpu
+            }
+            fn dimension(&self) -> u32 {
+                self.model.dimension()
+            }
+            fn embed_query(
+                &self,
+                text: &str,
+            ) -> std::result::Result<seeky_core::TaggedVector, seeky_core::InferError> {
+                self.model.embed_query(text)
+            }
+            fn embed_passages(
+                &self,
+                passages: &[&str],
+                cancel: &seeky_core::CancelToken,
+            ) -> std::result::Result<Vec<seeky_core::TaggedVector>, seeky_core::InferError>
+            {
+                self.model.embed_passages(passages, cancel)
+            }
+            fn apply_governor_hint(
+                &self,
+                hint: seeky_core::GovernorHint,
+            ) -> std::result::Result<(), seeky_core::InferError> {
+                self.model.apply_governor_hint(hint)
+            }
+        }
+
+        let (engine, _, directory) = engine_after_indexing("busy-diagnostics", ProviderKind::Cpu);
+        let (asked, is_asked) = std::sync::mpsc::sync_channel(1);
+        let (batch_ends, batch) = std::sync::mpsc::sync_channel(1);
+        *engine.inner.engine.lock().expect("slot") = Some(Arc::new(Busy {
+            asked,
+            batch: Mutex::new(batch),
+            model: ProviderTaggedEmbedder::loaded_on(ProviderKind::Cpu),
+        }));
+        std::thread::scope(|scope| {
+            let routing = scope.spawn(|| engine.component_routing());
+            is_asked.recv().expect("the diagnostics ask the model");
+            let free = engine.inner.engine.try_lock().is_ok();
+            batch_ends.send(()).expect("the model waits");
+            let entries = routing.join().expect("routing");
+            assert_eq!(
+                entries[1].provider.map(|provider| provider.kind),
+                Some(ProviderKind::WebGpu)
+            );
+            assert!(free, "a search would wait for the batch");
+        });
+        engine.shutdown().expect("shutdown");
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     // SPEC-0007-R68: one changed file after a release loads the model for its own

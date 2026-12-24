@@ -19,13 +19,14 @@ use crate::session::{SessionFactory, SessionSpec};
 use crate::test_support::{self, TestDir};
 use crate::tokens::{FakeTokenizer, TokenizerBackend, TokenizerFactory};
 use seeky_core::{
-    CancelToken, EnergySample, FallbackReason, GovernorHint, GpuInfo, GpuVendor, InferEvent,
-    MEASUREMENT_SCHEMA_VERSION, MeasurementTable, PowerState, ProviderKind, ProviderPolicy,
-    ProviderRefusal, ProviderState, SelectionInputs, SessionConfig, TokenizerSpec, Workload,
-    WorkloadMetric,
+    CancelToken, CpuStandIn, EnergySample, FallbackReason, GovernorHint, GpuInfo, GpuVendor,
+    InferEvent, MEASUREMENT_SCHEMA_VERSION, MeasurementTable, PowerState, ProviderKind,
+    ProviderPolicy, ProviderRefusal, ProviderState, SelectionInputs, SessionConfig, TokenizerSpec,
+    Workload, WorkloadMetric,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The dimension of the synthetic text-embedder fixture.
 const DIMENSION: usize = 8;
@@ -925,4 +926,222 @@ fn webgpu_pack_installed_after_start_is_usable_without_restart() {
     let (configured, _) = open_layer_with(&other, config);
     configured.attach_webgpu_library(Path::new("elsewhere.dll"));
     assert_eq!(configured.webgpu_library(), Some(plugin.as_path()));
+}
+
+const GIB: u64 = 1 << 30;
+
+/// A registry whose only card has 8 GiB, of which other programs use `used`.
+fn registry_on_card(
+    dir: &TestDir,
+    factory: &Arc<FakeFactory>,
+    used: &Arc<AtomicU64>,
+) -> (crate::ModelRegistry, CaptureSink) {
+    let (mut registry, sink) = registry_with(dir, factory);
+    let used = Arc::clone(used);
+    registry.set_card_reader(Arc::new(move || {
+        Some(crate::provider::device_memory::CardMemory {
+            vendor: GpuVendor::Nvidia,
+            dedicated: 8 * GIB,
+            used: used.load(Ordering::SeqCst),
+            own: 0,
+        })
+    }));
+    (registry, sink)
+}
+
+/// Both sessions on the card, and only the indexing session on it (R69).
+fn configs_on_card() -> [SessionConfig; 2] {
+    let webgpu = ProviderPolicy::Explicit(ProviderKind::WebGpu);
+    [
+        session_config(webgpu),
+        SessionConfig {
+            indexing_provider_policy: Some(webgpu),
+            ..session_config(ProviderPolicy::Explicit(ProviderKind::Cpu))
+        },
+    ]
+}
+
+fn card_sessions(factory: &FakeFactory) -> usize {
+    factory
+        .specs()
+        .iter()
+        .filter(|spec| spec.provider == ProviderKind::WebGpu)
+        .count()
+}
+
+fn low_memory_events(sink: &CaptureSink) -> usize {
+    sink.events()
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                InferEvent::ProviderFallback {
+                    from: ProviderKind::WebGpu,
+                    reason: FallbackReason::DeviceMemoryLow,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+fn embedding_on_any() -> Arc<FakeFactory> {
+    Arc::new(FakeFactory::new(|spec: &SessionSpec| {
+        Ok(Box::new(FakeRunner::embedding(
+            spec.provider,
+            spec.workload,
+            8,
+        )))
+    }))
+}
+
+// SPEC-0012-R68: a session on a full card would run from system memory.
+#[test]
+fn a_full_card_is_not_loaded() {
+    for (index, config) in configs_on_card().iter().enumerate() {
+        let dir = TestDir::new(&format!("full-card-{index}"));
+        let model_dir = webgpu_model(&dir, "model");
+        let factory = embedding_on_any();
+        let used = Arc::new(AtomicU64::new(7 * GIB));
+        let (registry, sink) = registry_on_card(&dir, &factory, &used);
+        let manifest = registry.inspect_manifest(&model_dir, false).expect("ok");
+        let embedder = registry
+            .load_text_embedder(&manifest, config)
+            .expect("the CPU serves");
+        assert_eq!(embedder.descriptor().provider, ProviderKind::Cpu);
+        assert_eq!(embedder.indexing_provider(), ProviderKind::Cpu);
+        embedder
+            .embed_passages(&["one"], &CancelToken::new())
+            .expect("served");
+        assert_eq!(card_sessions(&factory), 0);
+        assert_eq!(low_memory_events(&sink), 1);
+        assert!(registry.cpu_stand_in().text_lacks_memory());
+    }
+}
+
+// SPEC-0012-R68: too little memory is a matter of the moment, not a failure.
+#[test]
+fn the_next_load_checks_the_memory_again() {
+    for (index, config) in configs_on_card().iter().enumerate() {
+        let dir = TestDir::new(&format!("card-again-{index}"));
+        let model_dir = webgpu_model(&dir, "model");
+        let factory = embedding_on_any();
+        let used = Arc::new(AtomicU64::new(7 * GIB));
+        let (registry, _) = registry_on_card(&dir, &factory, &used);
+        let manifest = registry.inspect_manifest(&model_dir, false).expect("ok");
+        let load = || registry.load_text_embedder(&manifest, config).expect("ok");
+        assert_eq!(load().indexing_provider(), ProviderKind::Cpu);
+        used.store(GIB, Ordering::SeqCst);
+        assert_eq!(load().indexing_provider(), ProviderKind::WebGpu);
+        assert!(!registry.cpu_stand_in().text_lacks_memory());
+    }
+}
+
+// SPEC-0012-R68, ADR-0064
+#[test]
+fn a_rebuild_on_a_full_card_uses_the_cpu() {
+    for (index, config) in configs_on_card().iter().enumerate() {
+        let dir = TestDir::new(&format!("card-rebuild-{index}"));
+        let model_dir = webgpu_model(&dir, "model");
+        let factory = embedding_on_any();
+        let used = Arc::new(AtomicU64::new(GIB));
+        let (registry, sink) = registry_on_card(&dir, &factory, &used);
+        let manifest = registry.inspect_manifest(&model_dir, false).expect("ok");
+        let embedder = registry.load_text_embedder(&manifest, config).expect("ok");
+        let query_provider = embedder.descriptor().provider;
+        for (now_used, provider) in [
+            (7 * GIB, ProviderKind::Cpu),
+            (GIB, ProviderKind::WebGpu),
+            (7 * GIB, ProviderKind::Cpu),
+        ] {
+            used.store(now_used, Ordering::SeqCst);
+            embedder.release_indexing_session();
+            embedder
+                .embed_passages(&["one"], &CancelToken::new())
+                .expect("served");
+            assert_eq!(embedder.indexing_provider(), provider);
+            assert_eq!(
+                registry.cpu_stand_in().text_lacks_memory(),
+                provider == ProviderKind::Cpu
+            );
+        }
+        assert_eq!(embedder.query_provider(), query_provider, "not touched");
+        assert_eq!(low_memory_events(&sink), 1, "reported once");
+    }
+}
+
+// SPEC-0012-R70: R7 reports a fallback once per process, but the state goes on.
+#[test]
+fn a_second_low_memory_load_is_still_known() {
+    let dir = TestDir::new("card-stand-in");
+    let model_dir = webgpu_model(&dir, "model");
+    let factory = embedding_on_any();
+    let used = Arc::new(AtomicU64::new(GIB));
+    let (registry, sink) = registry_on_card(&dir, &factory, &used);
+    let manifest = registry.inspect_manifest(&model_dir, false).expect("ok");
+    let [config, _] = configs_on_card();
+    let stand_in = registry.cpu_stand_in();
+    let low = Some(CpuStandIn::LowMemory);
+    for (now_used, reason) in [(7 * GIB, low), (GIB, None), (7 * GIB, low)] {
+        used.store(now_used, Ordering::SeqCst);
+        registry.load_text_embedder(&manifest, &config).expect("ok");
+        assert_eq!(stand_in.reason(), reason);
+    }
+    assert_eq!(low_memory_events(&sink), 1, "reported once");
+    // A model that asks for no accelerator misses none.
+    let cpu = session_config(ProviderPolicy::Explicit(ProviderKind::Cpu));
+    registry.load_text_embedder(&manifest, &cpu).expect("ok");
+    assert_eq!(stand_in.reason(), None);
+}
+
+// SPEC-0012-R70: a restart would not bring back a card that never worked.
+#[test]
+fn a_failed_load_is_no_stand_in() {
+    let dir = TestDir::new("failed-load-stand-in");
+    let model_dir = webgpu_model(&dir, "model");
+    let factory = Arc::new(FakeFactory::new(|spec: &SessionSpec| {
+        if spec.provider == ProviderKind::WebGpu {
+            return Err(seeky_core::InferError::ProviderUnavailable {
+                provider: spec.provider,
+            });
+        }
+        Ok(Box::new(FakeRunner::embedding(
+            spec.provider,
+            spec.workload,
+            8,
+        )))
+    }));
+    let used = Arc::new(AtomicU64::new(GIB));
+    let (registry, _) = registry_on_card(&dir, &factory, &used);
+    let manifest = registry.inspect_manifest(&model_dir, false).expect("ok");
+    for config in configs_on_card() {
+        let embedder = registry.load_text_embedder(&manifest, &config).expect("ok");
+        assert_eq!(embedder.indexing_provider(), ProviderKind::Cpu);
+        assert_eq!(registry.cpu_stand_in().reason(), None);
+    }
+}
+
+// SPEC-0012-R68: the test has to measure the card, whatever uses it.
+#[test]
+fn the_speed_test_ignores_the_memory_check() {
+    for (index, config) in configs_on_card().into_iter().enumerate() {
+        let dir = TestDir::new(&format!("card-speed-test-{index}"));
+        let model_dir = webgpu_model(&dir, "model");
+        let factory = embedding_on_any();
+        let used = Arc::new(AtomicU64::new(8 * GIB));
+        let (registry, sink) = registry_on_card(&dir, &factory, &used);
+        let manifest = registry.inspect_manifest(&model_dir, false).expect("ok");
+        let config = SessionConfig {
+            measurement: true,
+            ..config
+        };
+        let embedder = registry.load_text_embedder(&manifest, &config).expect("ok");
+        embedder.release_indexing_session();
+        embedder
+            .embed_passages(&["one"], &CancelToken::new())
+            .expect("served");
+        assert_eq!(embedder.indexing_provider(), ProviderKind::WebGpu);
+        assert_eq!(low_memory_events(&sink), 0);
+        assert!(!registry.cpu_stand_in().text_lacks_memory());
+    }
 }

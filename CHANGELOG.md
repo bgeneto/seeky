@@ -21,9 +21,12 @@ lines, the oldest released versions move to
 ### Added
 
 - You can leave files out of the index: **Ignored subfolders** for each folder in Local Files, and **Ignore by name** in Settings, with patterns such as `backup/` or `*draft*`. Seeky does not react to changes there.
+- The status bar says when Seeky uses the CPU in place of the GPU, why, and how to go back.
 
 ### Changed
 
+- When another program fills the GPU or keeps it busy, Seeky no longer stays on it: with less than 1.5 GB free it loads its model on the CPU, and when the CPU indexes clearly faster it takes over until the next start or speed test ([ADR-0103](docs/adr/0103-the-cpu-takes-over-from-a-busy-card.md)).
+- With the backend set to WebGPU, searches run their text model on the CPU when the speed test measured it to be at least as fast there. Indexing stays on the GPU.
 - When a whole drive is added, the `Temp` or `tmp` folder directly on it is no longer indexed. This also holds for existing installs: its files leave the index at the next start. To keep them, add that folder on its own.
 - An idle Seeky wakes the processor far less often, which saves battery: the indexing
   queues sleep until there is work or until a timed task is due, instead of looking 20

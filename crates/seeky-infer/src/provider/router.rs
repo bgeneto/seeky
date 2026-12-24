@@ -4,16 +4,18 @@
 //! redone in full on CPU, all-or-nothing, and later calls go straight to CPU
 //! until the next start. The runner is armed only after parity passes, so a
 //! provider that cannot reproduce the reference output fails the parity gate
-//! instead of being masked by the CPU rerun.
+//! instead of being masked by the CPU rerun. An accelerator that a comparison
+//! shows to be slower than the CPU is left in the same way (R67).
 
+use super::pace::{Compared, MIN_BATCH_TOKENS, PaceWatch, batch_tokens};
 use crate::Result;
 use crate::session::{NamedTensor, SessionLimits, SessionRunner};
-use seeky_core::TensorSpec;
+use seeky_core::{FallbackReason, TensorSpec};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 type FallbackFactory = Box<dyn Fn() -> Result<Box<dyn SessionRunner>> + Send + Sync>;
-type FallbackHook = Box<dyn Fn() + Send + Sync>;
+type FallbackHook = Box<dyn Fn(FallbackReason) + Send + Sync>;
 
 /// Runs on the accelerator until it fails, then on CPU for the rest of the
 /// process.
@@ -25,6 +27,8 @@ pub(crate) struct ResilientRunner {
     on_fallback: FallbackHook,
     armed: Arc<AtomicBool>,
     accelerator_allowed: bool,
+    /// Compares the accelerator with the CPU; only for the indexing of text.
+    pace: Option<PaceWatch>,
 }
 
 impl ResilientRunner {
@@ -43,6 +47,7 @@ impl ResilientRunner {
             on_fallback,
             armed,
             accelerator_allowed: true,
+            pace: None,
         }
     }
 
@@ -59,27 +64,76 @@ impl ResilientRunner {
             on_fallback,
             armed,
             accelerator_allowed: true,
+            pace: None,
         }
+    }
+}
+
+impl ResilientRunner {
+    pub(crate) fn timed_by(mut self, pace: Option<PaceWatch>) -> Self {
+        self.pace = pace;
+        self
+    }
+
+    /// The outputs of a batch that ran on the CPU to compare it (SPEC-0012-R67);
+    /// `None` when the accelerator has to run it.
+    fn compare(
+        &mut self,
+        inputs: &[NamedTensor],
+        outputs: &[TensorSpec],
+    ) -> Option<Vec<NamedTensor>> {
+        let pace = self.pace.as_mut().filter(|pace| pace.comparing())?;
+        match pace.compare(&self.fallback_factory, inputs, outputs) {
+            Compared::Outputs(rows) => Some(rows),
+            Compared::CpuTakesOver(rows, cpu) => {
+                (self.on_fallback)(FallbackReason::SlowerThanCpu);
+                self.leave_accelerator();
+                self.fallback = Some(cpu);
+                Some(rows)
+            }
+            Compared::Failed => None,
+        }
+    }
+
+    fn leave_accelerator(&mut self) {
+        self.primary = None;
+        self.pace = None;
     }
 }
 
 impl SessionRunner for ResilientRunner {
     fn run(&mut self, inputs: &[NamedTensor], outputs: &[TensorSpec]) -> Result<Vec<NamedTensor>> {
-        if self.accelerator_allowed
-            && let Some(primary) = self.primary.as_mut()
+        let on_accelerator = self.accelerator_allowed && self.primary.is_some();
+        let timed_tokens =
+            (on_accelerator && self.pace.is_some() && self.armed.load(Ordering::SeqCst))
+                .then(|| batch_tokens(inputs))
+                .flatten()
+                .filter(|tokens| *tokens >= MIN_BATCH_TOKENS);
+        if timed_tokens.is_some()
+            && let Some(rows) = self.compare(inputs, outputs)
         {
+            return Ok(rows);
+        }
+        if on_accelerator && let Some(primary) = self.primary.as_mut() {
+            let started = self.pace.as_ref().map(PaceWatch::now);
             // Borrowed inputs: an accelerator call copies no tensor to reach
             // the session, and the rare CPU fallback re-reads the same buffers
             // (S4.2). Load-time failures must reach the caller so parity and
             // fallback can classify them (R6, §5.9).
             let result = primary.run(inputs, outputs);
+            if result.is_ok()
+                && let (Some(pace), Some(tokens), Some(started)) =
+                    (self.pace.as_mut(), timed_tokens, started)
+            {
+                pace.ran(tokens, started);
+            }
             if result.is_ok() || !self.armed.load(Ordering::SeqCst) {
                 return result;
             }
             // Emit before the retry so the event is reported even if the CPU
             // runner also fails; the registry dedupes per tuple.
-            (self.on_fallback)();
-            self.primary = None;
+            (self.on_fallback)(FallbackReason::RuntimeFailed);
+            self.leave_accelerator();
         }
         let mut fallback = match self.fallback.take() {
             Some(fallback) => fallback,
@@ -105,6 +159,9 @@ impl SessionRunner for ResilientRunner {
         if allowed && self.primary.is_some() {
             self.fallback = None;
         }
+        if !allowed && let Some(pace) = self.pace.as_mut() {
+            pace.abandon();
+        }
     }
 
     fn serving_cpu_fallback(&self) -> bool {
@@ -117,6 +174,9 @@ impl SessionRunner for ResilientRunner {
         }
         if let Some(fallback) = self.fallback.as_mut() {
             fallback.set_shrink_arena(shrink);
+        }
+        if let Some(pace) = self.pace.as_mut() {
+            pace.set_shrink_arena(shrink);
         }
     }
 }
@@ -196,7 +256,7 @@ mod tests {
                     2,
                 )))
             }),
-            Box::new(move || {
+            Box::new(move |_| {
                 hook.fetch_add(1, Ordering::SeqCst);
             }),
             armed,
@@ -229,7 +289,7 @@ mod tests {
                     2,
                 )))
             }),
-            Box::new(move || {
+            Box::new(move |_| {
                 hook.fetch_add(1, Ordering::SeqCst);
             }),
             armed,
@@ -258,7 +318,7 @@ mod tests {
                     2,
                 )))
             }),
-            Box::new(|| {}),
+            Box::new(|_| {}),
             armed,
         );
         runner.set_accelerator_allowed(false);
@@ -330,7 +390,7 @@ mod tests {
                     2,
                 )))
             }),
-            Box::new(move || {
+            Box::new(move |_| {
                 hook.fetch_add(1, Ordering::SeqCst);
             }),
             armed,

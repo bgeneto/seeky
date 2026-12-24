@@ -4,6 +4,7 @@
 // aggregates, or rounds a coverage or health value.
 import type {
   ChannelCoverage,
+  CpuStandIn,
   GovernorMode,
   GovernorStatus,
   IndexStatus,
@@ -963,6 +964,26 @@ function reindexedRootName(
     }
   }
   return match === null ? null : rootName(match.root.path);
+}
+
+/**
+ * The text that explains why the CPU replaces the GPU (SPEC-0014-R130), or null
+ * when there is nothing to say. A reason that this build does not know gives no
+ * notice, rather than a wrong one.
+ */
+export function cpuNoticeKey(
+  reason: CpuStandIn | null | undefined,
+): MessageKey | null {
+  switch (reason) {
+    case "failed":
+      return "status.cpuInstead.failed";
+    case "slower":
+      return "status.cpuInstead.slower";
+    case "low_memory":
+      return "status.cpuInstead.lowMemory";
+    default:
+      return null;
+  }
 }
 
 /**

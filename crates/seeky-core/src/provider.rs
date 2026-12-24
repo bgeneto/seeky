@@ -344,7 +344,7 @@ impl WorkloadMetric {
 
     /// Relative improvement of `self` over `cpu`, or `None` when incomparable.
     #[must_use]
-    fn improvement_over(&self, cpu: &Self) -> Option<f64> {
+    pub fn improvement_over(&self, cpu: &Self) -> Option<f64> {
         match (self, cpu) {
             (
                 Self::QueryLatency { p50_us, .. },

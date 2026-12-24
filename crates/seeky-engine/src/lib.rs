@@ -56,7 +56,7 @@ pub use rerank::{
 pub use seeky_core::{
     Backend, BenchmarkComponentKind, BenchmarkWinner, CandidateDepths, CapabilityFailure,
     CapabilityKind, CapabilityState, ComponentBenchmarkResult, ComponentRole,
-    ComponentRoutingEntry, ComponentStatus, Counts, DEFAULT_PREVIEW_CONTEXT_MAX_BYTES,
+    ComponentRoutingEntry, ComponentStatus, Counts, CpuStandIn, DEFAULT_PREVIEW_CONTEXT_MAX_BYTES,
     DEFAULT_PREVIEW_SOURCE_MAX_BYTES, DeliveryStage, DependencyLicense, DepthReport, DocId,
     DocumentView, Emission, EngineInfo, EngineStatus, FileSignature, FilterApplication, FilterKind,
     FilterMode, FilterReport, FilterSupport, FolderFilter, GovernorMode, GovernorStatus, GpuInfo,

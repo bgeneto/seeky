@@ -246,6 +246,22 @@ impl WebGpuSelection {
         }
     }
 
+    /// The memory of the card that a session would use (SPEC-0012-R68); `None`
+    /// where the system does not tell.
+    pub(crate) fn card_memory(&self) -> Option<crate::provider::device_memory::CardMemory> {
+        #[cfg(windows)]
+        {
+            let chosen = match self.binding().ok()? {
+                None => None,
+                Some(AdapterBinding::WindowsLuid(luid)) => Some(luid),
+                Some(AdapterBinding::VulkanUuid { .. }) => return None,
+            };
+            windows_adapters::card_memory(chosen)
+        }
+        #[cfg(not(windows))]
+        None
+    }
+
     pub(crate) fn selected_gpu(&self) -> Option<&GpuInfo> {
         match self {
             Self::Selected(choice) => Some(choice.gpu()),

@@ -23,8 +23,8 @@ use crate::{
     run_settings_change,
 };
 use seeky_engine::{
-    ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, ComponentRoutingEntry, DependencyLicense, Engine,
-    EngineConfigSnapshot, EngineError, ExclusionChange, ExclusionPreview, Exclusions,
+    ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, ComponentRoutingEntry, CpuStandIn, DependencyLicense,
+    Engine, EngineConfigSnapshot, EngineError, ExclusionChange, ExclusionPreview, Exclusions,
     ExclusionsSaved, GovernorMode, GovernorStatus, GpuInfo, IndexStatus, OptionalPack,
     PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
     ProviderKind, ProviderPolicy, ProvisionCapabilities, ReindexScope, RootCoverage,
@@ -60,15 +60,17 @@ impl std::fmt::Display for ArgumentError {
 
 impl std::error::Error for ArgumentError {}
 
-/// The `get_index_status` payload: exactly the two published values of
-/// SPEC-0014 §4.8.1, with no new engine type and no capability or provider field
-/// (those have their own single source).
+/// The `get_index_status` payload: exactly the published values of SPEC-0014
+/// §4.8.1, with no new engine type and no capability or provider field (those
+/// have their own single source).
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct IndexStatusView {
     /// The cheap status snapshot (SPEC-0007 §4.4).
     pub status: IndexStatus,
     /// Per-root semantic coverage of the active generation (SPEC-0013-R19).
     pub coverage: Vec<RootCoverage>,
+    /// Why the CPU replaces the accelerator (SPEC-0012-R70, SPEC-0014-R130).
+    pub cpu_stand_in: Option<CpuStandIn>,
 }
 
 /// The `config_snapshot` payload.
@@ -153,7 +155,7 @@ pub(crate) fn add_folder(
     Ok(root)
 }
 
-/// `get_index_status`: one status read plus one coverage read (SPEC-0014-R35).
+/// `get_index_status`: plain reads of the engine (SPEC-0014-R35).
 fn index_status_view(engine: &Engine) -> Result<IndexStatusView, String> {
     let coverage = engine
         .semantic_coverage()
@@ -161,6 +163,7 @@ fn index_status_view(engine: &Engine) -> Result<IndexStatusView, String> {
     Ok(IndexStatusView {
         status: engine.index_control().status(),
         coverage,
+        cpu_stand_in: engine.cpu_stand_in(),
     })
 }
 
@@ -1187,8 +1190,8 @@ mod tests {
         engine.shutdown().expect("shutdown");
     }
 
-    /// SPEC-0014-R35, §4.8.1: the payload is exactly the status plus the
-    /// coverage, and neither repeats a capability or provider field.
+    /// SPEC-0014-R35, §4.8.1: the payload is exactly the published values, and
+    /// none repeats a capability or provider field.
     #[test]
     fn index_status_view_carries_status_and_coverage() {
         let scratch = Scratch::new("status");
@@ -1205,8 +1208,28 @@ mod tests {
         let object = json.as_object().expect("an object");
         let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["coverage", "status"]);
+        assert_eq!(keys, ["coverage", "cpu_stand_in", "status"]);
         assert!(json["status"]["governor"]["mode"].is_string());
+        engine.shutdown().expect("shutdown");
+    }
+
+    /// SPEC-0014-R130, §4.8.1: the names that the status bar knows.
+    #[test]
+    fn index_status_view_carries_the_stand_in() {
+        let scratch = Scratch::new("stand-in");
+        let engine = engine_with_corpus(&scratch);
+        let mut view = index_status_view(&engine).expect("status view");
+        assert_eq!(view.cpu_stand_in, None, "no model was loaded");
+        for (reason, name) in [
+            (None, serde_json::Value::Null),
+            (Some(CpuStandIn::Failed), "failed".into()),
+            (Some(CpuStandIn::Slower), "slower".into()),
+            (Some(CpuStandIn::LowMemory), "low_memory".into()),
+        ] {
+            view.cpu_stand_in = reason;
+            let json = serde_json::to_value(&view).expect("serializes");
+            assert_eq!(json["cpu_stand_in"], name);
+        }
         engine.shutdown().expect("shutdown");
     }
 

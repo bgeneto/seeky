@@ -4749,6 +4749,7 @@ dependencies = [
  "image",
  "libloading",
  "ort",
+ "proptest",
  "seeky-core",
  "serde",
  "serde_json",

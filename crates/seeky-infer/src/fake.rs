@@ -6,8 +6,9 @@
 use crate::Result;
 use crate::session::{NamedTensor, SessionFactory, SessionLimits, SessionRunner, SessionSpec};
 use seeky_core::{InferError, InferEvent, InferEventSink, ProviderKind, TensorDtype, TensorSpec};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 type Hook = Box<dyn FnMut(&[NamedTensor], &[TensorSpec]) -> Result<Vec<NamedTensor>> + Send>;
 type CreateFn = Box<dyn Fn(&SessionSpec) -> Result<Box<dyn SessionRunner>> + Send + Sync>;
@@ -342,6 +343,39 @@ impl SessionFactory for FakeFactory {
             specs.push(spec.clone());
         }
         (self.create)(spec)
+    }
+}
+
+/// A clock that only the runs of a [`TimedRunner`] move.
+#[derive(Clone, Default)]
+pub(crate) struct Micros(Arc<AtomicU64>);
+
+impl Micros {
+    pub(crate) fn clock(&self) -> crate::provider::pace::Clock {
+        let micros = Arc::clone(&self.0);
+        Arc::new(move || Duration::from_micros(micros.load(Ordering::SeqCst)))
+    }
+}
+
+/// A session whose runs take the time of `tokens_per_ms` on [`Micros`].
+pub(crate) struct TimedRunner {
+    pub(crate) micros: Micros,
+    pub(crate) tokens_per_ms: Arc<AtomicU64>,
+    pub(crate) inner: FakeRunner,
+}
+
+impl SessionRunner for TimedRunner {
+    fn run(&mut self, inputs: &[NamedTensor], outputs: &[TensorSpec]) -> Result<Vec<NamedTensor>> {
+        let tokens = inputs
+            .first()
+            .map_or(0, |input| input.shape.iter().product::<usize>() as u64);
+        let took = tokens * 1_000 / self.tokens_per_ms.load(Ordering::SeqCst);
+        self.micros.0.fetch_add(took, Ordering::SeqCst);
+        self.inner.run(inputs, outputs)
+    }
+
+    fn reconfigure(&mut self, limits: SessionLimits) -> Result<()> {
+        self.inner.reconfigure(limits)
     }
 }
 

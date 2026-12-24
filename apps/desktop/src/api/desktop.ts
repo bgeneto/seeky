@@ -1130,6 +1130,7 @@ export function createIndexingApi(transport: DesktopTransport): IndexingApi {
       return {
         status: view.status,
         coverage: Array.isArray(view.coverage) ? view.coverage : [],
+        cpu_stand_in: view.cpu_stand_in ?? null,
       };
     },
     async setIndexMode(mode) {

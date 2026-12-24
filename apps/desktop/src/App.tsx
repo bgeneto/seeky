@@ -33,7 +33,11 @@ import { createIndexingController } from "./indexing/controller.ts";
 import { foldersView } from "./indexing/folders.ts";
 import { createExclusionsController } from "./exclusions/controller.ts";
 import { FoldersView } from "./indexing/FoldersView.tsx";
-import { statusBarView, type StatusBarDot } from "./indexing/status.ts";
+import {
+  cpuNoticeKey,
+  statusBarView,
+  type StatusBarDot,
+} from "./indexing/status.ts";
 import { useIndexingState } from "./indexing/useIndexing.ts";
 import {
   PREVIEW_DEFAULT,
@@ -737,6 +741,7 @@ function App({ api }: { api: DesktopApi }) {
     roots: indexing.roots,
     documents,
   });
+  const cpuNotice = cpuNoticeKey(indexing.index?.cpu_stand_in);
   const statusBarValues: MessageValues =
     statusBar.percent === null
       ? statusBar.values
@@ -1115,6 +1120,16 @@ function App({ api }: { api: DesktopApi }) {
             <div className="progress">
               <div style={{ width: `${statusBar.barPercent}%` }} />
             </div>
+          )}
+          {cpuNotice && (
+            <button
+              type="button"
+              className="status-cpu"
+              onClick={() => openSettings("performance")}
+              title={t(cpuNotice)}
+            >
+              {t("status.cpuInstead")}
+            </button>
           )}
           <button
             ref={helpRef}

@@ -10,6 +10,7 @@
 
 #![allow(dead_code)] // WP-5.2 wires measurement/compile into session creation.
 
+pub(crate) mod device_memory;
 /// The WebGPU 1.0 pack gate (SPEC-0012-R46, ADR-0053 decision 10). WP-5.11's
 /// report tool reads [`gate::evaluate`]; the rule lives with the provider whose
 /// ship decision it is.
@@ -18,6 +19,7 @@ mod gate;
 pub(crate) mod gpu_probe;
 mod library;
 pub(crate) mod measurement;
+pub(crate) mod pace;
 mod probe;
 mod router;
 
