@@ -18,6 +18,7 @@ mod gate;
 pub(crate) mod gpu_probe;
 mod library;
 pub(crate) mod measurement;
+pub(crate) mod pace;
 mod probe;
 mod router;
 
