@@ -76,6 +76,7 @@ export function PatternExclusions({
         autoCorrect="off"
         aria-describedby="ignore-patterns-hint"
         disabled={loaded === null}
+        readOnly={state.busy}
         value={text}
         onChange={(event) => setDraft(event.currentTarget.value)}
       />

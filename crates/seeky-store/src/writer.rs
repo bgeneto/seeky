@@ -204,6 +204,12 @@ pub enum WriteCommand {
         /// The transient failure class.
         reason: JobErrorKind,
     },
+    /// End the wait of every job that was put off for `reason`, because the
+    /// reason is gone (SPEC-0007-R70).
+    ReleaseDeferredJobs {
+        /// The reason that no longer holds.
+        reason: JobErrorKind,
+    },
     /// Delete every job row of one root (root-scoped, SPEC-0007 §4.6).
     PruneJobs {
         /// Root whose jobs are dropped.
@@ -1555,6 +1561,10 @@ fn apply_one(
             delta.queue_changed = true;
             delta.status.job(*id);
             jobs::defer(conn, *id, *attempts, *not_before_ms, *reason)
+        }
+        WriteCommand::ReleaseDeferredJobs { reason } => {
+            delta.queue_changed = true;
+            jobs::release_deferred(conn, *reason)
         }
         WriteCommand::PruneJobs { root_id } => {
             delta.queue_changed = true;

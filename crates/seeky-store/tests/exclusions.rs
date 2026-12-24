@@ -111,3 +111,47 @@ fn a_folder_added_again_has_no_exclusions() -> TestResult {
     assert_eq!(saved(&store, &root)?, entries(&["old"]));
     Ok(())
 }
+
+#[test]
+fn a_deferred_job_is_ready_when_its_reason_is_gone() -> TestResult {
+    // SPEC-0007-R70
+    use seeky_core::{GenerationId, JobErrorKind, JobTrigger, Lane, NewJob, RelPath};
+    let dir = TestDir::new()?;
+    let store = common::open(&dir)?;
+    let root = common::add_root(&store, &dir.join("root"))?;
+    let submit = |command| -> TestResult {
+        store.writer().submit(command)?.wait()?;
+        Ok(())
+    };
+    for (path, reason) in [("a.txt", JobErrorKind::Busy), ("b.txt", JobErrorKind::Io)] {
+        submit(WriteCommand::EnqueueJobs(vec![NewJob {
+            root_id: root.clone(),
+            rel_path: RelPath::from(path),
+            lane: Lane::Fast,
+            trigger: JobTrigger::Watcher,
+            priority: 0,
+            generation: GenerationId(0),
+            enqueued_at_ms: 1,
+        }]))?;
+        let id = store.read()?.job_ids_for_path(&root, path)?[0];
+        submit(WriteCommand::DeferJob {
+            id,
+            attempts: 1,
+            not_before_ms: i64::MAX,
+            reason,
+        })?;
+    }
+    let ready = || -> Result<Vec<(String, u32)>, Box<dyn std::error::Error>> {
+        let jobs = store.read()?.ready_jobs(Lane::Fast, None, 10)?;
+        Ok(jobs
+            .into_iter()
+            .map(|job| (job.rel_path.as_str().to_owned(), job.attempts))
+            .collect())
+    };
+    assert_eq!(ready()?, []);
+    submit(WriteCommand::ReleaseDeferredJobs {
+        reason: JobErrorKind::Busy,
+    })?;
+    assert_eq!(ready()?, [("a.txt".to_owned(), 1)]);
+    Ok(())
+}

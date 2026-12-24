@@ -142,6 +142,17 @@ impl ClassChanges {
             self.shared.store.writer().submit(write)?.wait()?;
         }
         live.publish(next.compile());
+        if saved.is_unreadable() {
+            // The jobs that waited for a readable list.
+            self.shared
+                .store
+                .writer()
+                .submit(WriteCommand::ReleaseDeferredJobs {
+                    reason: seeky_core::JobErrorKind::Busy,
+                })?
+                .wait()?;
+            self.shared.scheduler.wake();
+        }
         drop(changing);
         self.request_exclusions(saved.loosened_in(&next));
         Ok((next, Vec::new()))
@@ -322,9 +333,10 @@ impl Shared {
                         .filter(|other| other.id != root.id && share_files(other, root))
                         .map(|other| other.id.clone()),
                 );
-                removed += self.remove_paths(root, &paths, || is_current() && !self.stopping())?;
+                let gone = self.remove_paths(root, &paths, || is_current() && !self.stopping())?;
+                removed += gone;
                 self.scheduler
-                    .on_paths_removed(&root.id, &paths.into_iter().collect());
+                    .on_paths_removed(&root.id, &paths.into_iter().take(gone).collect());
             }
             if self.stopping() {
                 return Ok(removed);

@@ -1,6 +1,6 @@
 # Let the user exclude subfolders and name patterns
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6@user-exclusions
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-23
 - **Updated:** 2026-12-23
@@ -9,13 +9,11 @@
 
 ## Current state
 
-- **Next:** the full checks of AGENTS.md §5, an independent review, and the PR.
+- **Next:** nothing; the manual check waits in the maintainer queue.
 - **Work in progress:** none
-- **Verify before continuing:** `cargo test -p seeky-engine --test exclusions_r61`
-- **Notes for the next agent:** checked against the code: the column
-  `roots.exclusions` exists in the schema, and no code reads or writes it. The test
-  names of ADR-0101's requirements in SPEC-0007 are the full list; the review added
-  some to those below.
+- **Verify before continuing:** `cargo test -p seeky-engine --test user_exclusions`
+- **Notes for the next agent:** the plan for event-driven lanes changes the same
+  `scheduler.rs` and `engine.rs` and starts from here.
 
 ## Context and goal
 
@@ -190,6 +188,20 @@ None.
 
 ## Decisions
 
+### D5 — Findings of the review of the code (2026-12-23)
+
+- By: llm:claude-opus-5-6, after a read-only review of the diff (llm:claude-sonnet-5-6),
+  which found nothing that blocks
+- Fixed: a saved list that is readable again releases the held jobs at once
+  (`ReleaseDeferredJobs`); a subfolder name with `\` outside Windows no longer makes its
+  list unreadable; the confirmation counts no file of a folder that stays blocked, and
+  counts those that a new list would release for removal; Greek final sigma; a wait keeps
+  the paths that an interrupted sweep did not remove; the pattern field is read-only while
+  it is saved.
+- Left: in a folder whose list is unreadable, a deleted file that the watcher reports as
+  changed leaves the index with the first reconcile after the list is readable.
+- Revert: not needed
+
 ### D4 — Linux keeps watching excluded directories (2026-12-23)
 
 - By: llm:claude-opus-5-6
@@ -244,3 +256,4 @@ None.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.2: "Ignore by name" under **Search and index** in Settings: one pattern per line, saved by its button, with three examples. Both controls were looked at in a browser with a scripted engine, in light and dark and in en and pt. 4 new frontend tests.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.3: Recorded why not (D4): the watcher library has no filter for a recursive watch.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.4: User docs in en and pt, changelog, manual check queued.
+- 2026-12-23 — llm:claude-opus-5-6 — done: every check of AGENTS.md §5 is green on Windows (2,779 Rust and 640 frontend tests; the `hw-tests` were compiled, not run); the code was reviewed and the findings fixed (D5). Not done: the manual check in the app, and I4 on `sdc-s`.

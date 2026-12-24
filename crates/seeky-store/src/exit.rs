@@ -84,6 +84,7 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::PruneDeadRows
         | WriteCommand::FinishJob { .. }
         | WriteCommand::DeferJob { .. }
+        | WriteCommand::ReleaseDeferredJobs { .. }
         | WriteCommand::BeginGeneration(_)
         | WriteCommand::Promote(_)
         | WriteCommand::Abandon(_)

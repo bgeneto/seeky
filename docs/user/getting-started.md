@@ -195,7 +195,7 @@ Your files on disk are never touched.
 |---|---|
 | `backup/` or `*/backup/*` | Every folder named `backup`, with everything in it |
 | `*draft*` | Every file and folder whose name contains `draft` |
-| `*.log.txt` | Every file whose name ends in `.log.txt` |
+| `*.log.txt` | Every file and folder whose name ends in `.log.txt` |
 | `/Photos/2019/` | Only the `Photos/2019` directly inside a folder you added |
 
 `*` stands for any characters inside one name, and `?` for exactly one. Upper and

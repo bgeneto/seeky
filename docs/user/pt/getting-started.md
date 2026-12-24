@@ -209,7 +209,7 @@ seus ficheiros no disco nunca são alterados.
 |---|---|
 | `backup/` ou `*/backup/*` | Todas as pastas chamadas `backup`, com tudo o que têm dentro |
 | `*draft*` | Todos os ficheiros e pastas cujo nome contém `draft` |
-| `*.log.txt` | Todos os ficheiros cujo nome termina em `.log.txt` |
+| `*.log.txt` | Todos os ficheiros e pastas cujo nome termina em `.log.txt` |
 | `/Photos/2019/` | Só a `Photos/2019` que está diretamente dentro de uma pasta adicionada |
 
 `*` vale por quaisquer caracteres dentro de um nome, e `?` por exatamente um.

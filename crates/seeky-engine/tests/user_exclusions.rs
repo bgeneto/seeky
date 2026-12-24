@@ -8,7 +8,8 @@ mod common;
 use common::{NoopEvents, TestDir, TestResult, config};
 use seeky_core::{
     CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
-    ExtractionService, HealthIssueKind, ReindexScope, RelPath,
+    ExtractionService, GenerationId, HealthIssueKind, JobErrorKind, JobTrigger, Lane, NewJob,
+    ReindexScope, RelPath,
 };
 use seeky_engine::{Engine, ExclusionChange, ExclusionRefusal, GovernorMode, TestWatchEvent};
 use seeky_store::{SavedList, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
@@ -137,13 +138,19 @@ impl World {
     }
 
     fn open(&self) -> Outcome<Engine> {
+        let engine = self.start()?;
+        settle(&engine);
+        Ok(engine)
+    }
+
+    /// Open without waiting for the work that is there.
+    fn start(&self) -> Outcome<Engine> {
         let engine = Engine::open_lexical_with_extraction_for_test(
             config(&self.dir),
             Arc::new(NoopEvents),
             self.reads.clone(),
         )?;
         let _ = engine.index_control().wait_for_reconcile(PATIENCE);
-        settle(&engine);
         Ok(engine)
     }
 }
@@ -403,6 +410,52 @@ fn an_unreadable_list_stops_new_files_and_keeps_the_index() -> TestResult {
         );
         engine.shutdown()?;
     }
+    Ok(())
+}
+
+// SPEC-0007-R70: the job of a file that did not change, so that no reconcile
+// asks for it again.
+#[test]
+fn a_held_job_runs_as_soon_as_the_list_is_readable() -> TestResult {
+    let world = World::new("held", &["a.txt"])?;
+    world.save("[]", &[])?;
+    world.open()?.shutdown()?;
+    world.save("[\"Archive\"", &[])?;
+    let store = world.store()?;
+    let root = store.read()?.list_roots()?.remove(0).id;
+    let job = NewJob {
+        root_id: root.clone(),
+        rel_path: RelPath::from("a.txt"),
+        lane: Lane::Fast,
+        trigger: JobTrigger::Watcher,
+        priority: 0,
+        generation: GenerationId(0),
+        enqueued_at_ms: 1,
+    };
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(vec![job]))?
+        .wait()?;
+    // As an earlier run left it; no test waits for that instant.
+    let id = store.read()?.job_ids_for_path(&root, "a.txt")?[0];
+    store
+        .writer()
+        .submit(WriteCommand::DeferJob {
+            id,
+            attempts: 0,
+            not_before_ms: i64::MAX,
+            reason: JobErrorKind::Busy,
+        })?
+        .wait()?;
+    store.shutdown()?;
+
+    let engine = world.start()?;
+    let _ = engine.index_control().wait_for_reconcile(PATIENCE);
+    let waiting = || engine.index_control().status().lanes[0].pending;
+    assert_eq!(waiting(), 1, "held, and neither finished nor failed");
+    engine.set_exclusions(&patterns(&["*.md"]))?;
+    assert!(wait_until(|| waiting() == 0));
+    engine.shutdown()?;
     Ok(())
 }
 

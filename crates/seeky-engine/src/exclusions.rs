@@ -271,6 +271,15 @@ impl SavedExclusions {
         Ok(Ok(next))
     }
 
+    /// Whether one of the lists cannot be read.
+    pub(crate) fn is_unreadable(&self) -> bool {
+        self.patterns == SavedList::Unreadable
+            || self
+                .roots
+                .iter()
+                .any(|saved| saved.subfolders == SavedList::Unreadable)
+    }
+
     fn root_mut(&mut self, root_id: &str) -> Result<&mut SavedRoot, ChangeError> {
         self.roots
             .iter_mut()
@@ -324,11 +333,14 @@ impl SavedExclusions {
         let mut preview = ExclusionPreview::default();
         for saved in &next.roots {
             let (before, after) = (before.root(&saved.root.id), after.root(&saved.root.id));
-            if before == after {
+            // Nothing leaves a folder whose other list still cannot be read.
+            if before == after || after.blocked() {
                 continue;
             }
             for path in snapshot.file_rel_paths(&saved.root.id)? {
-                if !after.excludes(&path, false) || before.excludes(&path, false) {
+                // What a blocked folder already leaves out was not removed yet.
+                let was_out = !before.blocked() && before.excludes(&path, false);
+                if was_out || !after.excludes(&path, false) {
                     continue;
                 }
                 preview.files += 1;
@@ -397,10 +409,11 @@ fn checked_subfolders(saved: SavedList) -> SavedList {
     }
 }
 
-/// Whether the text is the path of a folder below the added one.
+/// Whether the text is the path of a folder below the added one. Outside
+/// Windows a name may contain `\`.
 fn is_subfolder(path: &str) -> bool {
     path.split('/')
-        .all(|name| !matches!(name, "" | "." | "..") && !name.contains('\\'))
+        .all(|name| !matches!(name, "" | "." | "..") && !(cfg!(windows) && name.contains('\\')))
 }
 
 /// The form in which subfolders are compared: names that differ only in case
@@ -711,10 +724,15 @@ pub(crate) fn clean_patterns(patterns: &[String]) -> Vec<String> {
 pub(crate) fn fold(text: &str) -> String {
     if text.is_ascii() {
         text.to_ascii_lowercase()
-    } else if is_nfc(text) {
-        text.to_lowercase()
     } else {
-        text.nfc().collect::<String>().to_lowercase()
+        let lower = if is_nfc(text) {
+            text.to_lowercase()
+        } else {
+            text.nfc().collect::<String>().to_lowercase()
+        };
+        // A capital sigma becomes one or the other by its place in the word,
+        // which differs between a pattern and the name that it is for.
+        lower.replace('ς', "σ")
     }
 }
 
@@ -911,6 +929,7 @@ mod tests {
     fn separators_and_case_do_not_matter() {
         assert!(matches("DOCS\\Old\\", "docs/OLD/a.txt", false));
         assert!(matches("\\temp\\", "TEMP/a.txt", false));
+        assert!(matches("*ΟΔΟΣ*", "ΟΔΟΣ.txt", false));
         assert!(matches("ORÇAMENTO*", "a/Orçamento 2026.xlsx", false));
         // The same name in composed and decomposed form.
         assert!(matches("orc\u{327}amento.txt", "or\u{e7}amento.txt", false));

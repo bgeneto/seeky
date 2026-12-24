@@ -2680,10 +2680,10 @@ fn lane_slot(lane: Lane) -> usize {
     }
 }
 
-/// The first disk-pressure backoff, and its ceiling (SPEC-0007-R33).
 /// How long a job waits before it is looked at again while the exclusions of its
-/// folder cannot be read.
-const HOLD_MS: i64 = 10 * 60 * 1000;
+/// folder cannot be read. Saving a readable list ends the wait at once.
+const HOLD_MS: i64 = 60 * 60 * 1000;
+/// The first disk-pressure backoff, and its ceiling (SPEC-0007-R33).
 const DISK_BACKOFF_START_MS: u64 = 500;
 const DISK_BACKOFF_MAX_MS: u64 = 2_000;
 
