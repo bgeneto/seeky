@@ -1416,6 +1416,52 @@ fn cross_root_move_keeps_file_id() -> common::TestResult {
     Ok(())
 }
 
+// SPEC-0007-R24: files copied from one indexed root into another take their
+// vectors from the cache, while a file with new text is still embedded.
+#[test]
+fn copy_of_an_indexed_file_embeds_no_new_passages() -> common::TestResult {
+    let test_dir = TestDir::new("cross-root-copy")?;
+    write(&test_dir.join("one/renewal.txt"), &long_document(12))?;
+    write(&test_dir.join("two/other.txt"), &paragraph(70))?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/cross-root-copy")?;
+    let ((one_id, one), (two_id, two)) = two_roots(&engine, &test_dir, 2)?;
+    let (copied, _) = root_passages(&engine, &one_id).ok_or("coverage of one")?;
+    let (other, _) = root_passages(&engine, &two_id).ok_or("coverage of two")?;
+    assert!(copied > 1, "the original has several passages");
+    let (embedded, calls) = (embedder.passages(), embedder.calls());
+
+    std::fs::create_dir(two.join("docs"))?;
+    let mut created = Vec::new();
+    for name in ["renewal.txt", "another name.txt"] {
+        let copy = two.join("docs").join(name);
+        std::fs::copy(one.join("renewal.txt"), &copy)?;
+        created.push((two_id.clone(), TestWatchEvent::Create(copy)));
+    }
+    engine.submit_watch_batch_for_test(created)?;
+
+    let total = other + 2 * copied;
+    assert!(
+        wait_until(|| {
+            root_passages(&engine, &two_id) == Some((total, total)) && lanes_idle(&engine)
+        }),
+        "the copies are covered: {:?}",
+        status(&engine)
+    );
+    assert_eq!(embedder.passages(), embedded, "a copy embeds no passage");
+    assert_eq!(embedder.calls(), calls, "a copy runs no inference");
+
+    let fresh = two.join("docs/fresh.txt");
+    write(&fresh, &paragraph(71))?;
+    engine.submit_watch_batch_for_test(vec![(two_id.clone(), TestWatchEvent::Create(fresh))])?;
+    assert!(
+        wait_until(|| embedder.passages() > embedded && lanes_idle(&engine)),
+        "a new text is embedded: {:?}",
+        status(&engine)
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
 // SPEC-0007-R52: two removed files share the arriving file's name, so the
 // pair is ambiguous: removal plus create, served from the cache.
 #[test]
