@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.4, the second report: the runs of S1.2 on the new code, with a soak.
+- **Next:** S3.4, the second report: the runs of S1.2 on the new code, with a soak; then S4.1.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine`
 - **Notes for the next agent:** ADR-0101 and SPEC-0007 R69 to R71 belong to the plan
@@ -144,7 +144,7 @@ the report in `docs/benchmarks/results/`.
 
 - [ ] S4.1 Power and disk readings: one reader for all lanes, or system events, if
   S3.4 shows that they matter; otherwise dropped with the figures
-- [ ] S4.2 Changelog; laptop check (battery, standby, AC unplugged) in the queue
+- [x] S4.2 Changelog; laptop check (battery, standby, AC unplugged) in the queue
 
 **Acceptance:** after standby, and after AC is unplugged, Seeky reacts as before.
 **Tests:** `ac_loss_ends_full_speed` unchanged; `a_clock_jump_runs_what_became_due`.
@@ -216,3 +216,4 @@ Reading the code and the delegated review added these rows. Each has a test or a
 - 2026-12-23 — llm:claude-opus-5-6 — S3.2: the semantic lane sleeps up to 30 s; the whole suite passes.
 - 2026-12-23 — llm:claude-opus-5-6 — S3.3: the fast lane sleeps up to 30 s; the whole suite passes.
 - 2026-12-23 — llm:claude-opus-5-6 — a review of the code found no blocking defect; its small findings are fixed (margin for a deadline that passes during the look, memory watched during a long fast job, no false `lane.missed_wake` after standby).
+- 2026-12-23 — llm:claude-opus-5-6 — S4.2: changelog; the notebook check waits for the maintainer.
