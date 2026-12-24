@@ -3,14 +3,15 @@
 - **Status:** in progress
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-23
-- **Updated:** 2026-12-23
+- **Updated:** 2026-12-24
 - **Branch:** plan/2026-12-23-event-driven-lanes
 - **Records:** ADR-0102 (new: lanes wait for events and deadlines), SPEC-0007 R72 (new; R5, R51, R54, R59, R65, and R68 keep their behavior), methodology (a new budget only if S1.2 supports one)
 
 ## Current state
 
-- **Next:** S3.4, the second report: the runs of S1.2 on the new code, with a soak; then S4.1.
-- **Work in progress:** none
+- **Next:** S3.4: add the hour of mixed changes to the report, then close the plan.
+- **Work in progress:** the report has the idle figures; `seeky-bench idle
+  --soak-seconds 3600` is running again.
 - **Verify before continuing:** `cargo test -p seeky-engine`
 - **Notes for the next agent:** ADR-0101 and SPEC-0007 R69 to R71 belong to the plan
   `2026-12-23-user-exclusions`, which also edits `scheduler.rs` and `engine.rs`. Start from `main` with 0.7.8 merged, which adds the
@@ -142,7 +143,7 @@ the report in `docs/benchmarks/results/`.
 
 ### Wave 4 — What is left
 
-- [ ] S4.1 Power and disk readings: one reader for all lanes, or system events, if
+- [-] S4.1 Power and disk readings: one reader for all lanes, or system events, if
   S3.4 shows that they matter; otherwise dropped with the figures
 - [x] S4.2 Changelog; laptop check (battery, standby, AC unplugged) in the queue
 
@@ -184,11 +185,12 @@ The plan said that three lanes poll. `Scheduler::start_threads` starts the fast 
 semantic lane only; the visual lane exists as a value until there is a visual channel.
 So the lanes cause about 40 wake-ups a second, not 60, and S3.1 has nothing to change.
 
-### D2 — The baseline of the app comes with the second report (2026-12-23)
+### D2 — The app itself is measured by the maintainer (2026-12-23)
 
 The installed app was not running, and starting it would change the user's index. The
 engine alone was measured. Whether the lanes cause a fifth of the app's wake-ups is
-answered in S3.4 with an isolated build of the app: if they do not, nothing is merged.
+to be answered by the notebook check in the maintainer queue. The saving in the engine
+does not depend on it.
 
 ### D3 — What the table of S1.3 lacked (2026-12-23)
 
@@ -206,6 +208,12 @@ Reading the code and the delegated review added these rows. Each has a test or a
 | A job that was interrupted | 50 ms, as before |
 | New memory pressure in an idle engine | the next wake-up, at most 30 s (ADR-0102) |
 
+### D4 — S4.1 is dropped with the figures (2026-12-24)
+
+The disk thread now blocks while no lane is paused for the disk, and the power source is
+read once a second only while it can change something. An idle engine wakes 0.35 times a
+second in total, so a shared reader or system events would save nothing.
+
 ## Log
 
 - 2026-12-23 — llm:claude-opus-5-6 — plan written.
@@ -217,3 +225,4 @@ Reading the code and the delegated review added these rows. Each has a test or a
 - 2026-12-23 — llm:claude-opus-5-6 — S3.3: the fast lane sleeps up to 30 s; the whole suite passes.
 - 2026-12-23 — llm:claude-opus-5-6 — a review of the code found no blocking defect; its small findings are fixed (margin for a deadline that passes during the look, memory watched during a long fast job, no false `lane.missed_wake` after standby).
 - 2026-12-23 — llm:claude-opus-5-6 — S4.2: changelog; the notebook check waits for the maintainer.
+- 2026-12-24 — llm:claude-opus-5-6 — S3.4, first part: 55.32 to 0.35 wake-ups a second, 328.1 to 1.9 ms of processor time a minute, new files as fast as before. S4.1 dropped (D4).
