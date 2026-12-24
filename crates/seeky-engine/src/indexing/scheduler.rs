@@ -93,7 +93,7 @@ impl Default for SchedulerConfig {
             backoff_base_ms: 500,
             backoff_cap_ms: 60_000,
             aging_ms: 60_000,
-            longest_sleep_ms: [50, 30_000, 30_000],
+            longest_sleep_ms: [30_000; 3],
             ready_window: 64,
             shutdown_budget_ms: 2_000,
             reconcile: super::ReconcileConfig::default(),
@@ -2178,7 +2178,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
                 }
             }
         }
-        // Power is read at most once per poll interval across all lanes: AC
+        // Power is read at most once a second across all lanes: AC
         // loss ends full speed and the battery policy pauses the semantic
         // lane (SPEC-0007-R5, §5.8, WP-8.5).
         inner.governor.poll_power();
@@ -2537,7 +2537,7 @@ fn cache_sweep_tick(inner: &Arc<Inner>) {
 /// While the previous batch made progress and left free pages (`retry`), the
 /// next batch waits `retry_interval_ms` (`vacuum_interval_ms`, 30 s) so
 /// removing a root reclaims its pages over a few idle ticks without spinning
-/// at the lane poll rate. Otherwise it checks on the regular
+/// in between. Otherwise it checks on the regular
 /// `idle_interval_ms` (`cache_sweep_interval_ms`, 1 h) cadence.
 fn vacuum_due(
     state: &VacuumState,
@@ -3429,7 +3429,7 @@ mod tests {
     #[test]
     fn vacuum_due_respects_interval_while_retrying_and_stops_on_zero_progress() {
         // SPEC-0007-R54: retrying still obeys vacuum_interval_ms instead of
-        // spinning at the 50 ms lane poll rate, and zero progress clears retry.
+        // spinning, and zero progress clears retry.
         let retry_interval_ms = 30_000;
         let idle_interval_ms = 3_600_000;
 
