@@ -22,7 +22,7 @@ lines, the oldest released versions move to
 
 ### Added
 
-- You can leave files out of the index: **Ignored subfolders** for each folder in Local Files, and **Ignore by name** in Settings, with patterns such as `backup/` or `*draft*`. Seeky does not react to changes there.
+- You can leave files out of the index: **Ignored subfolders** for each folder in Local Files, and **Ignore by name** in Settings, with patterns such as `backup/` or `*draft*`. Seeky does not react to changes there, and asks before it stops ignoring a subfolder.
 - The status bar says when Seeky uses the CPU in place of the GPU, why, and how to go back.
 
 ### Changed

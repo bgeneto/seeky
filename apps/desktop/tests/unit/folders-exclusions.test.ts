@@ -131,22 +131,63 @@ describe("ignored subfolders", () => {
     assert.match(summary.textContent ?? "", /\(1\)/);
   });
 
-  test("a_change_that_removes_no_file_is_saved_at_once", async () => {
-    const fake = fakeExclusions({
-      exclusions: {
-        folders: [
-          { root_id: "root-1", subfolders: ["a/b", "c"], unreadable: false },
-        ],
-      },
-    });
-    const { summary } = await renderFolders(fake);
-    await press(button("Stop ignoring a\\b"));
+  test("ignoring_a_subfolder_without_indexed_files_is_saved_at_once", async () => {
+    const fake = fakeExclusions();
+    await renderFolders(fake, { picked: `${FOLDER}\\Temp` });
+    await press(button(en["folders.exclusions.add"]));
     assert.equal(screen.queryByRole("dialog"), null);
-    assert.deepEqual(fake.saved, [
-      { kind: "remove_subfolder", root_id: "root-1", subfolder: "a/b" },
-    ]);
-    assert.equal(document.activeElement, summary, "the used button is gone");
-    assert.match(summary.textContent ?? "", /\(1\)/);
+    assert.equal(fake.saved.length, 1);
+  });
+
+  // SPEC-0014-R128
+  test("taking_a_subfolder_off_the_list_asks_first", async () => {
+    for (const [locale, label, title, effect] of [
+      ["en", "Stop ignoring a\\b", /^Stop ignoring a\\b\?/, /starts indexing/],
+      [
+        "pt",
+        "Deixar de ignorar a\\b",
+        /^Deixar de ignorar a\\b\?/,
+        /volta a indexar/,
+      ],
+    ] as const) {
+      const fake = fakeExclusions({
+        exclusions: {
+          folders: [
+            { root_id: "root-1", subfolders: ["a/b", "c"], unreadable: false },
+          ],
+        },
+      });
+      const { summary } = await renderFolders(fake, { locale });
+      const remove = button(label);
+      const user = userEvent.setup();
+      await user.click(remove);
+      const dialog = screen.getByRole("dialog");
+      assert.match(dialog.textContent ?? "", title);
+      assert.match(dialog.textContent ?? "", effect);
+      assert.ok(dialog.textContent?.includes(`${FOLDER}\\a\\b`));
+      const catalog = locale === "pt" ? pt : en;
+      assert.equal(
+        document.activeElement,
+        button(catalog["folders.exclusions.stop.cancel"]),
+        "a second Enter does no harm",
+      );
+      assert.deepEqual(fake.saved, [], "nothing is saved before confirming");
+
+      await user.keyboard("{Escape}");
+      assert.equal(screen.queryByRole("dialog"), null);
+      assert.equal(document.activeElement, remove);
+      assert.deepEqual(fake.saved, []);
+
+      await press(remove);
+      await press(button(catalog["folders.exclusions.stop.confirm"]));
+      assert.equal(screen.queryByRole("dialog"), null);
+      assert.deepEqual(fake.saved, [
+        { kind: "remove_subfolder", root_id: "root-1", subfolder: "a/b" },
+      ]);
+      assert.equal(document.activeElement, summary, "the used button is gone");
+      assert.match(summary.textContent ?? "", /\(1\)/);
+      resetDom();
+    }
   });
 
   test("a_cancelled_folder_dialog_changes_nothing", async () => {

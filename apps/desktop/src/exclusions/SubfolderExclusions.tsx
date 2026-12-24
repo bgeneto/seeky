@@ -1,5 +1,6 @@
 // "Ignored subfolders" of one folder in Local Files (SPEC-0014 R128, ADR-0101).
-import { useRef } from "react";
+import { useRef, useState } from "react";
+import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider";
 import type { ExclusionChange } from "../api/types.ts";
@@ -27,10 +28,15 @@ export function SubfolderExclusions({
   const state = useExclusionsState(controller);
   const summary = useRef<HTMLElement>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
+  /** The entry whose removal waits for the user's answer. */
+  const [removing, setRemoving] = useState<string | null>(null);
 
   const list = folderExclusions(state, rootId);
   const count = list?.subfolders.length ?? 0;
   const separator = path.includes("\\") ? "\\" : "/";
+  const shownAs = (subfolder: string) => subfolder.split("/").join(separator);
+  const pathOf = (subfolder: string) =>
+    `${path.endsWith(separator) ? path : path + separator}${shownAs(subfolder)}`;
 
   function propose(button: HTMLButtonElement, change: ExclusionChange) {
     trigger.current = button;
@@ -66,7 +72,7 @@ export function SubfolderExclusions({
             aria-label={t("folders.exclusions.list", { folder })}
           >
             {list?.subfolders.map((subfolder) => {
-              const shown = subfolder.split("/").join(separator);
+              const shown = shownAs(subfolder);
               const label = t("folders.exclusions.remove", {
                 subfolder: shown,
               });
@@ -79,13 +85,11 @@ export function SubfolderExclusions({
                     aria-disabled={state.busy}
                     aria-label={label}
                     title={label}
-                    onClick={(event) =>
-                      propose(event.currentTarget, {
-                        kind: "remove_subfolder",
-                        root_id: rootId,
-                        subfolder,
-                      })
-                    }
+                    onClick={(event) => {
+                      if (state.busy) return;
+                      trigger.current = event.currentTarget;
+                      setRemoving(subfolder);
+                    }}
                   >
                     <Icon name="x" />
                   </button>
@@ -122,6 +126,31 @@ export function SubfolderExclusions({
             {t("folders.exclusions.startOver")}
           </button>
         </div>
+      )}
+      {removing !== null && (
+        <ConfirmDialog
+          id="exclusions-stop"
+          title={t("folders.exclusions.stop.title", {
+            subfolder: shownAs(removing),
+          })}
+          body={t("folders.exclusions.stop.body", { path: pathOf(removing) })}
+          confirmLabel={t("folders.exclusions.stop.confirm")}
+          cancelLabel={t("folders.exclusions.stop.cancel")}
+          onCancel={() => {
+            setRemoving(null);
+            trigger.current?.focus();
+          }}
+          onConfirm={() => {
+            setRemoving(null);
+            void controller.propose({
+              kind: "remove_subfolder",
+              root_id: rootId,
+              subfolder: removing,
+            });
+            // The entry and its button go away.
+            summary.current?.focus();
+          }}
+        />
       )}
       <ExclusionFeedback
         controller={controller}
