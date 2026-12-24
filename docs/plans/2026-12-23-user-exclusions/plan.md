@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.3, the store side: `roots.exclusions` and the setting.
+- **Next:** S2.1, one `ExclusionSet` that every entry point asks. Before it, take the scan-rate baseline with `seeky-bench`.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-engine --test exclusions_r61`
 - **Notes for the next agent:** checked against the code: the column
@@ -118,7 +118,7 @@ interrupted sweep to the next reconcile. Exclusions use the same worker.
 
 - [x] S1.1 ADR, spec amendments, and their review
 - [x] S1.2 Pattern parser and matcher in `exclusions.rs`, with a microbenchmark
-- [ ] S1.3 Store: read and write `roots.exclusions`; the setting for the patterns
+- [x] S1.3 Store: read and write `roots.exclusions`; the setting for the patterns
 
 **Acceptance:** every row of the pattern table is a test; an index of 0.7.8 opens
 unchanged and reports no exclusions.
@@ -223,3 +223,4 @@ None.
 - 2026-12-23 — llm:claude-opus-5-6 — approved by the maintainer; not started.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.1: ADR-0101 and the spec amendments, accepted with changes by a delegated review; next S1.2.
 - 2026-12-23 — llm:claude-opus-5-6 — S1.2: pattern parser and matcher; per path 137 ns with 200 plain names and 3.2 µs with 200 mixed patterns (release build, one run).
+- 2026-12-23 — llm:claude-opus-5-6 — S1.3: `roots.exclusions` is read and written, an unreadable list is its own value; the patterns setting uses the same `SavedList` form under `index.exclude_patterns` and is read by the engine in S2.2.

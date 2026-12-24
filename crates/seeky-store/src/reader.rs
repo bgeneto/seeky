@@ -1120,6 +1120,18 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::stale_extractions(connection, root_id, selectors, limit))
     }
 
+    /// The excluded subfolders of every root, by root id (ADR-0101,
+    /// SPEC-0006-R70).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only; a damaged list is [`SavedList::Unreadable`].
+    ///
+    /// [`SavedList::Unreadable`]: crate::SavedList::Unreadable
+    pub fn root_exclusions(&self) -> Result<Vec<(String, crate::SavedList)>> {
+        self.with(crate::db::root_exclusions)
+    }
+
     /// The recipe table `root_id` was last swept against (ADR-0091).
     pub fn root_extract_recipes(&self, root_id: &str) -> Result<Option<String>> {
         self.with(|connection| crate::db::root_extract_recipes(connection, root_id))

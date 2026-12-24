@@ -244,6 +244,13 @@ pub enum WriteCommand {
         /// Whether to watch.
         enabled: bool,
     },
+    /// Replace the excluded subfolders of a root (ADR-0101, SPEC-0006-R70).
+    SetRootExclusions {
+        /// Root identifier.
+        id: String,
+        /// Paths below the root, with `/`; empty for none.
+        subfolders: Vec<String>,
+    },
     /// Replay outbox rows to every external instance (SPEC-0006-R17).
     ReplayOutbox,
     /// One bounded embedding-cache sweep batch (SPEC-0007-R51, ADR-0065):
@@ -1628,6 +1635,7 @@ fn apply_one(
             if root_removal::forget(conn, &root)? {
                 // As if the removal had ended and the folder were new.
                 db::set_root_watching(conn, &root, true)?;
+                db::set_root_exclusions(conn, &root, &[])?;
                 let jobs = root_removal::unfinished_files(conn, &root, now_ms())?;
                 enqueue_jobs(conn, &jobs, delta)?;
                 for file in file_ids_of_root(conn, &root)? {
@@ -1663,6 +1671,9 @@ fn apply_one(
             }
         }
         WriteCommand::SetRootWatching { id, enabled } => db::set_root_watching(conn, id, *enabled),
+        WriteCommand::SetRootExclusions { id, subfolders } => {
+            db::set_root_exclusions(conn, id, subfolders)
+        }
         WriteCommand::SweepCacheOrphans {
             older_than_secs,
             limit,
