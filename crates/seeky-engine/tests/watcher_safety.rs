@@ -561,3 +561,26 @@ fn watch_worker_exit_degrades_and_restarts() -> TestResult {
     engine.shutdown()?;
     Ok(())
 }
+
+// SPEC-0007-R63: the changes of a batch that could not be applied are not lost;
+// the folder is walked and the file is found.
+#[test]
+fn a_failed_watch_batch_reconciles_its_folder() -> TestResult {
+    let test_dir = TestDir::new("watch-batch-failure")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 2)?;
+    let engine = lexical_engine(&test_dir, Arc::new(RecordingEvents::default()))?;
+    engine.add_root(&corpus)?;
+    engine.flush_watcher_for_test()?;
+    assert!(settle(&engine));
+    let runs = engine.reconcile_runs_for_test();
+
+    engine.fail_next_watch_batch_for_test();
+    std::fs::write(corpus.join("written-now.txt"), "a new document")?;
+    // The two documents that were there before come from the walk alone.
+    assert!(wait_until(|| files_total(&engine) == 3));
+    assert!(settle(&engine));
+    assert!(engine.reconcile_runs_for_test() > runs);
+    engine.shutdown()?;
+    Ok(())
+}

@@ -89,6 +89,14 @@ pub(super) fn root_coverage(
         }
     }
 
+    if !instances.is_empty() {
+        for (root_id, left_out) in semantic_complete_code_files(conn, generation, chunking)? {
+            if let Some((total, _)) = counts.get_mut(&root_id) {
+                *total -= left_out;
+            }
+        }
+    }
+
     Ok(roots
         .into_iter()
         .map(|root_id| {
@@ -325,10 +333,12 @@ pub(super) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
             entry.files_complete = u64::try_from(files_complete).unwrap_or(0);
             // ADR-0075/SPEC-0008-R31: a code file whose semantic job is done is
             // complete even though its pure-body passages have no vector.
+            // What it leaves out is not owed (SPEC-0013-R19).
             if !instances.is_empty() {
-                entry.files_complete = entry
-                    .files_complete
-                    .saturating_add(semantic_complete_code_files(conn, generation, chunking)?);
+                for (_, left_out) in semantic_complete_code_files(conn, generation, chunking)? {
+                    entry.files_complete += 1;
+                    entry.passages_total -= left_out;
+                }
             }
             entry.files_partial = entry.files_total.saturating_sub(entry.files_complete);
             // ADR-0058 decision 9: one reason per incomplete file, so the
@@ -429,13 +439,18 @@ pub(super) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
     Ok(coverage)
 }
 
-/// Count `FileClass::Code` files that still lack a vector only because their
+/// The `FileClass::Code` files that still lack a vector only because their
 /// pure-body passages were intentionally skipped, and whose semantic job has
-/// completed (ADR-0075, SPEC-0008-R31).
-fn semantic_complete_code_files(conn: &Connection, generation: i64, chunking: i64) -> Result<u64> {
+/// completed (ADR-0075, SPEC-0008-R31): the root of each, and how many of its
+/// passages have no vector.
+fn semantic_complete_code_files(
+    conn: &Connection,
+    generation: i64,
+    chunking: i64,
+) -> Result<Vec<(String, u64)>> {
     let mut statement = conn
         .prepare_cached(
-            "SELECT f.ext
+            "SELECT f.ext, f.root_id, COUNT(*)
              FROM passages p
              JOIN files f ON f.id = p.file_id
              WHERE p.chunking_id = ?2
@@ -469,13 +484,20 @@ fn semantic_complete_code_files(conn: &Connection, generation: i64, chunking: i6
              GROUP BY p.file_id",
         )
         .map_err(sqlite_to_store_error)?;
-    let extensions = statement
-        .query_map(params![generation, chunking], |row| row.get::<_, String>(0))
+    let files = statement
+        .query_map(params![generation, chunking], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+            ))
+        })
         .map_err(sqlite_to_store_error)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)?;
-    Ok(extensions
+    Ok(files
         .into_iter()
-        .filter(|extension| is_code_extension(extension))
-        .count() as u64)
+        .filter(|(extension, _, _)| is_code_extension(extension))
+        .map(|(_, root_id, left_out)| (root_id, left_out))
+        .collect())
 }

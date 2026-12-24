@@ -18,6 +18,15 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+## 0.7.8 - 2026-12-23
+
+### Fixed
+
+- Seeky gives the memory of the text model back two minutes after indexing ends. Until now an idle Seeky could keep several gigabytes, most of it GPU memory. The first search after that waits a little longer for its semantic results.
+- When the graphics card fails while Seeky uses it, the memory held on it is released, and Seeky uses the CPU until the next start or speed test.
+- Folders with source code reach 100 %. The parts of code that Seeky leaves out of semantic search on purpose no longer count as missing. Seeky counts the files once more after the update.
+- When a group of file changes cannot be applied, Seeky checks the folder again right away, not only at the next start.
+
 ## 0.7.7 - 2026-12-23
 
 Published twice on December 23, 2026. This is the second build, with more fixes. If

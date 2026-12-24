@@ -968,6 +968,10 @@ impl ModelRegistry {
             ) else {
                 continue;
             };
+            if provider != ProviderKind::Cpu && self.runtime_refused(provider) {
+                self.fallback(manifest, vision, provider, FallbackReason::LoadFailed);
+                continue;
+            }
             if provider != ProviderKind::Cpu
                 && (self.parity_refused(manifest, vision_variant, provider)
                     || self.parity_refused(manifest, decoder_variant, provider))
@@ -1337,6 +1341,7 @@ impl ModelRegistry {
         let factory = Arc::clone(&self.factory);
         let events = Arc::clone(&self.events);
         let fallbacks = Arc::clone(&self.fallbacks);
+        let refused_runtime = Arc::clone(&self.refused_runtime);
         let model_id = manifest.manifest().id.clone();
         let revision = manifest.manifest().revision.clone();
         let component_name = component.name.clone();
@@ -1344,11 +1349,20 @@ impl ModelRegistry {
             let mut spec = spec.clone();
             spec.intra_op_threads = limits.intra_op_threads.max(1);
             spec.inter_op_threads = limits.inter_op_threads;
-            let runner = factory.create(&spec)?;
+            // No new session on a device that failed (SPEC-0012-R7).
+            let refused = refused_runtime
+                .lock()
+                .is_ok_and(|refused| refused.contains(&spec.provider));
+            let runner = if refused {
+                None
+            } else {
+                Some(factory.create(&spec)?)
+            };
             Ok(wrap_resilient_runner(
                 Arc::clone(&factory),
                 Arc::clone(&events),
                 Arc::clone(&fallbacks),
+                Arc::clone(&refused_runtime),
                 model_id.clone(),
                 revision.clone(),
                 component_name.clone(),
@@ -1389,11 +1403,12 @@ impl ModelRegistry {
             Arc::clone(&self.factory),
             Arc::clone(&self.events),
             Arc::clone(&self.fallbacks),
+            Arc::clone(&self.refused_runtime),
             manifest.manifest().id.clone(),
             manifest.manifest().revision.clone(),
             component.name.clone(),
             spec,
-            runner,
+            Some(runner),
             &armed,
         );
         Ok((runner, armed))
@@ -1532,6 +1547,7 @@ impl ModelRegistry {
         FallbackNotifier {
             events: Arc::clone(&self.events),
             seen: Arc::clone(&self.fallbacks),
+            refused_runtime: Arc::clone(&self.refused_runtime),
             model_id: manifest.manifest().id.clone(),
             revision: manifest.manifest().revision.clone(),
             component: component.name.clone(),
@@ -1599,6 +1615,17 @@ impl ModelRegistry {
                 .lock()
                 .map(|refused| refused.contains(&provider))
                 .unwrap_or(false)
+    }
+
+    /// Let the providers that failed at runtime be tried again: the explicit
+    /// retry of SPEC-0012 §5.6. A new failure is then reported again.
+    pub fn retry_refused_providers(&self) {
+        if let Ok(mut refused) = self.refused_runtime.lock()
+            && !std::mem::take(&mut *refused).is_empty()
+            && let Ok(mut reported) = self.fallbacks.lock()
+        {
+            reported.clear();
+        }
     }
 
     /// Refuse a non-CPU provider process-wide after a runtime failure.
@@ -1671,6 +1698,7 @@ impl ParityFailure {
 struct FallbackNotifier {
     events: Arc<dyn InferEventSink>,
     seen: Arc<Mutex<HashSet<String>>>,
+    refused_runtime: Arc<Mutex<HashSet<ProviderKind>>>,
     model_id: String,
     revision: String,
     component: String,
@@ -1678,6 +1706,16 @@ struct FallbackNotifier {
 }
 
 impl FallbackNotifier {
+    /// A session that was serving failed. Its device may be gone for the whole
+    /// process, so no later load of any model tries the provider again
+    /// (SPEC-0012-R7); [`ModelRegistry::retry_refused_providers`] lifts that.
+    fn runtime_failed(&self) {
+        if let Ok(mut refused) = self.refused_runtime.lock() {
+            refused.insert(self.from);
+        }
+        self.emit(FallbackReason::RuntimeFailed);
+    }
+
     fn emit(&self, reason: FallbackReason) {
         let key = format!(
             "{}|{}|{}|{}|{:?}",
@@ -1706,23 +1744,28 @@ impl FallbackNotifier {
 
 /// Wrap a non-CPU session so a runtime failure is redone on CPU, armed only
 /// after parity passes (SPEC-0012-R6, R7). Shared by the initial load and the
-/// lazy indexing rebuild (ADR-0064).
+/// lazy indexing rebuild (ADR-0064). Without a session its provider failed
+/// already, and the CPU serves from the start.
 #[allow(clippy::too_many_arguments)]
 fn wrap_resilient_runner(
     factory: Arc<dyn SessionFactory>,
     events: Arc<dyn InferEventSink>,
     fallbacks: Arc<Mutex<HashSet<String>>>,
+    refused_runtime: Arc<Mutex<HashSet<ProviderKind>>>,
     model_id: String,
     revision: String,
     component: String,
     spec: SessionSpec,
-    runner: Box<dyn SessionRunner>,
+    runner: Option<Box<dyn SessionRunner>>,
     armed: &Arc<AtomicBool>,
 ) -> Box<dyn SessionRunner> {
-    if spec.provider == ProviderKind::Cpu {
-        armed.store(true, Ordering::SeqCst);
-        return runner;
-    }
+    let runner = match runner {
+        Some(runner) if spec.provider == ProviderKind::Cpu => {
+            armed.store(true, Ordering::SeqCst);
+            return runner;
+        }
+        runner => runner,
+    };
     let from = spec.provider;
     let cpu_cache_path = spec
         .cache_path
@@ -1738,18 +1781,21 @@ fn wrap_resilient_runner(
     let notifier = FallbackNotifier {
         events,
         seen: fallbacks,
+        refused_runtime,
         model_id,
         revision,
         component,
         from,
     };
     let armed_for_runner = Arc::clone(armed);
-    Box::new(ResilientRunner::new(
-        runner,
-        Box::new(move || factory.create(&cpu_spec)),
-        Box::new(move || notifier.emit(FallbackReason::RuntimeFailed)),
-        armed_for_runner,
-    ))
+    let fallback_factory = Box::new(move || factory.create(&cpu_spec));
+    let on_fallback = Box::new(move || notifier.runtime_failed());
+    Box::new(match runner {
+        Some(runner) => {
+            ResilientRunner::new(runner, fallback_factory, on_fallback, armed_for_runner)
+        }
+        None => ResilientRunner::on_cpu(fallback_factory, on_fallback, armed_for_runner),
+    })
 }
 
 /// The two sessions of one component plus the flag that arms their CPU
@@ -2989,6 +3035,76 @@ mod tests {
             .embed_query("after the fallback")
             .expect("cpu query");
         assert_eq!(sink.events().len(), before);
+    }
+
+    // SPEC-0012-R7: the device of a session that failed while serving may be
+    // gone, so a model loaded after that starts on CPU until an explicit retry.
+    #[test]
+    fn a_runtime_failure_keeps_later_loads_off_the_provider() {
+        let fail = Arc::new(AtomicBool::new(false));
+        let fail_flag = Arc::clone(&fail);
+        let factory = FakeFactory::new(move |spec: &SessionSpec| {
+            let inner = FakeRunner::embedding(spec.provider, spec.workload, 8);
+            if spec.provider == ProviderKind::OpenVino {
+                Ok(Box::new(FaultyRunner {
+                    inner,
+                    fail: Arc::clone(&fail_flag),
+                    failed: Arc::default(),
+                }))
+            } else {
+                Ok(Box::new(inner))
+            }
+        });
+        let (registry, _, sink) = registry(factory, 512);
+        let dir = TestDir::new("runtime-refusal");
+        let manifest = parity_manifest(&dir, "model");
+        let load = || {
+            registry
+                .load_text_embedder(
+                    &manifest,
+                    &SessionConfig {
+                        provider_policy: ProviderPolicy::Explicit(ProviderKind::OpenVino),
+                        ..SessionConfig::default()
+                    },
+                )
+                .expect("loads")
+        };
+        let failures = || {
+            sink.events()
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        InferEvent::ProviderFallback {
+                            reason: FallbackReason::RuntimeFailed,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        let embed = |embedder: &Arc<dyn TextEmbedder>| {
+            embedder
+                .embed_passages(&["one"], &CancelToken::new())
+                .expect("served");
+        };
+        let embedder = load();
+        fail.store(true, Ordering::SeqCst);
+        embed(&embedder);
+        fail.store(false, Ordering::SeqCst);
+        assert_eq!(load().descriptor().provider, ProviderKind::Cpu);
+        // The indexing session that the same model creates again, too.
+        embedder.release_indexing_session();
+        embed(&embedder);
+        assert_eq!(embedder.indexing_provider(), ProviderKind::Cpu);
+
+        registry.retry_refused_providers();
+        let embedder = load();
+        assert_eq!(embedder.descriptor().provider, ProviderKind::OpenVino);
+        assert_eq!(failures(), 1);
+        fail.store(true, Ordering::SeqCst);
+        embed(&embedder);
+        assert_eq!(failures(), 2, "a failure after the retry is reported");
     }
 
     // SPEC-0012-R7

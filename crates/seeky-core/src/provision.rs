@@ -588,7 +588,8 @@ pub struct RootCoverage {
     pub root_id: String,
     /// The active semantic generation, or `None` when the root has none.
     pub generation_id: Option<i64>,
-    /// Passages in the root.
+    /// Passages in the root that have a vector or still owe one: not those that
+    /// a finished source file leaves out on purpose (ADR-0075).
     pub passages_total: u64,
     /// Passages that carry a vector for the active generation.
     pub passages_embedded: u64,
