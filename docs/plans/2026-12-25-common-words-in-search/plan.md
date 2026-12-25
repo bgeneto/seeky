@@ -1,6 +1,6 @@
 # Common words leave the full-text query
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-25
 - **Updated:** 2026-12-25
@@ -10,8 +10,7 @@
 
 ## Current state
 
-- **Next:** S2.1, the report: `seeky-bench eval` before and after on `sdc-s`, `mldr-pt`,
-  `beir-scifact` (dev), lexical configuration.
+- **Next:** nothing. The change lands with its pull request.
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store high_df`
 - **Notes for the next agent:** measure on a copy of an index, never on the user's own
@@ -105,8 +104,8 @@ queries, and identifiers, `an_old_memo_is_replaced`,
 
 ### Wave 2 — Evidence
 
-- [ ] S2.1 Quality and latency report on `sdc-s`, `mldr-pt`, `beir-scifact` (dev splits)
-- [ ] S2.2 The timing of the table above, again, on the copy of the real index
+- [x] S2.1 Quality and latency report on `sdc-s`, `mldr-pt`, `beir-scifact` (dev splits)
+- [x] S2.2 The timing of the table above, again, on the copy of the real index
 
 **Acceptance:** the "Done when" above.
 
@@ -159,3 +158,7 @@ None.
 - 2026-12-25 — llm:claude-opus-5-6 — S1.2 done; next S1.3.
 - 2026-12-25 — llm:claude-opus-5-6 — S1.3 done; next S2.1.
 - 2026-12-25 — llm:claude-opus-5-6 — S1.4 done: 10 % limit after the first run missed gate Q2, review findings fixed; next S2.1.
+- 2026-12-25 — llm:claude-opus-5-6 — S2.1 and S2.2 done:
+  [report](../../benchmarks/results/2026-12-25-common-words-in-search/report.md). Full text at
+  most 56 ms on the real index (before: 1,337); full pipeline -0.11 to +0.28 nDCG@10 points,
+  gate Q2 passes on the default judgment set. Workspace: 2,845 tests passed. Plan done.
