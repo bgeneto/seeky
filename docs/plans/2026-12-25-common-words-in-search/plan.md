@@ -10,7 +10,7 @@
 
 ## Current state
 
-- **Next:** S1.2, the word list, the new set, and the rewrite in `seeky-store`.
+- **Next:** S1.3, read `passages` for the best rows only (`bm25_filtered` in `db.rs`).
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test -p seeky-store high_df`
 - **Notes for the next agent:** measure on a copy of an index, never on the user's own
@@ -86,7 +86,7 @@ additional SQL.
 ### Wave 1 — The rewrite
 
 - [x] S1.1 This plan and ADR-0104
-- [ ] S1.2 The word list, the set (`high_df_v2`), and the rewrite of the query, with SPEC-0010 v0.10
+- [x] S1.2 The word list, the set (`high_df_v2`), and the rewrite of the query, with SPEC-0010 v0.10
   (R63) and SPEC-0006 v0.26 (R44)
 - [ ] S1.3 The passages table is read for the best rows only
 
@@ -136,3 +136,4 @@ None.
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan and ADR written; S1.1 done; next S1.2.
+- 2026-12-25 — llm:claude-opus-5-6 — S1.2 done; next S1.3.

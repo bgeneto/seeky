@@ -1185,7 +1185,7 @@ pub(crate) fn bm25_filtered(
     query: &str,
     limit: usize,
     files: Option<&FileSet>,
-    high_df: Option<&std::collections::HashSet<String>>,
+    common: Option<&crate::high_df::CommonTerms>,
 ) -> Result<Vec<(i64, f64)>> {
     if limit == 0 {
         return Ok(Vec::new());
@@ -1193,15 +1193,16 @@ pub(crate) fn bm25_filtered(
     if files.is_some_and(FileSet::is_empty) {
         return Ok(Vec::new());
     }
-    let pruned = high_df.map(|terms| crate::bm25::prune_high_df_or_query(query, terms));
+    let pruned = common.map(|terms| crate::bm25::prune_high_df_or_query(query, terms));
     let query = pruned.as_ref().map_or(query, |pruned| pruned.text.as_ref());
     if let Some(pruned) = &pruned
-        && pruned.pruned_terms > 0
+        && matches!(pruned.text, std::borrow::Cow::Owned(_))
     {
         tracing::debug!(
             target: "seeky::store",
             pruned_terms = pruned.pruned_terms,
-            "high-DF terms pruned from a lexical query"
+            whole_word_terms = pruned.whole_word_terms,
+            "common terms rewritten in a lexical query"
         );
     }
     let table = lexical_table_name(instance_id);
@@ -1410,20 +1411,21 @@ pub(crate) fn bm25_filtered_with(
     parameters: seeky_core::Bm25Parameters,
     limit: usize,
     files: Option<&FileSet>,
-    high_df: Option<&std::collections::HashSet<String>>,
+    common: Option<&crate::high_df::CommonTerms>,
 ) -> Result<Option<Vec<(i64, f64)>>> {
     if limit == 0 || files.is_some_and(FileSet::is_empty) {
         return Ok(Some(Vec::new()));
     }
-    let pruned = high_df.map(|terms| crate::bm25::prune_high_df_or_query(query, terms));
+    let pruned = common.map(|terms| crate::bm25::prune_high_df_or_query(query, terms));
     let query = pruned.as_ref().map_or(query, |pruned| pruned.text.as_ref());
     if let Some(pruned) = &pruned
-        && pruned.pruned_terms > 0
+        && matches!(pruned.text, std::borrow::Cow::Owned(_))
     {
         tracing::debug!(
             target: "seeky::store",
             pruned_terms = pruned.pruned_terms,
-            "high-DF terms pruned from a lexical query"
+            whole_word_terms = pruned.whole_word_terms,
+            "common terms rewritten in a lexical query"
         );
     }
     let Some(terms) = crate::bm25::terms(query) else {

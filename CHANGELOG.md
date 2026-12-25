@@ -18,6 +18,10 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Changed
+
+- Searches with common words are much faster on large indexes: Portuguese and English function words (`de`, `do`, `the`, `of`...) leave a plain query when they are common in your files, and two or three letters of an unfinished word match whole words only. Quoted phrases still use every word ([ADR-0104](docs/adr/0104-function-words-leave-the-full-text-query.md)).
+
 ## 0.7.9 - 2026-12-24
 
 ### Added
