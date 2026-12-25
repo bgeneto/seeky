@@ -1206,6 +1206,9 @@ pub(crate) fn bm25_filtered(
         );
     }
     let table = lexical_table_name(instance_id);
+    if files.is_none() {
+        return best_rows_first(conn, &table, query, limit);
+    }
     let inline_files = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS);
     let post_filter = files.filter(|set| set.len() > MAX_INLINE_FILE_BINDS);
     let mut sql = format!(
@@ -1244,6 +1247,35 @@ pub(crate) fn bm25_filtered(
         }
     }
     Ok(hits)
+}
+
+/// The best `limit` rows of an unfiltered query.
+///
+/// FTS5 sorts its own rows first, so `passages` is read for the best ones and
+/// not for every match. The order is the one of the joined query: the score,
+/// then the passage id.
+fn best_rows_first(
+    conn: &Connection,
+    table: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<(i64, f64)>> {
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT p.id, best.score
+             FROM (SELECT rowid AS id, bm25({table}) AS score
+                   FROM {table} WHERE {table} MATCH ?1
+                   ORDER BY score, rowid LIMIT ?2) AS best
+             JOIN passages p ON p.id = best.id
+             ORDER BY best.score, p.id"
+        ))
+        .map_err(sqlite_to_store_error)?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = statement
+        .query_map(params![query, limit], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(sqlite_to_store_error)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
 }
 
 /// Resolve the exact set of documents satisfying a strict Boolean/phrase
@@ -4442,6 +4474,49 @@ mod tests {
         let digit_only = super::filename_files_scored(&conn, "2", 10, None).unwrap();
         let ids: Vec<i64> = digit_only.into_iter().map(|(id, _)| id).collect();
         assert_eq!(ids, vec![1]);
+    }
+
+    // SPEC-0010-R63: reading `passages` for the best rows only changes neither
+    // the hits, nor their scores, nor the order of equal scores.
+    #[test]
+    fn best_rows_first_returns_the_same_hits_as_the_join() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE passages(id INTEGER PRIMARY KEY, file_id INTEGER);
+             CREATE VIRTUAL TABLE lexical_fts_1 USING fts5(
+               text, content='', contentless_delete=1,
+               tokenize='unicode61 remove_diacritics 2'
+             );",
+        )
+        .unwrap();
+        // Many equal scores: the text repeats every 7 rows.
+        for id in 1..=200_i64 {
+            let text = match id % 7 {
+                0 => "laser de poço",
+                1 | 2 => "laser laser intenso",
+                3 => "poço quântico com laser e um texto mais longo",
+                _ => "outro assunto",
+            };
+            conn.execute(
+                "INSERT INTO passages VALUES (?1, ?2)",
+                rusqlite::params![id, id / 3],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO lexical_fts_1(rowid, text) VALUES (?1, ?2)",
+                rusqlite::params![id, text],
+            )
+            .unwrap();
+        }
+        let every_file = super::FileSet::new((0..=70).map(super::FileId).collect());
+        for query in ["\"laser\"*", "\"laser\"* OR \"poco\"*", "\"nada\"*"] {
+            for limit in [1, 5, 40, 1_000] {
+                let best = super::bm25_filtered(&conn, 1, query, limit, None, None).unwrap();
+                let joined =
+                    super::bm25_filtered(&conn, 1, query, limit, Some(&every_file), None).unwrap();
+                assert_eq!(best, joined, "{query} limit {limit}");
+            }
+        }
     }
 
     #[test]
