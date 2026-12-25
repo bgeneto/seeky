@@ -31,14 +31,14 @@ queries:
 | question of fourteen words, Portuguese | 1,381 ms | 55 ms | 1,282 ms |
 
 The vector scan is not the problem; an approximate vector index (ANN) would save less
-than 30 ms. The full-text query is. Each word becomes a prefix term, and FTS5 reads every
-occurrence of every word that starts with it:
+than 30 ms. The full-text query is. Each word becomes a prefix term, and FTS5 reads the
+entries of every word that starts with it:
 
 - **The rule that drops common words never fires.** ADR-0070 drops a word that is in at
   least 50 % of the passages. In an index with two languages no word is: `de` is in 26 %,
   `the` in 27 %, `in` in 30 %. The set of that index is empty.
 - **The rule looks at the word, but the cost is of the prefix.** `"de"*` reads 1.43
-  occurrences per passage, `"in"*` 1.81. A short fragment that is no word costs the same:
+  entries per passage, `"in"*` 1.81. A short fragment that is no word costs the same:
   `"con"*` takes 284 ms, `"con"` 4 ms. Live search sends such fragments while the user types.
 
 The slow full-text stage also uses the 500 ms that the reranker needs, so exactly the long
@@ -62,10 +62,10 @@ Three changes, all at query time (ADR-0104):
 
 1. **A list of Portuguese and English function words** (articles, prepositions and their
    contractions, pronouns, conjunctions, auxiliary verbs). A listed word leaves the query
-   when it is in at least 1 % of the passages of this index. A rare one costs nothing and
-   may be a real word there, so it stays.
-2. **A fragment of two or three letters with a wide prefix** (its occurrences are at least
-   30 % of the passages) is searched as a whole word, not as a prefix.
+   when it is in at least 10 % of the passages of this index, and is searched as a whole word
+   from 1 % on. A rare one costs nothing and may be a real word there, so it stays (D1).
+2. **A fragment of two or three Latin letters that very many words start with** is searched
+   as a whole word, not as a prefix (the limits are in ADR-0104, decision 3).
 3. **The passages table is read for the best rows only.** Today it is read for each match,
    before the sort.
 
@@ -90,12 +90,14 @@ additional SQL.
 - [x] S1.2 The word list, the set (`high_df_v2`), and the rewrite of the query, with SPEC-0010 v0.10
   (R63) and SPEC-0006 v0.26 (R44)
 - [x] S1.3 The passages table is read for the best rows only
+- [x] S1.4 The findings of the independent review and of the first quality run (D1, D2)
 
 **Acceptance:** the common words are not in the expression that FTS5 gets; quoted phrases,
 Boolean searches, and identifiers are byte-identical; a query never becomes empty.
 **Tests:** `function_word_list_is_sorted_folded_and_unique`,
 `function_words_common_in_the_corpus_leave_the_query`,
 `a_function_word_that_is_rare_in_the_corpus_stays`,
+`a_short_word_common_by_itself_stays_a_prefix`,
 `a_short_fragment_with_a_wide_prefix_becomes_a_whole_word`,
 `a_query_of_common_words_only_keeps_every_word`, the property test for phrases, Boolean
 queries, and identifiers, `an_old_memo_is_replaced`,
@@ -122,8 +124,10 @@ older version ignores the new row and computes its own. No schema change.
 
 - A listed word that is a real word in a query (`dos`, `it`) leaves the full-text query. The
   index folds case, so it could not tell them apart before either; the dense search and
-  quotes still can. Short words that are also common acronyms (`tem`, `sem`, `us`, `may`,
-  `who`) are not in the list; rule 2 makes them cheap.
+  quotes still can. Short words that are also common names or acronyms (`sao`, `eu`, `us`,
+  `tem`, `sem`) are not in the list; rule 2 makes the wide ones cheap.
+- A short complete word can lose its other forms (`pro`, `int`) when very many other words
+  start with it. The dense search still covers them.
 - Rollback: revert the code. The index is unchanged.
 
 ## Open questions
@@ -132,10 +136,26 @@ None.
 
 ## Decisions
 
-None.
+### D1 — From which frequency does a function word leave the query? (2026-12-25)
+
+- By: llm:claude-opus-5-6
+- Options: 1 % (as first approved); 5 % or 10 %, with the rarer ones as whole words
+- Chosen: 10 %, because 1 % fails gate Q2 in the full pipeline on the default judgment set
+  (`sdc-v1`: conceptual -4.4, Portuguese -1.8) and 10 % passes it. 5 % is a tie with 10 %; the
+  one that removes less was taken. The words that the maintainer named are all above 10 %.
+- Revert: the constant `FUNCTION_WORD_DROP_RATIO` and a new memo key
+
+### D2 — Findings of the independent review (2026-12-25)
+
+- By: llm:claude-opus-5-6
+- Chosen: `sao`, `eu`, `num`, `alias`, `except`, and `mine` left the list, because folded they
+  are names, acronyms, or content words; a last fragment stays a prefix; rule 2 only covers
+  Latin letters and words that are not common themselves.
+- Revert: the commit
 
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan and ADR written; S1.1 done; next S1.2.
 - 2026-12-25 — llm:claude-opus-5-6 — S1.2 done; next S1.3.
 - 2026-12-25 — llm:claude-opus-5-6 — S1.3 done; next S2.1.
+- 2026-12-25 — llm:claude-opus-5-6 — S1.4 done: 10 % limit after the first run missed gate Q2, review findings fixed; next S2.1.

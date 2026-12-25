@@ -15,7 +15,7 @@ A real index of 562,361 passages in Portuguese, English, and source code shows t
 a rule by frequency alone. No word reaches 50 %, so nothing is dropped: `de` is in 26 % of
 the passages, `the` in 27 %, `in` in 30 %. A plain query spends 0.3 to 1.3 s in the
 full-text stage, and the vector search 30 ms. The cost comes from the prefix form:
-`"de"*` reads 1.43 occurrences per passage, and `"con"*` takes 284 ms while `"con"` takes 4.
+`"de"*` reads 1.43 entries per passage, and `"con"*` takes 284 ms while `"con"` takes 4.
 
 A lower limit does not solve it. The more languages an index has, the less frequent each
 function word is, until it is as frequent as a content word of one domain.
@@ -25,12 +25,18 @@ function word is, until it is as frequent as a content word of one domain.
 1. **A curated list of function words in Portuguese and English** ships in `seeky-store`:
    articles, prepositions and their contractions, pronouns, conjunctions, common adverbs, and
    the forms of the auxiliary verbs, folded like the index. It is not used for indexing.
-   Words that are also common acronyms or content words (`tem`, `sem`, `us`, `may`, `who`,
+   Words that are also common names, acronyms, or content words once case and accents are
+   folded (`sao` as in São Carlos, `eu`, `us`, `tem`, `sem`, `may`, `who`, `num`, `alias`,
    `contra`, `segundo`) are left out on purpose.
-2. **A listed word leaves a plain query when it is in at least 1 % of the passages** of the
-   index, at any length. Below 1 % it stays: it is cheap, and it may be a real word there.
-3. **A prefix term of two or three characters whose occurrences are at least 30 % of the
-   number of passages is searched as a whole word.** This is by cost, in any language.
+2. **A listed word leaves a plain query when it is in at least 10 % of the passages** of the
+   index, at any length. From 1 % to 10 % it stays as a whole word, not as a prefix. Below
+   1 % nothing changes: it is cheap, and it may be a real word there.
+3. **A short, wide prefix is searched as a whole word.** That is a prefix term of two or
+   three Latin letters for which the passages of each word that starts with it, added up,
+   are at least 30 % of the passages of the index: FTS5 reads that many entries. A short word
+   that has more than half of that sum itself (`lei` in legal text) stays a prefix, and so
+   does a word of another script. When only such fragments remain, the last one stays a
+   prefix, because a fragment may be no word at all.
 4. The 50 % rule of ADR-0070 stays for every other word, and so do its limits: only a flat
    `OR` list with at least two terms, and the optional group of a scored identifier query; no
    phrase, Boolean, or required identifier form is touched; nothing below 1,000 passages.
@@ -41,7 +47,7 @@ function word is, until it is as frequent as a content word of one domain.
 
 ## Consequences
 
-- The search time no longer depends on how many small words the user types. The time saved
+- The search time hardly depends on how many small words the user types. The time saved
   goes to the reranker, which long queries used to skip.
 - A passage that shares only function words with the query is no longer a full-text hit.
 - Other languages keep the behavior of ADR-0070 plus rule 3. A list for one more language is
@@ -54,7 +60,8 @@ function word is, until it is as frequent as a content word of one domain.
 | Option | Why not chosen |
 |---|---|
 | A lower limit without a list | 30 % cost quality in the ADR-0070 sweep, and `de` has 26 % |
-| A list without the 1 % gate | `dos` or `as` is a real word in an index without Portuguese |
+| Drop every listed word from 1 % on | Fails gate Q2 in the full pipeline: conceptual queries lose 4.4 nDCG@10 points, Portuguese up to 2.6. A word such as `sobre` or `como` still helps the ranking |
+| A list without a gate by the corpus | `dos` or `as` is a real word in an index without Portuguese |
 | Stop words removed from the index | Breaks quoted phrases (ADR-0055) and needs a rebuild |
 | ANN for the vectors | The vector scan is 30 ms of 1,000 (ADR-0067) |
 | Block-max WAND in another engine | FTS5 does not have it; a second index (ADR-0030) to skip words without information |

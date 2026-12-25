@@ -38,13 +38,18 @@ pub(crate) const MIN_PASSAGES_FOR_PRUNING: u64 = 1_000;
 /// Default share of the corpus at or above which a term is low-information.
 pub(crate) const HIGH_DF_RATIO: f64 = 0.50;
 
-/// Share of the passages at or above which a function word of the list is
-/// common in this index (ADR-0104). A rarer one is cheap, and may be a real
-/// word there.
-const FUNCTION_WORD_DF_RATIO: f64 = 0.01;
+/// Share of the passages at or above which a function word of the list leaves
+/// a query (ADR-0104). A rarer one still helps the ranking.
+const FUNCTION_WORD_DROP_RATIO: f64 = 0.10;
 
-/// Occurrences of a short prefix, as a share of the passages, at or above
-/// which it is searched as a whole word (ADR-0104).
+/// Share of the passages at or above which a function word of the list is
+/// searched as a whole word (ADR-0104). Nobody means the words that start with
+/// it. A rarer one may be a real word in this index.
+const FUNCTION_WORD_WHOLE_RATIO: f64 = 0.01;
+
+/// Limit of a wide short prefix (ADR-0104): the passages of each word that
+/// starts with it, added up, as a share of the passages of the index. FTS5
+/// reads that many entries for the prefix.
 const WIDE_PREFIX_RATIO: f64 = 0.30;
 
 /// The common terms of one lexical instance, folded.
@@ -53,8 +58,9 @@ pub(crate) struct CommonTerms {
     /// Terms a plain query drops: a frequent function word, or any term at or
     /// above the high-DF ratio.
     pub(crate) dropped: HashSet<String>,
-    /// Prefixes of two or three characters a plain query searches as whole
-    /// words, because too many words start with them.
+    /// Terms a plain query searches as whole words and not as prefixes: a
+    /// function word that is not dropped, and two or three Latin letters that
+    /// too many words start with.
     pub(crate) whole_words: HashSet<String>,
 }
 
@@ -466,13 +472,16 @@ fn threshold_for(units: u64, ratio: f64) -> i64 {
     }
 }
 
-/// The occurrences of the words that share one short prefix, summed while the
+/// The passages of the words that share one short prefix, added up while the
 /// vocabulary is read in term order.
 struct PrefixSum {
     /// Characters of the prefix.
     length: usize,
     prefix: String,
-    occurrences: i64,
+    /// The sum over all words with the prefix.
+    passages: i64,
+    /// The passages with the prefix itself as a word.
+    whole_word: i64,
 }
 
 impl PrefixSum {
@@ -480,34 +489,38 @@ impl PrefixSum {
         Self {
             length,
             prefix: String::new(),
-            occurrences: 0,
+            passages: 0,
+            whole_word: 0,
         }
     }
 
     /// Add one term; a term with another prefix first closes the current one.
-    fn add(&mut self, term: &str, documents: i64, wide: i64, found: &mut HashSet<String>) {
-        let mut ends = term
-            .char_indices()
-            .map(|(start, _)| start)
-            .skip(self.length);
-        let prefix = match ends.next() {
-            Some(end) => &term[..end],
-            None if term.chars().count() == self.length => term,
-            None => return,
+    fn add(&mut self, term: &str, passages: i64, wide: i64, found: &mut HashSet<String>) {
+        // Letters of the Latin script only: in Korean or Chinese, two
+        // characters are a word, and its forms begin with them.
+        let Some(prefix) = term.get(..self.length).filter(|prefix| prefix.is_ascii()) else {
+            return;
         };
         if prefix != self.prefix {
             self.close(wide, found);
             self.prefix.push_str(prefix);
         }
-        self.occurrences = self.occurrences.saturating_add(documents);
+        self.passages = self.passages.saturating_add(passages);
+        if term.len() == self.length {
+            self.whole_word = passages;
+        }
     }
 
+    /// Report the current prefix when it is wide, and when the whole word
+    /// saves at least half of it. A real word such as `lei` keeps its forms.
     fn close(&mut self, wide: i64, found: &mut HashSet<String>) {
-        if self.occurrences >= wide && !self.prefix.is_empty() {
+        if !self.prefix.is_empty() && self.passages >= wide && self.whole_word <= self.passages / 2
+        {
             found.insert(self.prefix.clone());
         }
         self.prefix.clear();
-        self.occurrences = 0;
+        self.passages = 0;
+        self.whole_word = 0;
     }
 }
 
@@ -525,7 +538,8 @@ fn common_terms(
     df_ratio: f64,
 ) -> Result<CommonTerms> {
     let high_df = threshold_for(units, df_ratio);
-    let function_word = threshold_for(units, FUNCTION_WORD_DF_RATIO);
+    let function_word_dropped = threshold_for(units, FUNCTION_WORD_DROP_RATIO);
+    let function_word_whole = threshold_for(units, FUNCTION_WORD_WHOLE_RATIO);
     let wide = threshold_for(units, WIDE_PREFIX_RATIO);
     let table = crate::db::lexical_table_name(instance_id);
     let vocab = format!("temp.seeky_high_df_{instance_id}");
@@ -537,7 +551,7 @@ fn common_terms(
         .map_err(crate::error::sqlite_to_store_error)?;
     let result = (|| -> Result<CommonTerms> {
         let mut statement = connection
-            .prepare(&format!("SELECT term, doc FROM {vocab}"))
+            .prepare(&format!("SELECT term, doc FROM {vocab} ORDER BY term"))
             .map_err(crate::error::sqlite_to_store_error)?;
         let mut rows = statement
             .query([])
@@ -558,10 +572,12 @@ fn common_terms(
             for prefix in &mut prefixes {
                 prefix.add(term, documents, wide, &mut common.whole_words);
             }
-            if documents >= high_df
-                || (documents >= function_word && crate::function_words::is_function_word(term))
-            {
+            let function_word =
+                documents >= function_word_whole && crate::function_words::is_function_word(term);
+            if documents >= high_df || (function_word && documents >= function_word_dropped) {
                 common.dropped.insert(term.to_string());
+            } else if function_word {
+                common.whole_words.insert(term.to_string());
             }
         }
         for prefix in &mut prefixes {
@@ -603,10 +619,10 @@ mod tests {
         connection
     }
 
-    /// The words in at least `documents` passages, listed or not: with 1% as
-    /// the ratio, both limits are the same number.
+    /// The words in at least `documents` passages, listed or not: 1% is below
+    /// the limit of a function word.
     fn dropped_at(connection: &Connection, documents: u64) -> HashSet<String> {
-        common_terms(connection, 1, documents * 100, FUNCTION_WORD_DF_RATIO)
+        common_terms(connection, 1, documents * 100, 0.01)
             .expect("common terms")
             .dropped
     }
@@ -709,6 +725,10 @@ mod tests {
             if rowid % 4 == 0 {
                 text.push_str(" de não");
             }
+            // A function word in 3% of the passages.
+            if rowid % 30 == 1 {
+                text.push_str(" sobre");
+            }
             // One function word of the list that this index does not use.
             if rowid == 7 {
                 text.push_str(" upon");
@@ -743,7 +763,30 @@ mod tests {
         let mut whole: Vec<&str> = common.whole_words.iter().map(String::as_str).collect();
         whole.sort_unstable();
         // `co` and `con`: contrato 20%, confinamento 20%, con 20%. Not `la`.
-        assert_eq!(whole, ["co", "con", "do", "doc"]);
+        // `sobre` is a function word below the 10% that a dropped one needs.
+        assert_eq!(whole, ["co", "con", "do", "doc", "sobre"]);
+    }
+
+    // SPEC-0010-R63 / ADR-0104: a short word that is common itself keeps the
+    // words formed from it, and so does a word of another script.
+    #[test]
+    fn a_short_word_common_by_itself_stays_a_prefix() {
+        let mut found = HashSet::new();
+        let mut sum = PrefixSum::new(3);
+        for (term, passages) in [
+            ("lei", 60),
+            ("leis", 20),
+            ("leitura", 10),
+            ("pro", 5),
+            ("processo", 40),
+            ("projeto", 40),
+            ("한국", 50),
+            ("한국의", 40),
+        ] {
+            sum.add(term, passages, 30, &mut found);
+        }
+        sum.close(30, &mut found);
+        assert_eq!(found, HashSet::from(["pro".to_string()]));
     }
 
     // SPEC-0006-R44: the row of ADR-0070 goes when the new one is written.

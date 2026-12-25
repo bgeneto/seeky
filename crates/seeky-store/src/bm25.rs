@@ -114,6 +114,7 @@ pub(crate) fn terms(expression: &str) -> Option<Vec<Term>> {
 ///   prefix such as `"contract"*` is always kept. A prefix of
 ///   [`CommonTerms::whole_words`] is searched as a whole word. If every term
 ///   would leave, none does, so search never turns into an empty constraint.
+///   When only narrowed fragments would remain, the last one stays a prefix.
 /// - A `Scored` identifier clause `({exact}) AND ({optional} OR {exact})`
 ///   (SPEC-0010-R70, ADR-0083) rewrites its `{optional}` group with the same
 ///   rules before composition; if every optional term leaves, the expression
@@ -128,19 +129,28 @@ pub(crate) fn prune_high_df_or_query<'a>(query: &'a str, common: &CommonTerms) -
     // when it has at least two parts and every part is a quoted single term
     // (`"t"` or `"t"*`), which rejects AND/NOT/NEAR, column filters, nested
     // expressions, and quoted multi-word phrases.
-    let Some(group) = RewrittenGroup::of(query, common) else {
+    let Some(mut group) = RewrittenGroup::of(query, common) else {
         return PrunedQuery::unchanged(query);
     };
     if group.terms.len() < 2 {
         return PrunedQuery::unchanged(query);
     }
-    let keep_all = group.terms.iter().all(|term| term.dropped);
-    group.join(query, keep_all, |kept| kept)
+    if group.terms.iter().all(|term| term.dropped) {
+        for term in &mut group.terms {
+            term.dropped = false;
+        }
+    } else {
+        group.keep_one_prefix();
+    }
+    group.join(query, |kept| kept)
 }
 
 /// One term of a flat `OR` list after the rules.
 struct RewrittenTerm<'a> {
-    text: Cow<'a, str>,
+    /// The term as the query has it.
+    part: &'a str,
+    /// The whole-word form that replaces a wide short prefix.
+    whole_word: Option<String>,
     dropped: bool,
 }
 
@@ -155,38 +165,43 @@ impl<'a> RewrittenGroup<'a> {
         let mut terms = Vec::new();
         for part in group.split(" OR ") {
             let term = parse_part(part)?;
-            let dropped = is_dropped(&term, common);
-            let text = if term.prefix && common.whole_words.contains(&term.text) {
-                Cow::Owned(format!("\"{}\"", term.text))
-            } else {
-                Cow::Borrowed(part)
-            };
-            terms.push(RewrittenTerm { text, dropped });
+            let whole_word = (term.prefix && common.whole_words.contains(&term.text))
+                .then(|| format!("\"{}\"", term.text));
+            terms.push(RewrittenTerm {
+                part,
+                whole_word,
+                dropped: is_dropped(&term, common),
+            });
         }
         Some(Self { terms })
     }
 
+    /// A fragment may not be a word of the index at all. When only fragments
+    /// are left, the last one, which the user may still be typing, stays a
+    /// prefix, so the query finds what the fragment alone would find.
+    fn keep_one_prefix(&mut self) {
+        let mut kept = self.terms.iter_mut().filter(|term| !term.dropped);
+        if let Some(last) = kept.next_back()
+            && last.whole_word.is_some()
+            && kept.all(|term| term.whole_word.is_some())
+        {
+            last.whole_word = None;
+        }
+    }
+
     /// Compose the kept terms; an expression no rule touched stays borrowed.
-    fn join(
-        &self,
-        query: &'a str,
-        keep_all: bool,
-        compose: impl FnOnce(String) -> String,
-    ) -> PrunedQuery<'a> {
-        let kept: Vec<&RewrittenTerm<'_>> = self
-            .terms
-            .iter()
-            .filter(|term| keep_all || !term.dropped)
-            .collect();
+    fn join(&self, query: &'a str, compose: impl FnOnce(String) -> String) -> PrunedQuery<'a> {
+        let kept: Vec<&RewrittenTerm<'_>> =
+            self.terms.iter().filter(|term| !term.dropped).collect();
         let pruned_terms = self.terms.len().saturating_sub(kept.len());
-        let whole_word_terms = kept
-            .iter()
-            .filter(|term| matches!(term.text, Cow::Owned(_)))
-            .count();
+        let whole_word_terms = kept.iter().filter(|term| term.whole_word.is_some()).count();
         if pruned_terms == 0 && whole_word_terms == 0 {
             return PrunedQuery::unchanged(query);
         }
-        let texts: Vec<&str> = kept.iter().map(|term| term.text.as_ref()).collect();
+        let texts: Vec<&str> = kept
+            .iter()
+            .map(|term| term.whole_word.as_deref().unwrap_or(term.part))
+            .collect();
         PrunedQuery {
             text: Cow::Owned(compose(texts.join(" OR "))),
             pruned_terms,
@@ -220,7 +235,7 @@ fn prune_scored_identifier_context<'a>(
         return None;
     }
     let group = RewrittenGroup::of(optional, common)?;
-    Some(group.join(query, false, |kept| {
+    Some(group.join(query, |kept| {
         if kept.is_empty() {
             exact.to_string()
         } else {
@@ -468,6 +483,14 @@ mod tests {
         let pruned = prune_high_df_or_query("\"laser\"* OR \"de\"* OR \"con\"*", &common);
         assert_eq!(pruned.text, "\"laser\"* OR \"con\"");
         assert_eq!((pruned.pruned_terms, pruned.whole_word_terms), (1, 1));
+        // A fragment may be no word at all: with nothing else left, the last
+        // one stays a prefix, as in a query of this fragment alone.
+        for (query, expected) in [
+            ("\"de\"* OR \"con\"*", "\"con\"*"),
+            ("\"con\"* OR \"de\"* OR \"con\"*", "\"con\" OR \"con\"*"),
+        ] {
+            assert_eq!(prune_high_df_or_query(query, &common).text, expected);
+        }
         // One single word is what the user is still typing: it stays a prefix.
         let single = prune_high_df_or_query("\"con\"*", &common);
         assert_eq!(single.text, "\"con\"*");
