@@ -69,12 +69,13 @@ index.
 
 | Searches | Right document first / in the first 3 / in the first 10, before | after | Δ MRR@10, 95 % CI |
 |---|---:|---:|---:|
-| 150 titles that contain a preposition | 75 / 83 / 87 % | 74 / 83 / 87 % | −0.1 [−1.3, +1.1] |
+| 150 titles that contain a preposition | 74 / 83 / 86 % | 73 / 83 / 86 % | −0.1 [−1.3, +1.1] |
 | 100 groups of words from the content | the same | the same | 0 |
 
-For the searches in the history of that index the first result is the same in all of them,
-and at least 99 % of the first ten are. Until the results are on screen: median 171 ms before
-and 70 ms after; 95th percentile 1,018 ms and 150 ms.
+For the 69 searches in the history of that index the first result is the same in all of
+them, and at least 99 % of the first ten are. Time until the final results, over the 318
+different searches of this section: median 171 ms before and 70 ms after;
+95th percentile 1,018 ms and 150 ms.
 
 ### Quality of the full text alone
 
