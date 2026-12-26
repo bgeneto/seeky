@@ -107,9 +107,12 @@ pub enum WriteCommand {
     /// R20). Replaces the changed pages' prior OCR text and touches no other
     /// file, generation, channel, or instance row (R21).
     CommitOcr(crate::OcrCommit),
-    /// One-shot idempotent backfill of `files.doc_context` and ordinal-0 FTS5
-    /// for existing OCR-transcribed files (ADR-0081, SPEC-0006-R56).
-    BackfillOcrDocContext(Vec<(i64, String)>),
+    /// Replace the dates of one recognized document and number its passages
+    /// when it has no first one, if it is still as it was read
+    /// (SPEC-0006-R56).
+    RepairOcrDocContext(Box<crate::OcrDocContextRepair>),
+    /// Every recognized document had its turn of that repair.
+    MarkOcrDocContextRepaired,
     /// Mark candidate files for encoding repair (`lossy_replacements = 1` when
     /// currently `0`) and enqueue their fast-lane re-extraction jobs in one
     /// transaction (ADR-0087, SPEC-0006-R58).
@@ -1467,7 +1470,7 @@ fn apply_one(
             )?;
             Ok(())
         }
-        WriteCommand::BackfillOcrDocContext(updates) => {
+        WriteCommand::RepairOcrDocContext(repair) => {
             let live = live_instances(conn)?;
             let lexical: Vec<i64> = live
                 .iter()
@@ -1476,14 +1479,23 @@ fn apply_one(
                 })
                 .map(|instance| instance.id)
                 .collect();
-            crate::ocr::backfill_doc_context(
+            delta.status.recount(repair.file_id());
+            let job = crate::ocr::repair_doc_context(
                 conn,
-                updates,
+                repair,
                 &lexical,
+                &live,
                 touched_vectors,
+                outbox,
+                &mut delta.vectors,
                 &mut delta.lexical,
-            )
+            )?;
+            match job {
+                Some(job) => enqueue_jobs(conn, &[job], delta),
+                None => Ok(()),
+            }
         }
+        WriteCommand::MarkOcrDocContextRepaired => crate::ocr::mark_doc_context_repaired(conn),
         WriteCommand::PrepareEncodingBackfill { file_ids, jobs } => {
             db::mark_files_need_encoding_repair(conn, file_ids)?;
             enqueue_jobs(conn, jobs, delta)

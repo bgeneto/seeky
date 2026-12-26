@@ -1214,16 +1214,20 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::short_document_backfill_candidates(connection, exts))
     }
 
-    /// Whether the one-shot existing-DB OCR `doc_context` backfill is pending (ADR-0081).
+    /// Whether the one-shot repair of the dates of recognized documents is
+    /// pending (SPEC-0006-R56).
     pub fn ocr_doc_context_backfill_needed(&self) -> Result<bool> {
         self.with(crate::ocr::doc_context_backfill_needed)
     }
 
-    /// OCR files with `files.doc_context IS NULL` and their stored OCR texts (ADR-0081).
-    pub fn ocr_files_missing_doc_context(
-        &self,
-    ) -> Result<Vec<crate::ocr::OcrDocContextBackfillItem>> {
-        self.with(crate::ocr::files_missing_doc_context)
+    /// The files that a recognition has a record of.
+    pub(crate) fn ocr_recognized_files(&self) -> Result<Vec<i64>> {
+        self.with(crate::ocr::recognized_files)
+    }
+
+    /// One recognized document as the repair of dates reads it.
+    pub(crate) fn ocr_stored_dates(&self, file_id: i64) -> Result<Option<crate::ocr::StoredDates>> {
+        self.with(|conn| crate::ocr::stored_dates(conn, file_id))
     }
 
     /// Passage ids for `file` that already have a vector entry in `generation`.

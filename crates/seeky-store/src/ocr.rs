@@ -14,10 +14,13 @@
 use crate::db::{self, UnitKind};
 use crate::error::sqlite_to_store_error;
 use crate::lexical_merge::LexicalDeletes;
-use crate::writer::{LiveInstance, delete_unit_vectors};
+use crate::writer::{LiveInstance, WriteCommand, delete_unit_vectors};
 use crate::{Result, now_secs};
 use rusqlite::{Connection, OptionalExtension, params};
-use seeky_core::{Coverage, FileSignature, GenerationId, PartialReason};
+use seeky_core::{
+    Coverage, FileSignature, GenerationId, JobTrigger, Lane, NewJob, PartialReason, RelPath,
+    band_for_change,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One page's provenance to write (SPEC-0009 §4.3).
@@ -324,14 +327,11 @@ pub(crate) fn commit(
     let Some(existing_doc_context) = existing_doc_context else {
         return Err(crate::StoreError::NotFound(seeky_core::EntityKind::File));
     };
-    // A scan has the dates of the pages that it has now; the dates of a file
-    // with text of its own are added to (SPEC-0006-R56).
-    let kept = if has_own_text(conn, commit.file_id)? {
-        existing_doc_context.as_deref()
-    } else {
-        None
-    };
-    let effective_doc_context = merge_doc_context(kept, commit.doc_context.as_deref());
+    let effective_doc_context = dates_to_store(
+        has_own_text(conn, commit.file_id)?,
+        existing_doc_context.as_deref(),
+        commit.doc_context.as_deref(),
+    );
     let doc_context_changed = effective_doc_context != existing_doc_context;
     if doc_context_changed {
         conn.execute(
@@ -454,28 +454,19 @@ pub(crate) fn commit(
     }
     let is_new =
         |id: i64| id >= first_id && id < first_id.saturating_add(commit.passages.len() as i64);
-    // The first passage is indexed and embedded in its own way, with the
-    // context. One that was here before and takes or leaves that place, or
-    // gets another context, is made again; the semantic lane embeds each
-    // passage that has no vector.
-    let stale = if first != previous_first {
-        [previous_first, first]
-    } else {
-        [first.filter(|_| doc_context_changed), None]
-    };
-    for id in stale.into_iter().flatten().filter(|id| !is_new(*id)) {
-        delete_unit_vectors(
-            conn,
-            UnitKind::Passage,
-            id,
-            live,
-            touched,
-            outbox,
-            vector_deltas,
-        )?;
-        let context = context.filter(|_| Some(id) == first);
-        rewrite_full_text(conn, id, context, lexical, touched, deletes)?;
-    }
+    renew_first_passages(
+        conn,
+        [previous_first, first].map(|id| id.filter(|id| !is_new(*id))),
+        first != previous_first,
+        doc_context_changed,
+        first.zip(context),
+        lexical,
+        live,
+        touched,
+        outbox,
+        vector_deltas,
+        deletes,
+    )?;
 
     // 3. The provenance rows: the file row is replaced, each page row is
     //    replaced in place because `(file_id, page)` is its key.
@@ -633,6 +624,55 @@ fn pages_of_this_reading(conn: &Connection, commit: &OcrCommit) -> Result<(u32, 
     ))
 }
 
+/// A scan has the dates of the pages that it has now; the dates of a file with
+/// text of its own are added to (SPEC-0006-R56).
+fn dates_to_store(own_text: bool, stored: Option<&str>, of_pages: Option<&str>) -> Option<String> {
+    merge_doc_context(stored.filter(|_| own_text), of_pages)
+}
+
+/// The first passage is indexed and embedded in its own way, with the context
+/// of its file. One of `[previous, now]` that was here before and takes or
+/// leaves that place, or gets another context, loses its vector and gets its
+/// row in the full text again; the semantic lane embeds each passage that has
+/// no vector. `context` is that of the passage that is first now. Returns
+/// whether a passage was made again.
+#[allow(clippy::too_many_arguments)]
+fn renew_first_passages(
+    conn: &Connection,
+    [previous, now]: [Option<i64>; 2],
+    moved: bool,
+    context_changed: bool,
+    context: Option<(i64, &str)>,
+    lexical: &[i64],
+    live: &[LiveInstance],
+    touched: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    vector_deltas: &mut BTreeMap<i64, i64>,
+    deletes: &mut LexicalDeletes,
+) -> Result<bool> {
+    let stale = if moved {
+        [previous, now]
+    } else {
+        [now.filter(|_| context_changed), None]
+    };
+    for id in stale.into_iter().flatten() {
+        delete_unit_vectors(
+            conn,
+            UnitKind::Passage,
+            id,
+            live,
+            touched,
+            outbox,
+            vector_deltas,
+        )?;
+        let context = context
+            .filter(|(first, _)| *first == id)
+            .map(|(_, context)| context);
+        rewrite_full_text(conn, id, context, lexical, touched, deletes)?;
+    }
+    Ok(stale.iter().any(Option::is_some))
+}
+
 /// The passage with the ordinal 0 of a file.
 fn first_passage(conn: &Connection, file_id: i64) -> Result<Option<i64>> {
     conn.query_row(
@@ -707,11 +747,13 @@ fn active_text_chunking(conn: &Connection) -> Result<i64> {
     ))
 }
 
-/// Meta key marking that the one-shot existing-DB OCR `doc_context` backfill
-/// has completed (ADR-0081, SPEC-0006-R56).
-pub const OCR_DOC_CONTEXT_BACKFILL_META_KEY: &str = "ocr_doc_context_backfilled_v1";
+/// Meta key marking that the dates of the recognized documents of an existing
+/// database are made (SPEC-0006-R56). The key of the first backfill of
+/// ADR-0081, `ocr_doc_context_backfilled_v1`, is not asked for any more: this
+/// one does its work again over every recognized document.
+pub const OCR_DOC_CONTEXT_BACKFILL_META_KEY: &str = "ocr_doc_context_backfilled_v2";
 
-/// Whether the one-shot OCR `doc_context` backfill still needs to run.
+/// Whether the one-shot repair of the dates still needs to run.
 pub(crate) fn doc_context_backfill_needed(conn: &Connection) -> Result<bool> {
     let value: Option<String> = conn
         .query_row(
@@ -724,78 +766,262 @@ pub(crate) fn doc_context_backfill_needed(conn: &Connection) -> Result<bool> {
     Ok(value.as_deref() != Some("1"))
 }
 
-/// One OCR file pending `files.doc_context` backfill: `(file_id, root_id, rel_path, ocr_texts)`.
-pub type OcrDocContextBackfillItem = (seeky_core::FileId, String, String, Vec<String>);
-
-/// OCR-transcribed files with `files.doc_context IS NULL`, together with their
-/// decompressed `source = 'ocr'` passage texts in ordinal order.
-pub(crate) fn files_missing_doc_context(
-    conn: &Connection,
-) -> Result<Vec<OcrDocContextBackfillItem>> {
-    let mut statement = conn
-        .prepare(
-            "SELECT f.id, f.root_id, f.rel_path, p.text_zstd
-             FROM files f
-             JOIN passages p ON p.file_id = f.id
-             WHERE f.doc_context IS NULL AND p.source = 'ocr'
-             ORDER BY f.id, p.ordinal",
-        )
-        .map_err(sqlite_to_store_error)?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Vec<u8>>(3)?,
-            ))
-        })
-        .map_err(sqlite_to_store_error)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(sqlite_to_store_error)?;
-    let mut grouped: Vec<(seeky_core::FileId, String, String, Vec<String>)> = Vec::new();
-    for (file_id, root_id, rel_path, compressed) in rows {
-        let text = crate::codec::decompress_passage(&compressed)?;
-        if let Some(last) = grouped.last_mut()
-            && last.0.0 == file_id
-        {
-            last.3.push(text);
-        } else {
-            grouped.push((seeky_core::FileId(file_id), root_id, rel_path, vec![text]));
-        }
-    }
-    Ok(grouped)
+/// The files that a recognition has a record of.
+pub(crate) fn recognized_files(conn: &Connection) -> Result<Vec<i64>> {
+    conn.prepare("SELECT file_id FROM ocr_files ORDER BY file_id")
+        .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
+        .map_err(sqlite_to_store_error)
 }
 
-/// Apply one-shot OCR `doc_context` backfill updates, refresh ordinal-0 FTS5
-/// entries, and record the idempotent completion marker in `meta` (ADR-0081).
-pub(crate) fn backfill_doc_context(
-    conn: &Connection,
-    updates: &[(i64, String)],
-    lexical: &[i64],
-    touched: &mut BTreeSet<i64>,
-    deletes: &mut LexicalDeletes,
-) -> Result<()> {
-    for (file_id, ctx) in updates {
-        if ctx.is_empty() {
-            continue;
-        }
-        let changed = conn
-            .execute(
-                "UPDATE files SET doc_context = ?2 WHERE id = ?1 AND doc_context IS NULL",
-                params![file_id, ctx],
-            )
-            .map_err(sqlite_to_store_error)?;
-        if changed > 0 {
-            refresh_ordinal_zero_fts(conn, *file_id, ctx, lexical, touched, deletes)?;
-        }
+/// What the repair of dates read of a file. It writes only while this holds:
+/// the id of a passage is never used again, so the same ids are the same texts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DatesRead {
+    doc_context: Option<String>,
+    passages: Vec<i64>,
+}
+
+fn dates_read(conn: &Connection, file_id: i64) -> Result<Option<DatesRead>> {
+    let doc_context: Option<Option<String>> = conn
+        .query_row(
+            "SELECT doc_context FROM files WHERE id = ?1",
+            params![file_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    let Some(doc_context) = doc_context else {
+        return Ok(None);
+    };
+    let passages = conn
+        .prepare_cached("SELECT id FROM passages WHERE file_id = ?1 ORDER BY ordinal")
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![file_id], |row| row.get(0))?
+                .collect()
+        })
+        .map_err(sqlite_to_store_error)?;
+    Ok(Some(DatesRead {
+        doc_context,
+        passages,
+    }))
+}
+
+/// One recognized document as the repair of dates reads it.
+pub(crate) struct StoredDates {
+    read: DatesRead,
+    own_text: bool,
+    has_first: bool,
+    /// The recognized text, in the order of the pages.
+    recognized: Vec<OcrPassageRecord>,
+}
+
+/// `None` for a file without recognized text.
+pub(crate) fn stored_dates(conn: &Connection, file_id: i64) -> Result<Option<StoredDates>> {
+    let rows = conn
+        .prepare_cached(
+            "SELECT page, text_zstd FROM passages WHERE file_id = ?1 AND source = 'ocr'
+             ORDER BY page, ordinal",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![file_id], |row| {
+                    Ok((row.get::<_, u32>(0)?, row.get::<_, Vec<u8>>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(sqlite_to_store_error)?;
+    if rows.is_empty() {
+        return Ok(None);
     }
+    let recognized = rows
+        .into_iter()
+        .map(|(page, text)| {
+            Ok(OcrPassageRecord {
+                page,
+                text: crate::codec::decompress_passage(&text)?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let Some(read) = dates_read(conn, file_id)? else {
+        return Ok(None);
+    };
+    Ok(Some(StoredDates {
+        read,
+        own_text: has_own_text(conn, file_id)?,
+        has_first: first_passage(conn, file_id)?.is_some(),
+        recognized,
+    }))
+}
+
+/// New dates for one file, made from what was read of it.
+#[derive(Clone, Debug)]
+pub struct OcrDocContextRepair {
+    file_id: i64,
+    read: DatesRead,
+    of_pages: Option<String>,
+}
+
+impl OcrDocContextRepair {
+    pub(crate) fn file_id(&self) -> i64 {
+        self.file_id
+    }
+}
+
+/// Store the dates of one recognized document and number its passages when it
+/// has no first one, unless a commit came in between. Returns the job that
+/// embeds a first passage again.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn repair_doc_context(
+    conn: &Connection,
+    repair: &OcrDocContextRepair,
+    lexical: &[i64],
+    live: &[LiveInstance],
+    touched: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    vector_deltas: &mut BTreeMap<i64, i64>,
+    deletes: &mut LexicalDeletes,
+) -> Result<Option<NewJob>> {
+    let file_id = repair.file_id;
+    if dates_read(conn, file_id)?.as_ref() != Some(&repair.read) {
+        return Ok(None);
+    }
+    let stored = repair.read.doc_context.as_deref();
+    let dates = dates_to_store(
+        has_own_text(conn, file_id)?,
+        stored,
+        repair.of_pages.as_deref(),
+    );
+    let changed = dates.as_deref() != stored;
+    if changed {
+        conn.execute(
+            "UPDATE files SET doc_context = ?2 WHERE id = ?1",
+            params![file_id, dates.as_deref()],
+        )
+        .map_err(sqlite_to_store_error)?;
+    }
+    let previous_first = first_passage(conn, file_id)?;
+    let first = match previous_first {
+        Some(id) => Some(id),
+        None => number_in_page_order(conn, file_id, active_text_chunking(conn)?)?,
+    };
+    let renewed = renew_first_passages(
+        conn,
+        [previous_first, first],
+        first != previous_first,
+        changed,
+        first.zip(dates.as_deref()),
+        lexical,
+        live,
+        touched,
+        outbox,
+        vector_deltas,
+        deletes,
+    )?;
+    if renewed {
+        embed_again(conn, file_id)
+    } else {
+        Ok(None)
+    }
+}
+
+/// The job that embeds what a file lacks in the live text generation, when
+/// there is one that embeds.
+fn embed_again(conn: &Connection, file_id: i64) -> Result<Option<NewJob>> {
+    let now_ms = crate::schema::now_ms();
+    conn.query_row(
+        "SELECT f.root_id, f.rel_path, g.id FROM files f, generations g
+         WHERE f.id = ?1 AND g.channel_id = 'text' AND g.state = 'active'
+           AND g.space_key IS NOT NULL",
+        params![file_id],
+        |row| {
+            Ok(NewJob {
+                root_id: row.get(0)?,
+                rel_path: RelPath(row.get(1)?),
+                lane: Lane::Semantic,
+                trigger: JobTrigger::OcrBackfill,
+                priority: band_for_change(JobTrigger::OcrBackfill, now_ms, None, None),
+                generation: GenerationId(row.get(2)?),
+                enqueued_at_ms: now_ms,
+            })
+        },
+    )
+    .optional()
+    .map_err(sqlite_to_store_error)
+}
+
+pub(crate) fn mark_doc_context_repaired(conn: &Connection) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO store_meta(key, value) VALUES (?1, '1')",
         params![OCR_DOC_CONTEXT_BACKFILL_META_KEY],
     )
     .map_err(sqlite_to_store_error)?;
     Ok(())
+}
+
+impl crate::Store {
+    /// Make the dates of every recognized document once more from its stored
+    /// text, as a commit makes them (SPEC-0006-R56). No file is opened, one
+    /// file is read and written at a time, and `dates` gives the dates of the
+    /// passages of one. The work is marked done only when every file had its
+    /// turn, so after an exit (`stop`) or an error the next start goes on.
+    /// Returns how many files were written.
+    pub fn repair_ocr_doc_context(
+        &self,
+        stop: impl Fn() -> bool,
+        mut dates: impl FnMut(&[OcrPassageRecord]) -> Option<String>,
+    ) -> Result<usize> {
+        let files = {
+            let snapshot = self.read()?;
+            if !snapshot.ocr_doc_context_backfill_needed()? {
+                return Ok(0);
+            }
+            snapshot.ocr_recognized_files()?
+        };
+        let mut written = 0;
+        let mut failed = None;
+        for file_id in files {
+            if stop() {
+                return Ok(written);
+            }
+            match self.repair_doc_context_of(file_id, &mut dates) {
+                Ok(wrote) => written += usize::from(wrote),
+                Err(error) => failed = Some(error),
+            }
+        }
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        self.writer()
+            .submit(WriteCommand::MarkOcrDocContextRepaired)?
+            .wait()?;
+        Ok(written)
+    }
+
+    fn repair_doc_context_of(
+        &self,
+        file_id: i64,
+        dates: &mut impl FnMut(&[OcrPassageRecord]) -> Option<String>,
+    ) -> Result<bool> {
+        let Some(stored) = self.read()?.ocr_stored_dates(file_id)? else {
+            return Ok(false);
+        };
+        let of_pages = dates(&stored.recognized);
+        let kept = stored.read.doc_context.as_deref();
+        let wanted = dates_to_store(stored.own_text, kept, of_pages.as_deref());
+        if stored.has_first && wanted.as_deref() == kept {
+            return Ok(false);
+        }
+        let repair = OcrDocContextRepair {
+            file_id,
+            read: stored.read,
+            of_pages,
+        };
+        self.writer()
+            .submit(WriteCommand::RepairOcrDocContext(Box::new(repair)))?
+            .wait()?;
+        Ok(true)
+    }
 }
 
 /// Merge two optional semicolon-separated `files.doc_context` strings,
@@ -813,22 +1039,6 @@ pub(crate) fn merge_doc_context(existing: Option<&str>, incoming: Option<&str>) 
         None
     } else {
         Some(parts.join(" ; "))
-    }
-}
-
-/// Re-index an existing `ordinal = 0` passage in every live FTS5 table with
-/// `\n<doc_context>` appended, leaving `passages.text_zstd` verbatim.
-pub(crate) fn refresh_ordinal_zero_fts(
-    conn: &Connection,
-    file_id: i64,
-    doc_context: &str,
-    lexical: &[i64],
-    touched: &mut BTreeSet<i64>,
-    deletes: &mut LexicalDeletes,
-) -> Result<()> {
-    match first_passage(conn, file_id)? {
-        Some(id) => rewrite_full_text(conn, id, Some(doc_context), lexical, touched, deletes),
-        None => Ok(()),
     }
 }
 

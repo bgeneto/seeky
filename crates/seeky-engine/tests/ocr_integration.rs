@@ -13,16 +13,21 @@ use common::ocr::{CountingEmbedder, CountingOcrEngine, NoPressure, ocr_lane};
 use common::volume::Volume;
 use common::{RecordingEvents, TestDir, TestResult, config};
 use seeky_core::{
-    CancelToken, GenerationId, GovernorMode, ImageInput, IndexerEvent, InferError, JobErrorKind,
-    JobOutcome, JobState, JobTrigger, Lane, NewJob, OcrCapabilityIdentity, OcrEngine,
-    OcrFileOutcome, OcrPageText, PauseReason, ReindexScope, RelPath, TextEmbedder, band_for_change,
+    CancelToken, FileId, FileSignature, GenerationId, GovernorMode, ImageInput, IndexerEvent,
+    InferError, JobErrorKind, JobOutcome, JobState, JobTrigger, Lane, NewJob,
+    OcrCapabilityIdentity, OcrEngine, OcrFileOutcome, OcrPageText, PauseReason, ReindexScope,
+    RelPath, TextEmbedder, band_for_change,
 };
 use seeky_engine::indexing::{
-    FakeClock, OcrLane, OcrPassHooks, OcrRasterizers, OcrRunConfig, ReconcileScope, now_ms,
+    FakeClock, OcrLane, OcrPassHooks, OcrPassage, OcrRasterizers, OcrRunConfig, ReconcileScope,
+    now_ms, ocr_doc_context,
 };
 use seeky_engine::{Engine, SearchRequest, StandIns};
 use seeky_extract::{PageImage, PageRasterizer, RasterError, RasterRequest};
-use seeky_store::{Store, StoreConfig, VolumeDiskSpace, WriteCommand};
+use seeky_store::{
+    FileRecord, OcrCommit, OcrPageRecord, OcrPassageRecord, Store, StoreConfig, VolumeDiskSpace,
+    WriteCommand,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1713,4 +1718,111 @@ fn no_ocr_runs_before_schema_16() -> TestResult {
     engine.shutdown()?;
     assert_eq!(scans.texts("old.html")?, ["shows one"]);
     Ok(())
+}
+
+// SPEC-0006-R56: a start makes the dates of a scan again from its stored text,
+// as a pass makes them. The folder is away: no user file is read.
+#[test]
+fn a_start_repairs_the_dates_of_a_scan() -> TestResult {
+    let test_dir = TestDir::new("ocr-r56-repair")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let texts = ["Invoice of 05/10/2025", "Paid on 09/05/2026"];
+    let file_id = {
+        let store = open_store(&test_dir);
+        let file_id = commit_dated_scan(&store, &corpus, &texts, "1999-01")?;
+        store.shutdown()?;
+        file_id
+    };
+    std::fs::remove_dir_all(&corpus)?;
+
+    let engine = Engine::open_lexical_for_test(config(&test_dir), Arc::new(common::NoopEvents))?;
+    // Waits for the one-time backfills.
+    let _ = engine.store_commit_seq_for_test();
+    engine.shutdown()?;
+
+    let pages: Vec<_> = (1..)
+        .zip(texts)
+        .map(|(page, text)| OcrPassage {
+            page,
+            text: text.to_string(),
+        })
+        .collect();
+    let dates = open_store(&test_dir).read()?.file_doc_context(file_id)?;
+    assert_eq!(dates, ocr_doc_context(&pages));
+    assert!(dates.is_some());
+    Ok(())
+}
+
+/// A scan of these pages in `corpus`, recognized with `dates`, whatever its
+/// text says.
+fn commit_dated_scan(
+    store: &Store,
+    corpus: &Path,
+    texts: &[&str],
+    dates: &str,
+) -> Result<FileId, Box<dyn std::error::Error>> {
+    let write = |command| store.writer().submit(command)?.wait();
+    write(WriteCommand::AddRoot {
+        path: corpus.to_string_lossy().into_owned(),
+    })?;
+    let root = store.read()?.list_roots()?[0].id.clone();
+    write(WriteCommand::CommitFile {
+        file: FileRecord {
+            root_id: root.clone(),
+            path: corpus.join("scan.pdf"),
+            title: "scan".into(),
+            ext: "pdf".into(),
+            size: 10,
+            modified: 1,
+            modified_ns: 1,
+            file_key: None,
+            language: None,
+            doc_context: None,
+            lossy_replacements: 0,
+            extract_recipe: None,
+            content: String::new(),
+        },
+        passages: Vec::new(),
+        jobs_done: Vec::new(),
+    })?;
+    let file_id = store
+        .read()?
+        .file_id_by_rel_path(&root, "scan.pdf")?
+        .expect("the scan is committed");
+    let pages = u32::try_from(texts.len())?;
+    write(WriteCommand::CommitOcr(OcrCommit {
+        file_id: file_id.0,
+        engine_id: "ocr/fake".into(),
+        engine_revision: "1".into(),
+        preprocessing_version: 1,
+        outcome: "ocred".into(),
+        pages_total: pages,
+        pages_ocred: pages,
+        pages: (1..=pages)
+            .map(|page| OcrPageRecord {
+                page,
+                mean_confidence: None,
+                raster_sha256: [1; 32],
+                text_sha256: [2; 32],
+                characters: 1,
+            })
+            .collect(),
+        passages: (1..)
+            .zip(texts)
+            .map(|(page, text)| OcrPassageRecord {
+                page,
+                text: (*text).to_string(),
+            })
+            .collect(),
+        version: FileSignature {
+            size: 10,
+            modified_ns: 1,
+        },
+        confirmed_pages: Vec::new(),
+        expected_row: None,
+        replaced_pages: Vec::new(),
+        doc_context: Some(dates.to_string()),
+    }))?;
+    Ok(file_id)
 }

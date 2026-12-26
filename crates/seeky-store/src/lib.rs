@@ -93,7 +93,9 @@ pub use history::{
 pub use index::{
     BackendOpenCounts, ExactF32VectorIndex, IndexBackends, SqlFilenameIndex, SqliteLexicalIndex,
 };
-pub use ocr::{OcrCommit, OcrFileRow, OcrPageRecord, OcrPageRow, OcrPassageRecord};
+pub use ocr::{
+    OcrCommit, OcrDocContextRepair, OcrFileRow, OcrPageRecord, OcrPageRow, OcrPassageRecord,
+};
 pub use reader::{
     FileIntegrity, GenerationSnapshot, GenerationSpace, Hydrated, InstanceRef, ReadSnapshot,
     Retriever,

@@ -898,22 +898,24 @@ fn existing_ocr_files_backfill_doc_context_once_without_reocr() {
             }],
         ),
     );
-    let snapshot = store.read().unwrap();
-    assert!(snapshot.ocr_doc_context_backfill_needed().unwrap());
-    let missing = snapshot.ocr_files_missing_doc_context().unwrap();
-    assert_eq!(missing.len(), 1);
-    assert_eq!(missing[0].0, FileId(file_id));
-    drop(snapshot);
+    assert!(
+        store
+            .read()
+            .unwrap()
+            .ocr_doc_context_backfill_needed()
+            .unwrap()
+    );
 
-    store
-        .writer()
-        .submit(WriteCommand::BackfillOcrDocContext(vec![(
-            file_id,
-            "2026-10 outubro october 2026".to_string(),
-        )]))
-        .unwrap()
-        .wait()
+    let written = store
+        .repair_ocr_doc_context(
+            || false,
+            |pages| {
+                assert_eq!(pages[0].text, "CONTA ENERGIA 10/2026");
+                Some("2026-10 outubro october 2026".to_string())
+            },
+        )
         .unwrap();
+    assert_eq!(written, 1);
 
     let snapshot = store.read().unwrap();
     assert!(!snapshot.ocr_doc_context_backfill_needed().unwrap());
@@ -954,12 +956,7 @@ fn ocr_doc_context_backfill_is_idempotent_across_reopens() {
             .ocr_doc_context_backfill_needed()
             .unwrap()
     );
-    store
-        .writer()
-        .submit(WriteCommand::BackfillOcrDocContext(Vec::new()))
-        .unwrap()
-        .wait()
-        .unwrap();
+    assert_eq!(repair_dates(&store), 0);
     assert!(
         !store
             .read()
@@ -1537,4 +1534,192 @@ fn a_new_first_page_makes_only_the_first_passages_again() {
     );
     assert_eq!(with_vector(&store, file_id), vec![page_3]);
     assert_eq!(full_text(&store, "outubro"), vec![page_2]);
+}
+
+/// Dates as these tests make them: each word that starts with "date", in the
+/// order of the pages.
+fn dates_of(pages: &[OcrPassageRecord]) -> Option<String> {
+    let words: Vec<&str> = pages
+        .iter()
+        .flat_map(|page| page.text.split_whitespace())
+        .filter(|word| word.starts_with("date"))
+        .collect();
+    (!words.is_empty()).then(|| words.join(" ; "))
+}
+
+fn repair_dates(store: &Store) -> usize {
+    store.repair_ocr_doc_context(|| false, dates_of).unwrap()
+}
+
+fn repair_needed(store: &Store) -> bool {
+    store
+        .read()
+        .unwrap()
+        .ocr_doc_context_backfill_needed()
+        .unwrap()
+}
+
+fn doc_context(store: &Store, file_id: i64) -> Option<String> {
+    store
+        .read()
+        .unwrap()
+        .file_doc_context(FileId(file_id))
+        .unwrap()
+}
+
+/// Commit these pages of a scan with these dates, whatever its text says.
+fn commit_dated(store: &Store, file_id: i64, pages: &[(u32, &str)], dates: Option<&str>) {
+    let mut commit = pages_commit(file_id, pages);
+    commit.doc_context = dates.map(str::to_string);
+    commit_ocr(store, commit);
+}
+
+// SPEC-0006-R56: dates in an index that belong to no stored page are repaired
+// once from the stored text, and so is a scan without a first passage (F118).
+#[test]
+fn old_dates_of_scans_are_repaired_once() {
+    let test_dir = TestDir::new().unwrap();
+    let names = ["stale.pdf", "right.pdf", "headless.pdf", "mixed.pdf"];
+    let (store, ids) = scans(&test_dir, &names.map(|name| (name, 900)));
+    let [stale, right, headless, mixed] = [ids[0], ids[1], ids[2], ids[3]];
+    store.ensure_text_generation(semantic_recipe(4)).unwrap();
+    let mixed_path = test_dir.path().join("docs").join("mixed.pdf");
+    let root_id = root_of(&test_dir, mixed);
+    write_file(&store, &root_id, &mixed_path, "mixed", "own text").unwrap();
+
+    commit_dated(
+        &store,
+        stale,
+        &[(1, "alpha dateA"), (2, "beta dateB")],
+        Some("dateGone ; dateA"),
+    );
+    commit_dated(&store, right, &[(1, "gamma dateC")], Some("dateC"));
+    commit_dated(
+        &store,
+        headless,
+        &[(1, "delta"), (2, "epsilon dateD")],
+        None,
+    );
+    commit_dated(&store, mixed, &[(2, "zeta dateE")], None);
+    // As an older build left them.
+    let connection = raw(&test_dir);
+    connection
+        .execute(
+            "UPDATE passages SET page = 1 WHERE file_id = ?1 AND source <> 'ocr'",
+            [mixed],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE passages SET ordinal = ordinal + 5 WHERE file_id = ?1",
+            [headless],
+        )
+        .unwrap();
+    for (file_id, dates) in [(headless, "dateD"), (mixed, "dateOwn")] {
+        connection
+            .execute(
+                "UPDATE files SET doc_context = ?2 WHERE id = ?1",
+                rusqlite::params![file_id, dates],
+            )
+            .unwrap();
+    }
+    drop(connection);
+    for file_id in &ids {
+        embed_missing(&store, &test_dir, *file_id);
+    }
+    let right_before = (places(&test_dir, right), with_vector(&store, right));
+    let first_of_headless = places(&test_dir, headless)[0].2;
+    assert!(!full_text(&store, "dateD").contains(&first_of_headless));
+
+    // An exit after one file: the next start goes on.
+    let asked = std::cell::Cell::new(0);
+    let written = store
+        .repair_ocr_doc_context(|| asked.replace(asked.get() + 1) == 1, dates_of)
+        .unwrap();
+    assert_eq!(written, 1);
+    assert!(repair_needed(&store));
+    assert_eq!(repair_dates(&store), 2);
+    assert!(!repair_needed(&store));
+
+    assert_eq!(doc_context(&store, stale).as_deref(), Some("dateA ; dateB"));
+    assert!(full_text(&store, "dateGone").is_empty());
+    let stale_passages = places(&test_dir, stale);
+    assert!(full_text(&store, "dateB").contains(&stale_passages[0].2));
+    assert_eq!(with_vector(&store, stale), vec![stale_passages[1].2]);
+
+    assert_eq!(doc_context(&store, right).as_deref(), Some("dateC"));
+    assert_eq!(
+        (places(&test_dir, right), with_vector(&store, right)),
+        right_before
+    );
+
+    let headless_passages = places(&test_dir, headless);
+    assert_eq!(
+        headless_passages
+            .iter()
+            .map(|(ordinal, page, _)| (*ordinal, *page))
+            .collect::<Vec<_>>(),
+        vec![(0, 1), (1, 2)]
+    );
+    assert!(full_text(&store, "dateD").contains(&first_of_headless));
+    assert_eq!(with_vector(&store, headless), vec![headless_passages[1].2]);
+
+    assert_eq!(
+        doc_context(&store, mixed).as_deref(),
+        Some("dateOwn ; dateE")
+    );
+
+    let jobs = || names.map(|name| semantic_job(&test_dir, name).map(|job| (job.id, job.state)));
+    let queued = jobs();
+    for (name, job) in names.iter().zip(&queued) {
+        let expected = (*name != "right.pdf").then_some("pending");
+        assert_eq!(job.as_ref().map(|(_, state)| state.as_str()), expected);
+    }
+
+    let untouched = |store: &Store| {
+        let again = store
+            .repair_ocr_doc_context(|| false, |_| panic!("the repair runs once"))
+            .unwrap();
+        assert_eq!(again, 0);
+        assert_eq!(jobs(), queued);
+    };
+    untouched(&store);
+    drop(store);
+    untouched(&open(&test_dir).unwrap());
+}
+
+// SPEC-0006-R56: a commit between the read and the write made the dates of the
+// file anew, so the repair leaves it.
+#[test]
+fn the_repair_of_dates_leaves_a_file_committed_meanwhile() {
+    let test_dir = TestDir::new().unwrap();
+    let (store, ids) = scans(&test_dir, &[("reread.pdf", 900), ("redated.pdf", 900)]);
+    let [reread, redated] = [ids[0], ids[1]];
+    commit_dated(&store, reread, &[(1, "alpha dateA")], Some("dateOld"));
+    commit_dated(&store, redated, &[(1, "beta dateB")], Some("dateOld"));
+
+    store
+        .repair_ocr_doc_context(
+            || false,
+            |pages| {
+                if pages[0].text.starts_with("alpha") {
+                    // The same dates, other passages.
+                    commit_dated(&store, reread, &[(1, "omega")], Some("dateOld"));
+                } else {
+                    // The same passages, other dates.
+                    raw(&test_dir)
+                        .execute(
+                            "UPDATE files SET doc_context = 'dateNew' WHERE id = ?1",
+                            [redated],
+                        )
+                        .unwrap();
+                }
+                dates_of(pages)
+            },
+        )
+        .unwrap();
+
+    assert_eq!(doc_context(&store, reread).as_deref(), Some("dateOld"));
+    assert_eq!(doc_context(&store, redated).as_deref(), Some("dateNew"));
+    assert!(!repair_needed(&store));
 }

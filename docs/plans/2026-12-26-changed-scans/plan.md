@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.4, the one repair of old dates
+- **Next:** S1.5, the rows of the older plan, `CHANGELOG.md`, the whole suite, and CI
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test --workspace --test ocr_provenance --test ocr_integration --test ocr_scheduling`
 - **Notes for the next agent:** the plan `2026-12-25-search-ranking` changes `crates/seeky-store/src/ocr.rs`, `ocr_lane.rs`, and SPEC-0009 on its own branches; keep the change small
@@ -178,7 +178,7 @@ Rejected:
   that need OCR; SPEC-0006-R56 and R72 (page order)
 - [x] S1.3 The pass: the rule above, also without an engine; which files get it; the guesses go;
   SPEC-0009 v0.14
-- [ ] S1.4 The one repair of old dates
+- [x] S1.4 The one repair of old dates
 - [ ] S1.5 The rows F65 to F68 and D12 of the older plan, `CHANGELOG.md`, the whole suite, and CI
 
 **Acceptance:** F65 to F68 and F112 to F120 each have a test that failed before; no code of the
@@ -195,7 +195,7 @@ passes.
 | SPEC-0009-R40 | `a_commit_removes_pages_that_are_gone`, `a_confirmed_page_keeps_its_text_and_gets_the_new_version` | `seeky-store/tests/ocr_provenance.rs` |
 | SPEC-0009-R40 | `an_ocr_result_of_an_older_file_is_refused` (F116, F117: the row changed; the number belongs to a new file), `a_changed_file_gets_new_semantic_jobs` (scan and text; the old run is running, or ended before the file was read) | same |
 | SPEC-0006-R56 | `the_dates_of_a_replaced_text_leave_with_it` (F113); from the other branch: `a_page_recognized_again_keeps_its_place`, `a_new_first_page_makes_only_the_first_passages_again` (F118) | same |
-| SPEC-0006-R56 | `old_dates_of_scans_are_repaired_once` | same |
+| SPEC-0006-R56 | `old_dates_of_scans_are_repaired_once`, `the_repair_of_dates_leaves_a_file_committed_meanwhile`; `a_start_repairs_the_dates_of_a_scan` in `seeky-engine/tests/ocr_integration.rs` | same |
 | SPEC-0009-R41 | `pages_of_an_unknown_version_are_compared_once` (F65; found, compared, not found again; not found: a page read after the last reading, a damaged file) | `seeky-store/tests/ocr_backfill_enqueue.rs` |
 | SPEC-0009-R33 | `changed_scan_longer_than_one_pass_is_compared_page_by_page` (F66), `a_new_engine_reads_every_page_of_a_long_scan` (F112) | `seeky-engine/tests/ocr_scheduling.rs` |
 | SPEC-0009-R32, R34 | `a_page_of_a_changed_scan_is_rendered_once` (time limit, pause, and unreadable file with unchanged pages) | same |
@@ -259,6 +259,9 @@ None for the maintainer.
   engine read, and that the page reader can no longer open, is tried once at each start; it costs one
   failed open, and a newer page reader may open it
 - The page limit of a pass also ends its comparisons. The next pass goes on from there
+- A scan whose dates are repaired gets a job for its first vector. That job also compares its pages,
+  whose version is not known, so each of these scans is rendered once. A scan that has no recognized
+  text any more is not repaired: its dates are in no passage, so no search reads them
 - The tests of `ocr_integration` waited 10 s at most, and one that was there before failed once in 20
   runs on a busy machine. The limit is now 120 s; it only ends a test that hangs
 - Revert: —
@@ -307,3 +310,6 @@ None for the maintainer.
   from this version of the file; any other is compared or read again, also without an engine.
   The guesses from the reason of the job are gone. OCR waits for schema 16. Found and solved:
   F119 and F120 ([D4](#decisions)). Next: S1.4.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.4: the dates of the scans in an existing index are made
+  once more from their stored text, one file at a time, and a scan without a first passage gets
+  one. Next: S1.5.
