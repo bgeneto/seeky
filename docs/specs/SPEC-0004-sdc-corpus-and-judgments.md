@@ -975,8 +975,10 @@ Spanish, French, and German one by one. `sdc-v1` keeps them. The order of the wo
 makes those of the kinds that a rule makes. A model writes the `conceptual`, `two_languages`, and
 `code` ones, in a file of the same shape with `drafted_by` (`llm:<id>@<revision>`) and
 `llm_prompt_sha256` at its top, and with no question without an answer. A model writes the
-`subject_missing` questions too: `desk-questions --missing` checks them, and `judgments draft` takes
-their author from `--missing-drafted-by` and `--missing-prompt-sha256`. `draft` takes several files,
+`subject_missing` questions too, with
+[`desk-missing-subjects-brief.md`](../benchmarks/desk-missing-subjects-brief.md) and without a file:
+`desk-questions --missing` checks them, and `judgments draft` takes their author from
+`--missing-drafted-by` and `--missing-prompt-sha256`. `draft` takes several files,
 and each kind comes from one of them. An ID has the kind and the place of the question among those of
 its kind.
 

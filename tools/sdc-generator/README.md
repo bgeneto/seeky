@@ -157,8 +157,13 @@ judges as relevant only files of its own split.
 `draft` makes the draft from files of questions: the file of
 `seeky-bench desk-questions` for the kinds that a rule makes, and a file of a
 model, which names `drafted_by` and `llm_prompt_sha256`, for `conceptual`,
-`two_languages`, and `code`. It leaves out a question whose targets lie in both
-splits, and all but one of the questions with one text. It prints both numbers.
+`two_languages`, and `code`. The searches about subjects that no file has are in the
+first file: a model writes them once with
+[`desk-missing-subjects-brief.md`](../../docs/benchmarks/desk-missing-subjects-brief.md),
+`desk-questions --missing` checks them, and `--missing-drafted-by` and
+`--missing-prompt-sha256` name their author and the instruction. `draft` leaves
+out a question whose targets lie in both splits, and all but one of the questions
+with one text. It prints both numbers.
 The rules are in SPEC-0004 section 5.4.
 
 `trim` cuts a reviewed `draft` to one number of questions of each kind and
