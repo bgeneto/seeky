@@ -35,7 +35,10 @@ DECLARED: dict[str, str] = dict.fromkeys(
 )
 # The files inside that the packer makes itself, by kind: {pattern of the name: cause}. None of
 # Seeky's own files can be among them.
-MADE_BY_THE_PACKER: dict[str, dict[str, str]] = {}
+MADE_BY_THE_PACKER: dict[str, dict[str, str]] = {
+    # `msiexec /a` leaves the tables of the installer beside the files that it unpacks.
+    "msi": {"*.msi": "the installer itself, without the files in it"}
+}
 
 CHANNEL = "stable"
 WORKFLOW = ".github/workflows/release.yml"
@@ -191,7 +194,7 @@ def differences(first: Mapping[str, Any], second: Mapping[str, Any]) -> list[str
         for inside in sorted(set(files) | set(others)):
             one, other = files.get(inside), others.get(inside)
             made = any(payload.matches(inside, pattern) for pattern in patterns)
-            if one == other or (made and inside not in ours | theirs):
+            if one == other or (one and other and made and inside not in ours | theirs):
                 continue
             found.append(f"{name}: {inside}: {_short(one)} and {_short(other)}")
     return found

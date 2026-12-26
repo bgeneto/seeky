@@ -37,6 +37,9 @@ def system_of(kind: str) -> str:
 def committed(name: str) -> Any:
     return json.loads((support.REPO_ROOT / name).read_text(encoding="utf-8"))
 
+# What ADR-0110 lets differ inside an installer: its table names each with its evidence.
+MADE = {"msi": {"*.msi"}}
+
 
 class ReleaseRecordTest(unittest.TestCase):
     builds: Path
@@ -457,8 +460,12 @@ class ReleaseRecordTest(unittest.TestCase):
         # A file that the packer makes may differ, and nothing else.
         twin["contents"]["files"]["added.so"]["sha256"] = "0" * 64
         self.assertEqual(len(record.differences(first, second)), 1)
+        self.assertEqual({k: set(v) for k, v in record.MADE_BY_THE_PACKER.items()}, MADE)
         self.declare({"msi": {"add*": "the packer makes it"}})
         self.assertEqual(record.differences(first, second), [])
+        # It has to be in both.
+        del twin["contents"]["files"]["added.so"]
+        self.assertEqual(len(record.differences(first, second)), 1)
 
     def test_undeclared_rebuild_difference_fails(self) -> None:
         """R35: every other difference stops the release, and the message lists each."""

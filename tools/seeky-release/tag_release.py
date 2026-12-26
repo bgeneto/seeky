@@ -297,11 +297,13 @@ def assemble(
         source, artifact = found[system, kind]
         shutil.copy2(source, dist / artifact["file"])
         twin = next(a for a in builds[system, True][1]["artifacts"] if a["format"] == kind)
+        same = record.reproducibility(artifact, twin)
+        print(f"{artifact['file']}: {same['status']}")
         artifacts.append(
             {
                 **artifact,
                 "builder": builds[system, False][1]["builder"],
-                "reproducibility": record.reproducibility(artifact, twin),
+                "reproducibility": same,
             }
         )
     if len(list(dist.iterdir())) != len(INSTALLERS):

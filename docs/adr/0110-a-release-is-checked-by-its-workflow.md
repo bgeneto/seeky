@@ -49,7 +49,9 @@ SPEC-0015 also asks that two builds of a commit are compared. Nobody did that ei
 
 | What | Declared cause | Evidence |
 |---|---|---|
-| filled in by the first trial (S2.4) | | |
+| `.msi`, as a whole | the packer writes the times of the files, and a new number for each installer | trial [51978302736](https://github.com/bgeneto/seeky/actions/runs/51978302736): the five files inside are equal but for the next line |
+| the `.msi` that `msiexec /a` leaves beside the files | the same: it is the installer without its files | the same trial |
+| `-setup.exe`, as a whole | the packer writes the times of the files. They stand before the program in one compressed stream, so the size changes as well | the same trial: all ten files inside are equal |
 
 This amends two decisions. ADR-0062 decision 5: the number of D1 stands in one constant of the
 release scripts, no longer in the settings of the old tool, and the test
