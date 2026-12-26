@@ -1464,3 +1464,8 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S4.8 and S4.11. The new score is the only order, with the values of the fit and a
   weight of 0.35 for the reranker. The path of before is gone from the application: 10,000 lines, five ways to join
   lists, three weights by class, three document signals. `PIPELINE_VERSION` is 16.
+- 2026-12-26 — llm:claude-opus-5-6 — The closed half: the old order (`wave-3-order`) was read once; the new one was
+  refused before its first query, because the tool could never finish a confirmation of two systems (C63). Corrected
+  with tests that failed first. The ledger of the first reading is now committed, as SPEC-0003 §4.11 asks; before, my
+  script had hidden it from Git. The declaration was corrected once before the first reading (it had the hashes of
+  `dev`). The results of the first reading were not looked at.

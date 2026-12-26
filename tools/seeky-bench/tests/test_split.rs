@@ -299,6 +299,256 @@ fn test_resume_requires_same_confirmation_and_configs() {
     );
 }
 
+/// Give the SDC fixture a test split that nobody has read: the dev questions
+/// and judgments again, and two configurations that rank differently.
+fn add_unexposed_test_split(fixture: &support::Fixture) {
+    let qrels = support::sdc::qrels_dir(fixture);
+    let mut files = Vec::new();
+    for (dev, test) in [
+        ("queries.dev.jsonl", "queries.test.jsonl"),
+        ("qrels.dev.documents.jsonl", "qrels.test.documents.jsonl"),
+        ("qrels.dev.passages.jsonl", "qrels.test.passages.jsonl"),
+    ] {
+        let text = std::fs::read_to_string(qrels.join(dev))
+            .unwrap()
+            .replace("\"split\":\"dev\"", "\"split\":\"test\"");
+        support::write(&qrels.join(test), &text);
+        files.push((test, support::sha256_text(&text)));
+    }
+    support::sdc::write_judgment_manifest(fixture, |manifest| {
+        let queries = manifest["query_counts"]["dev"].clone();
+        manifest["query_counts"]["test"] = queries;
+        for (name, hash) in &files {
+            manifest["file_sha256"][name] = json!(hash);
+        }
+        manifest["query_file_sha256"]["test"] = json!(files[0].1);
+        manifest["test_exposure"] = json!("unexposed");
+    });
+    support::write(
+        &fixture.config("candidate.json"),
+        "{\"schema_version\":1,\"name\":\"default\",\"backend\":\"cpu\",\"semantic\":false,\
+         \"ranking\":{\"candidate\":{\"lexical\":1,\"filename\":0,\"dense\":0}}}\n",
+    );
+    support::sdc::commit(fixture, "test split");
+}
+
+/// SPEC-0003-R21: one `eval` runs one system, and the confirmation is complete
+/// only after each declared system has run.
+#[test]
+fn the_second_declared_system_runs_after_the_first_completed() {
+    let fixture = support::sdc::build();
+    add_unexposed_test_split(&fixture);
+    let paths = BenchPaths::at(fixture.root.clone());
+    let data = fixture.data_dir("sdc");
+    let data = data.to_str().unwrap();
+    let configs = [
+        ("baseline", "default.json"),
+        ("candidate", "candidate.json"),
+    ];
+    run(
+        &paths,
+        &[
+            "index",
+            "--corpus",
+            "sdc-smoke",
+            "--data-dir",
+            data,
+            "--config",
+            fixture.config("default.json").to_str().unwrap(),
+            "--output",
+            fixture.output("sdc-index").to_str().unwrap(),
+        ],
+    )
+    .expect("index");
+
+    let corpus = corpus::resolve(&paths, "sdc-smoke", false).unwrap();
+    let dataset =
+        corpus::load_dataset(&corpus, Split::Test, EvaluationConfiguration::Default, None).unwrap();
+    let systems: Vec<Value> = configs
+        .iter()
+        .map(|(role, file)| {
+            let config = environment::load_run_config(&fixture.config(file)).unwrap();
+            let adapter = EngineAdapter::open(Path::new(data), &config).expect("open");
+            let config_hash = adapter
+                .measured_system(&config, Some(&settings()), adapter.readers())
+                .unwrap()
+                .info
+                .config_hash;
+            adapter.shutdown().unwrap();
+            json!({
+                "system_id": role,
+                "config_path": format!("bench/configs/{file}"),
+                "config_hash": config_hash,
+                "role": role,
+            })
+        })
+        .collect();
+    assert_ne!(systems[0]["config_hash"], systems[1]["config_hash"]);
+    let confirmation = fixture.work.join("confirmation.json");
+    support::write(
+        &confirmation,
+        &json!({
+            "schema_version": 1,
+            "confirmation_id": "confirmation-1",
+            "created_at": "2026-11-27T12:00:00Z",
+            "selected_on": "dev",
+            "dev_comparison_sha256": "a".repeat(64),
+            "dataset": {
+                "id": dataset.id,
+                "corpus_hash": dataset.corpus_hash,
+                "judgment_set_id": dataset.judgment_set_id,
+                "judgment_set_hash": dataset.judgment_set_hash,
+            },
+            "split": "test",
+            "systems": systems,
+            "gates": ["Q1", "Q2"],
+            "evaluation": {
+                "limit": DEFAULT_LIMIT,
+                "metrics": DEFAULT_METRICS,
+                "seed": DEFAULT_SEED,
+            },
+        })
+        .to_string(),
+    );
+    let eval = |file: &str, output: &str| {
+        run(
+            &paths,
+            &[
+                "eval",
+                "--corpus",
+                "sdc-smoke",
+                "--split",
+                "test",
+                "--purpose",
+                "confirm",
+                "--config",
+                fixture.config(file).to_str().unwrap(),
+                "--data-dir",
+                data,
+                "--output",
+                fixture.output(output).to_str().unwrap(),
+                "--confirmation",
+                confirmation.to_str().unwrap(),
+            ],
+        )
+    };
+    let exposure =
+        |output: &str| read_json(&fixture.output(output).join("exposure.json"))["state"].clone();
+    let ledger = fixture.root.join("bench/exposures/sdc-smoke.jsonl");
+    let marker = support::sdc::qrels_dir(&fixture).join("judgment-set.json");
+
+    eval("default.json", "baseline").expect("first system");
+    assert_eq!(exposure("baseline"), "started");
+    assert_eq!(read_json(&marker)["test_exposure"], "exposed");
+    // The operator commits the ledger and the marker between two runs.
+    support::sdc::commit(&fixture, "baseline exposure");
+
+    eval("candidate.json", "candidate").expect("second system");
+    assert_eq!(exposure("candidate"), "completed");
+    let rows = std::fs::read_to_string(&ledger).unwrap();
+    for system in ["baseline", "candidate"] {
+        let of_system = format!("\"system_id\":\"{system}\"");
+        assert!(
+            rows.lines()
+                .any(|row| row.contains(&of_system) && row.contains("\"state\":\"completed\"")),
+            "{rows}"
+        );
+    }
+    let report = |output: &str| fixture.output(output).join("results.json");
+    assert_eq!(
+        read_json(&report("baseline"))["dataset"]["judgment_set_hash"],
+        read_json(&report("candidate"))["dataset"]["judgment_set_hash"]
+    );
+    run(
+        &paths,
+        &[
+            "compare",
+            "--baseline",
+            report("baseline").to_str().unwrap(),
+            "--candidate",
+            report("candidate").to_str().unwrap(),
+            "--output",
+            fixture.output("comparison").to_str().unwrap(),
+        ],
+    )
+    .expect("the two systems of a confirmation are a pair");
+
+    support::sdc::commit(&fixture, "candidate exposure");
+    for (_, file) in configs {
+        let failure = eval(file, "rerun").expect_err("rerun");
+        assert_eq!(failure.code, 3);
+        assert!(
+            failure.message.contains("completed confirmation"),
+            "{}",
+            failure.message
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&ledger).unwrap(), rows);
+}
+
+/// SPEC-0003-R21: what may still see the test split is what was declared
+/// before the first run.
+#[test]
+fn a_changed_declaration_cannot_finish_a_confirmation() {
+    let fixture = support::build();
+    let prepared = prepare(&fixture);
+    let corpus = corpus::resolve(&prepared.paths, "tiny", false).unwrap();
+    let dataset =
+        corpus::load_dataset(&corpus, Split::Test, EvaluationConfiguration::Default, None).unwrap();
+    let candidate_hash = "b".repeat(64);
+    let mut declared = read_json(&prepared.confirmation);
+    declared["systems"].as_array_mut().unwrap().push(json!({
+        "system_id": "candidate",
+        "config_path": "bench/configs/other.json",
+        "config_hash": candidate_hash,
+        "role": "candidate",
+    }));
+    let declare = |value: &Value| support::write(&prepared.confirmation, &value.to_string());
+    let begin = |file: &str, hash: &str| {
+        gate::begin_test_run(
+            &prepared.paths,
+            &corpus,
+            &dataset,
+            &prepared.confirmation,
+            &fixture.config(file),
+            hash,
+            &settings(),
+            &prepared.output,
+        )
+    };
+    declare(&declared);
+    let started = begin("default.json", &prepared.config_hash).expect("baseline");
+    gate::complete_test_run(&prepared.paths, &started, &prepared.config_hash).expect("complete");
+    let path = fixture.root.join("bench/exposures/tiny.jsonl");
+    let rows = std::fs::read_to_string(&path).unwrap();
+    let refused = |hash: &str| {
+        let ledger = std::fs::read_to_string(&path).unwrap();
+        let failure = begin("other.json", hash).expect_err("changed declaration");
+        assert_eq!(failure.code, 3);
+        assert!(
+            failure.message.contains("changed after its first run"),
+            "{}",
+            failure.message
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ledger);
+    };
+
+    // Another candidate than the one that was declared.
+    let other_hash = "c".repeat(64);
+    let mut changed = declared.clone();
+    changed["systems"][1]["config_hash"] = json!(other_hash);
+    declare(&changed);
+    refused(&other_hash);
+
+    // A ledger that names a configuration which the declaration does not.
+    declare(&declared);
+    support::write(&path, &rows.replace(&prepared.config_hash, &"d".repeat(64)));
+    refused(&candidate_hash);
+
+    support::write(&path, &rows);
+    begin("other.json", &candidate_hash).expect("the declared candidate");
+}
+
 /// SPEC-0003-R21
 #[test]
 fn later_confirmation_does_not_rewrite_test_exposure() {

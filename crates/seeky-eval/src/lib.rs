@@ -46,7 +46,7 @@ pub use report::{
 pub use run::{
     ChunkHit, MappedChunkRun, Run, RunRow, RunTarget, map_chunk_run, read_trec_run, write_trec_run,
 };
-pub use sdc::{SdcCorpus, load_sdc, load_sdc_corpus, replaced_judgment_sets};
+pub use sdc::{SdcCorpus, load_sdc, load_sdc_corpus, replaced_judgment_sets, with_test_exposure};
 pub use sets::{JoinedComparison, SetPair, compare_sets};
 pub use stats::{
     Comparison, PairedStatistic, Significance, StatsOptions, compare, compare_many, holm_adjust,

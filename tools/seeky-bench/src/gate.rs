@@ -387,19 +387,32 @@ pub fn begin_test_run(
     let rows = read_ledger(&ledger)?;
     let first_exposure = rows.is_empty();
 
-    if rows
+    let own: Vec<&LedgerRow> = rows
         .iter()
-        .any(|row| row.confirmation_id == confirmation.confirmation_id && row.state == "completed")
-    {
+        .filter(|row| row.confirmation_id == confirmation.confirmation_id)
+        .collect();
+    // Otherwise a configuration that was not declared before the first run
+    // could see the test split.
+    if own.iter().any(|row| {
+        row.confirmation_sha256 != sha
+            || !confirmation.systems.iter().any(|system| {
+                system.system_id == row.system_id && system.config_hash == row.config_hash
+            })
+    }) {
+        return Err(Failure::dataset(
+            "TEST_NOT_ALLOWED: the confirmation was changed after its first run",
+        ));
+    }
+    let has_row = |state: &str| {
+        own.iter()
+            .any(|row| row.system_id == declared.system_id && row.state == state)
+    };
+    if has_row("completed") {
         return Err(Failure::dataset(
             "TEST_NOT_ALLOWED: a completed confirmation cannot be rerun",
         ));
     }
-    if rows.iter().any(|row| {
-        row.confirmation_id == confirmation.confirmation_id
-            && row.system_id == declared.system_id
-            && row.state == "started"
-    }) {
+    if has_row("started") {
         return Err(Failure::dataset(
             "TEST_NOT_ALLOWED: this system already started under the confirmation",
         ));
@@ -503,19 +516,13 @@ pub fn mark_test_exposure(corpus: &Corpus) -> Result<()> {
             "TEST_NOT_ALLOWED: cannot read the judgment set: {error}"
         ))
     })?;
-    let mut value: Value = serde_json::from_str(&text).map_err(|error| {
-        Failure::dataset(format!("TEST_NOT_ALLOWED: invalid judgment set: {error}"))
+    // The other bytes stay: the judgment-set hash is made of them.
+    let updated = seeky_eval::with_test_exposure(&text, "exposed").ok_or_else(|| {
+        Failure::dataset("TEST_NOT_ALLOWED: the judgment set has no readable test_exposure")
     })?;
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| Failure::dataset("TEST_NOT_ALLOWED: judgment set is not an object"))?;
-    if object.get("test_exposure").and_then(Value::as_str) == Some("exposed") {
+    if updated == text {
         return Ok(());
     }
-    object.insert("test_exposure".to_string(), json!("exposed"));
-    let mut updated = serde_json::to_string_pretty(&value)
-        .map_err(|error| Failure::dataset(format!("cannot serialize the judgment set: {error}")))?;
-    updated.push('\n');
     let temporary = path.with_extension("json.tmp");
     std::fs::write(&temporary, updated)
         .map_err(|error| Failure::dataset(format!("cannot write the judgment set: {error}")))?;
