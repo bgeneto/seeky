@@ -4,6 +4,8 @@
 
   python tools/seeky-release/tag_release.py last-green < runs.json
       prints the commit of the newest green run, read from `gh run list`
+  python tools/seeky-release/tag_release.py exceptions
+      refuses an exception of `deny.toml` that is over, or does not say until when
   python tools/seeky-release/tag_release.py assemble --version 1.2.3 --commit <sha>
       checks the builds in `incoming` and fills `dist` with the installers, `SHA256SUMS.txt`, and
       `release-notes.md`, in English and Portuguese; with `--trial`, the changes of the version
@@ -22,6 +24,8 @@ import json
 import re
 import shutil
 import sys
+import tomllib
+from datetime import date
 from pathlib import Path
 from typing import Any, Mapping, NoReturn, Sequence
 
@@ -100,6 +104,7 @@ CLAIM = re.compile(
 )
 REPORT = re.compile(r"docs/benchmarks/results/[\w./-]*\w")
 SUMS = "SHA256SUMS.txt"
+EXCEPTION = re.compile(r"Approved by \S.* until (\d{4}-\d{2}-\d{2}); remove after \S")
 
 
 def refuse(reason: str) -> NoReturn:
@@ -121,6 +126,23 @@ def last_green(runs: Sequence[Mapping[str, str]]) -> str:
         if run["conclusion"] == "success" and run["event"] in ("push", "workflow_dispatch"):
             return run["headSha"]
     return ""
+
+
+def refuse_exceptions(deny: str, today: date) -> None:
+    """Refuse an exception for a known defect that is over, or does not say why and until when."""
+
+    for entry in tomllib.loads(deny).get("advisories", {}).get("ignore", []):
+        # cargo-deny also takes a name alone, and a `crate` in place of an `id`.
+        if isinstance(entry, str):
+            entry = {"id": entry}
+        defect = entry.get("id") or entry.get("crate")
+        approved = EXCEPTION.match(entry.get("reason", ""))
+        try:
+            last_day = date.fromisoformat(approved[1] if approved else "")
+        except ValueError:
+            refuse(f"the exception of deny.toml for {defect} does not say why and until when")
+        if last_day < today:
+            refuse(f"the exception of deny.toml for {defect} ended on {last_day}")
 
 
 def assemble(incoming: Path, dist: Path, commit: str) -> list[dict[str, Any]]:
@@ -233,9 +255,13 @@ def main(arguments: Sequence[str] | None = None) -> None:
     assembling.add_argument("--trial", action="store_true")
     commands.add_parser("verify")
     commands.add_parser("last-green")
+    commands.add_parser("exceptions")
     given = parser.parse_args(arguments)
     if given.command == "last-green":
         print(last_green(json.load(sys.stdin)))
+        return
+    if given.command == "exceptions":
+        refuse_exceptions(Path("deny.toml").read_text(encoding="utf-8"), date.today())
         return
     dist = Path("dist")
     if given.command == "verify":

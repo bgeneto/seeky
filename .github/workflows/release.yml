@@ -139,6 +139,10 @@ jobs:
             echo "publish=$publish"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Refuse an exception for a known defect that is over (SPEC-0015-R26)
+        shell: bash
+        run: python tools/seeky-release/tag_release.py exceptions
+
   plan:
     name: Plan the bundle matrix
     needs: [preflight]

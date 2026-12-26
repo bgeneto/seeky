@@ -14,7 +14,7 @@
 
 ## Current state
 
-- **Next:** S4.9: `gh workflow run release.yml --ref plan/2026-12-25-spec-promised-tests-release`, read the names and addresses that the checks of S4.5 refuse, decide on each, and correct the lists in `payload.py`. S4.6 and S4.7 do not wait for it
+- **Next:** S4.7 (the amendment of SPEC-0015), then S4.9: read what the checks of S4.5 say about the installers of the trial, decide on each name and address, and correct the lists in `payload.py`
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -330,7 +330,7 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
 - [x] S4.5 Before the upload, the contents of each installer are checked: only expected files,
   and no model, tool, variable of S4.4, address for updates or telemetry, build path, or build
   time (lines 30, 31, 33, and 37, F3 and F4, and the test of R30 from F13)
-- [ ] S4.6 Each exception of `deny.toml` has an expiry date. A release refuses an expired one;
+- [x] S4.6 Each exception of `deny.toml` has an expiry date. A release refuses an expired one;
   the daily CI only asks for a date, so no build turns red by the calendar (line 40)
 - [ ] S4.7 The second build, as question 1 decides (line 34)
 - [x] S4.8 A run of the release workflow with `publish=false` accepts a commit without a tag, so
@@ -778,3 +778,10 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   trial sees them too; the job that publishes only sends those files. Only a tag can be
   published. In a trial the changes of the version can still stand under Unreleased. Of thirteen
   rules broken on purpose, twelve were noticed; for the last one the test became stricter
+- 2026-12-26 — llm:claude-opus-5-6 — S4.6 done: line 40. Each of the seven exceptions of
+  `deny.toml` says who approved it, until when (2027-03-31), and what ends it. The first job of
+  a release, and of a trial, refuses one that is over. The CI of each commit looks only at the
+  form, without the day of today. The step was done by a second agent and reviewed here. It
+  found four entries that ended the first draft with an error of Python in place of a refusal:
+  one without a reason, one for a crate, an impossible day, and a file without exceptions.
+  Thirteen rules broken on purpose were all noticed

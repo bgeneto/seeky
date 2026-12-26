@@ -11,7 +11,6 @@ SPEC-0004-R12 code_queries_require_code_enabled_configuration  # not written yet
 SPEC-0003-R24 constructed_cross_lingual_pairs_are_stable  # not written yet
 SPEC-0003-R23 dataset_download_rejects_hash_or_terms_mismatch  # not written yet
 SPEC-0003-R23 dataset_manifest_requires_license_source_and_hashes  # not written yet
-SPEC-0015-R26 deny_ignores_have_justification_and_expiry  # not written yet
 SPEC-0004-R18 document_qrels_validate_grades_and_references  # not written yet
 SPEC-0004-R22 draft_judgment_set_is_not_benchmark_eligible  # not written yet
 SPEC-0008-R8 image_only_pdf_keeps_its_filename_entry_with_a_typed_reason  # not written yet

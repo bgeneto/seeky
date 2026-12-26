@@ -1,4 +1,4 @@
-"""What a commit needs before anything is built from it (SPEC-0015 R33, R34)."""
+"""What a commit needs before anything is built from it (SPEC-0015 R26, R33, R34)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 import support
@@ -32,6 +33,7 @@ class Repository:
             self.work / "tools" / "seeky-release",
             ignore=shutil.ignore_patterns("tests", "__pycache__"),
         )
+        self.write_exception("Approved by somebody until 2999-12-31; remove after an update")
         self.git("init", "--quiet", "--initial-branch=main")
         self.write_version("1.2.2")
         self.first = self.save("the version before")
@@ -54,6 +56,10 @@ class Repository:
         self.git("add", "--all")
         self.git("commit", "--quiet", "-m", message)
         return self.git("rev-parse", "HEAD")
+
+    def write_exception(self, reason: str) -> None:
+        text = f'[advisories]\nignore = [{{ id = "RUSTSEC-2027-0001", reason = "{reason}" }}]\n'
+        (self.work / "deny.toml").write_text(text, encoding="utf-8")
 
     def write_version(self, cargo: str, frontend: str | None = None) -> None:
         (self.work / "apps" / "desktop").mkdir(parents=True, exist_ok=True)
@@ -160,6 +166,37 @@ class PreflightTest(unittest.TestCase):
         for name, job in RELEASE["jobs"].items():
             if name != "preflight":
                 self.assertIn("preflight", job["needs"])
+
+    def test_deny_ignores_have_justification_and_expiry(self) -> None:
+        """R26: an exception for a known defect says who approved it, until when, and what ends
+        it. After that day nothing is built, not even a trial."""
+
+        # Without the day of today, so that no build of CI turns red by the calendar.
+        real = (support.REPO_ROOT / "deny.toml").read_text(encoding="utf-8")
+        tag_release.refuse_exceptions(real, date.min)
+
+        text = '[advisories]\nignore = [{ id = "a", reason = "%s" }]'
+        good = "Approved by somebody until 2027-03-31; remove after an update"
+        tag_release.refuse_exceptions("[advisories]", date.min)
+        tag_release.refuse_exceptions(text % good, date(2027, 3, 31))
+        with self.assertRaisesRegex(SystemExit, "for a ended on 2027-03-31"):
+            tag_release.refuse_exceptions(text % good, date(2027, 4, 1))
+        for bad in (
+            text % "Approved by somebody; remove after an update",
+            text % "Approved until 2027-03-31; remove after an update",
+            text % "Approved by somebody until 2027-03-31",
+            text % "Approved by somebody until 2027-02-30; remove after an update",
+            '[advisories]\nignore = ["RUSTSEC-2027-0001"]',
+            '[advisories]\nignore = [{ id = "a" }]',
+            '[advisories]\nignore = [{ crate = "a@1.0.0" }]',
+        ):
+            with self.subTest(bad), self.assertRaisesRegex(SystemExit, "why and until when"):
+                tag_release.refuse_exceptions(bad, date.min)
+
+        repository = self.repository()
+        repository.write_exception("Approved by somebody until 2000-01-01; remove after an update")
+        self.assertIn("ended on", repository.preflight()[0] or "")
+        self.assertIn("ended on", repository.by_hand("", "false")[0] or "")
 
     def test_a_tag_that_does_not_fit_is_refused(self) -> None:
         """R33: the form of the tag, both versions, `main`, and no public release yet."""
