@@ -75,6 +75,9 @@ independent review of this plan, **W** the work of Wave 1 and its independent re
 | B23 | A file whose name has every word of a question stands behind all 200 candidates of the meaning when its text does not say them too: a name counts 0.1 there, the meaning 3.0 | E | S2.4 for files without text; S4.6 for all |
 | B24 | More faults of the RTF reader: an optional hyphen loses the letter after it, a hyphen that must not break is lost and joins two words, a line break after a backslash is no paragraph, and headers and styles split the text around them. Binary data (`\bin`) is still read as text. None of the 654 RTF files of the real copy has one of these | E M | S2.15, because RTF is read again anyway; `\bin`: refused, no file has it |
 | B25 | The reader of docx loses the hyphen that must not break (`w:noBreakHyphen`) and joins two words. None of the 1,121 DOCX files of the real copy has one | E M | S8.6: by itself it is not worth reading every DOCX of everybody again |
+| B26 | A file that is renamed or moved loses the record of its reading: why it has no text, and that a scan still waits for recognition. When recognition is switched on later, such a scan is not recognized | E | S2.19 |
+| B27 | Results whose scores differ by less than 0.001 are ordered by a hash of their ID: the response rounds the scores and sorts once more | E | S2.4; S4.7 for scores that are really equal |
+| B28 | When a recognized page brings a new date to a scan, the text index gets it, and the vector of the first passage keeps the old context | E | S2.2 |
 | B22 | A page that is recognized again goes to the end of the file: the preview shows it after the last page, and the file has no first passage (the cause of B4). No file of the real copy has it yet | E | S2.2 |
 
 ## C. How we measure

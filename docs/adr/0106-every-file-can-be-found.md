@@ -61,12 +61,17 @@ Vision: a search engine that does not show a file which is there fails at its fi
    - **Its name is the only text that it has.** The weights of today count a name little when the query is a question (0.1,
      against 3.0 for the meaning) or holds a code (0.1, against 2.0 for the words). With that weight the best name stands
      behind all 200 candidates of the meaning, and the file is hidden again. So when the name and the folders of such a file
-     hold every word of the query (common words do not count), its rank in the list of names counts a second time, with the
-     highest weight that another list of this query has. A name with only some of the words counts as a name. For files
-     with text nothing changes here: that is the work of the one score (Wave 4), which also takes the place of this rule.
+     hold every word of the query, at least one of them in the name itself, its rank in the list of names counts a second
+     time, with the highest weight that another list of this query has. Function words (`de`, `the`) do not count. A name
+     with only some of the words counts as a name. The folder alone is not enough, else forty pictures of one folder would
+     stand before the documents. For files with text nothing changes here: that is the work of the one score (Wave 4), which
+     also takes the place of this rule.
    - **It keeps its place when the reranker orders the others.** The reranker reads text, so the file is not sent to it. The
      documents share the other places in their new order. ADR-0081 put everything that the reranker did not read
-     behind the rest; that still holds for documents with text.
+     behind the rest; that still holds for documents with text. The file carries the score of the result before it (of
+     the one after it when it is the first), and its place decides, not its ID.
+   - **The scores as computed decide the order, once.** The answer shows them with three decimals. Until now it also sorted
+     by these rounded numbers, so two results that differed by less than 0.001 were ordered by a hash of their IDs.
 2. **The identity of a file is the identity of the text that the index holds.**
    - A file without text has none. It is never joined with another file.
    - For a text that was read whole and in one piece, it is the hash of that text, as before.
@@ -77,7 +82,10 @@ Vision: a search engine that does not show a file which is there fails at its fi
    - When only the date of a file changes, its text stays, and so does its identity.
    - The passages of a file with recognized text are numbered in the order of its pages, also when one page is recognized
      again. Only the first passage carries the date context of its document (ADR-0077, ADR-0081). So when another passage
-     becomes the first, the text in the index and the vector of both are made again, and those of no other passage.
+     becomes the first, the text in the index and the vector of both are made again, and those of no other passage. The
+     same holds for the first passage when the context changes.
+   - A file that is renamed or moved keeps the record of its reading: why it has no text, and that its pages wait for
+     recognition. Until now both were lost with the old name.
    - An older index gets the identity of its scans, and of its documents in parts, once, in the background, from the
      passages that are stored. Nothing is recognized or embedded again. Until then the scans have no identity and are not
      joined.
@@ -126,7 +134,10 @@ Vision: a search engine that does not show a file which is there fails at its fi
       another one became readable, and no change is lost because of an earlier one.
     - RTF and TIFF change for every file: an RTF can have lost a part of its text, and the later pages of a TIFF were never read,
       also when its first page has text. PDF changes for files without text only.
-    - They are read again once, in the background. A page that was recognized is not recognized again.
+    - They are read again once, in the background. A page that was recognized is not recognized again. A TIFF whose other
+      pages are still to be recognized says so in the index, so they are not forgotten when recognition is off at the update.
+    - A PDF with text in which single pages hold only signs keeps its text. That such a page is now recognized reaches it
+      when the file changes.
 11. **The order changes, so the version of the pipeline rises** and the golden files are captured again with each step that
     changes it (ADR-0105, decision 3).
 

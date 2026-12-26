@@ -20,7 +20,7 @@
   `judgments trim`, `judgments freeze-split`; then `pool_drafter draft --others-checked` and `review`,
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
 - **Wave 2** has begun on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1
-  (D25). Its records are corrected after a first reading (D26) and wait for the second. S2.2, S2.6 with S2.15, S2.9
+  (D25). Its records are corrected after two readings (D26) and wait for the last one. S2.2, S2.6 with S2.15, S2.9
   with the dates of S2.10, S2.17, and S2.18 come first, because they share almost no file.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
@@ -264,7 +264,8 @@ are equal.
   of names reads `files` only)
 - [ ] S2.4 A hit that is a file goes through the whole pipeline: order, limits; no snippet; it
   is not sent to the reranker and keeps its place. When its name holds every word of the
-  query, the name counts like a text (SPEC-0010-R71, D26)
+  query, the name counts like a text (SPEC-0010-R71, D26). The scores as computed decide the
+  order, not the rounded ones (SPEC-0010-R8)
 - [ ] S2.5 The screen shows it with name, folder, and why there is no text; the preview opens
   the file (en, pt)
 - [ ] S2.6 Find out why 148 PDFs larger than 1 KB have no text, record the exact reason, and
@@ -274,9 +275,9 @@ are equal.
 - [ ] S2.8 Typed filters act before the cut, in text, names, and meaning
 - [ ] S2.9 "Today" is the day of the user: the shell sends its offset from UTC
 - [ ] S2.10 (two commits: the dates with S2.9, and `in:`, which needs S2.8) `in:` takes the
-  name of a folder, without regard to case and accents, with any number of folders. A bare date (`2024-03-15`) is text; `after:`, `before:`, and `date:` make
-  it a filter (the screen already waits for the first two, and also for a `size:` that does not
-  exist and leaves). `hoje`, `ontem`, `last week`, and the like stay filters, and appear as a
+  name of a folder, without regard to case and accents, with any number of folders. A bare date
+  (`2024-03-15`) is text; `after:`, `before:`, and `date:` make it a filter (the screen already
+  waits for the first two, and also for a `size:` that does not exist and leaves). `hoje`, `ontem`, `last week`, and the like stay filters, and appear as a
   chip (S5.7)
 - [ ] S2.11 Quotes, `-`, `+`, AND and OR read the name as well as the text
 - [ ] S2.12 Copies: documents are compared before passages, so the newest copy is shown and
@@ -284,13 +285,15 @@ are equal.
 - [ ] S2.13 A result says how many copies it has and lists their folders (en, pt)
 - [ ] S2.14 The rule for repeated text counts different documents, not copies
 - [ ] S2.15 RTF: a group that is not text hides nothing outside itself (SPEC-0008-R37)
-- [ ] S2.16 TIFF: every page, also of the files whose first page is recognized already, and fax
-  compression and palettes (SPEC-0009-R39)
+- [ ] S2.16 TIFF: every page, also of the files whose first page is recognized already (their
+  recognition counts as unfinished until then), and fax compression and palettes (SPEC-0009-R39)
 - [ ] S2.17 The versions of a format follow from one list of its changes, and a change can be
   for files without text only: so an update reads again only what was refused, and no later
   change is lost (SPEC-0008-R38)
 - [ ] S2.18 Before S2.3, and without a change of behavior: the pipeline names what it ranks as
   a unit (`UnitRef`), not as a passage
+- [ ] S2.19 A file that is renamed or moved keeps the record of its reading: why it has no text,
+  and that its pages wait for recognition (B26)
 
 **Acceptance:** in the desk check, files without text and scans are found by name and by
 content like any other; two scans appear in one list.
@@ -483,7 +486,8 @@ for new indexing; a tie keeps what exists.
   into comments and declarations: quality, size, indexing time
 - [ ] S8.5 Hidden context of documents and of recognized text, diversity, very short passages,
   and the factor for repeated text: keep, change, or remove each
-- [ ] S8.6 The ADRs, and how an existing index changes in the background without a gap
+- [ ] S8.6 The ADRs, and how an existing index changes in the background without a gap. The
+  reader of docx then also keeps the hyphen that must not break (B25)
 
 **Acceptance:** one report with every comparison and its interval.
 **Gates:** Q1 to Q3; I3, R3, R4, and D2.
@@ -948,6 +952,11 @@ for new indexing; a tie keeps what exists.
   lists. It is a rule for one wave: the score of Wave 4 reads the evidence of each word and takes its place.
 - Refused: the same rule for files with text. It would change the order of all results before the set that measures
   orders exists, and it is what Wave 4 does with a fit and with guards (B23).
+- The second reading found one more blocking fault and four smaller ones. A file cannot get a score between two equal
+  ones: it carries the score of its neighbour, and the place decides. That also ends an older fault: results whose scores
+  differ by less than 0.001 were ordered by a hash (B27). The name itself has to hold a word of the query, not only its
+  folders. The words that do not count come from the fixed list of ADR-0104, because a small index has no common words.
+  A TIFF whose other pages wait is marked as unfinished: with recognition off at the update they were lost for good.
 
 ## Log
 
@@ -1091,3 +1100,5 @@ for new indexing; a tie keeps what exists.
   proposed; seven new findings on hidden files (B16 to B22) and four new steps (D25). Next: their review.
 - 2026-12-26 — llm:claude-opus-5-6 — S2.1, second part: an independent reader found fourteen faults in the proposed
   records, five of them blocking; all are corrected (D26). Next: the second reading.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.1, third part: the second reading found one more blocking fault, four smaller ones, and
+  three details; all are corrected (D26). Three new findings (B26 to B28) and one new step (S2.19). Next: the last reading.
