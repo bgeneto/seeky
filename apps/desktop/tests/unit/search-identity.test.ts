@@ -11,66 +11,26 @@ import type { TextContextWindow } from "../../src/api/types.ts";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import { SearchView } from "../../src/search/SearchView.tsx";
 import { fakeSearch } from "./desktop-fixtures.ts";
-import {
-  makeHit,
-  makeSnippet,
-  makeUpdate,
-  type UpdateOptions,
-} from "./search-fixtures.ts";
-import { renderApp, resetApp, settle, submitQuery } from "../support/app.tsx";
+import { makeHit, makeUpdate } from "./search-fixtures.ts";
+import { resetApp, settle } from "../support/app.tsx";
 import { renderLocalized, resetDom } from "../support/render.tsx";
+import {
+  button,
+  click,
+  onPage,
+  preview,
+  row,
+  searchInput,
+  startSearchApp,
+} from "../support/search-app.ts";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
-
-function searchInput(): HTMLElement {
-  return screen.getByLabelText(en["search.input.label"]);
-}
-
-async function startApp() {
-  const { fake } = renderApp();
-  await settle();
-  let sequence = 0;
-
-  return {
-    fake,
-    /** One list of the newest session. */
-    async emit(options: UpdateOptions) {
-      const index = fake.channels.length - 1;
-      sequence += 1;
-      await act(async () => {
-        fake.emitSearch(
-          index,
-          makeUpdate({ session_id: index + 1, sequence, ...options }),
-        );
-      });
-      await settle();
-    },
-    /** The arguments of every call of one command, in order. */
-    sent(command: string): Record<string, unknown>[] {
-      return fake.invocations
-        .filter((call) => call.command === command)
-        .map((call) => call.args ?? {});
-    },
-  };
-}
-
-function row(title: string): HTMLElement {
-  const found = screen
-    .getAllByRole("option")
-    .find((option) => option.textContent?.includes(title));
-  assert.ok(found, `no row ${title}`);
-  return found;
-}
 
 function selectedTitles(): string[] {
   return screen
     .queryAllByRole("option")
     .filter((option) => option.getAttribute("aria-selected") === "true")
     .map((option) => option.querySelector(".result-title")?.textContent ?? "");
-}
-
-function preview(): HTMLElement | null {
-  return screen.queryByRole("complementary");
 }
 
 function previewTitle(): string {
@@ -81,17 +41,8 @@ function previewText(): string {
   return preview()?.querySelector(".preview-body")?.textContent ?? "";
 }
 
-function button(name: string): HTMLElement {
-  return screen.getByRole("button", { name });
-}
-
 function pressed(name: string): string | null {
   return button(name).getAttribute("aria-pressed");
-}
-
-async function click(element: HTMLElement) {
-  fireEvent.click(element);
-  await settle();
 }
 
 function window_(snippet: string): TextContextWindow {
@@ -105,15 +56,6 @@ function window_(snippet: string): TextContextWindow {
   };
 }
 
-/** A snippet on one page, with a window that a request can be told by. */
-function onPage(hitIndex: number, page: number) {
-  return makeSnippet(hitIndex, [], {
-    start_utf8: page,
-    end_utf8: page + 100,
-    locator: { kind: "page", page },
-  });
-}
-
 describe("a row is a document (SPEC-0014 R136)", () => {
   afterEach(() => {
     resetApp();
@@ -121,7 +63,7 @@ describe("a row is a document (SPEC-0014 R136)", () => {
   });
 
   test("a_better_passage_keeps_selection_and_preview", async () => {
-    const app = await startApp();
+    const app = await startSearchApp();
     app.fake.setReply(COMMANDS.getPreviewInfo, { kind: "pdf", pages: 9 });
     app.fake.setReply(COMMANDS.getPreviewPage, PNG);
     // The context of the first passage answers late.
@@ -133,7 +75,7 @@ describe("a row is a document (SPEC-0014 R136)", () => {
       }),
     );
 
-    await submitQuery("needle");
+    await app.search("needle");
     await app.emit({
       hits: [makeHit("b", 5), makeHit("a", 1)],
       snippets: [onPage(1, 2)],
@@ -190,9 +132,9 @@ describe("a row is a document (SPEC-0014 R136)", () => {
   });
 
   test("a_better_passage_without_a_snippet_yet_is_asked_for_with_it", async () => {
-    const app = await startApp();
+    const app = await startSearchApp();
     app.fake.setReply(COMMANDS.getPreviewContext, window_("first passage"));
-    await submitQuery("needle");
+    await app.search("needle");
     await app.emit({ hits: [makeHit("a", 1)], snippets: [onPage(0, 2)] });
     await click(row("title-a"));
     assert.match(previewText(), /first passage/);
@@ -222,7 +164,7 @@ describe("a row is a document (SPEC-0014 R136)", () => {
   });
 
   test("a_new_passage_shows_its_own_page", async () => {
-    const app = await startApp();
+    const app = await startSearchApp();
     app.fake.setReply(COMMANDS.getPreviewInfo, { kind: "pdf", pages: 9 });
     app.fake.setReply(COMMANDS.getPreviewPage, PNG);
     const shownPage = () => app.sent(COMMANDS.getPreviewPage).at(-1)?.page;
@@ -232,7 +174,7 @@ describe("a row is a document (SPEC-0014 R136)", () => {
         snippets: [onPage(0, page)],
       });
     };
-    await submitQuery("needle");
+    await app.search("needle");
     await passage(1, 2);
     await click(row("title-a"));
     await click(button(en["preview.page.next"]));
@@ -248,15 +190,15 @@ describe("a row is a document (SPEC-0014 R136)", () => {
   });
 
   test("a_quick_list_without_the_document_keeps_its_preview", async () => {
-    const app = await startApp();
-    await submitQuery("needle");
+    const app = await startSearchApp();
+    await app.search("needle");
     await app.emit({
       is_final: true,
       hits: [makeHit("a", 1), makeHit("b", 1)],
     });
     await click(row("title-a"));
 
-    await submitQuery("needle more");
+    await app.search("needle more");
     await app.emit({ hits: [makeHit("b", 1)] });
     assert.deepEqual(selectedTitles(), [], "no row is marked");
     assert.equal(
@@ -275,14 +217,14 @@ describe("a row is a document (SPEC-0014 R136)", () => {
   });
 
   test("a_document_that_leaves_takes_its_preview_with_it", async () => {
-    const app = await startApp();
+    const app = await startSearchApp();
     const three = [makeHit("c", 1), makeHit("a", 1), makeHit("b", 1)];
 
     // A final list lacks it.
-    await submitQuery("needle");
+    await app.search("needle");
     await app.emit({ is_final: true, hits: three });
     await click(row("title-a"));
-    await submitQuery("needle more");
+    await app.search("needle more");
     await app.emit({ hits: three });
     button(en["preview.action.close"]).focus();
 
@@ -300,7 +242,7 @@ describe("a row is a document (SPEC-0014 R136)", () => {
 
     // The search ends without a final list.
     await click(row("title-b"));
-    await submitQuery("other");
+    await app.search("other");
     await app.emit({ hits: [makeHit("c", 1)] });
     assert.equal(previewTitle(), "title-b");
     await click(button(en["search.action.stop"]));
@@ -317,8 +259,8 @@ describe("a row is a document (SPEC-0014 R136)", () => {
   });
 
   test("a_selected_copy_moves_to_the_row_that_holds_it", async () => {
-    const app = await startApp();
-    await submitQuery("needle");
+    const app = await startSearchApp();
+    await app.search("needle");
     await app.emit({
       hits: [makeHit("copy", 4), makeHit("original", 3)],
       snippets: [onPage(0, 1)],

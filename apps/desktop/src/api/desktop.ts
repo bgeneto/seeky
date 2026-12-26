@@ -455,6 +455,7 @@ export interface DesktopApi
     id: string,
     marks: Mark[],
     maxBytes?: number,
+    passage?: string,
   ): Promise<PreviewHtml | null>;
   /**
    * Bounded structured Office/ODF preview (SPEC-0002-R68, ADR-0089): the
@@ -667,10 +668,10 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       );
       return reply ?? null;
     },
-    async getPreviewHtml(id, marks, maxBytes) {
+    async getPreviewHtml(id, marks, maxBytes, passage) {
       const reply = await transport.invoke<PreviewHtml | null>(
         COMMANDS.getPreviewHtml,
-        { id, marks, maxBytes: maxBytes ?? null },
+        { id, marks, maxBytes: maxBytes ?? null, passage: passage ?? null },
       );
       return reply ?? null;
     },

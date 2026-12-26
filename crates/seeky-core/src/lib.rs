@@ -15,6 +15,7 @@ mod normalize;
 mod notice;
 mod number;
 mod ocr;
+mod passage;
 mod preview;
 mod provider;
 mod provision;
@@ -74,6 +75,7 @@ pub use ocr::{
     OcrCapabilityIdentity, OcrFailure, OcrFileOutcome, OcrJobSummary, OcrPageOutcome,
     OcrUnavailableReason,
 };
+pub use passage::find_passage;
 pub use preview::{
     DEFAULT_PREVIEW_CONTEXT_MAX_BYTES, DEFAULT_PREVIEW_SOURCE_MAX_BYTES, MAX_PREVIEW_CONTEXT_BYTES,
     MAX_PREVIEW_SOURCE_BYTES, MIN_PREVIEW_CONTEXT_BYTES, MIN_PREVIEW_SOURCE_BYTES, NormalizedRect,

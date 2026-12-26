@@ -538,10 +538,11 @@ fn marks_are_never_logged() {
     let doc_id = &hits.first().expect("html hit").doc_id;
     let marks = [mark("secretmarkword111")];
     let preview = engine
-        .preview_html(doc_id, &marks, None)
+        .preview_html(doc_id, &marks, Some("SecretMarkWord111 and more."), None)
         .expect("preview_html")
         .expect("html preview");
     assert_eq!(preview.match_count, 1);
+    assert!(preview.has_passage);
     engine
         .preview_page_highlights(doc_id, 1, &marks)
         .expect("highlights");
@@ -684,7 +685,7 @@ fn search_snippet_and_preview_agree_on_every_form() {
         }
         for (number, doc_id) in doc_ids.iter().enumerate() {
             let preview = engine
-                .preview_html(doc_id, &update.marks, None)
+                .preview_html(doc_id, &update.marks, None, None)
                 .expect("preview_html")
                 .expect("an html preview");
             assert_eq!(
@@ -828,7 +829,7 @@ fn preview_markdown_and_html_never_log_paths_terms_or_content() {
     // Non-matching kind returns None cleanly.
     assert!(
         engine
-            .preview_html(md_id, &[mark("CONFIDENTIAL_TERM_333")], None)
+            .preview_html(md_id, &[mark("CONFIDENTIAL_TERM_333")], None, None)
             .expect("html on md")
             .is_none()
     );
@@ -843,12 +844,14 @@ fn preview_markdown_and_html_never_log_paths_terms_or_content() {
         .preview_html(
             html_id,
             &[mark("CONFIDENTIAL_TERM_333"), mark("orcamento")],
+            Some("ULTRA_SECRET_HTML_BODY_444 and Orçamento"),
             None,
         )
         .expect("preview_html")
         .expect("html preview Some");
     assert!(!html_preview.truncated);
     assert!(html_preview.has_first_hit);
+    assert!(html_preview.has_passage);
     assert_eq!(html_preview.match_count, 1);
     assert!(!html_preview.html.contains("<script"));
     assert!(html_preview.html.contains("id=\"seeky-first-hit\""));

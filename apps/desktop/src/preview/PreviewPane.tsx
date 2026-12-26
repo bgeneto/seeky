@@ -6,7 +6,14 @@
 // It renders the pure modules' view models and dispatches intents; it builds
 // no markup from the snippet or context (text is always rendered as text nodes),
 // derives no locator from offsets, and calls no IPC directly.
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  followPassage,
+  Requests,
+  usePassageScroll,
+  type LastRequests,
+  type Passage,
+} from "./reasons.ts";
 import type {
   HitSnippet,
   Mark,
@@ -25,6 +32,7 @@ import { partialReasonKey } from "../search/partial.ts";
 import { isOfficePreviewMode, previewMode } from "./adapters.ts";
 import { HtmlPreview, type FetchPreviewHtml } from "./HtmlPreview.tsx";
 import { placeLabel } from "./locator.ts";
+import { passagePlace } from "./passage.ts";
 import {
   MarkdownPreview,
   type FetchPreviewMarkdown,
@@ -60,6 +68,10 @@ export type PreviewPaneProps = {
   snippet: HitSnippet | null;
   /** The words to mark, from the update whose results are shown (R76). */
   marks?: readonly Mark[];
+  /** Whether that update is the last list of its search (R137). */
+  final?: boolean;
+  /** Whether a list can still bring the snippet of the row (R137). */
+  searching?: boolean;
   /** The surrounding document metadata/text fallback, when the shell offered it. */
   document: DocumentView | null;
   /** Backend-projected neighbor-passage context window (SPEC-0002-R63). */
@@ -90,6 +102,8 @@ export function PreviewPane({
   hit,
   snippet,
   marks = NO_MARKS,
+  final = true,
+  searching = false,
   document: documentView,
   textContext = null,
   previewInfo = null,
@@ -107,6 +121,11 @@ export function PreviewPane({
 }: PreviewPaneProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
+
+  // The page and the place of a passage stay while the row has it (R137).
+  const [held, setHeld] = useState<Passage | null>(null);
+  const passage = followPassage(held, hit, snippet, searching);
+  if (passage !== held) setHeld(passage);
 
   // The view, the zoom, and the details belong to the document, so a better
   // passage keeps them (R136).
@@ -134,7 +153,7 @@ export function PreviewPane({
     page: number;
   } | null>(null);
   // A new passage shows its own page, also when an earlier one comes back.
-  if (pageChoice?.key === docKey && pageChoice.chunkId !== hit.chunk_id) {
+  if (pageChoice?.key === docKey && pageChoice.chunkId !== passage.chunkId) {
     setPageChoice(null);
   }
   const [zoomChoice, setZoomChoice] = useState<{
@@ -143,6 +162,8 @@ export function PreviewPane({
   } | null>(null);
   const [visualFailedKey, setVisualFailedKey] = useState<string | null>(null);
 
+  // A document that is shown again is read again: its file may have changed.
+  const requests = useMemo<LastRequests>(() => new Map(), [docKey]);
   const pageCacheRef = useRef<PreviewPageCache | null>(null);
   if (pageCacheRef.current === null) {
     pageCacheRef.current = createPreviewPageCache(2);
@@ -207,7 +228,7 @@ export function PreviewPane({
   const currentPage = clampPage(
     pageChoice?.key === docKey
       ? pageChoice.page
-      : initialPreviewPage(hit, snippet),
+      : initialPreviewPage(passage, passage.snippet),
     pageCount > 0 ? pageCount : 1,
   );
   const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
@@ -225,11 +246,11 @@ export function PreviewPane({
   const officeHints =
     officeMode === null
       ? null
-      : officePreviewHints(officeMode, snippet?.locator ?? null);
+      : officePreviewHints(officeMode, passage.snippet?.locator ?? null);
 
   // R51: the locator the engine supplied always wins; the v1 page field is
   // only a fallback, and neither is derived from an offset.
-  const place = placeLabel(snippet?.locator ?? null, hit.page);
+  const place = placeLabel(passage.snippet?.locator ?? null, passage.page);
   const relevance = relevancePercent(hit.score);
   // The persisted projection is authoritative when the shell offered it;
   // otherwise the hit's additive flag carries the reason (ADR-0058 decision 9).
@@ -282,17 +303,17 @@ export function PreviewPane({
           </span>,
         );
       }
-      if (snippet !== null) {
-        nodes.push(
-          ...renderHighlightedSnippet(textContext.snippet, snippet.highlights),
-        );
-      } else {
-        nodes.push(
-          <span key="context-snippet" className="preview-context-snippet">
-            {textContext.snippet}
-          </span>,
-        );
-      }
+      nodes.push(
+        <span key="passage" className="preview-passage">
+          {snippet === null ? (
+            <span className="preview-context-snippet">
+              {textContext.snippet}
+            </span>
+          ) : (
+            renderHighlightedSnippet(textContext.snippet, snippet.highlights)
+          )}
+        </span>,
+      );
       if (textContext.after.length > 0) {
         nodes.push(
           <span key="context-after" className="preview-context-after">
@@ -351,8 +372,18 @@ export function PreviewPane({
     return documentView === null ? null : documentView.content.slice(0, 12000);
   };
 
+  // The Text view opens at the passage once its context is there.
+  const textRef = usePassageScroll<HTMLDivElement>(
+    textContext === null ? null : `${docKey}\0${passage.chunkId}`,
+    (body) =>
+      body.querySelector(".preview-passage") ??
+      // Another text than the context window: the passage is looked for.
+      passagePlace(body, passage.text, ".snippet-marker, .sr-only") ??
+      body.querySelector("mark"),
+  );
+
   return (
-    <>
+    <Requests.Provider value={requests}>
       <div className="preview-head">
         <div>
           <div className="preview-kicker">{t("preview.kicker")}</div>
@@ -498,10 +529,15 @@ export function PreviewPane({
         </div>
       )}
 
-      {activeMode === "visual" &&
-      pageAvailable &&
-      pageKind !== null &&
-      fetchPreviewPage !== undefined ? (
+      {activeMode === "visual" && !passage.known ? (
+        // It opens at its passage, so it waits for it.
+        <div className="preview-page-loading" role="status">
+          {t("preview.source.loading")}
+        </div>
+      ) : activeMode === "visual" &&
+        pageAvailable &&
+        pageKind !== null &&
+        fetchPreviewPage !== undefined ? (
         <PreviewPage
           docId={hit.doc_id}
           title={hit.title}
@@ -517,7 +553,7 @@ export function PreviewPane({
           onPageChange={(nextPage) =>
             setPageChoice({
               key: docKey,
-              chunkId: hit.chunk_id,
+              chunkId: passage.chunkId,
               page: nextPage,
             })
           }
@@ -533,6 +569,8 @@ export function PreviewPane({
           docId={hit.doc_id}
           fetchMarkdown={fetchPreviewMarkdown}
           marks={marks}
+          passageId={passage.chunkId}
+          passageText={passage.text}
           onSwitchToText={handleSwitchToText}
           onFailed={handleVisualFailed}
         />
@@ -544,6 +582,9 @@ export function PreviewPane({
           title={hit.title}
           fetchHtml={fetchPreviewHtml}
           marks={marks}
+          passageId={passage.chunkId}
+          passageText={passage.text}
+          final={final}
           onSwitchToText={handleSwitchToText}
           onOpenFile={onOpen}
           onFailed={handleVisualFailed}
@@ -562,11 +603,15 @@ export function PreviewPane({
           slideHint={officeHints.slideHint}
           fetchOffice={fetchPreviewOffice}
           marks={marks}
+          passageId={passage.chunkId}
+          passageText={passage.text}
           onSwitchToText={handleSwitchToText}
           onFailed={handleVisualFailed}
         />
       ) : (
-        <div className="preview-body">{body()}</div>
+        <div className="preview-body" ref={textRef}>
+          {body()}
+        </div>
       )}
 
       <div className="preview-foot">
@@ -580,6 +625,6 @@ export function PreviewPane({
           </button>
         </div>
       </div>
-    </>
+    </Requests.Provider>
   );
 }

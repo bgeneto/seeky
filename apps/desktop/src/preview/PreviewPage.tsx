@@ -2,7 +2,6 @@
 // (SPEC-0014-R115..R119). Renders PNG bytes fetched via the injected typed API
 // as a `data:image/png` URL with an optional `<svg>` highlight overlay slot;
 // builds no HTML and holds no layout/width math of its own.
-import { useEffect, useState } from "react";
 import type { Mark, PreviewPageHighlights } from "../api/types.ts";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
@@ -14,6 +13,7 @@ import {
   type PreviewPageCache,
   type PreviewZoom,
 } from "./pages.ts";
+import { useAnswer } from "./reasons.ts";
 
 export type PreviewHighlightRect = {
   x: number;
@@ -75,94 +75,35 @@ export function PreviewPage({
   const { i18n } = useI18n();
   const { t } = i18n;
   const key = pageCacheKey(docId, page, widthPx);
-  const highlightKey = `${docId}\0${page}\0${marksKey(marks)}`;
-  const [state, setState] = useState<{
-    key: string;
-    url: string | null;
-    error: boolean;
-  }>(() => {
-    const cached = cache.get(key);
-    return { key, url: cached, error: false };
-  });
-  const [fetchedHighlights, setFetchedHighlights] = useState<{
-    key: string;
-    rects: PreviewHighlightRect[];
-  }>({ key: "", rects: [] });
+  const cached = cache.get(key);
+  // An image that the cache holds is not asked for again.
+  const image = useAnswer(
+    "page",
+    cached === null ? key : null,
+    async () => {
+      const bytes = await fetchPage(docId, page, widthPx);
+      return bytes.length === 0 ? null : cache.put(key, bytes);
+    },
+    onPageFailed,
+  );
+  const highlighted =
+    highlightRects === undefined &&
+    kind === "pdf" &&
+    fetchHighlights !== undefined &&
+    marks.length > 0;
+  const highlights = useAnswer(
+    "highlights",
+    highlighted ? `${docId}\0${page}\0${marksKey(marks)}` : null,
+    async () => (await fetchHighlights?.(docId, page, [...marks])) ?? null,
+  );
 
-  useEffect(() => {
-    const cached = cache.get(key);
-    if (cached !== null) {
-      setState({ key, url: cached, error: false });
-      return;
-    }
-
-    let cancelled = false;
-    setState((current) => ({
-      key,
-      url: current.key === key ? current.url : null,
-      error: false,
-    }));
-
-    fetchPage(docId, page, widthPx)
-      .then((bytes) => {
-        if (cancelled) return;
-        if (bytes.length === 0) {
-          setState({ key, url: null, error: true });
-          onPageFailed?.();
-          return;
-        }
-        const url = cache.put(key, bytes);
-        setState({ key, url, error: false });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setState({ key, url: null, error: true });
-        onPageFailed?.();
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [cache, docId, fetchPage, key, onPageFailed, page, widthPx]);
-
-  useEffect(() => {
-    if (
-      highlightRects !== undefined ||
-      kind !== "pdf" ||
-      fetchHighlights === undefined ||
-      marks.length === 0
-    ) {
-      return;
-    }
-
-    let cancelled = false;
-    fetchHighlights(docId, page, [...marks])
-      .then((reply) => {
-        if (cancelled) return;
-        const rects = reply !== null && reply.has_text_layer ? reply.rects : [];
-        setFetchedHighlights({ key: highlightKey, rects });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setFetchedHighlights({ key: highlightKey, rects: [] });
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [docId, fetchHighlights, highlightRects, marks, kind, page, highlightKey]);
-
-  const activeUrl = state.key === key ? state.url : cache.get(key);
-  const failed = state.key === key && state.error;
+  const activeUrl = cached ?? image?.value ?? null;
+  const failed = cached === null && image !== null && image.value === null;
   const loading = activeUrl === null && !failed;
   const total = pageCount > 0 ? pageCount : 1;
   const activeHighlightRects: readonly PreviewHighlightRect[] =
     highlightRects ??
-    (kind === "pdf" &&
-    marks.length > 0 &&
-    fetchedHighlights.key === highlightKey
-      ? fetchedHighlights.rects
-      : []);
+    (highlights?.value?.has_text_layer ? highlights.value.rects : []);
 
   return (
     <div className="preview-page-viewer">

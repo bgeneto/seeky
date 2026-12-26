@@ -24,8 +24,8 @@
 - **Wave 3** is on `plan/2026-12-25-search-ranking-3`, which starts at the branch of Wave 2. All its steps are done:
   the words of a query are read once, with their forms, and the full text, the names, the snippet, the coverage, the
   marks, and the previews read them. Next are its gates and its pull request.
-- **Wave 5** is on `plan/2026-12-25-search-ranking-5`, which starts at the branch of Wave 3 (D33). Next in it: S5.3
-  and S5.4.
+- **Wave 5** is on `plan/2026-12-25-search-ranking-5`, which starts at the branch of Wave 3 (D33). Next in it: S5.14
+  and S5.6.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -411,9 +411,9 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 - [x] S5.1 The records of this wave, reviewed
 - [x] S5.2 A row is a document: selection and open preview stay when its best passage changes,
   and the preview fetches the new passage
-- [ ] S5.3 A preview scrolls when it opens and when its passage changes, not by itself, and the
+- [x] S5.3 A preview scrolls when it opens and when its passage changes, not by itself, and the
   PDF preview asks for a page once
-- [ ] S5.4 Markdown, HTML, and Office open at the passage that matched
+- [x] S5.4 Markdown, HTML, and Office open at the passage that matched
 - [ ] S5.5 Each row says why it is there: which words it has, in the text, name, or folder, or
   "by meaning" (needs S4.2 to S4.5). A row found by its name shows its best passage for the query,
   or says that its text has none of the words. When no file has any of the words, the list says so
@@ -1302,3 +1302,7 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S5.7 to S5.13 are done. One reading of the filter form serves the chips, the
   search, and the question whether a list is old. Enter keeps a finished list only once: a list that every Enter kept
   would never show a file that was indexed in the meantime (R145).
+- 2026-12-26 — llm:claude-opus-5-6 — S5.3 and S5.4 are done. Reasons to scroll or to ask again are values, not new
+  objects. The engine and the screen find the passage by the same rules and pass one file of examples, in
+  `tests/fixtures/`. The sanitizer of web pages now ends the head at `<body>`, and no `<` of a style sheet can start a
+  tag.

@@ -63,7 +63,7 @@ export function stepPage(
 
 /** Picks the initial 1-based page when opening a preview hit. */
 export function initialPreviewPage(
-  hit: SearchHit,
+  hit: Pick<SearchHit, "page">,
   snippet: HitSnippet | null,
 ): number {
   const locatorPage =

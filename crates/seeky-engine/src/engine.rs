@@ -6926,12 +6926,13 @@ impl Engine {
     }
 
     /// Read, sanitize, and highlight one bounded HTML document for locked-down
-    /// iframe preview without logging paths, terms, or content
-    /// (SPEC-0002-R67, ADR-0088).
+    /// iframe preview without logging paths, terms, passage, or content
+    /// (SPEC-0002-R67 and R81, ADR-0088).
     pub fn preview_html(
         &self,
         id: &DocId,
         marks: &[Mark],
+        passage: Option<&str>,
         max_bytes: Option<usize>,
     ) -> Result<Option<seeky_core::PreviewHtml>> {
         let started = Instant::now();
@@ -6943,7 +6944,8 @@ impl Engine {
         }
         let marks = &marks[..marks.len().min(MAX_MARKS)];
         let mark_count = marks.len();
-        let html = seeky_extract::preview::html::read_html_preview(&path, marks, max_bytes);
+        let html =
+            seeky_extract::preview::html::read_html_preview(&path, marks, passage, max_bytes);
         tracing::debug!(
             target: "seeky::preview",
             available = html.is_some(),
@@ -6952,6 +6954,7 @@ impl Engine {
             mark_count,
             match_count = html.as_ref().map_or(0, |h| h.match_count),
             has_first_hit = html.as_ref().is_some_and(|h| h.has_first_hit),
+            has_passage = html.as_ref().is_some_and(|h| h.has_passage),
             elapsed_ms = started.elapsed().as_millis() as u64,
             "preview html resolved"
         );

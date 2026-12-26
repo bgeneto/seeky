@@ -1,0 +1,112 @@
+[
+  {
+    "name": "a passage at the start",
+    "blocks": ["Contract terms for 2026 apply.", "Other text."],
+    "passage": "Contract terms for 2026",
+    "found": "Contract terms"
+  },
+  {
+    "name": "a passage at the end",
+    "blocks": ["Other text.", "Payment is due in thirty days."],
+    "passage": "due in thirty days.",
+    "found": "due in thirty days."
+  },
+  {
+    "name": "case and accents do not count",
+    "blocks": ["O ORÇAMENTO Anual foi aprovado."],
+    "passage": "orcamento anual",
+    "found": "ORÇAMENTO Anual"
+  },
+  {
+    "name": "accents of the passage do not count either",
+    "blocks": ["O orcamento anual foi aprovado."],
+    "passage": "Orçamento Anual",
+    "found": "orcamento anual"
+  },
+  {
+    "name": "a decomposed accent is the composed one",
+    "blocks": ["A reunia\u0303o geral."],
+    "passage": "reunião geral",
+    "found": "reunia\u0303o geral"
+  },
+  {
+    "name": "a sharp s is written as two letters",
+    "blocks": ["Die Straße ist lang."],
+    "passage": "STRASSE IST",
+    "found": "Straße ist"
+  },
+  {
+    "name": "a fold that changes the length does not move the place",
+    "blocks": ["Straße, Straße, Straße. Das Ziel liegt hier."],
+    "passage": "das ziel",
+    "found": "Das Ziel"
+  },
+  {
+    "name": "letters of several bytes do not move the place",
+    "blocks": ["Ωμέγα 漢字 😀 and then the target word."],
+    "passage": "the target word",
+    "found": "the target word"
+  },
+  {
+    "name": "every run of white space is one space",
+    "blocks": ["First \t  line\n\n   and the second."],
+    "passage": "  line and\nthe ",
+    "found": "line"
+  },
+  {
+    "name": "the end of a block is white space",
+    "blocks": ["The last words here", "start the next block."],
+    "passage": "words here start the next",
+    "found": "words here"
+  },
+  {
+    "name": "two blocks are not one word",
+    "blocks": ["Total", "price"],
+    "passage": "totalprice",
+    "found": null
+  },
+  {
+    "name": "the first place wins",
+    "blocks": ["Orçamento anual revisado.", "orcamento anual revisado."],
+    "passage": "orcamento anual revisado",
+    "found": "Orçamento anual"
+  },
+  {
+    "name": "only the first 200 characters count",
+    "blocks": [
+      "Intro. abcdefghi bbcdefghi cbcdefghi dbcdefghi ebcdefghi fbcdefghi gbcdefghi hbcdefghi ibcdefghi jbcdefghi kbcdefghi lbcdefghi mbcdefghi nbcdefghi obcdefghi pbcdefghi qbcdefghi rbcdefghi sbcdefghi tbcdefghi tail of the file."
+    ],
+    "passage": "abcdefghi bbcdefghi cbcdefghi dbcdefghi ebcdefghi fbcdefghi gbcdefghi hbcdefghi ibcdefghi jbcdefghi kbcdefghi lbcdefghi mbcdefghi nbcdefghi obcdefghi pbcdefghi qbcdefghi rbcdefghi sbcdefghi tbcdefghi other words that the file does not have",
+    "found": "abcdefghi bbcdefghi"
+  },
+  {
+    "name": "a passage that is not there",
+    "blocks": ["Contract terms apply."],
+    "passage": "invoice number",
+    "found": null
+  },
+  {
+    "name": "a passage of which only the start is there",
+    "blocks": ["Contract terms apply."],
+    "passage": "Contract terms expire",
+    "found": null
+  },
+  {
+    "name": "an empty passage has no place",
+    "blocks": ["Contract terms apply."],
+    "passage": " \n ",
+    "found": null
+  },
+  {
+    "name": "signs of Markdown are compared as they are",
+    "blocks": ["Use **stars** and _lines_ literally."],
+    "passage": "**stars** and _lines_",
+    "found": "**stars**"
+  },
+  {
+    "name": "signs that the text does not have are not left out",
+    "blocks": ["Use stars and lines."],
+    "passage": "**stars** and",
+    "found": null
+  }
+]

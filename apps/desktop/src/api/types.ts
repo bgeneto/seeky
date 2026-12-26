@@ -880,6 +880,8 @@ export type PreviewHtml = {
   bytes_read: number;
   match_count: number;
   has_first_hit: boolean;
+  /** `id="seeky-passage"` marks where the passage begins (SPEC-0002-R81). */
+  has_passage: boolean;
   external_resources_blocked: boolean;
 };
 

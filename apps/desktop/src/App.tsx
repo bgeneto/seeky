@@ -1139,6 +1139,8 @@ function App({ api }: { api: DesktopApi }) {
                 hit={preview.hit}
                 snippet={preview.snippet}
                 marks={search.view?.marks}
+                final={search.view?.is_final === true}
+                searching={searching}
                 document={selected}
                 textContext={previewContext}
                 previewInfo={previewInfo}
