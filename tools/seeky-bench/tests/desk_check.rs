@@ -100,7 +100,7 @@ impl Desk {
         };
         let engine = Engine::open_without_model(config, Arc::new(NoopEvents)).unwrap();
         engine.index_path(&self.path("vruxal")).unwrap();
-        engine.shutdown().unwrap();
+        engine.shutdown_and_wait().unwrap();
     }
 
     /// Index the same files into `data` in another order: those of the folder

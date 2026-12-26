@@ -1197,3 +1197,8 @@ for new indexing; a tie keeps what exists.
   just before a commit deleted the files that it replaced. It reads the list again now; when the list has not changed,
   the file is really gone. The same measurement then ended 3 of 3 times. Before S2.7 such a
   search failed as a whole.
+- 2026-12-26 — llm:claude-opus-5-6 — The next full test run passed on Linux and failed on Windows with the same message
+  in another test of `seeky-bench`. The machine needed 6.5 s to index 8 documents, and the exit of the application gives
+  up after 2 s and keeps the lock on purpose (ADR-0099). The measuring tool opens or deletes the folder next, so it
+  waits for the end of the store now (`shutdown_and_wait`, at most five minutes, then an error). The exit of the
+  application is as before.

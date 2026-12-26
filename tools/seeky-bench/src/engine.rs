@@ -294,7 +294,7 @@ impl EngineAdapter {
             Ok(ranking) => Ok(Self { engine, ranking }),
             Err(failure) => {
                 // The files of the copy have to be closed before it is deleted.
-                let _ = engine.shutdown();
+                let _ = engine.shutdown_and_wait();
                 Err(failure)
             }
         }
@@ -554,10 +554,11 @@ impl EngineAdapter {
         match_roots(&indexed, corpus)
     }
 
-    /// Shut the engine down.
+    /// Shut the engine down, and wait until the folder is free: the next command
+    /// opens it, or this one deletes it.
     pub fn shutdown(self) -> Result<()> {
         self.engine
-            .shutdown()
+            .shutdown_and_wait()
             .map_err(|error| Failure::engine(error.to_string()))
     }
 }

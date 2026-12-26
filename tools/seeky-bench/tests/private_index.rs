@@ -64,7 +64,7 @@ fn indexed(work: &Path) -> Engine {
 
 /// The data folder of a closed index.
 fn index(work: &Path) -> PathBuf {
-    indexed(work).shutdown().unwrap();
+    indexed(work).shutdown_and_wait().unwrap();
     work.join("data")
 }
 

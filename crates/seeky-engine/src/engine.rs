@@ -7031,15 +7031,31 @@ impl Engine {
     }
 
     pub fn shutdown(self) -> Result<()> {
-        self.shutdown_with_budget(Duration::from_millis(
+        let _ = self.shutdown_with_budget(Duration::from_millis(
             SchedulerConfig::default().shutdown_budget_ms,
         ));
         Ok(())
     }
 
+    /// [`Engine::shutdown`] for `seeky-bench`, which opens or deletes the folder
+    /// next: it waits for the end of the store also on a slow disk.
+    ///
+    /// # Errors
+    ///
+    /// `Io` with `TimedOut` when the store is still in use after five minutes.
+    #[doc(hidden)]
+    pub fn shutdown_and_wait(self) -> Result<()> {
+        if self.shutdown_with_budget(Duration::from_secs(300)) {
+            return Ok(());
+        }
+        Err(EngineError::Io(std::io::Error::from(
+            std::io::ErrorKind::TimedOut,
+        )))
+    }
+
     /// Every step shares one deadline, and none keeps the next from running
-    /// (SPEC-0007-R67).
-    fn shutdown_with_budget(&self, budget: Duration) {
+    /// (SPEC-0007-R67). Returns whether the folder is free again.
+    fn shutdown_with_budget(&self, budget: Duration) -> bool {
         // SPEC-0002-R48: cancel every session, deliver no update afterwards,
         // and wait for the session workers within the scheduler's shutdown
         // budget. A worker still inside a model call at the deadline is
@@ -7097,10 +7113,12 @@ impl Engine {
         steps.done("store_checks");
         // Last, after watcher, scheduler, and store: the instance lock.
         let lock = close_store(self.inner.store.clone(), deadline, taken(&self.lock));
+        let free = lock.is_none();
         if let Some(lock) = lock {
             std::mem::forget(lock);
         }
         steps.done("store");
+        free
     }
 }
 

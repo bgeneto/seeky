@@ -100,7 +100,7 @@ fn index(work: &Path, files: &[(&str, &str)]) -> PathBuf {
     let engine = Engine::open_without_model(config, Arc::new(NoopEvents)).unwrap();
     engine.add_root(&work.join("corpus")).unwrap();
     engine.index_path(&work.join("corpus")).unwrap();
-    engine.shutdown().unwrap();
+    engine.shutdown_and_wait().unwrap();
     work.join("data")
 }
 
