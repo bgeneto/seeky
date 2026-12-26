@@ -8,6 +8,7 @@
 //! replay is harmless by construction (§5.2 "Idempotency without a transactional
 //! claim").
 
+use super::removal::remove_files;
 use super::{
     ChangeKind, Clock, Control, EventBus, FileChangeEvent, IndexMetrics, IndexerError, JobKey,
     LaneExecutor,
@@ -31,12 +32,6 @@ use std::time::{Duration, Instant};
 const ALL_LANES: [Lane; 3] = [Lane::Fast, Lane::Semantic, Lane::Visual];
 /// Changes that wait for the ingest thread before a watcher has to wait.
 const INTAKE_CAPACITY: usize = 1024;
-
-/// Files removed in the first transaction of many. A commit has a fixed cost, so
-/// the next transactions take more files while they stay short.
-pub(crate) const REMOVE_BATCH: usize = 32;
-/// About how long a lane's own commit may wait behind one of them.
-const REMOVE_BATCH_TIME: Duration = Duration::from_millis(50);
 
 /// How long a speed test waits for in-flight indexing windows to yield before
 /// it runs anyway and records that it was contended (SPEC-0012-R60).
@@ -171,6 +166,10 @@ struct TrackerState {
     /// resolve with zero outstanding jobs.
     walk_finished: bool,
 }
+
+/// The scopes that callers wait for. Whatever finishes a job or takes it away
+/// tells them (SPEC-0007-R41).
+pub(crate) type Scopes = Arc<Mutex<Vec<Arc<ScopeTracker>>>>;
 
 /// One reindex scope's progress.
 pub(crate) struct ScopeTracker {
@@ -312,7 +311,7 @@ impl ScopeTracker {
         })
     }
 
-    fn drop_keys(&self, drop: impl Fn(&JobKey) -> bool) -> Vec<JobKey> {
+    pub(super) fn drop_keys(&self, drop: impl Fn(&JobKey) -> bool) -> Vec<JobKey> {
         let Ok(mut state) = self.state.lock() else {
             return Vec::new();
         };
@@ -396,7 +395,6 @@ struct Inner {
     /// Store events for the disk-pressure thread; `None` ends it.
     disk: std::sync::mpsc::Sender<Option<seeky_core::StorageEvent>>,
     disk_rx: Mutex<Option<Receiver<Option<seeky_core::StorageEvent>>>>,
-    trackers: Mutex<Vec<Arc<ScopeTracker>>>,
     /// In-flight jobs and their lanes, so the status reports each lane's own
     /// count (SPEC-0007-R14).
     in_flight: Mutex<std::collections::HashMap<JobId, Lane>>,
@@ -516,7 +514,6 @@ impl Scheduler {
             intake_rx: Mutex::new(Some(receiver)),
             disk,
             disk_rx: Mutex::new(Some(disk_rx)),
-            trackers: Mutex::new(Vec::new()),
             in_flight: Mutex::new(std::collections::HashMap::new()),
             rates: Mutex::new(Default::default()),
             drained: Mutex::new([false; 3]),
@@ -942,7 +939,7 @@ impl Scheduler {
     /// semantic batch stops at its next window and its job keeps `pending`
     /// state (R12), while unrelated jobs keep running.
     pub fn cancel(&self, scope: &ReindexScope) {
-        if let Ok(trackers) = self.inner.trackers.lock() {
+        if let Ok(trackers) = self.inner.control.scopes.lock() {
             for tracker in trackers.iter() {
                 if scope_covers(scope, &tracker.scope) {
                     tracker.cancel();
@@ -969,7 +966,7 @@ impl Scheduler {
         self.inner.control.wake();
         // Register before walking so a lane that finishes a job immediately
         // still finds the scope (the tracker's keys are added per batch).
-        if let Ok(mut trackers) = self.inner.trackers.lock() {
+        if let Ok(mut trackers) = self.inner.control.scopes.lock() {
             // A cancelled scope is superseded by this one; its rows stay
             // pending and this scope's keys drive the new tracking
             // (SPEC-0007-R12).
@@ -1211,22 +1208,23 @@ impl Scheduler {
         Ok(enqueued)
     }
 
-    /// Take files of one root out of the index, each with its waiting jobs, while
-    /// `wanted` holds. Returns how many left.
+    /// Take files that a rule leaves out of the index, while `wanted` holds.
+    /// Returns how many left.
     pub(crate) fn remove_files(
         &self,
-        root_id: &str,
+        root: &seeky_core::Root,
         rel_paths: &[String],
         wanted: impl Fn() -> bool,
-    ) -> Result<usize, seeky_store::StoreError> {
-        remove_files(&self.inner, root_id, rel_paths, wanted)
+    ) -> Result<usize, IndexerError> {
+        let inner = &self.inner;
+        remove_files(&inner.store, &inner.control, root, rel_paths, &[], wanted)
     }
 
     /// Settle any `ScopeTracker` keys belonging to a removed root so callers
     /// blocked on [`JobHandle::wait`] unblock cleanly.
     pub(crate) fn on_root_removed(&self, root_id: &str) {
         let mut dropped = Vec::new();
-        if let Ok(mut trackers) = self.inner.trackers.lock() {
+        if let Ok(mut trackers) = self.inner.control.scopes.lock() {
             for tracker in trackers.iter() {
                 dropped.extend(tracker.drop_root(root_id));
             }
@@ -1859,7 +1857,7 @@ fn remove_path(
             rel_path: rel_path.as_str().to_string(),
         })?
         .wait()?;
-    if let Ok(trackers) = inner.trackers.lock() {
+    if let Ok(trackers) = inner.control.scopes.lock() {
         let mut dropped = Vec::new();
         for tracker in trackers.iter() {
             if !files.is_empty() {
@@ -1874,55 +1872,7 @@ fn remove_path(
     Ok(())
 }
 
-/// [`remove_path`] for many files of one root, in small transactions, while
-/// `wanted` holds. Returns how many left.
-fn remove_files(
-    inner: &Inner,
-    root_id: &str,
-    rel_paths: &[String],
-    wanted: impl Fn() -> bool,
-) -> Result<usize, seeky_store::StoreError> {
-    let mut removed = 0;
-    let mut batch = REMOVE_BATCH;
-    let mut result = Ok(());
-    while removed < rel_paths.len() && wanted() {
-        let end = rel_paths.len().min(removed + batch);
-        let started = Instant::now();
-        result = inner
-            .store
-            .writer()
-            .submit(WriteCommand::RemovePaths {
-                root_id: root_id.to_string(),
-                rel_paths: rel_paths[removed..end].to_vec(),
-            })
-            .and_then(seeky_store::Pending::wait)
-            .map(drop);
-        if result.is_err() {
-            break;
-        }
-        removed = end;
-        let took = started.elapsed();
-        if took < REMOVE_BATCH_TIME / 2 {
-            batch *= 2;
-        } else if took > REMOVE_BATCH_TIME {
-            batch = (batch / 2).max(1);
-        }
-    }
-    // Their jobs are gone, so nobody may wait for them. The keys are not
-    // cancelled: a path can be wanted again at any time.
-    let gone: HashSet<&str> = rel_paths[..removed].iter().map(String::as_str).collect();
-    if !gone.is_empty()
-        && let Ok(trackers) = inner.trackers.lock()
-    {
-        for tracker in trackers.iter() {
-            let _ = tracker
-                .drop_keys(|key| key.root_id == root_id && gone.contains(key.rel_path.as_str()));
-        }
-    }
-    result.map(|()| removed)
-}
-
-fn absolute_path(root: &str, rel_path: &str) -> PathBuf {
+pub(super) fn absolute_path(root: &str, rel_path: &str) -> PathBuf {
     let mut path = PathBuf::from(root);
     for component in rel_path.split('/') {
         if !component.is_empty() {
@@ -1961,7 +1911,14 @@ fn walk_root(
         .map(|file| file.rel_path.clone())
         .collect();
     drop(stored);
-    tracker.removed(remove_files(inner, &root.id, &missing, goes_on)?);
+    tracker.removed(remove_files(
+        &inner.store,
+        &inner.control,
+        root,
+        &missing,
+        &walk.files,
+        goes_on,
+    )?);
     for files in walk.files.chunks(128) {
         if !goes_on() {
             return Ok(());
@@ -2089,7 +2046,7 @@ fn finalize_settled_jobs(
         .events
         .emit(IndexerEvent::JobFinished { lane, outcome, ocr });
     inner.control.uncancel(&key);
-    if let Ok(trackers) = inner.trackers.lock() {
+    if let Ok(trackers) = inner.control.scopes.lock() {
         for tracker in trackers.iter() {
             tracker.on_job(&key, &outcome);
         }
@@ -2102,7 +2059,7 @@ fn finalize_settled_jobs(
             ocr: None,
         });
         inner.control.uncancel(&comp_key);
-        if let Ok(trackers) = inner.trackers.lock() {
+        if let Ok(trackers) = inner.control.scopes.lock() {
             for tracker in trackers.iter() {
                 tracker.on_job(&comp_key, comp_outcome);
             }
@@ -2237,7 +2194,7 @@ fn flush_commit(inner: &Arc<Inner>, lane: Lane, slot: &mut Option<InFlightCommit
                 };
                 let key = JobKey::of(&commit.job);
                 inner.control.uncancel(&key);
-                if let Ok(trackers) = inner.trackers.lock() {
+                if let Ok(trackers) = inner.control.scopes.lock() {
                     for tracker in trackers.iter() {
                         tracker.on_job(&key, &stale_outcome);
                     }
@@ -2245,7 +2202,7 @@ fn flush_commit(inner: &Arc<Inner>, lane: Lane, slot: &mut Option<InFlightCommit
                 for (comp, _) in &commit.companions {
                     let comp_key = JobKey::of(comp);
                     inner.control.uncancel(&comp_key);
-                    if let Ok(trackers) = inner.trackers.lock() {
+                    if let Ok(trackers) = inner.control.scopes.lock() {
                         for tracker in trackers.iter() {
                             tracker.on_job(&comp_key, &stale_outcome);
                         }
@@ -5342,7 +5299,8 @@ mod tests {
         tracker.finish_walk();
         scheduler
             .inner
-            .trackers
+            .control
+            .scopes
             .lock()
             .unwrap()
             .push(tracker.clone());
@@ -5636,7 +5594,8 @@ mod tests {
         tracker.finish_walk();
         scheduler
             .inner
-            .trackers
+            .control
+            .scopes
             .lock()
             .unwrap()
             .push(tracker.clone());

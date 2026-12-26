@@ -12,6 +12,7 @@
 //! `docs/benchmarks/results/2026-11-29-reconcile/`.
 
 use super::governor::Governor;
+use super::removal::remove_files;
 use super::{Clock, EventBus, FileKey, IndexerError, Pages};
 use crate::exclusions::RootExclusions;
 use seeky_core::{
@@ -100,7 +101,7 @@ pub(super) struct ObservedFile {
     pub(super) path: String,
     pub(super) rel_path: String,
     signature: FileSignature,
-    file_key: Option<FileKey>,
+    pub(super) file_key: Option<FileKey>,
 }
 
 /// What one root's walk produced.
@@ -658,8 +659,11 @@ impl ReconcileCoordinator {
                 &mut batches,
                 &mut report,
             );
-            if applied.is_err() {
-                report.failed = Some(JobErrorKind::Store);
+            if let Err(error) = &applied {
+                report.failed = Some(match error {
+                    IndexerError::Io(_) => JobErrorKind::Io,
+                    _ => JobErrorKind::Store,
+                });
                 report.degraded = true;
             }
             if cancel.load(Ordering::SeqCst) {
@@ -869,11 +873,22 @@ impl ReconcileCoordinator {
         let (paired, still_created, after_rename) =
             self.apply_renames(&missing, created, report)?;
         created = still_created;
-        let removed = missing
-            .iter()
+        let missing: Vec<String> = missing
+            .into_iter()
             .filter(|file| !paired.contains(&file.file_id))
-            .copied()
-            .collect::<Vec<_>>();
+            .map(|file| file.rel_path.clone())
+            .collect();
+        // Before the new jobs: a folder can have taken the name of a file, and
+        // the removal of a path reaches what is below it.
+        let removed = remove_files(
+            &self.store,
+            self.governor.control(),
+            root,
+            &missing,
+            &walk.files,
+            || !cancel.load(Ordering::SeqCst),
+        )?;
+        report.removed += u64::try_from(removed).unwrap_or(u64::MAX);
         report.created += u64::try_from(created.len()).unwrap_or(u64::MAX);
         report.modified += u64::try_from(modified.len()).unwrap_or(u64::MAX);
 
@@ -907,33 +922,6 @@ impl ReconcileCoordinator {
                 return Ok(());
             }
             std::thread::yield_now();
-        }
-
-        for file in removed {
-            if cancel.load(Ordering::SeqCst) {
-                report.cancelled = true;
-                return Ok(());
-            }
-            for job in self
-                .store
-                .read()?
-                .job_ids_for_path(&root.id, &file.rel_path)?
-            {
-                self.store
-                    .writer()
-                    .submit(WriteCommand::FinishJob {
-                        id: job,
-                        outcome: seeky_core::JobOutcome::Skipped {
-                            reason: JobErrorKind::Vanished,
-                        },
-                    })?
-                    .wait()?;
-            }
-            self.store
-                .writer()
-                .submit(WriteCommand::DeleteFile(file.file_id))?
-                .wait()?;
-            report.removed += 1;
         }
         Ok(())
     }

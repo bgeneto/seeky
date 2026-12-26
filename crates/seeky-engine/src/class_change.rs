@@ -15,10 +15,10 @@
 use crate::exclusions::{
     ChangeError, ExclusionChange, RefusedExclusion, SWEEP_KEY, SavedExclusions,
 };
-use crate::indexing::FileClass;
 #[cfg(test)]
-use crate::indexing::scheduler::REMOVE_BATCH;
+use crate::indexing::removal::REMOVE_BATCH;
 use crate::indexing::scheduler::Scheduler;
+use crate::indexing::{FileClass, IndexerError};
 use seeky_core::Root;
 use seeky_store::{Store, WriteCommand};
 use std::collections::HashSet;
@@ -299,10 +299,7 @@ impl Shared {
         }
     }
 
-    fn remove_excluded(
-        &self,
-        walk: &mut HashSet<String>,
-    ) -> Result<usize, seeky_store::StoreError> {
+    fn remove_excluded(&self, walk: &mut HashSet<String>) -> Result<usize, IndexerError> {
         let live = self.scheduler.live_exclusions();
         let mut removed = 0;
         loop {
@@ -334,7 +331,7 @@ impl Shared {
                 );
                 removed += self
                     .scheduler
-                    .remove_files(&root.id, &paths, || is_current() && !self.stopping())?;
+                    .remove_files(root, &paths, || is_current() && !self.stopping())?;
             }
             if self.stopping() {
                 return Ok(removed);
@@ -367,7 +364,7 @@ impl Shared {
 
     /// Queue the class's files already under the roots at background priority
     /// (SPEC-0007 band 4). Other classes are left alone.
-    fn enqueue(&self, class: FileClass) -> Result<usize, seeky_store::StoreError> {
+    fn enqueue(&self, class: FileClass) -> Result<usize, IndexerError> {
         let mut queued = 0;
         for root in self.store.read()?.list_roots()? {
             if self.superseded(class, true) {
@@ -435,7 +432,7 @@ impl Shared {
     /// Remove every entry and every waiting job of the class. The store's own
     /// rows name them, so an unreadable folder or an offline root hides
     /// nothing and the disk is not walked.
-    fn remove(&self, class: FileClass) -> Result<usize, seeky_store::StoreError> {
+    fn remove(&self, class: FileClass) -> Result<usize, IndexerError> {
         let mut removed = 0;
         for root in self.store.read()?.list_roots()? {
             let paths: Vec<String> = self
@@ -447,7 +444,7 @@ impl Shared {
                 .collect();
             removed += self
                 .scheduler
-                .remove_files(&root.id, &paths, || !self.superseded(class, false))?;
+                .remove_files(&root, &paths, || !self.superseded(class, false))?;
         }
         Ok(removed)
     }

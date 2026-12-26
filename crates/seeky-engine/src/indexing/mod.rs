@@ -23,6 +23,7 @@ mod ocr_lane;
 mod ocr_store;
 mod rate;
 mod reconcile;
+pub(crate) mod removal;
 pub(crate) mod scheduler;
 
 pub use batching::{Window, plan_window};
@@ -607,6 +608,8 @@ pub(crate) struct Control {
     class_switches: Arc<std::sync::OnceLock<ClassSwitches>>,
     /// What no lane, scan, or watched change takes in (SPEC-0007-R69).
     pub(crate) exclusions: crate::exclusions::LiveExclusions,
+    /// The scopes that callers wait for (SPEC-0007-R41).
+    pub(crate) scopes: scheduler::Scopes,
     /// What is known about the store's pages (SPEC-0007-R64).
     pages: Arc<(Mutex<Pages>, std::sync::Condvar)>,
 }
@@ -646,6 +649,7 @@ impl Control {
             benchmark_quiesce: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             class_switches: Arc::new(std::sync::OnceLock::new()),
             exclusions: crate::exclusions::LiveExclusions::default(),
+            scopes: Arc::default(),
             pages: Arc::default(),
         }
     }

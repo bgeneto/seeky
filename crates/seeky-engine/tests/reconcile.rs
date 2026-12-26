@@ -2,7 +2,7 @@
 //! renames, cancellation/resumption, the crash-interrupted open
 //! (SPEC-0007 R27-R30, R37), and what a folder out of reach keeps, for the
 //! reconcile and for a manual reindex, which walk a folder in the same way
-//! (R27, R41, R73).
+//! (R27, R41, R73, R74).
 //!
 //! Hardware-free: lexical engines and synthetic corpora, with a fake embedder
 //! for the cache-reuse case. No test sleeps as a synchronization mechanism.
@@ -11,17 +11,20 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, lexical_engine, write_documents};
+use common::{NoopEvents, TestDir, config, lexical_engine, write_documents};
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, GovernorHint, IndexSummary, InferError, JobErrorKind,
+    ActiveModelDescriptor, CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
+    ExtractedDocument, ExtractionService, GovernorHint, IndexSummary, InferError, JobErrorKind,
     Modality, ModelRole, Precision, ProviderKind, ReconcileReport, ReconcileState, ReindexScope,
     TaggedVector, TextEmbedder,
 };
-use seeky_engine::indexing::{IndexerError, JobHandle, ReconcileScope};
+use seeky_engine::indexing::{
+    ChangeKind, FileChangeEvent, IndexerError, JobHandle, ReconcileScope,
+};
 use seeky_engine::{Engine, EngineConfig, SearchRequest};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const RECONCILE_FIXTURE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -850,6 +853,255 @@ fn reindex_all_goes_on_after_a_folder_out_of_reach() -> common::TestResult {
         .map(|root| indexed(&engine, &root.id).len())
         .collect();
     assert_eq!(counts, [3, 2, 3]);
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// Do something in the middle of a walk, right after it has listed the added
+/// folder, then let the walk and its work end. The walk is the automatic check,
+/// or a reindex `by_hand`.
+fn during_a_walk(
+    engine: &Engine,
+    root_id: &str,
+    by_hand: bool,
+    happens: impl FnOnce() -> common::TestResult,
+) -> Result<Result<(), JobErrorKind>, Box<dyn std::error::Error>> {
+    let control = engine.index_control();
+    control.set_reconcile_pause_after_scanned(Some(1));
+    let walker = {
+        let (engine, root_id) = (engine.clone(), root_id.to_string());
+        std::thread::spawn(move || {
+            if !by_hand {
+                let report = engine.index_control().reconcile(ReconcileScope::All);
+                return report.failed.map_or(Ok(()), Err);
+            }
+            match reindex(&engine, &root_id) {
+                Ok(_) => Ok(()),
+                Err(IndexerError::Io(_)) => Err(JobErrorKind::Io),
+                Err(_) => Err(JobErrorKind::Store),
+            }
+        })
+    };
+    let paused = control.wait_for_reconcile_pause(RECONCILE_FIXTURE_TIMEOUT);
+    let happened = happens();
+    control.set_reconcile_pause_after_scanned(None);
+    control.release_reconcile_pause();
+    let ended = walker.join().map_err(|_| "walker thread")?;
+    assert!(paused, "the walk listed the folder");
+    happened?;
+    assert!(wait_for_drain(engine));
+    Ok(ended)
+}
+
+/// An engine that has indexed `files` documents of an unwatched folder.
+fn indexed_folder(
+    test_dir: &TestDir,
+    files: usize,
+) -> Result<(Engine, String, PathBuf), Box<dyn std::error::Error>> {
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, files)?;
+    let engine = lexical_engine(test_dir, Arc::new(NoopEvents))?;
+    let root = engine.add_root(&corpus)?;
+    engine.set_root_watching(&root.id, false)?;
+    reindex(&engine, &root.id)?;
+    assert_eq!(indexed(&engine, &root.id).len(), files);
+    Ok((engine, root.id, corpus))
+}
+
+// SPEC-0007-R74: a file that arrives after the walk has listed its folder is not
+// missing. The watcher has already reported it, so nothing would bring it back.
+#[test]
+fn a_file_that_arrives_during_a_walk_stays_in_the_index() -> common::TestResult {
+    for by_hand in [false, true] {
+        let test_dir = TestDir::new("walk-arrival")?;
+        let (engine, root, corpus) = indexed_folder(&test_dir, 2)?;
+        let ended = during_a_walk(&engine, &root, by_hand, || {
+            write(&corpus.join("arrived.txt"), "A renewal note that arrived.")?;
+            engine.submit_index_change_for_test(FileChangeEvent {
+                root_id: root.clone(),
+                rel_path: "arrived.txt".into(),
+                kind: ChangeKind::Created,
+                observed_at_ms: 0,
+                file_key: None,
+            });
+            let files = || engine.index_control().status().coverage[0].files_total;
+            if !wait_until(|| files() == 3) {
+                return Err("the new file was not indexed while the walk ran".into());
+            }
+            Ok(())
+        })?;
+        assert_eq!(ended, Ok(()));
+        assert_eq!(
+            indexed(&engine, &root),
+            ["arrived.txt", "document-00.txt", "document-01.txt"],
+            "by hand: {by_hand}"
+        );
+        engine.shutdown()?;
+    }
+    Ok(())
+}
+
+// SPEC-0007-R74: many programs save a file by deleting it and writing it again.
+// A walk that passes between the two does not take it out of the index.
+#[test]
+fn a_file_replaced_during_a_walk_stays_in_the_index() -> common::TestResult {
+    for by_hand in [false, true] {
+        let test_dir = TestDir::new("walk-replaced")?;
+        let (engine, root, corpus) = indexed_folder(&test_dir, 3)?;
+        let replaced = corpus.join("document-01.txt");
+        std::fs::remove_file(&replaced)?;
+        std::fs::remove_file(corpus.join("document-02.txt"))?;
+        let ended = during_a_walk(&engine, &root, by_hand, || {
+            write(&replaced, "A renewal note that was saved again.")
+        })?;
+        assert_eq!(ended, Ok(()));
+        // The one that is really gone still leaves.
+        assert_eq!(
+            indexed(&engine, &root),
+            ["document-00.txt", "document-01.txt"],
+            "by hand: {by_hand}"
+        );
+        engine.shutdown()?;
+    }
+    Ok(())
+}
+
+// SPEC-0007-R74: where capital letters do not count, the old name still opens a
+// file that was renamed from `document` to `Document`. It is one file, with the
+// name that the folder shows.
+#[test]
+fn a_renamed_spelling_leaves_no_second_entry() -> common::TestResult {
+    for by_hand in [false, true] {
+        let test_dir = TestDir::new("walk-spelling")?;
+        let (engine, root, corpus) = indexed_folder(&test_dir, 2)?;
+        std::fs::rename(
+            corpus.join("document-00.txt"),
+            corpus.join("Document-00.txt"),
+        )?;
+        if by_hand {
+            reindex(&engine, &root)?;
+        } else {
+            let _ = engine.index_control().reconcile(ReconcileScope::All);
+        }
+        assert!(wait_for_drain(&engine));
+        assert_eq!(
+            indexed(&engine, &root),
+            ["Document-00.txt", "document-01.txt"],
+            "by hand: {by_hand}"
+        );
+        engine.shutdown()?;
+    }
+    Ok(())
+}
+
+// SPEC-0007-R73: a disk that goes away while it is walked makes every file look
+// gone. Nothing leaves then, and the scan shows as failed.
+#[test]
+fn a_disk_that_goes_away_during_a_walk_keeps_its_entries() -> common::TestResult {
+    for by_hand in [false, true] {
+        let test_dir = TestDir::new("walk-disk")?;
+        let (engine, root, corpus) = indexed_folder(&test_dir, 3)?;
+        // The walk misses this one, so there is something to look at again.
+        std::fs::remove_file(corpus.join("document-02.txt"))?;
+        let away = test_dir.join("away");
+        let ended = during_a_walk(&engine, &root, by_hand, || {
+            std::fs::rename(&corpus, &away)?;
+            Ok(())
+        })?;
+        assert_eq!(ended, Err(JobErrorKind::Io), "by hand: {by_hand}");
+        assert_eq!(indexed(&engine, &root).len(), 3, "by hand: {by_hand}");
+        assert!(matches!(
+            engine.index_control().status().reconcile,
+            ReconcileState::Failed {
+                reason: JobErrorKind::Io
+            }
+        ));
+        // Back in reach, the file that is really gone leaves.
+        std::fs::rename(&away, &corpus)?;
+        reindex(&engine, &root)?;
+        assert_eq!(
+            indexed(&engine, &root),
+            ["document-00.txt", "document-01.txt"]
+        );
+        engine.shutdown()?;
+    }
+    Ok(())
+}
+
+/// The product's extraction, which waits while the gate is locked.
+struct Gated {
+    inner: seeky_extract::InProcessExtraction,
+    gate: Mutex<()>,
+    /// The file that was given last.
+    given: Mutex<Option<PathBuf>>,
+}
+
+impl ExtractionService for Gated {
+    fn extract(
+        &self,
+        input: &ExtractInput<'_>,
+        limits: &ExtractLimits,
+        cancel: &CancelToken,
+    ) -> Result<ExtractedDocument, ExtractError> {
+        *self.given.lock().unwrap() = Some(input.path.to_path_buf());
+        drop(self.gate.lock().unwrap());
+        self.inner.extract(input, limits, cancel)
+    }
+
+    fn recipe_version(&self, format: DocumentFormat) -> Option<u32> {
+        self.inner.recipe_version(format)
+    }
+}
+
+// SPEC-0007-R74: a reindex ends when its work is done. A file that the automatic
+// check removed meanwhile is no work any more.
+#[test]
+fn a_scope_does_not_wait_for_a_file_that_a_reconcile_removed() -> common::TestResult {
+    let test_dir = TestDir::new("scope-removed")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 2)?;
+    let extraction = Arc::new(Gated {
+        inner: seeky_extract::InProcessExtraction::new(),
+        gate: Mutex::new(()),
+        given: Mutex::new(None),
+    });
+    let engine = Engine::open_lexical_with_extraction_for_test(
+        config(&test_dir),
+        Arc::new(NoopEvents),
+        extraction.clone(),
+    )?;
+    let root = engine.add_root(&corpus)?;
+    engine.set_root_watching(&root.id, false)?;
+    reindex(&engine, &root.id)?;
+
+    // Both files change, and the lane is held at the first one that it takes.
+    for name in ["document-00.txt", "document-01.txt"] {
+        write(&corpus.join(name), "A renewal note with a new text.")?;
+    }
+    *extraction.given.lock().unwrap() = None;
+    let gate = extraction.gate.lock().unwrap();
+    let handle = engine
+        .index_control()
+        .reindex(ReindexScope::Root(root.id.clone()))?;
+    let given = || extraction.given.lock().unwrap().clone();
+    let held = wait_until(|| given().is_some()).then(given).flatten();
+    let held = held.expect("the lane has begun a file");
+    let waiting = if held.ends_with("document-00.txt") {
+        "document-01.txt"
+    } else {
+        "document-00.txt"
+    };
+    std::fs::remove_file(corpus.join(waiting))?;
+    let report = engine.index_control().reconcile(ReconcileScope::All);
+    assert_eq!(report.removed, 1, "{report:?}");
+    drop(gate);
+
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(handle.wait()));
+    let summary = ended
+        .recv_timeout(RECONCILE_FIXTURE_TIMEOUT)
+        .expect("the reindex ends");
+    assert_eq!(summary.files, 1, "{summary:?}");
     engine.shutdown()?;
     Ok(())
 }

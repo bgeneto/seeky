@@ -26,6 +26,7 @@ lines, the oldest released versions move to
 ### Fixed
 
 - **Reindex** no longer empties the index of a folder that is out of reach, such as an external disk that is not plugged in: its files stay in the search, and Seeky says that the scan did not finish. The files of a subfolder that Seeky may not read stay too. **Reindex all folders** goes on with the other folders.
+- A file that arrives, or that a program saves again, while Seeky checks its folder stays in the search. Until now the check could take it out until the next start.
 
 ## 0.7.9 - 2026-12-24
 

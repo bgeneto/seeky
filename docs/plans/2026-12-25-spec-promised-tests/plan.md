@@ -5,14 +5,15 @@
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-26
 - **Updated:** 2026-12-26
 - **Branch:** plan/2026-12-25-spec-promised-tests (one pull request per wave)
-- **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.6, R9, R22, R42, R70, R73),
+- **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.6, R9, R22, R42, R70, R73,
+  R74),
   SPEC-0012 (§6.1),
   SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34). Only test names: SPEC-0002 (R19, R22, R61,
   R62), SPEC-0006 (R53, R59), SPEC-0009 (R36), SPEC-0010 (R17), SPEC-0011 (R32)
 
 ## Current state
 
-- **Next:** S2.9, then S2.10, then S2.2
+- **Next:** S2.10, then S2.11, then S2.2
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -145,6 +146,8 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F19 | When a folder goes out of reach, a change that still waits removes the entry of its file | read | S2.10 |
 | F20 | The automatic check removes files in a way of its own: at least one transaction for each file, and a reindex that waits for one of these files never ends | read | S2.9 |
 | F21 | On Linux and macOS, a file that is renamed and then deleted while the check runs makes the check fail | read | S2.10 |
+| F22 | Each reindex leaves the table of its files in memory until Seeky closes: about 17 MB for 100,000 files | read | S2.3 |
+| F23 | On Linux, a disk that the system mounts into a fixed folder leaves an empty folder when it is not there. The check takes it for a folder whose files were all deleted, and empties its index | read | S2.11 |
 
 ## Approach and rejected alternatives
 
@@ -200,13 +203,14 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
 - [x] S2.1 Reindex keeps the entries of a folder out of reach, watched or not, and of a subfolder
   that cannot be read, and says that it failed. With **Reindex all folders**, the others go
   on (F1)
-- [ ] S2.9 What a walk did not find leaves the index only after a second look at the file. The
+- [x] S2.9 What a walk did not find leaves the index only after a second look at the file. The
   automatic check, a reindex, and the exclusions remove files in one way (F17, F20)
 - [ ] S2.10 An error in the middle of a walk, or a folder that goes out of reach, removes nothing
   (F18, F19, F21)
+- [ ] S2.11 On Linux, the empty folder of a disk that is not mounted counts as out of reach (F23)
 - [ ] S2.2 Jobs and modes: lines 2, 3, 4, and 20
 - [ ] S2.3 Cancel, `index_path`, and `cancel_indexing`: lines 5, 15, and 16, and the existing test
-  of R12 looks at the pending jobs (F14)
+  of R12 looks at the pending jobs (F14). A reindex that ended gives its memory back (F22)
 - [ ] S2.4 Removal: lines 17, 18, and 19; R42 describes the commands of today (F16)
 - [ ] S2.5 Status and writes: lines 6 and 7; the two tests of R45 prove their own names (F14)
 - [ ] S2.6 Limits: line 8. The step also measures the memory of a walk (F15), and the result
@@ -217,8 +221,13 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
 **Acceptance:** SPEC-0007 has no line left. A manual reindex of 20,000 files is not slower than
 today, measured before and after S2.1.
 **Tests:** the names of the table, and `reindex_of_a_folder_out_of_reach_keeps_its_entries`,
-`reindex_keeps_the_entries_of_an_unreadable_subfolder`, and
-`reindex_all_goes_on_after_a_folder_out_of_reach`.
+`reindex_keeps_the_entries_of_an_unreadable_subfolder`,
+`reindex_all_goes_on_after_a_folder_out_of_reach`,
+`a_disk_that_goes_away_during_a_walk_keeps_its_entries`,
+`a_file_that_arrives_during_a_walk_stays_in_the_index`,
+`a_file_replaced_during_a_walk_stays_in_the_index`,
+`a_renamed_spelling_leaves_no_second_entry`, and
+`a_scope_does_not_wait_for_a_file_that_a_reconcile_removed`.
 
 ### Wave 3 — Providers and installation (SPEC-0012, SPEC-0013)
 
@@ -297,6 +306,19 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 
 ## Decisions
 
+### D5 — A second look before a file leaves the index (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- Options: (1) read the stored list before the walk, so that a new file is not in it; (2) the
+  watcher notes what it takes in while a walk runs; (3) compare the change numbers of the job
+  rows; (4) look at each missing file once more right before its removal
+- Chosen: (4). It is the only one that also covers a file that comes back, a rule that changes,
+  and a disk that goes away. With (1) a replaced file still counts as missing; (2) covers no
+  folder without a watcher; with (3) a rename changes no job row. It costs one question to the
+  disk for each file that leaves, and nothing when no file leaves
+- Not covered: a disk that leaves an empty folder behind (F23)
+- Revert: `look` in `crates/seeky-engine/src/indexing/removal.rs`
+
 ### D4 — S1.4 closes every blind spot of the checker that was found (2026-12-26)
 
 - By: llm:claude-opus-5-6
@@ -359,3 +381,10 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   0.50 to 0.55 s (0.36 to 0.58 s before). The command `PruneMissing`, which deleted everything
   that it was not told to keep, left the store. While writing the tests, F17 to F21 were found;
   they get the steps S2.9 and S2.10.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.9: a file that a walk did not find is looked at once
+  more right before it leaves, and there is one way to remove files (`indexing/removal.rs`).
+  Measured in release mode with 20,000 small files, old and new code in turns, on a machine that
+  was also doing other work: when 5,000 files left, the automatic check takes 0.5 s (4.9 to 7.5
+  s before) and a reindex 0.64 to 0.87 s (0.49 to 0.68 s before, without the second look). A
+  reindex without changes takes the same time. The five new tests were seen to fail with their
+  rule broken on purpose. F22 and F23 were found by reading the code; F23 gets the step S2.11.
