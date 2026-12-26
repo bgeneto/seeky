@@ -16,13 +16,14 @@ use seeky_core::{
     RetrieverRank, ScoreDiagnostics, SearchHit, UnitRef, VectorIndex,
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// What the score of one list is made of.
 pub(crate) struct PoolRequest<'a> {
     /// The lists of the retrievers.
     pub rankings: &'a [SourceRanking],
     /// The context of every candidate that the snapshot has.
-    pub contexts: &'a HashMap<UnitRef, ChunkContext>,
+    pub contexts: &'a HashMap<UnitRef, Arc<ChunkContext>>,
     /// Whether the request may return a candidate. One that it may not takes
     /// no part in the values of the list.
     pub keep: &'a dyn Fn(&ChunkContext) -> bool,
@@ -88,7 +89,7 @@ pub(crate) fn scored(
     evidence.read(&units, request.hydration, unanswered)?;
     let (kept, dropped): (Vec<&ChunkContext>, Vec<&ChunkContext>) = units
         .iter()
-        .filter_map(|unit| request.contexts.get(unit))
+        .filter_map(|unit| request.contexts.get(unit).map(Arc::as_ref))
         .partition(|context| (request.keep)(context));
     let concepts = &request.concepts[..request.concepts.len().min(MAX_CONCEPTS)];
     let rows = evidence.rows(&kept, concepts, request.words);
@@ -354,7 +355,7 @@ impl ScoreLog {
     }
 
     /// The passages that results show in place of their own.
-    pub(crate) fn shown(&self) -> Option<&HashMap<UnitRef, ChunkContext>> {
+    pub(crate) fn shown(&self) -> Option<&HashMap<UnitRef, Arc<ChunkContext>>> {
         Some(&self.parts.as_ref()?.why.shown)
     }
 

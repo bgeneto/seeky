@@ -13,6 +13,7 @@ use seeky_core::{
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 /// The words that the file of one candidate has, one bit for each concept.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -43,7 +44,7 @@ pub(crate) struct Why {
     of: HashMap<UnitRef, Has>,
     /// The passage that a candidate shows in place of its own: it was found by
     /// its name only, and this passage of its file has the words.
-    pub shown: HashMap<UnitRef, ChunkContext>,
+    pub shown: HashMap<UnitRef, Arc<ChunkContext>>,
 }
 
 /// Only how much there is, never the texts (SPEC-0017).
@@ -193,11 +194,11 @@ impl Why {
             return Ok(());
         }
         let ids: Vec<_> = chosen.iter().map(|&(_, passage)| passage).collect();
-        let mut read: HashMap<UnitRef, ChunkContext> = hydration
+        let mut read: HashMap<UnitRef, Arc<ChunkContext>> = hydration
             .hydrate(&ids)
             .map_err(RankingError::Store)?
             .into_iter()
-            .map(|context| (context.unit, context))
+            .map(|context| (context.unit, Arc::new(context)))
             .collect();
         self.shown = chosen
             .into_iter()

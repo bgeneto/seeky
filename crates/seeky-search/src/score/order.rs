@@ -8,6 +8,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
+use std::sync::Arc;
 
 /// What orders a candidate beside its score. No hash and no number of the
 /// database is in it (R89).
@@ -101,7 +102,7 @@ impl Keys {
     }
 
     /// Order the passages, best first.
-    pub(crate) fn passages(&self, passages: &mut [(ChunkContext, f64)]) {
+    pub(crate) fn passages(&self, passages: &mut [(Arc<ChunkContext>, f64)]) {
         passages
             .sort_by(|left, right| self.compare((left.0.unit, left.1), (right.0.unit, right.1)));
     }
@@ -143,12 +144,12 @@ pub(crate) fn by_codes_then_score(left: (u32, f64), right: (u32, f64)) -> Orderi
 /// passage that a quoted phrase chooses (R14), else the best one, and it has
 /// the score of its document. The phrase moves no document.
 pub(crate) fn results(
-    survivors: &[(ChunkContext, f64)],
+    survivors: &[(Arc<ChunkContext>, f64)],
     documents: &[DocumentGroup],
     protected_units: &HashSet<UnitRef>,
     limit: usize,
-) -> Vec<(ChunkContext, f64)> {
-    let by_unit: HashMap<UnitRef, &ChunkContext> = survivors
+) -> Vec<(Arc<ChunkContext>, f64)> {
+    let by_unit: HashMap<UnitRef, &Arc<ChunkContext>> = survivors
         .iter()
         .map(|(context, _)| (context.unit, context))
         .collect();
@@ -161,7 +162,7 @@ pub(crate) fn results(
                 .find(|candidate| protected_units.contains(&candidate.unit))
                 .or_else(|| document.candidates.first())?;
             let context = by_unit.get(&shown.unit)?;
-            Some(((*context).clone(), document.score))
+            Some((Arc::clone(context), document.score))
         })
         .take(limit)
         .collect()
@@ -274,9 +275,9 @@ mod tests {
     #[test]
     fn a_phrase_chooses_the_passage_and_moves_no_document() {
         let survivors = [
-            (passage(1, "a"), 0.9),
-            (passage(2, "b"), 0.8),
-            (passage(3, "b"), 0.1),
+            (passage(1, "a").into(), 0.9),
+            (passage(2, "b").into(), 0.8),
+            (passage(3, "b").into(), 0.1),
         ];
         let documents = [
             document("a", &[(1, 0.9)]),

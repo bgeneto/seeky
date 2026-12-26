@@ -478,8 +478,20 @@ fn deploy_document(config: &Path, data: &Path) -> Value {
     })
 }
 
+/// The entry of one candidate in a list of a report.
+fn of_candidate<'a>(list: &'a Value, id: &str) -> &'a Value {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == id)
+        .unwrap_or_else(|| panic!("no candidate {id} in {list}"))
+}
+
 /// SPEC-0005-R30 Stage B: deployed variants run through the engine and the
 /// deployment-cost table records the measured latency with the budget checks.
+///
+/// How long a search takes here depends on the machine and on the build, so the
+/// S2 verdicts are read from arms that declare their latency.
 #[test]
 fn bakeoff_deploy_writes_cost_table() {
     let fixture = support::build();
@@ -505,10 +517,16 @@ fn bakeoff_deploy_writes_cost_table() {
     let directory = fixture.work.join("deploy");
     std::fs::create_dir_all(&directory).unwrap();
     let candidates = directory.join("candidates.json");
+    let mut document = deploy_document(&fixture.config("default.json"), &data);
+    for (id, query_p95_ms) in [("at-the-limit", 120.0), ("over-the-limit", 120.5)] {
+        let mut arm = document["candidates"][0].clone();
+        arm["id"] = json!(id);
+        arm["query_p95_ms"] = json!(query_p95_ms);
+        document["candidates"].as_array_mut().unwrap().push(arm);
+    }
     std::fs::write(
         &candidates,
-        serde_json::to_string_pretty(&deploy_document(&fixture.config("default.json"), &data))
-            .unwrap(),
+        serde_json::to_string_pretty(&document).unwrap(),
     )
     .unwrap();
     let output = fixture.work.join("deploy/out");
@@ -543,14 +561,14 @@ fn bakeoff_deploy_writes_cost_table() {
     assert_eq!(report["stage"], "deploy");
     assert_eq!(report["tier"], "T2");
     assert_eq!(report["split"], "dev");
-    let candidate = &report["candidates"][0];
-    assert_eq!(candidate["id"], "deployed");
+    let candidate = of_candidate(&report["candidates"], "deployed");
     assert_eq!(candidate["measured"]["queries"], 4);
     assert_eq!(candidate["quality"].get("cut_before_filter"), None);
-    assert!(
-        candidate["measured"]["query_p95_ms"].as_f64().unwrap() >= 0.0,
-        "{candidate}"
-    );
+    let measured_ms = candidate["measured"]["query_p95_ms"].as_f64().unwrap();
+    assert!(measured_ms >= 0.0, "{candidate}");
+    assert_eq!(candidate["cost"]["query_p95_ms"], measured_ms);
+    assert_eq!(candidate["budget_checks"]["S2"]["value"], measured_ms);
+    assert_eq!(candidate["budget_checks"]["S2"]["limit"], 120.0);
     assert!(
         !candidate["measured"]["qualifies_for_budget"]
             .as_bool()
@@ -558,16 +576,26 @@ fn bakeoff_deploy_writes_cost_table() {
     );
     assert!(candidate["cost"]["load_ms"].as_f64().unwrap() >= 0.0);
     assert_eq!(candidate["budget_checks"]["D2"]["status"], "pass");
-    assert_eq!(candidate["budget_checks"]["S2"]["status"], "pass");
     assert_eq!(candidate["budget_checks"]["I3"]["status"], "not_measured");
     assert_eq!(candidate["budget_checks"]["R3"]["status"], "pass");
+    for (id, declared_ms, status) in [
+        ("at-the-limit", 120.0, "pass"),
+        ("over-the-limit", 120.5, "fail"),
+    ] {
+        let arm = of_candidate(&report["candidates"], id);
+        assert_eq!(arm["cost"]["query_p95_ms"], declared_ms);
+        assert_eq!(arm["budget_checks"]["S2"]["value"], declared_ms);
+        assert_eq!(arm["budget_checks"]["S2"]["status"], status);
+    }
 
     let costs = read_json(&output.join("deployment-costs.json"));
     assert_eq!(costs["stage"], "deploy");
     assert_eq!(costs["tier"], "T2");
-    let row = &costs["rows"][0];
+    let row = of_candidate(&costs["rows"], "deployed");
     assert_eq!(row["qualifies_for_budget"], false);
-    assert!(!row["query_p95_ms"].is_null());
+    assert_eq!(row["query_p95_ms"], measured_ms);
+    let over = of_candidate(&costs["rows"], "over-the-limit");
+    assert_eq!(over["checks"]["S2"]["status"], "fail");
     assert!(!row["load_ms"].is_null());
 
     let summary = std::fs::read_to_string(output.join("summary.md")).unwrap();

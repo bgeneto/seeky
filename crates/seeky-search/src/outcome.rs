@@ -11,6 +11,7 @@ use seeky_core::{
     SnippetConfig, SnippetError, SnippetQuery, SnippetScorer, StageTiming, UnitRef,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// v1.1 pipeline output: hits plus depth and filter diagnostics.
 #[derive(Clone, Debug)]
@@ -131,10 +132,10 @@ impl RankingOutcome {
 /// already dressed, so reusing the earlier result skips a second extraction of
 /// the same text. The entry carries the passage text it was extracted from, so
 /// the reuse is only taken for a hit that really is that passage's text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ReusedSnippet {
-    /// The passage text the snippet was extracted from.
-    pub text: String,
+    /// The passage whose text the snippet was extracted from.
+    pub passage: Arc<ChunkContext>,
     /// The snippet's text, which is the v1 `SearchHit.snippet` (R31).
     pub snippet_text: String,
     /// The structured snippet, projected by SPEC-0002 v2.
@@ -168,17 +169,17 @@ pub struct SnippetPass<'a> {
     /// The passages that results show in place of their own (SPEC-0002-R79).
     /// Only what a result shows changes: its place in the list and its matched
     /// channels stay those of its unit.
-    pub shown: Option<&'a HashMap<UnitRef, ChunkContext>>,
+    pub shown: Option<&'a HashMap<UnitRef, Arc<ChunkContext>>>,
 }
 
 /// The passage that the result of `context` shows.
 fn shown_passage<'a>(
-    shown: Option<&'a HashMap<UnitRef, ChunkContext>>,
+    shown: Option<&'a HashMap<UnitRef, Arc<ChunkContext>>>,
     context: &'a ChunkContext,
 ) -> &'a ChunkContext {
     shown
         .and_then(|shown| shown.get(&context.unit))
-        .unwrap_or(context)
+        .map_or(context, Arc::as_ref)
 }
 
 /// Hits plus what the snippet pass did (WP-4.10).
@@ -255,7 +256,7 @@ impl ScoreScale {
 /// finite (R39, R56), and [`RankingError::Cancelled`] when the snippet pass is
 /// cancelled (R17).
 pub fn build_hits(
-    top: Vec<(ChunkContext, f64)>,
+    top: Vec<(Arc<ChunkContext>, f64)>,
     query: &str,
     sources: &HitSources<'_>,
     snippets: &SnippetPass<'_>,
@@ -299,7 +300,7 @@ pub fn build_hits(
             let earlier = snippets
                 .reuse
                 .and_then(|map| map.get(&context.unit))
-                .filter(|earlier| earlier.text == passage.text);
+                .filter(|earlier| earlier.passage.text == passage.text);
             if earlier.is_none() {
                 fresh.push(rank);
                 items.push(PassageInput {
@@ -342,7 +343,7 @@ pub fn build_hits(
             }
         }
         for (slot, index) in fresh.into_iter().enumerate() {
-            if let Some(snippet) = batch.snippets.get(slot).cloned().flatten() {
+            if let Some(snippet) = batch.snippets.get_mut(slot).and_then(Option::take) {
                 texts[index] = snippet.text.clone();
                 details[index] = Some(snippet);
             }
@@ -391,10 +392,10 @@ pub fn build_hits(
         );
         hits.push(SearchHit {
             chunk_id,
-            doc_id: context.doc_id,
-            title: context.title,
-            path: context.path,
-            ext: context.ext,
+            doc_id: context.doc_id.clone(),
+            title: context.title.clone(),
+            path: context.path.clone(),
+            ext: context.ext.clone(),
             snippet: text,
             score,
             page,
@@ -564,7 +565,7 @@ mod tests {
         let mut pass = Pass::new(true, &[]);
         pass.words = QueryWords::new(&analysis.concepts, &[]);
         for hits in [10, 20, 50] {
-            let top: Vec<(ChunkContext, f64)> = (0..hits)
+            let top: Vec<(Arc<ChunkContext>, f64)> = (0..hits)
                 .map(|hit| {
                     let mut chunk = context(hit as i64 + 1, &format!("doc-{hit:02}"), 0);
                     chunk.text = sentences
@@ -574,7 +575,7 @@ mod tests {
                         .flat_map(|sentence| sentence.chars())
                         .take(PASSAGE_CHARS)
                         .collect();
-                    (chunk, 1.0 / (hit as f64 + 1.0))
+                    (Arc::new(chunk), 1.0 / (hit as f64 + 1.0))
                 })
                 .collect();
             let mut millis: Vec<f64> = (0..RUNS)
@@ -605,7 +606,7 @@ mod tests {
         chunk.partial_reason = Some(seeky_core::PartialReason::CharBudget);
         let pass = Pass::new(false, &[]);
         let built =
-            build_hits(vec![(chunk, 1.0)], "chunk", &sources(), &pass.pass()).expect("hits");
+            build_hits(vec![(chunk.into(), 1.0)], "chunk", &sources(), &pass.pass()).expect("hits");
         let hit = &built.hits[0];
         assert!(hit.partial);
         assert_eq!(
@@ -614,8 +615,13 @@ mod tests {
         );
 
         let complete = context(2, "b", 0);
-        let built =
-            build_hits(vec![(complete, 1.0)], "chunk", &sources(), &pass.pass()).expect("hits");
+        let built = build_hits(
+            vec![(complete.into(), 1.0)],
+            "chunk",
+            &sources(),
+            &pass.pass(),
+        )
+        .expect("hits");
         assert!(!built.hits[0].partial);
         assert_eq!(built.hits[0].partial_reason, None);
     }
@@ -628,7 +634,7 @@ mod tests {
         chunk.text = "A renovação do orçamento anual foi aprovada.".to_string();
         let pass = Pass::new(true, &["renovacao"]);
         let built = build_hits(
-            vec![(chunk.clone(), 1.0)],
+            vec![(chunk.clone().into(), 1.0)],
             "renovação",
             &sources(),
             &pass.pass(),
@@ -670,7 +676,7 @@ mod tests {
         chunk.text = format!("{}\n\ttail", "palavra ".repeat(60));
         let pass = Pass::new(true, &["palavra"]);
         let built = build_hits(
-            vec![(chunk.clone(), 1.0)],
+            vec![(chunk.clone().into(), 1.0)],
             "palavra",
             &sources(),
             &pass.pass(),
@@ -688,7 +694,7 @@ mod tests {
         // SPEC-0010-R2: the snippet switch is observable.
         let pass = Pass::new(false, &["chunk"]);
         let built = build_hits(
-            vec![(context(1, "a", 0), 1.0)],
+            vec![(context(1, "a", 0).into(), 1.0)],
             "chunk",
             &HitSources {
                 lexical: &[UnitRef::Passage(PassageId(1))],
@@ -709,7 +715,7 @@ mod tests {
         // divided by the 1e-12 clamp and shown as -6,270,081,996,917.73.
         let pass = Pass::new(false, &[]);
         let built = build_hits(
-            vec![(context(1, "a", 0), -6.270_081_996_917_73)],
+            vec![(context(1, "a", 0).into(), -6.270_081_996_917_73)],
             "any",
             &sources(),
             &pass.pass(),
@@ -725,9 +731,9 @@ mod tests {
         for scores in [[-2.0, -4.0, -10.0], [3.0, 0.0, -5.0], [1e-9, -1.0, -3.0]] {
             let built = build_hits(
                 vec![
-                    (context(1, "a", 0), scores[0]),
-                    (context(2, "b", 0), scores[1]),
-                    (context(3, "c", 0), scores[2]),
+                    (context(1, "a", 0).into(), scores[0]),
+                    (context(2, "b", 0).into(), scores[1]),
+                    (context(3, "c", 0).into(), scores[2]),
                 ],
                 "any",
                 &sources(),
@@ -753,7 +759,10 @@ mod tests {
         // The v1 scale for positive scores is unchanged (SPEC-0002 §10.5.5).
         let pass = Pass::new(false, &[]);
         let built = build_hits(
-            vec![(context(1, "a", 0), 4.0), (context(2, "b", 0), 1.0)],
+            vec![
+                (context(1, "a", 0).into(), 4.0),
+                (context(2, "b", 0).into(), 1.0),
+            ],
             "any",
             &sources(),
             &pass.pass(),
@@ -768,7 +777,7 @@ mod tests {
         // SPEC-0010-R56.
         let pass = Pass::new(true, &["any"]);
         let error = build_hits(
-            vec![(context(1, "a", 0), f64::NAN)],
+            vec![(context(1, "a", 0).into(), f64::NAN)],
             "any",
             &sources(),
             &pass.pass(),
@@ -802,8 +811,8 @@ mod tests {
         pass.config.max_results = 3;
         pass.config.max_results_cap = 10;
 
-        let top: Vec<(ChunkContext, f64)> = (1..=5)
-            .map(|id| (context(id, &format!("doc-{id}"), 0), (6 - id) as f64))
+        let top: Vec<(Arc<ChunkContext>, f64)> = (1..=5)
+            .map(|id| (context(id, &format!("doc-{id}"), 0).into(), (6 - id) as f64))
             .collect();
 
         let reused_detail = |text: &str| seeky_core::Snippet {
@@ -820,7 +829,7 @@ mod tests {
         reuse.insert(
             UnitRef::Passage(PassageId(1)),
             ReusedSnippet {
-                text: top[0].0.text.clone(),
+                passage: Arc::clone(&top[0].0),
                 snippet_text: "reused-1".to_string(),
                 detail: Some(reused_detail("reused-1")),
             },
@@ -828,7 +837,7 @@ mod tests {
         reuse.insert(
             UnitRef::Passage(PassageId(3)),
             ReusedSnippet {
-                text: top[2].0.text.clone(),
+                passage: Arc::clone(&top[2].0),
                 snippet_text: "reused-3".to_string(),
                 detail: Some(reused_detail("reused-3")),
             },

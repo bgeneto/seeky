@@ -395,7 +395,13 @@ fn counting_does_not_hold_back_commands() -> TestResult {
 #[test]
 fn a_new_generation_is_counted() -> TestResult {
     let dir = TestDir::new()?;
-    let store = filled_store(&dir)?;
+    drop(filled_store(&dir)?);
+    // A slow computer must not end the first step of the count early.
+    let whole = CountingPace {
+        time: HOUR,
+        ..CountingPace::default()
+    };
+    let store = open_paced(&dir, whole)?;
     store
         .writer()
         .submit(WriteCommand::BeginGeneration(common::semantic_recipe(8)))?

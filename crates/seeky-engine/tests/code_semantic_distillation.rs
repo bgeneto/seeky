@@ -28,6 +28,8 @@ struct RecordingEmbedder {
     /// One entry per `embed_passages` call, holding the exact inputs.
     calls: Mutex<Vec<Vec<String>>>,
     passages: AtomicUsize,
+    /// While a test holds this lock, `embed_passages` does not return.
+    hold: Mutex<()>,
 }
 
 impl RecordingEmbedder {
@@ -51,6 +53,7 @@ impl RecordingEmbedder {
             },
             calls: Mutex::new(Vec::new()),
             passages: AtomicUsize::new(0),
+            hold: Mutex::new(()),
         }
     }
 
@@ -110,6 +113,7 @@ impl TextEmbedder for RecordingEmbedder {
             .unwrap()
             .push(passages.iter().map(|text| (*text).to_string()).collect());
         self.passages.fetch_add(passages.len(), Ordering::SeqCst);
+        drop(self.hold.lock().unwrap());
         Ok(passages
             .iter()
             .map(|text| TaggedVector {
@@ -411,7 +415,25 @@ fn code_files_batch_together_as_semantic_companions_while_skipping_bodies() -> c
     )?;
     engine.set_code_indexing(true)?;
     common::settle_class_changes(&engine);
-    engine.index_path(&corpus)?;
+    // The semantic lane starts a file as soon as the fast lane has read it, and
+    // batches only the files that wait at that moment. Its first call is held
+    // until all eight wait, so the speed of the two lanes does not decide.
+    let held = embedder.hold.lock().unwrap();
+    std::thread::scope(|scope| {
+        let index = scope.spawn(|| engine.index_path(&corpus));
+        let queued = wait_until(|| {
+            let lanes = engine.index_control().status().lanes;
+            lanes[0].pending == 0 && lanes[1].pending == 8
+        });
+        // Released before the assertion: a failure must not leave the lane held.
+        drop(held);
+        assert!(
+            queued,
+            "all 8 code files must wait for the semantic lane: {:?}",
+            engine.index_control().status()
+        );
+        index.join().unwrap()
+    })?;
     assert!(
         wait_until(|| lanes_idle(&engine) && coverage_complete(&engine, 8)),
         "all 8 code files must complete: {:?}",
