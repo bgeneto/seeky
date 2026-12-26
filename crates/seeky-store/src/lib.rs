@@ -598,9 +598,9 @@ pub(crate) struct StoreInner {
     pub(crate) commit_seq: AtomicU64,
     /// Monotonic counter incremented whenever the jobs queue changes outside a
     /// routine `CommitFile` / `CommitEmbeddings` completion (`EnqueueJobs`,
-    /// `DeferJob`, `FinishJob`, `RemovePath`, `PruneJobs`, `PruneMissing`,
-    /// `RemoveRoot`). Lets the scheduler's fast lane safely prefetch ready jobs
-    /// without polling SQLite on every file.
+    /// `DeferJob`, `FinishJob`, `RemovePath`, `PruneJobs`, `RemoveRoot`). Lets
+    /// the scheduler's fast lane safely prefetch ready jobs without polling
+    /// SQLite on every file.
     pub(crate) job_queue_seq: AtomicU64,
     pub(crate) subscribers: Mutex<Vec<EventSubscriber>>,
     /// Told about every commit (SPEC-0007-R72).
@@ -1358,6 +1358,27 @@ impl Store {
         Ok(())
     }
 
+    /// Whether a full disk paused the writes, until [`Self::resume_writes`] (R15).
+    #[must_use]
+    pub fn writes_paused(&self) -> bool {
+        self.inner.paused.load(Ordering::SeqCst)
+    }
+
+    /// Free bytes on the volume of the data directory.
+    ///
+    /// # Errors
+    ///
+    /// The I/O failure of the probe.
+    pub fn free_bytes(&self) -> std::io::Result<u64> {
+        self.inner.disk.free_bytes()
+    }
+
+    /// The least free bytes with which a generation is built (R39).
+    #[must_use]
+    pub fn min_free_bytes(&self) -> u64 {
+        self.inner.config.min_free_bytes
+    }
+
     /// Typed store events (full disk, low disk, invalid instance, state change).
     #[must_use]
     pub fn subscribe(&self) -> Receiver<StorageEvent> {
@@ -1386,8 +1407,9 @@ impl Store {
     /// the recipe differs from the active generation (SPEC-0006 §5.3, R38, R40).
     ///
     /// - The active generation already recording this recipe is returned and
-    ///   nothing is started. A provider or precision change inside one parity
-    ///   group leaves `space_key` unchanged, so it lands here (R40).
+    ///   nothing is started; a `building` one of another recipe is abandoned
+    ///   (R38). A provider or precision change inside one parity group leaves
+    ///   `space_key` unchanged, so it lands here (R40).
     /// - A `building` generation recording this recipe is a resumed build: it is
     ///   promoted if it already passes R35, and otherwise the active generation
     ///   keeps serving while the build continues (the caller drives it).
@@ -1414,7 +1436,21 @@ impl Store {
         if let Some(active) = active
             && active_recipe == Some(requested.as_str())
         {
-            return Ok(active);
+            let other = building.filter(|_| building_recipe != Some(requested.as_str()));
+            let Some(building) = other else {
+                return Ok(active);
+            };
+            match self.writer.submit(WriteCommand::Abandon(building))?.wait() {
+                Ok(_) => {
+                    self.writer.submit(WriteCommand::CollectGarbage)?.wait()?;
+                    return Ok(active);
+                }
+                // The build ended meanwhile, so another generation serves now.
+                Err(StoreError::GenerationConflict(GenerationConflict::NotBuilding(_))) => {
+                    return self.ensure_text_generation(recipe);
+                }
+                Err(error) => return Err(error),
+            }
         }
         if let Some(building) = building
             && building_recipe == Some(requested.as_str())
@@ -1466,12 +1502,13 @@ impl Store {
 
     /// Ensure the text channel serves `routing`'s analyzer (SPEC-0008-R16).
     ///
-    /// The active generation's recipe is read back and only its `lexical` member
-    /// is replaced, so the call changes nothing else: the embedding space,
-    /// chunking, filename, and vector components stay the same and the rebuild is
-    /// lexical-only, with every vector reused from the embedding cache. Routing
-    /// to [`AnalyzerRouting::DEFAULT`] on an already-neutral generation starts no
-    /// build at all, so the as-built store is byte-identical.
+    /// The recipe of the build, or else of the active generation, is read back
+    /// and only its `lexical` member is replaced, so the call changes nothing
+    /// else: the embedding space, chunking, filename, and vector components stay
+    /// the same and the rebuild is lexical-only, with every vector reused from the
+    /// embedding cache. Routing to [`AnalyzerRouting::DEFAULT`] on an
+    /// already-neutral generation starts no build at all, so the as-built store is
+    /// byte-identical, and the build of a new model that has the analyzer goes on.
     ///
     /// # Errors
     ///

@@ -745,20 +745,25 @@ mod tests {
         let scratch = Scratch::new("closed-sink");
         let engine = engine_with_corpus(&scratch);
         let registry = SessionRegistry::default();
-        let session = begin(
-            &engine,
-            &registry,
-            &request("needle"),
-            &session_options(None),
-        )
-        .expect("start");
-
-        let outcome = forward(&registry, &session, |_update| false);
-        assert!(
-            matches!(*outcome, SessionOutcome::Cancelled { .. }),
-            "{outcome:?}"
-        );
-        assert_eq!(registry.len(), 0, "the forwarder retired the entry");
+        // On a busy machine the worker can hand over its last stage before the
+        // forwarder has asked the sink. Then nothing is left to cancel.
+        let cancelled = (0..100).any(|_| {
+            let session = begin(
+                &engine,
+                &registry,
+                &request("needle"),
+                &session_options(None),
+            )
+            .expect("start");
+            let outcome = forward(&registry, &session, |_update| false);
+            assert_eq!(registry.len(), 0, "the forwarder retired the entry");
+            match *outcome {
+                SessionOutcome::Cancelled { .. } => true,
+                SessionOutcome::Completed { .. } => false,
+                _ => panic!("{outcome:?}"),
+            }
+        });
+        assert!(cancelled, "no session was cancelled");
         engine.shutdown().expect("shutdown");
     }
 

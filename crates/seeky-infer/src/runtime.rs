@@ -3757,7 +3757,10 @@ mod tests {
         );
         let sink = Arc::new(CaptureProviderSink::default());
         registry.set_provider_event_sink(Arc::clone(&sink) as Arc<dyn ProviderEventSink>);
-        registry.detect_hardware();
+        // Not the machine of the test: its graphics card can be a second event (R10).
+        let mut profile = gpu_profile();
+        profile.gpus.clear();
+        registry.provider.detect(Arc::new(StaticProbe { profile }));
         let diagnostics = registry.provider_diagnostics();
         assert_eq!(
             diagnostics.schema_version,

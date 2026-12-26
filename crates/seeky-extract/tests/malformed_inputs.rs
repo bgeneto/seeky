@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used)]
 
+use proptest::prelude::*;
+use proptest::test_runner::{RngSeed, TestRunner};
 use seeky_core::{
     CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractionService,
     FileClass,
@@ -88,6 +90,119 @@ fn broken_zip_container_is_a_hard_typed_error() {
         );
         assert_ne!(error, ExtractError::Empty);
     }
+}
+
+/// One small container of each format: what says its format, and the part that holds
+/// its text.
+type Container = (DocumentFormat, (&'static str, &'static [u8]), &'static str);
+
+fn containers() -> [Container; 7] {
+    const TYPES: (&str, &[u8]) = ("[Content_Types].xml", b"<Types/>");
+    [
+        (DocumentFormat::Docx, TYPES, "word/document.xml"),
+        (DocumentFormat::Xlsx, TYPES, "xl/workbook.xml"),
+        (DocumentFormat::Pptx, TYPES, "ppt/slides/slide1.xml"),
+        (
+            DocumentFormat::Odt,
+            ("mimetype", b"application/vnd.oasis.opendocument.text"),
+            "content.xml",
+        ),
+        (
+            DocumentFormat::Ods,
+            (
+                "mimetype",
+                b"application/vnd.oasis.opendocument.spreadsheet",
+            ),
+            "content.xml",
+        ),
+        (
+            DocumentFormat::Odp,
+            (
+                "mimetype",
+                b"application/vnd.oasis.opendocument.presentation",
+            ),
+            "content.xml",
+        ),
+        (
+            DocumentFormat::Epub,
+            ("mimetype", b"application/epub+zip"),
+            "META-INF/container.xml",
+        ),
+    ]
+}
+
+// SPEC-0008-R4: a container that was read and does not unpack is damaged. To try it
+// again would not help.
+#[test]
+fn a_container_that_does_not_unpack_is_damaged() {
+    let scratch = Scratch::new("unpack");
+    let text = "<text>The contract renews automatically.</text>".repeat(40);
+    for (format, kind, part) in containers() {
+        let path = scratch.zip("sample.bin", &[kind, (part, text.as_bytes())]);
+        let mut bytes = std::fs::read(&path).unwrap();
+        // The first name is in the header of the part, right before its bytes.
+        let name = bytes
+            .windows(part.len())
+            .position(|window| window == part.as_bytes())
+            .unwrap();
+        bytes[name + part.len()..][..16].fill(0xFF);
+        scratch.write("sample.bin", &bytes);
+        let error = extract(&path, format).expect_err("a damaged container");
+        assert!(
+            matches!(error, ExtractError::Malformed { .. }),
+            "{format:?} {error:?}"
+        );
+    }
+}
+
+// SPEC-0008-R4: whatever is wrong with the content, the file could be read.
+#[test]
+fn a_damaged_file_is_never_called_unreadable() {
+    let scratch = Scratch::new("damage");
+    let mut samples: Vec<(DocumentFormat, Vec<u8>)> = containers()
+        .into_iter()
+        .map(|(format, kind, part)| {
+            let path = scratch.zip("sample.bin", &[kind, (part, b"<text>Renewal</text>")]);
+            (format, std::fs::read(path).unwrap())
+        })
+        .collect();
+    for (format, signature) in [
+        (
+            DocumentFormat::Xls,
+            b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1".as_slice(),
+        ),
+        (DocumentFormat::Image, b"II*\0"),
+        (DocumentFormat::Image, b"BM"),
+        (DocumentFormat::Image, b"\xFF\xD8\xFF\xE0"),
+        (DocumentFormat::Image, b"RIFF\x00\x20\x00\x00WEBPVP8 "),
+    ] {
+        // Large enough for an image.
+        let mut bytes = vec![0; 8_192];
+        bytes[..signature.len()].copy_from_slice(signature);
+        samples.push((format, bytes));
+    }
+    let damage = prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..200);
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases: 256,
+        failure_persistence: None,
+        rng_seed: RngSeed::Fixed(0x1d_4f_77_02_9a_c6_35_e8),
+        ..ProptestConfig::default()
+    });
+    runner
+        .run(&(0..samples.len(), damage), |(which, damage)| {
+            let (format, mut bytes) = samples[which].clone();
+            for (at, byte) in damage {
+                *at.get_mut(&mut bytes) = byte;
+            }
+            let path = scratch.write("sample.bin", &bytes);
+            let result = extract(&path, format);
+            prop_assert!(
+                !matches!(result, Err(ExtractError::Io { .. })),
+                "{format:?}"
+            );
+            Ok(())
+        })
+        .unwrap();
 }
 
 // SPEC-0008-R4: above `max_failed_records` an MBOX is Malformed, not partial.

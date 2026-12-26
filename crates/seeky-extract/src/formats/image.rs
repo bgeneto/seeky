@@ -99,6 +99,7 @@ impl Extractor for ImageExtractor {
                     stage: ParseStage::Open,
                 });
             }
+            Err(ImageDecodeError::Unreadable(kind)) => return Err(ExtractError::Io { kind }),
         };
         if width < self.config.min_side_px || height < self.config.min_side_px {
             return Err(ExtractError::Empty);

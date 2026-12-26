@@ -561,6 +561,9 @@ pub enum OcrInterrupt {
     Quiesced,
     /// The scope, the session, or the user cancelled the work.
     Cancelled,
+    /// The file cannot be read right now: another program holds it, or its disk
+    /// went away.
+    Unreadable(std::io::ErrorKind),
 }
 
 /// One pass's request.
@@ -1052,11 +1055,23 @@ impl OcrPass {
             in_flight = in_flight.saturating_sub(1);
             let image = match rendered {
                 Ok(image) => image,
-                Err(error) => {
+                Err(RasterError::Unreadable(kind)) => {
+                    // This says nothing about the page, so nothing is recorded
+                    // about it. The pages before it keep their text.
+                    if attempts == 0 {
+                        (self.hooks.report_activity)(None);
+                        return OcrOutcome::Deferred {
+                            interrupt: OcrInterrupt::Unreadable(kind),
+                        };
+                    }
+                    break;
+                }
+                Err(error @ (RasterError::Render | RasterError::TooLarge)) => {
                     attempts = attempts.saturating_add(1);
-                    let reason = match error {
-                        RasterError::Render => OcrFailure::Render,
-                        RasterError::TooLarge => OcrFailure::MemoryLimit,
+                    let reason = if error == RasterError::TooLarge {
+                        OcrFailure::MemoryLimit
+                    } else {
+                        OcrFailure::Render
                     };
                     failure = failure.or(Some(reason));
                     outcomes.push(OcrPageOutcome::Failed { reason });

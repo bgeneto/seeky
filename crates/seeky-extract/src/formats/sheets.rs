@@ -5,11 +5,16 @@
 //! treated as the table header and emitted as `TableCell` blocks.
 
 use crate::blocks::Builder;
-use calamine::{Reader, open_workbook_auto};
+use crate::read::readable;
+use crate::zip_support::malformed;
+use calamine::{Reader, Sheets, open_workbook};
 use seeky_core::{
     BlockKind, CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
     ExtractedDocument, Extractor, Locator, ParseStage,
 };
+use std::fs::File;
+use std::io::BufReader;
+use std::path::Path;
 use std::time::Instant;
 
 /// The spreadsheet extractor; it serves both `.xlsx` and `.xls`.
@@ -44,10 +49,7 @@ impl Extractor for SheetExtractor {
         let mut builder = Builder::new(input.format, limits.max_chars);
         builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
         builder.set_bytes_read(bytes);
-        let mut workbook = open_workbook_auto(input.path).map_err(|_| ExtractError::Malformed {
-            format: input.format,
-            stage: ParseStage::Open,
-        })?;
+        let mut workbook = open(input.path, input.format)?;
         let names: Vec<String> = workbook.sheet_names().clone();
         for (index, name) in names.iter().enumerate() {
             if cancel.is_cancelled() {
@@ -59,12 +61,8 @@ impl Extractor for SheetExtractor {
                 break;
             }
             let sheet = i64::try_from(index).unwrap_or(0) + 1;
-            let range = workbook
-                .worksheet_range(name)
-                .map_err(|_| ExtractError::Malformed {
-                    format: input.format,
-                    stage: ParseStage::Parse,
-                })?;
+            let range = readable(workbook.worksheet_range(name))?
+                .ok_or(malformed(input.format, ParseStage::Parse))?;
             builder.block(
                 BlockKind::Heading { level: 1 },
                 Some(Locator::SheetCell {
@@ -105,4 +103,15 @@ impl Extractor for SheetExtractor {
         }
         crate::registry::finish(builder, limits, cancel)
     }
+}
+
+/// Open a workbook as what it is (SPEC-0008-R3). The library would go by the
+/// extension, and does not say why it cannot read a file with an unknown one.
+fn open(path: &Path, format: DocumentFormat) -> Result<Sheets<BufReader<File>>, ExtractError> {
+    let workbook = if format == DocumentFormat::Xls {
+        readable(open_workbook(path).map(Sheets::Xls))?
+    } else {
+        readable(open_workbook(path).map(Sheets::Xlsx))?
+    };
+    workbook.ok_or(malformed(format, ParseStage::Open))
 }

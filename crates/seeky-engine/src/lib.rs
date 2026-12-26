@@ -37,7 +37,7 @@ pub use chunker::{PROFILE_ENV, resolve_plan};
 pub use config_snapshot::EngineConfigSnapshot;
 pub use engine::{
     ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, Engine, EngineConfig, EngineError, EngineEvents,
-    GpuDevicePreferences, ResolvedEngineConfig, TestWatchError, TestWatchEvent,
+    GpuDevicePreferences, ResolvedEngineConfig, StandIns, TestWatchError, TestWatchEvent,
     pdfium_library_name,
 };
 pub use exclusions::{

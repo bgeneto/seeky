@@ -824,10 +824,6 @@ fn writer_api_takes_prepared_data_only() {
             id: "root".into(),
             enabled: true,
         },
-        WriteCommand::PruneMissing {
-            root_id: "root".into(),
-            keep: vec![std::path::PathBuf::from("a.txt")],
-        },
         WriteCommand::ReplayOutbox,
     ];
     let mut variants = 0;
@@ -836,7 +832,7 @@ fn writer_api_takes_prepared_data_only() {
         let _ = format!("{command:?}");
         variants += 1;
     }
-    assert_eq!(variants, 18, "every WriteCommand variant is covered");
+    assert_eq!(variants, 17, "every WriteCommand variant is covered");
 
     // The record constructors name every field, so a new field (or a closure
     // field) would break the test rather than slip past it.

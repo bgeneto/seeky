@@ -9,25 +9,24 @@
 
 mod common;
 
+use common::ocr::{CountingEmbedder, CountingOcrEngine, NoPressure, ocr_lane};
+use common::volume::Volume;
 use common::{RecordingEvents, TestDir, TestResult, config};
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, GenerationId, GovernorHint, GovernorMode, ImageInput,
-    IndexerEvent, InferError, JobErrorKind, JobOutcome, JobState, JobTrigger, Lane, Modality,
-    ModelRole, NewJob, OcrCapabilityIdentity, OcrEngine, OcrFileOutcome, OcrLine, OcrPageText,
-    Precision, ProviderKind, RelPath, TaggedVector, TextEmbedder, band_for_change,
+    CancelToken, GenerationId, GovernorMode, ImageInput, IndexerEvent, InferError, JobErrorKind,
+    JobOutcome, JobState, JobTrigger, Lane, NewJob, OcrCapabilityIdentity, OcrEngine,
+    OcrFileOutcome, OcrPageText, PauseReason, ReindexScope, RelPath, TextEmbedder, band_for_change,
 };
-use seeky_engine::Engine;
 use seeky_engine::indexing::{
-    FakeClock, OcrLane, OcrMemorySignal, OcrPassHooks, OcrRasterizers, OcrRunConfig, now_ms,
+    FakeClock, OcrLane, OcrPassHooks, OcrRasterizers, OcrRunConfig, ReconcileScope, now_ms,
 };
+use seeky_engine::{Engine, SearchRequest, StandIns};
 use seeky_extract::{PageImage, PageRasterizer, RasterError, RasterRequest};
 use seeky_store::{Store, StoreConfig, VolumeDiskSpace, WriteCommand};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-const DIMENSION: usize = 8;
 
 /// Wait for a condition the scheduler reaches asynchronously. Yields between
 /// checks instead of sleeping; fails after a generous deadline.
@@ -68,209 +67,6 @@ fn open_store(test_dir: &TestDir) -> Store {
         Arc::new(VolumeDiskSpace::new(data)),
     )
     .unwrap()
-}
-
-/// Counting fake text embedder with deterministic vectors.
-struct CountingEmbedder {
-    descriptor: ActiveModelDescriptor,
-    calls: AtomicUsize,
-    passages: AtomicUsize,
-}
-
-impl CountingEmbedder {
-    fn new() -> Self {
-        Self {
-            descriptor: ActiveModelDescriptor {
-                role: ModelRole::Embedding,
-                id: "fake-ocr-int-embed".into(),
-                revision: "test".into(),
-                component: "text".into(),
-                modality: Modality::Text,
-                variant_id: "fake".into(),
-                precision: Precision::Fp32,
-                provider: ProviderKind::Cpu,
-                dimension: Some(u32::try_from(DIMENSION).unwrap()),
-                space_id: Some("fake/ocr-int-space".into()),
-                parity_group: Some("pg-fake-ocr-int".into()),
-                tokenizer_revision: Some("fake-tokenizer".into()),
-                preprocessing: "fake".into(),
-                sha256: "0".repeat(64),
-            },
-            calls: AtomicUsize::new(0),
-            passages: AtomicUsize::new(0),
-        }
-    }
-
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-
-    fn passages(&self) -> usize {
-        self.passages.load(Ordering::SeqCst)
-    }
-}
-
-fn vector_for(text: &str) -> Vec<f32> {
-    let mut values = vec![0.0_f32; DIMENSION];
-    for (index, byte) in text.bytes().enumerate() {
-        values[index % DIMENSION] += f32::from(byte);
-    }
-    values[0] += text.len() as f32;
-    values
-}
-
-impl TextEmbedder for CountingEmbedder {
-    fn descriptor(&self) -> &ActiveModelDescriptor {
-        &self.descriptor
-    }
-
-    fn dimension(&self) -> u32 {
-        u32::try_from(DIMENSION).unwrap()
-    }
-
-    fn embed_query(&self, text: &str) -> Result<TaggedVector, InferError> {
-        Ok(TaggedVector {
-            space_id: self.descriptor.space_id.clone().unwrap_or_default(),
-            parity_group: self.descriptor.parity_group.clone(),
-            modality: Modality::Text,
-            values: vector_for(text),
-        })
-    }
-
-    fn embed_passages(
-        &self,
-        passages: &[&str],
-        _cancel: &CancelToken,
-    ) -> Result<Vec<TaggedVector>, InferError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.passages.fetch_add(passages.len(), Ordering::SeqCst);
-        Ok(passages
-            .iter()
-            .map(|text| TaggedVector {
-                space_id: self.descriptor.space_id.clone().unwrap_or_default(),
-                parity_group: self.descriptor.parity_group.clone(),
-                modality: Modality::Text,
-                values: vector_for(text),
-            })
-            .collect())
-    }
-
-    fn apply_governor_hint(&self, _hint: GovernorHint) -> Result<(), InferError> {
-        Ok(())
-    }
-}
-
-/// Synthetic page rasterizer that returns a 1-pixel deterministic RGB image
-/// per page without needing PDFium.
-struct SyntheticPageRasterizer {
-    pages: u32,
-}
-
-impl PageRasterizer for SyntheticPageRasterizer {
-    fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
-        PageImage::new(
-            page,
-            1,
-            1,
-            vec![u8::try_from(page).unwrap_or(1), 17, 42],
-            request.dpi,
-            request.preprocessing_version,
-        )
-    }
-
-    fn page_count(&self) -> Result<u32, RasterError> {
-        Ok(self.pages)
-    }
-}
-
-/// Supplies a synthetic rasterizer for every document path so tests prove the
-/// lane skips text-layer documents by decision, not for want of a renderer.
-struct AlwaysSyntheticRasterizers {
-    pages: u32,
-}
-
-impl OcrRasterizers for AlwaysSyntheticRasterizers {
-    fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
-        Some((
-            Arc::new(SyntheticPageRasterizer { pages: self.pages }),
-            self.pages,
-        ))
-    }
-}
-
-struct NoPressure(AtomicBool);
-
-impl OcrMemorySignal for NoPressure {
-    fn under_pressure(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-/// Counting fake `OcrEngine` that returns deterministic verbatim text.
-struct CountingOcrEngine {
-    identity: OcrCapabilityIdentity,
-    calls: Mutex<Vec<u32>>,
-    text: String,
-}
-
-impl CountingOcrEngine {
-    fn new(text: &str) -> Self {
-        Self {
-            identity: OcrCapabilityIdentity::Asset {
-                asset_id: "fake-ocr-int".into(),
-                revision: "rev-1".into(),
-            },
-            calls: Mutex::new(Vec::new()),
-            text: text.into(),
-        }
-    }
-
-    fn calls(&self) -> Vec<u32> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
-impl OcrEngine for CountingOcrEngine {
-    fn identity(&self) -> &OcrCapabilityIdentity {
-        &self.identity
-    }
-
-    fn supported_languages(&self) -> &[String] {
-        &[]
-    }
-
-    fn recognize_page_detailed(
-        &self,
-        image: ImageInput<'_>,
-        _cancel: &CancelToken,
-    ) -> Result<OcrPageText, InferError> {
-        let ImageInput::Rgb8 { bytes, .. } = image else {
-            return Err(InferError::Cancelled);
-        };
-        let page = u32::from(*bytes.first().unwrap_or(&0));
-        self.calls.lock().unwrap().push(page);
-        let text = format!("{} page {page}", self.text);
-        Ok(OcrPageText {
-            text: text.clone(),
-            lines: vec![OcrLine {
-                text,
-                confidence: Some(0.95),
-            }],
-            mean_confidence: Some(0.95),
-            stage_timings: None,
-        })
-    }
-}
-
-fn ocr_lane(run_config: OcrRunConfig) -> Arc<OcrLane> {
-    Arc::new(OcrLane::production(
-        run_config,
-        Arc::new(AlwaysSyntheticRasterizers { pages: 1 }),
-        Arc::new(FakeClock::new(1_000)),
-        Arc::new(NoPressure(AtomicBool::new(false))),
-        Arc::new(|| GovernorMode::Default),
-        OcrPassHooks::default(),
-    ))
 }
 
 // SPEC-0009-R11: a document whose extractable text is at or above the
@@ -445,6 +241,98 @@ fn threshold_change_creates_no_generation_and_no_reembedding() -> TestResult {
         passages_after, passages_before,
         "stored passages must not be rewritten"
     );
+    Ok(())
+}
+
+/// The disk, if there is one, gets full while this engine reads the first page.
+struct FillsTheDisk(CountingOcrEngine, Mutex<Option<Volume>>);
+
+impl OcrEngine for FillsTheDisk {
+    fn identity(&self) -> &OcrCapabilityIdentity {
+        self.0.identity()
+    }
+
+    fn recognize_page_detailed(
+        &self,
+        image: ImageInput<'_>,
+        cancel: &CancelToken,
+    ) -> Result<OcrPageText, InferError> {
+        if let Some(volume) = self.1.lock().unwrap().take() {
+            volume.fill();
+        }
+        self.0.recognize_page_detailed(image, cancel)
+    }
+}
+
+// SPEC-0007-R33, SPEC-0009-R14: the disk is full when the OCR becomes ready, or gets
+// full while a page is read. The scan is read when there is room, and nothing failed.
+#[test]
+fn a_scan_is_read_when_there_is_room() -> TestResult {
+    for ready_too_late in [true, false] {
+        let test_dir = TestDir::new("ocr-no-room")?;
+        let corpus = test_dir.join("corpus");
+        std::fs::create_dir_all(&corpus)?;
+        std::fs::write(
+            corpus.join("scanned.html"),
+            "<html><body><img src=\"scan.png\" alt=\"\"></body></html>",
+        )?;
+        let volume = Volume::new();
+        let stand_ins = StandIns {
+            embedder: Some(Arc::new(CountingEmbedder::new())),
+            ocr: Some(ocr_lane(OcrRunConfig::default())),
+            volume: Some((Arc::new(volume.clone()), volume.hooks())),
+            ..StandIns::default()
+        };
+        let engine = Engine::open_with_stand_ins_for_test(
+            config(&test_dir),
+            Arc::new(common::NoopEvents),
+            stand_ins,
+        )?;
+        let root = engine.add_root(&corpus)?;
+        engine.set_root_watching(&root.id, false)?;
+        let ocr = CountingOcrEngine::new("transcribed scan text");
+        let fills = (!ready_too_late).then(|| volume.clone());
+        let ocr = Arc::new(FillsTheDisk(ocr, Mutex::new(fills)));
+        let install = || engine.install_ocr_engine(Arc::clone(&ocr) as Arc<dyn OcrEngine>);
+        let index = || {
+            let report = engine.index_control().reconcile(ReconcileScope::All);
+            assert_eq!(report.created, 1, "{report:?}");
+        };
+        if ready_too_late {
+            index();
+            wait_for_idle(&engine);
+            volume.fill();
+            assert_eq!(install()?, 0, "it is ready, and nothing is queued");
+        } else {
+            install()?;
+            index();
+        }
+        let lanes = || engine.index_control().status().lanes;
+        let full = Some(PauseReason::DiskFull);
+        assert!(
+            wait_until(|| lanes().map(|lane| lane.paused) == [full, full, None]),
+            "{:?}",
+            lanes()
+        );
+        let read = if ready_too_late { vec![] } else { vec![1] };
+        assert_eq!(ocr.0.calls(), read);
+
+        volume.make_room();
+        let search = SearchRequest {
+            query: "transcribed".into(),
+            limit: None,
+        };
+        // The end of a search wakes the lanes, which look at the disk.
+        let found = || {
+            let found = engine.search(&search);
+            found.is_ok_and(|found| found.hits.len() == 1)
+        };
+        assert!(wait_until(found), "{:?}", lanes());
+        assert_eq!(ocr.0.calls(), [read, vec![1]].concat());
+        wait_for_idle(&engine);
+        assert_eq!(lanes().map(|lane| lane.failed), [0; 3]);
+        engine.shutdown()?;
+    }
     Ok(())
 }
 
@@ -944,8 +832,8 @@ fn watcher_added_multipage_pdf_resumes_without_rerendering_committed_pages() -> 
         renders: Arc<Mutex<Vec<u32>>>,
     }
     impl OcrRasterizers for CountingRasterizers {
-        fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
-            Some((
+        fn rasterizer(&self, _path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+            Ok((
                 Arc::new(CountingRasterizer {
                     pages: self.pages,
                     renders: Arc::clone(&self.renders),
@@ -1070,8 +958,8 @@ fn modified_scanned_pdf_reuses_unchanged_ocr_pages() -> TestResult {
         version: Arc<AtomicUsize>,
     }
     impl OcrRasterizers for VersionedRasterizers {
-        fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
-            Some((
+        fn rasterizer(&self, _path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+            Ok((
                 Arc::new(VersionedRasterizer {
                     version: Arc::clone(&self.version),
                 }),
@@ -1137,6 +1025,125 @@ fn modified_scanned_pdf_reuses_unchanged_ocr_pages() -> TestResult {
         vec![1, 2, 99],
         "SPEC-0009-R20: modified scanned doc must reuse unchanged page 1 and only re-OCR changed page 2"
     );
+    Ok(())
+}
+
+/// Scans of two pages on a disk that can go away. A page shows its version and number.
+struct ScansOnADisk {
+    folder: PathBuf,
+    away: PathBuf,
+    version: AtomicU8,
+    leaves: AtomicBool,
+}
+
+struct OneVersion(u8);
+
+impl PageRasterizer for OneVersion {
+    fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
+        let shows = self.0 * 10 + u8::try_from(page).unwrap();
+        let (dpi, version) = (request.dpi, request.preprocessing_version);
+        PageImage::new(page, 1, 1, vec![shows, 17, 42], dpi, version)
+    }
+
+    fn page_count(&self) -> Result<u32, RasterError> {
+        Ok(2)
+    }
+}
+
+impl OcrRasterizers for ScansOnADisk {
+    fn rasterizer(&self, _path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+        if self.leaves.swap(false, Ordering::SeqCst) {
+            std::fs::rename(&self.folder, &self.away).unwrap();
+            return Err(RasterError::Unreadable(std::io::ErrorKind::NotFound));
+        }
+        let version = self.version.load(Ordering::SeqCst);
+        Ok((Arc::new(OneVersion(version)), 2))
+    }
+}
+
+// SPEC-0007-R75: a scan whose disk goes away before its turn is read when the disk is
+// back, by a reconcile and by a manual reindex. One that changed gets the text of its
+// new pages and not the one that it had (SPEC-0009-R20).
+#[test]
+fn a_scan_is_read_when_its_disk_is_back() -> TestResult {
+    for by_hand in [false, true] {
+        let test_dir = TestDir::new("ocr-disk-away")?;
+        let folder = test_dir.join("corpus");
+        std::fs::create_dir_all(&folder)?;
+        let disk = Arc::new(ScansOnADisk {
+            folder: folder.clone(),
+            away: test_dir.join("away"),
+            version: AtomicU8::new(0),
+            leaves: AtomicBool::new(false),
+        });
+        let ocr_engine = Arc::new(CountingOcrEngine::new("transcribed scan text"));
+        let lane = Arc::new(OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::clone(&disk) as Arc<dyn OcrRasterizers>,
+            Arc::new(FakeClock::new(now_ms())),
+            Arc::new(NoPressure(AtomicBool::new(false))),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        ));
+        lane.install(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>);
+        let engine = Engine::open_with_ocr_for_test(
+            config(&test_dir),
+            Arc::new(common::NoopEvents),
+            Arc::new(CountingEmbedder::new()),
+            lane,
+        )?;
+        let root = engine.add_root(&folder)?;
+        engine.set_root_watching(&root.id, false)?;
+        let control = engine.index_control();
+        let reindex = || control.reindex(ReindexScope::All).unwrap().wait();
+        let walk = || {
+            if by_hand {
+                let summary = reindex();
+                assert_eq!(summary.errors, 0, "{summary:?}");
+            } else {
+                let report = control.reconcile(ReconcileScope::All);
+                assert!(report.failed.is_none(), "{report:?}");
+                wait_for_idle(&engine);
+            }
+        };
+
+        let mut read = Vec::new();
+        for version in [1, 2] {
+            let image = "v".repeat(usize::from(version));
+            std::fs::write(
+                folder.join("scanned.html"),
+                format!("<html><body><img src=\"{image}.png\" alt=\"\"></body></html>"),
+            )?;
+            disk.version.store(version, Ordering::SeqCst);
+            disk.leaves.store(true, Ordering::SeqCst);
+            reindex();
+            assert_eq!(ocr_engine.calls(), read, "the disk is away");
+
+            std::fs::rename(&disk.away, &folder)?;
+            walk();
+            read.extend([1, 2].map(|page| u32::from(version) * 10 + page));
+            assert_eq!(ocr_engine.calls(), read, "the disk is back");
+        }
+        walk();
+        assert_eq!(ocr_engine.calls(), read, "what is known is not asked again");
+        engine.shutdown()?;
+
+        let store = open_store(&test_dir);
+        let snapshot = store.read()?;
+        let file = snapshot.file_id_by_rel_path(&root.id, "scanned.html")?;
+        let texts: Vec<String> = snapshot
+            .passages_for_file(file.ok_or("the scan")?)?
+            .into_iter()
+            .map(|passage| passage.text)
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "transcribed scan text page 21",
+                "transcribed scan text page 22"
+            ]
+        );
+    }
     Ok(())
 }
 

@@ -10,11 +10,13 @@
 //! The driver applies the preprocessing recipe, so this renderer does not
 //! resize.
 
-use crate::formats::pdf::pdfium_library;
+use crate::formats::pdf::{open_pdf, pdfium_library};
 use crate::ocr::raster::{
     PageImage, PageRasterizer, RasterError, RasterRequest, exceeds_pixel_cap, pixels_for_points,
 };
+use crate::read::OpenDocument;
 use pdfium_render::prelude::{PdfDocument, PdfRenderConfig};
+use seeky_core::ExtractError;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -25,6 +27,23 @@ use std::rc::Rc;
 /// the caller's job, and the slot only decides whether it may be skipped.
 pub(crate) struct DocumentSlot<D> {
     open: Option<(PathBuf, Rc<D>)>,
+}
+
+impl<D> DocumentSlot<OpenDocument<D>> {
+    /// Use the document for `path`, opened at most once while its file can be
+    /// read.
+    fn read<T>(
+        &mut self,
+        path: &Path,
+        open: impl FnOnce(&Path) -> Result<OpenDocument<D>, RasterError>,
+        read: impl FnOnce(&D) -> Result<T, RasterError>,
+    ) -> Result<T, RasterError> {
+        self.get_or_open(path, open)?.read(read).map_err(|kind| {
+            // The next page opens the file again, which may work then.
+            self.evict(path);
+            RasterError::Unreadable(kind)
+        })?
+    }
 }
 
 impl<D> DocumentSlot<D> {
@@ -61,7 +80,7 @@ impl<D> DocumentSlot<D> {
 thread_local! {
     /// The document this thread is rendering, so a 100-page PDF is parsed once
     /// instead of once per page (plan S4.3).
-    static OPEN_DOCUMENT: RefCell<DocumentSlot<PdfDocument<'static>>> =
+    static OPEN_DOCUMENT: RefCell<DocumentSlot<OpenDocument<PdfDocument<'static>>>> =
         const { RefCell::new(DocumentSlot::new()) };
 }
 
@@ -86,13 +105,15 @@ impl PdfiumRasterizer {
         render: impl FnOnce(&PdfDocument<'_>) -> Result<T, RasterError>,
     ) -> Result<T, RasterError> {
         let pdfium = pdfium_library(&self.library).map_err(|_| RasterError::Render)?;
+        let open = |path: &Path| {
+            open_pdf(pdfium, path).map_err(|error| match error {
+                ExtractError::Io { kind } => RasterError::Unreadable(kind),
+                _ => RasterError::Render,
+            })
+        };
         OPEN_DOCUMENT.with(|slot| {
-            let document = slot.borrow_mut().get_or_open(&self.pdf, |path| {
-                pdfium
-                    .load_pdf_from_file(path, None)
-                    .map_err(|_| RasterError::Render)
-            })?;
-            render(&document)
+            slot.borrow_mut()
+                .read(&self.pdf, open, |document| render(document))
         })
     }
 
@@ -187,6 +208,8 @@ fn render_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::read::NotingReader;
+    use std::io::{ErrorKind, Read as _};
 
     // Plan S4.3: the OCR lane renders every page of one file through one
     // rasterizer, and the document is parsed once for all of them instead of
@@ -227,6 +250,46 @@ mod tests {
         let error = slot.get_or_open(Path::new("broken.pdf"), |_| Err(RasterError::Render));
         assert!(error.is_err());
         assert_eq!(opens.get(), 2, "a refused open is not a cached document");
+    }
+
+    // SPEC-0009 §5.6: a page is only broken when its file can be read. Otherwise
+    // nothing is known about it, and the next page opens the file again.
+    #[test]
+    fn a_page_is_not_broken_while_its_file_cannot_be_read() {
+        struct Gone;
+        impl std::io::Read for Gone {
+            fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+                Err(ErrorKind::NotConnected.into())
+            }
+        }
+        type AnyFile = RefCell<NotingReader<Box<dyn std::io::Read>>>;
+
+        let opens = std::cell::Cell::new(0);
+        let mut slot = DocumentSlot::new();
+        let mut render = |file: Box<dyn std::io::Read>| {
+            slot.read(
+                Path::new("scan.pdf"),
+                |_| {
+                    opens.set(opens.get() + 1);
+                    let opened = OpenDocument::load(file, |file| Ok(RefCell::new(file)));
+                    opened.map_err(RasterError::Unreadable)?
+                },
+                // PDFium does not tell why it renders no page.
+                |file: &AnyFile| {
+                    let _ = file.borrow_mut().read(&mut [0; 4]);
+                    Err::<(), _>(RasterError::Render)
+                },
+            )
+        };
+        let gone = Err(RasterError::Unreadable(ErrorKind::NotConnected));
+
+        assert_eq!(render(Box::new(Gone)), gone);
+        assert_eq!(render(Box::new(Gone)), gone);
+        assert_eq!(opens.get(), 2, "opened again");
+        for _broken_page in 1..=2 {
+            assert_eq!(render(Box::new(std::io::empty())), Err(RasterError::Render));
+        }
+        assert_eq!(opens.get(), 3, "a broken page keeps the file open");
     }
 
     #[test]
