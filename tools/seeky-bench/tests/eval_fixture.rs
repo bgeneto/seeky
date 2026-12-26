@@ -961,3 +961,225 @@ fn index_rejects_sdc_tree_with_a_missing_declared_file() {
     assert!(failure.message.contains("line 1"), "{}", failure.message);
     assert_nothing_created(&fixture, "missing");
 }
+
+/// Publish the SDC fixture again with these questions without an answer in
+/// `dev` (SPEC-0004-R32), and commit it.
+fn publish_unanswered(fixture: &support::Fixture, questions: &[(&str, &str)]) {
+    let qrels = support::sdc::qrels_dir(fixture);
+    let rows: String = questions
+        .iter()
+        .map(|(id, text)| {
+            let row = json!({
+                "_id": id,
+                "text": text,
+                "language": "en",
+                "kind": "no_answer",
+                "reason": "subject_missing",
+                "split": "dev",
+                "provenance": {
+                    "drafted_by": "human:reviewer-a",
+                    "verified_by": ["human:reviewer-a"],
+                    "state": "verified",
+                    "adjudicated_by": null
+                }
+            });
+            format!("{row}\n")
+        })
+        .collect();
+    support::write(&qrels.join("negative_queries.dev.jsonl"), &rows);
+    support::write(&qrels.join("negative_queries.test.jsonl"), "");
+    support::sdc::write_judgment_manifest(fixture, |manifest| {
+        manifest["negative_query_counts"] = json!({"dev": questions.len(), "test": 0});
+        for name in ["negative_queries.dev.jsonl", "negative_queries.test.jsonl"] {
+            manifest["file_sha256"][name] = json!(support::sha256_file(&qrels.join(name)));
+        }
+    });
+    support::sdc::commit(fixture, "questions without an answer");
+}
+
+/// One data directory of the SDC fixture, indexed for lexical search.
+struct Sdc {
+    fixture: support::Fixture,
+    data: PathBuf,
+}
+
+impl Sdc {
+    fn indexed() -> Self {
+        let fixture = support::sdc::build();
+        index_corpus(&fixture, "sdc-smoke", "sdc").expect("index");
+        let data = fixture.data_dir("sdc");
+        Self { fixture, data }
+    }
+
+    fn eval(&self, name: &str, config: &Path, more: &[&str]) -> PathBuf {
+        let output = self.fixture.output(name);
+        let mut values = vec![
+            "eval",
+            "--corpus",
+            "sdc-smoke",
+            "--split",
+            "dev",
+            "--config",
+            config.to_str().unwrap(),
+            "--data-dir",
+            self.data.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+        ];
+        values.extend(more);
+        run(&BenchPaths::at(self.fixture.root.clone()), &values).expect("eval");
+        output
+    }
+}
+
+/// What the lexical engine shows: nothing; the one file with the word; a file
+/// that only starts with it; and the same with a typed filter, whose `txt` is
+/// in every file name and does not count.
+const UNANSWERED: [(&str, &str); 4] = [
+    ("none-1", "zeppelin orbital"),
+    ("none-2", "ANCHOR zeppelin"),
+    ("none-3", "harb zeppelin"),
+    ("none-4", "harb ext:txt"),
+];
+
+// SPEC-0004-R32
+#[test]
+fn questions_without_an_answer_never_enter_an_average() {
+    let sdc = Sdc::indexed();
+    let config = sdc.fixture.config("default.json");
+    let without = sdc.eval("without", &config, &[]);
+    publish_unanswered(&sdc.fixture, &UNANSWERED);
+    let with = sdc.eval("with", &config, &[]);
+
+    let read = |output: &Path| read_json(&output.join("results.json"));
+    let (before, mut after) = (read(&without), read(&with));
+    assert_eq!(before["quality"].get("without_answer"), None);
+    let counted = after["quality"]
+        .as_object_mut()
+        .unwrap()
+        .remove("without_answer")
+        .expect("the record counts the questions");
+    assert_eq!(
+        counted,
+        json!({
+            "questions": 4,
+            "empty_lists": 1,
+            "files_shown": 0.75,
+            "files_without_a_word": 0.5
+        })
+    );
+    // Metrics, means, groups, and rows are the ones of the set without them.
+    assert_eq!(after["quality"], before["quality"]);
+    for field in [
+        "query_count",
+        "distinct_questions",
+        "kinds",
+        "query_set_sha256",
+    ] {
+        assert_eq!(after["dataset"][field], before["dataset"][field], "{field}");
+    }
+    for name in ["run.trec", "run.passages.trec"] {
+        let text = std::fs::read_to_string(with.join(name)).unwrap();
+        assert_eq!(
+            text,
+            std::fs::read_to_string(without.join(name)).unwrap(),
+            "{name}"
+        );
+        assert!(!text.contains("none-"), "{name}");
+    }
+    let summary = std::fs::read_to_string(with.join("summary.md")).unwrap();
+    assert!(
+        summary.contains("| 4 | 1 | 0.750000 | 0.500000 |"),
+        "{summary}"
+    );
+}
+
+/// SPEC-0004-R32: `eval --baseline`, `compare`, and `compare --pair` show both
+/// sides. Records of other questions without an answer are of another set.
+#[test]
+fn a_comparison_shows_what_both_sides_show_for_questions_without_an_answer() {
+    let sdc = Sdc::indexed();
+    publish_unanswered(&sdc.fixture, &[("none-1", "notes zeppelin")]);
+    // One lexical candidate shows one file where 200 show all eight.
+    let config = |name: &str, depth: u64| {
+        let mut ranking = lexical_only_ranking();
+        ranking["candidate"]["lexical"] = json!(depth);
+        ranking_config_file(&sdc.fixture, &format!("{name}.json"), false, &ranking)
+    };
+    let (wide, narrow) = (config("wide", 200), config("narrow", 1));
+    support::sdc::commit(&sdc.fixture, "configurations");
+    let baseline = sdc.eval("wide", &wide, &[]).join("results.json");
+    let baseline = baseline.to_str().unwrap();
+    let narrow_output = sdc.eval("narrow", &narrow, &["--baseline", baseline]);
+    let candidate = narrow_output.join("results.json");
+    let candidate = candidate.to_str().unwrap();
+
+    let side = |files_shown: f64| {
+        json!({
+            "questions": 1,
+            "empty_lists": 0,
+            "files_shown": files_shown,
+            "files_without_a_word": 0.0
+        })
+    };
+    let entry =
+        |set: &str| json!({"judgment_set_id": set, "baseline": side(8.0), "candidate": side(1.0)});
+    let line = |set: &str| {
+        format!("| {set} | 1 → 1 | 0 → 0 | 8.000000 → 1.000000 | 0.000000 → 0.000000 |")
+    };
+    let compare = |name: &str, values: &[&str]| {
+        let output = sdc.fixture.output(name);
+        let mut args = vec!["compare", "--output", output.to_str().unwrap()];
+        args.extend(values);
+        run(&BenchPaths::at(sdc.fixture.root.clone()), &args).map(|()| output)
+    };
+    let shown = |output: &Path, sets: &[&str]| {
+        let report = read_json(&output.join("results.json"));
+        let entries: Vec<Value> = sets.iter().map(|set| entry(set)).collect();
+        assert_eq!(report["comparisons"][0]["without_answer"], json!(entries));
+        let summary = std::fs::read_to_string(output.join("summary.md")).unwrap();
+        for set in sets {
+            assert!(summary.contains(&line(set)), "{summary}");
+        }
+        report
+    };
+
+    shown(&narrow_output, &["sdc-smoke-v1"]);
+    let output = compare("two", &["--baseline", baseline, "--candidate", candidate]).unwrap();
+    let report = shown(&output, &["sdc-smoke-v1"]);
+    // No gate reads them: there is Q2 and nothing else.
+    assert_eq!(report["gates"].as_array().unwrap().len(), 1);
+    assert_eq!(report["gates"][0]["id"], "Q2");
+
+    // The same records under the name of another set, to have two sets.
+    let other = |record: &str, name: &str| {
+        let mut report = read_json(Path::new(record));
+        report["dataset"]["judgment_set_id"] = json!("other-v1");
+        let path = sdc.fixture.work.join(name);
+        std::fs::write(&path, serde_json::to_string(&report).unwrap()).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let first = format!("{baseline},{candidate}");
+    let second = format!(
+        "{},{}",
+        other(baseline, "other-baseline.json"),
+        other(candidate, "other-candidate.json")
+    );
+    let output = compare("pairs", &["--pair", &first, "--pair", &second]).unwrap();
+    shown(&output, &["sdc-smoke-v1", "other-v1"]);
+
+    publish_unanswered(&sdc.fixture, &[("none-1", "notes zeppelins")]);
+    let changed = sdc.eval("changed", &narrow, &[]).join("results.json");
+    let changed = changed.to_str().unwrap();
+    for values in [
+        vec!["--baseline", baseline, "--candidate", changed],
+        vec!["--pair", &format!("{baseline},{changed}")],
+    ] {
+        let failure = compare("refused", &values).expect_err("other questions");
+        assert!(
+            failure.message.contains("STATS_INPUT_MISMATCH"),
+            "{}",
+            failure.message
+        );
+    }
+}

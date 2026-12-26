@@ -925,3 +925,170 @@ fn a_file_without_text_is_judged_by_its_name() {
     judge_doc_4(&fixture, "words", 2, &[]);
     assert_eq!(load_dev(&fixture).unwrap_err().code(), "SCHEMA");
 }
+
+/// A row of `negative_queries.<split>.jsonl`.
+fn unanswered(id: &str, split: &str) -> Value {
+    json!({
+        "_id": id,
+        "text": "epsilon zeta",
+        "language": "en",
+        "kind": "no_answer",
+        "reason": "subject_missing",
+        "split": split,
+        "provenance": provenance()
+    })
+}
+
+/// Publish the fixture with questions without an answer in `dev`, then apply
+/// `update` to the manifest of the set.
+fn publish_unanswered(fixture: &SdcFixture, rows: &[Value], update: impl FnOnce(&mut Value)) {
+    write_jsonl(&fixture.qrels.join("negative_queries.dev.jsonl"), rows);
+    write_jsonl(&fixture.qrels.join("negative_queries.test.jsonl"), &[]);
+    let path = fixture.qrels.join("judgment-set.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["negative_query_counts"] = json!({"dev": rows.len(), "test": 0});
+    for name in ["negative_queries.dev.jsonl", "negative_queries.test.jsonl"] {
+        let digest = sha256(&fs::read(fixture.qrels.join(name)).unwrap());
+        manifest["file_sha256"][name] = json!(digest);
+    }
+    update(&mut manifest);
+    write(&path, &serde_json::to_string_pretty(&manifest).unwrap());
+}
+
+/// SPEC-0004-R32: the questions have a place of their own. The queries of the
+/// set and their hash stay what they are.
+#[test]
+fn questions_without_an_answer_are_read_beside_the_queries() {
+    let plain = load_dev(&make_fixture()).unwrap();
+    assert!(plain.questions_without_answer().is_empty());
+
+    let fixture = make_fixture();
+    let mut changed = unanswered("none-2", "dev");
+    changed["reason"] = json!("value_changed");
+    publish_unanswered(&fixture, &[changed, unanswered("none-1", "dev")], |_| {});
+    let dataset = load_dev(&fixture).unwrap();
+    let ids: Vec<_> = dataset
+        .questions_without_answer()
+        .iter()
+        .map(|question| (question.id.as_str(), question.text.as_str()))
+        .collect();
+    assert_eq!(
+        ids,
+        [("none-1", "epsilon zeta"), ("none-2", "epsilon zeta")]
+    );
+    assert_eq!(dataset.queries().len(), plain.queries().len());
+    assert_eq!(dataset.query_set_sha256(), plain.query_set_sha256());
+    assert!(!dataset.contains_query("none-1"));
+    assert_ne!(dataset.judgment_set_hash, plain.judgment_set_hash);
+}
+
+/// SPEC-0004-R32: an older set has a file with this name that no hash pins. A
+/// set without the counts is read as before.
+#[test]
+fn a_set_without_the_counts_leaves_the_file_unread() {
+    let fixture = make_fixture();
+    write(
+        &fixture.qrels.join("negative_queries.dev.jsonl"),
+        "not even JSON\n",
+    );
+    let dataset = load_dev(&fixture).unwrap();
+    assert!(dataset.questions_without_answer().is_empty());
+}
+
+/// SPEC-0004-R32
+#[test]
+fn the_hash_and_the_count_of_questions_without_an_answer_are_checked() {
+    let load = |update: &dyn Fn(&mut Value)| {
+        let fixture = make_fixture();
+        publish_unanswered(&fixture, &[unanswered("none-1", "dev")], |manifest| {
+            update(manifest);
+        });
+        load_dev(&fixture).map(|_| ())
+    };
+    load(&|_| {}).unwrap();
+
+    let error = load(&|manifest| {
+        manifest["file_sha256"]["negative_queries.dev.jsonl"] = json!("0".repeat(64));
+    })
+    .unwrap_err();
+    assert_eq!(error.code(), "HASH_MISMATCH", "{error}");
+
+    let error = load(&|manifest| manifest["negative_query_counts"]["dev"] = json!(2)).unwrap_err();
+    assert_eq!(error.code(), "SCHEMA", "{error}");
+    assert!(
+        error.to_string().contains("negative_query_counts.dev"),
+        "{error}"
+    );
+
+    // The set has both files or it is not published, whichever split is read.
+    for name in ["negative_queries.dev.jsonl", "negative_queries.test.jsonl"] {
+        let error = load(&|manifest| {
+            manifest["file_sha256"]
+                .as_object_mut()
+                .unwrap()
+                .remove(name);
+        })
+        .unwrap_err();
+        assert_eq!(error.code(), "FROZEN_REQUIRED", "{name}: {error}");
+        assert!(error.to_string().contains(name), "{error}");
+    }
+}
+
+/// SPEC-0004-R32
+#[test]
+fn a_question_without_an_answer_that_is_not_publishable_is_refused() {
+    let refused = |edit: &dyn Fn(&mut Value)| {
+        let fixture = make_fixture();
+        let mut row = unanswered("none-1", "dev");
+        edit(&mut row);
+        publish_unanswered(&fixture, &[row], |_| {});
+        load_dev(&fixture).unwrap_err()
+    };
+    for (field, value, code, word) in [
+        ("_id", json!(""), "SCHEMA", "nonempty"),
+        ("text", json!(""), "SCHEMA", "nonempty"),
+        ("language", json!(" "), "SCHEMA", "language"),
+        ("kind", json!("title"), "SCHEMA", "no_answer"),
+        ("reason", json!("forgotten"), "SCHEMA", "forgotten"),
+        ("split", json!("test"), "SCHEMA", "split"),
+        ("split", json!("train"), "SCHEMA", "split"),
+        ("_id", json!("q1"), "DUPLICATE_ID", "also a query"),
+    ] {
+        let error = refused(&|row| row[field] = value.clone());
+        assert_eq!(error.code(), code, "{field} {value}: {error}");
+        assert!(error.to_string().contains(word), "{error}");
+    }
+
+    let error = refused(&|row| row["provenance"]["state"] = json!("draft"));
+    assert_eq!(error.code(), "FROZEN_REQUIRED", "{error}");
+    let error = refused(&|row| row["provenance"]["verified_by"] = json!([]));
+    assert_eq!(error.code(), "PROVENANCE_INCOMPLETE", "{error}");
+
+    let fixture = make_fixture();
+    let row = unanswered("none-1", "dev");
+    publish_unanswered(&fixture, &[row.clone(), row], |_| {});
+    assert_eq!(load_dev(&fixture).unwrap_err().code(), "DUPLICATE_ID");
+}
+
+/// SPEC-0004-R32: a question without an answer has no judgment of any grade.
+#[test]
+fn a_judgment_of_a_question_without_an_answer_is_refused() {
+    for name in ["qrels.dev.documents.jsonl", "qrels.dev.passages.jsonl"] {
+        let fixture = make_fixture();
+        let path = fixture.qrels.join(name);
+        let mut rows = read_rows(&path);
+        let mut row = rows[0].clone();
+        row["query_id"] = json!("none-1");
+        row["grade"] = json!(0);
+        if name == "qrels.dev.documents.jsonl" {
+            row["evidence_passage_ids"] = json!([]);
+        }
+        rows.push(row);
+        write_jsonl(&path, &rows);
+        write_judgment_manifest(&fixture.qrels);
+        publish_unanswered(&fixture, &[unanswered("none-1", "dev")], |_| {});
+        let error = load_dev(&fixture).unwrap_err();
+        assert_eq!(error.code(), "DANGLING_REFERENCE", "{name}: {error}");
+        assert!(error.to_string().contains(name), "{error}");
+    }
+}

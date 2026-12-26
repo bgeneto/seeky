@@ -1,0 +1,901 @@
+"""Judgment tools for the set ``sdc-desk-v1`` (SPEC-0004-R30 to R32).
+
+Kinds of questions, a split by family of files, questions without an answer,
+and ``judgments trim``. Fixtures are synthetic and built in a temporary
+directory; no user data and no network are involved.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from support import (
+    REPO_ROOT,
+    SMOKE_DIR,
+    TOOL_ROOT,
+    build_mini,
+    corpus_rows,
+    manifest,
+    sidecar_rows,
+    tree_digests,
+)
+
+from sdc_generator.errors import SdcError
+from sdc_generator.judgments import (
+    KINDS,
+    NO_ANSWER,
+    freeze_split,
+    publish,
+    trim,
+    validate_judgment_set,
+)
+
+SEED = "sdc-desk-v1-split-v1"
+SPLITS = ("dev", "test")
+POOLED_KINDS = ("conceptual", "two_languages", "code")
+PANEL = ["app", "app-meaning", "app-text"]
+SPEC = REPO_ROOT / "docs" / "specs" / "SPEC-0004-sdc-corpus-and-judgments.md"
+NEGATIVES = "negative_queries.draft.jsonl"
+
+
+def _digest(purpose: str, key: str) -> bytes:
+    payload = b"SDC1\0" + SEED.encode() + b"\0" + purpose.encode() + b"\0" + key.encode()
+    return hashlib.sha256(payload).digest()
+
+
+def _family_splits(documents: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """Independent reference of the split by family (SPEC-0004 section 5.4)."""
+
+    families: dict[str, list[str]] = {}
+    for document_id, row in documents.items():
+        families.setdefault(row["metadata"]["content_sha256"], []).append(document_id)
+    ordered = sorted(
+        families.values(), key=lambda ids: _digest("desk-family-split", min(ids))
+    )
+    return {
+        document_id: SPLITS[position % 2]
+        for position, ids in enumerate(ordered)
+        for document_id in ids
+    }
+
+
+def _negative_split(question_id: str) -> str:
+    value = int.from_bytes(_digest("negative-query-split", question_id)[:8], "big")
+    return "dev" if value / (1 << 64) < 0.5 else "test"
+
+
+def _provenance(state: str = "verified") -> dict[str, Any]:
+    return {
+        "drafted_by": "human:reviewer-a",
+        "verified_by": ["human:reviewer-a"] if state != "rejected" else [],
+        "state": state,
+        "adjudicated_by": None,
+    }
+
+
+def _jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.write_bytes(
+        "".join(
+            json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
+            for row in rows
+        ).encode("utf-8")
+    )
+
+
+def _rows(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _write_json(path: Path, value: Any) -> None:
+    path.write_bytes((json.dumps(value, sort_keys=True, indent=2) + "\n").encode("utf-8"))
+
+
+class _Corpus:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.documents = corpus_rows(root)
+        self.hash = manifest(root)["corpus_hash"]
+        self.passages: dict[str, dict[str, Any]] = {}
+        for row in sidecar_rows(root, "passages.jsonl"):
+            self.passages.setdefault(row["document_id"], row)
+        self.split = _family_splits(self.documents)
+        self.copies: dict[str, list[str]] = {}
+        for document_id, row in sorted(self.documents.items()):
+            self.copies.setdefault(row["metadata"]["content_sha256"], []).append(document_id)
+
+    def family(self, document_id: str) -> list[str]:
+        return self.copies[self.documents[document_id]["metadata"]["content_sha256"]]
+
+    def targets(self, split: str) -> list[str]:
+        return [
+            document_id
+            for document_id in sorted(self.documents)
+            if self.split[document_id] == split and document_id in self.passages
+        ]
+
+    def copy_family(self) -> list[str]:
+        """The members of one family that has exact copies."""
+
+        return next(
+            ids for ids in self.copies.values() if len(ids) > 1 and ids[0] in self.passages
+        )
+
+
+class _Draft:
+    """A full draft: every kind, ``per_kind`` questions in each split."""
+
+    def __init__(self, corpus: _Corpus, per_kind: int = 50, negatives: int = 50) -> None:
+        self.corpus = corpus
+        self.queries: list[dict[str, Any]] = []
+        self.documents: list[dict[str, Any]] = []
+        self.passages: list[dict[str, Any]] = []
+        self.pools: list[dict[str, Any]] = []
+        self.negatives: list[dict[str, Any]] = []
+        for split in SPLITS:
+            targets = corpus.targets(split)
+            for kind in KINDS:
+                for index in range(1, per_kind + 1):
+                    query = self.add_query(kind, split, index)
+                    self.judge(query, targets[(index - 1) % len(targets)])
+        counts = Counter()
+        number = 0
+        while min(counts["dev"], counts["test"]) < negatives:
+            number += 1
+            row = self.add_negative(number)
+            counts[row["split"]] += 1
+
+    def add_query(self, kind: str, split: str, index: int) -> dict[str, Any]:
+        category, answer = KINDS[kind]
+        query = {
+            "_id": f"q-desk-{kind}-{split}-{index:03d}",
+            "text": f"synthetic {kind} {split} {index}",
+            "language": "en-US",
+            "target_languages": ["en"],
+            "language_slice": "en",
+            "category": category,
+            "configuration": "code_enabled" if kind == "code" else "default",
+            "split": split,
+            "filters": None,
+            "kind": kind,
+            "answer": answer,
+            "provenance": _provenance(),
+        }
+        self.queries.append(query)
+        return query
+
+    def add_negative(self, number: int) -> dict[str, Any]:
+        question_id = f"q-desk-none-{number:04d}"
+        row = {
+            "_id": question_id,
+            "text": f"synthetic absent subject {number}",
+            "language": "pt-BR",
+            "kind": "no_answer",
+            "reason": "subject_missing" if number % 2 else "value_changed",
+            "split": _negative_split(question_id),
+            "provenance": _provenance(),
+        }
+        self.negatives.append(row)
+        return row
+
+    def query(self, kind: str, split: str, index: int = 1) -> dict[str, Any]:
+        wanted = f"q-desk-{kind}-{split}-{index:03d}"
+        return next(row for row in self.queries if row["_id"] == wanted)
+
+    def judge(self, query: dict[str, Any], document_id: str, grade: int = 3) -> None:
+        passage = self.corpus.passages[document_id]
+        common = {
+            "judgment_set_id": "sdc-desk-v1",
+            "query_id": query["_id"],
+            "document_id": document_id,
+            "grade": grade,
+        }
+        self.documents.append(
+            common
+            | {
+                "document_text_sha256": self.corpus.documents[document_id]["metadata"][
+                    "text_sha256"
+                ],
+                "evidence_passage_ids": [passage["_id"]] if grade else [],
+                "subtopic_labels": [],
+                "provenance": _provenance(),
+            }
+        )
+        self.passages.append(
+            common
+            | {
+                "passage_id": passage["_id"],
+                "passage_text_sha256": passage["text_sha256"],
+                "evidence_spans": [],
+                "provenance": _provenance(),
+            }
+        )
+
+    def unjudge(self, query: dict[str, Any]) -> None:
+        for rows in (self.documents, self.passages):
+            rows[:] = [row for row in rows if row["query_id"] != query["_id"]]
+
+    def pool(
+        self,
+        query: dict[str, Any],
+        document_id: str,
+        origin: str = "known_target",
+        system: str | None = None,
+    ) -> None:
+        self.pools.append(
+            {
+                "query_id": query["_id"],
+                "document_id": document_id,
+                "passage_id": None,
+                "origin": origin,
+                "run_id": None if system is None else f"run-{system}",
+                "system_id": system,
+                "rank": None if system is None else 1,
+                "corpus_hash": self.corpus.hash,
+            }
+        )
+
+    def pool_the_pooled_kinds(self) -> None:
+        """The pools of R31: the known target and the lists of three systems."""
+
+        judged = {row["query_id"]: row["document_id"] for row in self.documents}
+        for query in self.queries:
+            if query["kind"] not in POOLED_KINDS or query["_id"] not in judged:
+                continue
+            self.pool(query, judged[query["_id"]])
+            for system in PANEL:
+                self.pool(query, judged[query["_id"]], "run", system)
+
+    def write(self, base: Path, *, state: str = "draft") -> Path:
+        root = base / "bench" / "qrels" / "sdc" / "drafts" / "sdc-desk-v1"
+        root.mkdir(parents=True, exist_ok=True)
+        if state == "draft":
+            _write_json(
+                root / "judgment-set.json",
+                {
+                    "schema_version": 1,
+                    "judgment_set_id": "sdc-desk-v1",
+                    "state": "draft",
+                    "split_seed": SEED,
+                    "split_by": "family",
+                    "compatible_corpus_hashes": [self.corpus.hash],
+                    "query_counts": {"dev": 0, "test": 0},
+                    "negative_query_counts": {"dev": 0, "test": 0},
+                    "query_file_sha256": {},
+                    "file_sha256": {},
+                    "test_pool_system_ids": PANEL,
+                    "supersedes": None,
+                    "test_exposure": "unexposed",
+                },
+            )
+        _jsonl(root / "queries.draft.jsonl", sorted(self.queries, key=lambda r: r["_id"]))
+        _jsonl(root / NEGATIVES, sorted(self.negatives, key=lambda r: r["_id"]))
+        _jsonl(
+            root / "qrels.draft.documents.jsonl",
+            sorted(self.documents, key=lambda r: (r["query_id"], r["document_id"])),
+        )
+        _jsonl(
+            root / "qrels.draft.passages.jsonl",
+            sorted(
+                self.passages,
+                key=lambda r: (r["query_id"], r["document_id"], r["passage_id"]),
+            ),
+        )
+        _jsonl(
+            root / "pools.draft.jsonl",
+            sorted(
+                self.pools,
+                key=lambda r: (
+                    r["query_id"],
+                    r["document_id"],
+                    r["origin"],
+                    r["run_id"] or "",
+                ),
+            ),
+        )
+        return root
+
+
+class DeskTestCase(unittest.TestCase):
+    corpus: _Corpus
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = Path(tempfile.mkdtemp(prefix="sdc-desk-judgments-"))
+        build_mini(cls._tmp / "corpus")
+        cls.corpus = _Corpus(cls._tmp / "corpus")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls._tmp, ignore_errors=True)
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(dir=self._tmp))
+
+    def assert_refused(self, action: Any, *words: str) -> SdcError:
+        with self.assertRaises(SdcError) as caught:
+            action()
+        for word in words:
+            self.assertIn(word, caught.exception.message)
+        return caught.exception
+
+    def freeze(self, draft: _Draft, name: str) -> Path:
+        root = draft.write(self.tmp / name)
+        freeze_split(root, self.corpus.root)
+        return root
+
+    def assert_freeze_refused(self, draft: _Draft, name: str, *words: str) -> SdcError:
+        root = draft.write(self.tmp / name)
+        return self.assert_refused(lambda: freeze_split(root, self.corpus.root), *words)
+
+    def validate_draft(self, draft: _Draft, name: str) -> dict[str, Any]:
+        root = draft.write(self.tmp / name)
+        return validate_judgment_set(root, self.corpus.root, allow_draft=True)
+
+    def publish_pooled(
+        self,
+        draft: _Draft,
+        name: str,
+        found: tuple[tuple[dict[str, Any], str, int], ...] = (),
+    ) -> Path:
+        """Freeze without pools, add the pools and what they found, publish."""
+
+        pools, draft.pools = draft.pools, []
+        root = self.freeze(draft, name)
+        draft.pools = pools
+        for query, document_id, grade in found:
+            draft.judge(query, document_id, grade)
+        draft.write(self.tmp / name, state="split_frozen")
+        output = self.tmp / name / "published"
+        publish(root, output, self.corpus.root)
+        return output
+
+
+class KindTests(DeskTestCase):
+    def test_the_kinds_are_the_table_of_the_spec(self) -> None:
+        # SPEC-0004-R30: the table of section 4.5 and the constant are one list.
+        table = SPEC.read_text(encoding="utf-8").split("**Kinds (v0.10, R30).**")[1]
+        lines = [line for line in table.split("\n\n")[1].splitlines() if line.startswith("| `")]
+        rows = {}
+        for line in lines:
+            kind, _, category, answer = (cell.strip() for cell in line.strip("|").split("|"))
+            rows[kind.strip("`")] = (category.strip("`"), answer.strip("`"))
+        self.assertEqual(rows.pop(NO_ANSWER)[1], "none")
+        self.assertEqual(rows, KINDS)
+        self.assertEqual(len(KINDS), 19)
+
+    def validate_split_by_question(self, draft: _Draft, name: str) -> dict[str, Any]:
+        """A set where a question may lack a kind or an answer."""
+
+        root = draft.write(self.tmp / name)
+        data = _json(root / "judgment-set.json")
+        del data["split_by"]
+        _write_json(root / "judgment-set.json", data)
+        return validate_judgment_set(root, self.corpus.root, allow_draft=True)
+
+    def test_a_kind_goes_with_its_category_and_its_answer(self) -> None:
+        # SPEC-0004-R30.
+        draft = _Draft(self.corpus, per_kind=1, negatives=1)
+        del draft.query("folder", "dev")["answer"]  # absent means "file"
+        self.assertEqual(self.validate_split_by_question(draft, "good")["queries"], 38)
+        for name, kind, change, words in (
+            ("category", "name", {"category": "known_item"}, "filename_partial"),
+            ("answer", "name", {"answer": "file"}, "family"),
+            ("absent", "name", {"answer": None}, "family"),
+            ("unit", "name", {"answer": "folder"}, "unknown answer"),
+            ("unknown", "name", {"kind": "guess"}, "kind"),
+            ("typed", "name", {"kind": ["name"]}, "kind"),
+            ("none", "name", {"kind": "no_answer"}, NEGATIVES),
+        ):
+            draft = _Draft(self.corpus, per_kind=1, negatives=1)
+            draft.query(kind, "dev").update(change)
+            with self.subTest(name):
+                self.assert_refused(lambda: self.validate_split_by_question(draft, name), words)
+
+    def test_only_a_typed_filter_question_has_no_filter_object(self) -> None:
+        # SPEC-0004-R15, R30.
+        draft = _Draft(self.corpus, per_kind=1, negatives=1)
+        typed = draft.query("typed_filter", "dev")
+        self.validate_draft(draft, "good")
+
+        typed["filters"] = {"extensions": ["pdf"]}
+        self.assert_refused(lambda: self.validate_draft(draft, "object"), "typed_filter")
+
+        typed["filters"] = None
+        del typed["kind"]
+        self.assert_refused(
+            lambda: self.validate_split_by_question(draft, "no-kind"), "filters"
+        )
+
+    def test_a_set_split_by_family_gives_every_question_a_kind_and_an_answer(self) -> None:
+        # SPEC-0004-R31.
+        for name in ("kind", "answer"):
+            draft = _Draft(self.corpus, per_kind=1, negatives=1)
+            del draft.query("name", "dev")[name]
+            with self.subTest(name):
+                self.assert_refused(lambda: self.validate_draft(draft, name), "kind and an answer")
+
+    def test_a_set_is_split_by_question_or_by_family(self) -> None:
+        # SPEC-0004-R31.
+        root = _Draft(self.corpus, per_kind=1, negatives=1).write(self.tmp)
+        data = _json(root / "judgment-set.json")
+        for value in ("question", None):
+            data["split_by"] = value
+            _write_json(root / "judgment-set.json", data)
+            with self.subTest(value=value):
+                error = self.assert_refused(
+                    lambda: validate_judgment_set(root, self.corpus.root, allow_draft=True)
+                )
+                self.assertEqual(error.field, "split_by")
+
+
+class FamilySplitTests(DeskTestCase):
+    def test_the_desk_set_has_fifty_questions_of_each_kind_in_each_split(self) -> None:
+        # SPEC-0004-R31
+        summary = freeze_split(_Draft(self.corpus).write(self.tmp / "full"), self.corpus.root)
+        self.assertEqual(summary["splits"], {"dev": 950, "test": 950})
+
+        draft = _Draft(self.corpus, per_kind=49)
+        self.assert_freeze_refused(draft, "too-few", "minimum", "49 < 50")
+
+        draft = _Draft(self.corpus)
+        query = draft.query("scan", "test", 50)
+        draft.unjudge(query)
+        draft.queries.remove(query)
+        self.assert_freeze_refused(draft, "one-short", "scan", "49")
+
+        draft = _Draft(self.corpus)
+        for query in [row for row in draft.queries if row["kind"] == "scan"]:
+            draft.unjudge(query)
+            draft.queries.remove(query)
+        self.assert_freeze_refused(draft, "kind-missing", "scan")
+
+        draft = _Draft(self.corpus)
+        draft.judge(draft.add_query("scan", "dev", 51), self.corpus.targets("dev")[0])
+        self.assert_freeze_refused(draft, "unequal", "one number", "scan has 51")
+
+        # Case, accents, and spaces do not make another question.
+        for name, other in (("query", "queries"), ("negative", "negatives")):
+            draft = _Draft(self.corpus)
+            draft.query("name", "dev")["text"] = "Relatório  Final"
+            rows = getattr(draft, other)
+            rows[-1]["text"] = "relatorio final "
+            with self.subTest(name):
+                self.assert_freeze_refused(draft, f"repeat-{name}", "same text")
+
+        draft = _Draft(self.corpus)
+        row = next(row for row in draft.negatives if row["split"] == "test")
+        for extra in [r for r in draft.negatives if r["split"] == "test" and r is not row][49:]:
+            draft.negatives.remove(extra)
+        draft.negatives.remove(row)
+        self.assert_freeze_refused(draft, "negatives", "without an answer", "49 < 50")
+
+    def test_validate_checks_the_numbers_of_a_frozen_set(self) -> None:
+        # SPEC-0004-R31.
+        output = self.publish_pooled(_Draft(self.corpus), "frozen")
+        validate_judgment_set(output, self.corpus.root)
+        data = _json(output / "judgment-set.json")
+        rows = _rows(output / "negative_queries.dev.jsonl")[:49]
+        _jsonl(output / "negative_queries.dev.jsonl", rows)
+        data["file_sha256"]["negative_queries.dev.jsonl"] = hashlib.sha256(
+            (output / "negative_queries.dev.jsonl").read_bytes()
+        ).hexdigest()
+        data["query_file_sha256"]["negative.dev"] = data["file_sha256"][
+            "negative_queries.dev.jsonl"
+        ]
+        data["negative_query_counts"]["dev"] = 49
+        _write_json(output / "judgment-set.json", data)
+        self.assert_refused(
+            lambda: validate_judgment_set(output, self.corpus.root), "without an answer"
+        )
+
+    def test_no_family_is_a_target_in_both_splits(self) -> None:
+        # SPEC-0004-R31
+        first, second = self.corpus.copy_family()[:2]
+        split = self.corpus.split[first]
+        other = "test" if split == "dev" else "dev"
+        draft = _Draft(self.corpus)
+        for index, document_id in ((1, first), (2, second)):
+            query = draft.query("name", split, index)
+            draft.unjudge(query)
+            draft.judge(query, document_id)
+        self.freeze(draft, "one-split")
+
+        query = draft.query("name", other)
+        draft.unjudge(query)
+        draft.judge(query, second)
+        error = self.assert_freeze_refused(draft, "copy", "other split", query["_id"])
+        self.assertEqual(error.field, "split")
+
+        # A pooled question: its target is the known one. Another relevant
+        # file, which the pool found, may be in the other split.
+        here, there = self.corpus.targets("dev")[0], self.corpus.targets("test")[0]
+        draft = _Draft(self.corpus)
+        query = draft.query("conceptual", "dev")
+        draft.pool_the_pooled_kinds()
+        for document_id in (here, there):
+            draft.pool(query, document_id, "run", "found")
+        self.publish_pooled(draft, "pooled", ((query, there, 2),))
+
+        # The same files without pool rows: both are targets.
+        draft.pools = []
+        self.assert_freeze_refused(draft, "unpooled", "other split", query["_id"])
+
+        # A pooled known target of the other split is refused.
+        draft = _Draft(self.corpus)
+        query = draft.query("conceptual", "dev")
+        draft.pool_the_pooled_kinds()
+        draft.pool(query, there)
+        self.assert_refused(
+            lambda: self.publish_pooled(draft, "known", ((query, there, 3),)), "other split"
+        )
+
+    def test_a_question_without_a_target_is_refused(self) -> None:
+        # SPEC-0004-R31.
+        draft = _Draft(self.corpus)
+        query = draft.query("title", "dev")
+        draft.unjudge(query)
+        self.assert_freeze_refused(draft, "unjudged", "no target", query["_id"])
+        draft.judge(query, self.corpus.targets("dev")[0], grade=0)
+        self.assert_freeze_refused(draft, "zero", "no target", query["_id"])
+
+        # A pool without a known target gives no target either.
+        draft = _Draft(self.corpus)
+        query = draft.query("code", "dev")
+        draft.pool_the_pooled_kinds()
+        draft.pools = [
+            row
+            for row in draft.pools
+            if (row["query_id"], row["origin"]) != (query["_id"], "known_target")
+        ]
+        self.assert_refused(lambda: self.publish_pooled(draft, "no-known"), "no target")
+
+    def test_the_copies_of_a_family_have_one_grade(self) -> None:
+        # SPEC-0004-R30, R31: only where the family is the answer.
+        first, second = self.corpus.copy_family()[:2]
+        split = self.corpus.split[first]
+        for kind, refused in (("name", True), ("copies", False)):
+            draft = _Draft(self.corpus)
+            query = draft.query(kind, split)
+            draft.unjudge(query)
+            draft.judge(query, first)
+            draft.judge(query, second, grade=2)
+            with self.subTest(kind):
+                if refused:
+                    self.assert_freeze_refused(draft, kind, "one grade", query["_id"])
+                else:
+                    self.freeze(draft, kind)
+
+    def test_a_set_split_by_family_needs_the_corpus(self) -> None:
+        # SPEC-0004-R31.
+        root = _Draft(self.corpus).write(self.tmp)
+        self.assert_refused(lambda: freeze_split(root), "--corpus")
+        freeze_split(root, self.corpus.root)
+        self.assert_refused(lambda: publish(root, self.tmp / "out"), "--corpus")
+        self.assertFalse((self.tmp / "out").exists())
+
+    def test_the_corpus_must_be_one_of_the_set(self) -> None:
+        # SPEC-0004-R25, R31.
+        root = _Draft(self.corpus).write(self.tmp)
+        data = _json(root / "judgment-set.json")
+        data["compatible_corpus_hashes"] = ["0" * 64]
+        _write_json(root / "judgment-set.json", data)
+        error = self.assert_refused(lambda: freeze_split(root, self.corpus.root))
+        self.assertEqual(error.field, "compatible_corpus_hashes")
+
+
+class NegativeQueryTests(DeskTestCase):
+    def test_a_question_without_an_answer_has_its_own_rules(self) -> None:
+        # SPEC-0004-R32.
+        draft = _Draft(self.corpus, per_kind=1, negatives=2)
+        draft.negatives[0]["provenance"] = {
+            "drafted_by": "tool:desk@1",
+            "tool_config_sha256": "a" * 64,
+            "verified_by": ["human:reviewer-a"],
+            "state": "verified",
+            "adjudicated_by": None,
+        }
+        summary = self.validate_draft(draft, "good")
+        self.assertEqual(summary["negative_queries"], len(draft.negatives))
+
+        first = draft.negatives[0]
+        wrong_split = "test" if first["split"] == "dev" else "dev"
+        for name, change, field in (
+            ("reason", {"reason": "other"}, "reason"),
+            ("kind", {"kind": "name"}, "kind"),
+            ("split", {"split": wrong_split}, "split"),
+            ("language", {"language": "??"}, "language"),
+            ("text", {"text": ""}, "text"),
+            ("extra", {"category": "known_item"}, None),
+            ("provenance", {"provenance": {}}, "provenance"),
+        ):
+            draft = _Draft(self.corpus, per_kind=1, negatives=2)
+            draft.negatives[0].update(change)
+            with self.subTest(name):
+                error = self.assert_refused(lambda: self.validate_draft(draft, name))
+                self.assertEqual(error.field, field)
+
+    def test_no_query_judgment_or_pool_row_shares_an_id_with_it(self) -> None:
+        # SPEC-0004-R32.
+        def renamed(draft: _Draft) -> None:
+            row = draft.negatives[0]
+            query = draft.queries[0]
+            draft.unjudge(query)
+            query["_id"] = row["_id"]
+
+        def judged(draft: _Draft) -> None:
+            draft.judge(draft.negatives[0], self.corpus.targets("dev")[0])
+
+        def pooled(draft: _Draft) -> None:
+            draft.pool(draft.negatives[0], self.corpus.targets("dev")[0])
+
+        for name, change, words in (
+            ("query", renamed, "also a query"),
+            ("judgment", judged, "unknown query_id"),
+            ("pool", pooled, "unknown query_id"),
+        ):
+            draft = _Draft(self.corpus, per_kind=1, negatives=1)
+            change(draft)
+            with self.subTest(name):
+                self.assert_refused(lambda: self.validate_draft(draft, name), words)
+
+    def test_an_unverified_question_without_an_answer_is_never_frozen(self) -> None:
+        # SPEC-0004-R22, R32.
+        draft = _Draft(self.corpus)
+        draft.negatives[0]["provenance"] = _provenance("draft")
+        error = self.assert_freeze_refused(draft, "unverified")
+        self.assertEqual(error.code, "TEST_NOT_ELIGIBLE")
+
+    def test_the_freeze_covers_the_questions_without_an_answer(self) -> None:
+        # SPEC-0004-R23, R32.
+        draft = _Draft(self.corpus)
+        root = self.freeze(draft, "frozen")
+        data = _json(root / "judgment-set.json")
+        self.assertEqual(
+            sorted(data["query_file_sha256"]),
+            ["dev", "negative.dev", "negative.test", "test"],
+        )
+        self.assertEqual(
+            data["negative_query_counts"],
+            dict(Counter(row["split"] for row in draft.negatives)),
+        )
+        draft.negatives[0]["text"] = "edited after the freeze"
+        draft.write(self.tmp / "frozen", state="split_frozen")
+        error = self.assert_refused(
+            lambda: publish(root, self.tmp / "out", self.corpus.root)
+        )
+        self.assertEqual(error.field, "query_file_sha256")
+
+    def test_a_draft_has_the_file_exactly_when_its_manifest_has_the_counts(self) -> None:
+        # SPEC-0004-R32.
+        root = _Draft(self.corpus, per_kind=1, negatives=1).write(self.tmp)
+
+        def validate() -> None:
+            validate_judgment_set(root, self.corpus.root, allow_draft=True)
+
+        validate()
+        rows = (root / NEGATIVES).read_bytes()
+        (root / NEGATIVES).unlink()
+        self.assert_refused(validate, "negative_query_counts")
+        (root / NEGATIVES).write_bytes(rows)
+        data = _json(root / "judgment-set.json")
+        del data["negative_query_counts"]
+        _write_json(root / "judgment-set.json", data)
+        self.assert_refused(validate, "negative_query_counts")
+
+    def test_a_set_without_the_counts_does_not_read_the_file(self) -> None:
+        # SPEC-0004 section 4.7: an older file of this name stays as it is.
+        output = self.tmp / "sdc-smoke-v1"
+        shutil.copytree(REPO_ROOT / "bench" / "qrels" / "sdc" / "sdc-smoke-v1", output)
+        (output / "negative_queries.dev.jsonl").write_bytes(b"not json\n")
+        validate_judgment_set(output, SMOKE_DIR)
+
+
+class TrimTests(DeskTestCase):
+    def _reviewed(self) -> _Draft:
+        """Three questions of each kind; the first of one kind is rejected."""
+
+        draft = _Draft(self.corpus, per_kind=3, negatives=3)
+        draft.query("name", "dev", 1)["provenance"] = _provenance("rejected")
+        next(row for row in draft.negatives if row["split"] == "dev")["provenance"] = (
+            _provenance("rejected")
+        )
+        draft.pool_the_pooled_kinds()
+        return draft
+
+    def test_trim_keeps_the_first_accepted_questions_of_each_kind_and_split(self) -> None:
+        # SPEC-0004-R31.
+        draft = self._reviewed()
+        root = draft.write(self.tmp)
+        summary = trim(root)
+
+        self.assertEqual(summary["per_kind"], 2)
+        queries = _rows(root / "queries.draft.jsonl")
+        self.assertEqual(
+            set(Counter((row["kind"], row["split"]) for row in queries).values()), {2}
+        )
+        ids = {row["_id"] for row in queries}
+        # The rejected one is gone; the next two in the order of the IDs stay.
+        self.assertEqual(
+            sorted(i for i in ids if "-name-dev-" in i),
+            ["q-desk-name-dev-002", "q-desk-name-dev-003"],
+        )
+        self.assertNotIn("q-desk-title-dev-003", ids)
+        negatives = _rows(root / NEGATIVES)
+        for split in SPLITS:
+            accepted = sorted(
+                row["_id"]
+                for row in draft.negatives
+                if row["split"] == split and row["provenance"]["state"] == "verified"
+            )
+            self.assertEqual(
+                [row["_id"] for row in negatives if row["split"] == split], accepted[:2]
+            )
+        self.assertEqual(summary["kept"], len(queries))
+        self.assertEqual(summary["removed"], len(draft.queries) - len(queries))
+        self.assertEqual(summary["negative_kept"], len(negatives))
+        self.assertEqual(summary["negative_removed"], len(draft.negatives) - len(negatives))
+
+        # Nothing is changed in what stays, and nothing of a removed one is left.
+        for name, before in (
+            ("queries.draft.jsonl", draft.queries),
+            (NEGATIVES, draft.negatives),
+        ):
+            for row in _rows(root / name):
+                self.assertIn(row, before)
+        for name, before in (
+            ("qrels.draft.documents.jsonl", draft.documents),
+            ("qrels.draft.passages.jsonl", draft.passages),
+            ("pools.draft.jsonl", draft.pools),
+        ):
+            rows = _rows(root / name)
+            self.assertEqual({row["query_id"] for row in rows} - ids, set())
+            self.assertEqual(len(rows), sum(row["query_id"] in ids for row in before))
+        validate_judgment_set(root, self.corpus.root, allow_draft=True)
+
+        digests = tree_digests(root)
+        self.assertEqual(trim(root)["removed"], 0)
+        self.assertEqual(tree_digests(root), digests)
+
+    def test_trim_keeps_the_number_that_is_asked_for(self) -> None:
+        # SPEC-0004-R31.
+        root = self._reviewed().write(self.tmp)
+        before = tree_digests(root)
+        for per_kind, words in ((3, "name"), (0, "1 or more")):
+            with self.subTest(per_kind=per_kind):
+                self.assert_refused(lambda: trim(root, per_kind=per_kind), words)
+        self.assertEqual(tree_digests(root), before)
+        self.assertEqual(trim(root, per_kind=1)["kept"], 38)
+
+    def test_trim_refuses_to_remove_every_question(self) -> None:
+        # SPEC-0004-R31: a kind without an accepted question.
+        draft = self._reviewed()
+        for index in (1, 2, 3):
+            draft.query("scan", "test", index)["provenance"] = _provenance("draft")
+        root = draft.write(self.tmp)
+        before = tree_digests(root)
+        self.assert_refused(lambda: trim(root), "scan", "test")
+        self.assertEqual(tree_digests(root), before)
+
+    def test_trim_works_on_a_draft_that_is_split_by_family(self) -> None:
+        # SPEC-0004-R23, R31.
+        root = self.freeze(_Draft(self.corpus), "frozen")
+        self.assert_refused(lambda: trim(root), "draft")
+
+        root = self._reviewed().write(self.tmp / "by-question")
+        data = _json(root / "judgment-set.json")
+        del data["split_by"]
+        _write_json(root / "judgment-set.json", data)
+        before = tree_digests(root)
+        self.assert_refused(lambda: trim(root), "split by family")
+        self.assertEqual(tree_digests(root), before)
+
+
+class PublicationTests(DeskTestCase):
+    def _trimmed_and_published(self, name: str) -> tuple[Path, str]:
+        draft = _Draft(self.corpus, per_kind=52, negatives=53)
+        draft.query("name", "dev", 1)["provenance"] = _provenance("rejected")
+        draft.negatives[0]["provenance"] = _provenance("rejected")
+        root = draft.write(self.tmp / name)
+        self.assertEqual(trim(root)["per_kind"], 51)
+        freeze_split(root, self.corpus.root)
+        pooled = _Draft(self.corpus, per_kind=0, negatives=0)
+        pooled.queries = _rows(root / "queries.draft.jsonl")
+        pooled.documents = _rows(root / "qrels.draft.documents.jsonl")
+        pooled.pool_the_pooled_kinds()
+        _jsonl(
+            root / "pools.draft.jsonl",
+            sorted(
+                pooled.pools,
+                key=lambda r: (r["query_id"], r["document_id"], r["origin"], r["run_id"] or ""),
+            ),
+        )
+        output = self.tmp / name / "published"
+        return output, publish(root, output, self.corpus.root)
+
+    def test_a_full_draft_is_trimmed_frozen_and_published(self) -> None:
+        # SPEC-0004-R31, R32.
+        output, digest = self._trimmed_and_published("first")
+        summary = validate_judgment_set(output, self.corpus.root)
+        self.assertEqual(summary["splits"], {"dev": 969, "test": 969})
+        data = _json(output / "judgment-set.json")
+        for split in SPLITS:
+            name = f"negative_queries.{split}.jsonl"
+            self.assertEqual(len(_rows(output / name)), data["negative_query_counts"][split])
+            self.assertEqual(
+                data["file_sha256"][name],
+                hashlib.sha256((output / name).read_bytes()).hexdigest(),
+            )
+
+        again, other = self._trimmed_and_published("second")
+        self.assertEqual(digest, other)
+        self.assertEqual(tree_digests(output), tree_digests(again))
+
+    def test_a_set_without_the_new_fields_keeps_its_hashes(self) -> None:
+        # SPEC-0004-R30: publish the committed smoke set again from its rows.
+        published = REPO_ROOT / "bench" / "qrels" / "sdc" / "sdc-smoke-v1"
+        before = _json(published / "judgment-set.json")
+        validate_judgment_set(published, SMOKE_DIR)
+        root = self.tmp / "bench" / "qrels" / "sdc" / "drafts" / "sdc-smoke-v1"
+        root.mkdir(parents=True)
+        for source, target in (
+            ("queries.dev.jsonl", "queries.draft.jsonl"),
+            ("qrels.dev.documents.jsonl", "qrels.draft.documents.jsonl"),
+            ("qrels.dev.passages.jsonl", "qrels.draft.passages.jsonl"),
+            ("pools.dev.jsonl", "pools.draft.jsonl"),
+        ):
+            shutil.copyfile(published / source, root / target)
+        _write_json(
+            root / "judgment-set.json",
+            before | {"state": "draft", "query_file_sha256": {}, "file_sha256": {}},
+        )
+        freeze_split(root)
+        publish(root, self.tmp / "out")
+        after = _json(self.tmp / "out" / "judgment-set.json")
+        self.assertEqual(after, before)
+
+
+class CommandTests(DeskTestCase):
+    def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "sdc_generator", "judgments", *args],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHONPATH": str(TOOL_ROOT)},
+            timeout=300,
+        )
+
+    def test_the_commands_take_the_corpus_and_the_number(self) -> None:
+        # SPEC-0004-R14, R31.
+        root = _Draft(self.corpus, per_kind=51).write(self.tmp)
+        trimmed = self._run("trim", "--draft", str(root), "--per-kind", "50")
+        self.assertEqual(trimmed.returncode, 0, trimmed.stderr)
+        self.assertEqual(json.loads(trimmed.stdout)["removed"], 38)
+        refused = self._run("freeze-split", "--draft", str(root))
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("--corpus", json.loads(refused.stderr)["message"])
+        corpus = ("--corpus", str(self.corpus.root))
+        frozen = self._run("freeze-split", "--draft", str(root), *corpus)
+        self.assertEqual(frozen.returncode, 0, frozen.stderr)
+        output = self.tmp / "published"
+        published = self._run(
+            "publish", "--draft", str(root), "--output", str(output), *corpus
+        )
+        self.assertEqual(published.returncode, 0, published.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

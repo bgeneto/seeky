@@ -76,7 +76,7 @@ pub use seeky_core::{
     RankingConfig, RankingDiagnostics, RefusalScope, ReindexScope, Root, RootCoverage, RootId,
     SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
     SearchSessionOptions, SearchStage, SearchTelemetry, SearchUpdate, SequencedProviderEventSink,
-    SessionId, StageTiming, Supersession, TextContextWindow, ThirdPartyNotices, Workload,
+    SessionId, StageTiming, Supersession, TextContextWindow, ThirdPartyNotices, Workload, fold,
 };
 pub use seeky_provision::{
     AssetRepair, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, RepairOutcome,

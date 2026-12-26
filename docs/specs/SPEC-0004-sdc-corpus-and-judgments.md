@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.13 (the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -136,12 +136,15 @@ python -m sdc_generator judgments validate \
   --corpus bench/corpora/sdc/sdc-s \
   --allow-draft
 
+python -m sdc_generator judgments trim \
+  --draft bench/qrels/sdc/drafts/sdc-desk-v1 [--per-kind <n>]
+
 python -m sdc_generator judgments freeze-split \
-  --draft bench/qrels/sdc/drafts/sdc-v1
+  --draft bench/qrels/sdc/drafts/sdc-v1 [--corpus <corpus-dir>]
 
 python -m sdc_generator judgments publish \
   --draft bench/qrels/sdc/drafts/sdc-v1 \
-  --output bench/qrels/sdc/sdc-v1
+  --output bench/qrels/sdc/sdc-v1 [--corpus <corpus-dir>]
 ```
 
 `fetch` downloads only public source and license URLs into a content-addressed
@@ -155,8 +158,13 @@ declared file is missing. `judgments validate` checks
 the schemas, cardinalities, target hashes, pool coverage, and provenance. It
 rejects a frozen set containing drafts. `--allow-draft` is valid only under
 `bench/qrels/sdc/drafts/` and never makes the set benchmark-eligible.
+`judgments trim` cuts a reviewed set that is split by family (§5.4) to one number of
+questions of each kind and split, by default the largest that every kind has: it keeps the
+first accepted ones in the order of their IDs and removes the others with their judgments.
 `judgments freeze-split` requires verified query provenance, validates the
 query minima, and records immutable query hashes before any run pool is added.
+A set split by family needs `--corpus` there and in `publish`, since the corpus says which files are
+one family.
 `judgments publish` requires a split-frozen draft, omits records explicitly
 marked `rejected`, fails if any other record is unverified or lacks provenance,
 freezes all file hashes, and refuses to overwrite an existing frozen set.
@@ -637,6 +645,15 @@ answer is. A kind is optional. The list is closed:
 | `code` | what a piece of source code does | `code_search` | `family` |
 | `no_answer` | something that no file has | none: in a file of its own (R32) | none |
 
+**Questions without an answer (R32).** They are in `negative_queries.<split>.jsonl`, sorted by ID.
+A row has `_id`, `text`, `language`, `kind` (always `no_answer`), `reason`, `split`, and `provenance`,
+and nothing else. `reason` is `subject_missing` (no file is about it) or `value_changed` (a file is
+about it, with another number or name). No judgment may name such a question, and its ID is not one of a query.
+A run asks them after the queries, and reports how many files it shows and how many of these have none
+of the words. A word here has three letters or digits or more, without regard to case and accents, and
+counts when it stands whole in the name, the title, or the text of the file; what the engine reads as a
+filter (`ext:`, `in:`) or as a word to leave out does not count.
+
 A query of the kind `typed_filter` has its filter in `text`, as the user types it, and
 `filters` stays null: this is the only exception to the rule of R15. `sdc-desk-v1` is
 evaluated in the configuration `code_enabled`, since a real desk has documents and code
@@ -795,6 +812,13 @@ whose depth-20 outputs form the initial test pool; smoke uses an empty array.
 Later candidate systems are evaluated against that frozen pool and do not
 trigger new test pooling in the same judgment-set version.
 
+Two fields are optional. `split_by` is `"family"` for a set that follows §5.4 for families;
+then every query has a `kind` and an `answer`. `negative_query_counts` (`{"dev": 0, "test": 0}`)
+is there exactly when the set has questions without an answer: in a draft in
+`negative_queries.draft.jsonl`, in a published set in one file for each split, both in `file_sha256`,
+with their digests in `query_file_sha256` as `negative.dev` and `negative.test`. Without this field a
+reader leaves such a file alone: `sdc-context-dev-v1` has one that no hash pins.
+
 `test_exposure` is `unexposed`, `exposed`, or `not-applicable`; publishing sets
 `unexposed` (or `not-applicable` for smoke). The first benchmark run using
 `test` atomically changes only this bookkeeping field to `exposed` and records
@@ -913,9 +937,21 @@ enter the weighted primary score. Code-search queries are likewise separate
 from the default configuration, as required by ADR-0024; see resolved question
 1 in §7.
 
-**`sdc-desk-v1` (v0.10, R31).** This set is split by family of files, not by query: the
-families are ordered with the digest of §4.4 (purpose `desk-family-split`), and every
-other one goes to `test`. A question then takes the split of its target. Its lengths follow
+**Sets split by family: `sdc-desk-v1` (R31).** A family is every file of the corpus with the same
+bytes (`content_sha256`), and its key is the smallest document ID in it. The keys of all families are
+ordered with the digest of §4.4 (purpose `desk-family-split`), and every other one goes to `test`. A
+question takes the split of its target: the files with a positive grade, or, for a question with a
+pool, its `known_target` rows only, since its pool can find other relevant files anywhere. All targets of
+a question are in one split, and with `answer = "family"` all files of a family have one grade. A question
+without an answer has no target: its split comes from its ID (purpose `negative-query-split`,
+`u < 0.5` is `dev`), so that it stays when other questions are removed.
+
+The strata and even numbers above, and the minima of R16 and R17, do not apply to such a set. In
+their place every kind has the same number of questions in both splits, at least 50, each split has at
+least 50 questions without an answer, and no two questions have the same text, without regard to
+case, accents, and spaces. The order of the work is: draft, review, `trim`, `freeze-split`, pools, `publish`.
+
+The lengths of the questions of `sdc-desk-v1` follow
 69 searches that a person really made (words in the query, without half-typed ones): one
 word 9 %, two 23 %, three 25 %, four 23 %, five or more 20 %, as far as the kind allows. The
 old sets have a median of seven words, and a real desk three.
@@ -1166,6 +1202,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.14 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.6: the tools for `sdc-desk-v1` exist (R31, R32). §4.1 has `judgments trim`, and `--corpus` for a set split by family; §4.5 has the row of a question without an answer; §4.7 has `split_by` and `negative_query_counts`; §5.4 says what a family and a target are, how such a question gets its split, and which minima hold |
 | 0.13 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.15: `sdc-desk` can be built (R28, R29). §4.2 has the fields of the two local origins as they are: a dataset also pins the hash of its texts, and the files of the repository are named by patterns, not one by one. The notices of the sources stand beside their manifests, as those of the other corpora. §5.2 says what holds for ShareAlike text in a corpus that is never committed |
 | 0.12 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.7: the maker of the questions exists. `content` has three to five words, not three or four: with four, only 6 % of the questions could have five words or more, and real use has 20 % (§5.4). `name` may have one word, and every file with that name is a target |
 | 0.11 | 2026-12-26 | Three proportions of `sdc-desk` (R28, §4.4) were measured wrongly and are corrected: 34 % of the files have an exact copy, not 60 %, because files without text had counted as copies of each other; the share of names with letters and digits is 18 %; and both shares of names count documents only. `toml` takes the place of `ini`, which the application does not index. Plan `2026-12-25-search-ranking` S1.5. Names of tests: The 22 tests of R12, R15–R22, and R24–R26 that this spec promised and nobody had written exist now. Three carry the name that ADR-0026 made true (`provenance_is_complete_for_human_llm_and_tool_drafts`, `adjudication_requires_two_distinct_reviewers_and_an_adjudicator`, `llm_draft_cannot_be_promoted_without_verification`), two were there under another name, and `medium_test_freeze_requires_scale_specific_pool_topup` belongs to R27 alone, which is open. Plan `2026-12-25-search-ranking` S1.17 |

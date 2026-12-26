@@ -12,9 +12,10 @@
 
 ## Current state
 
-- **Next:** the tools of S1.6 (sets split by family, questions without an answer), the command
-  `desk-check` (S1.7), and `blind` (S1.8) are written and wait for their review; then the questions.
-- **Work in progress:** S1.7 has two of its three parts on this branch: a private copy of an index is
+- **Next:** `blind` (S1.8) is written and waits for its review, and `desk-check` (S1.7) is being
+  written. Then the questions of `sdc-desk-v1` are made and checked.
+- **Work in progress:** S1.6 has its tools: sets split by family, questions without an answer, `judgments trim`.
+  Missing: the questions. S1.7 has two of its three parts on this branch: a private copy of an index is
   opened, searched, and deleted (`tools/seeky-bench/src/private_index.rs`), and the questions are made
   (`tools/seeky-bench/src/desk_questions/`). Missing: the command `desk-check`. Nothing of the other steps
   is pushed. `sdc-desk` is built with the commands of [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md)
@@ -208,7 +209,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
 - [x] S1.15 Corpus, second half: the profile `sdc-desk`, built on demand and not committed. It
   puts these parts together with long files, copies, source code, scans, and texts of public
   datasets, with their pins and notices; a test checks the proportions of a real desk
-- [ ] S1.6 Queries of `sdc-desk` that are made from their target, at least 50 distinct ones of
+- [~] S1.6 Queries of `sdc-desk` that are made from their target, at least 50 distinct ones of
   each kind in `dev` and in `test`, split by document, with the lengths of real use: name; name
   and detail; title; title and detail; content; number swapped; function words; folder; file
   without text; scan; copies; data file; code number, also in lower case; quotes and minus; typed
@@ -834,3 +835,6 @@ for new indexing; a tie keeps what exists.
   and files of this repository, all pinned: 6,000 files, 97,366 passages, the same hash in two builds
   (`a6b65a76…`), each proportion within 1.2 points of the real desk (D18). Eight errors put back on
   purpose: seven were found, and the eighth (the number of passages) has a test now. Next: S1.6 and S1.7.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.6, first part: the tools for the set. The split goes by family of
+  files, every kind has the same number of questions, and questions without an answer are counted
+  outside every average. Next: the questions.

@@ -1,13 +1,14 @@
-//! `eval` execution (SPEC-0003 R18, R32).
+//! `eval` execution (SPEC-0003 R18, R32; SPEC-0004 R32).
 
 use crate::corpus::{self, BenchPaths, Corpus};
 use crate::engine::{self, EngineAdapter, MeasuredSystem};
 use crate::environment::{self, EvaluationSettings};
 use crate::{EvalInput, Failure, Result};
-use seeky_engine::{SearchMode, SearchOptions, SearchRequest};
+use seeky_engine::{MetadataFilter, SearchMode, SearchOptions, SearchRequest, fold};
 use seeky_eval::{
-    Artifacts, ChunkHit, Dataset, Decision, DecisionStatus, EvaluationResult, MetricSelection,
-    QualityReport, Report, ReportKind, Run, RunRow, RunTarget, SCHEMA_VERSION, Split, ToolInfo,
+    Artifacts, ChunkHit, Dataset, Decision, DecisionStatus, Document, EvaluationResult,
+    MetricSelection, QualityReport, Report, ReportKind, Run, RunRow, RunTarget, SCHEMA_VERSION,
+    Split, ToolInfo, UnansweredList, WithoutAnswer,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -126,6 +127,21 @@ pub(crate) fn execute(
     let mut saw_post = false;
     let mut cut_before_filter = 0_u64;
 
+    // Every question of a run is searched in this one way.
+    let search = |query: &str, filters: Option<MetadataFilter>| {
+        adapter.final_list(
+            &SearchRequest {
+                query: query.to_owned(),
+                limit: Some(input.limit),
+            },
+            SearchOptions {
+                mode: SearchMode::Evaluation,
+                filters,
+                telemetry: false,
+            },
+        )
+    };
+
     // The evaluator averages over every question of the data set, so the run
     // asks them all, in the order of their IDs.
     for query in dataset.queries() {
@@ -141,17 +157,7 @@ pub(crate) fn execute(
             None => None,
         };
         let declared_filter = filter.is_some();
-        let outcome = adapter.final_list(
-            &SearchRequest {
-                query: query.text.clone(),
-                limit: Some(input.limit),
-            },
-            SearchOptions {
-                mode: SearchMode::Evaluation,
-                filters: filter,
-                telemetry: false,
-            },
-        )?;
+        let outcome = search(&query.text, filter)?;
         if let Some(report) = &outcome.filter {
             saw_filter = true;
             if report.mode == seeky_engine::FilterMode::Post {
@@ -212,6 +218,20 @@ pub(crate) fn execute(
         }
     }
 
+    // The questions that no file answers come last. Only the count of what is
+    // shown for them reaches the record: no row, no run, and no mean has them.
+    let mut unanswered = Vec::new();
+    for question in dataset.questions_without_answer() {
+        let mut files = BTreeSet::new();
+        for hit in &search(&question.text, None)?.response.hits {
+            let id = engine::hit_document(dataset, hit, &roots)
+                .map_err(|error| Failure::dataset(error.to_string()))?;
+            files.insert(id);
+        }
+        let files = files.iter().filter_map(|id| dataset.document(id));
+        unanswered.push(unanswered_list(&question.text, files));
+    }
+
     // Deterministic so a repeated eval produces a byte-identical TREC run.
     let run_id = format!("seekybench{}", &system.config_hash[..12]);
     let mut rows = Vec::new();
@@ -267,6 +287,7 @@ pub(crate) fn execute(
     let mut quality =
         QualityReport::from_evaluation(dataset, &result, filter_mode, unmapped_chunks as u64);
     quality.cut_before_filter = cut_before_filter;
+    quality.without_answer = WithoutAnswer::of(&unanswered);
 
     let commit = crate::commit_info(&paths.root)?;
     let environment = environment::capture("T2", None, None);
@@ -280,6 +301,11 @@ pub(crate) fn execute(
         )
         .map_err(|error| Failure::report(error.to_string()))?;
         let mut comparison = seeky_eval::ComparisonReport::from_comparison(&comparison);
+        comparison.show_without_answer(
+            &dataset_info.judgment_set_id,
+            baseline.quality.as_ref(),
+            Some(&quality),
+        );
         crate::gate::name_the_change(
             &mut comparison,
             (&baseline.commit, &baseline.system),
@@ -371,6 +397,62 @@ pub(crate) fn execute(
     Ok(())
 }
 
+/// What the list of a question without an answer shows (SPEC-0004-R32): its
+/// files, and those of them that have none of its words.
+fn unanswered_list<'a>(
+    question: &str,
+    files: impl Iterator<Item = &'a Document>,
+) -> UnansweredList {
+    let asked = question_words(question);
+    let mut list = UnansweredList::default();
+    for file in files {
+        let name = file.relative_path.rsplit('/').next().unwrap_or_default();
+        let has_one = [name, &file.title, &file.text]
+            .into_iter()
+            .any(|text| words(&fold(text)).any(|word| asked.contains(word)));
+        list.files += 1;
+        list.files_without_a_word += u64::from(!has_one);
+    }
+    list
+}
+
+/// The words of a folded text: runs of letters and digits of three characters
+/// or more.
+fn words(folded: &str) -> impl Iterator<Item = &str> {
+    folded
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 3)
+}
+
+/// The words that a question asks a file for. A typed filter (`ext:`, `in:`)
+/// and a word or phrase with a minus are not among them.
+fn question_words(question: &str) -> BTreeSet<String> {
+    let opens_or_closes = |character| matches!(character, '"' | '\u{201c}' | '\u{201d}');
+    let mut quoted = false;
+    // A space inside quotes does not part a filter or a minus from its value.
+    let tokens = question.split(|character: char| {
+        quoted ^= opens_or_closes(character);
+        character.is_whitespace() && !quoted
+    });
+    let mut asked = BTreeSet::new();
+    let mut is_folder = false;
+    for token in tokens.filter(|token| !token.is_empty()) {
+        let token = fold(token);
+        // `in: notes` is one filter in two tokens.
+        if std::mem::replace(&mut is_folder, token == "in:") {
+            continue;
+        }
+        let excluded = token.strip_prefix('-').is_some_and(|rest| {
+            rest.starts_with(|first: char| first.is_alphanumeric() || opens_or_closes(first))
+        });
+        if excluded || token.starts_with("ext:") || token.starts_with("in:") {
+            continue;
+        }
+        asked.extend(words(&token).map(str::to_owned));
+    }
+    asked
+}
+
 fn merge_results(base: &mut EvaluationResult, extra: EvaluationResult) {
     for (metric, value) in extra.macro_metrics {
         base.macro_metrics.insert(metric.clone(), value);
@@ -414,4 +496,71 @@ fn chunk_offsets_address_canonical_text(
             Err(_) => false,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(relative_path: &str, title: &str, text: &str) -> Document {
+        Document {
+            id: relative_path.to_owned(),
+            title: title.to_owned(),
+            text: text.to_owned(),
+            relative_path: relative_path.to_owned(),
+            source_code: false,
+            metadata: serde_json::Value::Null,
+        }
+    }
+
+    /// SPEC-0004-R32
+    #[test]
+    fn a_shown_file_has_a_word_of_the_question_in_its_name_title_or_text() {
+        let files = [
+            file("files/documents/Relat\u{f3}rio_final.pdf", "Notes", ""),
+            file("files/documents/a.txt", "Relatorio anual", ""),
+            file(
+                "files/documents/b.txt",
+                "Notes",
+                "O RELATO\u{301}RIO de maio.",
+            ),
+            file("files/documents/relatorio/c.txt", "Notes", "Nothing here."),
+        ];
+        for (question, without) in [
+            // Without case and accents. A folder is not the name.
+            ("relat\u{f3}rio", 1),
+            // Whole words only.
+            ("relatorios", 4),
+            // A word has three characters or more.
+            ("de o maio", 3),
+            ("de o", 4),
+            // Letters and digits run together; everything else parts words.
+            ("zebra,pdf?", 3),
+            // A typed filter is not a word to look for.
+            ("zebra ext:pdf", 4),
+            ("zebra EXT:pdf", 4),
+            ("zebra in:notes", 4),
+            ("zebra in: notes", 4),
+            ("zebra in:\"relatorio anual\"", 4),
+            // Nor is a word or a phrase with a minus.
+            ("zebra -relatorio", 4),
+            ("zebra -\"relatorio anual\"", 4),
+            ("zebra -\u{201c}relatorio anual\u{201d}", 4),
+            // A hyphen inside a word is not a minus.
+            ("zebra e-relatorio", 1),
+        ] {
+            assert_eq!(
+                unanswered_list(question, files.iter()),
+                UnansweredList {
+                    files: 4,
+                    files_without_a_word: without,
+                },
+                "{question}"
+            );
+        }
+        assert_eq!(
+            unanswered_list("relatorio", [].into_iter()),
+            UnansweredList::default()
+        );
+    }
 }

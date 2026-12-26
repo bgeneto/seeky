@@ -30,6 +30,7 @@ lines, the oldest released versions move to
 - For contributors: the check of the tests that specs promise knows fuzz targets, and the promised tests of the reranker exist.
 - For contributors: CI runs the tests of the tools that make corpora, datasets, and judgments. The 22 tests that SPEC-0004 promised for them exist now.
 - For contributors: the new evaluation corpus `sdc-desk` has the proportions of a real desk: 6,000 documents, source files, data files, and pictures, a third of them with an exact copy, a quarter without text. It is built on demand from pinned sources ([how](bench/corpora/sdc/README.md#the-desk-corpus), [SPEC-0004](docs/specs/SPEC-0004-sdc-corpus-and-judgments.md) R28, R29).
+- For contributors: a judgment set can be split by family of files, with the same number of questions of each kind, and can have questions that no file answers. Records of `seeky-bench eval` say how many files are shown for those, outside every average ([SPEC-0004](docs/specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.4, R32).
 
 ### Fixed
 

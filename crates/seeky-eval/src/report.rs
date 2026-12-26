@@ -271,6 +271,50 @@ pub struct DiversitySummary {
     pub query_count: u64,
 }
 
+/// What a system shows for the questions that no file answers
+/// (SPEC-0004-R32). They have no judgments, so these are counts and not metrics:
+/// no average, no test, and no gate reads them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WithoutAnswer {
+    /// Number of such questions.
+    pub questions: u64,
+    /// Questions for which nothing is shown.
+    pub empty_lists: u64,
+    /// Mean number of files shown for a question.
+    pub files_shown: f64,
+    /// Mean number of shown files that have none of the words of the question.
+    pub files_without_a_word: f64,
+}
+
+/// The list of one question without an answer, as numbers of files.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct UnansweredList {
+    /// Files in the list.
+    pub files: u64,
+    /// Those of them with none of the words of the question.
+    pub files_without_a_word: u64,
+}
+
+impl WithoutAnswer {
+    /// Add up the lists of the questions; `None` when the set has none.
+    #[must_use]
+    pub fn of(lists: &[UnansweredList]) -> Option<Self> {
+        if lists.is_empty() {
+            return None;
+        }
+        let questions = lists.len() as u64;
+        let mean = |count: fn(&UnansweredList) -> u64| {
+            lists.iter().map(count).sum::<u64>() as f64 / questions as f64
+        };
+        Some(Self {
+            questions,
+            empty_lists: lists.iter().filter(|list| list.files == 0).count() as u64,
+            files_shown: mean(|list| list.files),
+            files_without_a_word: mean(|list| list.files_without_a_word),
+        })
+    }
+}
+
 /// Quality payload.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QualityReport {
@@ -297,6 +341,10 @@ pub struct QualityReport {
     /// and shows fewer than the largest cutoff.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cut_before_filter: u64,
+    /// What is shown for the questions without an answer; absent when the set
+    /// has none. No other field reads them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_answer: Option<WithoutAnswer>,
     /// Per-query rows; omitted for private data.
     pub per_query: Vec<QueryMetrics>,
     /// Nonfatal warnings.
@@ -445,6 +493,7 @@ impl QualityReport {
                 .unwrap_or(u64::MAX),
             unmapped_chunks,
             cut_before_filter: 0,
+            without_answer: None,
             per_query,
             warnings: result
                 .unavailable_metrics
@@ -675,6 +724,21 @@ pub struct ComparisonReport {
     /// does not name its ranking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ranking_knobs: Option<BTreeMap<String, KnobValues>>,
+    /// What both sides show for the questions without an answer, one entry for
+    /// each set that has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without_answer: Vec<ComparedWithoutAnswer>,
+}
+
+/// The questions without an answer of one set, as two records show them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ComparedWithoutAnswer {
+    /// Judgment set.
+    pub judgment_set_id: String,
+    /// Baseline; null in a record that does not count them.
+    pub baseline: Option<WithoutAnswer>,
+    /// Candidate; null in a record that does not count them.
+    pub candidate: Option<WithoutAnswer>,
 }
 
 /// The paired nDCG@10 of one group of questions.
@@ -778,6 +842,27 @@ impl ComparisonReport {
             sets: Vec::new(),
             commits: None,
             ranking_knobs: None,
+            without_answer: Vec::new(),
+        }
+    }
+
+    /// Put what two records of one set show for its questions without an answer
+    /// beside each other (SPEC-0004-R32). Nothing is added for a set without
+    /// them.
+    pub fn show_without_answer(
+        &mut self,
+        judgment_set_id: &str,
+        baseline: Option<&QualityReport>,
+        candidate: Option<&QualityReport>,
+    ) {
+        let counted = |quality: Option<&QualityReport>| quality.and_then(|q| q.without_answer);
+        let (baseline, candidate) = (counted(baseline), counted(candidate));
+        if baseline.is_some() || candidate.is_some() {
+            self.without_answer.push(ComparedWithoutAnswer {
+                judgment_set_id: judgment_set_id.to_owned(),
+                baseline,
+                candidate,
+            });
         }
     }
 
@@ -1204,6 +1289,16 @@ pub fn render_markdown(report: &Report) -> String {
                 );
             }
         }
+        if let Some(without) = &quality.without_answer {
+            let _ = writeln!(
+                out,
+                "\nQuestions without an answer, which are in no average:\n\n| Questions | Empty lists | Files shown per question | Files without a word per question |\n|---:|---:|---:|---:|\n| {} | {} | {:.6} | {:.6} |",
+                without.questions,
+                without.empty_lists,
+                without.files_shown,
+                without.files_without_a_word,
+            );
+        }
         render_comparisons(&mut out, &report.comparisons);
         let _ = writeln!(out);
     } else {
@@ -1490,6 +1585,7 @@ fn render_comparisons(out: &mut String, comparisons: &[ComparisonReport]) {
     for comparison in comparisons {
         render_groups(out, comparison);
     }
+    render_without_answer(out, comparisons);
     let mut gap = "\n";
     for comparison in comparisons {
         let commits = match (&comparison.commits, comparison.sets.is_empty()) {
@@ -1539,6 +1635,37 @@ fn render_comparisons(out: &mut String, comparisons: &[ComparisonReport]) {
             escape(&changes),
         );
         gap = "";
+    }
+}
+
+/// What both sides of each comparison show for the questions without an answer.
+fn render_without_answer(out: &mut String, comparisons: &[ComparisonReport]) {
+    if comparisons.iter().all(|c| c.without_answer.is_empty()) {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\nQuestions without an answer, baseline → candidate, without a test and without a gate:\n\n| Candidate | Set | Questions | Empty lists | Files shown per question | Files without a word per question |\n|---|---|---:|---:|---:|---:|"
+    );
+    for comparison in comparisons {
+        let candidate = escape(&comparison.candidate_system_ids.join(", "));
+        for set in &comparison.without_answer {
+            let both = |value: fn(&WithoutAnswer) -> String| {
+                let side = |side: &Option<WithoutAnswer>| {
+                    side.as_ref().map_or_else(|| "—".to_owned(), value)
+                };
+                format!("{} → {}", side(&set.baseline), side(&set.candidate))
+            };
+            let _ = writeln!(
+                out,
+                "| {candidate} | {} | {} | {} | {} | {} |",
+                escape(&set.judgment_set_id),
+                both(|w| w.questions.to_string()),
+                both(|w| w.empty_lists.to_string()),
+                both(|w| format!("{:.6}", w.files_shown)),
+                both(|w| format!("{:.6}", w.files_without_a_word)),
+            );
+        }
     }
 }
 
@@ -1700,6 +1827,120 @@ mod tests {
         parsed.validate().unwrap();
     }
 
+    /// SPEC-0004-R32: a count of files for each question, not a metric.
+    #[test]
+    fn what_is_shown_for_questions_without_an_answer_is_counted() {
+        let list = |files, files_without_a_word| UnansweredList {
+            files,
+            files_without_a_word,
+        };
+        assert_eq!(WithoutAnswer::of(&[]), None);
+        assert_eq!(
+            WithoutAnswer::of(&[list(0, 0), list(3, 0), list(0, 0), list(5, 3)]),
+            Some(WithoutAnswer {
+                questions: 4,
+                empty_lists: 2,
+                files_shown: 2.0,
+                files_without_a_word: 0.75,
+            })
+        );
+    }
+
+    /// SPEC-0004-R32: a record of a set without such questions has no trace of
+    /// them, and the summary shows one small table for a set that has them.
+    #[test]
+    fn the_summary_shows_the_questions_without_an_answer() {
+        let mut report = quality_report();
+        let plain = serde_json::to_string(&report).unwrap();
+        assert!(!plain.contains("without_answer"), "{plain}");
+        assert!(!render_markdown(&report).contains("without an answer"));
+
+        report.quality.as_mut().unwrap().without_answer = some_without_answer(4, 1, 2.5, 0.25);
+        let parsed: Report =
+            serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+        assert_eq!(
+            parsed.quality.unwrap().without_answer,
+            some_without_answer(4, 1, 2.5, 0.25)
+        );
+        let summary = render_markdown(&report);
+        assert!(
+            summary.contains(
+                "Questions without an answer, which are in no average:\n\n\
+                 | Questions | Empty lists | Files shown per question | \
+                 Files without a word per question |\n\
+                 |---:|---:|---:|---:|\n\
+                 | 4 | 1 | 2.500000 | 0.250000 |\n"
+            ),
+            "{summary}"
+        );
+    }
+
+    /// SPEC-0004-R32: a comparison shows both sides, each set on its own line,
+    /// and reads nothing from them.
+    #[test]
+    fn a_comparison_shows_the_questions_without_an_answer_of_both_sides() {
+        let mut comparison = ComparisonReport::from_comparison(&Comparison {
+            baseline_system_id: "old".to_owned(),
+            candidate_system_ids: vec!["new".to_owned()],
+            paired_queries: 2,
+            seed: "seed".to_owned(),
+            metrics: BTreeMap::new(),
+            groups: Vec::new(),
+        });
+        let plain = serde_json::to_string(&comparison).unwrap();
+        let quality = |without_answer| {
+            let mut quality = quality_report().quality.unwrap();
+            quality.without_answer = without_answer;
+            quality
+        };
+        let gate = serde_json::to_string(&comparison.gate_q2()).unwrap();
+
+        comparison.show_without_answer("none", Some(&quality(None)), Some(&quality(None)));
+        assert_eq!(serde_json::to_string(&comparison).unwrap(), plain);
+
+        comparison.show_without_answer(
+            "desk-v1",
+            Some(&quality(some_without_answer(4, 1, 2.5, 0.25))),
+            Some(&quality(some_without_answer(4, 3, 0.5, 0.0))),
+        );
+        comparison.show_without_answer(
+            "desk-v2",
+            Some(&quality(None)),
+            Some(&quality(some_without_answer(2, 0, 7.0, 1.0))),
+        );
+        assert_eq!(serde_json::to_string(&comparison.gate_q2()).unwrap(), gate);
+
+        let mut report = quality_report();
+        report.comparisons = vec![comparison];
+        let summary = render_markdown(&report);
+        assert!(
+            summary.contains(
+                "Questions without an answer, baseline → candidate, \
+                 without a test and without a gate:\n\n\
+                 | Candidate | Set | Questions | Empty lists | Files shown per question | \
+                 Files without a word per question |\n\
+                 |---|---|---:|---:|---:|---:|\n\
+                 | new | desk-v1 | 4 → 4 | 1 → 3 | 2.500000 → 0.500000 | 0.250000 → 0.000000 |\n\
+                 | new | desk-v2 | — → 2 | — → 0 | — → 7.000000 | — → 1.000000 |\n"
+            ),
+            "{summary}"
+        );
+    }
+
+    fn some_without_answer(
+        questions: u64,
+        empty_lists: u64,
+        files_shown: f64,
+        files_without_a_word: f64,
+    ) -> Option<WithoutAnswer> {
+        Some(WithoutAnswer {
+            questions,
+            empty_lists,
+            files_shown,
+            files_without_a_word,
+        })
+    }
+
     #[test]
     fn malformed_report_is_rejected() {
         let mut report = quality_report();
@@ -1836,6 +2077,7 @@ mod tests {
             sets: Vec::new(),
             commits: None,
             ranking_knobs: None,
+            without_answer: Vec::new(),
         };
         let gate = comparison.gate_q2();
         assert_eq!((gate.id.as_str(), gate.status), ("Q2", GateStatus::Pass));

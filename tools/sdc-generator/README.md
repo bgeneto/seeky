@@ -36,9 +36,11 @@ python -m sdc_generator verify --output <corpus-dir>
 python -m sdc_generator stamp-mtimes --output <corpus-dir>
 python -m sdc_generator judgments validate --set <set-dir> \
   --corpus <corpus-dir> [--allow-draft]
-python -m sdc_generator judgments freeze-split --draft <draft-dir>
+python -m sdc_generator judgments trim --draft <draft-dir> [--per-kind <n>]
+python -m sdc_generator judgments freeze-split --draft <draft-dir> \
+  [--corpus <corpus-dir>]
 python -m sdc_generator judgments publish --draft <draft-dir> \
-  --output <frozen-dir>
+  --output <frozen-dir> [--corpus <corpus-dir>]
 ```
 
 Only `fetch` may open a network connection. `build`, `verify`, `stamp-mtimes`,
@@ -129,6 +131,30 @@ per category, no test split); every other set, including a correction with a new
 judgment-set ID, uses the full R16/R17 minima. `reviewers.json` is optional in
 a draft; when present, recognized reviewer IDs are checked against every human
 provenance value. Its only required content is pseudonymous IDs and roles.
+
+### A set split by family (`sdc-desk-v1`)
+
+A set whose manifest has `"split_by": "family"` follows SPEC-0004-R30 to R32:
+
+- every query has a `kind` and an `answer`;
+- the split goes by the family of a file (all files with the same bytes), so
+  `freeze-split` and `publish` need `--corpus`;
+- in place of the minima above, every kind has the same number of questions, at
+  least 50, in both splits, and no two questions have the same text;
+- questions without an answer are in `negative_queries.draft.jsonl`, at least 50
+  in each split. The manifest has `negative_query_counts` exactly when the set
+  has this file. The split of such a question comes from its ID.
+
+The order of the work is: draft and review, `trim`, `freeze-split`, pooling,
+`publish`. `freeze-split` refuses every pool row, so until then a question
+judges as relevant only files of its own split.
+
+`trim` cuts a reviewed `draft` to one number of questions of each kind and
+split. It keeps the first accepted ones in the order of their IDs, does the same
+for the questions without an answer, and removes the rest with their judgments
+and pool rows. Without `--per-kind` the number is the largest one that every
+kind has in both splits. A question that nobody has reviewed is not accepted and
+is removed, so run `trim` after the review.
 
 ## Determinism rules
 

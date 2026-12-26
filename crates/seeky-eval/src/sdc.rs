@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::dataset::{
     AnswerUnit, Dataset, Document, DocumentId, DocumentJudgment, DuplicateClusterKind,
     DuplicateClusterLabel, EvaluationConfiguration, LanguageSlice, Passage, PassageId,
-    PassageJudgment, Query, QueryCategory, QueryId, QueryKind, Split,
+    PassageJudgment, Query, QueryCategory, QueryId, QueryKind, Split, UnansweredQuestion,
     duplicate_families_from_clusters,
 };
 use crate::error::{EvalError, Result, display_path};
@@ -146,6 +146,9 @@ struct JudgmentSetManifest {
     split_seed: String,
     compatible_corpus_hashes: Vec<String>,
     query_counts: BTreeMap<String, u64>,
+    /// Present exactly in a set with questions without an answer
+    /// (SPEC-0004-R32).
+    negative_query_counts: Option<NegativeQueryCounts>,
     #[serde(default)]
     query_file_sha256: BTreeMap<String, String>,
     file_sha256: BTreeMap<String, String>,
@@ -153,6 +156,27 @@ struct JudgmentSetManifest {
     test_pool_system_ids: Vec<String>,
     supersedes: Option<String>,
     test_exposure: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct NegativeQueryCounts {
+    dev: u64,
+    test: u64,
+}
+
+const NEGATIVE_QUERY_FILES: [&str; 2] =
+    ["negative_queries.dev.jsonl", "negative_queries.test.jsonl"];
+
+#[derive(Debug, Deserialize)]
+struct NegativeQueryRecord {
+    #[serde(rename = "_id")]
+    id: String,
+    text: String,
+    language: String,
+    kind: String,
+    reason: String,
+    split: String,
+    provenance: Provenance,
 }
 
 #[derive(Debug, Deserialize)]
@@ -281,7 +305,24 @@ pub fn load_sdc(
     let queries_name = format!("queries.{split_name}.jsonl");
     let documents_qrels_name = format!("qrels.{split_name}.documents.jsonl");
     let passages_qrels_name = format!("qrels.{split_name}.passages.jsonl");
-    for name in [&queries_name, &documents_qrels_name, &passages_qrels_name] {
+    let mut split_files = vec![&queries_name, &documents_qrels_name, &passages_qrels_name];
+    // Only the manifest says that a set has questions without an answer: a file
+    // with this name that no hash pins stays unread.
+    let negatives_name = format!("negative_queries.{split_name}.jsonl");
+    if judgment_manifest.negative_query_counts.is_some() {
+        if let Some(name) = NEGATIVE_QUERY_FILES
+            .iter()
+            .find(|name| !judgment_manifest.file_sha256.contains_key(**name))
+        {
+            return Err(EvalError::data(
+                "FROZEN_REQUIRED",
+                format!("judgment-set.json:{name}"),
+                "questions without an answer have no published hash",
+            ));
+        }
+        split_files.push(&negatives_name);
+    }
+    for name in split_files {
         let expected = judgment_manifest.file_sha256.get(name).ok_or_else(|| {
             EvalError::data(
                 "FROZEN_REQUIRED",
@@ -356,6 +397,23 @@ pub fn load_sdc(
         ));
     }
 
+    let unanswered = match &judgment_manifest.negative_query_counts {
+        Some(counts) => {
+            let expected = match split {
+                Split::Dev => counts.dev,
+                Split::Test => counts.test,
+            };
+            read_unanswered(
+                judgment_set_dir,
+                &negatives_name,
+                split_name,
+                expected,
+                &published_query_ids,
+            )?
+        }
+        None => Vec::new(),
+    };
+
     let document_qrels = read_jsonl::<DocumentQrel>(&judgment_set_dir.join(&documents_qrels_name))?;
     let passage_qrels = read_jsonl::<PassageQrel>(&judgment_set_dir.join(&passages_qrels_name))?;
 
@@ -404,7 +462,7 @@ pub fn load_sdc(
     });
     let fingerprint = value_sha256(&fingerprint_value)?;
 
-    Dataset::new(
+    let mut dataset = Dataset::new(
         manifest.corpus_id,
         manifest.corpus_hash,
         fingerprint,
@@ -421,7 +479,75 @@ pub fn load_sdc(
         duplicate_families,
         &duplicate_clusters,
         true,
-    )
+    )?;
+    dataset.set_questions_without_answer(unanswered);
+    Ok(dataset)
+}
+
+/// Read the questions of one split that no file answers (SPEC-0004-R32). A
+/// judgment that names one of them is refused with those of the queries, since
+/// its ID is not one of them.
+fn read_unanswered(
+    judgment_set_dir: &Path,
+    file: &str,
+    split_name: &str,
+    expected_count: u64,
+    query_ids: &BTreeSet<QueryId>,
+) -> Result<Vec<UnansweredQuestion>> {
+    let records = read_jsonl::<NegativeQueryRecord>(&judgment_set_dir.join(file))?;
+    if records.len() as u64 != expected_count {
+        return Err(EvalError::data(
+            "SCHEMA",
+            format!("judgment-set.json:negative_query_counts.{split_name}"),
+            "question count differs from the published split",
+        ));
+    }
+    let mut ids = BTreeSet::new();
+    let mut questions = Vec::with_capacity(records.len());
+    for (index, record) in records.into_iter().enumerate() {
+        let location = format!("{file}:{}", index + 1);
+        let wrong = |message: String| EvalError::data("SCHEMA", &location, message);
+        if record.id.trim().is_empty() || record.text.is_empty() {
+            return Err(wrong("question ID and text must be nonempty".to_owned()));
+        }
+        if record.language.trim().is_empty() {
+            return Err(wrong("question language is empty".to_owned()));
+        }
+        if record.kind != "no_answer" {
+            return Err(wrong(format!(
+                "the kind of a question without an answer is no_answer, not {}",
+                record.kind
+            )));
+        }
+        if !matches!(record.reason.as_str(), "subject_missing" | "value_changed") {
+            return Err(wrong(format!("unknown reason: {}", record.reason)));
+        }
+        if record.split != split_name {
+            return Err(wrong(
+                "question split differs from requested split".to_owned(),
+            ));
+        }
+        record.provenance.validate_gate_eligible(&location)?;
+        if query_ids.contains(&record.id) {
+            return Err(EvalError::data(
+                "DUPLICATE_ID",
+                location,
+                "the ID is also a query of the set",
+            ));
+        }
+        if !ids.insert(record.id.clone()) {
+            return Err(EvalError::data(
+                "DUPLICATE_ID",
+                location,
+                "duplicate question ID",
+            ));
+        }
+        questions.push(UnansweredQuestion {
+            id: record.id,
+            text: record.text,
+        });
+    }
+    Ok(questions)
 }
 
 /// The judgment sets that the one in `judgment_set_dir` replaces, the newest

@@ -94,7 +94,15 @@ def _cmd_judgments_validate(args: argparse.Namespace) -> int:
 def _cmd_judgments_freeze(args: argparse.Namespace) -> int:
     from .judgments import freeze_split
 
-    summary = freeze_split(Path(args.draft))
+    summary = freeze_split(Path(args.draft), args.corpus)
+    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
+def _cmd_judgments_trim(args: argparse.Namespace) -> int:
+    from .judgments import trim
+
+    summary = trim(Path(args.draft), per_kind=args.per_kind)
     print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
     return 0
 
@@ -102,7 +110,7 @@ def _cmd_judgments_freeze(args: argparse.Namespace) -> int:
 def _cmd_judgments_publish(args: argparse.Namespace) -> int:
     from .judgments import publish
 
-    print(publish(Path(args.draft), Path(args.output)))
+    print(publish(Path(args.draft), Path(args.output), args.corpus))
     return 0
 
 
@@ -162,13 +170,22 @@ def build_parser() -> argparse.ArgumentParser:
         "freeze-split", help="freeze query membership, splits, and query hashes"
     )
     freeze.add_argument("--draft", required=True)
+    freeze.add_argument("--corpus", default=None, help="needed by a set split by family")
     freeze.set_defaults(handler=_cmd_judgments_freeze)
+
+    trim = judgment_subparsers.add_parser(
+        "trim", help="keep one number of questions of each kind in each split"
+    )
+    trim.add_argument("--draft", required=True)
+    trim.add_argument("--per-kind", type=int, default=None)
+    trim.set_defaults(handler=_cmd_judgments_trim)
 
     publish = judgment_subparsers.add_parser(
         "publish", help="publish a split-frozen draft as a frozen judgment set"
     )
     publish.add_argument("--draft", required=True)
     publish.add_argument("--output", required=True)
+    publish.add_argument("--corpus", default=None, help="needed by a set split by family")
     publish.set_defaults(handler=_cmd_judgments_publish)
     return parser
 

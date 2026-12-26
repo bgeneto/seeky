@@ -21,7 +21,7 @@ pub use beir::load_beir;
 pub use dataset::{
     AnswerUnit, Dataset, Document, DocumentId, DocumentJudgment, DuplicateClusterKind,
     DuplicateClusterLabel, EvaluationConfiguration, LanguageSlice, Passage, PassageId,
-    PassageJudgment, Query, QueryCategory, QueryId, QueryKind, Split,
+    PassageJudgment, Query, QueryCategory, QueryId, QueryKind, Split, UnansweredQuestion,
 };
 pub use error::{EvalError, Result};
 pub use groups::{
@@ -33,14 +33,15 @@ pub use metrics::{
     weighted_primary,
 };
 pub use report::{
-    Artifacts, CommitInfo, ComparedCommits, ComparisonMetric, ComparisonReport, DatasetInfo,
-    Decision, DecisionStatus, DerivedSetInfo, DiversitySummary, DuplicateSummary, GateResult,
-    GateStatus, GroupReport, IndexReaders, IndexingMetrics, InterferenceRatio, JoinedSet,
-    KnobValues, LatencyMetrics, ModelInfo, PerformanceReport, PipelineInfo, QualityReport,
-    QueryEmbeddingMetrics, QueryMetrics, RankingOrigin, Report, ReportKind, ReportMetadata,
-    ResourceMetrics, SCHEMA_VERSION, SearchMeasurement, SearchableLatency, SliceGroups,
-    SliceMetrics, StageLatency, StartupMetrics, SystemInfo, TimeToSearchable, ToolInfo,
-    render_markdown, write_report_json, write_report_markdown,
+    Artifacts, CommitInfo, ComparedCommits, ComparedWithoutAnswer, ComparisonMetric,
+    ComparisonReport, DatasetInfo, Decision, DecisionStatus, DerivedSetInfo, DiversitySummary,
+    DuplicateSummary, GateResult, GateStatus, GroupReport, IndexReaders, IndexingMetrics,
+    InterferenceRatio, JoinedSet, KnobValues, LatencyMetrics, ModelInfo, PerformanceReport,
+    PipelineInfo, QualityReport, QueryEmbeddingMetrics, QueryMetrics, RankingOrigin, Report,
+    ReportKind, ReportMetadata, ResourceMetrics, SCHEMA_VERSION, SearchMeasurement,
+    SearchableLatency, SliceGroups, SliceMetrics, StageLatency, StartupMetrics, SystemInfo,
+    TimeToSearchable, ToolInfo, UnansweredList, WithoutAnswer, render_markdown, write_report_json,
+    write_report_markdown,
 };
 pub use run::{
     ChunkHit, MappedChunkRun, Run, RunRow, RunTarget, map_chunk_run, read_trec_run, write_trec_run,

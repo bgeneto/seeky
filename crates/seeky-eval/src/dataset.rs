@@ -483,6 +483,16 @@ pub struct Query {
     pub answer: Option<AnswerUnit>,
 }
 
+/// A question that no file answers (SPEC-0004-R32). It has no judgments, so it
+/// is not one of the queries of its set and enters no average.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnansweredQuestion {
+    /// Stable question ID.
+    pub id: QueryId,
+    /// Question text.
+    pub text: String,
+}
+
 /// A graded document judgment.
 #[derive(Clone, Debug)]
 pub struct DocumentJudgment {
@@ -547,6 +557,7 @@ pub struct Dataset {
     duplicate_heavy_query_ids: Vec<QueryId>,
     duplicate_metrics_available: bool,
     query_set_sha256: String,
+    unanswered: Vec<UnansweredQuestion>,
 }
 
 impl Dataset {
@@ -659,7 +670,21 @@ impl Dataset {
             duplicate_heavy_query_ids,
             duplicate_metrics_available,
             query_set_sha256,
+            unanswered: Vec::new(),
         })
+    }
+
+    /// Add the questions of the set that no file answers. They stay apart from
+    /// the queries, so no hash of the queries and no metric sees them.
+    pub(crate) fn set_questions_without_answer(&mut self, mut questions: Vec<UnansweredQuestion>) {
+        questions.sort_by(|left, right| left.id.cmp(&right.id));
+        self.unanswered = questions;
+    }
+
+    /// The questions that no file answers, in the order of their IDs.
+    #[must_use]
+    pub fn questions_without_answer(&self) -> &[UnansweredQuestion] {
+        &self.unanswered
     }
 
     /// Look up a document.

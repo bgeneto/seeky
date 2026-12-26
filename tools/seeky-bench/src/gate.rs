@@ -822,6 +822,11 @@ pub fn compare(
     }
     let mut comparisons = paired_comparisons(&baseline, &candidates, seed)?;
     for (comparison, candidate) in comparisons.iter_mut().zip(&candidates) {
+        comparison.show_without_answer(
+            &baseline.dataset.judgment_set_id,
+            baseline.quality.as_ref(),
+            candidate.quality.as_ref(),
+        );
         name_the_change(
             comparison,
             (&baseline.commit, &baseline.system),
@@ -885,6 +890,13 @@ pub fn compare_pairs(
     .map_err(|error| Failure::report(error.to_string()))?;
     let mut comparison = ComparisonReport::from_comparison(&joined.comparison);
     comparison.ranking_knobs = ranking_knobs(&baseline.system, &candidate.system);
+    for (left, right) in &records {
+        comparison.show_without_answer(
+            &left.dataset.judgment_set_id,
+            left.quality.as_ref(),
+            right.quality.as_ref(),
+        );
+    }
     comparison.sets = records
         .iter()
         .zip(&joined.counted)
