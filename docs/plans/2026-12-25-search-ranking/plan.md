@@ -1187,3 +1187,8 @@ for new indexing; a tie keeps what exists.
   compared inside one document only, and the rule for repeated text counts identities. One question for 440 units on
   50,000 files with 10,000 copies takes 12 ms (median) when every group has to be ordered, 7 ms when no name matches.
   `Instant` does not join. Order 10.
+- 2026-12-26 — llm:claude-opus-5-6 — The full test run of the branch on Linux found one more unsteady test:
+  `perf_queries_file_runs_sdc_without_frozen_qrels` could not open an index that the step before had closed. The lock of
+  an index ended only when the last copy of its handle closed, and on Linux a child process that is being started holds
+  a copy for a moment (the test program starts `git` beside it). The owner now releases the lock itself; a test holds
+  such a copy.
