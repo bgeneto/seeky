@@ -12,7 +12,8 @@
 
 ## Current state
 
-- **Next:** the gates of Wave 2 on a quiet computer: S1, S2, R1, R2, R5, and O2 with large pictures.
+- **Next:** the gates of Wave 2 on a quiet computer: S1, S2, R1, R2, and R5. O2 holds with large pictures (at most 986
+  MB of 1,000).
 - **Work in progress:** none on this branch. Every step of Waves 1 and 2 is done. The later waves are on branches that
   start from this one: `-3`, then `-5`, then `-4`.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
@@ -1287,3 +1288,7 @@ for new indexing; a tie keeps what exists.
   a changed grade and accepted 88; the last 9 files were read by the owner of this plan, who agrees with the third
   model. The application of before the plan has a mean nDCG@10 of 55.8 on `dev`. The reference report has the numbers by
   kind.
+- 2026-12-26 — llm:claude-opus-5-6 — The gate O2 with large pictures: the tool counts the decoding now (C60). Before:
+  802 MB for an A4 page, 904 to 956 MB for RGB pictures of 16.7 and 40 million pixels, and above the limit for
+  transparency (1,067) and progressive JPEG (1,021 and 1,140). After: at most 986 MB; progressive JPEG and 16-bit
+  pictures that need more than 200 MB are refused (ADR-0113).
