@@ -11,7 +11,7 @@
 
 ## Current state
 
-- **Next:** S1.3
+- **Next:** S1.4
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -175,7 +175,7 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
 - [x] S1.1 SPEC-0007 names the two tests that exist (lines 1 and 9)
 - [x] S1.2 The checker takes requirement numbers only from the column of requirements
   (lines 21 and 22, F12)
-- [ ] S1.3 Line 23 gets its real reason. One item in `maintainer-queue.md` for the runs that
+- [x] S1.3 Line 23 gets its real reason. One item in `maintainer-queue.md` for the runs that
   need a device: lines 21, 22, and 23
 - [ ] S1.4 The checker also reads the column Verification. The five old names are corrected,
   and the five tests that do not exist enter the list, where they can be seen (F13)
@@ -318,3 +318,6 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   The list goes from 84 to 82 lines.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.2: the checker reads requirement numbers only in their
   own column. Of 1,832 enforced names, exactly the two of lines 21 and 22 change. 80 lines left.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.3: line 23 stays in the list with its real reason, and
+  `maintainer-queue.md` has one item for the three runs that need a device. For WebGPU, two
+  older items already ask for lines 21 and 22.
