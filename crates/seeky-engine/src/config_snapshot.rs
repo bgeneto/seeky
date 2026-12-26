@@ -46,7 +46,7 @@ impl EngineConfigSnapshot {
 
     pub(crate) fn build(
         backend: &Backend,
-        model: Option<&ActiveModelDescriptor>,
+        models: &[ActiveModelDescriptor],
         intra_op_threads: u32,
         ranking: &RankingConfig,
         query_cache: QueryCacheConfig,
@@ -76,19 +76,23 @@ impl EngineConfigSnapshot {
                 })
             })
             .collect::<Vec<_>>();
-        let models = match model {
-            Some(model) => json!([{
-                "task": model.role.task(),
-                "id": model.id,
-                "revision": model.revision,
-                "variant": model.variant_id,
-                "dimension": model.dimension,
-                "sha256": model.sha256,
-                "provider": model.provider.label(),
-                "preprocessing": model.preprocessing,
-            }]),
-            None => json!([]),
-        };
+        let mut models: Vec<&ActiveModelDescriptor> = models.iter().collect();
+        models.sort_by_key(|model| (model.role.task(), model.id.as_str()));
+        let models = models
+            .into_iter()
+            .map(|model| {
+                json!({
+                    "task": model.role.task(),
+                    "id": model.id,
+                    "revision": model.revision,
+                    "variant": model.variant_id,
+                    "dimension": model.dimension,
+                    "sha256": model.sha256,
+                    "provider": model.provider.label(),
+                    "preprocessing": model.preprocessing,
+                })
+            })
+            .collect::<Vec<_>>();
         // The ranking document is the single source for every ranking and
         // snippet knob; re-parsing its canonical JSON keeps keys and numbers
         // identical to `RankingConfig::sha256()`.
@@ -160,7 +164,7 @@ mod tests {
     fn snapshot_json_is_compact_and_sorted() {
         let snapshot = EngineConfigSnapshot::build(
             &Backend::Cpu,
-            None,
+            &[],
             4,
             &RankingConfig::default(),
             QueryCacheConfig::default(),
@@ -183,7 +187,7 @@ mod tests {
         let ranking = RankingConfig::default();
         let snapshot = EngineConfigSnapshot::build(
             &Backend::Cpu,
-            None,
+            &[],
             2,
             &ranking,
             QueryCacheConfig::default(),
@@ -237,7 +241,7 @@ mod tests {
         ];
         let snapshot = EngineConfigSnapshot::build(
             &Backend::Auto,
-            None,
+            &[],
             8,
             &RankingConfig::default(),
             QueryCacheConfig::default(),
@@ -285,7 +289,7 @@ mod tests {
         let build = |routing: &[ComponentRoutingEntry]| {
             EngineConfigSnapshot::build(
                 &Backend::Auto,
-                None,
+                &[],
                 8,
                 &RankingConfig::default(),
                 QueryCacheConfig::default(),

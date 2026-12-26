@@ -649,6 +649,36 @@ mod tests {
         );
     }
 
+    // SPEC-0002-R42: a pack is described without a session as the model that it
+    // loads, and a folder without a reranker has no description.
+    #[test]
+    fn rerank_pack_is_described_as_the_model_it_loads() {
+        let root = crate::test_support::TestDir::new("rerank-pack-described");
+        let registry = rerank_registry(&root, 0.5);
+        let config = seeky_core::SessionConfig::default();
+        let describe = |dir: &std::path::Path| {
+            crate::describe_rerank_pack(dir, config.provider_policy, &config).expect("readable")
+        };
+        let (value, parity) = rerank_manifest_value(0.5);
+        let manifest = serde_json::to_string_pretty(&value).expect("manifest json");
+        let dir = crate::test_support::write_model_dir(&root, "rerank", &manifest);
+        std::fs::write(dir.join("parity_text.jsonl"), parity).expect("parity");
+        let RerankPackLoad::Loaded(reranker) =
+            registry.load_rerank_pack(&dir, &config).expect("pack")
+        else {
+            panic!("the pack declares a cross-encoder");
+        };
+        assert_eq!(describe(&dir).as_ref(), Some(reranker.descriptor()));
+
+        let embed = crate::test_support::write_model_dir(
+            &root,
+            "embed",
+            &crate::test_support::base_manifest_json(),
+        );
+        assert_eq!(describe(&embed), None);
+        assert_eq!(describe(&root.path().join("missing")), None);
+    }
+
     // SPEC-0005-R17: a CPU parity failure is a typed error, never a silent
     // wrong-score session.
     #[test]

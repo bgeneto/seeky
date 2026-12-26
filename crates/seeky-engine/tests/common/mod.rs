@@ -324,6 +324,37 @@ fn write_manifest_json(dir: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// [`write_manifest_fixture`] as a reranker pack: the same files, with the
+/// manifest of a cross-encoder.
+pub fn write_reranker_fixture(test_dir: &TestDir) -> Result<PathBuf, Box<dyn Error>> {
+    let dir = write_manifest_fixture(test_dir)?;
+    let path = dir.join("model.json");
+    let mut manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    manifest["id"] = "rerank/fixture".into();
+    manifest["role"] = "rerank".into();
+    manifest["space_id"] = serde_json::Value::Null;
+    manifest["default_channel"] = serde_json::Value::Null;
+    let component = &mut manifest["components"][0];
+    component["name"] = "cross_encoder".into();
+    component["prompts"] = serde_json::Value::Null;
+    component["tokenizer"]["pair_format"] = "tokenizer_pair".into();
+    let io = &mut component["io"];
+    io["outputs"] = serde_json::json!([{"name": "logits", "dtype": "f32", "role": "logits"}]);
+    io["pooling"] = "none".into();
+    io["normalize"] = false.into();
+    io["metric"] = serde_json::Value::Null;
+    io["dimension"] = serde_json::Value::Null;
+    let parity = &mut component["parity"];
+    parity["metric"] = "logit_delta".into();
+    parity["load_check_tolerance"] = 0.01.into();
+    parity["thresholds"]["min_mean_cosine"] = serde_json::Value::Null;
+    parity["thresholds"]["min_neighbor_recall_at_100"] = serde_json::Value::Null;
+    parity["thresholds"]["max_ndcg10_drop_points"] = serde_json::Value::Null;
+    parity["thresholds"]["min_kendall_tau_b"] = 0.95.into();
+    std::fs::write(&path, serde_json::to_string_pretty(&manifest)?)?;
+    Ok(dir)
+}
+
 pub fn write_documents(root: &Path, count: usize) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(root)?;
     for index in 0..count {

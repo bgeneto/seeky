@@ -597,6 +597,16 @@ for new indexing; a tie keeps what exists.
   an independent reviewer (ADR-0029).
 - Not changed: `two_speed_gates` can still take the old model as a fallback when no other is named.
 
+### D7 — The configuration names the reranker (2026-12-25)
+
+- By: llm:claude-opus-5-6
+- Found in S1.13: SPEC-0002-R42 asks for one entry per active model, also the reranker, and the
+  engine wrote only the text model. Two runs with different rerankers gave one `config_hash`.
+- Decision: the engine names the reranker that a search of the present settings runs with. It does
+  not say whether the model is in memory, because that is not a setting: the same settings would
+  give two records. A pack that failed to load is not named. It is a correction of its own, in its
+  own commit, because the technical configuration in Settings shows it too.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -615,3 +625,5 @@ for new indexing; a tie keeps what exists.
   a set of another build is made again in the background and no change of the rules can be forgotten
   in an old index. A measurement can wait until the set is made at the present size of the index:
   the application allows 20%, and two indexes of one corpus could have different sets. Next: S1.13.
+- 2026-12-25 — llm:claude-opus-5-6 — S1.13, first part: the configuration of the engine names the
+  reranker (D7). The test fails without the correction. Next: the part of `seeky-bench`.

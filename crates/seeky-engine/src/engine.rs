@@ -2325,31 +2325,7 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
     let Ok(registry) = provider_registry(state) else {
         return;
     };
-    let settings = state
-        .provider_settings
-        .read()
-        .map(|settings| settings.clone())
-        .unwrap_or_default();
-    let backend = backend_from_state(state).unwrap_or(Backend::Cpu);
-    let key = pack
-        .dir
-        .as_deref()
-        .and_then(|dir| registry.inspect_manifest(dir, false).ok())
-        .map(|manifest| selection_key(manifest.manifest(), SelectionComponent::FirstComponent));
-    let (rev, var) = key
-        .as_ref()
-        .map(|key| (key.revision.clone(), key.variant_id.clone()))
-        .unwrap_or_default();
-    // The reranker serves queries only, so only `Query` is selected (R49).
-    let decision = session_decision_for_workload(
-        state,
-        &registry,
-        &settings,
-        backend,
-        &rev,
-        &var,
-        ComponentWorkloads::QueryOnly,
-    );
+    let (key, decision) = rerank_session_decision(state, &registry, pack.dir.as_deref());
     if let Some(key) = &key {
         // The reranker serves queries only, so its own refusals are the whole
         // report: no `WorkloadSplit` can arise from one workload (R55).
@@ -2371,6 +2347,82 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
     if resident {
         stamp_reranker_served(state);
     }
+}
+
+/// The provider decision for the pack in `dir`, and the key of its reports.
+fn rerank_session_decision(
+    state: &Inner,
+    registry: &Arc<ModelRegistry>,
+    dir: Option<&Path>,
+) -> (Option<SelectionKey>, SessionDecision) {
+    let settings = state
+        .provider_settings
+        .read()
+        .map(|settings| settings.clone())
+        .unwrap_or_default();
+    let backend = backend_from_state(state).unwrap_or(Backend::Cpu);
+    let key = dir
+        .and_then(|dir| registry.inspect_manifest(dir, false).ok())
+        .map(|manifest| selection_key(manifest.manifest(), SelectionComponent::FirstComponent));
+    let (revision, variant) = key
+        .as_ref()
+        .map(|key| (key.revision.clone(), key.variant_id.clone()))
+        .unwrap_or_default();
+    // The reranker serves queries only, so only `Query` is selected (R49).
+    let decision = session_decision_for_workload(
+        state,
+        registry,
+        &settings,
+        backend,
+        &revision,
+        &variant,
+        ComponentWorkloads::QueryOnly,
+    );
+    (key, decision)
+}
+
+/// The cross-encoder that a search of the present configuration runs with
+/// (SPEC-0002-R42); `policy` holds when no provider can be asked.
+///
+/// A pack that waits for its first search is described from its manifest, as
+/// the model that this search loads: whether a model is in memory is not a part
+/// of the configuration. A pack that failed to load serves no search.
+fn configured_reranker(
+    state: &Inner,
+    policy: ProviderPolicy,
+) -> Option<seeky_core::ActiveModelDescriptor> {
+    if !state
+        .ranking_config
+        .read()
+        .is_ok_and(|config| config.rerank.enabled)
+    {
+        return None;
+    }
+    if let Some(reranker) = installed_reranker(state) {
+        // The live provider, as in the routing (SPEC-0012-R64).
+        return Some(seeky_core::ActiveModelDescriptor {
+            provider: reranker.active_provider(),
+            ..reranker.descriptor().clone()
+        });
+    }
+    let failed = state.reranker_cache.lock().is_ok_and(|cache| {
+        matches!(
+            cache.status(),
+            crate::rerank::RerankStatus::Unavailable { .. }
+        )
+    });
+    if failed {
+        return None;
+    }
+    let dir = installed_rerank_dir(state)?;
+    let policy = provider_registry(state).map_or(policy, |registry| {
+        rerank_session_decision(state, &registry, Some(&dir))
+            .1
+            .policy
+    });
+    seeky_infer::describe_rerank_pack(&dir, policy, &session_config_for(policy))
+        .ok()
+        .flatten()
 }
 
 /// Record that the resident reranker is in use (ADR-0071, SPEC-0007-R50).
@@ -6016,23 +6068,22 @@ impl Engine {
     pub fn config_snapshot(&self) -> Result<EngineConfigSnapshot> {
         let backend = backend_from_state(&self.inner)?;
         let policy = effective_policy(&self.inner, backend);
-        let model = if self.inner.test_lexical {
-            None
-        } else {
-            match text_model_dir(&self.inner).ok() {
-                Some(model_dir) => Some(
-                    seeky_infer::describe_model(&model_dir, policy, &session_config_for(policy))
-                        .map_err(|_| EngineError::MetadataUnavailable("model.sha256".into()))?,
-                ),
-                None => None,
-            }
-        };
+        let mut models = Vec::with_capacity(2);
+        if !self.inner.test_lexical
+            && let Ok(model_dir) = text_model_dir(&self.inner)
+        {
+            models.push(
+                seeky_infer::describe_model(&model_dir, policy, &session_config_for(policy))
+                    .map_err(|_| EngineError::MetadataUnavailable("model.sha256".into()))?,
+            );
+        }
+        models.extend(configured_reranker(&self.inner, policy));
         let threads = std::thread::available_parallelism()
             .map(|value| u32::try_from(value.get()).unwrap_or(u32::MAX))
             .unwrap_or(1);
         EngineConfigSnapshot::build(
             &backend,
-            model.as_ref(),
+            &models,
             threads,
             &self.ranking_config(),
             self.query_cache_config(),
