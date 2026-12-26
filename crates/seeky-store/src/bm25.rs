@@ -18,9 +18,9 @@
 //! Idempotent, deterministic, and allocation-bounded over the term list; the
 //! arithmetic is `f64` and never `f32`, so a large corpus keeps precise scores.
 
+use crate::high_df::CommonTerms;
 use seeky_core::Bm25Parameters;
 use std::borrow::Cow;
-use std::collections::HashSet;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
@@ -44,13 +44,25 @@ impl Term {
     }
 }
 
-/// A query after high-DF pruning, with the number of terms removed.
+/// A query after its common terms were rewritten.
 #[derive(Clone, Debug)]
 pub(crate) struct PrunedQuery<'a> {
     /// The expression the backend should run.
     pub(crate) text: Cow<'a, str>,
     /// Terms omitted from the original expression (never the whole query).
     pub(crate) pruned_terms: usize,
+    /// Prefix terms searched as whole words.
+    pub(crate) whole_word_terms: usize,
+}
+
+impl<'a> PrunedQuery<'a> {
+    fn unchanged(query: &'a str) -> Self {
+        Self {
+            text: Cow::Borrowed(query),
+            pruned_terms: 0,
+            whole_word_terms: 0,
+        }
+    }
 }
 
 /// Decompose one `"term"` or `"term"*` part of an expression.
@@ -93,71 +105,125 @@ pub(crate) fn terms(expression: &str) -> Option<Vec<Term>> {
     if terms.is_empty() { None } else { Some(terms) }
 }
 
-/// Prune high-document-frequency terms from an eligible lexical expression.
+/// Rewrite the common terms of an eligible lexical expression.
 ///
-/// ADR-0070 / SPEC-0010-R63:
+/// ADR-0070, ADR-0104 / SPEC-0010-R63:
 /// - A flat list of at least two quoted single terms (`"t"* OR "t2"*`) is
-///   eligible; a prefix term is pruned only while its folded text has at most
-///   four characters, so a content prefix such as `"contract"*` is always kept.
-///   If every term would be pruned, the original query is returned unchanged so
-///   search never turns into an empty constraint.
+///   eligible. A term of [`CommonTerms::dropped`] leaves it; a prefix term only
+///   when it is a function word or has at most four characters, so a content
+///   prefix such as `"contract"*` is always kept. A prefix of
+///   [`CommonTerms::whole_words`] is searched as a whole word. If every term
+///   would leave, none does, so search never turns into an empty constraint.
+///   When only narrowed fragments would remain, the last one stays a prefix.
 /// - A `Scored` identifier clause `({exact}) AND ({optional} OR {exact})`
-///   (SPEC-0010-R70, ADR-0083) prunes its `{optional}` group using the same
-///   per-term rule before composition; if every optional term is high-DF, the
-///   expression collapses to `{exact}`, which stays non-empty and required.
+///   (SPEC-0010-R70, ADR-0083) rewrites its `{optional}` group with the same
+///   rules before composition; if every optional term leaves, the expression
+///   collapses to `{exact}`, which stays non-empty and required.
 /// - Every other expression (phrases, `Required` `({opt}) AND ({exact})`,
 ///   `NOT`, `NEAR`, column filters) is returned byte-identical.
-pub(crate) fn prune_high_df_or_query<'a>(
-    query: &'a str,
-    high_df: &HashSet<String>,
-) -> PrunedQuery<'a> {
-    if let Some(pruned) = prune_scored_identifier_context(query, high_df) {
+pub(crate) fn prune_high_df_or_query<'a>(query: &'a str, common: &CommonTerms) -> PrunedQuery<'a> {
+    if let Some(pruned) = prune_scored_identifier_context(query, common) {
         return pruned;
     }
-    let borrowed = PrunedQuery {
-        text: Cow::Borrowed(query),
-        pruned_terms: 0,
+    // Eligibility and rewriting share one pass. The expression is eligible only
+    // when it has at least two parts and every part is a quoted single term
+    // (`"t"` or `"t"*`), which rejects AND/NOT/NEAR, column filters, nested
+    // expressions, and quoted multi-word phrases.
+    let Some(mut group) = RewrittenGroup::of(query, common) else {
+        return PrunedQuery::unchanged(query);
     };
-    // Eligibility and pruning share one pass: each ` OR ` part is parsed and
-    // folded exactly once. The expression is eligible only when it has at
-    // least two parts and every part is a quoted single term (`"t"` or
-    // `"t"*`), which rejects AND/NOT/NEAR, column filters, nested expressions,
-    // and quoted multi-word phrases.
-    let mut kept: Vec<&str> = Vec::new();
-    let mut pruned_terms = 0_usize;
-    let mut part_count = 0_usize;
-    for part in query.split(" OR ") {
-        part_count = part_count.saturating_add(1);
-        let Some(term) = parse_part(part) else {
-            return borrowed;
-        };
-        if is_prunable_high_df(&term, high_df) {
-            pruned_terms = pruned_terms.saturating_add(1);
-        } else {
-            kept.push(part);
+    if group.terms.len() < 2 {
+        return PrunedQuery::unchanged(query);
+    }
+    if group.terms.iter().all(|term| term.dropped) {
+        for term in &mut group.terms {
+            term.dropped = false;
+        }
+    } else {
+        group.keep_one_prefix();
+    }
+    group.join(query, |kept| kept)
+}
+
+/// One term of a flat `OR` list after the rules.
+struct RewrittenTerm<'a> {
+    /// The term as the query has it.
+    part: &'a str,
+    /// The whole-word form that replaces a wide short prefix.
+    whole_word: Option<String>,
+    dropped: bool,
+}
+
+/// A flat `OR` list after the rules.
+struct RewrittenGroup<'a> {
+    terms: Vec<RewrittenTerm<'a>>,
+}
+
+impl<'a> RewrittenGroup<'a> {
+    /// `None` when a part is not a quoted single term.
+    fn of(group: &'a str, common: &CommonTerms) -> Option<Self> {
+        let mut terms = Vec::new();
+        for part in group.split(" OR ") {
+            let term = parse_part(part)?;
+            let whole_word = (term.prefix && common.whole_words.contains(&term.text))
+                .then(|| format!("\"{}\"", term.text));
+            terms.push(RewrittenTerm {
+                part,
+                whole_word,
+                dropped: is_dropped(&term, common),
+            });
+        }
+        Some(Self { terms })
+    }
+
+    /// A fragment may not be a word of the index at all. When only fragments
+    /// are left, the last one, which the user may still be typing, stays a
+    /// prefix, so the query finds what the fragment alone would find.
+    fn keep_one_prefix(&mut self) {
+        let mut kept = self.terms.iter_mut().filter(|term| !term.dropped);
+        if let Some(last) = kept.next_back()
+            && last.whole_word.is_some()
+            && kept.all(|term| term.whole_word.is_some())
+        {
+            last.whole_word = None;
         }
     }
-    if part_count < 2 || pruned_terms == 0 || kept.is_empty() {
-        return borrowed;
-    }
-    PrunedQuery {
-        text: Cow::Owned(kept.join(" OR ")),
-        pruned_terms,
+
+    /// Compose the kept terms; an expression no rule touched stays borrowed.
+    fn join(&self, query: &'a str, compose: impl FnOnce(String) -> String) -> PrunedQuery<'a> {
+        let kept: Vec<&RewrittenTerm<'_>> =
+            self.terms.iter().filter(|term| !term.dropped).collect();
+        let pruned_terms = self.terms.len().saturating_sub(kept.len());
+        let whole_word_terms = kept.iter().filter(|term| term.whole_word.is_some()).count();
+        if pruned_terms == 0 && whole_word_terms == 0 {
+            return PrunedQuery::unchanged(query);
+        }
+        let texts: Vec<&str> = kept
+            .iter()
+            .map(|term| term.whole_word.as_deref().unwrap_or(term.part))
+            .collect();
+        PrunedQuery {
+            text: Cow::Owned(compose(texts.join(" OR "))),
+            pruned_terms,
+            whole_word_terms,
+        }
     }
 }
 
-fn is_prunable_high_df(term: &Term, high_df: &HashSet<String>) -> bool {
-    let short_prefix = term.prefix && term.text.chars().count() <= 4;
-    high_df.contains(&term.text) && (!term.prefix || short_prefix)
+fn is_dropped(term: &Term, common: &CommonTerms) -> bool {
+    common.dropped.contains(&term.text)
+        && (!term.prefix
+            || term.text.chars().count() <= 4
+            || crate::function_words::is_function_word(&term.text))
 }
 
-/// Prune high-DF terms from the optional context group of a `Scored` identifier
-/// clause `({exact}) AND ({optional} OR {exact})` (SPEC-0010-R70).
+/// Rewrite the optional context group of a `Scored` identifier clause
+/// `({exact}) AND ({optional} OR {exact})` (SPEC-0010-R70).
 ///
 /// Returns `None` when `query` is not in the `Scored` identifier form.
 fn prune_scored_identifier_context<'a>(
     query: &'a str,
-    high_df: &HashSet<String>,
+    common: &CommonTerms,
 ) -> Option<PrunedQuery<'a>> {
     let inner = query.strip_prefix('(')?.strip_suffix(')')?;
     let (exact, rhs) = inner.split_once(") AND (")?;
@@ -168,31 +234,14 @@ fn prune_scored_identifier_context<'a>(
     if optional.is_empty() {
         return None;
     }
-    let mut kept: Vec<&str> = Vec::new();
-    let mut pruned_terms = 0_usize;
-    for part in optional.split(" OR ") {
-        let term = parse_part(part)?;
-        if is_prunable_high_df(&term, high_df) {
-            pruned_terms = pruned_terms.saturating_add(1);
+    let group = RewrittenGroup::of(optional, common)?;
+    Some(group.join(query, |kept| {
+        if kept.is_empty() {
+            exact.to_string()
         } else {
-            kept.push(part);
+            format!("({exact}) AND ({kept} OR {exact})")
         }
-    }
-    if pruned_terms == 0 {
-        return Some(PrunedQuery {
-            text: Cow::Borrowed(query),
-            pruned_terms: 0,
-        });
-    }
-    let rewritten = if kept.is_empty() {
-        exact.to_string()
-    } else {
-        format!("({exact}) AND ({} OR {exact})", kept.join(" OR "))
-    };
-    Some(PrunedQuery {
-        text: Cow::Owned(rewritten),
-        pruned_terms,
-    })
+    }))
 }
 
 /// Fold one token the way FTS5's `unicode61 remove_diacritics 2` does for the
@@ -399,8 +448,68 @@ mod tests {
         }
     }
 
-    fn high_df(terms: &[&str]) -> HashSet<String> {
-        terms.iter().map(|term| (*term).to_string()).collect()
+    fn common(dropped: &[&str], whole_words: &[&str]) -> CommonTerms {
+        let set = |terms: &[&str]| terms.iter().map(|term| (*term).to_string()).collect();
+        CommonTerms {
+            dropped: set(dropped),
+            whole_words: set(whole_words),
+        }
+    }
+
+    fn high_df(terms: &[&str]) -> CommonTerms {
+        common(terms, &[])
+    }
+
+    // SPEC-0010-R63 / ADR-0104: a function word leaves at any length, a content
+    // prefix of the same length stays.
+    #[test]
+    fn function_words_common_in_the_corpus_leave_the_query() {
+        let common = common(
+            &["de", "da", "no", "depois", "durante", "contrato"],
+            &["de", "no"],
+        );
+        let pruned = prune_high_df_or_query(
+            "\"campos\"* OR \"no\"* OR \"depois\"* OR \"de\"* OR \"contrato\"* OR \"durante\"*",
+            &common,
+        );
+        assert_eq!(pruned.text, "\"campos\"* OR \"contrato\"*");
+        assert_eq!((pruned.pruned_terms, pruned.whole_word_terms), (4, 0));
+    }
+
+    // SPEC-0010-R63 / ADR-0104.
+    #[test]
+    fn a_short_fragment_with_a_wide_prefix_becomes_a_whole_word() {
+        let common = common(&["de"], &["de", "con"]);
+        let pruned = prune_high_df_or_query("\"laser\"* OR \"de\"* OR \"con\"*", &common);
+        assert_eq!(pruned.text, "\"laser\"* OR \"con\"");
+        assert_eq!((pruned.pruned_terms, pruned.whole_word_terms), (1, 1));
+        // A fragment may be no word at all: with nothing else left, the last
+        // one stays a prefix, as in a query of this fragment alone.
+        for (query, expected) in [
+            ("\"de\"* OR \"con\"*", "\"con\"*"),
+            ("\"con\"* OR \"de\"* OR \"con\"*", "\"con\" OR \"con\"*"),
+        ] {
+            assert_eq!(prune_high_df_or_query(query, &common).text, expected);
+        }
+        // One single word is what the user is still typing: it stays a prefix.
+        let single = prune_high_df_or_query("\"con\"*", &common);
+        assert_eq!(single.text, "\"con\"*");
+        // The optional group of an identifier query follows the same rules.
+        let scored = prune_high_df_or_query(
+            "(\"inv2024\") AND (\"con\"* OR \"de\"* OR \"inv2024\")",
+            &common,
+        );
+        assert_eq!(scored.text, "(\"inv2024\") AND (\"con\" OR \"inv2024\")");
+    }
+
+    // SPEC-0010-R63 / ADR-0104: nothing is dropped, only the wide prefixes are
+    // narrowed.
+    #[test]
+    fn a_query_of_common_words_only_keeps_every_word() {
+        let common = common(&["de", "para", "que"], &["de"]);
+        let pruned = prune_high_df_or_query("\"para\"* OR \"que\"* OR \"de\"*", &common);
+        assert_eq!(pruned.text, "\"para\"* OR \"que\"* OR \"de\"");
+        assert_eq!((pruned.pruned_terms, pruned.whole_word_terms), (0, 1));
     }
 
     // SPEC-0010-R63 / ADR-0070: common function words leave a natural-language
@@ -564,15 +673,27 @@ mod tests {
         #[test]
         fn high_df_pruning_is_total_and_preserves_eligibility(
             input in ".{0,120}",
+            words in proptest::collection::vec("[a-z]{1,8}", 1..8),
             terms in proptest::collection::vec("[a-z]{1,8}", 0..8),
+            short in proptest::collection::vec("[a-z]{2,3}", 0..8),
+            picked in proptest::collection::vec(any::<bool>(), 8),
         ) {
-            let high_df: HashSet<String> = terms.into_iter().collect();
-            let pruned = prune_high_df_or_query(&input, &high_df);
-            if pruned.pruned_terms == 0 {
-                prop_assert_eq!(pruned.text.as_ref(), input.as_str());
-            } else {
-                prop_assert!(prune_high_df_or_query(&input, &HashSet::new()).pruned_terms == 0);
-                prop_assert!(terms_are_parseable(&pruned.text));
+            // Some words of the query are common, besides random ones.
+            let chosen = words.iter().zip(&picked).filter(|(_, picked)| **picked);
+            let common = CommonTerms {
+                dropped: terms.into_iter().chain(chosen.clone().map(|(word, _)| word.clone())).collect(),
+                whole_words: short.into_iter().chain(chosen.map(|(word, _)| word.clone())).collect(),
+            };
+            let plain = words.iter().map(|word| format!("\"{word}\"*")).collect::<Vec<_>>().join(" OR ");
+            for query in [input.as_str(), plain.as_str()] {
+                let pruned = prune_high_df_or_query(query, &common);
+                if pruned.pruned_terms == 0 && pruned.whole_word_terms == 0 {
+                    prop_assert_eq!(pruned.text.as_ref(), query);
+                } else {
+                    prop_assert!(terms_are_parseable(&pruned.text));
+                }
+                let untouched = prune_high_df_or_query(query, &CommonTerms::default());
+                prop_assert_eq!(untouched.text.as_ref(), query);
             }
         }
 

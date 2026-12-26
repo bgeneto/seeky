@@ -262,7 +262,7 @@ impl LexicalIndex for SqliteLexicalIndex {
                     &expression,
                     limit,
                     files,
-                    high_df.as_ref().map(|terms| &terms.terms),
+                    high_df.as_ref().map(|terms| &terms.common),
                 )
             })
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
@@ -302,7 +302,7 @@ impl LexicalIndex for SqliteLexicalIndex {
                     parameters,
                     limit,
                     files,
-                    high_df.as_ref().map(|terms| &terms.terms),
+                    high_df.as_ref().map(|terms| &terms.common),
                 )
             })
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
