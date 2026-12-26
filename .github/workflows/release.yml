@@ -288,6 +288,10 @@ jobs:
             --metadata "$RUNNER_TEMP/seeky-cargo-metadata.json" \
             --output apps/desktop/src-tauri/resources/notices.md
 
+      - name: Fetch the programs that pack the AppImage, as exact files (SPEC-0015-R35)
+        if: matrix.os_name == 'linux'
+        run: python tools/seeky-release/packers.py fetch
+
       - name: Build the unsigned bundles
         working-directory: apps/desktop
         shell: bash
@@ -298,6 +302,10 @@ jobs:
             --config src-tauri/tauri.release.conf.json \
             --target ${{ matrix.target }} \
             --bundles ${{ matrix.bundles }}
+
+      - name: Refuse any other packer (SPEC-0015-R35)
+        if: matrix.os_name == 'linux'
+        run: python tools/seeky-release/packers.py check
 
       # Before the next step, which copies them to where anybody can download them.
       - name: Look inside the installers (SPEC-0015 R2, R11, R20, R30)

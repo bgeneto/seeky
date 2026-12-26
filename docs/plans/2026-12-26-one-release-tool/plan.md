@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.4 and S2.3
+- **Next:** S1.4, then the trial of S2.4
 - **Work in progress:** none
 - **Verify before continuing:** `python -m unittest discover -s tools/seeky-release/tests`
 - **Notes for the next agent:** `known-missing.txt` gets no new line. The digests of the packers are in `packers.py` once S2.3 is done
@@ -125,7 +125,7 @@ that run the code of the workflow; `spec_tests.py --check` passes with no new li
 - [x] S2.1 `payload.py` writes the list of what is in each installer, and refuses a script
 - [x] S2.2 The matrix builds each system twice, and `assemble` compares them (R35). The second build
   is not published
-- [ ] S2.3 The program that packs the AppImage has a fixed digest (F88), or the reason why not
+- [x] S2.3 The program that packs the AppImage has a fixed digest (F88), or the reason why not
 - [ ] S2.4 A trial on GitHub. Each difference is removed, or declared with its cause in ADR-0110
 - [ ] S2.5 The trial is green on the last commit
 
@@ -175,6 +175,16 @@ None that stops the work.
 - One is made in another way: two versions of the image do not stop a release by themselves. Equal
   files from two versions prove more, not less. The message names the versions when something differs.
 
+**The packers of the AppImage (S2.3, F88)**
+
+- Tauri 2.13.0 downloads two files with a fixed version and one from a release named `continuous`,
+  and compares none. That one downloads a fourth, also from `continuous`: the first bytes of the
+  AppImage, which every user runs. `packers.py` puts the four files into the cache of Tauri before
+  the build, each from an address with a version and with its digest, and looks at the cache after it.
+- GitHub shows the digest of three of them. The fourth, `linuxdeploy-plugin-appimage`
+  1-alpha-20250213-1, is older than that: its digest was computed on two machines of the trial. It
+  proves that the file stays the same from now on, not who made it.
+
 ## Log
 
 - 2026-12-26 — llm:claude-opus-5-6 — plan written.
@@ -185,3 +195,7 @@ None that stops the work.
   `release.json`; `payload.py` lists what is in each installer. The rules were broken one by
   one, 80 in all, and a test noticed each. The files of the models were looked for in the real
   asset release: all are there and public. No run on GitHub yet.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.3 done: the four programs that pack the AppImage are
+  exact files. The rules were broken one by one, 14 in all, and a test noticed each. The links
+  of the notes to files of the repository lead to the commit of the release now; the page of a
+  trial showed that they led nowhere.
