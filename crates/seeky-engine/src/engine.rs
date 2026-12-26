@@ -7630,7 +7630,7 @@ impl seeky_core::FilenameIndex for LeasedFilename<'_> {
         query: &seeky_core::FilenameQuery,
         filter: seeky_core::UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<seeky_core::NameHit>, seeky_core::IndexError> {
+    ) -> std::result::Result<seeky_core::NameAnswer, seeky_core::IndexError> {
         let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Filename)?;
         let index = snapshot
             .filename()

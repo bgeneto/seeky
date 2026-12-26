@@ -297,6 +297,7 @@ variants:
                 index.search(&query, UnitFilter::All, self.depth)?
             };
             Ok(hits
+                .files
                 .into_iter()
                 .map(|hit| (hit.file.0, hit.score))
                 .collect())

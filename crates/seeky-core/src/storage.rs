@@ -392,6 +392,83 @@ pub struct NameHit {
     pub every_word: bool,
 }
 
+/// What a search by names found.
+#[derive(Clone, Default)]
+pub struct NameAnswer {
+    /// Best first (SPEC-0006-R21).
+    pub files: Vec<NameHit>,
+    /// What the search read, kept for the score. `None` from a backend that
+    /// cannot give it (a fake, the substring mode, a challenger).
+    pub evidence: Option<std::sync::Arc<dyn NameEvidence>>,
+}
+
+/// An answer with nothing kept for the score.
+impl From<Vec<NameHit>> for NameAnswer {
+    fn from(files: Vec<NameHit>) -> Self {
+        Self {
+            files,
+            evidence: None,
+        }
+    }
+}
+
+/// Only how much was found (SPEC-0017).
+impl fmt::Debug for NameAnswer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("NameAnswer")
+            .field("files", &self.files.len())
+            .field("evidence", &self.evidence.is_some())
+            .finish()
+    }
+}
+
+/// What the names have of the words of one search, for any file of the index,
+/// also one that the search did not return (SPEC-0006-R75). It answers from the
+/// state that the search read.
+pub trait NameEvidence: Send + Sync {
+    /// The counts of `files`, in the order in which they are asked. A file that
+    /// the names do not have gets zeros.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn counts(&self, files: &[FileId]) -> Result<NameCounts, IndexError>;
+}
+
+/// The counts of names and folders for one query (SPEC-0006-R75). A concept is
+/// one of [`FilenameQuery::concepts`].
+#[derive(Clone, Default, PartialEq)]
+pub struct NameCounts {
+    /// Files of the index.
+    pub files: u64,
+    /// Average number of words of a file name without its extension; 0 without
+    /// a file.
+    pub average_words: f64,
+    /// For each concept, in the order of the query, the files whose name or
+    /// folders have it.
+    pub with: Vec<u64>,
+    /// For each asked file, the words of its name without the extension.
+    pub words: Vec<u32>,
+    /// For each asked file and concept, the words of its name that have it: one
+    /// row of `with.len()` numbers for each file.
+    pub in_names: Vec<u32>,
+    /// The same for its folders below the registered folder.
+    pub in_folders: Vec<u32>,
+}
+
+/// Only how many files and concepts the counts are of (SPEC-0017).
+impl fmt::Debug for NameCounts {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("NameCounts")
+            .field("files", &self.files)
+            .field("asked", &self.words.len())
+            .field("concepts", &self.with.len())
+            .finish()
+    }
+}
+
 /// One scored retrieval unit; `score` is finite and higher is better.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scored<U> {
@@ -844,7 +921,8 @@ pub trait FilenameIndex: Send + Sync {
     /// Identity and capabilities of this instance.
     fn descriptor(&self) -> &BackendDescriptor;
 
-    /// At most `limit` files, best first (SPEC-0006-R21).
+    /// At most `limit` files, best first (SPEC-0006-R21), with what the search
+    /// read of the names when the backend can give it (R75).
     ///
     /// # Errors
     ///
@@ -854,7 +932,7 @@ pub trait FilenameIndex: Send + Sync {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<NameHit>, IndexError>;
+    ) -> Result<NameAnswer, IndexError>;
 }
 
 /// Dense retrieval inside exactly one embedding space (SPEC-0006-R20, R27).

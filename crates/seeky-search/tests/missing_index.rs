@@ -7,9 +7,9 @@ use seeky_core::{
     ActiveModelDescriptor, BackendDescriptor, BooleanExpr, CancelToken, ChunkContext,
     CrossEncoderReranker, DegradeReason, Emission, FileId, FileSet, FilenameIndex, FilenameQuery,
     FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalAnswer, LexicalIndex,
-    LexicalQuery, Metric, Modality, ModelRole, NameHit, PassageId, Precision, ProviderKind,
-    QueryVector, RankingConfig, RankingEvent, RerankConfig, RerankOptions, ResolvedFilter, Scored,
-    StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    LexicalQuery, Metric, Modality, ModelRole, NameAnswer, NameHit, PassageId, Precision,
+    ProviderKind, QueryVector, RankingConfig, RankingEvent, RerankConfig, RerankOptions,
+    ResolvedFilter, Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, FirstStage, IndexState,
@@ -146,7 +146,7 @@ impl FilenameIndex for Fake {
         _query: &FilenameQuery,
         filter: UnitFilter<'_>,
         _limit: usize,
-    ) -> Result<Vec<NameHit>, IndexError> {
+    ) -> Result<NameAnswer, IndexError> {
         Ok(self
             .hits(NAMES, filter)?
             .into_iter()
@@ -156,7 +156,8 @@ impl FilenameIndex for Fake {
                 score,
                 every_word: false,
             })
-            .collect())
+            .collect::<Vec<_>>()
+            .into())
     }
 }
 

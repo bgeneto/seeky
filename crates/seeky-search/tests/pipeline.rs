@@ -10,10 +10,11 @@ use seeky_core::{
     ChunkContext, CopyGroup, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
     DocumentConfig, DocumentDigest, DocumentWeights, Emission, FileId, FileSet, FilenameIndex,
     FilterKind, FilterSupport, HitUnit, Hydration, IndexError, IndexKind, InferError,
-    LexicalAnswer, LexicalIndex, LexicalQuery, Metric, Modality, ModelRole, NameHit, PassageId,
-    Precision, ProviderKind, QueryVector, RankingConfig, RankingEvent, RankingStage, RankingTag,
-    RerankConfig, RerankOptions, RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason,
-    StageSwitch, StoreError, TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    LexicalAnswer, LexicalIndex, LexicalQuery, Metric, Modality, ModelRole, NameAnswer, NameHit,
+    PassageId, Precision, ProviderKind, QueryVector, RankingConfig, RankingEvent, RankingStage,
+    RankingTag, RerankConfig, RerankOptions, RerankOutcome, ResolvedFilter, RetrieverKind, Scored,
+    SkipReason, StageSwitch, StoreError, TaggedRanking, UnitFilter, UnitRef, VectorIndex,
+    VectorSpace,
 };
 use seeky_search::{
     FirstStage, IndexState, QueryEnvironment, RankingError, RankingOutcome, RerankCache,
@@ -204,7 +205,7 @@ impl FilenameIndex for FakeFilename<'_> {
         _query: &seeky_core::FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<NameHit>, IndexError> {
+    ) -> std::result::Result<NameAnswer, IndexError> {
         self.store.filename_calls.fetch_add(1, Ordering::SeqCst);
         self.store
             .filename_limits
@@ -233,7 +234,8 @@ impl FilenameIndex for FakeFilename<'_> {
                 score: 1.0 / (index as f32 + 1.0),
                 every_word: false,
             })
-            .collect())
+            .collect::<Vec<_>>()
+            .into())
     }
 }
 

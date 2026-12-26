@@ -13,7 +13,7 @@
 ## Current state
 
 - **Next:** S4.6, S4.7 and S4.9 (the pipeline uses the one score), then S4.10, S4.8 (the weights, on the `dev` half),
-  S4.11, S4.12 and S5.5. S4.3 to S4.5 are done and follow as commits.
+  S4.11, S4.12 and S5.5. S4.1 and S4.3 to S4.5 are done.
 - **Work in progress:** none on this branch. Every step of Waves 1, 2, 3, and 5 is done, but S5.5: it needs the score
   and comes with Wave 4 (D33), whose branch `-4` starts from this one.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
@@ -356,7 +356,7 @@ other tests that SPEC-0002, SPEC-0010, and SPEC-0014 name for these steps.
 ### Wave 4 — One score
 
 - [x] S4.1 The records of this wave, reviewed, with the grid of S4.8 written down before it runs
-- [ ] S4.3 Evidence per word from the name and the folder, for every file
+- [x] S4.3 Evidence per word from the name and the folder, for every file
 - [x] S4.4 Evidence per word from the whole document, from the pass of S4.2
 - [x] S4.5 The score as one pure function, with the rules for the cases without a value. The
   model manifest gets the optional field for the usual difference of meaning, measured by
@@ -1405,3 +1405,5 @@ for new indexing; a tie keeps what exists.
   file and each candidate have it. The score reads no text again.
 - 2026-12-26 — llm:claude-opus-5-6 — S4.5: the score is one pure function (`score.rs`) with its properties as tests; the
   model manifest may name the usual range of the cosine. Nothing uses it yet.
+- 2026-12-26 — llm:claude-opus-5-6 — S4.3: the table of names says for every candidate which words of the query its name
+  and its folders have, and how many words the name has.

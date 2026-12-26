@@ -27,7 +27,7 @@ use seeky_core::{
     ActiveModelDescriptor, BackendDescriptor, CancelToken, ChunkContext, CrossEncoderReranker,
     FileId, FilenameIndex, FilenameQuery, Hydration, IndexError, IndexKind, InferError,
     LengthBucket, LengthConfig, LexicalAnswer, LexicalIndex, LexicalQuery, Metric, Modality,
-    ModelRole, NameHit, PassageId, Precision, ProviderKind, QueryVector, RankingConfig,
+    ModelRole, NameAnswer, NameHit, PassageId, Precision, ProviderKind, QueryVector, RankingConfig,
     RerankOptions, Scored, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
@@ -236,7 +236,7 @@ impl FilenameIndex for FakeFilename<'_> {
         query: &FilenameQuery,
         _filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<NameHit>, IndexError> {
+    ) -> Result<NameAnswer, IndexError> {
         let wanted = terms(&query.text);
         let ordinal = self.corpus.ordinal_zero();
         let mut seen: Vec<FileId> = Vec::new();
@@ -271,7 +271,7 @@ impl FilenameIndex for FakeFilename<'_> {
                 .then_with(|| left.file.cmp(&right.file))
         });
         hits.truncate(limit);
-        Ok(hits)
+        Ok(hits.into())
     }
 }
 

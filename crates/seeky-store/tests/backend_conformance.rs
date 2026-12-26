@@ -169,7 +169,7 @@ mod backend_conformance {
         let index = snapshot.filename()?.expect("filename backend");
         assert_eq!(index.descriptor().kind, IndexKind::Filename);
         let query = FilenameQuery::substring("alpha");
-        let hits = index.search(&query, UnitFilter::All, 20)?;
+        let hits = index.search(&query, UnitFilter::All, 20)?.files;
         assert_name_contract(&hits, 20);
         assert_eq!(hits.len(), 6);
         let title_order: Vec<String> = hits
@@ -179,7 +179,7 @@ mod backend_conformance {
         let mut expected = title_order.clone();
         expected.sort();
         assert_eq!(title_order, expected, "same second: title ascending");
-        let again = index.search(&query, UnitFilter::All, 20)?;
+        let again = index.search(&query, UnitFilter::All, 20)?.files;
         assert_eq!(hits, again);
         Ok(())
     }
@@ -245,7 +245,9 @@ mod backend_conformance {
 
         let filename = snapshot.filename()?.expect("filename");
         let filename_query = FilenameQuery::substring("alpha");
-        let pushed = filename.search(&filename_query, UnitFilter::Files(&allowed), 2)?;
+        let pushed = filename
+            .search(&filename_query, UnitFilter::Files(&allowed), 2)?
+            .files;
         assert_eq!(pushed.len(), 2);
         assert_eq!(pushed[0].file, files[4], "poc order, no post-filter");
         assert_eq!(pushed[1].file, files[5]);
@@ -309,11 +311,11 @@ mod backend_conformance {
                 lexical_hits,
                 lexical.search(&lexical_query, filter, limit)?.passages
             );
-            let filename_hits = filename.search(&filename_query, filter, limit)?;
+            let filename_hits = filename.search(&filename_query, filter, limit)?.files;
             assert_name_contract(&filename_hits, limit);
             assert_eq!(
                 filename_hits,
-                filename.search(&filename_query, filter, limit)?
+                filename.search(&filename_query, filter, limit)?.files
             );
             let vector_hits = vector.search(&vector_query, filter, limit)?;
             assert_contract(&vector_hits, limit);
@@ -451,7 +453,9 @@ fn filename_hits_map_to_ordinal_zero_passages() -> Result<(), Box<dyn std::error
     let (_dir, store) = seeded()?;
     let snapshot = store.read()?;
     let filename = snapshot.filename()?.expect("filename");
-    let hits = filename.search(&FilenameQuery::substring("alpha"), UnitFilter::All, 20)?;
+    let hits = filename
+        .search(&FilenameQuery::substring("alpha"), UnitFilter::All, 20)?
+        .files;
     assert_eq!(hits.len(), all_files(&store).len());
     for hit in hits {
         let passage = hit.unit.passage().expect("ordinal-0 passage");
@@ -480,6 +484,7 @@ fn zero_depth_returns_no_hits() -> Result<(), Box<dyn std::error::Error>> {
     assert!(
         filename
             .search(&filename_query, UnitFilter::All, 0)?
+            .files
             .is_empty()
     );
     Ok(())
@@ -523,11 +528,13 @@ fn filename_substring_mode_keeps_the_as_built_order() -> Result<(), Box<dyn std:
     // Newer partial/substring match (`cópia 12026031` matches `2026031`) ranks
     // ahead of older full-coverage match (`relatorio manutencao 2026031`),
     // preserving the as-built `modified DESC, title, id` order.
-    let hits = filename.search(
-        &FilenameQuery::substring("relatorio manutencao 2026031"),
-        UnitFilter::All,
-        10,
-    )?;
+    let hits = filename
+        .search(
+            &FilenameQuery::substring("relatorio manutencao 2026031"),
+            UnitFilter::All,
+            10,
+        )?
+        .files;
     let titles: Vec<String> = hits
         .iter()
         .map(|hit| title_of(&snapshot, hit.file))
@@ -542,9 +549,59 @@ fn filename_substring_mode_keeps_the_as_built_order() -> Result<(), Box<dyn std:
     );
 
     // SPEC-0006-R45: `Substring` still folds Unicode case and diacritics in Rust.
-    let folded = filename.search(&FilenameQuery::substring("prestacao"), UnitFilter::All, 10)?;
+    let folded = filename
+        .search(&FilenameQuery::substring("prestacao"), UnitFilter::All, 10)?
+        .files;
     assert_eq!(folded.len(), 1);
     assert_eq!(title_of(&snapshot, folded[0].file), "PRESTAÇÃO");
+    Ok(())
+}
+
+/// The names answer for any file of the index, with or without text, from the
+/// state that the search read (SPEC-0006-R75).
+#[test]
+fn a_file_without_text_gives_the_counts_of_its_name() -> Result<(), Box<dyn std::error::Error>> {
+    // SPEC-0006-R75
+    let dir = TestDir::new()?;
+    let store = common::open(&dir)?;
+    let root = common::add_root(&store, dir.path())?;
+    let picture = dir.join("ferias na praia.png");
+    let contract = dir.join("contrato.txt");
+    common::write_file(&store, &root, &picture, "ferias na praia", "")?;
+    common::write_file(&store, &root, &contract, "contrato", "ferias ferias")?;
+
+    let snapshot = store.read()?;
+    let picture = snapshot.file_ids_under_path(&root, &picture)?[0];
+    let contract = snapshot.file_ids_under_path(&root, &contract)?[0];
+    let index = snapshot.filename()?.expect("filename backend");
+    let answer = index.search(&FilenameQuery::scored("ferias"), UnitFilter::All, 20)?;
+    drop(snapshot);
+    let evidence = answer.evidence.clone().expect("evidence");
+
+    // A later commit changes nothing of what the evidence says.
+    let later = dir.join("ferias.txt");
+    common::write_file(&store, &root, &later, "ferias", "")?;
+
+    // A file without text has its counts, and one without the word too.
+    let counts = evidence.counts(&[picture, contract, FileId(i64::MAX)])?;
+    assert_eq!((counts.files, counts.average_words), (2, 2.0));
+    assert_eq!(counts.with, [1]);
+    assert_eq!(counts.words, [3, 1, 0]);
+    assert_eq!(counts.in_names, [1, 0, 0]);
+    assert_eq!(counts.in_folders, [0, 0, 0]);
+    // Only how much there is reaches a log (SPEC-0017).
+    let logged = format!("{answer:?} {counts:?}");
+    assert!(!logged.contains("ferias"), "{logged}");
+
+    // The next search reads the new state.
+    let snapshot = store.read()?;
+    let index = snapshot.filename()?.expect("filename backend");
+    let answer = index.search(&FilenameQuery::scored("ferias"), UnitFilter::All, 20)?;
+    let counts = answer.evidence.expect("evidence").counts(&[])?;
+    assert_eq!((counts.files, counts.with.as_slice()), (3, &[2][..]));
+    // The substring mode reads no table.
+    let answer = index.search(&FilenameQuery::substring("ferias"), UnitFilter::All, 20)?;
+    assert!(answer.evidence.is_none());
     Ok(())
 }
 
@@ -579,7 +636,9 @@ fn a_file_without_text_is_in_the_table_of_names() -> Result<(), Box<dyn std::err
     let names = |store: &Store| -> Result<Vec<(FileId, UnitRef)>, Box<dyn std::error::Error>> {
         let snapshot = store.read()?;
         let index = snapshot.filename()?.expect("filename backend");
-        let hits = index.search(&FilenameQuery::scored("ferias"), UnitFilter::All, 20)?;
+        let hits = index
+            .search(&FilenameQuery::scored("ferias"), UnitFilter::All, 20)?
+            .files;
         let mut names: Vec<(FileId, UnitRef)> =
             hits.iter().map(|hit| (hit.file, hit.unit)).collect();
         names.sort();

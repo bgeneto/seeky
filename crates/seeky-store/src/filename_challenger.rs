@@ -36,7 +36,7 @@ use fst::{IntoStreamer, Streamer};
 use rusqlite::Connection;
 use seeky_core::{
     BackendDescriptor, ChangeSeq, FileChange, FileId, FileSet, FilenameIndex, FilenameIndexWriter,
-    FilenameQuery, IndexError, IndexKind, NameHit, UnitFilter, UnitRef,
+    FilenameQuery, IndexError, IndexKind, NameAnswer, NameHit, UnitFilter, UnitRef,
 };
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -557,16 +557,16 @@ impl FilenameIndex for Fts5FilenameIndex {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<NameHit>, IndexError> {
+    ) -> Result<NameAnswer, IndexError> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let files = files_of(filter);
         if files.is_some_and(FileSet::is_empty) {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let Some(expression) = fts5_expression(&filename_query_terms(&query.text)) else {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         };
         let mut sql = String::from(
             "SELECT d.file_id, d.title, d.modified, bm25(filename_fts)
@@ -636,7 +636,8 @@ impl FilenameIndex for Fts5FilenameIndex {
         Ok(hits
             .into_iter()
             .map(|(file, _, _, score)| name_hit(FileId(file), score))
-            .collect())
+            .collect::<Vec<_>>()
+            .into())
     }
 }
 
@@ -899,17 +900,17 @@ impl FilenameIndex for FstFilenameIndex {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<NameHit>, IndexError> {
+    ) -> Result<NameAnswer, IndexError> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let files = files_of(filter);
         if files.is_some_and(FileSet::is_empty) {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let terms = filename_query_terms(&query.text);
         if terms.is_empty() {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let mut scores: BTreeMap<usize, f32> = BTreeMap::new();
         for term in &terms {
@@ -940,7 +941,8 @@ impl FilenameIndex for FstFilenameIndex {
             &self.documents,
             files,
             limit,
-        ))
+        )
+        .into())
     }
 }
 
@@ -1253,17 +1255,17 @@ impl FilenameIndex for TrigramFilenameIndex {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<NameHit>, IndexError> {
+    ) -> Result<NameAnswer, IndexError> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let files = files_of(filter);
         if files.is_some_and(FileSet::is_empty) {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let terms = filename_query_terms(&query.text);
         if terms.is_empty() {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let mut scores: BTreeMap<usize, f32> = BTreeMap::new();
         for term in &terms {
@@ -1293,7 +1295,8 @@ impl FilenameIndex for TrigramFilenameIndex {
             &self.documents,
             files,
             limit,
-        ))
+        )
+        .into())
     }
 }
 

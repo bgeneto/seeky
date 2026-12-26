@@ -14,10 +14,10 @@
 use seeky_core::{
     BackendDescriptor, ChunkContext, DocumentMetadata, Emission, FileId, FileSet, FilenameIndex,
     FilenameQuery, FilterReport, Hydration, IndexError, IndexKind, LexicalAnswer, LexicalIndex,
-    LexicalQuery, MaxStage, Metric, Modality, NameHit, PassageId, QueryClass, QueryRule,
-    QueryVector, RankingConfig, RankingEvent, RankingStage, RerankOutcome, ResolvedFilter, Scored,
-    SkipReason, StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
-    document_matches,
+    LexicalQuery, MaxStage, Metric, Modality, NameAnswer, NameHit, PassageId, QueryClass,
+    QueryRule, QueryVector, RankingConfig, RankingEvent, RankingStage, RerankOutcome,
+    ResolvedFilter, Scored, SkipReason, StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex,
+    VectorSpace, document_matches,
 };
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, FirstStage, FolderNames,
@@ -243,7 +243,7 @@ impl FilenameIndex for FakeFilename<'_> {
         query: &FilenameQuery,
         _filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<NameHit>, IndexError> {
+    ) -> Result<NameAnswer, IndexError> {
         let wanted = terms(&query.text);
         let mut hits: Vec<NameHit> = self
             .corpus
@@ -270,7 +270,7 @@ impl FilenameIndex for FakeFilename<'_> {
                 .then_with(|| left.file.cmp(&right.file))
         });
         hits.truncate(limit);
-        Ok(hits)
+        Ok(hits.into())
     }
 }
 
@@ -463,7 +463,7 @@ impl FilenameIndex for AskedNames<'_> {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<NameHit>, IndexError> {
+    ) -> Result<NameAnswer, IndexError> {
         self.asked.lock().unwrap().push(query.clone());
         self.inner.search(query, filter, limit)
     }
@@ -877,9 +877,11 @@ impl FilenameIndex for Recording<'_, FakeFilename<'_>> {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<NameHit>, IndexError> {
-        let all = self.inner.search(query, UnitFilter::All, usize::MAX)?;
-        Ok(self.take("filename", filter, limit, all, |hit| hit.file))
+    ) -> Result<NameAnswer, IndexError> {
+        let all = self.inner.search(query, UnitFilter::All, usize::MAX)?.files;
+        Ok(self
+            .take("filename", filter, limit, all, |hit| hit.file)
+            .into())
     }
 }
 

@@ -724,6 +724,7 @@ pub fn filename_hits(
             seeky_core::UnitFilter::All,
             limit,
         )
+        .map(|answer| answer.files)
         .map_err(StoreError::Index)
 }
 

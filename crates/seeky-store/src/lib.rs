@@ -2110,7 +2110,8 @@ mod memory_relief_tests {
                 seeky_core::UnitFilter::All,
                 10,
             )
-            .expect("old search");
+            .expect("old search")
+            .files;
         assert_eq!(old_hits.len(), 1);
         assert!(store.inner.folded_filenames.is_populated());
 
@@ -2125,7 +2126,8 @@ mod memory_relief_tests {
                 seeky_core::UnitFilter::All,
                 10,
             )
-            .expect("new search");
+            .expect("new search")
+            .files;
         assert_eq!(new_hits.len(), 2);
 
         // Old snapshot still sees only its committed state (1 file), even after
@@ -2139,7 +2141,8 @@ mod memory_relief_tests {
                 seeky_core::UnitFilter::All,
                 10,
             )
-            .expect("old search again");
+            .expect("old search again")
+            .files;
         assert_eq!(old_hits_again.len(), 1);
 
         drop(old_snap);

@@ -1127,6 +1127,7 @@ fn recognizing_page_one_again_keeps_the_name() {
         names
             .search(&FilenameQuery::scored("contrato"), UnitFilter::All, 10)
             .unwrap()
+            .files
             .into_iter()
             .map(|hit| (hit.file, hit.unit))
             .collect()

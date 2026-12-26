@@ -24,8 +24,8 @@ use rusqlite::Connection;
 use seeky_core::{
     BackendDescriptor, BooleanExpr, ChannelId, Concept, FileSet, FilenameIndex, FilenameQuery,
     FilenameScoring, IdentifierContext, IndexError, IndexKind, LexicalAnswer, LexicalIndex,
-    LexicalQuery, MAX_CONCEPTS, Metric, Modality, NameHit, PassageId, QueryVector, Scored,
-    UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    LexicalQuery, MAX_CONCEPTS, Metric, Modality, NameAnswer, NameHit, PassageId, QueryVector,
+    Scored, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use std::cell::RefCell;
 use std::cmp::{Ordering as Rank, Reverse};
@@ -572,13 +572,13 @@ impl FilenameIndex for SqlFilenameIndex {
         query: &FilenameQuery,
         filter: UnitFilter<'_>,
         limit: usize,
-    ) -> std::result::Result<Vec<NameHit>, IndexError> {
+    ) -> std::result::Result<NameAnswer, IndexError> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         let files = files_of(filter);
         if files.is_some_and(FileSet::is_empty) {
-            return Ok(Vec::new());
+            return Ok(NameAnswer::default());
         }
         match query.scoring {
             FilenameScoring::Substring => {
@@ -602,7 +602,7 @@ impl FilenameIndex for SqlFilenameIndex {
                     });
                 }
                 hits.truncate(limit);
-                Ok(hits)
+                Ok(hits.into())
             }
             FilenameScoring::Scored => {
                 // SPEC-0006-R57 / ADR-0083 Decision 5: snapshot-pinned
@@ -614,9 +614,9 @@ impl FilenameIndex for SqlFilenameIndex {
                     .map_err(|error| {
                         index_error(self.descriptor.backend, IndexKind::Filename, error)
                     })?;
-                let mut hits = table.search(query, limit, files);
-                hits.truncate(limit);
-                Ok(hits)
+                let mut answer = table.search(query, limit, files);
+                answer.files.truncate(limit);
+                Ok(answer)
             }
         }
     }

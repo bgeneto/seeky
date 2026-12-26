@@ -24,7 +24,7 @@
 use seeky_core::{
     BackendDescriptor, ChunkContext, Emission, FileId, FilenameIndex, FilenameQuery, Hydration,
     IdentifierContext, IndexError, IndexKind, LexicalAnswer, LexicalIndex, LexicalQuery, Metric,
-    Modality, NameHit, PassageId, QueryClass, QueryVector, RankingConfig, RankingEvent,
+    Modality, NameAnswer, NameHit, PassageId, QueryClass, QueryVector, RankingConfig, RankingEvent,
     RankingStage, Scored, StageSwitch, StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
@@ -258,7 +258,7 @@ impl FilenameIndex for FakeFilename {
         query: &FilenameQuery,
         _filter: UnitFilter<'_>,
         limit: usize,
-    ) -> Result<Vec<NameHit>, IndexError> {
+    ) -> Result<NameAnswer, IndexError> {
         let wanted = folded_tokens(&query.text);
         let mut docs: Vec<&Doc> = self
             .corpus
@@ -289,7 +289,8 @@ impl FilenameIndex for FakeFilename {
                 score: 1.0 / (position as f32 + 1.0),
                 every_word: false,
             })
-            .collect())
+            .collect::<Vec<_>>()
+            .into())
     }
 }
 

@@ -2,7 +2,7 @@
 
 use crate::RankingError;
 use seeky_core::{
-    FilenameIndex, FilenameQuery, FilenameScoring, NameHit, QueryAnalysis, UnitFilter,
+    FilenameIndex, FilenameQuery, FilenameScoring, NameAnswer, QueryAnalysis, UnitFilter,
 };
 
 /// The query as the filename index gets it.
@@ -15,7 +15,7 @@ pub fn names_query(analysis: &QueryAnalysis, scoring: FilenameScoring) -> Filena
     }
 }
 
-/// Run the filename index only, keeping the backend's order and score.
+/// Run the filename index only, keeping the backend's answer as it is.
 ///
 /// A depth of zero means the retriever is disabled and is not called (R3).
 ///
@@ -29,23 +29,23 @@ pub fn search(
     depth: usize,
     scoring: FilenameScoring,
     unit_filter: UnitFilter<'_>,
-) -> Result<Vec<NameHit>, RankingError> {
+) -> Result<NameAnswer, RankingError> {
     if depth == 0 {
-        return Ok(Vec::new());
+        return Ok(NameAnswer::default());
     }
     let Some(index) = index else {
-        return Ok(Vec::new());
+        return Ok(NameAnswer::default());
     };
     let _span = tracing::info_span!("search.filename", limit = depth).entered();
-    let hits = index
+    let answer = index
         .search(&names_query(analysis, scoring), unit_filter, depth)
         .map_err(RankingError::Index)?;
-    for hit in &hits {
+    for hit in &answer.files {
         if !hit.score.is_finite() {
             return Err(RankingError::NonFiniteScore {
                 retriever: "filename",
             });
         }
     }
-    Ok(hits)
+    Ok(answer)
 }

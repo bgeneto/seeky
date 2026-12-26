@@ -3312,8 +3312,8 @@ mod tests {
     use seeky_core::{
         BackendDescriptor, ChunkContext, DedupeHydration, DocumentDigest, Emission, FileId,
         FilenameIndex, FilenameQuery, FilterSupport, Hydration, IndexError, IndexKind,
-        LexicalAnswer, LexicalIndex, LexicalQuery, Modality, NameHit, PassageDigest, PassageId,
-        RankingConfig, Scored, StoreError, UnitFilter, UnitRef,
+        LexicalAnswer, LexicalIndex, LexicalQuery, Modality, NameAnswer, NameHit, PassageDigest,
+        PassageId, RankingConfig, Scored, StoreError, UnitFilter, UnitRef,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -3468,7 +3468,7 @@ mod tests {
             _query: &FilenameQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<NameHit>, IndexError> {
+        ) -> Result<NameAnswer, IndexError> {
             Ok([(2, 2.0), (1, 1.5)]
                 .into_iter()
                 .map(|(file, score)| NameHit {
@@ -3477,7 +3477,8 @@ mod tests {
                     score,
                     every_word: false,
                 })
-                .collect())
+                .collect::<Vec<_>>()
+                .into())
         }
     }
 

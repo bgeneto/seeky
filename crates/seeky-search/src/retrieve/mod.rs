@@ -279,6 +279,7 @@ pub fn retrieve(
         answer.passages
     });
     let lexical = unanswered.settle(RetrieverKind::Lexical, lexical)?;
+    let filename = filename.map(|answer| answer.files);
     let filename = unanswered.settle(RetrieverKind::Filename, filename)?;
     let dense = unanswered.settle(RetrieverKind::Dense, dense)?;
 
@@ -391,8 +392,8 @@ mod tests {
     use seeky_core::{
         BackendDescriptor, ChunkContext, FileId, FilenameIndex, FilenameQuery, Hydration,
         IndexError, IndexKind, LengthBucket, LengthConfig, LexicalAnswer, LexicalIndex,
-        LexicalQuery, Modality, NameHit, Scored, StoreError, UnitFilter, UnitRef, VectorIndex,
-        VectorSpace,
+        LexicalQuery, Modality, NameAnswer, NameHit, Scored, StoreError, UnitFilter, UnitRef,
+        VectorIndex, VectorSpace,
     };
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -517,8 +518,8 @@ mod tests {
             _query: &seeky_core::FilenameQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<NameHit>, IndexError> {
-            Ok(name_hits(&[(4, 2.0), (1, 1.0)]))
+        ) -> Result<NameAnswer, IndexError> {
+            Ok(name_hits(&[(4, 2.0), (1, 1.0)]).into())
         }
     }
 
@@ -842,9 +843,9 @@ mod tests {
             _query: &FilenameQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<NameHit>, IndexError> {
+        ) -> Result<NameAnswer, IndexError> {
             self.rendezvous.meet();
-            Ok(name_hits(&[(1, 2.0), (2, 2.0)]))
+            Ok(name_hits(&[(1, 2.0), (2, 2.0)]).into())
         }
     }
 
@@ -896,8 +897,8 @@ mod tests {
             _query: &FilenameQuery,
             _filter: UnitFilter<'_>,
             _limit: usize,
-        ) -> Result<Vec<NameHit>, IndexError> {
-            Ok(name_hits(&[(1, 2.0), (2, 2.0)]))
+        ) -> Result<NameAnswer, IndexError> {
+            Ok(name_hits(&[(1, 2.0), (2, 2.0)]).into())
         }
     }
 
@@ -939,7 +940,8 @@ mod tests {
             seeky_core::FilenameScoring::Substring,
             UnitFilter::All,
         )
-        .expect("reference filename");
+        .expect("reference filename")
+        .files;
 
         // One pass where each retriever waits for the other.
         let rendezvous = Rendezvous::default();

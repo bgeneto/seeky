@@ -67,7 +67,8 @@ fn large_file_set_exceeding_sqlite_variable_limit_does_not_fail_search() -> Test
         .filename()?
         .expect("filename")
         .search(&FilenameQuery::substring("target"), filter, 10)
-        .expect("filename search with >32766 allowed files must succeed");
+        .expect("filename search with >32766 allowed files must succeed")
+        .files;
     assert_eq!(filename.len(), 1);
 
     let vector_index = snapshot.vector(Modality::Text)?.expect("vector");
