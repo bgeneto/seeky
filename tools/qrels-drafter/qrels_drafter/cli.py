@@ -386,7 +386,7 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("--reviewer", required=True, help="human:<id> or llm:<model>@<revision>")
     review.add_argument(
         "--prompt",
-        help="the review prompt file (its PROMPT v1 hash goes on a model reviewer's own drafts); "
+        help="the review prompt file (the hash of its PROMPT block goes on a model reviewer's own drafts); "
         "by default the desk prompt for a set split by family, else the judgment prompt",
     )
     review.set_defaults(handler=_cmd_apply_review)

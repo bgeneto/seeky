@@ -42,6 +42,8 @@ python -m sdc_generator judgments draft --questions <file> [--questions <file>] 
 python -m sdc_generator judgments trim --draft <draft-dir> [--per-kind <n>]
 python -m sdc_generator judgments freeze-split --draft <draft-dir> \
   [--corpus <corpus-dir>]
+python -m sdc_generator judgments add-pool --draft <draft-dir> \
+  --pool <pool-dir> --corpus <corpus-dir>
 python -m sdc_generator judgments publish --draft <draft-dir> \
   --output <frozen-dir> [--corpus <corpus-dir>]
 ```
@@ -149,7 +151,7 @@ A set whose manifest has `"split_by": "family"` follows SPEC-0004-R30 to R32:
   has this file. The split of such a question comes from its ID.
 
 The order of the work is: draft and review, `trim`, `freeze-split`, pooling,
-`publish`. `freeze-split` refuses every pool row, so until then a question
+`add-pool`, `publish`. `freeze-split` refuses every pool row, so until then a question
 judges as relevant only files of its own split.
 
 `draft` makes the draft from files of questions: the file of
@@ -165,6 +167,17 @@ ID and then by the ID, so that the reasons of the questions without an answer
 take turns. It removes the rest with their judgments and pool rows. Without `--per-kind` the number is the largest one that every
 kind has in both splits. A question that nobody has reviewed is not accepted and
 is removed, so run `trim` after the review.
+
+`add-pool` adds a reviewed pool to a `split_frozen` draft. `--pool` is a
+directory with the `pools.draft.jsonl` of `pool_drafter` and its two qrels
+files after the review. It adds the rows of the pool, a `known_target` row for
+each target of a `conceptual`, `two_languages`, or `code` question, and the
+`verified` or `adjudicated` judgments of the pooled pairs that the draft does
+not judge. It changes no judgment of the draft. It refuses the whole pool, and
+writes nothing, when a pooled pair has no such judgment, when the pool is of
+another corpus or names a question that the draft does not have or that has no
+pool, and when the result would not pass the checks of publication. A second
+run adds nothing.
 
 ## Determinism rules
 

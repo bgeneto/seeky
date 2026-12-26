@@ -16,14 +16,14 @@ from __future__ import annotations
 import argparse
 import bisect
 import json
-import re
 import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
 from .client import ChatClient
-from .draft import corpus_hash, load_jsonl, stream_jsonl
+from .draft import SOURCE_SETS, corpus_hash, load_jsonl, stream_jsonl, synthetic_set
+from .lists import listed_document, lists_data
 from .review import (
     DECIDED_STATES,
     MAX_WORKERS,
@@ -43,7 +43,6 @@ from .review import (
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_PROMPT = REPO_ROOT / "docs" / "benchmarks" / "desk-question-review-prompt.md"
-SOURCE_SETS = REPO_ROOT / "bench" / "corpora" / "sdc" / "sources"
 
 # The column "A question of this kind" of SPEC-0004 §4.5. A model sees one
 # question, so where the table says "the same" the words are written out.
@@ -80,7 +79,6 @@ NEAREST_FILES = 8
 # A file may have thousands of passages; a request has its beginning only.
 TEXT_CHARS = 2000
 EVIDENCE_CHARS = 1500
-_SOURCE_SET_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
 @dataclass(frozen=True)
@@ -205,10 +203,7 @@ def load_corpus_files(corpus_dir: Path, draft: Draft) -> CorpusFiles:
 def load_lists(path: Path) -> dict[tuple[str, str], list[dict]]:
     """The files of each list of ``seeky-bench blind``, by query ID and text."""
 
-    lists = json.loads(path.read_text(encoding="utf-8"))
-    if lists["kind"] != "blind_lists":
-        raise ReviewError("--lists takes a lists file of seeky-bench blind")
-    return {(query["id"], query["text"]): query["files"] for query in lists["queries"]}
+    return {(query["id"], query["text"]): query["files"] for query in lists_data(path)["queries"]}
 
 
 def _place(metadata: dict) -> tuple[str, list[str]]:
@@ -218,23 +213,12 @@ def _place(metadata: dict) -> tuple[str, list[str]]:
     return parts[-1], parts[1:-1]
 
 
-def _listed_document(entry: dict, files: CorpusFiles) -> str | None:
-    """The corpus file of a list entry: an indexed folder and a path below it."""
-
-    parts = f"{entry['folder']}/{entry['path']}".replace("\\", "/").split("/")
-    for start in range(len(parts)):
-        found = files.by_path.get("/".join(parts[start:]))
-        if found is not None:
-            return found
-    return None
-
-
 def _nearest(query_id: str, entries: list[dict], files: CorpusFiles) -> tuple[list[str], list[dict]]:
     """The documents of the first files of a list, and what a request shows of them."""
 
     documents, shown = [], []
     for entry in entries[:NEAREST_FILES]:
-        document_id = _listed_document(entry, files)
+        document_id = listed_document(entry, files.by_path)
         if document_id is None:
             # A list of another index could name files of a person.
             raise ReviewError(f"{query_id}: its list has a file that is not in the corpus")
@@ -245,16 +229,6 @@ def _nearest(query_id: str, entries: list[dict], files: CorpusFiles) -> tuple[li
             {"name": name, "folders": folders, "title": entry["title"], "text": snippet[:EVIDENCE_CHARS]}
         )
     return documents, shown
-
-
-def synthetic_set(source_set_id: object, sources_dir: Path) -> bool:
-    """Whether every item of a source set is synthetic; an unknown set is refused."""
-
-    path = sources_dir / f"{source_set_id}.json"
-    if not (isinstance(source_set_id, str) and _SOURCE_SET_ID.match(source_set_id) and path.is_file()):
-        raise ReviewError(f"unknown source set {source_set_id!r}")
-    items = json.loads(path.read_text(encoding="utf-8"))["items"]
-    return bool(items) and all(item["origin"] == "synthetic" for item in items)
 
 
 def build_request(

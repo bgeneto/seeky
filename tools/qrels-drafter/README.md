@@ -241,10 +241,12 @@ stratum is odd (add or reject one draft first):
 python -m qrels_drafter resplit --set bench/qrels/sdc/drafts/sdc-v1
 ```
 
-`apply-review` applies a reviewer's prompt-v1 JSON Lines output to the draft
+`apply-review` applies the JSON Lines output of a reviewer to the draft
 records it covers (`--corpus`, `--set`, `--review`, `--reviewer`); see
 `docs/benchmarks/sdc-v1-second-review.md` for the verdict rules. A model
-reviewer's own drafts carry the SHA-256 of the review prompt block.
+reviewer's own drafts carry the SHA-256 of the review prompt block. When a
+reviewer rejects a query that another one verified, nothing of it changes, and
+the summary names it under `needs_adjudication`.
 
 A desk draft also has `negative_queries.draft.jsonl`, the questions that no
 file answers (SPEC-0004 R32): `accept` verifies such a row and `reject` rejects

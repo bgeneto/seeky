@@ -132,7 +132,7 @@ class JudgmentTests(unittest.TestCase):
 
     def test_committed_brief_loads_and_hashes_the_fenced_text(self):
         brief = load_brief(REPO_ROOT / "docs" / "benchmarks" / "pool-judgment-brief.md")
-        self.assertEqual(brief.version, "v1")
+        self.assertEqual(brief.version, "v2")
         self.assertEqual(brief.sha256, sha(brief.text))
         self.assertTrue(brief.text.startswith("You draft one candidate relevance judgment"))
 

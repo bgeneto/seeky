@@ -129,6 +129,14 @@ def _cmd_judgments_draft(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_judgments_add_pool(args: argparse.Namespace) -> int:
+    from .add_pool import add_pool
+
+    summary = add_pool(Path(args.draft), Path(args.pool), Path(args.corpus))
+    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sdc-generator")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -210,6 +218,14 @@ def build_parser() -> argparse.ArgumentParser:
     trim.add_argument("--draft", required=True)
     trim.add_argument("--per-kind", type=int, default=None)
     trim.set_defaults(handler=_cmd_judgments_trim)
+
+    pool = judgment_subparsers.add_parser(
+        "add-pool", help="add a judged pool to a split-frozen draft that is split by family"
+    )
+    pool.add_argument("--draft", required=True)
+    pool.add_argument("--pool", required=True, help="directory of the reviewed pool")
+    pool.add_argument("--corpus", required=True)
+    pool.set_defaults(handler=_cmd_judgments_add_pool)
 
     publish = judgment_subparsers.add_parser(
         "publish", help="publish a split-frozen draft as a frozen judgment set"

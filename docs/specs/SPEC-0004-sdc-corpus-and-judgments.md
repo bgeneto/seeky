@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.15 (how the questions of `sdc-desk-v1` are drafted and checked); 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.16 (the questions that a model writes for `sdc-desk-v1`, and their pool); 0.15 (how the questions of `sdc-desk-v1` are drafted and checked); 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -149,6 +149,10 @@ python -m sdc_generator judgments trim \
 python -m sdc_generator judgments freeze-split \
   --draft bench/qrels/sdc/drafts/sdc-v1 [--corpus <corpus-dir>]
 
+python -m sdc_generator judgments add-pool \
+  --draft bench/qrels/sdc/drafts/sdc-desk-v1 \
+  --pool <reviewed-pool> --corpus bench/corpora/sdc/sdc-desk
+
 python -m sdc_generator judgments publish \
   --draft bench/qrels/sdc/drafts/sdc-v1 \
   --output bench/qrels/sdc/sdc-v1 [--corpus <corpus-dir>]
@@ -175,6 +179,7 @@ first accepted ones in the order of §5.4 and removes the others with their judg
 query minima, and records immutable query hashes before any run pool is added.
 A set split by family needs `--corpus` there and in `publish`, since the corpus says which files are
 one family.
+`judgments add-pool` adds the reviewed pool of such a set to its split-frozen draft (§5.6).
 `judgments publish` requires a split-frozen draft, omits records explicitly
 marked `rejected`, fails if any other record is unverified or lacks provenance,
 freezes all file hashes, and refuses to overwrite an existing frozen set.
@@ -1025,7 +1030,9 @@ hosted model may act as a reviewer (ADR-0026) and as a drafter (ADR-0028). A
 hosted drafter is identified by its provider's pinned snapshot ID, works from a
 committed, versioned drafting instruction whose SHA-256 is the record's
 `llm_prompt_sha256` (today
-[`query-drafting-brief.md`](../benchmarks/query-drafting-brief.md)), and is
+[`query-drafting-brief.md`](../benchmarks/query-drafting-brief.md), and for the questions of
+`sdc-desk-v1` that no rule can make
+[`desk-question-drafting-brief.md`](../benchmarks/desk-question-drafting-brief.md)), and is
 never the reviewer of its own drafts. `sdc-desk` also holds text that is not synthetic
 (R29), so a hosted model reads its synthetic files only: it drafts questions about
 them, and it may check a question when every file that the request shows is synthetic.
@@ -1065,6 +1072,14 @@ The pool of `sdc-desk-v1` (R31) covers the kinds `conceptual`, `two_languages`, 
 `code`, in both splits, from three systems: the application, its text search alone, and its
 search by meaning alone. Their lists are written without any metric, before a variant of
 the ranking runs on the set. The other kinds ask for one known file and need none.
+`judgments add-pool` adds that pool, once it is reviewed, to the split-frozen draft: its run
+rows, a `known_target` row for each target of these questions, and the verified or adjudicated
+judgments of the pooled pairs that the draft does not judge yet. It changes no judgment of the
+draft, and it refuses the whole pool when a pooled pair has no such judgment (R24). With
+`answer = "family"` the judge and the reviewer read one file of each family, the one with the
+smallest document ID, and every pooled copy takes that judgment. When the reviewer of the pool
+rejects a question that is already verified, two reviewers disagree: the log changes nothing of that
+question, and a third one decides.
 
 `sdc-m` retains the `sdc-s` targets and their text hashes. Its added distractors
 may enter depth-20 pools and therefore require new judgments. Those judgments
@@ -1232,6 +1247,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.16 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.16: §4.1 has `judgments add-pool`. §5.5 names the instruction with which a model writes the questions of `sdc-desk-v1` that no rule can make. §5.6 says how their pool enters the set, that one file of a family is judged for all its copies, and what happens when its reviewer rejects a verified question |
 | 0.15 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.6: §4.1 has `judgments draft`; §5.4 says where the questions of `sdc-desk-v1` come from, which of two with one text stays, and in which order `trim` keeps them. §5.5 names the prompt with which a model checks the questions of `sdc-desk-v1`, and says which of them a hosted model may read: those whose request shows synthetic files only |
 | 0.14 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.6: the tools for `sdc-desk-v1` exist (R31, R32). §4.1 has `judgments trim`, and `--corpus` for a set split by family; §4.5 has the row of a question without an answer; §4.7 has `split_by` and `negative_query_counts`; §5.4 says what a family and a target are, how such a question gets its split, and which minima hold |
 | 0.13 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.15: `sdc-desk` can be built (R28, R29). §4.2 has the fields of the two local origins as they are: a dataset also pins the hash of its texts, and the files of the repository are named by patterns, not one by one. The notices of the sources stand beside their manifests, as those of the other corpora. §5.2 says what holds for ShareAlike text in a corpus that is never committed |

@@ -3,7 +3,7 @@
 Builds the SPEC-0004 §5.6 depth-20 pool of a set of TREC runs against a
 published SDC judgment set, drafts a candidate judgment for every pooled
 `(query, document)` pair that has no judgment yet, verifies those drafts
-with the committed prompt v1 under a **different** model family, and
+with the committed review prompt under a **different** model family, and
 adjudicates the disputes that review leaves with a **third** family. It is the
 drafting, reviewing, and adjudicating half of `sdc-v2` (SPEC-0004 R20, R21,
 R24). `review-questions` checks the questions of a desk draft (R31, R32).
@@ -12,6 +12,9 @@ Nothing here ships; no engine crate imports it; standard library only.
 `qrels-drafter` stays offline (ADR-0028, its network-boundary test). This tool
 is the separate hosted drafter that ADR-0028 allows **for synthetic,
 redistributable corpora only**. Never point it at real or private documents.
+
+It also writes the questions of `sdc-desk-v1` that no rule can make
+(`draft-questions`, SPEC-0004 R31), about synthetic files only.
 
 ## What it writes
 
@@ -32,8 +35,8 @@ Every draft carries `drafted_by: llm:<model-id>@<revision>`,
 [`judgment-review-prompt.md`](../../docs/benchmarks/judgment-review-prompt.md)
 (ADR-0026); the drafter never verifies its own drafts.
 
-`review` writes the prompt-v1 log (to `--output`, conventionally
-`bench/qrels/sdc/reviews/<set>.<reviewer>.prompt-v1.jsonl`) and its resumable
+`review` writes the review log (to `--output`, conventionally
+`bench/qrels/sdc/reviews/<set>.<reviewer>.prompt-v2.jsonl`) and its resumable
 reply cache (`review-responses.jsonl` in `--pool`, or `--cache`). It never
 touches the draft files: `qrels-drafter apply-review` applies the log.
 
@@ -82,10 +85,10 @@ python -m pool_drafter draft --judgment-set bench/qrels/sdc/sdc-v1 --split dev `
 # 3. Rebuild the files from the cache without calling the model.
 python -m pool_drafter emit ... (same arguments as draft, without --base-url)
 
-# 4. Review every draft with prompt v1, offline-side effects only (the log).
+# 4. Review every draft with the review prompt, offline-side effects only (the log).
 python -m pool_drafter review --judgment-set bench/qrels/sdc/sdc-v1 --split dev `
   --pool <out> --corpus <sdc-s tree> `
-  --output bench/qrels/sdc/reviews/sdc-v2.<reviewer>.prompt-v1.jsonl `
+  --output bench/qrels/sdc/reviews/sdc-v2.<reviewer>.prompt-v2.jsonl `
   --base-url <OpenAI-compatible URL ending in /v1> --model <endpoint model name> `
   --reviewed-by llm:<other-model-id>@<YYYY-MM-DD> --workers 4 --limit 10
 ```
@@ -102,10 +105,84 @@ python -m pool_drafter review --judgment-set bench/qrels/sdc/sdc-v1 --split dev 
   (ADR-0028 decision 2).
 - Exit codes: 0 complete, 3 incomplete (pairs or queries still missing), 2 error.
 
+### draft-questions
+
+A model writes searches of three kinds, one file in each request, with the
+[desk question drafting brief](../../docs/benchmarks/desk-question-drafting-brief.md)
+as the system message.
+
+```powershell
+$env:PYTHONPATH = "tools/pool-drafter"
+$env:SEEKY_DRAFT_API_KEY = "<key>"          # or SEEKY_DRAFT_BASE_URL for --base-url
+python -m pool_drafter draft-questions --corpus <sdc-desk tree> `
+  --kinds conceptual,two_languages,code --per-file 2 --output <out>/questions.json `
+  --base-url <URL ending in /v1> --model <endpoint model name> `
+  --drafted-by llm:<model-id>@<revision>
+  # --seed <seed> --workers 16 --limit 10 (files of each kind) --cache <file>
+```
+
+- **Files.** Only those of a source set in `bench/corpora/sdc/sources/` whose
+  items all have the origin `synthetic`; an unknown source set stops the run. No
+  flag widens this. `conceptual` and `two_languages` take prose formats in
+  Portuguese or English (no data, log, or configuration format); `code` takes
+  source code. One file of each set of equal bytes or equal text.
+- **Language of the searches.** `conceptual`: of the file. `two_languages`: the
+  other of Portuguese and English. `code`: they take turns.
+- **Checks**, sent back as a correction, three attempts for each file: the
+  number of searches; a passage of the file that is no heading; one line of two
+  to seven words; no question mark, quotes, or word that the search reads as a
+  filter or a minus; for `conceptual` no number; for `conceptual` and
+  `two_languages` at most half of the words of four letters or more stand in the
+  file (first five letters, without case and accents); for `code` no identifier
+  of the file (`_`, or a capital inside a word of mixed case). A search that
+  another file has is asked again from the later file.
+- **Output**, written in one step, in the shape of `seeky-bench desk-questions`:
+  kind by kind, the first searches of all files before the second ones. A file
+  that never passed is left out, and the exit code is 3. The summary has counts
+  only. Accepted replies are cached in `<output>.responses.jsonl`.
+
+### Lists as runs, and a draft as the set
+
+`plan`, `draft`, `emit`, and `review` also take:
+
+- `--lists SYSTEM_ID[:RUN_ID]=PATH`, a file of `seeky-bench blind`, beside or in
+  place of `--run`. The place of a file is its rank. The run id is the system id
+  unless it is given. A file that the corpus does not have, a query that the set
+  does not have, another text, or lists shorter than `--depth` are refused.
+- A set in the state `draft` or `split_frozen` as `--judgment-set`; `--split
+  all` takes both splits. With test queries, the systems must be in
+  `test_pool_system_ids`.
+- `--kinds conceptual,two_languages,code`: only queries of these kinds.
+
+With `--lists`, no pooled file is left out, and `--file-chars` (default 8000)
+limits each one. A longer file is sent as the passages of its hits and their
+neighbours (`review`: also those that the draft cites, and not the start of its
+text). `draft` marks such a file with `document.excerpt`, and keys its cache on
+the passages that it sends. When the files of one query would still pass
+`--evidence-chars` in `review`, each gets an equal share of it.
+
+A file without text (`picture`, `empty-pdf`) goes to the model with an empty
+list of passages, and only grade 0 is accepted for it.
+
+A draft set with `split_by: family` answers a question with any copy of a file.
+There the pooled files with one `content_sha256` are one target:
+
+- The judge and the reviewer see only the copy with the smallest document ID,
+  with the hits of all copies.
+- `emit` and the review log give every pooled copy the same grade and the same
+  provenance, and its own passages at the same places.
+- `emit` also writes `judgment-set.json` (state `draft`, no `split_by`) and the
+  pooled questions as `queries.draft.jsonl`, so `qrels-drafter apply-review`
+  works on the output directory. `--output` must not be the set itself.
+
+A grade that a reviewer changes is that reviewer's draft. A second `review` by
+a third model family verifies it (`adjudicate` reads only a published set).
+`sdc-generator judgments add-pool` then takes the output directory.
+
 ### review
 
 A hosted reviewer has no file access, so each query is **one self-contained
-request**: the prompt v1 text as the system message, and one JSON object with
+request**: the text of the review prompt as the system message, and one JSON object with
 the query, its draft document and passage grades, and the text, passages,
 cluster/version facts, and filter booleans of exactly the documents it
 drafted. The request is deterministic and bounded (`--document-chars`,
@@ -124,7 +201,7 @@ Consequences of inline evidence, disclosed rather than hidden:
   not from a path. An unsupported filter key is refused, never silently
   unchecked.
 
-The reply is validated against the v1 OUTPUT schema and the draft: the verdict
+The reply is validated against the OUTPUT schema of the prompt and the draft: the verdict
 enum, grades 0–3, `draft_grade` equal to the draft, only ids from that query's
 draft, at least one evidence passage for a 2 or 3 with a positive passage
 grade, snake_case labels for an exploratory 2 or 3, an "accept" only when
@@ -155,7 +232,7 @@ $env:SEEKY_DRAFT_API_KEY = "<key>"          # or SEEKY_DRAFT_BASE_URL for --base
 python -m pool_drafter adjudicate `
   --judgment-set bench/qrels/sdc/sdc-v1 --split dev `
   --pool bench/qrels/sdc/drafts/sdc-v2 `
-  --review-log bench/qrels/sdc/reviews/sdc-v2.<reviewer>.prompt-v1.jsonl `
+  --review-log bench/qrels/sdc/reviews/sdc-v2.<reviewer>.prompt-v2.jsonl `
   --corpus <sdc-s tree> `
   --output bench/qrels/sdc/reviews/sdc-v2.adjudication-v1.jsonl `
   --base-url <OpenAI-compatible URL ending in /v1> `
@@ -325,7 +402,10 @@ python -m unittest discover -s tools/pool-drafter/tests
 ```
 
 Hermetic: synthetic fixtures in a temporary directory and a fake model client;
-no network. `test_pool_drafter.py` covers pooling and drafting;
+no network. `test_question_drafts.py` covers `draft-questions`; `test_lists.py`
+covers lists, draft sets, long files, and files without text. `test_chain.py`
+runs a desk draft from the lists to the published set.
+`test_pool_drafter.py` covers pooling and drafting;
 `test_review.py` covers the one-query prompt (its query, its drafts, its
 inline evidence, no paths), the prompt-v1 row shape, the invalid-reply matrix,
 the retry and resume paths, the worker cap, the self-review refusal, and the

@@ -16,16 +16,17 @@ import sys
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .client import ChatClient, ClientError
-from .judge import Brief, Document, JudgmentError, parse_judgment, qrel_rows, user_message
+from .judge import FILES_WITHOUT_TEXT, Brief, Document, JudgmentError, parse_judgment, qrel_rows, twin_passages, user_message
 from .pool import Pool
 
 _LLM_ID = re.compile(r"^llm:[^@\s]+@\S+$")
 RESPONSES = "responses.jsonl"
-
+SOURCE_SETS = Path(__file__).resolve().parents[3] / "bench" / "corpora" / "sdc" / "sources"
+_SOURCE_SET_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 class DraftError(RuntimeError):
     pass
@@ -55,6 +56,16 @@ def stream_jsonl(path: Path):
 
 def load_jsonl(path: Path) -> list[dict]:
     return list(stream_jsonl(path))
+
+
+def synthetic_set(source_set_id: object, sources_dir: Path) -> bool:
+    """Whether every item of a source set is synthetic; an unknown set is refused."""
+
+    path = sources_dir / f"{source_set_id}.json"
+    if not (isinstance(source_set_id, str) and _SOURCE_SET_ID.match(source_set_id) and path.is_file()):
+        raise DraftError(f"unknown source set {source_set_id!r}")
+    items = json.loads(path.read_text(encoding="utf-8"))["items"]
+    return bool(items) and all(item["origin"] == "synthetic" for item in items)
 
 
 def corpus_hash(corpus_dir: Path) -> str:
@@ -91,7 +102,7 @@ def load_documents(corpus_dir: Path, wanted: set[str]) -> dict[str, Document]:
     documents = {}
     for doc, row in meta.items():
         ordered = tuple((pid, sha, text) for _, pid, sha, text in sorted(passages[doc]))
-        if not ordered:
+        if not ordered and row["metadata"].get("format") not in FILES_WITHOUT_TEXT:
             raise DraftError(f"document {doc} has no canonical passages")
         documents[doc] = Document(
             document_id=doc,
@@ -112,6 +123,9 @@ def response_key(brief: Brief, drafted_by: str, model: str, query_id: str, docum
         "document_id": document.document_id,
         "document_text_sha256": document.text_sha256,
     }
+    if document.excerpt:
+        # Other hits, or another limit, send other parts of the same file.
+        material["passages"] = [[passage_id, len(text)] for passage_id, _, text in document.passages]
     return hashlib.sha256(json.dumps(material, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -142,11 +156,26 @@ class DraftContext:
     queries: dict[str, dict]
     documents: dict[str, Document]
     max_attempts: int = 3
+    # The files that are sent in part, for the pair that asks.
+    excerpts: dict[tuple[str, str], Document] = field(default_factory=dict)
+    # The copy that is judged for a pair; empty where every file has its own judgment.
+    first: dict[tuple[str, str], str] = field(default_factory=dict)
+
+    def asked(self, query_id: str, document_id: str) -> str:
+        return self.first.get((query_id, document_id), document_id)
+
+    def shown(self, query_id: str, document_id: str) -> Document:
+        return self.excerpts.get((query_id, document_id)) or self.documents[document_id]
+
+    def key(self, query_id: str, document_id: str) -> str:
+        return response_key(
+            self.brief, self.drafted_by, self.model, query_id, self.shown(query_id, document_id)
+        )
 
 
 def draft_pair(context: DraftContext, query_id: str, document_id: str) -> dict:
     query = context.queries[query_id]
-    document = context.documents[document_id]
+    document = context.shown(query_id, document_id)
     messages = [
         {"role": "system", "content": context.brief.text},
         {"role": "user", "content": user_message(query, document)},
@@ -186,7 +215,7 @@ def run_drafts(
     cache = load_cache(output)
     todo = []
     for query_id, document_id in targets:
-        key = response_key(context.brief, context.drafted_by, context.model, query_id, context.documents[document_id])
+        key = context.key(query_id, document_id)
         if key not in cache:
             todo.append((key, query_id, document_id))
     lock = threading.Lock()
@@ -226,19 +255,25 @@ def emit(
 ) -> dict:
     """Write the sorted draft files and a provenance summary from the cache."""
 
+    output.mkdir(parents=True, exist_ok=True)  # emit can run before any draft
     cache = load_cache(output)
     documents_rows, passage_rows = [], []
     grades = Counter()
     fingerprints = set()
     missing = []
     for query_id, document_id in targets:
-        document = context.documents[document_id]
-        key = response_key(context.brief, context.drafted_by, context.model, query_id, document)
-        entry = cache.get(key)
+        asked = context.asked(query_id, document_id)
+        document = context.shown(query_id, asked)
+        entry = cache.get(context.key(query_id, asked))
         if entry is None:
             missing.append([query_id, document_id])
             continue
         judgment = parse_judgment(json.dumps(entry["judgment"]), context.queries[query_id], document)
+        if asked != document_id:
+            copy = context.documents[document_id]
+            twins = twin_passages(context.documents[asked].passages, copy.passages)
+            judgment = replace(judgment, passages=tuple(sorted((twins[pid], g) for pid, g in judgment.passages)))
+            document = copy
         document_row, rows = qrel_rows(
             judgment, query_id, document, judgment_set_id, context.drafted_by, context.brief.sha256
         )

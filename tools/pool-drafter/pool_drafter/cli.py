@@ -1,5 +1,6 @@
 """Command line: ``plan`` (offline), ``draft`` (calls the model), ``emit``,
-``review`` (calls a different model for prompt-v1 verification),
+``draft-questions`` (a model writes questions from synthetic files),
+``review`` (calls a different model to verify with the review prompt),
 ``review-questions`` (a model checks the questions of a desk draft), and
 ``adjudicate``/``apply-adjudication`` (the third model decides the review's
 disputes and writes a new qrels directory)."""
@@ -11,6 +12,7 @@ import hashlib
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from . import question_review
@@ -47,7 +49,9 @@ from .draft import (
     run_drafts,
 )
 from .judge import load_brief
-from .pool import PoolError, build_pool, load_judged, parse_run_spec
+from .lists import FILE_CHARS, corpus_paths, excerpt_documents, hits_by_pair, pool_rows, read_lists
+from .pool import PoolError, build_pool, parse_kinds, parse_run_spec
+from .question_drafts import add_arguments as add_question_arguments, run as run_question_drafts
 from .review import (
     CACHE as REVIEW_CACHE,
     MAX_WORKERS as REVIEW_MAX_WORKERS,
@@ -55,6 +59,7 @@ from .review import (
     ReviewError,
     ReviewLimits,
     build_evidence,
+    canonical_row,
     check_reviewer,
     check_self_review,
     load_draft_rows,
@@ -62,8 +67,10 @@ from .review import (
     load_review_prompt,
     plan_review,
     run_reviews,
+    with_copies,
     write_log,
 )
+from .sets import first_copies, hits_of_copies, load_set, write_pool_draft
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_BRIEF = REPO_ROOT / "docs" / "benchmarks" / "pool-judgment-brief.md"
@@ -73,9 +80,29 @@ URL_ENV = "SEEKY_DRAFT_BASE_URL"
 MAX_WORKERS = 16  # the drafting endpoint's vLLM MAX_SEQS; more requests only queue
 
 
+def _positive(text: str) -> int:
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or higher")
+    return number
+
+
+def _set_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--judgment-set", required=True, type=Path, help="published or draft set, e.g. bench/qrels/sdc/sdc-v1")
+    parser.add_argument("--split", choices=("dev", "test", "all"), default="dev")
+    parser.add_argument("--kinds", type=parse_kinds, help="only queries of these kinds: conceptual,two_languages,code")
+    parser.add_argument(
+        "--lists", action="append", default=[], metavar="SYSTEM_ID[:RUN_ID]=PATH",
+        help="lists of `seeky-bench blind`; repeat per system",
+    )
+    parser.add_argument(
+        "--file-chars", type=_positive, default=FILE_CHARS,
+        help="with --lists, the most characters of one file in a request; a longer file is sent in part",
+    )
+
+
 def _common(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--judgment-set", required=True, type=Path, help="published set to pool against, e.g. bench/qrels/sdc/sdc-v1")
-    parser.add_argument("--split", choices=("dev", "test"), default="dev")
+    _set_args(parser)
     parser.add_argument("--corpus", required=True, type=Path, help="generated SDC tree with manifest.json, corpus.jsonl, passages.jsonl")
     parser.add_argument("--run", action="append", default=[], metavar="SYSTEM_ID[:RUN_ID]=PATH", help="TREC run; repeat per system")
     parser.add_argument("--depth", type=int, default=20)
@@ -89,33 +116,47 @@ def _draft_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--brief", type=Path, default=DEFAULT_BRIEF)
 
 
+def _read_lists(specs: list[str], corpus: Path, queries: dict[str, dict]):
+    """(spec, lists) for each ``--lists``."""
+
+    parsed = [parse_run_spec(item, "--lists") for item in specs]
+    # A file of lists has no tag of its own, so the system names the run.
+    parsed = [replace(spec, run_id=spec.run_id or spec.system_id) for spec in parsed]
+    paths = corpus_paths(corpus) if parsed else {}
+    return [(spec, read_lists(spec.path, paths, queries)) for spec in parsed]
+
+
 def _prepare(args):
-    manifest = json.loads((args.judgment_set / "judgment-set.json").read_text(encoding="utf-8"))
+    judgment_set = load_set(args.judgment_set, args.split, args.kinds)
+    manifest = judgment_set.manifest
     observed = corpus_hash(args.corpus)
     if observed not in manifest["compatible_corpus_hashes"]:
         raise DraftError(f"corpus hash {observed[:12]}... is not compatible with {manifest['judgment_set_id']}")
-    queries = {row["_id"]: row for row in load_jsonl(args.judgment_set / f"queries.{args.split}.jsonl")}
-    judged = load_judged(args.judgment_set / f"qrels.{args.split}.documents.jsonl")
+    judged = judgment_set.judged()
     runs = [parse_run_spec(item) for item in args.run]
-    if args.split == "test":
+    lists = _read_lists(args.lists, args.corpus, judgment_set.queries)
+    specs = runs + [spec for spec, _ in lists]
+    if "test" in judgment_set.splits:
         panel = set(manifest["test_pool_system_ids"])
-        outside = sorted({run.system_id for run in runs} - panel)
+        outside = sorted({spec.system_id for spec in specs} - panel)
         if outside:
             raise DraftError(f"test pooling is limited to the predeclared panel {sorted(panel)}; got {outside}")
-    pool = build_pool(runs, args.depth, observed, judged, set(queries))
+    listed = [(spec, pool_rows(spec, read, args.depth, observed)) for spec, read in lists]
+    pool = build_pool(runs, args.depth, observed, judged, judgment_set.run_ids, set(judgment_set.scope), listed)
     run_files = [
         {
-            "system_id": run.system_id,
-            "run_id": run.run_id,
-            "file": run.path.name,
-            "sha256": hashlib.sha256(run.path.read_bytes()).hexdigest(),
+            "system_id": spec.system_id,
+            "run_id": spec.run_id,
+            "file": spec.path.name,
+            "sha256": hashlib.sha256(spec.path.read_bytes()).hexdigest(),
         }
-        for run in runs
+        for spec in specs
     ]
-    return manifest, queries, pool, run_files
+    hits = hits_by_pair([read for _, read in lists])
+    return judgment_set, pool, run_files, hits
 
 
-def _context(args, queries, pool) -> DraftContext:
+def _context(args, judgment_set, pool, hits) -> DraftContext:
     check_drafted_by(args.drafted_by, args.model)
     brief = load_brief(args.brief)
     documents = load_documents(args.corpus, {doc for _, doc in pool.targets})
@@ -126,15 +167,22 @@ def _context(args, queries, pool) -> DraftContext:
         if not key or not url:
             raise DraftError(f"set {KEY_ENV} and --base-url (or {URL_ENV}); the key is never read from the command line")
         client = OpenAICompatibleClient(url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout)
-    return DraftContext(brief, client, args.model, args.drafted_by, queries, documents)
+    context = DraftContext(brief, client, args.model, args.drafted_by, judgment_set.scope, documents)
+    if judgment_set.one_copy_per_family:
+        context.first = first_copies(pool.targets, {name: item.metadata for name, item in documents.items()})
+        hits = hits_of_copies(hits, context.first)
+    if args.lists:
+        context.excerpts = excerpt_documents(
+            pool.targets, documents, hits, args.file_chars, ReviewLimits().passage_chars
+        )
+    return context
 
 
 def _review_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--judgment-set", required=True, type=Path, help="published set whose queries and split are used, e.g. bench/qrels/sdc/sdc-v1")
-    parser.add_argument("--split", choices=("dev", "test"), default="dev")
+    _set_args(parser)
     parser.add_argument("--pool", required=True, type=Path, help="pool draft directory holding qrels.draft.*.jsonl")
     parser.add_argument("--corpus", required=True, type=Path, help="generated SDC tree with manifest.json, corpus.jsonl, passages.jsonl")
-    parser.add_argument("--output", required=True, type=Path, help="prompt-v1 log, e.g. bench/qrels/sdc/reviews/<set>.<reviewer>.prompt-v1.jsonl")
+    parser.add_argument("--output", required=True, type=Path, help="review log, e.g. bench/qrels/sdc/reviews/<set>.<reviewer>.prompt-v2.jsonl")
     parser.add_argument("--model", required=True, help="model name the endpoint expects (may be an alias)")
     parser.add_argument("--reviewed-by", required=True, help="llm:<model-id>@<YYYY-MM-DD>; must differ from the drafter's family")
     parser.add_argument("--base-url", help=f"OpenAI-compatible base URL ending in /v1 (or {URL_ENV})")
@@ -147,7 +195,7 @@ def _review_args(parser: argparse.ArgumentParser) -> None:
         help="concurrent requests; the default is one review at a time",
     )
     parser.add_argument("--limit", type=int, help="review only the first N queries (trial run)")
-    parser.add_argument("--prompt", type=Path, default=DEFAULT_REVIEW_PROMPT, help="committed review prompt (v1 only)")
+    parser.add_argument("--prompt", type=Path, default=DEFAULT_REVIEW_PROMPT, help="committed review prompt")
     parser.add_argument("--cache", type=Path, help=f"resumable reply cache (default: <pool>/{REVIEW_CACHE})")
     parser.add_argument("--document-chars", type=int, default=6000, help="per-document text sent to the reviewer")
     parser.add_argument("--passage-chars", type=int, default=1200, help="per-passage text sent to the reviewer")
@@ -182,15 +230,33 @@ def _rubric_note(path: Path | None) -> tuple[str, ...]:
 
 
 def _review(args) -> int:
-    """Review the pool's draft judgments with prompt v1; write the log, apply nothing."""
+    """Review the pool's draft judgments with the review prompt; write the log, apply nothing."""
 
     check_reviewer(args.reviewed_by, args.model)
-    manifest = json.loads((args.judgment_set / "judgment-set.json").read_text(encoding="utf-8"))
+    judgment_set = load_set(args.judgment_set, args.split, args.kinds)
+    manifest = judgment_set.manifest
     observed = corpus_hash(args.corpus)
     if observed not in manifest["compatible_corpus_hashes"]:
         raise ReviewError(f"corpus hash {observed[:12]}... is not compatible with {manifest['judgment_set_id']}")
-    queries = {row["_id"]: row for row in load_jsonl(args.judgment_set / f"queries.{args.split}.jsonl")}
-    document_rows, passage_rows = load_draft_rows(args.pool)
+    queries = judgment_set.scope
+    # A pool can hold more of the set than this review asks for.
+    left_out = set(judgment_set.queries) - set(queries)
+    document_rows, passage_rows = (
+        [row for row in rows if row.get("query_id") not in left_out] for rows in load_draft_rows(args.pool)
+    )
+    first, files = {}, {}
+    if judgment_set.one_copy_per_family:
+        # The reviewer sees one copy of each file; the log says the same of every copy.
+        files, _ = load_review_documents(args.corpus, {row["document_id"] for row in document_rows})
+        first = first_copies(
+            [(row["query_id"], row["document_id"]) for row in document_rows],
+            {name: item.metadata for name, item in files.items()},
+        )
+        copies = {pair for pair, asked in first.items() if pair[1] != asked}
+        document_rows, passage_rows = (
+            [row for row in rows if (row["query_id"], row["document_id"]) not in copies]
+            for rows in (document_rows, passage_rows)
+        )
     plan = plan_review(document_rows, passage_rows, queries)
     base_set_id = manifest["judgment_set_id"]
     set_id = plan.judgment_set_id or base_set_id
@@ -217,6 +283,10 @@ def _review(args) -> int:
         args.corpus, {document.document_id for query in plan.queries for document in query.documents}
     )
     limits = ReviewLimits(args.document_chars, args.passage_chars, args.evidence_chars)
+    hits = hits_by_pair([read for _, read in _read_lists(args.lists, args.corpus, judgment_set.queries)])
+    hits = hits_of_copies(hits, first)
+    prompt = load_review_prompt(args.prompt)
+
     evidences = [
         build_evidence(
             query=queries[query.query_id],
@@ -228,6 +298,11 @@ def _review(args) -> int:
             split=args.split,
             limits=limits,
             rubric_note=_rubric_note(args.rubric_note),
+            hits={d.document_id: hits.get((query.query_id, d.document_id), []) for d in query.documents}
+            if args.lists
+            else None,
+            file_chars=args.file_chars,
+            prompt_version=prompt.version,
         )
         for query in plan.queries
     ]
@@ -235,7 +310,6 @@ def _review(args) -> int:
         if args.limit < 1:
             raise ReviewError("--limit must be 1 or higher")
         evidences = evidences[: args.limit]
-    prompt = load_review_prompt(args.prompt)
     client = OpenAICompatibleClient(
         url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout, disable_reasoning=args.disable_reasoning
     )
@@ -243,7 +317,9 @@ def _review(args) -> int:
     cache = args.cache or (args.pool / REVIEW_CACHE)
     stats = run_reviews(context, evidences, cache, workers=args.workers, progress=sys.stderr)
     print(json.dumps(stats, sort_keys=True), file=sys.stderr)
-    summary = write_log(context, evidences, cache, args.output)
+    summary = write_log(
+        context, evidences, cache, args.output, canonical=lambda row: with_copies(canonical_row(row), first, files)
+    )
     summary.update(
         {
             "judgment_set_id": set_id,
@@ -602,7 +678,9 @@ def main(argv: list[str] | None = None) -> int:
     emit_cmd = sub.add_parser("emit", help="rebuild the draft files from responses.jsonl (no network)")
     _common(emit_cmd)
     _draft_args(emit_cmd)
-    review = sub.add_parser("review", help="verify the pool's draft judgments with prompt v1 and write the review log")
+    questions = sub.add_parser("draft-questions", help="a model writes the questions that no rule can make")
+    add_question_arguments(questions)
+    review = sub.add_parser("review", help="verify the pool's draft judgments with the review prompt and write the review log")
     _review_args(review)
     question_review.add_arguments(
         sub.add_parser("review-questions", help="check the questions of a desk draft with a model and write the log")
@@ -629,17 +707,24 @@ def main(argv: list[str] | None = None) -> int:
             return _adjudicate(args)
         if args.command == "apply-adjudication":
             return _apply_adjudication(args)
-        _manifest, queries, pool, run_files = _prepare(args)
+        if args.command == "draft-questions":
+            return run_question_drafts(args, os.environ.get(KEY_ENV), args.base_url or os.environ.get(URL_ENV))
+        judgment_set, pool, run_files, hits = _prepare(args)
         if args.command == "plan":
             print(json.dumps(pool.summary(), indent=2, sort_keys=True))
             return 0
         args.needs_client = args.command == "draft"
-        context = _context(args, queries, pool)
+        if judgment_set.one_copy_per_family and args.output.resolve() == judgment_set.root.resolve():
+            raise DraftError("--output must not be the judgment set itself")
+        context = _context(args, judgment_set, pool, hits)
         if args.command == "draft":
-            targets = pool.targets[: args.limit] if args.limit else pool.targets
+            asked = [pair for pair in pool.targets if context.asked(*pair) == pair[1]]
+            targets = asked[: args.limit] if args.limit else asked
             stats = run_drafts(context, targets, args.output, workers=args.workers)
             print(json.dumps(stats, sort_keys=True), file=sys.stderr)
         summary = emit(context, pool, pool.targets, args.output, args.new_set_id, run_files, args.split, args.depth)
+        if judgment_set.one_copy_per_family:
+            write_pool_draft(judgment_set, {row.query_id for row in pool.rows}, args.output)
         print(json.dumps({k: summary[k] for k in ("drafted_pairs", "missing_pairs", "grade_counts", "complete")}, sort_keys=True))
         return 0 if summary["complete"] else 3
     except FatalClientError as exc:

@@ -1,10 +1,10 @@
-# Judgment review prompt (v1)
+# Judgment review prompt (v2)
 
 The fixed instruction for a model reviewer that verifies SDC queries and
 relevance judgments under [ADR-0026](../adr/0026-model-verified-evaluation-judgments.md)
 and [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §4.6 and §5.5.
 
-- **Version:** v1 (2026-11-27). Any change to the text between the two
+- **Version:** v2 (2026-12-26). Any change to the text between the two
   `PROMPT` markers is a new version; never edit a version in place after a
   judgment set was verified with it.
 - **Identity:** the reviewer is recorded as `llm:<model-id>@<pinned-snapshot>`
@@ -20,7 +20,7 @@ and [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §4.6 and §5.5.
   query or grade the reviewer rewrites becomes its own draft and needs a
   different reviewer — a human, or another model — before publication.
 
-<!-- PROMPT v1 BEGIN -->
+<!-- PROMPT v2 BEGIN -->
 
 ```text
 ROLE
@@ -46,6 +46,9 @@ GROUND RULES
 5. If you cannot decide, say so (verdict "needs_adjudication"). Never guess.
 6. You never verify a record you drafted. If you propose a rewritten query or
    new judgments, mark them as your proposal; another reviewer verifies them.
+7. A long file may be sent in part (text_truncated true: with a pool, the
+   parts that a search found and those next to them); grade what they show. A
+   file without text has grade 0.
 
 RELEVANCE RUBRIC (SPEC-0004 §5.5)
 Document grades
@@ -186,10 +189,11 @@ FINAL SELF-CHECK (before you answer)
 - "accept" appears only where you changed nothing.
 ```
 
-<!-- PROMPT v1 END -->
+<!-- PROMPT v2 END -->
 
 ## Changelog
 
 | Version | Date | Change |
 |---|---|---|
-| v1 | 2026-11-27 | First version, from the defects found in the `sdc-smoke-v1` pre-screen: unexpanded duplicate clusters, hard negatives containing the target, ambiguous known-item and filename targets, heading-only evidence, and weak LLM-drafted queries |
+| v2 | 2026-12-26 | Ground rule 7: a long file may be sent in part, and a file without text has grade 0 (pools of `sdc-desk-v1`) |
+| v1 | 2026-11-27 | First version, from the defects found in the `sdc-smoke-v1` pre-screen: unexpanded duplicate clusters, hard negatives containing the target, ambiguous known-item and filename targets, heading-only evidence, and weak LLM-drafted queries. Block SHA-256 `ee810f6ff25df00371d9694b40722843fbe23251966e5e821298cdf15e355b34`; the records that cite it stay as they are |

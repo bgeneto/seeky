@@ -206,6 +206,18 @@ class ApplyReview(unittest.TestCase):
         self.assertEqual(summary["needs_adjudication"], [self.ids[1]])
         self.assertEqual((self.directory / "queries.draft.jsonl").read_bytes(), before)
 
+    def test_a_rejected_query_that_was_verified_waits_for_a_third_reviewer(self):
+        target, other = self.ids[0], self.ids[1]
+        self._apply([{"query_id": target, "verdict": "accept"}])
+        before = self._rows(target)
+        summary = self._apply([
+            {"query_id": target, "verdict": "reject"},
+            {"query_id": other, "verdict": "accept"},
+        ], reviewer="llm:second-model@2026-12-26")
+        self.assertEqual((summary["needs_adjudication"], summary["reject"]), ([target], 0))
+        self.assertEqual(self._rows(target), before)
+        self.assertEqual(self._rows(other)[0]["provenance"]["state"], "verified")
+
     def test_generator_accepts_the_reviewed_set(self):
         self._apply([
             {"query_id": self.ids[0], "verdict": "accept"},

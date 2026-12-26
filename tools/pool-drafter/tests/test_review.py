@@ -281,12 +281,16 @@ class PromptTests(ReviewFixture):
         # SPEC-0004-R20: the log is tied to the prompt text the reviewer saw.
         path = REPO_ROOT / "docs" / "benchmarks" / "judgment-review-prompt.md"
         text = path.read_text(encoding="utf-8")
-        block = text.split("<!-- PROMPT v1 BEGIN -->", 1)[1].split("<!-- PROMPT v1 END -->", 1)[0]
+        block = text.split("<!-- PROMPT v2 BEGIN -->", 1)[1].split("<!-- PROMPT v2 END -->", 1)[0]
         lines = block.strip("\n").split("\n")
         expected = hashlib.sha256(("\n".join(lines[1:-1]) + "\n").encode("utf-8")).hexdigest()
         self.assertEqual(self.prompt.sha256, expected)
-        self.assertEqual(self.prompt.version, "v1")
+        self.assertEqual(self.prompt.version, "v2")
         self.assertTrue(self.prompt.text.startswith("ROLE\nYou are an independent relevance assessor"))
+        # v2: what a reviewer of a pool is told about long files and files without text.
+        rules = " ".join(self.prompt.text.split())
+        self.assertIn("A long file may be sent in part", rules)
+        self.assertIn("A file without text has grade 0.", rules)
 
     def test_rubric_note_is_sent_only_when_given(self):
         # A plan decision's reading of the rubric reaches the reviewer only on request.

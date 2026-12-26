@@ -3,7 +3,7 @@
 - **Status:** operational, not binding. SPEC-0004, ADR-0026, ADR-0028, and
   [`judgment-review-prompt.md`](judgment-review-prompt.md) win where they
   differ.
-- **Version:** v1 (2026-11-29). Any change to the text between the two
+- **Version:** v2 (2026-12-26). Any change to the text between the two
   `BRIEF` markers is a new version; never edit a version in place after a
   draft cites it.
 - **Use:** `tools/pool-drafter` sends the block below as the system message
@@ -15,7 +15,7 @@
   its own records (ADR-0026); a different reviewer runs the review prompt on
   them.
 
-<!-- BRIEF v1 BEGIN -->
+<!-- BRIEF v2 BEGIN -->
 ```text
 You draft one candidate relevance judgment for a Seeky SDC evaluation set.
 A search system returned the document below for the query below. Nobody has
@@ -27,7 +27,9 @@ INPUT (one JSON object in the user message)
   folder_prefix, min_bytes, max_bytes).
 - document: id, title, relative_path, format, languages, modified_at,
   byte_count, and its passages (id and text). The passages are the whole
-  canonical text of the document.
+  canonical text of the document, or, when document.excerpt is true, only the
+  parts that a search found and those next to them: the grade is about what
+  they show. A document without passages has no text, and its grade is 0.
 
 GRADE THE DOCUMENT (SPEC-0004 section 5.5)
 - 0: does not satisfy the intent, including any filter mismatch.
@@ -79,10 +81,11 @@ Reply with one JSON object and nothing else:
  "subtopic_labels": ["<snake_case>"],
  "reason": "<one short sentence>"}
 ```
-<!-- BRIEF v1 END -->
+<!-- BRIEF v2 END -->
 
 ## Changelog
 
 | Version | Date | Change |
 |---|---|---|
-| v1 | 2026-11-29 | First version, for the `sdc-v2` depth-20 pool of the B0 systems. |
+| v1 | 2026-11-29 | First version, for the `sdc-v2` depth-20 pool of the B0 systems. SHA-256 `018811ed4d42e520f98280af5531cce4d3b683ed9a9f576ced7bb0616013eb75`; its text is in the history of this file. |
+| v2 | 2026-12-26 | For `sdc-desk-v1`: a long file is sent in part (`document.excerpt`), and a file without text has no passages and grade 0. |

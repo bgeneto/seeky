@@ -12,12 +12,14 @@
 
 ## Current state
 
-- **Next:** the questions of `sdc-desk-v1` (S1.6, S1.16): the command with which a model writes its three
-  kinds, then the draft of the set, then its check by a second model. The report (S1.9) can start:
-  `desk-check` and `blind` work.
-- **Work in progress:** S1.6 has its tools: `seeky-bench desk-questions`, `judgments draft`,
-  `review-questions`, `apply-review`, and `judgments trim`, in this order. Missing: `draft-questions`
-  (S1.16), and the questions. Nothing of S1.9 is pushed. `sdc-desk` is built with the commands of
+- **Next:** the questions of `sdc-desk-v1` (S1.6, S1.16): better words in the questions that a rule makes, then
+  the draft of the set, then its check by a second model. The report (S1.9) is being measured.
+- **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and
+  `pool_drafter draft-questions`, `judgments draft`, `review-questions`, `apply-review`, `judgments trim`,
+  `judgments freeze-split`; then `seeky-bench blind --lists`, `pool_drafter draft` and `review`,
+  `apply-review`, `judgments add-pool`, `judgments publish`. The questions are missing: a trial of the
+  whole draft has 89 or more of each kind in each split, and 59 of `other_languages`. Nothing of S1.9
+  is pushed. `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
@@ -895,3 +897,8 @@ for new indexing; a tie keeps what exists.
   corpus with the maker of `desk-check`, and those that no file answers: a value that no file has, or a
   subject that a model names and the command looks for in every file. `judgments draft` makes the set.
   Trial on `sdc-desk`: 3,114 questions, at least 59 of each of the 16 kinds in each split, 80 without an answer.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.16, first part: `pool_drafter draft-questions` lets a model write the
+  questions that no rule can make, about synthetic files only; the lists of `seeky-bench blind` are the runs of
+  a pool, a long file is sent in part, one copy is judged for its family, and `judgments add-pool` puts the
+  reviewed pool into the set. One test goes from the lists to the published set with replies made up for it.
+  When the reviewer of a pool rejects a verified question, the log no longer fails: a third one decides.

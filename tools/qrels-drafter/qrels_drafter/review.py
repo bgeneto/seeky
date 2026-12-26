@@ -12,6 +12,8 @@ is turned into provenance changes, touching only records that are still
   reviewer added, becomes the reviewer's own draft (it needs yet another
   reviewer). Changes to records that are not drafts are reported, not applied.
 - fix_query and needs_adjudication: nothing changes; the query is reported.
+- reject of a query that another reviewer verified: the two disagree, so it is
+  reported as needs_adjudication (ADR-0026).
 
 A question without an answer (SPEC-0004 R32) has a row in a file of its own and
 no judgments: accept verifies that row, reject rejects it.
@@ -35,16 +37,15 @@ _REVIEWER = re.compile(r"^(human:\S+|llm:[^@\s]+@\S+)$")
 
 
 def prompt_sha256(prompt_path: Path) -> str:
-    """SHA-256 of the text between the PROMPT v1 code fences (fences excluded)."""
+    """SHA-256 of the text between the code fences of the PROMPT block (fences excluded)."""
 
     text = prompt_path.read_text(encoding="utf-8")
-    try:
-        block = text.split("<!-- PROMPT v1 BEGIN -->", 1)[1].split("<!-- PROMPT v1 END -->", 1)[0]
-    except IndexError as error:
-        raise ValueError(f"{prompt_path} has no PROMPT v1 block") from error
-    lines = block.strip("\n").split("\n")
+    found = re.search(r"<!-- PROMPT (v\d+) BEGIN -->(.*?)<!-- PROMPT \1 END -->", text, re.DOTALL)
+    if found is None:
+        raise ValueError(f"{prompt_path} has no PROMPT block")
+    lines = found.group(2).strip("\n").split("\n")
     if len(lines) < 2 or not lines[0].startswith("```") or lines[-1] != "```":
-        raise ValueError(f"{prompt_path}: the PROMPT v1 block is not one fenced code block")
+        raise ValueError(f"{prompt_path}: the PROMPT block is not one fenced code block")
     return hashlib.sha256(("\n".join(lines[1:-1]) + "\n").encode("utf-8")).hexdigest()
 
 
@@ -148,6 +149,8 @@ def apply_review(
         query = query_by_id[query_id]
         doc_rows = docs_by_query.get(query_id, {})
         passage_rows = passages_by_query.get(query_id, {})
+        if verdict == "reject" and query["provenance"]["state"] in ("verified", "adjudicated"):
+            verdict = "needs_adjudication"
         if verdict in ("fix_query", "needs_adjudication"):
             summary[verdict].append(query_id)
             continue

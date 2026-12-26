@@ -18,6 +18,7 @@ import unittest
 from collections import Counter
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from support import (
     REPO_ROOT,
@@ -30,6 +31,8 @@ from support import (
     tree_digests,
 )
 
+from sdc_generator import add_pool as add_pool_module
+from sdc_generator.add_pool import POOLED_KINDS, add_pool
 from sdc_generator.errors import SdcError
 from sdc_generator.judgments import (
     KINDS,
@@ -42,7 +45,6 @@ from sdc_generator.judgments import (
 
 SEED = "sdc-desk-v1-split-v1"
 SPLITS = ("dev", "test")
-POOLED_KINDS = ("conceptual", "two_languages", "code")
 PANEL = ["app", "app-meaning", "app-text"]
 SPEC = REPO_ROOT / "docs" / "specs" / "SPEC-0004-sdc-corpus-and-judgments.md"
 NEGATIVES = "negative_queries.draft.jsonl"
@@ -892,6 +894,194 @@ class PublicationTests(DeskTestCase):
         self.assertEqual(after, before)
 
 
+POOL_FILES = ("pools.draft.jsonl", "qrels.draft.documents.jsonl", "qrels.draft.passages.jsonl")
+
+
+def _model_provenance(state: str = "verified") -> dict[str, Any]:
+    return {
+        "drafted_by": "llm:model-a@1",
+        "llm_prompt_sha256": "a" * 64,
+        "verified_by": ["llm:model-b@2026-12-26"] if state != "draft" else [],
+        "state": state,
+        "adjudicated_by": None,
+    }
+
+
+class AddPoolTests(DeskTestCase):
+    def frozen(self, name: str) -> tuple[_Draft, Path]:
+        draft = _Draft(self.corpus)
+        return draft, self.freeze(draft, name)
+
+    def pool_dir(self, draft: _Draft, name: str, change: Any = None) -> Path:
+        """What pool_drafter writes and a review verifies: for each pooled question, the
+        lists of three systems with the known target and one other file, and the
+        judgment of that other file."""
+
+        rows, documents, passages = [], [], []
+        judged = {row["query_id"]: row["document_id"] for row in draft.documents}
+        for query in sorted(draft.queries, key=lambda row: row["_id"]):
+            if query["kind"] not in POOLED_KINDS:
+                continue
+            other = self.corpus.targets("test" if query["split"] == "dev" else "dev")[0]
+            for document_id, rank in ((judged[query["_id"]], 1), (other, 2)):
+                rows.extend(
+                    {
+                        "query_id": query["_id"],
+                        "document_id": document_id,
+                        "passage_id": None,
+                        "origin": "run",
+                        "run_id": f"run-{system}",
+                        "system_id": system,
+                        "rank": rank,
+                        "corpus_hash": self.corpus.hash,
+                    }
+                    for system in PANEL
+                )
+            passage = self.corpus.passages[other]
+            common = {
+                "judgment_set_id": "another-id",
+                "query_id": query["_id"],
+                "document_id": other,
+                "grade": 2,
+            }
+            documents.append(
+                common
+                | {
+                    "document_text_sha256": self.corpus.documents[other]["metadata"]["text_sha256"],
+                    "evidence_passage_ids": [passage["_id"]],
+                    "subtopic_labels": [],
+                    "provenance": _model_provenance(),
+                }
+            )
+            passages.append(
+                common
+                | {
+                    "passage_id": passage["_id"],
+                    "passage_text_sha256": passage["text_sha256"],
+                    "evidence_spans": [],
+                    "provenance": _model_provenance(),
+                }
+            )
+        if change is not None:
+            change(rows, documents, passages)
+        root = self.tmp / name / "pool"
+        root.mkdir(parents=True)
+        for file_name, content in zip(POOL_FILES, (rows, documents, passages)):
+            _jsonl(root / file_name, content)
+        return root
+
+    def test_a_small_draft_with_its_pool_is_published(self) -> None:
+        # SPEC-0004-R24, R31.
+        draft, root = self.frozen("add")
+        before = _rows(root / "qrels.draft.documents.jsonl")
+        summary = add_pool(root, self.pool_dir(draft, "add"), self.corpus.root)
+
+        pooled = len(POOLED_KINDS) * 100
+        self.assertEqual(summary["document_judgments_added"], pooled)
+        self.assertEqual(summary["passage_judgments_added"], pooled)
+        # Three lists with two files, and the known target.
+        self.assertEqual(summary["pool_rows_added"], pooled * 7)
+        self.assertEqual(summary["pooled_questions_without_a_list"], 0)
+        after = _rows(root / "qrels.draft.documents.jsonl")
+        self.assertEqual({row["judgment_set_id"] for row in after}, {"sdc-desk-v1"})
+        self.assertTrue(all(row in after for row in before))
+        known = [row for row in _rows(root / "pools.draft.jsonl") if row["origin"] == "known_target"]
+        self.assertEqual(
+            sorted((row["query_id"], row["document_id"]) for row in known),
+            sorted(
+                (row["query_id"], row["document_id"])
+                for row in draft.documents
+                if draft_kind(draft, row["query_id"]) in POOLED_KINDS
+            ),
+        )
+        validate_judgment_set(root, self.corpus.root, allow_draft=True)
+        output = self.tmp / "add" / "published"
+        publish(root, output, self.corpus.root)
+        validate_judgment_set(output, self.corpus.root)
+
+    def test_a_judgment_of_the_draft_stays(self) -> None:
+        def contradict(rows: list, documents: list, passages: list) -> None:
+            known = rows[0]
+            other = dict(documents[0])
+            other.update(
+                document_id=known["document_id"],
+                document_text_sha256=self.corpus.documents[known["document_id"]]["metadata"]["text_sha256"],
+                grade=0,
+                evidence_passage_ids=[],
+            )
+            documents.insert(0, other)
+
+        draft, root = self.frozen("stays")
+        pool = self.pool_dir(draft, "stays", contradict)
+        known = _rows(pool / "pools.draft.jsonl")[0]
+        add_pool(root, pool, self.corpus.root)
+        [row] = [
+            row
+            for row in _rows(root / "qrels.draft.documents.jsonl")
+            if (row["query_id"], row["document_id"]) == (known["query_id"], known["document_id"])
+        ]
+        self.assertEqual(row["grade"], 3)
+
+    def test_a_pool_that_does_not_fit_is_refused_and_nothing_is_written(self) -> None:
+        # SPEC-0004-R24.
+        draft, root = self.frozen("refused")
+        unpooled = draft.query("name", "dev")["_id"]
+        unjudged = "no verified or adjudicated judgment"
+        cases = [
+            (unjudged, lambda r, d, p: d.pop(0)),
+            (unjudged, lambda r, d, p: d[0].update(provenance=_model_provenance("draft"))),
+            (unjudged, lambda r, d, p: d[0].update(provenance=_model_provenance("rejected"))),
+            ("of another corpus", lambda r, d, p: r[0].update(corpus_hash="0" * 64)),
+            ("does not have", lambda r, d, p: d[0].update(query_id="q-desk-unknown")),
+            ("kind without a pool", lambda r, d, p: r[0].update(query_id=unpooled)),
+            (
+                "comes from the draft",
+                lambda r, d, p: r[0].update(origin="known_target", run_id=None, system_id=None, rank=None),
+            ),
+            ("judges a target twice", lambda r, d, p: d.append(d[0])),
+            ("evidence passage", lambda r, d, p: p[0].update(provenance=_model_provenance("rejected"))),
+        ]
+        files = {path.name: path.read_bytes() for path in root.iterdir()}
+        for number, (words, change) in enumerate(cases):
+            with self.subTest(number=number, words=words):
+                pool = self.pool_dir(draft, f"case-{number}", change)
+                self.assert_refused(lambda: add_pool(root, pool, self.corpus.root), words)
+                self.assertEqual(files, {path.name: path.read_bytes() for path in root.iterdir()})
+
+    def test_only_a_split_frozen_draft_takes_a_pool(self) -> None:
+        draft = _Draft(self.corpus)
+        root = draft.write(self.tmp / "open")
+        pool = self.pool_dir(draft, "open")
+        self.assert_refused(lambda: add_pool(root, pool, self.corpus.root), "split_frozen")
+
+    def test_a_second_run_and_a_run_that_stopped_give_the_same_files(self) -> None:
+        draft, root = self.frozen("again")
+        pool = self.pool_dir(draft, "again")
+        _, clean = self.frozen("clean")
+        add_pool(clean, pool, self.corpus.root)
+        real = add_pool_module.write_bytes
+        calls = []
+
+        def stop_after_the_first(path: Path, data: bytes) -> None:
+            if calls:
+                raise KeyboardInterrupt
+            calls.append(path)
+            real(path, data)
+
+        with mock.patch.object(add_pool_module, "write_bytes", stop_after_the_first):
+            with self.assertRaises(KeyboardInterrupt):
+                add_pool(root, pool, self.corpus.root)
+        add_pool(root, pool, self.corpus.root)
+        self.assertEqual(tree_digests(root), tree_digests(clean))
+        summary = add_pool(root, pool, self.corpus.root)
+        self.assertEqual((summary["pool_rows_added"], summary["document_judgments_added"]), (0, 0))
+        self.assertEqual(tree_digests(root), tree_digests(clean))
+
+
+def draft_kind(draft: _Draft, query_id: str) -> str:
+    return next(row["kind"] for row in draft.queries if row["_id"] == query_id)
+
+
 class CommandTests(DeskTestCase):
     def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -919,6 +1109,9 @@ class CommandTests(DeskTestCase):
             "publish", "--draft", str(root), "--output", str(output), *corpus
         )
         self.assertEqual(published.returncode, 0, published.stderr)
+        added = self._run("add-pool", "--draft", str(root), "--pool", str(self.tmp / "none"), *corpus)
+        self.assertEqual(added.returncode, 1)
+        self.assertIn("required file is missing", json.loads(added.stderr)["message"])
 
 
 if __name__ == "__main__":
