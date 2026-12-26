@@ -1154,9 +1154,13 @@ fn process_batch(
                 // collection released go now instead of waiting for the next
                 // idle tick (SPEC-0007-R54). Bounded, so a large removal never
                 // blocks the writer thread.
-                if let Err(error) =
-                    incremental_vacuum(&state.conn, VACUUM_AFTER_DELETE_PAGES, inner)
-                {
+                if let Err(error) = {
+                    let pages = inner
+                        .hooks
+                        .vacuum_after_delete_pages
+                        .unwrap_or(VACUUM_AFTER_DELETE_PAGES);
+                    incremental_vacuum(&state.conn, pages, inner)
+                } {
                     tracing::debug!(
                         target: "seeky::store",
                         error = %error,
