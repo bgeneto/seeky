@@ -5518,6 +5518,29 @@ impl Engine {
         self.inner.store.commit_seq()
     }
 
+    /// Wait until the one-time backfills of an open have written their marks.
+    /// They commit from their own thread, so a test that counts commits must
+    /// not read the first number before this.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn wait_for_backfills_for_test(&self, timeout: Duration) -> bool {
+        let marked = || -> std::result::Result<bool, seeky_store::Error> {
+            // A snapshot shows only commits that the sequence already counts.
+            let snapshot = self.inner.store.read()?;
+            Ok(!snapshot.ocr_doc_context_backfill_needed()?
+                && !snapshot.encoding_backfill_needed()?
+                && !snapshot.short_document_backfill_needed()?)
+        };
+        let deadline = Instant::now() + timeout;
+        while !matches!(marked(), Ok(true)) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
     /// Wait until the watch worker processed every message sent before this
     /// call, and the recovery work due after it (SPEC-0007-R63 tests).
     ///

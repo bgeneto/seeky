@@ -673,6 +673,7 @@ mod tests {
             .index_control()
             .set_mode(GovernorMode::Paused)
             .expect("pause");
+        assert!(engine.wait_for_backfills_for_test(PATIENCE));
         let before = engine.store_commit_seq_for_test().0;
         engine.set_code_indexing(false).expect("switch off");
         assert!(engine.class_changes().wait(PATIENCE));

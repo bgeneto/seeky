@@ -11,7 +11,7 @@ use std::fs::FileTimes;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub type TestResult = Result<(), Box<dyn Error>>;
 
@@ -30,6 +30,24 @@ const QUERIES: &[&str] = &[
     "thirty days",
     "zzyzx quaternion",
 ];
+
+/// Rename a file or folder of the fixture. Windows refuses to rename a folder
+/// while any process has a file open below it, and a virus scanner opens new
+/// files for a moment.
+pub fn rename_on_disk(from: &Path, to: &Path) -> std::io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && Instant::now() < deadline =>
+            {
+                std::thread::yield_now();
+            }
+            result => return result,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum Mode {
