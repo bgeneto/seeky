@@ -255,6 +255,25 @@ fn a_build_waits_for_all_that_it_needs() -> TestResult {
     Ok(())
 }
 
+// SPEC-0007-R33: the pipeline hears of a refusal a moment later. When there is room
+// again by then, the refusal does not begin the wait anew.
+#[test]
+fn a_late_refusal_does_not_prolong_the_wait() -> TestResult {
+    let (harness, volume) = without_lanes("full-late")?;
+    let room = &harness.scheduler.inner.room;
+    let refused = |name| matches!(commit(&harness, name), Err(error) if error.is::<StoreError>());
+    volume.fill();
+    assert!(refused("a.txt"));
+    room.full();
+    assert!(refused("b.txt"));
+    volume.make_room();
+    assert_eq!(room.look(), Over::Nothing, "one refusal is on its way");
+    room.full();
+    assert_eq!(room.look(), Over::All);
+    harness.finish();
+    Ok(())
+}
+
 // SPEC-0007-R33: the log says once that something waits for room, however often the
 // disk refuses something meanwhile.
 #[test]

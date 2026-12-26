@@ -76,14 +76,15 @@ impl Room {
     /// The disk was full. Called for every refusal, also of what the user asked for.
     pub(super) fn full(&self) {
         let mut waits = self.waits();
-        // SPEC-0017-R8: logged when the wait begins.
-        if waits.all.is_none() {
+        // The first refusal decides: a later one can be told when there is room again.
+        waits.all.get_or_insert_with(|| {
+            // SPEC-0017-R8: logged when the wait begins.
             crate::diagnostics::storage_event(&StorageEvent::DiskFull);
-        }
-        let free = self.store.free_bytes().unwrap_or(u64::MAX);
-        waits.all = Some(FullDisk {
-            enough_bytes: free.saturating_add(FREED_BYTES),
-            at_latest_ms: self.clock.now_ms().saturating_add(LONGEST_WAIT_MS),
+            let free = self.store.free_bytes().unwrap_or(u64::MAX);
+            FullDisk {
+                enough_bytes: free.saturating_add(FREED_BYTES),
+                at_latest_ms: self.clock.now_ms().saturating_add(LONGEST_WAIT_MS),
+            }
         });
         for lane in [Lane::Fast, Lane::Semantic] {
             self.governor
@@ -121,7 +122,9 @@ impl Room {
     /// over.
     pub(super) fn look(&self) -> Over {
         let mut waits = self.waits();
-        if waits.all.is_none() && waits.build.is_none() {
+        let nothing_waits = waits.all.is_none() && waits.build.is_none();
+        // While writes are paused, a refusal is on its way to `full`.
+        if nothing_waits || self.store.writes_paused() {
             return Over::Nothing;
         }
         let free = self.store.free_bytes().unwrap_or(0);
