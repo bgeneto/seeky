@@ -259,7 +259,7 @@ are equal.
   from the stored passages, without recognizing again. The identity of an empty text is never
   a reason to join two files. When only the date of a scan changes, the identity stays: today
   that update writes the one of the empty text (`crates/seeky-store/src/writer.rs`, the branch
-  that keeps the recognized pages)
+  that keeps the recognized pages). A page that is recognized again keeps its place in the file
 - [ ] S2.3 The name search returns files, with or without passages (`UnitRef::File`; the table
   of names reads `files` only)
 - [ ] S2.4 A hit that is a file goes through the whole pipeline: order, copies, limits; no
@@ -1071,4 +1071,4 @@ for new indexing; a tie keeps what exists.
   synthetic, a model on this computer checks each pair, and a question that such a file satisfies leaves the set (D24). The
   command sends nothing to another computer, neither the files nor the key. Errors put back on purpose were found by the tests.
 - 2026-12-26 — llm:claude-opus-5-6 — S2.1, first part: ADR-0106 and the amendments of seven specs are
-  proposed; six new findings on hidden files (B16 to B21) and four new steps (D25). Next: their review.
+  proposed; seven new findings on hidden files (B16 to B22) and four new steps (D25). Next: their review.
