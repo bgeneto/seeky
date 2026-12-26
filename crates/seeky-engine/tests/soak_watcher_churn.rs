@@ -129,6 +129,7 @@ fn marker_hits(engine: &Engine, name: &str) -> usize {
             query: marker_token(name),
             limit: Some(8),
             utc_offset_minutes: None,
+            typing: false,
         })
         .map(|response| response.hits.len())
         .unwrap_or(usize::MAX)
@@ -144,6 +145,7 @@ fn search_names(engine: &Engine) -> Option<Vec<String>> {
             query: "churn".into(),
             limit: Some(256),
             utc_offset_minutes: None,
+            typing: false,
         })
         .ok()?;
     let mut names: Vec<String> = response
@@ -281,6 +283,7 @@ fn watcher_churn_soak_keeps_the_store_consistent() -> common::TestResult {
             query: "churn".into(),
             limit: Some(64),
             utc_offset_minutes: None,
+            typing: false,
         })?;
         assert!(
             !response.hits.is_empty(),
@@ -318,6 +321,7 @@ fn watcher_churn_soak_keeps_the_store_consistent() -> common::TestResult {
         query: "churn".into(),
         limit: Some(64),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(!response.hits.is_empty(), "the restart still serves");
     for hit in &response.hits {

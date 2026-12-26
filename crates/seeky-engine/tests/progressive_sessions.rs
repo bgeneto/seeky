@@ -61,6 +61,7 @@ fn request(query: &str, limit: Option<usize>) -> SearchRequest {
         query: query.to_string(),
         limit,
         utc_offset_minutes: None,
+        typing: false,
     }
 }
 
@@ -1241,6 +1242,7 @@ fn session_metadata_contains_no_query_or_path() -> TestResult {
             query: "query-sentinel-needle".into(),
             limit: None,
             utc_offset_minutes: None,
+            typing: false,
         },
         &SearchSessionOptions {
             search: seeky_engine::SearchOptions {

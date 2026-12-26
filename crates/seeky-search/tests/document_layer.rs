@@ -399,6 +399,7 @@ fn run(corpus: &Corpus, query: &str, config: &RankingConfig) -> RankingOutcome {
     search_with_ranking_in(
         &SearchParameters {
             query,
+            typing: false,
             query_vector: Some(&query_vector),
             limit: 50,
             filter: None,

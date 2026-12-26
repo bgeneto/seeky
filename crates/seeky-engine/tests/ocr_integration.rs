@@ -1573,6 +1573,7 @@ fn two_scans_with_different_text_are_two_results() -> TestResult {
             query: "fatura".to_string(),
             limit: Some(10),
             utc_offset_minutes: None,
+            typing: false,
         })?
         .hits
         .into_iter()

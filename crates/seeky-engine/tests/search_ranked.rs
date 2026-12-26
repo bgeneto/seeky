@@ -48,6 +48,7 @@ fn eval_request(query: &str, limit: usize) -> SearchRequest {
         query: query.to_string(),
         limit: Some(limit),
         utc_offset_minutes: None,
+        typing: false,
     }
 }
 

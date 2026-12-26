@@ -80,6 +80,7 @@ fn eval_request(query: &str, limit: usize) -> SearchRequest {
         query: query.to_string(),
         limit: Some(limit),
         utc_offset_minutes: None,
+        typing: false,
     }
 }
 
@@ -219,6 +220,7 @@ fn in_takes_the_name_of_a_folder_in_every_emission() -> TestResult {
             query: query.to_string(),
             limit: Some(10),
             utc_offset_minutes: None,
+            typing: false,
         };
         let options = SearchOptions {
             filters: filters.cloned(),
@@ -464,6 +466,7 @@ fn progressive_session_supplies_the_query_environment() -> TestResult {
         query: "needle yesterday".to_string(),
         limit: Some(10),
         utc_offset_minutes: None,
+        typing: false,
     };
     let session = engine.start_search(&request, &SearchSessionOptions::default())?;
     let (updates, _outcome) = drain(&session);
@@ -543,6 +546,7 @@ fn the_offset_of_the_request_reaches_the_analyzer_on_every_entry_point() -> Test
             query: "needle today".to_string(),
             limit: Some(10),
             utc_offset_minutes,
+            typing: false,
         };
         let blocking = engine.search(&request)?;
         assert_eq!(
@@ -582,6 +586,7 @@ fn an_offset_beyond_a_day_is_invalid() -> TestResult {
         query: "needle".to_string(),
         limit: Some(10),
         utc_offset_minutes: Some(utc_offset_minutes),
+        typing: false,
     };
 
     for offset in [1_441, -1_441, i32::MAX, i32::MIN] {
@@ -622,4 +627,90 @@ fn drain(session: &SearchSession) -> (Vec<SearchUpdate>, ()) {
             SearchPoll::Finished(_) => return (updates, ()),
         }
     }
+}
+
+/// A corpus in which one file answers the two queries of the tests below.
+fn rent_corpus(test_dir: &TestDir) -> Result<Engine, Box<dyn Error>> {
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write(
+        &corpus,
+        "lease.txt",
+        "O contrato de aluguel deste ano.",
+        TODAY_SECS,
+    )?;
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(test_dir, &clock)?;
+    engine.index_path(&corpus)?;
+    Ok(engine)
+}
+
+fn session_updates(
+    engine: &Engine,
+    query: &str,
+    typing: bool,
+) -> Result<Vec<SearchUpdate>, Box<dyn Error>> {
+    let request = SearchRequest {
+        typing,
+        ..eval_request(query, 10)
+    };
+    let session = engine.start_search(&request, &SearchSessionOptions::default())?;
+    Ok(drain(&session).0)
+}
+
+/// SPEC-0002-R76: every update says which words to mark, as folded text.
+#[test]
+fn an_update_carries_the_words_to_mark() -> TestResult {
+    let test_dir = TestDir::new("query-env-marks")?;
+    let engine = rent_corpus(&test_dir)?;
+
+    let updates = session_updates(&engine, "Contratos do aluguel", false)?;
+    assert!(updates.iter().any(|u| !u.response.hits.is_empty()));
+    for update in &updates {
+        let texts: Vec<&str> = update.marks.iter().map(|m| m.text.as_str()).collect();
+        // The forms of each word, in the order of the query; `do` is a
+        // function word and none of them.
+        assert_eq!(&texts[..2], ["contratos", "contrato"], "{texts:?}");
+        assert_eq!(texts[2], "aluguel", "{texts:?}");
+        assert!(!texts.contains(&"do"), "{texts:?}");
+    }
+
+    let updates = session_updates(&engine, "??? !!!", false)?;
+    assert!(!updates.is_empty());
+    assert!(updates.iter().all(|update| update.marks.is_empty()));
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R75. A session shows it in its marks: the last word is the start
+/// of a word only while it is typed. The blocking calls return no marks and
+/// their full text does not read the flag yet.
+#[test]
+fn typing_reaches_the_analyzer_on_every_entry_point() -> TestResult {
+    let test_dir = TestDir::new("query-env-typing")?;
+    let engine = rent_corpus(&test_dir)?;
+
+    for typing in [false, true] {
+        let updates = session_updates(&engine, "contrato aluguel", typing)?;
+        assert!(!updates.is_empty());
+        for update in updates {
+            let starts: Vec<&str> = update
+                .marks
+                .iter()
+                .filter(|mark| mark.start)
+                .map(|mark| mark.text.as_str())
+                .collect();
+            let expected: &[&str] = if typing { &["aluguel"] } else { &[] };
+            assert_eq!(starts, expected, "typing {typing}");
+        }
+        let request = SearchRequest {
+            typing,
+            ..eval_request("contrato alug", 10)
+        };
+        assert_eq!(engine.search(&request)?.hits.len(), 1);
+        let ranked = engine.search_ranked(&request, &eval_options())?;
+        assert_eq!(ranked.outcome.response.hits.len(), 1);
+    }
+    engine.shutdown()?;
+    Ok(())
 }

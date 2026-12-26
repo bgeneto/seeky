@@ -370,6 +370,7 @@ fn search_req(query: &str) -> SearchRequest {
         query: query.to_string(),
         limit: Some(10),
         utc_offset_minutes: None,
+        typing: false,
     }
 }
 

@@ -251,6 +251,7 @@ impl Indexes {
     fn params<'a>(&'a self, query: &'a str, vector: Option<&'a [f32]>) -> SearchParameters<'a> {
         SearchParameters {
             query,
+            typing: false,
             query_vector: vector,
             limit: 10,
             filter: None,

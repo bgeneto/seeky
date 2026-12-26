@@ -5,7 +5,7 @@
 // (SPEC-0014 §4.14).
 //
 // The search surface is exactly the WP-4.3/v2 session contract (R18):
-//   start_search(query, limit, filters, utc_offset_minutes, channel)
+//   start_search(query, limit, filters, utc_offset_minutes, typing, channel)
 //     -> SessionId (on admission)
 //   cancel_search(session_id) -> "cancelled" | "already_finished"
 //   get_capabilities() -> ProvisionCapabilities
@@ -50,6 +50,7 @@ import type {
   StartSearchRequest,
   TextContextWindow,
   ThirdPartyNotices,
+  Mark,
 } from "./types.ts";
 import { capabilitiesOf, packsOf, sessionFailureCause } from "./types.ts";
 import type {
@@ -447,7 +448,7 @@ export interface DesktopApi
   getPreviewPageHighlights?(
     id: string,
     page: number,
-    terms: string[],
+    marks: Mark[],
   ): Promise<PreviewPageHighlights | null>;
   getPreviewMarkdown?(
     id: string,
@@ -455,7 +456,7 @@ export interface DesktopApi
   ): Promise<PreviewSource | null>;
   getPreviewHtml?(
     id: string,
-    terms: string[],
+    marks: Mark[],
     maxBytes?: number,
   ): Promise<PreviewHtml | null>;
   /**
@@ -655,10 +656,10 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       if (reply instanceof ArrayBuffer) return new Uint8Array(reply);
       return new Uint8Array(0);
     },
-    async getPreviewPageHighlights(id, page, terms) {
+    async getPreviewPageHighlights(id, page, marks) {
       const reply = await transport.invoke<PreviewPageHighlights | null>(
         COMMANDS.getPreviewPageHighlights,
-        { id, page, terms },
+        { id, page, marks },
       );
       return reply ?? null;
     },
@@ -669,10 +670,10 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       );
       return reply ?? null;
     },
-    async getPreviewHtml(id, terms, maxBytes) {
+    async getPreviewHtml(id, marks, maxBytes) {
       const reply = await transport.invoke<PreviewHtml | null>(
         COMMANDS.getPreviewHtml,
-        { id, terms, maxBytes: maxBytes ?? null },
+        { id, marks, maxBytes: maxBytes ?? null },
       );
       return reply ?? null;
     },
@@ -760,6 +761,7 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
         // Taken here, so every search sends the offset of its own moment.
         utcOffsetMinutes: utcOffsetMinutes(new Date()),
         ...(request.stopAfter != null ? { stopAfter: request.stopAfter } : {}),
+        ...(request.typing === true ? { typing: true } : {}),
         channel,
       });
       const id = normaliseSessionId(result);

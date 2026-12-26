@@ -27,16 +27,17 @@ use crate::retrieve::{self, FirstStage, IndexState, RetrievalRequest};
 use seeky_core::{
     BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DedupeHydration, DedupeReport,
     DepthReport, DocId, DocumentMetadata, Emission, FileSet, FilterApplication, FilterKind,
-    FilterMode, FilterReport, FilterSupport, Hydration, MaxStage, Modality, PassageId,
+    FilterMode, FilterReport, FilterSupport, Hydration, Mark, MaxStage, Modality, PassageId,
     QueryAnalysis, QueryEmbeddingTiming, RankingCandidateDepths, RankingConfig, RankingEvent,
     RankingStage, ResolvedFilter, RetrieverKind, RetrieverRank, SearchHit, SearchStage, StageEvent,
-    StageSwitch, StoreError, UnitFilter, UnitRef, document_matches,
+    StageSwitch, StoreError, UnitFilter, UnitRef, WordStart, document_matches,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use crate::document::copies::{CopySets, by_place};
+use crate::marks::marks_of;
 use crate::query::QueryEnvironment;
 
 /// One search pipeline invocation.
@@ -44,6 +45,8 @@ use crate::query::QueryEnvironment;
 pub struct SearchParameters<'a> {
     /// Query text.
     pub query: &'a str,
+    /// The person may still be typing the last word (SPEC-0002-R75).
+    pub typing: bool,
     /// Query embedding when the semantic channel runs.
     pub query_vector: Option<&'a [f32]>,
     /// Effective result depth; the caller has already applied the mode clamp
@@ -267,7 +270,8 @@ fn run_layered(
     // Analyze (§5.1: Instant). The budget the class allows shortens the pass.
     retrieve::poll(cancel)?;
     let started = Instant::now();
-    let analysis = query::analyze(params.query, &ranking.query, environment);
+    let analysis = query::analyze_typing(params.query, &ranking.query, environment, params.typing);
+    let marks = marks_for(&analysis);
     let mut budget = analysis.stage_budget;
     if let Some(options) = progress.as_ref() {
         budget = crate::progressive::effective_budget(budget, options.stop_after);
@@ -453,6 +457,7 @@ fn run_layered(
                 is_final,
                 hits: instant.hits.clone(),
                 snippets: instant.snippets,
+                marks: marks.clone(),
                 depth: instant.depth,
                 filter: instant.filter.clone(),
                 events: Vec::new(),
@@ -1013,6 +1018,7 @@ fn run_layered(
                 is_final,
                 hits: built.hits.clone(),
                 snippets: built.snippets,
+                marks: marks.clone(),
                 depth,
                 filter: filter_report.clone(),
                 events: Vec::new(),
@@ -1279,6 +1285,7 @@ fn run_layered(
                     is_final: true,
                     hits: refined.hits.clone(),
                     snippets: refined.snippets,
+                    marks,
                     depth,
                     filter: refined_filter.clone(),
                     events: Vec::new(),
@@ -1309,6 +1316,7 @@ fn run_layered(
                 is_final: false,
                 hits: refined.hits.clone(),
                 snippets: refined.snippets.clone(),
+                marks,
                 depth,
                 filter: refined_filter,
                 events: Vec::new(),
@@ -1981,6 +1989,7 @@ fn run_reranked_stage(
                 is_final: true,
                 hits: hits.clone(),
                 snippets: built_snippets,
+                marks: marks_for(&analysis),
                 depth,
                 filter: filter_report.clone(),
                 events: Vec::new(),
@@ -2022,6 +2031,18 @@ fn switch_for(enabled: bool) -> StageSwitch {
     } else {
         StageSwitch::DisabledByConfig
     }
+}
+
+/// The words to mark for the concepts of one query (SPEC-0002-R76).
+fn marks_for(analysis: &QueryAnalysis) -> Vec<Mark> {
+    // Which words the full text searched by their start. It does not say yet,
+    // so this is the word that is being typed.
+    let by_start: Vec<bool> = analysis
+        .concepts
+        .iter()
+        .map(|concept| concept.start == WordStart::Typing)
+        .collect();
+    marks_of(&analysis.concepts, &by_start)
 }
 
 /// Hand one emission to the observer after attaching its own events and
@@ -3381,6 +3402,7 @@ mod tests {
         let ranking = RankingConfig::default();
         let params = SearchParameters {
             query: "alpha",
+            typing: false,
             query_vector: None,
             limit: 10,
             filter: None,
@@ -3477,6 +3499,7 @@ mod tests {
         let ranking = RankingConfig::default();
         let params = SearchParameters {
             query: "alpha",
+            typing: false,
             query_vector: None,
             limit: 10,
             filter: None,

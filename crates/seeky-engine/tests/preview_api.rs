@@ -16,7 +16,7 @@ use seeky_engine::indexing::{
     DocumentRasterizers, NoMemoryPressure, OcrLane, OcrPassHooks, OcrRunConfig, SystemClock,
 };
 use seeky_engine::{
-    Engine, EngineConfig, EngineEvents, IndexHealth, IndexProgress, PreviewInfo, PreviewKind,
+    Engine, EngineConfig, EngineEvents, IndexHealth, IndexProgress, Mark, PreviewInfo, PreviewKind,
     PreviewOffice, SearchRequest,
 };
 use std::path::PathBuf;
@@ -227,12 +227,20 @@ fn wait_for_idle(engine: &Engine) {
     }
 }
 
+fn mark(text: &str) -> Mark {
+    Mark {
+        text: text.into(),
+        start: false,
+    }
+}
+
 fn search_query(engine: &Engine, query: &str) -> Vec<seeky_core::SearchHit> {
     engine
         .search(&SearchRequest {
             query: query.to_string(),
             limit: Some(10),
             utc_offset_minutes: None,
+            typing: false,
         })
         .expect("search")
         .hits
@@ -471,7 +479,7 @@ fn preview_page_does_not_log_terms_text_or_paths() {
         .doc_id;
     let _ = engine.preview_info(img_id);
     let _ = engine.preview_page(img_id, 1, 800);
-    let _ = engine.preview_page_highlights(img_id, 1, &["CONFIDENTIAL_QUERY_TERM_888".to_string()]);
+    let _ = engine.preview_page_highlights(img_id, 1, &[mark("CONFIDENTIAL_QUERY_TERM_888")]);
 
     let txt_hits = search_query(&engine, "ULTRA_SECRET_BODY_CONTENT_999");
     let txt_hit = txt_hits
@@ -486,11 +494,8 @@ fn preview_page_does_not_log_terms_text_or_paths() {
         None,
     );
     let _ = engine.preview_page(&txt_hit.doc_id, 1, 800);
-    let _ = engine.preview_page_highlights(
-        &txt_hit.doc_id,
-        1,
-        &["CONFIDENTIAL_QUERY_TERM_888".to_string()],
-    );
+    let _ =
+        engine.preview_page_highlights(&txt_hit.doc_id, 1, &[mark("CONFIDENTIAL_QUERY_TERM_888")]);
 
     let logged = capture.0.lock().expect("logs").join("\n");
     for forbidden in [
@@ -505,6 +510,49 @@ fn preview_page_does_not_log_terms_text_or_paths() {
             "preview logs must not contain {forbidden:?}; got:\n{logged}"
         );
     }
+
+    drop(_guard);
+    engine.shutdown().expect("shutdown");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// SPEC-0002-R76, SPEC-0017: a mark is text of the query.
+#[test]
+fn marks_are_never_logged() {
+    let root = temp_dir("marks_privacy");
+    let (engine, docs_dir) = open_lexical_test_engine(&root);
+    std::fs::write(
+        docs_dir.join("report.html"),
+        "<p>SecretMarkWord111 and more.</p>",
+    )
+    .expect("write html");
+    engine.index_path(&docs_dir).expect("index docs");
+    wait_for_idle(&engine);
+
+    let capture = LogCapture::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _all = common::keep_log_statements_on();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let hits = search_query(&engine, "SecretMarkWord111");
+    let doc_id = &hits.first().expect("html hit").doc_id;
+    let marks = [mark("secretmarkword111")];
+    let preview = engine
+        .preview_html(doc_id, &marks, None)
+        .expect("preview_html")
+        .expect("html preview");
+    assert_eq!(preview.match_count, 1);
+    engine
+        .preview_page_highlights(doc_id, 1, &marks)
+        .expect("highlights");
+
+    let logged = capture.0.lock().expect("logs").join("\n");
+    // The preview was logged, and the word is in none of its lines.
+    assert!(logged.contains("mark_count=1"), "{logged}");
+    assert!(
+        !logged.to_lowercase().contains("secretmarkword111"),
+        "{logged}"
+    );
 
     drop(_guard);
     engine.shutdown().expect("shutdown");
@@ -639,7 +687,7 @@ fn preview_markdown_and_html_never_log_paths_terms_or_content() {
     // Non-matching kind returns None cleanly.
     assert!(
         engine
-            .preview_html(md_id, &["CONFIDENTIAL_TERM_333".to_string()], None)
+            .preview_html(md_id, &[mark("CONFIDENTIAL_TERM_333")], None)
             .expect("html on md")
             .is_none()
     );
@@ -653,7 +701,7 @@ fn preview_markdown_and_html_never_log_paths_terms_or_content() {
     let html_preview = engine
         .preview_html(
             html_id,
-            &["CONFIDENTIAL_TERM_333".to_string(), "orcamento".to_string()],
+            &[mark("CONFIDENTIAL_TERM_333"), mark("orcamento")],
             None,
         )
         .expect("preview_html")

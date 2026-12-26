@@ -166,6 +166,7 @@ fn finds(engine: &seeky_engine::Engine, word: &str, name: &str) -> bool {
             query: word.to_string(),
             limit: Some(10),
             utc_offset_minutes: None,
+            typing: false,
         })
         .is_ok_and(|response| response.hits.iter().any(|hit| hit.path.ends_with(name)))
 }

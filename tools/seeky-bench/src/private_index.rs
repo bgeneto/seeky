@@ -241,6 +241,7 @@ pub(crate) fn search(adapter: &EngineAdapter, query: &str) -> Result<SearchOutco
         query: query.to_string(),
         limit: Some(SEARCH_LIMIT),
         utc_offset_minutes: None,
+        typing: false,
     };
     adapter
         .final_list(&request, SearchOptions::default())

@@ -412,6 +412,7 @@ fn run(
     search_with_ranking(
         &SearchParameters {
             query,
+            typing: false,
             query_vector,
             limit,
             filter,
@@ -460,6 +461,7 @@ fn run_ranking(
     search_with_ranking(
         &SearchParameters {
             query,
+            typing: false,
             query_vector,
             limit,
             filter: None,
@@ -502,6 +504,7 @@ fn run_ranking_filtered(
     search_with_ranking(
         &SearchParameters {
             query,
+            typing: false,
             query_vector: None,
             limit,
             filter: Some(filter),
@@ -537,6 +540,7 @@ fn run_ranking_in(
     search_with_ranking_in(
         &SearchParameters {
             query,
+            typing: false,
             query_vector,
             limit,
             filter: None,
@@ -913,6 +917,7 @@ fn missing_indexes_leave_the_other_channels_serving() {
     let result = search_with_ranking(
         &SearchParameters {
             query: "a",
+            typing: false,
             query_vector: None,
             limit: 10,
             filter: None,
@@ -2254,6 +2259,7 @@ fn run_ranking_reranked(
     search_with_ranking_reranked(
         &SearchParameters {
             query,
+            typing: false,
             query_vector,
             limit,
             filter: None,
@@ -3246,6 +3252,7 @@ fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
     };
     let params = SearchParameters {
         query: "build log",
+        typing: false,
         query_vector: None,
         limit: 4,
         filter: None,
@@ -3418,6 +3425,7 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
     let vector = FakeVector { store: &store };
     let params = SearchParameters {
         query: "chunk text",
+        typing: false,
         query_vector: None,
         limit: 5,
         filter: None,
@@ -3629,6 +3637,7 @@ fn reranked_emission_reuses_refined_snippets_for_unchanged_hits() {
     };
     let params = SearchParameters {
         query: "chunk",
+        typing: false,
         query_vector: None,
         limit: 4,
         filter: None,
@@ -3724,6 +3733,7 @@ fn reranked_emission_reports_its_own_stages_in_telemetry() {
     };
     let params = SearchParameters {
         query: "chunk",
+        typing: false,
         query_vector: None,
         limit: 4,
         filter: None,
@@ -3832,6 +3842,7 @@ fn reranker_receives_doc_context_without_leaking_into_snippets() {
     let filename = FakeFilename { store: &store };
     let params = SearchParameters {
         query: "luznorte march 2026",
+        typing: false,
         query_vector: Some(&[1.0, 0.0, 0.0, 0.0]),
         limit: 5,
         filter: None,
@@ -4631,5 +4642,83 @@ fn a_file_without_text_keeps_its_place_among_reranked_documents() {
                 .map(|hit| hit.doc_id.as_str())
                 .collect::<Vec<_>>()
         );
+    }
+}
+
+#[test]
+fn typing_reaches_the_analysis_of_every_pass() {
+    // SPEC-0002-R75: the blocking pass of the engine's calls, and every
+    // emission of a session, read the query as typed.
+    let store = small_store();
+    let config = RankingConfig {
+        rerank: RerankConfig {
+            enabled: true,
+            ..RerankConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let reranker = OrdinalReranker::new();
+    let wiring = RerankWiring {
+        reranker: Some(&reranker),
+        cache: None,
+        per_pair_ms: None,
+        clock: None,
+        cost_sink: None,
+    };
+    let lexical = FakeLexical { store: &store };
+    let filename = FakeFilename { store: &store };
+    for typing in [false, true] {
+        let params = SearchParameters {
+            query: "chunk text",
+            typing,
+            query_vector: None,
+            limit: 4,
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: IndexState::Ready(&lexical),
+                filename: IndexState::Ready(&filename),
+                vector: IndexState::Off,
+            },
+            hydration: &store,
+            dedupe_hydration: Some(&store),
+            telemetry: false,
+        };
+
+        let outcome = seeky_search::search_with_ranking_reranked(&params, &config, None, &wiring)
+            .expect("blocking pass");
+        let last = outcome.analysis.concepts.last().expect("a word");
+        assert_eq!(last.start == seeky_core::WordStart::Typing, typing);
+
+        let mut collector = EmissionCollector::default();
+        let mut dense = seeky_search::NoDenseQuery;
+        let mut options = seeky_search::ProgressiveOptions {
+            observer: &mut collector,
+            dense: &mut dense,
+            stop_after: None,
+            started: std::time::Instant::now(),
+            handoff: None,
+        };
+        search_with_ranking_progressive_in(
+            &params,
+            &config,
+            None,
+            &QueryEnvironment::default(),
+            &wiring,
+            &seeky_search::SnippetWiring::none(),
+            &mut options,
+        )
+        .expect("progressive pass");
+        collector.emission(Emission::Reranked);
+        for payload in &collector.emissions {
+            let marks: Vec<(&str, bool)> = payload
+                .marks
+                .iter()
+                .map(|mark| (mark.text.as_str(), mark.start))
+                .collect();
+            assert_eq!(marks.first(), Some(&("chunk", false)), "{marks:?}");
+            assert!(marks.contains(&("text", typing)), "{marks:?}");
+        }
     }
 }

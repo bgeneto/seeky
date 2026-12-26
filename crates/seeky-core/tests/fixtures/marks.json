@@ -1,0 +1,164 @@
+[
+  {
+    "name": "singular and plural are two marks",
+    "marks": [{ "text": "contrato", "start": false }, { "text": "contratos", "start": false }],
+    "text": "O contrato e os contratos, não o contratante.",
+    "marked": ["contrato", "contratos"]
+  },
+  {
+    "name": "composed accents",
+    "marks": [{ "text": "reuniao", "start": false }],
+    "text": "A Reunião de ontem.",
+    "marked": ["Reunião"]
+  },
+  {
+    "name": "decomposed accents",
+    "marks": [{ "text": "reuniao", "start": false }],
+    "text": "A Reunia\u0303o de ontem.",
+    "marked": ["Reunia\u0303o"]
+  },
+  {
+    "name": "upper case",
+    "marks": [{ "text": "contrato", "start": false }],
+    "text": "CONTRATO SOCIAL",
+    "marked": ["CONTRATO"]
+  },
+  {
+    "name": "a part of a word is no match",
+    "marks": [{ "text": "ata", "start": false }],
+    "text": "data, atacado, cata, ata2",
+    "marked": []
+  },
+  {
+    "name": "a start marks the whole word",
+    "marks": [{ "text": "foto", "start": true }],
+    "text": "Fotografias, telefoto e uma foto.",
+    "marked": ["Fotografias", "foto"]
+  },
+  {
+    "name": "a start is about the last word only",
+    "marks": [{ "text": "nota fis", "start": true }],
+    "text": "nota fiscal, notas fiscal",
+    "marked": ["nota fiscal"]
+  },
+  {
+    "name": "two words in a row over a hyphen",
+    "marks": [{ "text": "nota fiscal", "start": false }],
+    "text": "A Nota-Fiscal saiu.",
+    "marked": ["Nota-Fiscal"]
+  },
+  {
+    "name": "two words in a row over a line break",
+    "marks": [{ "text": "nota fiscal", "start": false }],
+    "text": "uma nota\r\nfiscal",
+    "marked": ["nota\r\nfiscal"]
+  },
+  {
+    "name": "words with another word between them are not in a row",
+    "marks": [{ "text": "nota fiscal", "start": false }],
+    "text": "nota de fiscal",
+    "marked": []
+  },
+  {
+    "name": "each side of a tag border is matched by itself",
+    "marks": [{ "text": "nota", "start": false }, { "text": "fiscal", "start": false }, { "text": "nota fiscal", "start": false }],
+    "parts": ["nota ", "fiscal"],
+    "marked": ["nota", "fiscal"]
+  },
+  {
+    "name": "two words in a row do not reach over a tag border",
+    "marks": [{ "text": "nota fiscal", "start": false }],
+    "parts": ["nota ", "fiscal"],
+    "marked": []
+  },
+  {
+    "name": "an e-mail address",
+    "marks": [{ "text": "ana exemplo com", "start": false }],
+    "text": "Escreva para Ana@exemplo.com hoje.",
+    "marked": ["Ana@exemplo.com"]
+  },
+  {
+    "name": "a sign is not a part of a word",
+    "marks": [{ "text": "c", "start": false }],
+    "text": "Sei C# e C++, não CSS.",
+    "marked": ["C", "C"]
+  },
+  {
+    "name": "Chinese inside a run",
+    "marks": [{ "text": "索引", "start": false }],
+    "text": "建立索引的方法",
+    "marked": ["索引"]
+  },
+  {
+    "name": "characters of a mark do not match over a space",
+    "marks": [{ "text": "合同", "start": false }],
+    "text": "合 同的合同",
+    "marked": ["合同"]
+  },
+  {
+    "name": "Latin inside Chinese",
+    "marks": [{ "text": "github", "start": false }],
+    "text": "用GitHub管理",
+    "marked": ["GitHub"]
+  },
+  {
+    "name": "Thai inside a run",
+    "marks": [{ "text": "ภาษา", "start": false }],
+    "text": "เรียนภาษาไทย",
+    "marked": ["ภาษา"]
+  },
+  {
+    "name": "Thai with a tone mark between two marks",
+    "marks": [{ "text": "ไม", "start": false }, { "text": "ดี", "start": false }],
+    "text": "ไม่ดี",
+    "marked": ["ไม", "ดี"]
+  },
+  {
+    "name": "overlapping marks are one mark",
+    "marks": [{ "text": "nota fiscal", "start": false }, { "text": "fiscal eletronica", "start": false }, { "text": "fiscal", "start": false }],
+    "text": "A nota fiscal eletrônica.",
+    "marked": ["nota fiscal eletrônica"]
+  },
+  {
+    "name": "an ordinal",
+    "marks": [{ "text": "1º", "start": false }],
+    "text": "1º andar e 11º andar",
+    "marked": ["1º"]
+  },
+  {
+    "name": "letters and digits in a row are one word",
+    "marks": [{ "text": "123", "start": false }],
+    "text": "NotaFiscal123 e 123",
+    "marked": ["123"]
+  },
+  {
+    "name": "a character that folds to two",
+    "marks": [{ "text": "strasse", "start": false }, { "text": "coeur", "start": false }],
+    "text": "Die Straße, le cœur.",
+    "marked": ["Straße", "cœur"]
+  },
+  {
+    "name": "a part of a character that folds to two is no match",
+    "marks": [{ "text": "stras", "start": false }],
+    "text": "Straße",
+    "marked": []
+  },
+  {
+    "name": "an empty text",
+    "marks": [{ "text": "contrato", "start": false }],
+    "text": "",
+    "marked": []
+  },
+  {
+    "name": "an empty list",
+    "marks": [],
+    "text": "O contrato.",
+    "marked": []
+  },
+  {
+    "name": "an empty mark",
+    "marks": [{ "text": "", "start": true }, { "text": "  ", "start": false }],
+    "text": "O contrato.",
+    "marked": []
+  }
+]

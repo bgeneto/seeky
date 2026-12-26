@@ -480,6 +480,7 @@ fn run_queries(side: &SearchSide, active: Option<&AtomicBool>) -> Result<Vec<f64
             query: query.to_string(),
             limit: None,
             utc_offset_minutes: None,
+            typing: false,
         };
         let start = Instant::now();
         side.adapter

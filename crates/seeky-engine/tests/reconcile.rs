@@ -104,6 +104,7 @@ fn reconcile_enqueues_only_differences() -> common::TestResult {
         query: "updatedneedle".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         updated
@@ -116,6 +117,7 @@ fn reconcile_enqueues_only_differences() -> common::TestResult {
         query: "freshneedle".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         fresh
@@ -128,6 +130,7 @@ fn reconcile_enqueues_only_differences() -> common::TestResult {
         query: "document-01".into(),
         limit: Some(10),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         removed
@@ -237,6 +240,7 @@ fn rename_detected_by_file_identity_keeps_file_id() -> common::TestResult {
         query: "renewal".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     let doc_id = before
         .hits
@@ -263,6 +267,7 @@ fn rename_detected_by_file_identity_keeps_file_id() -> common::TestResult {
         query: "renewal".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     let renamed = after
         .hits
@@ -416,6 +421,7 @@ fn rename_without_identity_reuses_cached_vectors() -> common::TestResult {
         query: "renewal".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         hit.hits
@@ -622,6 +628,7 @@ fn search_answers_while_reconcile_walks() -> common::TestResult {
             query: "isolation".into(),
             limit: Some(5),
             utc_offset_minutes: None,
+            typing: false,
         })?;
         assert!(
             started.elapsed() < Duration::from_secs(2),

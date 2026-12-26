@@ -247,6 +247,7 @@ fn every_document_format_indexes_and_is_findable() -> common::TestResult {
             query: fixture.marker.to_string(),
             limit: Some(10),
             utc_offset_minutes: None,
+            typing: false,
         })?;
         if !response
             .hits
@@ -417,6 +418,7 @@ fn image_only_pdf_keeps_its_filename_entry_with_a_typed_reason() -> common::Test
             query: "quokka".into(),
             limit: None,
             utc_offset_minutes: None,
+            typing: false,
         })?
         .hits
         .into_iter()
@@ -515,6 +517,7 @@ fn a_hit_for_a_file_names_why_it_has_no_text() -> common::TestResult {
             query: "quokka".into(),
             limit: None,
             utc_offset_minutes: None,
+            typing: false,
         })?
         .hits;
     engine.shutdown()?;
@@ -621,6 +624,7 @@ fn one_line_office_documents_are_findable_by_their_words() -> common::TestResult
             query: word.to_string(),
             limit: Some(10),
             utc_offset_minutes: None,
+            typing: false,
         })?;
         if !response.hits.iter().any(|hit| hit.path.ends_with(name)) {
             missing.push(name);
@@ -824,6 +828,7 @@ fn code_files_are_not_indexed_when_the_setting_is_off() -> common::TestResult {
         query: "coderustmarmot".into(),
         limit: Some(10),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         by_words.hits.is_empty(),
@@ -833,6 +838,7 @@ fn code_files_are_not_indexed_when_the_setting_is_off() -> common::TestResult {
         query: "maintenance".into(),
         limit: Some(10),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         document
@@ -922,6 +928,7 @@ fn passages_preserve_extracted_locators_through_search_emissions() -> common::Te
                 query: query.to_string(),
                 limit: Some(10),
                 utc_offset_minutes: None,
+                typing: false,
             },
             &seeky_core::SearchSessionOptions::default(),
         )?;
@@ -975,6 +982,7 @@ fn mhtml_and_mhtm_index_and_search_without_mime_noise() -> common::TestResult {
                 query: query.clone(),
                 limit: Some(10),
                 utc_offset_minutes: None,
+                typing: false,
             })?;
             assert!(
                 response.hits.len() == 1 && response.hits[0].path.ends_with(name),
@@ -992,6 +1000,7 @@ fn mhtml_and_mhtm_index_and_search_without_mime_noise() -> common::TestResult {
             query: noise.to_string(),
             limit: Some(10),
             utc_offset_minutes: None,
+            typing: false,
         })?;
         assert!(
             response.hits.is_empty(),

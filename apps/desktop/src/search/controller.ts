@@ -178,10 +178,12 @@ type DraftConversion =
  * session's own `Refined` emission has been delivered — never at dispatch, so a
  * slow Tier 1 is never cancelled mid-flight. `stageFloor` keeps the rendered
  * stage from going backwards when the upgrade session restarts the pipeline.
+ * `typing` goes to the engine: the person is still writing the last word.
  */
 type StartSearchAdoption = {
   upgradeAfterMs?: number | null;
   stageFloor?: StageName | null;
+  typing?: boolean;
 };
 
 /**
@@ -368,6 +370,7 @@ export function createSearchController(
       limit: options.limit ?? DEFAULT_SEARCH_LIMIT,
       filters,
       ...(stopAfter !== null ? { stopAfter } : {}),
+      ...(adoption.typing === true ? { typing: true } : {}),
     };
     try {
       const admitted = await api.startSearch(args, (message) => {
@@ -395,7 +398,7 @@ export function createSearchController(
           stageName(message.stage) === "refined" &&
           isRerankEnabled()
         ) {
-          armUpgrade(text, filters, upgradeAfterMs, run);
+          armUpgrade(text, filters, upgradeAfterMs, run, adoption.typing);
         }
         commit({
           type: "emission",
@@ -455,6 +458,7 @@ export function createSearchController(
     filters: MetadataFilter | null,
     delayMs: number,
     run: number,
+    typing: boolean | undefined,
   ): void {
     const targetQuery = query;
     const targetFilterKey = filtersKey(filters);
@@ -471,8 +475,10 @@ export function createSearchController(
       ) {
         return;
       }
+      // The same word as the pass it upgrades (R135).
       void startSearch(latestQuery, latestFilter.filter, "auto", null, {
         stageFloor: "refined",
+        typing,
       });
     }, delayMs);
   }
@@ -480,6 +486,7 @@ export function createSearchController(
   function dispatchLive(
     stopAfter: Emission | null,
     upgradeAfterMs: number | null,
+    written: boolean,
   ): void {
     if (stopped) return;
     const query = state.draft.trim();
@@ -493,6 +500,8 @@ export function createSearchController(
         : null;
     void startSearch(query, filters, "auto", stopAfter, {
       upgradeAfterMs: upgrade,
+      // A space after the last word ends it (R135).
+      typing: written && !/\s$/.test(state.draft),
     });
   }
 
@@ -649,18 +658,24 @@ export function createSearchController(
       liveState = planned.state;
       if (planned.intent.kind === "none") return;
       clearLiveTimers();
+      // A pasted or dropped text is complete; nobody is writing its last word.
+      const written = kind === "typing" || kind === "delete";
       switch (planned.intent.kind) {
         case "cancel":
           void cancel();
           return;
         case "run":
-          dispatchLive(planned.intent.stopAfter, planned.intent.upgradeAfterMs);
+          dispatchLive(
+            planned.intent.stopAfter,
+            planned.intent.upgradeAfterMs,
+            written,
+          );
           return;
         case "schedule": {
           const { delayMs, stopAfter, upgradeAfterMs } = planned.intent;
           cancelLiveTimer = schedule(() => {
             cancelLiveTimer = null;
-            dispatchLive(stopAfter, upgradeAfterMs);
+            dispatchLive(stopAfter, upgradeAfterMs, written);
           }, delayMs);
           return;
         }

@@ -6,9 +6,11 @@
 // become alt-only placeholders, and GitHub Alerts / Obsidian Callouts are
 // promoted to structured callout blocks.
 import { marked, type Token, type Tokens } from "marked";
+import type { Mark } from "../api/types.ts";
 
-export const MAX_MD_HIGHLIGHT_TERMS = 8;
-export const MAX_MD_HIGHLIGHT_TERM_CHARS = 64;
+/** The bounds of a list of marks, as the engine sets them (R76). */
+const MAX_MARKS = 64;
+const MAX_MARK_CHARS = 64;
 
 export type CalloutTone = "note" | "tip" | "important" | "warning" | "caution";
 
@@ -405,12 +407,15 @@ function decodeInlineEntities(text: string): string {
   );
 }
 
-/** Unicode NFD + combining-mark strip + case fold matching `seeky-core::normalize::fold`. */
-export function foldText(input: string): string {
-  return input
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
+/**
+ * Case and accent fold of one character, like `seeky-core::normalize::fold`:
+ * only Latin letters lose their accents.
+ */
+function foldChar(ch: string): string {
+  const parts = ch.normalize("NFD");
+  return (/^[A-Za-z]/.test(parts) ? parts : ch)
     .toLowerCase()
+    .replace(/[\u0300-\u036f]/g, "")
     .replace(/ß/g, "ss")
     .replace(/æ/g, "ae")
     .replace(/œ/g, "oe")
@@ -419,103 +424,140 @@ export function foldText(input: string): string {
     .replace(/ł/g, "l");
 }
 
-function foldChar(ch: string): string {
-  return foldText(ch);
+/** Thai to Khmer, kana, and Chinese characters: no spaces between words. */
+const UNSPACED_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x0e00, 0x0eff],
+  [0x0f00, 0x0fff],
+  [0x1000, 0x109f],
+  [0x1780, 0x17ff],
+  [0x3005, 0x3006],
+  [0x3040, 0x30ff],
+  [0x31f0, 0x31ff],
+  [0x3400, 0x4dbf],
+  [0x4e00, 0x9fff],
+  [0xf900, 0xfaff],
+  [0xff66, 0xff9f],
+  [0x20000, 0x3ffff],
+];
+
+type Word = {
+  /** Its UTF-16 place in the text. */
+  start: number;
+  end: number;
+  folded: string;
+  /** A character of a script without spaces. */
+  alone: boolean;
+};
+
+/** The words of a text: runs of letters and digits with combining marks. */
+function words(text: string): Word[] {
+  const found: Word[] = [];
+  let at = 0;
+  for (const ch of text) {
+    const start = at;
+    at += ch.length;
+    const last = found[found.length - 1];
+    const code = ch.codePointAt(0) ?? 0;
+    if (code >= 0x300 && code <= 0x36f) {
+      if (last !== undefined && last.end === start) last.end = at;
+      continue;
+    }
+    // A constant class of characters; no pattern is built from input.
+    if (!/[\p{Alphabetic}\p{N}]/u.test(ch)) continue;
+    const alone =
+      !/\p{N}/u.test(ch) &&
+      UNSPACED_RANGES.some(([from, to]) => code >= from && code <= to);
+    if (!alone && last !== undefined && last.end === start && !last.alone) {
+      last.end = at;
+      last.folded += foldChar(ch);
+    } else {
+      found.push({ start, end: at, folded: foldChar(ch), alone });
+    }
+  }
+  return found;
 }
 
+/** The words of one mark after the first one. */
+type Pattern = {
+  rest: { folded: string; joined: boolean }[];
+  start: boolean;
+};
+
 /**
- * Splits `text` into plain and highlighted segments using bounded folded term
- * matching (at most 8 terms, ≤ 64 chars each, zero regex compilation from user
- * input).
+ * Makes the function that splits a text into plain and marked segments, by the
+ * rules of the engine's matcher (SPEC-0002-R76): whole words, the start of a
+ * word where a mark says so, words in a row whatever stands between them, and
+ * inside a run of a script without spaces. A mark is never a regular
+ * expression.
  */
-export function splitFoldedHighlights(
-  text: string,
-  terms: readonly string[],
-): HighlightSegment[] {
-  if (text.length === 0 || terms.length === 0) {
-    return text.length > 0 ? [{ text, highlighted: false }] : [];
-  }
-
-  const needles: string[] = [];
-  for (const raw of terms.slice(0, MAX_MD_HIGHLIGHT_TERMS)) {
-    const collapsed = raw.trim().replace(/\s+/g, " ");
-    const truncated = Array.from(collapsed)
-      .slice(0, MAX_MD_HIGHLIGHT_TERM_CHARS)
-      .join("");
-    const folded = foldText(truncated);
-    if (folded.length > 0 && !needles.includes(folded)) {
-      needles.push(folded);
+export function createMarker(
+  marks: readonly Mark[],
+): (text: string) => HighlightSegment[] {
+  const byFirstWord = new Map<string, Pattern[]>();
+  const starts: string[] = [];
+  for (const mark of marks.slice(0, MAX_MARKS)) {
+    if ([...mark.text].length > MAX_MARK_CHARS) continue;
+    const [first, ...others] = words(mark.text);
+    if (first === undefined) continue;
+    if (others.length === 0 && mark.start) {
+      starts.push(first.folded);
+      continue;
     }
-  }
-  if (needles.length === 0) {
-    return [{ text, highlighted: false }];
+    let before = first.end;
+    const rest = others.map((word) => {
+      const joined = word.start === before;
+      before = word.end;
+      return { folded: word.folded, joined };
+    });
+    const patterns = byFirstWord.get(first.folded) ?? [];
+    patterns.push({ rest, start: mark.start });
+    byFirstWord.set(first.folded, patterns);
   }
 
-  // Build folded string alongside original UTF-16 code-unit span per folded char.
-  const chars = Array.from(text);
-  const foldedChars: string[] = [];
-  const origStart: number[] = [];
-  const origEnd: number[] = [];
-
-  let offset = 0;
-  for (const ch of chars) {
-    const start = offset;
-    const end = offset + ch.length;
-    offset = end;
-    const mapped = foldChar(ch);
-    for (const fc of mapped) {
-      foldedChars.push(fc);
-      origStart.push(start);
-      origEnd.push(end);
+  return (text) => {
+    if (text.length === 0) return [];
+    if (byFirstWord.size === 0 && starts.length === 0) {
+      return [{ text, highlighted: false }];
     }
-  }
-
-  const foldedText = foldedChars.join("");
-  if (foldedText.length === 0) {
-    return [{ text, highlighted: false }];
-  }
-
-  const ranges: Array<[number, number]> = [];
-  for (const needle of needles) {
-    let cursor = 0;
-    while (cursor <= foldedText.length - needle.length) {
-      const idx = foldedText.indexOf(needle, cursor);
-      if (idx === -1) break;
-      const start = origStart[idx];
-      const end = origEnd[idx + needle.length - 1];
-      if (start !== undefined && end !== undefined && start < end) {
-        ranges.push([start, end]);
+    const found = words(text);
+    const ranges: [number, number][] = [];
+    found.forEach((first, at) => {
+      let end = starts.some((start) => first.folded.startsWith(start))
+        ? first.end
+        : 0;
+      for (const pattern of byFirstWord.get(first.folded) ?? []) {
+        const matches = pattern.rest.every((wanted, n) => {
+          const before = found[at + n];
+          const word = found[at + n + 1];
+          if (word === undefined) return false;
+          if (wanted.joined && before.end !== word.start) return false;
+          return pattern.start && n + 1 === pattern.rest.length && !word.alone
+            ? word.folded.startsWith(wanted.folded)
+            : word.folded === wanted.folded;
+        });
+        if (matches) end = Math.max(end, found[at + pattern.rest.length].end);
       }
-      cursor = idx + needle.length;
-    }
-  }
+      if (end === 0) return;
+      const last = ranges[ranges.length - 1];
+      if (last !== undefined && first.start <= last[1]) {
+        last[1] = Math.max(last[1], end);
+      } else {
+        ranges.push([first.start, end]);
+      }
+    });
 
-  if (ranges.length === 0) {
-    return [{ text, highlighted: false }];
-  }
-
-  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const merged: Array<[number, number]> = [];
-  for (const [start, end] of ranges) {
-    const last = merged[merged.length - 1];
-    if (last !== undefined && start <= last[1]) {
-      last[1] = Math.max(last[1], end);
-    } else {
-      merged.push([start, end]);
+    const segments: HighlightSegment[] = [];
+    let cursor = 0;
+    for (const [start, end] of ranges) {
+      if (start > cursor) {
+        segments.push({ text: text.slice(cursor, start), highlighted: false });
+      }
+      segments.push({ text: text.slice(start, end), highlighted: true });
+      cursor = end;
     }
-  }
-
-  const segments: HighlightSegment[] = [];
-  let cursor = 0;
-  for (const [start, end] of merged) {
-    if (start > cursor) {
-      segments.push({ text: text.slice(cursor, start), highlighted: false });
+    if (cursor < text.length) {
+      segments.push({ text: text.slice(cursor), highlighted: false });
     }
-    segments.push({ text: text.slice(start, end), highlighted: true });
-    cursor = end;
-  }
-  if (cursor < text.length) {
-    segments.push({ text: text.slice(cursor), highlighted: false });
-  }
-  return segments;
+    return segments;
+  };
 }

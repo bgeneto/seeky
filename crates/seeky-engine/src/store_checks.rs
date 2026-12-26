@@ -216,6 +216,7 @@ mod tests {
             query: query.to_owned(),
             limit: Some(5),
             utc_offset_minutes: None,
+            typing: false,
         };
         let response = engine.search(&request).expect("search");
         !response.hits.is_empty()

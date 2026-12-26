@@ -64,6 +64,9 @@ pub struct SearchUpdate {
     pub response: SearchResponse,
     /// One entry per hit that carries a snippet; empty before `Refined`.
     pub snippets: Vec<HitSnippet>,
+    /// The words to mark in the texts of these results, the same for the
+    /// snippet and every preview (SPEC-0002-R76).
+    pub marks: Vec<crate::Mark>,
     /// The stages of this emission plus any degraded signal.
     pub events: Vec<RankingEvent>,
     /// Depth diagnostics of this emission.

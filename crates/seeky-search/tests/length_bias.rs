@@ -426,6 +426,7 @@ fn run(
     let query_vector = query_vector(query);
     let parameters = SearchParameters {
         query,
+        typing: false,
         query_vector: Some(&query_vector),
         limit: 50,
         filter: None,

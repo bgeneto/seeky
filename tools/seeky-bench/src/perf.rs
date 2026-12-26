@@ -248,6 +248,7 @@ impl SearchTarget for EngineTarget<'_> {
             query: query.to_string(),
             limit: None,
             utc_offset_minutes: None,
+            typing: false,
         };
         let options = SearchSessionOptions {
             search: SearchOptions {
@@ -946,6 +947,7 @@ fn probe_matches(
             query: token.to_string(),
             limit: Some(100),
             utc_offset_minutes: None,
+            typing: false,
         },
         SearchOptions {
             mode: SearchMode::Evaluation,

@@ -102,6 +102,7 @@ pub const PIPELINE_VERSION: u32 = 11;
 mod diversity;
 mod document;
 mod fuse;
+mod marks;
 mod outcome;
 mod pipeline;
 pub mod progressive;

@@ -4,8 +4,8 @@ use crate::formats::pdf::pdfium_library;
 use crate::preview::clamp_preview_dimensions;
 use pdfium_render::prelude::{PdfDocument, PdfPageRenderRotation, PdfRenderConfig};
 use seeky_core::{
-    FileSignature, MAX_HIGHLIGHT_RECTS, NormalizedRect, PREVIEW_MAX_PIXELS, PreviewPage,
-    PreviewPageHighlights, find_folded_term_char_ranges,
+    FileSignature, MAX_HIGHLIGHT_RECTS, Mark, Marker, NormalizedRect, PREVIEW_MAX_PIXELS,
+    PreviewPage, PreviewPageHighlights,
 };
 use std::path::{Path, PathBuf};
 
@@ -176,18 +176,18 @@ impl PdfPreviewSession {
         self.slot.evict();
     }
 
-    /// Extract normalized `[0, 1]` top-left highlight boxes for literal or
-    /// folded occurrences of bounded `terms` on one clamped PDF page.
+    /// Extract normalized `[0, 1]` top-left highlight boxes for the matches of
+    /// `marks` on one clamped PDF page.
     #[must_use]
     pub fn page_highlights(
         &mut self,
         library: &Path,
         path: &Path,
         requested_page: u32,
-        terms: &[String],
+        marks: &[Mark],
     ) -> Option<PreviewPageHighlights> {
         let key = PdfFileKey::from_path(path)?;
-        pdf_page_highlights(library, &key, requested_page, terms, &mut self.slot)
+        pdf_page_highlights(library, &key, requested_page, marks, &mut self.slot)
     }
 }
 
@@ -326,13 +326,13 @@ pub fn highlight_rects_for_chars(
     boxes: &[Option<[f32; 4]>],
     crop: PageBox,
     rotation_deg: u16,
-    terms: &[String],
+    marks: &[Mark],
 ) -> (bool, Vec<NormalizedRect>) {
     let has_text_layer = chars.iter().any(|ch| !ch.is_whitespace());
     if !has_text_layer {
         return (false, Vec::new());
     }
-    let ranges = find_folded_term_char_ranges(chars, terms, MAX_HIGHLIGHT_RECTS);
+    let ranges = Marker::new(marks).ranges(chars, MAX_HIGHLIGHT_RECTS);
     if ranges.is_empty() {
         return (true, Vec::new());
     }
@@ -363,14 +363,14 @@ pub fn highlight_rects_for_chars(
     (true, out)
 }
 
-/// Extract highlight rectangles for `terms` on one clamped PDF page using
+/// Extract highlight rectangles for `marks` on one clamped PDF page using
 /// PDFium `PdfPageText::chars()`.
 #[must_use]
 pub fn pdf_page_highlights(
     library: &Path,
     key: &PdfFileKey,
     requested_page: u32,
-    terms: &[String],
+    marks: &[Mark],
     slot: &mut PdfPreviewSlot<PdfDocument<'static>>,
 ) -> Option<PreviewPageHighlights> {
     let pdfium = pdfium_library(library).ok()?;
@@ -429,7 +429,7 @@ pub fn pdf_page_highlights(
     }
 
     let (has_text_layer, rects) =
-        highlight_rects_for_chars(&chars, &boxes, crop, rotation_deg, terms);
+        highlight_rects_for_chars(&chars, &boxes, crop, rotation_deg, marks);
     Some(PreviewPageHighlights {
         page,
         page_count,
@@ -532,6 +532,8 @@ pub fn render_pdf_preview_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use seeky_core::MAX_MARKS;
 
     // SPEC-0002-R65
     #[test]
@@ -618,6 +620,13 @@ mod tests {
         assert!(fit_pdf_page_pixels(612.0, 792.0, 0, PREVIEW_MAX_PIXELS).is_none());
     }
 
+    fn mark(text: &str) -> Mark {
+        Mark {
+            text: text.into(),
+            start: false,
+        }
+    }
+
     fn glyph_boxes_for_line(
         text: &str,
         y_bottom: f32,
@@ -646,8 +655,8 @@ mod tests {
             right: 500.0,
             top: 800.0,
         };
-        let terms = vec!["relatorio".to_string(), "ORC\u{0327}AMENTO".to_string()];
-        let (has_text, rects) = highlight_rects_for_chars(&chars, &boxes, crop, 0, &terms);
+        let marks = [mark("relatorio"), mark("ORC\u{0327}AMENTO")];
+        let (has_text, rects) = highlight_rects_for_chars(&chars, &boxes, crop, 0, &marks);
         assert!(has_text);
         assert_eq!(
             rects.len(),
@@ -716,13 +725,8 @@ mod tests {
             right: 612.0,
             top: 792.0,
         };
-        let (has_text, rects) = highlight_rects_for_chars(
-            &[' ', '\n'],
-            &[None, None],
-            crop,
-            0,
-            &["budget".to_string()],
-        );
+        let (has_text, rects) =
+            highlight_rects_for_chars(&[' ', '\n'], &[None, None], crop, 0, &[mark("budget")]);
         assert!(!has_text);
         assert!(rects.is_empty());
     }
@@ -742,13 +746,13 @@ mod tests {
             top: 792.0,
         };
         // Semantic query matches conceptually without literal/folded overlap;
-        // empty terms (what semantic-only hits produce) or non-matching terms yield zero rects.
+        // an empty list or a mark that is not in the text yields no rectangle.
         let (has_text, empty_rects) = highlight_rects_for_chars(&chars, &boxes, crop, 0, &[]);
         assert!(has_text);
         assert!(empty_rects.is_empty());
 
         let (_, synonym_rects) =
-            highlight_rects_for_chars(&chars, &boxes, crop, 0, &["orcamento".to_string()]);
+            highlight_rects_for_chars(&chars, &boxes, crop, 0, &[mark("orcamento")]);
         assert!(synonym_rects.is_empty());
     }
 
@@ -766,17 +770,65 @@ mod tests {
             right: 25_000.0,
             top: 800.0,
         };
-        // More than 8 terms: only the first 8 are evaluated; more than 128 matches are capped.
-        let mut terms: Vec<String> = (0..12).map(|idx| format!("absent_{idx}")).collect();
-        terms[0] = "needle".to_string();
-        let (has_text, rects) = highlight_rects_for_chars(&chars, &boxes, crop, 0, &terms);
+        // Of more than 64 marks only the first 64 count; more than 128 matches
+        // are capped.
+        let mut marks: Vec<Mark> = (0..MAX_MARKS)
+            .map(|idx| mark(&format!("absent_{idx}")))
+            .collect();
+        marks[0] = mark("needle");
+        let (has_text, rects) = highlight_rects_for_chars(&chars, &boxes, crop, 0, &marks);
         assert!(has_text);
         assert_eq!(rects.len(), MAX_HIGHLIGHT_RECTS);
 
-        // Term #9 (beyond the 8-term cap) is ignored.
-        let mut nine_terms: Vec<String> = (0..8).map(|idx| format!("missing_{idx}")).collect();
-        nine_terms.push("needle".to_string());
-        let (_, ninth_ignored) = highlight_rects_for_chars(&chars, &boxes, crop, 0, &nine_terms);
-        assert!(ninth_ignored.is_empty());
+        marks[0] = mark("absent");
+        marks.push(mark("needle"));
+        let (_, beyond_ignored) = highlight_rects_for_chars(&chars, &boxes, crop, 0, &marks);
+        assert!(beyond_ignored.is_empty());
+    }
+
+    // SPEC-0002-R66, R76
+    #[test]
+    fn pdf_preview_marks_a_plural_and_no_part_of_a_word() {
+        let (chars, boxes) = glyph_boxes_for_line("Os contratos, o atacado e a data", 700.0, 712.0);
+        let crop = PageBox {
+            left: 0.0,
+            bottom: 0.0,
+            right: 612.0,
+            top: 792.0,
+        };
+        let marks = [mark("contratos"), mark("ata")];
+        let (_, rects) = highlight_rects_for_chars(&chars, &boxes, crop, 0, &marks);
+        assert_eq!(rects.len(), 1, "{rects:?}");
+        // "contratos": nine boxes from the fourth on.
+        assert!((rects[0].x - 80.0 / 612.0).abs() < 1e-4);
+        assert!((rects[0].width - 89.0 / 612.0).abs() < 1e-4);
+    }
+
+    proptest! {
+        // SPEC-0002-R76: any text and any marks.
+        #[test]
+        fn any_text_and_marks_give_sorted_separate_ranges_inside_the_text(
+            // Mostly a few letters, so that marks are found and overlap.
+            text in "(a|b| |a|b| |索|引|-|\u{301}|[áẞ\u{130}ไ่.]|\\PC){0,40}",
+            marks in proptest::collection::vec(
+                ("(a|b| |a|b|索|引|[ásßไ.\\-]|\\PC){0,4}", proptest::bool::ANY),
+                0..8,
+            ),
+            max in 0_usize..10,
+        ) {
+            let chars: Vec<char> = text.chars().collect();
+            let marks: Vec<Mark> = marks
+                .into_iter()
+                .map(|(text, start)| Mark { text, start })
+                .collect();
+            let ranges = Marker::new(&marks).ranges(&chars, max);
+            prop_assert!(ranges.len() <= max);
+            let mut after = 0;
+            for (n, &(start, end)) in ranges.iter().enumerate() {
+                prop_assert!(n == 0 || start > after, "{ranges:?}");
+                prop_assert!(start < end && end <= chars.len(), "{ranges:?}");
+                after = end;
+            }
+        }
     }
 }

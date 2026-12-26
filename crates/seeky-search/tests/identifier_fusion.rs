@@ -382,6 +382,7 @@ impl Fixture {
         search_with_ranking_in(
             &SearchParameters {
                 query,
+                typing: false,
                 query_vector,
                 limit: 10,
                 filter: None,

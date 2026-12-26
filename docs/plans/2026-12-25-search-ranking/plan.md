@@ -22,9 +22,9 @@
 - **Wave 2** is on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1 (D25). Its
   steps are done and its records accepted (D26). Open are the gates, which wait for the report of S1.9.
 - **Wave 3** is on `plan/2026-12-25-search-ranking-3`, which starts at the branch of Wave 2. Its records are accepted
-  (S3.1). S4.2 is done, a query is read into words with their forms (S3.2, S3.3, S3.4, S3.6), and the type of a query
-  and what a code is follow the new rules (S3.11). Next come the full text and the names by concept (S3.8), with the
-  rest of S3.5 and S3.7, then the marks (S3.9, S3.10).
+  (S3.1). S4.2 is done, a query is read into words with their forms (S3.2, S3.3, S3.4, S3.6), the type of a query and
+  what a code is follow the new rules (S3.11), and the previews mark these words (S3.10). Next come the full text and
+  the names by concept (S3.8), with the rest of S3.5 and S3.7, then the snippet (S3.9).
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -339,7 +339,7 @@ of names grows by a third.
   a word that the index does not have, and for a word without another form in the index. The
   last two need no guess about the language, and keep the plurals of every other language
 - [ ] S3.9 Snippet and highlight use the concepts
-- [ ] S3.10 The previews (PDF, HTML, Markdown, Office) mark whole words and their forms, with no
+- [x] S3.10 The previews (PDF, HTML, Markdown, Office) mark whole words and their forms, with no
   limit of eight spellings
 - [x] S3.11 What a code is, in upper or lower case: letters together with at least three digits
   (`xt-6578`), a UUID, a hash, a version, an e-mail, a path that ends in a file name. A year glued
@@ -1248,3 +1248,8 @@ for new indexing; a tie keeps what exists.
   of a file with its extension, a path to one, and snake case ask for names; `java`, `pdf`, `ext:pdf`, and `GitHub` do
   not. Four different words make a question; function words and repeated words do not count. This is order 11. How the
   forms of a code are searched comes with S3.8.
+- 2026-12-26 — llm:claude-opus-5-6 — S3.10, and the part of S3.8 that says who is typing: an update carries the words to
+  mark, and the PDF, HTML, Markdown, and Office previews mark them as whole words, in singular and plural, with one
+  matcher in Rust and one in TypeScript that pass the same file of examples. Words in a row are not marked across the
+  border of a tag; that stays so. The start of a word is marked for the word being typed; when the full text searches by
+  concept (S3.8), it says for which words the start counted.

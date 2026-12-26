@@ -1090,6 +1090,7 @@ function App({ api }: { api: DesktopApi }) {
               <PreviewPane
                 hit={preview.hit}
                 snippet={preview.snippet}
+                marks={search.view?.marks}
                 document={selected}
                 textContext={previewContext}
                 previewInfo={previewInfo}

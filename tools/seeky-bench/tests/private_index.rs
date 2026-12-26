@@ -94,6 +94,7 @@ fn search(scratch: &mut ScratchIndex, query: &str) -> usize {
         query: query.to_string(),
         limit: Some(10),
         utc_offset_minutes: None,
+        typing: false,
     };
     let list = engine
         .final_list(&request, SearchOptions::default())

@@ -769,6 +769,7 @@ mod tests {
 
     fn update_for(session_id: SessionId, stage: Emission, sequence: u32) -> SearchUpdate {
         SearchUpdate {
+            marks: Vec::new(),
             session_id,
             stage,
             sequence,

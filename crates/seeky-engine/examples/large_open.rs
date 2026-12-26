@@ -210,6 +210,7 @@ fn search(engine: &Engine) -> Result<(), Box<dyn std::error::Error>> {
         query: "w1f w2a7".to_owned(),
         limit: Some(20),
         utc_offset_minutes: None,
+        typing: false,
     };
     for _ in 0..3 {
         let started = Instant::now();

@@ -344,6 +344,7 @@ fn search_continues_through_model_swap() -> common::TestResult {
         query: "renewal".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         before.semantic_used,
@@ -377,6 +378,7 @@ fn search_continues_through_model_swap() -> common::TestResult {
                 query: "renewal".into(),
                 limit: Some(5),
                 utc_offset_minutes: None,
+                typing: false,
             }));
         });
         let response = receiver
@@ -404,6 +406,7 @@ fn search_continues_through_model_swap() -> common::TestResult {
                 query: "renewal".into(),
                 limit: Some(5),
                 utc_offset_minutes: None,
+                typing: false,
             })
             .is_ok_and(|response| response.semantic_used)
     }));
@@ -918,6 +921,7 @@ fn s5_interference_during_rebuild() -> common::TestResult {
                     query: query.into(),
                     limit: Some(10),
                     utc_offset_minutes: None,
+                    typing: false,
                 })
                 .expect("a search during the measurement");
             samples.push(started.elapsed());
@@ -944,6 +948,7 @@ fn s5_interference_during_rebuild() -> common::TestResult {
             query: query.into(),
             limit: Some(10),
             utc_offset_minutes: None,
+            typing: false,
         })?;
         during.push(started.elapsed());
         if active_of(&engine) != active_before {

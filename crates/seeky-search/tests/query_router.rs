@@ -380,6 +380,7 @@ impl Fixture {
         search_with_ranking_in(
             &SearchParameters {
                 query,
+                typing: false,
                 query_vector: None,
                 limit,
                 filter: None,
@@ -677,6 +678,7 @@ fn filters_are_honored_by_every_stage() {
     let outcome = search_with_ranking_in(
         &SearchParameters {
             query: "alpha beta",
+            typing: false,
             query_vector: None,
             limit: 10,
             filter: Some(&filter),
@@ -906,6 +908,7 @@ fn inline_filter_reaches_every_retriever_before_cap() {
         let outcome = search_with_ranking_in(
             &SearchParameters {
                 query,
+                typing: false,
                 query_vector: Some(&[1.0]),
                 limit: 10,
                 filter: None,
@@ -1015,6 +1018,7 @@ fn a_typed_filter_that_no_file_passes_searches_nothing() {
         search_with_ranking_progressive_in(
             &SearchParameters {
                 query,
+                typing: false,
                 query_vector: None,
                 limit: 10,
                 filter: screen.map(|(filter, _)| filter),
@@ -1111,6 +1115,7 @@ fn a_typed_filter_costs_what_a_filter_of_the_screen_costs() {
         let outcome = search_with_ranking_in(
             &SearchParameters {
                 query,
+                typing: false,
                 query_vector: Some(&[1.0]),
                 limit: 10,
                 filter: screen,

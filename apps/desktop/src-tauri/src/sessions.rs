@@ -410,6 +410,7 @@ mod tests {
             query: query.to_string(),
             limit: None,
             utc_offset_minutes: None,
+            typing: false,
         }
     }
 

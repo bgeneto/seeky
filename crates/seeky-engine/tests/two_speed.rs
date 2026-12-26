@@ -385,6 +385,7 @@ fn lexical_only_engine_makes_files_findable() -> common::TestResult {
         query: "contrato alfa".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         by_name
@@ -398,6 +399,7 @@ fn lexical_only_engine_makes_files_findable() -> common::TestResult {
         query: "orçamento aprovado".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(
         by_words
@@ -450,6 +452,7 @@ fn fast_commit_makes_file_findable_by_name_and_words() -> common::TestResult {
             query: "renewal beta".into(),
             limit: Some(5),
             utc_offset_minutes: None,
+            typing: false,
         })?;
         assert!(
             by_name
@@ -462,6 +465,7 @@ fn fast_commit_makes_file_findable_by_name_and_words() -> common::TestResult {
             query: "written notice".into(),
             limit: Some(5),
             utc_offset_minutes: None,
+            typing: false,
         })?;
         assert!(
             by_words
@@ -679,6 +683,7 @@ fn search_completes_while_semantic_batch_is_embedding() -> common::TestResult {
                 query: "written notice".into(),
                 limit: Some(5),
                 utc_offset_minutes: None,
+                typing: false,
             });
             let _ = sender.send(result);
         });
@@ -1103,6 +1108,7 @@ fn queued_batch_yields_to_interactive_query() -> common::TestResult {
                 query: "renewal".into(),
                 limit: Some(5),
                 utc_offset_minutes: None,
+                typing: false,
             }));
         });
         assert!(query_gate.wait_entered(Duration::from_secs(20)));
@@ -1612,6 +1618,7 @@ fn kill_during_fast_commit_replays_job() -> common::TestResult {
         query: "renewal".into(),
         limit: Some(5),
         utc_offset_minutes: None,
+        typing: false,
     })?;
     assert!(!response.hits.is_empty(), "the replayed commit indexes it");
     engine.shutdown()?;
@@ -2122,6 +2129,7 @@ fn disk_full_child() -> ! {
             query: "alpha".into(),
             limit: Some(5),
             utc_offset_minutes: None,
+            typing: false,
         })
         .expect("search while paused");
     assert!(
