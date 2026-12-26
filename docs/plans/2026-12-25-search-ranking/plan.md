@@ -1437,3 +1437,6 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — A search with the new score held a read of the store open while it waited for its
   reader or for the model (SPEC-0002-R31). What it keeps is memory only now. The switch is still off, so no installed
   version had this.
+- 2026-12-26 — llm:claude-opus-5-6 — Two tests of the engine that failed once under load. One showed a defect of the
+  program: a scan removed files that were indexed while it ran (B40), corrected with a test. The waits of the tests have
+  one helper with a limit of 120 s.

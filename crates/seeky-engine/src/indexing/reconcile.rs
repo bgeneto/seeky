@@ -595,6 +595,18 @@ impl ReconcileCoordinator {
                 report.degraded = true;
                 continue;
             }
+            // Read before the walk: a row that the watcher or a class switch adds
+            // during the walk is not missing, although the walk did not see it.
+            let Ok(before) = self
+                .store
+                .read()
+                .and_then(|snapshot| snapshot.file_rel_paths(&root.id))
+            else {
+                report.failed = Some(JobErrorKind::Store);
+                report.degraded = true;
+                continue;
+            };
+            let before: HashSet<String> = before.into_iter().collect();
             let walk = walk_root(
                 &root_path,
                 &exclusions,
@@ -636,6 +648,7 @@ impl ReconcileCoordinator {
             };
             let applied = self.apply_root(
                 &root,
+                &before,
                 &stored,
                 &walk,
                 generation,
@@ -778,6 +791,7 @@ impl ReconcileCoordinator {
     fn apply_root(
         &self,
         root: &Root,
+        before: &HashSet<String>,
         stored: &[ReconcileFile],
         walk: &WalkResult,
         generation: Option<GenerationId>,
@@ -806,12 +820,13 @@ impl ReconcileCoordinator {
             }
         }
 
-        // Stored rows the walk did not see, except under an unreadable
-        // directory: an unavailable volume is degraded, never emptied
+        // Rows from before the walk that it did not see, except under an
+        // unreadable directory: an unavailable volume is degraded, never emptied
         // (SPEC-0007 §7 Q11).
         let missing: Vec<&ReconcileFile> = stored
             .iter()
             .filter(|file| !seen.contains(file.path.as_str()))
+            .filter(|file| before.contains(&file.rel_path))
             .filter(|file| {
                 !walk
                     .unreadable
@@ -1518,6 +1533,7 @@ mod tests {
         coordinator
             .apply_root(
                 &root,
+                &stored.iter().map(|file| file.rel_path.clone()).collect(),
                 &stored,
                 &walk,
                 Some(GenerationId(1)),

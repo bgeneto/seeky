@@ -53,6 +53,7 @@ lines, the oldest released versions move to
 - Every list of results shows its line of text, also the first one and for codes and version numbers; a row without a passage says so.
 - Each result says which words of your search it has in its name, folder, or text, or that meaning found it. The relevance percentage is gone.
 - For contributors: `seeky-bench score-inputs`, `usual-range`, and `score-fit` fit the new score on the `dev` half of a judged set. The fit first shows that it gives the same order as the engine.
+- Release builds no longer use link-time optimization. The effect on program size and speed is not measured yet ([ADR-0108](docs/adr/0108-release-builds-without-lto.md)).
 - For contributors: the engine has one search, the one of the application, from every entry point. The ranking of the prototype, which `seeky-bench` measured by default, is gone, and the golden files hold the order of the application (`PIPELINE_VERSION` 3). Numbers of older reports about the order of results have expired ([decisions](docs/benchmarks/decisions.md), [ADR-0105](docs/adr/0105-a-measurement-names-what-it-measured-and-expires.md)).
 - For contributors: every command of `seeky-bench` runs the search of the application. A `ranking` section names only the knobs that it changes, records name what they measured, and `compare` names the knobs and the commits that differ, or refuses two different searches. An index that `seeky-bench` made before has to be made again ([SPEC-0003](docs/specs/SPEC-0003-evaluation-harness.md) R41 to R43).
 - For contributors: `compare --pair` joins several judgment sets and counts each question once, with its newest judgments. Gate Q2 is read on groups with at least 50 distinct questions, and a smaller group with a larger one. A set can say how each question was asked, and that an exact copy counts as the file it copies ([SPEC-0003](docs/specs/SPEC-0003-evaluation-harness.md) R44, R45, R49).
@@ -73,6 +74,7 @@ lines, the oldest released versions move to
 
 ### Fixed
 
+- A file that was indexed while a folder was scanned, for example right after turning on text recognition or source code, was taken out again by that scan until the next one.
 - A pause of the indexing also holds a file that a queue was just about to start. In rare cases that one file was still read.
 - The technical configuration in Settings names the reranking model when reranking is on, with its version and provider. It showed only the text model.
 - For contributors: in a run of `seeky-bench` with source code, a question that declares a folder found nothing, because the folder was looked up in the root of the source code.

@@ -5,24 +5,12 @@
 
 mod common;
 
-use common::{NoopEvents, TestDir, config, lexical_engine};
+use common::{NoopEvents, TestDir, config, lexical_engine, wait_until};
 use seeky_core::FileSignature;
 use seeky_engine::SearchRequest;
 use seeky_store::{FileRecord, PassageRecord, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
 
 fn commit_seeded_file(
     store: &Store,

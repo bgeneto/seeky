@@ -137,11 +137,7 @@ fn hit_key(hit: &SearchHit) -> String {
 }
 
 fn wait_until(condition: impl Fn() -> bool) {
-    let deadline = Instant::now() + DEADLINE;
-    while !condition() {
-        assert!(Instant::now() < deadline, "condition not met in time");
-        std::thread::yield_now();
-    }
+    assert!(common::wait_until(condition), "condition not met in time");
 }
 
 /// SPEC-0002-R26
@@ -1156,6 +1152,8 @@ fn a_file_without_text_is_found_by_its_name() -> TestResult {
     for reranked in [false, true] {
         let mut config = RankingConfig::default();
         config.rerank.enabled = reranked;
+        // The limit of time of the reranker is not what this test is about.
+        config.rerank.latency_budget_ms = Some(60_000);
         engine.set_ranking_config(config)?;
         engine.set_reranker_for_test(
             reranked.then(|| Arc::new(RecordingReranker::new()) as Arc<dyn CrossEncoderReranker>),

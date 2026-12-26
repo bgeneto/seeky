@@ -10,25 +10,14 @@
 
 mod common;
 
-use common::{RecordingEvents, TestDir, lexical_engine, write_documents};
+use common::{RecordingEvents, TestDir, lexical_engine, wait_until, write_documents};
 use seeky_core::{GovernorMode, ReindexScope};
 use seeky_engine::{Engine, HealthIssue, HealthIssueDomain, HealthIssueKind, Root, TestWatchError};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    condition()
-}
 
 /// Every lane drained and no reconcile running.
 fn settle(engine: &Engine) -> bool {
