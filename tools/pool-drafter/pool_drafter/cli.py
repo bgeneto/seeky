@@ -1,5 +1,6 @@
 """Command line: ``plan`` (offline), ``draft`` (calls the model), ``emit``,
-``review`` (calls a different model for prompt-v1 verification), and
+``review`` (calls a different model for prompt-v1 verification),
+``review-questions`` (a model checks the questions of a desk draft), and
 ``adjudicate``/``apply-adjudication`` (the third model decides the review's
 disputes and writes a new qrels directory)."""
 
@@ -12,6 +13,7 @@ import os
 import sys
 from pathlib import Path
 
+from . import question_review
 from .adjudicate import (
     MAX_WORKERS as ADJUDICATION_MAX_WORKERS,
     CACHE as ADJUDICATION_CACHE,
@@ -602,6 +604,9 @@ def main(argv: list[str] | None = None) -> int:
     _draft_args(emit_cmd)
     review = sub.add_parser("review", help="verify the pool's draft judgments with prompt v1 and write the review log")
     _review_args(review)
+    question_review.add_arguments(
+        sub.add_parser("review-questions", help="check the questions of a desk draft with a model and write the log")
+    )
     adjudicate = sub.add_parser(
         "adjudicate",
         help="decide the review's changed grades and needs_adjudication queries with a third model",
@@ -617,6 +622,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "review":
             return _review(args)
+        if args.command == "review-questions":
+            url = args.base_url or os.environ.get(URL_ENV)
+            return question_review.command(args, os.environ.get(KEY_ENV), url, OpenAICompatibleClient)
         if args.command == "adjudicate":
             return _adjudicate(args)
         if args.command == "apply-adjudication":

@@ -13,6 +13,9 @@ is turned into provenance changes, touching only records that are still
   reviewer). Changes to records that are not drafts are reported, not applied.
 - fix_query and needs_adjudication: nothing changes; the query is reported.
 
+A question without an answer (SPEC-0004 R32) has a row in a file of its own and
+no judgments: accept verifies that row, reject rejects it.
+
 A model never verifies its own draft: the whole log is refused, and nothing
 is written, if any record it would verify was drafted by the reviewer.
 """
@@ -90,7 +93,15 @@ def apply_review(
     queries = read_jsonl(draft_dir / "queries.draft.jsonl")
     documents = read_jsonl(draft_dir / "qrels.draft.documents.jsonl")
     passages = read_jsonl(draft_dir / "qrels.draft.passages.jsonl")
+    # Without the count, a file of this name is not part of the set (SPEC-0004 4.7).
+    negatives_path = draft_dir / "negative_queries.draft.jsonl"
+    negatives = read_jsonl(negatives_path) if "negative_query_counts" in manifest else []
     query_by_id = {row["_id"]: row for row in queries}
+    without_answer = {row["_id"] for row in negatives}
+    both = sorted(without_answer & set(query_by_id))
+    if both:
+        raise ValueError(f"an ID is a query and a question without an answer: {both[:5]}")
+    query_by_id |= {row["_id"]: row for row in negatives}
     docs_by_query: dict[str, dict[str, dict]] = {}
     for row in documents:
         docs_by_query.setdefault(row["query_id"], {})[row["document_id"]] = row
@@ -111,6 +122,8 @@ def apply_review(
             raise ValueError(f"line {number}: query {query_id} is reviewed twice")
         if entry.get("verdict") not in VERDICTS:
             raise ValueError(f"line {number}: unknown verdict {entry.get('verdict')!r}")
+        if query_id in without_answer and (entry.get("document_grades") or entry.get("passage_grades")):
+            raise ValueError(f"line {number}: {query_id} has no answer, so it takes no judgments")
         seen.add(query_id)
         entries.append(entry)
 
@@ -235,4 +248,6 @@ def apply_review(
     write_bytes(draft_dir / "queries.draft.jsonl", jsonl_bytes(queries))
     write_bytes(draft_dir / "qrels.draft.documents.jsonl", jsonl_bytes(documents))
     write_bytes(draft_dir / "qrels.draft.passages.jsonl", jsonl_bytes(passages))
+    if negatives:
+        write_bytes(negatives_path, jsonl_bytes(negatives))
     return summary

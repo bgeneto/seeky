@@ -156,7 +156,7 @@ class DraftPassage:
     grade: int
 
 
-def _prov_state(row: dict, number: int, name: str) -> str:
+def provenance_state(row: dict, number: int, name: str) -> str:
     provenance = row.get("provenance")
     state = provenance.get("state") if isinstance(provenance, dict) else None
     if not isinstance(state, str):
@@ -164,7 +164,7 @@ def _prov_state(row: dict, number: int, name: str) -> str:
     return state
 
 
-def _drafted_by(row: dict, number: int, name: str) -> str:
+def drafter_of(row: dict, number: int, name: str) -> str:
     provenance = row.get("provenance")
     drafted_by = provenance.get("drafted_by") if isinstance(provenance, dict) else None
     if not isinstance(drafted_by, str) or not drafted_by:
@@ -235,7 +235,7 @@ def plan_review(document_rows: list[dict], passage_rows: list[dict], queries: di
     drafted_by: set[str] = set()
     set_ids: set[str] = set()
     for number, row in enumerate(document_rows, 1):
-        state = _prov_state(row, number, "qrels.draft.documents.jsonl")
+        state = provenance_state(row, number, "qrels.draft.documents.jsonl")
         if state != "draft":
             if state not in DECIDED_STATES:
                 raise ReviewError(f"qrels.draft.documents.jsonl:{number}: state {state!r} is not 'draft'")
@@ -251,7 +251,7 @@ def plan_review(document_rows: list[dict], passage_rows: list[dict], queries: di
             raise ReviewError(f"qrels.draft.documents.jsonl:{number}: missing field {exc}") from exc
         if query_id not in queries:
             raise ReviewError(f"{query_id}: drafted query absent from the judgment set")
-        owner = _drafted_by(row, number, "qrels.draft.documents.jsonl")
+        owner = drafter_of(row, number, "qrels.draft.documents.jsonl")
         set_ids.add(query_set_id)
         drafted_by.add(owner)
         documents.setdefault(query_id, []).append(
@@ -259,7 +259,7 @@ def plan_review(document_rows: list[dict], passage_rows: list[dict], queries: di
         )
         document_ids.setdefault(query_id, set()).add(document_id)
     for number, row in enumerate(passage_rows, 1):
-        state = _prov_state(row, number, "qrels.draft.passages.jsonl")
+        state = provenance_state(row, number, "qrels.draft.passages.jsonl")
         if state != "draft":
             if state not in DECIDED_STATES:
                 raise ReviewError(f"qrels.draft.passages.jsonl:{number}: state {state!r} is not 'draft'")
@@ -276,7 +276,7 @@ def plan_review(document_rows: list[dict], passage_rows: list[dict], queries: di
             raise ReviewError(f"{query_id}/{passage_id}: draft passage without a draft document")
         if document_id not in document_ids.get(query_id, set()):
             raise ReviewError(f"{query_id}/{passage_id}: draft passage of {document_id}, which has no draft judgment")
-        drafted_by.add(_drafted_by(row, number, "qrels.draft.passages.jsonl"))
+        drafted_by.add(drafter_of(row, number, "qrels.draft.passages.jsonl"))
         passages.setdefault(query_id, []).append(DraftPassage(query_id, document_id, passage_id, grade))
     if len(set_ids) > 1:
         raise ReviewError(f"the pool mixes judgment sets {sorted(set_ids)}")
@@ -519,6 +519,12 @@ def parse_review_reply(content: str, evidence: QueryEvidence) -> dict:
     means an example or a stale object cannot be applied by accident.
     """
 
+    return first_valid(content, lambda data: _validate_review(data, evidence))
+
+
+def first_valid(content: str, validate) -> dict:
+    """The first object of a reply that ``validate`` takes, else its first error."""
+
     if not (content or "").strip():
         raise ReviewError("the reply is empty; reply with one JSON object only")
     first_error: ReviewError | None = None
@@ -534,7 +540,7 @@ def parse_review_reply(content: str, evidence: QueryEvidence) -> dict:
         if not isinstance(data, dict):
             continue
         try:
-            return _validate_review(data, evidence)
+            return validate(data)
         except ReviewError as exc:
             if first_error is None:
                 first_error = exc
@@ -721,9 +727,10 @@ class ReviewContext:
     client: ChatClient | None
     model: str
     reviewed_by: str
-    set_id: str
-    base_set_id: str
-    split: str
+    # Not read by the workers or the log: a review of questions has none.
+    set_id: str = ""
+    base_set_id: str = ""
+    split: str = ""
     max_attempts: int = 3
 
 
@@ -756,7 +763,7 @@ def load_cache(path: Path) -> dict[str, dict]:
     return cache
 
 
-def review_query(context: ReviewContext, evidence: QueryEvidence) -> dict:
+def review_query(context: ReviewContext, evidence: QueryEvidence, parse=parse_review_reply) -> dict:
     messages = [
         {"role": "system", "content": context.prompt.text},
         {"role": "user", "content": evidence.message},
@@ -774,7 +781,7 @@ def review_query(context: ReviewContext, evidence: QueryEvidence) -> dict:
             "prompt_tokens": (completion.usage or {}).get("prompt_tokens"),
         }
         try:
-            row = parse_review_reply(completion.content, evidence)
+            row = parse(completion.content, evidence)
         except ReviewError as exc:
             last_error = str(exc)
             messages = [
@@ -819,6 +826,7 @@ def run_reviews(
     cache_path: Path,
     workers: int = 1,
     progress=None,
+    parse=parse_review_reply,
 ) -> dict:
     if not 1 <= workers <= MAX_WORKERS:
         raise ReviewError(f"workers must be in 1..{MAX_WORKERS}")
@@ -835,7 +843,7 @@ def run_reviews(
     def work(item):
         key, evidence = item
         try:
-            result = review_query(context, evidence)
+            result = review_query(context, evidence, parse)
         except FatalClientError:
             # The endpoint refused the run (auth or credits); every remaining
             # request would fail the same way. Record nothing and stop.
@@ -863,7 +871,13 @@ def run_reviews(
     return {"cached": len(evidences) - len(todo), "requested": len(todo), "ok": counts["ok"], "failed": counts["failed"]}
 
 
-def write_log(context: ReviewContext, evidences: list[QueryEvidence], cache_path: Path, output: Path) -> dict:
+def write_log(
+    context: ReviewContext,
+    evidences: list[QueryEvidence],
+    cache_path: Path,
+    output: Path,
+    canonical=canonical_row,
+) -> dict:
     """Write the prompt-v1 log rows from the cache (no model call)."""
 
     cache = load_cache(cache_path)
@@ -875,7 +889,7 @@ def write_log(context: ReviewContext, evidences: list[QueryEvidence], cache_path
             missing.append(evidence.query_id)
             continue
         try:
-            row = canonical_row(entry["review"])
+            row = canonical(entry["review"])
         except (KeyError, TypeError) as exc:
             raise ReviewError(f"{cache_path.name}: malformed cached review for {evidence.query_id}") from exc
         rows.append(row)

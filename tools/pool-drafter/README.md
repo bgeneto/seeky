@@ -6,7 +6,8 @@ published SDC judgment set, drafts a candidate judgment for every pooled
 with the committed prompt v1 under a **different** model family, and
 adjudicates the disputes that review leaves with a **third** family. It is the
 drafting, reviewing, and adjudicating half of `sdc-v2` (SPEC-0004 R20, R21,
-R24). Nothing here ships; no engine crate imports it; standard library only.
+R24). `review-questions` checks the questions of a desk draft (R31, R32).
+Nothing here ships; no engine crate imports it; standard library only.
 
 `qrels-drafter` stays offline (ADR-0028, its network-boundary test). This tool
 is the separate hosted drafter that ADR-0028 allows **for synthetic,
@@ -250,6 +251,56 @@ in the run summary. A future row field (`adjudicated_by`,
 `adjudication_prompt_sha256`) would close it; that is a SPEC-0004 change, not a
 tool change.
 
+## review-questions
+
+Checks the questions of a draft set that is split by family (`sdc-desk-v1`,
+SPEC-0004 R31 and R32). A rule made each question from one known file, or wrote
+a question that no file answers, so there is no pool to grade: the model checks
+the question itself, with
+[`desk-question-review-prompt.md`](../../docs/benchmarks/desk-question-review-prompt.md).
+
+```powershell
+$env:PYTHONPATH = "tools/pool-drafter"
+$env:SEEKY_DRAFT_API_KEY = "<key>"          # or SEEKY_DRAFT_BASE_URL for --base-url
+$set = "bench/qrels/sdc/drafts/sdc-desk-v1"
+$log = "bench/qrels/sdc/reviews/sdc-desk-v1.<reviewer>.desk-v1.jsonl"
+
+python -m pool_drafter review-questions --draft $set --corpus <sdc-desk tree> `
+  --output $log --lists <blind_lists.json> `
+  --base-url <OpenAI-compatible URL ending in /v1> --model <endpoint model name> `
+  --reviewed-by llm:<model-id>@<YYYY-MM-DD> --workers 4 --limit 10
+
+$env:PYTHONPATH = "tools/qrels-drafter"
+python -m qrels_drafter apply-review --corpus <sdc-desk tree> --set $set `
+  --review $log --reviewer llm:<model-id>@<YYYY-MM-DD>
+```
+
+- **One request for each question.** It has the question, and the file that it
+  was made from: name, folders, format, title, languages, number of exact
+  copies, and the first 2,000 characters of its text. The evidence passage (at
+  most 1,500) goes with it only when the judgment of the passage has grade 2 or
+  3: a lower grade is the text of a file whose name or title answers. For `name`
+  and `no_text` it has the number of other files with that name. A question
+  without an answer has its reason and the first eight
+  files of its list from `seeky-bench blind`; without `--lists` it is left out.
+  A list with a file that is not in the corpus is refused, since it comes from
+  another index.
+- **Hosted models read synthetic files only** (ADR-0028, SPEC-0004 §5.5). A
+  question is sent only when every file that it shows comes from a source set
+  whose items are all `synthetic`. `desk-public-v1` and `desk-repository-v1`
+  are not. `--all-sources` sends them too: use it only for a model on this
+  computer, or after a decision of the maintainer.
+- **Only `state: draft` questions** are checked. A model of the family that
+  drafted one of them is refused.
+- **The log** has one row for each question, with `accept` or `reject`. Use one
+  log for each reviewer: a run writes its log again.
+- **Cache:** `<log>.responses.jsonl` beside the log (`--cache`). A run that
+  stops goes on from it. It does not go into the draft directory, which takes
+  no other file.
+- **Summary** on stdout, one JSON line: verdicts for each kind, questions left
+  out and why, already decided, missing. Exit 0 complete, 3 when a question
+  that was sent has no valid reply, 2 on an error.
+
 ## Where the results are
 
 The `sdc-v2` dev pool is drafted into
@@ -284,3 +335,6 @@ review evidence, no path), the reply matrix, `unjudgeable` never becoming 0,
 the retry/resume/cap paths, the Thinking Machines and DeepSeek family refusal,
 the apply provenance (including the generator's own validator), the rejected
 query and undecided query paths, and deterministic output.
+`test_question_review.py` covers `review-questions`: what a request shows and
+cuts, the gate for hosted models, the reply, the cache, the refusals, and one
+run through `apply-review` and the generator's validator.

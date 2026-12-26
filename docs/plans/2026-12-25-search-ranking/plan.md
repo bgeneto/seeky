@@ -15,8 +15,9 @@
 - **Next:** the questions of `sdc-desk-v1` (S1.6, S1.16): the commands that draft and check them, then the
   draft, then its check by a second model. The report (S1.9) can start: `desk-check` and `blind` work.
 - **Work in progress:** S1.6 has a part of its tools: sets split by family, questions without an answer,
-  `judgments trim`. Missing: the commands `desk-questions`, `judgments draft`, `draft-questions`, and
-  `review-questions`, and the questions. Nothing of S1.9 is pushed. `sdc-desk` is built with the commands of
+  `judgments trim`, and the check of the questions by a model (`review-questions`). Missing: the commands
+  `desk-questions`, `judgments draft`, and `draft-questions`, and the questions. Nothing of S1.9 is
+  pushed. `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
@@ -887,3 +888,6 @@ for new indexing; a tie keeps what exists.
   63 % (D19 compares it with the evidence). It showed that the reranker's time limit makes the order depend on
   how busy the computer is (D20). Fifteen errors put back on purpose were found by the tests. An older test
   stopped it from reading the search history (D21). Next: the questions of `sdc-desk-v1`.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.6, second part: a model can check the questions of a draft, with a
+  prompt of its own, and sees only synthetic files unless the caller allows the others. The log goes to
+  `apply-review`, which now also takes questions without an answer. Four errors put back were found.

@@ -41,16 +41,20 @@ def check_drafted_by(drafted_by: str, model_alias: str) -> None:
         raise DraftError("--drafted-by needs an immutable revision, not the endpoint alias")
 
 
-def load_jsonl(path: Path) -> list[dict]:
-    rows = []
+def stream_jsonl(path: Path):
+    """The rows of a JSON Lines file one at a time, for files too large to hold."""
+
     with path.open(encoding="utf-8") as handle:
         for number, line in enumerate(handle, 1):
             if line.strip():
                 try:
-                    rows.append(json.loads(line))
+                    yield json.loads(line)
                 except json.JSONDecodeError as exc:
                     raise DraftError(f"{path.name}:{number}: malformed JSON") from exc
-    return rows
+
+
+def load_jsonl(path: Path) -> list[dict]:
+    return list(stream_jsonl(path))
 
 
 def corpus_hash(corpus_dir: Path) -> str:

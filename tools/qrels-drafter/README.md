@@ -246,6 +246,12 @@ records it covers (`--corpus`, `--set`, `--review`, `--reviewer`); see
 `docs/benchmarks/sdc-v1-second-review.md` for the verdict rules. A model
 reviewer's own drafts carry the SHA-256 of the review prompt block.
 
+A desk draft also has `negative_queries.draft.jsonl`, the questions that no
+file answers (SPEC-0004 R32): `accept` verifies such a row and `reject` rejects
+it, and it takes no judgment. For a set split by family, `--prompt` is by
+default the desk question review prompt (the log comes from
+`pool_drafter review-questions`).
+
 Version 0.2.0 changes (first `sdc-v1` H6 review):
 
 - `known_item`: a title shared by other documents is disambiguated with the

@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.15 (how the questions of `sdc-desk-v1` are drafted and checked); 0.14 (sets split by family, and the records of questions without an answer; 0.13: the sources of `sdc-desk` as they are built; 0.12: the words of a `content` question, and the targets of a `name` question; 0.11: names of tests, and three proportions of `sdc-desk`, corrected; 0.10: the desk corpus and its questions: R28–R32, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md), plan `2026-12-25-search-ranking`, accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-25, ADR-0029); 0.9: text corpus v1; offline `stamp-mtimes` restores declared dates on an existing tree, plan `2026-12-08-declared-mtimes-and-navigational-fusion`; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -970,7 +970,9 @@ term overlap. Tool- and LLM-drafted records are candidates only; a reviewer — 
 human or, per ADR-0026, a model other than the drafter — sets or confirms every
 published grade, and a draft grade carries no authority. A model reviewer
 follows the versioned instruction in
-[`judgment-review-prompt.md`](../benchmarks/judgment-review-prompt.md).
+[`judgment-review-prompt.md`](../benchmarks/judgment-review-prompt.md), and for
+the questions of `sdc-desk-v1` (R31, R32) the one in
+[`desk-question-review-prompt.md`](../benchmarks/desk-question-review-prompt.md).
 Unjudged means absent, not grade 0. Duplicate copies may all be
 relevant; duplicate-cluster labels, rather than arbitrary zero grades, allow
 deduplication metrics to distinguish redundancy from relevance. Exploratory
@@ -999,9 +1001,10 @@ committed, versioned drafting instruction whose SHA-256 is the record's
 [`query-drafting-brief.md`](../benchmarks/query-drafting-brief.md)), and is
 never the reviewer of its own drafts. `sdc-desk` also holds text that is not synthetic
 (R29), so a hosted model reads its synthetic files only: it drafts questions about
-them, and a local model verifies the questions and judges the pool, which can hold any
-file. `qrels-drafter` itself stays offline. Model ID, immutable revision, and
-prompt/input hash are provenance only; the model and its outputs never become
+them, and it may check a question when every file that the request shows is synthetic.
+A local model or a person checks all other questions. A local model judges the pool,
+which can hold any file. `qrels-drafter` itself stays offline. Model ID, immutable
+revision, and prompt/input hash are provenance only; the model and its outputs never become
 a product component or a generated answer feature.
 
 ### 5.6 Pooling, publication, and scale changes
@@ -1202,6 +1205,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.15 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.6: §5.5 names the prompt with which a model checks the questions of `sdc-desk-v1`, and says which of them a hosted model may read: those whose request shows synthetic files only |
 | 0.14 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.6: the tools for `sdc-desk-v1` exist (R31, R32). §4.1 has `judgments trim`, and `--corpus` for a set split by family; §4.5 has the row of a question without an answer; §4.7 has `split_by` and `negative_query_counts`; §5.4 says what a family and a target are, how such a question gets its split, and which minima hold |
 | 0.13 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.15: `sdc-desk` can be built (R28, R29). §4.2 has the fields of the two local origins as they are: a dataset also pins the hash of its texts, and the files of the repository are named by patterns, not one by one. The notices of the sources stand beside their manifests, as those of the other corpora. §5.2 says what holds for ShareAlike text in a corpus that is never committed |
 | 0.12 | 2026-12-26 | Plan `2026-12-25-search-ranking` S1.7: the maker of the questions exists. `content` has three to five words, not three or four: with four, only 6 % of the questions could have five words or more, and real use has 20 % (§5.4). `name` may have one word, and every file with that name is a target |
