@@ -1,6 +1,6 @@
 # One release tool, and every installer is built twice
 
-- **Status:** in progress
+- **Status:** done
 - **Owner:** llm:claude-opus-5-6
 - **Approved:** delegated reviewer, a separate agent that wrote none of it (llm:claude-opus-5-6, ADR-0029), 2026-12-26, after two rounds
 - **Updated:** 2026-12-26
@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.5: the trial and the whole CI on the last commit; then the plan is done
+- **Next:** nothing; the pull requests 235, 237, 238, 239, and 242 wait for the maintainer, in this order
 - **Work in progress:** none
 - **Verify before continuing:** `python -m unittest discover -s tools/seeky-release/tests`
 - **Notes for the next agent:** stress runs fill the temporary folder; delete it between them
@@ -128,7 +128,7 @@ that run the code of the workflow; `spec_tests.py --check` passes with no new li
 - [x] S2.3 The program that packs the AppImage has a fixed digest (F88), or the reason why not
 - [x] S2.4 A trial on GitHub. Each difference is removed, or declared with its cause in ADR-0110
 - [x] S2.6 What the whole suite showed under load: F106, F107, and F108 of the other plan
-- [ ] S2.5 The trial is green on the last commit
+- [x] S2.5 The trial is green on the last commit
 
 **Acceptance:** a green trial whose `release.json` says for each installer `reproduced` or
 `declared_differences` with a cause, and none of Seeky's own files differs.
@@ -238,3 +238,6 @@ None that stops the work.
   the AppImage is the same as a whole. Its CI failed in one test on Windows (F110): the engines
   of tests wait 60 s for the writer now, the program still 5 s. The whole suite showed a test
   that did not close its store (F111): 279 failures of 300 runs under load before, none after
+- 2026-12-26 — llm:claude-opus-5-6 — S2.5 done, and the plan with it. On 62ca0632 the trial
+  (51996270259) and the whole CI (51996284127) are green. The AppImage is the same as a whole;
+  the other four differ only as ADR-0110 says
