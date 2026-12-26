@@ -12,9 +12,8 @@
 
 ## Current state
 
-- **Next:** S1.3, the nine configurations that measured the frozen pipeline by accident, and the
-  quality gate of the CI.
-- **Work in progress:** none
+- **Next:** S1.3, S1.10, and S1.11 are being written, each in a worktree of its own; then S1.5.
+- **Work in progress:** none is pushed. A step that stays `[~]` without a commit starts again.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** [`findings.md`](findings.md) ties every finding to a step;
@@ -193,7 +192,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
 - [x] S1.14 `compare` joins several sets and counts a question once, with the judgments of the
   newest set; small groups are joined with their parent; an exact copy counts as the file it
   copies where the set says so. The record gives the kind of each question
-- [ ] S1.3 The nine configurations that measure the frozen pipeline by accident are repaired or
+- [~] S1.3 The nine configurations that measure the frozen pipeline by accident are repaired or
   deleted, and the quality gate of the CI measures the application. This moves its baseline:
   the pull request names the ADR of S1.1, and the maintainer applies the label (queue)
 - [x] S1.4 A table under `docs/benchmarks/` lists the decisions that rest on measurements and
@@ -220,11 +219,11 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   and code, with the lists of S1.8 as their pool. A second model checks every question, as
   ADR-0026 asks. A hosted model reads the synthetic files only; the local one reads the others.
   The set is published
-- [ ] S1.10 The eight tests of search, extraction, text recognition, and reranker that specs
+- [~] S1.10 The eight tests of search, extraction, text recognition, and reranker that specs
   promise and nobody wrote. One that fails today goes to its step in Wave 2 or 7
-- [ ] S1.11 The promised tests of SPEC-0003 (the evaluation), such as "a filter does not hide a
+- [~] S1.11 The promised tests of SPEC-0003 (the evaluation), such as "a filter does not hide a
   cut list": written, or the requirement is amended with the reason
-- [ ] S1.17 The promised tests of SPEC-0004 (the test data), such as "a document with copies can
+- [x] S1.17 The promised tests of SPEC-0004 (the test data), such as "a document with copies can
   be judged": the same rule
 - [ ] S1.9 Report: the application of today on the old sets, `sdc-desk`, and the desk check.
   It is the reference of every later wave
@@ -491,7 +490,7 @@ for new indexing; a tie keeps what exists.
   `crates/seeky-infer` (the manifest), `crates/seeky-extract` (previews), `crates/seeky-eval`,
   `tools/seeky-bench`, `tools/sdc-generator`
 - `apps/desktop/src/search`, `preview`, `api`, `i18n`; `apps/desktop/src-tauri/src`
-- `bench/`, `.github/workflows/smoke-gate.yml`, `docs/`
+- `bench/`, `.github/workflows/smoke-gate.yml`, `.github/workflows/ci.yml` (D10), `docs/`
 
 | Public contract | Change | An existing install or caller |
 |---|---|---|
@@ -641,6 +640,15 @@ for new indexing; a tie keeps what exists.
 - Found on the way: a run with source code in it lost its weighted number in every `compare`,
   because the reader gave all its questions the configuration of the run. Fixed, with a test.
 
+### D10 — The CI runs the tests of the data tools (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- Found in S1.17: the tests of `tools/sdc-generator`, `dataset-fetch`, `qrels-drafter`, `pool-drafter`,
+  `sdc-v2`, and `context-bakeoff` ran on no machine but that of the author. A name in a spec
+  proves nothing when nobody runs the test. One of them had failed since `sdc-v2` was published.
+- Decision: a step of the job that checks the specs runs them. They need no package, no network, and
+  no large file: tried on a clone without the files of Git LFS, in 40 s.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -671,3 +679,7 @@ for new indexing; a tie keeps what exists.
   sets are compared together with `--pair`. The 95 % intervals now share one set of random draws: the
   comparison of 950 questions went from 40.7 s to 3.7 s with equal numbers and gates. The tests were
   written first. Twelve errors put back on purpose were found by the tests that name them. Next: S1.3.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.17: the 22 promised tests of SPEC-0004 exist: 16 were written with
+  the promised name, 3 with a corrected one, 2 were there under another name, and 1 belongs to an open
+  requirement. For each one the error that it names was put back, and the test failed. The CI runs
+  them now (D10). Next: S1.3, S1.10, and S1.11, at the same time.

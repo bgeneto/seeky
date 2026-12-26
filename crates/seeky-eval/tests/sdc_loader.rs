@@ -7,7 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use seeky_eval::{
-    AnswerUnit, EvaluationConfiguration, QueryKind, Split, load_sdc, replaced_judgment_sets,
+    AnswerUnit, EvaluationConfiguration, QueryCategory, QueryKind, Split, load_sdc,
+    replaced_judgment_sets,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -464,6 +465,37 @@ fn sdc_rejects_draft_or_unverified_judgments() {
     );
 }
 
+/// SPEC-0004-R22: no set that is still a draft, and no set that holds one
+/// draft record, reaches a benchmark.
+#[test]
+fn draft_judgment_set_is_not_benchmark_eligible() {
+    let refusal = |fixture: &SdcFixture| load_dev(fixture).unwrap_err().code();
+    for state in ["draft", "split_frozen"] {
+        let fixture = make_fixture();
+        let path = fixture.qrels.join("judgment-set.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        manifest["state"] = json!(state);
+        fs::write(&path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+        assert_eq!(refusal(&fixture), "FROZEN_REQUIRED", "{state}");
+    }
+    for name in [
+        "queries.dev.jsonl",
+        "qrels.dev.documents.jsonl",
+        "qrels.dev.passages.jsonl",
+    ] {
+        let fixture = make_fixture();
+        let path = fixture.qrels.join(name);
+        let content = fs::read_to_string(&path).unwrap().replacen(
+            "\"state\":\"verified\"",
+            "\"state\":\"draft\"",
+            1,
+        );
+        fs::write(&path, content).unwrap();
+        write_judgment_manifest(&fixture.qrels);
+        assert_eq!(refusal(&fixture), "FROZEN_REQUIRED", "{name}");
+    }
+}
+
 #[test]
 fn sdc_rejects_partial_or_extra_output_files() {
     let fixture = make_fixture();
@@ -520,6 +552,63 @@ fn committed_sdc_smoke_v1_loads_as_published() {
     .unwrap();
     assert_eq!(dataset.id, "sdc-smoke");
     assert!(!dataset.queries().is_empty());
+}
+
+/// SPEC-0004-R12, R26: the default run of the committed smoke set asks its
+/// eight categories without code; only a code-enabled run reads source code
+/// and asks the questions about it.
+#[test]
+fn smoke_default_and_code_runs_use_disjoint_configurations() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let load = |configuration| {
+        load_sdc(
+            &root.join("bench/corpora/sdc/sdc-smoke"),
+            &root.join("bench/qrels/sdc/sdc-smoke-v1"),
+            Split::Dev,
+            configuration,
+        )
+        .unwrap()
+    };
+    let count = |dataset: &seeky_eval::Dataset| {
+        let mut counts = BTreeMap::new();
+        for query in dataset.queries() {
+            *counts.entry(query.category.as_str()).or_insert(0) += 1;
+        }
+        counts
+    };
+
+    let default = load(EvaluationConfiguration::Default);
+    let categories = count(&default);
+    assert_eq!(categories.len(), 8, "{categories:?}");
+    assert!(categories.values().all(|&queries| queries >= 5));
+    for query in default.queries() {
+        assert_eq!(query.configuration, EvaluationConfiguration::Default);
+        assert_ne!(query.category, QueryCategory::CodeSearch);
+    }
+
+    let code = load(EvaluationConfiguration::CodeEnabled);
+    assert!(count(&code)["code_search"] >= 5);
+    for query in code.queries() {
+        assert_eq!(
+            query.category == QueryCategory::CodeSearch,
+            query.configuration == EvaluationConfiguration::CodeEnabled,
+            "{}",
+            query.id
+        );
+    }
+
+    let corpus = fs::read_to_string(root.join("bench/corpora/sdc/sdc-smoke/corpus.jsonl")).unwrap();
+    let source_code: Vec<String> = corpus
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| row["metadata"]["file_class"] == "source_code")
+        .map(|row| row["_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!source_code.is_empty());
+    for id in &source_code {
+        assert!(default.document(id).is_none(), "{id}");
+        assert!(code.document(id).is_some(), "{id}");
+    }
 }
 
 /// SPEC-0004-R30: a published set has no kinds. The fields that it does not

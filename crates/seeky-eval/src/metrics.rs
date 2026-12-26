@@ -1995,6 +1995,57 @@ mod tests {
         assert!((result.weighted_primary.unwrap() - 1.0).abs() < 1e-12);
     }
 
+    /// SPEC-0004-R17: the non-Latin sample has its own line in a report. It
+    /// moves neither the weighted primary nor its comparison.
+    #[test]
+    fn non_latin_queries_are_non_regression_only() {
+        let slices = [
+            ("qpt", Slice::Pt),
+            ("qen", Slice::En),
+            ("qx", Slice::CrossLingual),
+            ("qother", Slice::Other),
+            ("qja", Slice::NonLatinNonRegression),
+        ];
+        let mut builder = DatasetBuilder::new();
+        for (id, slice) in slices {
+            builder = builder
+                .document(id, id, false)
+                .query(id, id, Cat::Conceptual, slice, Split::Dev, Config::Default)
+                .document_judgment(id, id, 1, &[], &[]);
+        }
+        let dataset = builder.build();
+        let score = |found: &[&str]| {
+            let run = Run {
+                run_id: "r".to_owned(),
+                system_id: "s".to_owned(),
+                rows: found.iter().map(|id| row(id, id, 1)).collect(),
+            };
+            let selection = MetricSelection::from_ids(&["ndcg_10"]).unwrap();
+            evaluate(&dataset, &run, &selection).unwrap()
+        };
+        let with = score(&["qpt", "qen", "qx", "qother", "qja"]);
+        let without = score(&["qpt", "qen", "qx", "qother"]);
+
+        assert_eq!(
+            without.language_metrics["non_latin_non_regression"]["ndcg_10"],
+            0.0
+        );
+        assert!((with.weighted_primary.unwrap() - 1.0).abs() < 1e-12);
+        assert!((without.weighted_primary.unwrap() - 1.0).abs() < 1e-12);
+
+        let options = crate::stats::StatsOptions {
+            seed: "fixed".to_owned(),
+            resamples: 200,
+            alpha: 0.05,
+        };
+        let comparison = crate::stats::compare(&with, &without, &options).unwrap();
+        let weighted = &comparison.metrics["weighted_primary"];
+        assert_eq!(
+            (weighted.delta, weighted.ci95_low, weighted.ci95_high),
+            (0.0, 0.0, 0.0)
+        );
+    }
+
     fn reference_expected() -> serde_json::Value {
         serde_json::from_str(include_str!("../tests/fixtures/reference-v1/expected.json"))
             .expect("committed reference fixture must parse")

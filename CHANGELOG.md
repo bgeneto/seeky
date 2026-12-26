@@ -25,6 +25,8 @@ lines, the oldest released versions move to
 - For contributors: every command of `seeky-bench` runs the search of the application. A `ranking` section names only the knobs that it changes, records name what they measured, and `compare` names the knobs and the commits that differ, or refuses two different searches. An index that `seeky-bench` made before has to be made again ([SPEC-0003](docs/specs/SPEC-0003-evaluation-harness.md) R41 to R43).
 - For contributors: `compare --pair` joins several judgment sets and counts each question once, with its newest judgments. Gate Q2 is read on groups with at least 50 distinct questions, and a smaller group with a larger one. A set can say how each question was asked, and that an exact copy counts as the file it copies ([SPEC-0003](docs/specs/SPEC-0003-evaluation-harness.md) R44, R45, R49).
 
+- For contributors: CI runs the tests of the tools that make corpora, datasets, and judgments. The 22 tests that SPEC-0004 promised for them exist now.
+
 ### Fixed
 
 - The technical configuration in Settings names the reranking model when reranking is on, with its version and provider. It showed only the text model.

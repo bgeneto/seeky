@@ -212,6 +212,15 @@ jobs:
       - name: The site-release renderer's own tests
         run: python -m unittest discover -s tools/site-release/tests
 
+      # The tests that SPEC-0003 and SPEC-0004 name for the corpora, the public
+      # datasets, and the judgments. They use no network and no package.
+      - name: The data tools' own tests
+        run: |
+          for tool in sdc-generator dataset-fetch qrels-drafter pool-drafter sdc-v2 context-bakeoff; do
+            echo "== $tool"
+            PYTHONPATH="tools/$tool" python -m unittest discover -s "tools/$tool/tests"
+          done
+
   compile:
     name: Compile (${{ matrix.os }})
     strategy:

@@ -14,17 +14,20 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from support import (
     REPO_ROOT,
+    SMOKE_DIR,
     SOURCES_DIR,
     TESTMINI_PROFILE,
     TOOL_ROOT,
     build_mini,
     corpus_rows,
     manifest,
+    refresh_manifest,
     sidecar_rows,
     temporary_directory,
 )
@@ -102,6 +105,10 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
         for row in rows
     )
     path.write_text(data, encoding="utf-8", newline="\n")
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
 def _write_json(path: Path, value: Any) -> None:
@@ -876,6 +883,544 @@ class JudgmentTestCase(unittest.TestCase):
             validate_judgment_set(root, self.corpus, allow_draft=True)
         self.assertEqual(caught.exception.code, "SCHEMA_INVALID")
 
+    def _assert_refused(self, root: Path, *, file: str, field: str) -> None:
+        with self.assertRaises(SdcError) as caught:
+            validate_judgment_set(root, self.corpus, allow_draft=True)
+        self.assertEqual(
+            (caught.exception.code, caught.exception.file, caught.exception.field),
+            ("SCHEMA_INVALID", file, field),
+        )
+
+    def test_query_schema_accepts_all_nine_categories(self) -> None:
+        # SPEC-0004-R15: the nine values of section 4.5, and no other.
+        root = _draft_root(self.tmp, "nine-categories")
+        _write_smoke_draft(root, corpus_root=self.corpus)
+        path = root / "queries.draft.jsonl"
+        rows = _read_jsonl(path)
+        self.assertEqual({row["category"] for row in rows}, set(CATEGORIES))
+        validate_judgment_set(root, self.corpus, allow_draft=True)
+
+        rows[0]["category"] = "navigational"
+        _write_jsonl(path, rows)
+        self._assert_refused(root, file=path.name, field="category")
+
+    def test_mixed_metadata_queries_have_structured_filters(self) -> None:
+        # SPEC-0004-R15: a filter that is only in the text of a query is not one.
+        root = _draft_root(self.tmp, "mixed-filters")
+        _write_smoke_draft(root, corpus_root=self.corpus)
+        path = root / "queries.draft.jsonl"
+        rows = _read_jsonl(path)
+        mixed = next(row for row in rows if row["category"] == "mixed_semantic_metadata")
+        for name, filters in {
+            "none": None,
+            "empty": {},
+            "prose": "only PDF files",
+            "unknown-key": {"author": "someone"},
+        }.items():
+            with self.subTest(name):
+                mixed["filters"] = filters
+                _write_jsonl(path, rows)
+                self._assert_refused(root, file=path.name, field="filters")
+
+    def test_odd_split_stratum_is_rejected_before_freeze(self) -> None:
+        # SPEC-0004-R16: every minimum stays met, so only the odd stratum can
+        # refuse the set.
+        root = _draft_root(self.tmp, "odd-stratum")
+        rows = full_queries()
+        rows.append(dict(rows[0], _id="q-sdc-v1-000601"))
+        _write_json(
+            root / "judgment-set.json",
+            _manifest(set_id="sdc-v1", state="draft", corpus_hash="0" * 64),
+        )
+        _write_jsonl(root / "queries.draft.jsonl", sorted(rows, key=lambda row: row["_id"]))
+        with self.assertRaises(SdcError) as caught:
+            freeze_split(root)
+        self.assertEqual(caught.exception.code, "SCHEMA_INVALID")
+        self.assertIn("odd number", caught.exception.message)
+        self.assertEqual(manifest_like(root)["state"], "draft")
+
+    def test_split_assignment_is_stratified_deterministic_and_predates_pools(self) -> None:
+        # SPEC-0004-R16, section 5.4. A swap keeps every count, so only the
+        # assignment itself can refuse it.
+        rows = full_queries()
+
+        def draft(name: str, queries: list[dict[str, Any]], seed: str | None = None) -> Path:
+            root = _draft_root(self.tmp, name)
+            _write_json(
+                root / "judgment-set.json",
+                _manifest(set_id="sdc-v1", state="draft", corpus_hash=POOL_HASH, split_seed=seed),
+            )
+            _write_jsonl(root / "queries.draft.jsonl", sorted(queries, key=lambda row: row["_id"]))
+            return root
+
+        def assert_not_assigned(root: Path) -> None:
+            with self.assertRaises(SdcError) as caught:
+                freeze_split(root)
+            self.assertIn("frozen assignment", caught.exception.message)
+
+        def stratum(row: dict[str, Any]) -> tuple[str, str, str]:
+            return (row["category"], row["language_slice"], row["configuration"])
+
+        first = rows[0]
+        second = next(
+            row
+            for row in rows
+            if stratum(row) == stratum(first) and row["split"] != first["split"]
+        )
+        swapped = [dict(row) for row in rows]
+        swapped[0]["split"] = second["split"]
+        swapped[rows.index(second)]["split"] = first["split"]
+        assert_not_assigned(draft("split-swapped", swapped))
+        assert_not_assigned(draft("split-other-seed", rows, seed="another-seed"))
+
+        root = draft("split-pooled", rows)
+        _write_jsonl(
+            root / "pools.draft.jsonl",
+            [_pool_row(first["_id"], "doc-a", run_id="run-1", system_id="s", rank=1)],
+        )
+        with self.assertRaises(SdcError) as caught:
+            freeze_split(root)
+        self.assertEqual(
+            (caught.exception.code, caught.exception.file),
+            ("TEST_NOT_ELIGIBLE", "pools.draft.jsonl"),
+        )
+
+        self.assertEqual(freeze_split(draft("split-as-assigned", rows))["state"], "split_frozen")
+
+    def test_document_qrels_validate_grades_and_references(self) -> None:
+        # SPEC-0004-R18.
+        root = _draft_root(self.tmp, "document-qrels")
+        _write_smoke_draft(root, corpus_root=self.corpus)
+        path = root / "qrels.draft.documents.jsonl"
+        good = _read_jsonl(path)
+
+        rows = [dict(row) for row in good]
+        rows[0].update(grade=0, evidence_passage_ids=[])
+        rows[1].update(grade=1, evidence_passage_ids=[])
+        rows[2].update(grade=2)
+        _write_jsonl(path, rows)
+        validate_judgment_set(root, self.corpus, allow_draft=True)
+
+        other_passage = next(
+            row["_id"]
+            for row in sidecar_rows(self.corpus, "passages.jsonl")
+            if row["document_id"] != good[0]["document_id"]
+        )
+        # The last row takes the unknown query, so the rows stay sorted.
+        cases: list[tuple[str, int, dict[str, Any], str]] = [
+            ("grade-above", 0, {"grade": 4}, "grade"),
+            ("grade-below", 0, {"grade": -1}, "grade"),
+            ("grade-boolean", 0, {"grade": True}, "grade"),
+            ("grade-float", 0, {"grade": 2.0}, "grade"),
+            ("unknown-query", -1, {"query_id": "q-unknown"}, "query_id"),
+            ("unknown-document", 0, {"document_id": "doc-unknown"}, "document_id"),
+            (
+                "unknown-evidence",
+                0,
+                {"evidence_passage_ids": [good[0]["document_id"] + ":p:none"]},
+                "evidence_passage_ids",
+            ),
+            (
+                "evidence-of-another-document",
+                0,
+                {"evidence_passage_ids": [other_passage]},
+                "evidence_passage_ids",
+            ),
+            ("zero-with-evidence", 0, {"grade": 0}, "evidence_passage_ids"),
+            ("two-without-evidence", 0, {"grade": 2, "evidence_passage_ids": []}, "evidence_passage_ids"),
+        ]
+        for name, index, change, field in cases:
+            with self.subTest(name):
+                rows = [dict(row) for row in good]
+                rows[index].update(change)
+                _write_jsonl(path, rows)
+                self._assert_refused(root, file=path.name, field=field)
+
+        with self.subTest("evidence-judged-zero"):
+            _write_jsonl(path, good)
+            passage_path = root / "qrels.draft.passages.jsonl"
+            passages = _read_jsonl(passage_path)
+            passages[0]["grade"] = 0
+            _write_jsonl(passage_path, passages)
+            self._assert_refused(root, file=path.name, field="evidence_passage_ids")
+
+    def test_known_item_duplicates_and_multiple_relevant_docs_are_representable(self) -> None:
+        # SPEC-0004-R18: a copy of a known item and several documents of one
+        # exploratory question are all published, each with its grade.
+        root = _draft_root(self.tmp, "many-relevant")
+        fixture = _write_smoke_draft(root, corpus_root=self.corpus)
+        corpus = corpus_rows(self.corpus)
+        first_passage: dict[str, dict[str, Any]] = {}
+        for row in sidecar_rows(self.corpus, "passages.jsonl"):
+            first_passage.setdefault(row["document_id"], row)
+        cluster = next(
+            row
+            for row in sidecar_rows(self.corpus, "duplicate-clusters.jsonl")
+            if row["kind"] == "exact_byte"
+        )
+        target, copy = cluster["member_document_ids"][:2]
+        others = [
+            document_id
+            for document_id in sorted(first_passage)
+            if document_id not in (fixture["document"]["_id"], target, copy)
+        ][:2]
+        queries = smoke_queries()
+        known = next(row for row in queries if row["category"] == "known_item")
+        exploratory = next(row for row in queries if row["category"] == "exploratory")
+        extra = {
+            known["_id"]: (known, {target: 3, copy: 3}),
+            exploratory["_id"]: (exploratory, {others[0]: 3, others[1]: 2}),
+        }
+
+        document_path = root / "qrels.draft.documents.jsonl"
+        passage_path = root / "qrels.draft.passages.jsonl"
+        documents = _read_jsonl(document_path)
+        passages = _read_jsonl(passage_path)
+        for query, grades in extra.values():
+            for document_id, grade in grades.items():
+                # The first judgment of every query is already there.
+                if document_id == fixture["document"]["_id"]:
+                    continue
+                more_documents, more_passages = _qrels(
+                    [query], corpus[document_id], first_passage[document_id]
+                )
+                more_documents[0].update(grade=grade, judgment_set_id="sdc-smoke-v1")
+                more_passages[0].update(grade=grade, judgment_set_id="sdc-smoke-v1")
+                documents += more_documents
+                passages += more_passages
+        _write_jsonl(
+            document_path,
+            sorted(documents, key=lambda row: (row["query_id"], row["document_id"])),
+        )
+        _write_jsonl(
+            passage_path,
+            sorted(
+                passages,
+                key=lambda row: (row["query_id"], row["document_id"], row["passage_id"]),
+            ),
+        )
+
+        freeze_split(root)
+        output = self.tmp / "published" / "many-relevant"
+        publish(root, output)
+        validate_judgment_set(output, self.corpus)
+        published = _read_jsonl(output / "qrels.dev.documents.jsonl")
+        for query_id, (_, grades) in extra.items():
+            expected = {fixture["document"]["_id"]: 3, **grades}
+            self.assertEqual(
+                {
+                    row["document_id"]: row["grade"]
+                    for row in published
+                    if row["query_id"] == query_id
+                },
+                expected,
+            )
+
+    def test_passage_qrels_validate_grades_and_target_hashes(self) -> None:
+        # SPEC-0004-R19, R25.
+        root = _draft_root(self.tmp, "passage-qrels")
+        _write_smoke_draft(root, corpus_root=self.corpus)
+        path = root / "qrels.draft.passages.jsonl"
+        good = _read_jsonl(path)
+        documents_path = root / "qrels.draft.documents.jsonl"
+        documents = _read_jsonl(documents_path)
+
+        documents[0].update(grade=0, evidence_passage_ids=[])
+        _write_jsonl(documents_path, documents)
+        for grade in (0, 1, 2, 3):
+            rows = [dict(row) for row in good]
+            rows[0]["grade"] = grade
+            _write_jsonl(path, rows)
+            validate_judgment_set(root, self.corpus, allow_draft=True)
+
+        for name, change, field in (
+            ("grade-above", {"grade": 4}, "grade"),
+            ("grade-below", {"grade": -1}, "grade"),
+            ("grade-boolean", {"grade": True}, "grade"),
+            ("grade-float", {"grade": 2.0}, "grade"),
+            ("unknown-passage", {"passage_id": good[0]["document_id"] + ":p:none"}, "passage_id"),
+            ("passage-of-no-document", {"passage_id": "doc-unknown:p:b-0001"}, "passage_id"),
+            ("malformed-hash", {"passage_text_sha256": "abc"}, "passage_text_sha256"),
+        ):
+            with self.subTest(name):
+                rows = [dict(row) for row in good]
+                rows[0].update(change)
+                _write_jsonl(path, rows)
+                self._assert_refused(root, file=path.name, field=field)
+
+        rows = [dict(row) for row in good]
+        rows[0]["passage_text_sha256"] = "f" * 64
+        _write_jsonl(path, rows)
+        with self.assertRaises(SdcError) as caught:
+            validate_judgment_set(root, self.corpus, allow_draft=True)
+        self.assertEqual(caught.exception.code, "QREL_TARGET_STALE")
+
+    def test_snippet_spans_are_ordered_in_bounds_and_exact(self) -> None:
+        # SPEC-0004-R19: UTF-8 byte offsets into the text of the passage.
+        root = _draft_root(self.tmp, "snippet-spans")
+        _write_smoke_draft(root, corpus_root=self.corpus)
+        passage = next(
+            row
+            for row in sidecar_rows(self.corpus, "passages.jsonl")
+            if not row["text"].isascii() and row["text"][0].isascii()
+        )
+        text = passage["text"]
+        wide = next(index for index, char in enumerate(text) if not char.isascii())
+        start = len(text[:wide].encode("utf-8"))
+        end = start + len(text[wide].encode("utf-8"))
+        length = len(text.encode("utf-8"))
+
+        path = root / "qrels.draft.passages.jsonl"
+        passages = _read_jsonl(path)
+        documents_path = root / "qrels.draft.documents.jsonl"
+        documents = _read_jsonl(documents_path)
+        more_documents, more_passages = _qrels(
+            [smoke_queries()[0]], corpus_rows(self.corpus)[passage["document_id"]], passage
+        )
+        documents[0] = dict(more_documents[0], judgment_set_id="sdc-smoke-v1")
+        passages[0] = dict(more_passages[0], judgment_set_id="sdc-smoke-v1")
+        _write_jsonl(documents_path, documents)
+
+        def spans(*pairs: tuple[Any, Any]) -> None:
+            passages[0]["evidence_spans"] = [
+                {"start_utf8": first, "end_utf8": last} for first, last in pairs
+            ]
+            _write_jsonl(path, passages)
+
+        spans((0, start), (start, end), (end, length))
+        validate_judgment_set(root, self.corpus, allow_draft=True)
+        for name, pairs in {
+            "out-of-order": ((start, end), (0, start)),
+            "overlapping": ((0, end), (start, length)),
+            "empty": ((start, start),),
+            "reversed": ((end, start),),
+            "negative": ((-1, start),),
+            "boolean": ((0, True),),
+            "past-the-end": ((0, length + 1),),
+            "splits-a-character": ((0, start + 1),),
+        }.items():
+            with self.subTest(name):
+                spans(*pairs)
+                self._assert_refused(root, file=path.name, field="evidence_spans")
+
+    def test_provenance_is_complete_for_human_llm_and_tool_drafts(self) -> None:
+        # SPEC-0004-R20: each kind of draft, and each kind of record.
+        verified = {
+            "verified_by": ["human:reviewer-b"],
+            "state": "verified",
+            "adjudicated_by": None,
+        }
+        drafts = {
+            "human": {"drafted_by": "human:reviewer-a", **verified},
+            "llm": {"drafted_by": "llm:local-model@rev1", "llm_prompt_sha256": "b" * 64, **verified},
+            "tool": {"drafted_by": "tool:qrels-drafter@v1", "tool_config_sha256": "a" * 64, **verified},
+        }
+        for kind, record in drafts.items():
+            _validate_provenance(record, file="probe.jsonl")
+            for field in record:
+                with self.subTest(kind=kind, without=field):
+                    partial = {key: value for key, value in record.items() if key != field}
+                    with self.assertRaises(SdcError) as caught:
+                        _validate_provenance(partial, file="probe.jsonl")
+                    self.assertEqual(caught.exception.code, "PROVENANCE_INCOMPLETE")
+        for drafted_by in ("", "reviewer-a", "llm:no-revision", "tool:no-version"):
+            with self.subTest(drafted_by=drafted_by):
+                with self.assertRaises(SdcError) as caught:
+                    _validate_provenance(
+                        {**drafts["human"], "drafted_by": drafted_by}, file="probe.jsonl"
+                    )
+                self.assertEqual(caught.exception.code, "PROVENANCE_INCOMPLETE")
+
+        for name in (
+            "queries.draft.jsonl",
+            "qrels.draft.documents.jsonl",
+            "qrels.draft.passages.jsonl",
+        ):
+            with self.subTest(name):
+                root = _draft_root(self.tmp, f"unsigned-{name.removesuffix('.jsonl')}")
+                _write_smoke_draft(root, corpus_root=self.corpus)
+                rows = _read_jsonl(root / name)
+                del rows[0]["provenance"]["drafted_by"]
+                _write_jsonl(root / name, rows)
+                with self.assertRaises(SdcError) as caught:
+                    validate_judgment_set(root, self.corpus, allow_draft=True)
+                self.assertEqual(
+                    (caught.exception.code, caught.exception.file),
+                    ("PROVENANCE_INCOMPLETE", name),
+                )
+
+    def test_adjudication_requires_two_distinct_reviewers_and_an_adjudicator(self) -> None:
+        # SPEC-0004-R20, ADR-0026.
+        first, second = "human:reviewer-a", "llm:claude-opus-5-5@claude-opus-5-5"
+        record = {
+            "drafted_by": "human:reviewer-a",
+            "verified_by": [first, second],
+            "state": "adjudicated",
+            "adjudicated_by": second,
+        }
+        _validate_provenance(record, file="probe.jsonl")
+        for name, change in {
+            "one-reviewer": {"verified_by": [second]},
+            "one-reviewer-twice": {"verified_by": [second, second]},
+            "no-adjudicator": {"adjudicated_by": None},
+            "adjudicator-took-no-part": {"adjudicated_by": "human:reviewer-c"},
+            "adjudicator-without-adjudication": {"state": "verified"},
+        }.items():
+            with self.subTest(name):
+                with self.assertRaises(SdcError) as caught:
+                    _validate_provenance({**record, **change}, file="probe.jsonl")
+                self.assertEqual(caught.exception.code, "PROVENANCE_INCOMPLETE")
+
+    def test_llm_draft_cannot_be_promoted_without_verification(self) -> None:
+        # SPEC-0004-R21, R22: the query intent and every grade.
+        unverified = {
+            "drafted_by": "llm:local-model@rev1",
+            "llm_prompt_sha256": "b" * 64,
+            "verified_by": [],
+            "state": "draft",
+            "adjudicated_by": None,
+        }
+        verified = {
+            **unverified,
+            "verified_by": ["llm:claude-opus-5-5@claude-opus-5-5"],
+            "state": "verified",
+        }
+        for name in (
+            "queries.draft.jsonl",
+            "qrels.draft.documents.jsonl",
+            "qrels.draft.passages.jsonl",
+        ):
+            with self.subTest(name):
+                stem = name.removesuffix(".jsonl")
+                root = _draft_root(self.tmp, f"llm-{stem}")
+                _write_smoke_draft(root, corpus_root=self.corpus)
+                rows = _read_jsonl(root / name)
+                output = self.tmp / "published" / f"llm-{stem}"
+
+                rows[0]["provenance"] = unverified
+                _write_jsonl(root / name, rows)
+                with self.assertRaises(SdcError) as caught:
+                    # A query is refused at the freeze, a grade at publication.
+                    freeze_split(root)
+                    publish(root, output)
+                self.assertEqual(caught.exception.code, "TEST_NOT_ELIGIBLE")
+                self.assertEqual(caught.exception.file, name)
+                self.assertFalse(output.exists())
+
+                rows[0]["provenance"] = verified
+                _write_jsonl(root / name, rows)
+                if manifest_like(root)["state"] == "draft":
+                    freeze_split(root)
+                publish(root, output)
+
+    def test_unverified_item_never_enters_test(self) -> None:
+        # SPEC-0004-R22: a query or a grade of the test split is verified or it
+        # is not published.
+        document = {"_id": "doc-a", "metadata": {"text_sha256": "0" * 64}}
+        passage = {"_id": "doc-a:p:1", "text_sha256": "1" * 64}
+        unverified = {
+            "drafted_by": "human:reviewer-a",
+            "verified_by": [],
+            "state": "draft",
+            "adjudicated_by": None,
+        }
+
+        def draft(name: str, queries: list[dict[str, Any]]) -> Path:
+            root = _draft_root(self.tmp, name)
+            _write_json(
+                root / "judgment-set.json",
+                _manifest(
+                    set_id="sdc-v1",
+                    state="draft",
+                    corpus_hash=POOL_HASH,
+                    test_pool_system_ids=["b0-poc-cpu"],
+                ),
+            )
+            _write_jsonl(root / "queries.draft.jsonl", sorted(queries, key=lambda row: row["_id"]))
+            return root
+
+        queries = full_queries()
+        next(row for row in queries if row["split"] == "test")["provenance"] = unverified
+        with self.assertRaises(SdcError) as caught:
+            freeze_split(draft("test-query", queries))
+        self.assertEqual(caught.exception.code, "TEST_NOT_ELIGIBLE")
+
+        queries = full_queries()
+        test_query = next(row for row in queries if row["split"] == "test")
+        root = draft("test-grades", queries)
+        documents, passages = _qrels([test_query], document, passage)
+        documents[0]["judgment_set_id"] = passages[0]["judgment_set_id"] = "sdc-v1"
+        _write_jsonl(root / "qrels.draft.documents.jsonl", documents)
+        _write_jsonl(root / "qrels.draft.passages.jsonl", passages)
+        freeze_split(root)
+        output = self.tmp / "published" / "test-grades"
+        for name, rows in (
+            ("qrels.draft.documents.jsonl", documents),
+            ("qrels.draft.passages.jsonl", passages),
+        ):
+            with self.subTest(name):
+                _write_jsonl(root / name, [dict(rows[0], provenance=unverified)])
+                with self.assertRaises(SdcError) as caught:
+                    publish(root, output)
+                self.assertEqual(
+                    (caught.exception.code, caught.exception.file),
+                    ("TEST_NOT_ELIGIBLE", name),
+                )
+                self.assertFalse(output.exists())
+                _write_jsonl(root / name, rows)
+
+        rejected = dict(unverified, state="rejected")
+        _write_jsonl(root / "qrels.draft.documents.jsonl", [dict(documents[0], provenance=rejected)])
+        _write_jsonl(root / "qrels.draft.passages.jsonl", [dict(passages[0], provenance=rejected)])
+        publish(root, output)
+        self.assertEqual(_read_jsonl(output / "qrels.test.documents.jsonl"), [])
+        self.assertEqual(_read_jsonl(output / "qrels.test.passages.jsonl"), [])
+
+    def test_changed_target_text_invalidates_qrel(self) -> None:
+        # SPEC-0004-R25: the judgment is as it was; the text under it is not.
+        root = _draft_root(self.tmp, "changed-target")
+        fixture = _write_smoke_draft(root, corpus_root=self.corpus)
+        for name, target, field in (
+            ("corpus.jsonl", fixture["document"]["_id"], "document_text_sha256"),
+            ("passages.jsonl", fixture["passage"]["_id"], "passage_text_sha256"),
+        ):
+            with self.subTest(name):
+                changed = self.tmp / f"changed-{field}"
+                shutil.copytree(self.corpus, changed)
+                rows = _read_jsonl(changed / name)
+                row = next(row for row in rows if row["_id"] == target)
+                row["text"] += " changed"
+                digest = hashlib.sha256(row["text"].encode("utf-8")).hexdigest()
+                if name == "corpus.jsonl":
+                    row["metadata"]["text_sha256"] = digest
+                else:
+                    row["text_sha256"] = digest
+                _write_jsonl(changed / name, rows)
+                data = manifest_like(root)
+                data["compatible_corpus_hashes"] = [refresh_manifest(changed)["corpus_hash"]]
+                _write_json(root / "judgment-set.json", data)
+
+                with self.assertRaises(SdcError) as caught:
+                    validate_judgment_set(root, changed, allow_draft=True)
+                self.assertEqual(
+                    (caught.exception.code, caught.exception.field),
+                    ("QREL_TARGET_STALE", field),
+                )
+
+    def test_code_queries_require_code_enabled_configuration(self) -> None:
+        # SPEC-0004-R12: the default root has no source code to find.
+        root = _draft_root(self.tmp, "code-configuration")
+        _write_smoke_draft(root, corpus_root=self.corpus)
+        path = root / "queries.draft.jsonl"
+        rows = _read_jsonl(path)
+        code = next(row for row in rows if row["category"] == "code_search")
+        self.assertEqual(code["configuration"], "code_enabled")
+        validate_judgment_set(root, self.corpus, allow_draft=True)
+
+        code["configuration"] = "default"
+        _write_jsonl(path, rows)
+        self._assert_refused(root, file=path.name, field="configuration")
+
 
 def manifest_like(root: Path) -> dict[str, Any]:
     return json.loads((root / "judgment-set.json").read_text(encoding="utf-8"))
@@ -890,6 +1435,40 @@ def refresh_frozen_file_hashes(root: Path) -> None:
         for name in data["file_sha256"]
     }
     _write_json(root / "judgment-set.json", data)
+
+
+class PublishedSmokeTests(unittest.TestCase):
+    """SPEC-0004-R26: the committed ``sdc-smoke-v1`` set."""
+
+    root = REPO_ROOT / "bench" / "qrels" / "sdc" / "sdc-smoke-v1"
+
+    def test_smoke_queries_cover_every_category_five_times(self) -> None:
+        # SPEC-0004-R26: five verified dev queries per category, each with
+        # document and passage judgments. The validator checks that every
+        # record is verified and that the files are the published ones.
+        validate_judgment_set(self.root, SMOKE_DIR)
+        judged = [
+            {row["query_id"] for row in _read_jsonl(self.root / f"qrels.dev.{unit}.jsonl")}
+            for unit in ("documents", "passages")
+        ]
+        counts = Counter(
+            query["category"]
+            for query in _read_jsonl(self.root / "queries.dev.jsonl")
+            if all(query["_id"] in ids for ids in judged)
+        )
+        for category in CATEGORIES:
+            self.assertGreaterEqual(counts[category], 5, category)
+
+    def test_smoke_has_no_test_split(self) -> None:
+        # SPEC-0004-R26.
+        self.assertEqual([path.name for path in self.root.iterdir() if ".test." in path.name], [])
+        data = manifest_like(self.root)
+        self.assertEqual(data["query_counts"]["test"], 0)
+        self.assertNotIn("test", data["query_file_sha256"])
+        self.assertEqual([name for name in data["file_sha256"] if ".test." in name], [])
+        self.assertEqual(data["test_exposure"], "not-applicable")
+        queries = _read_jsonl(self.root / "queries.dev.jsonl")
+        self.assertEqual({query["split"] for query in queries}, {"dev"})
 
 
 class CommandTests(unittest.TestCase):
