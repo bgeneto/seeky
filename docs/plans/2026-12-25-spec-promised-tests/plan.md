@@ -14,7 +14,7 @@
 
 ## Current state
 
-- **Next:** S3.1
+- **Next:** S3.2
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -205,6 +205,7 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F77 | A command that finds the disk full in the middle of a transaction tells nobody by itself, against SPEC-0006-R15 | read | not needed: after such an error SQLite refuses the whole transaction, and that refusal pauses the writes and is told |
 | F78 | A kind of files that is switched off, when an exit or a crash interrupts the removal and the disk of a folder is away, stays in the search for that folder until the disk is back | read | not done: rare, and it ends by itself when the disk is back |
 | F79 | Many older tests leave their folders in the temporary folder of the system. On this machine there were about 24,000 of them, with 2 GB | run: counted | not here: [D14](#decisions) |
+| F80 | R12 of SPEC-0012 says that a change of provider keeps the variant of the model, while SPEC-0005 §5.5 chooses the variant by provider. The two agree as long as a model has one variant for all, as every shipped one has | read | nothing to do now. Whoever adds a model with two variants has to decide it |
 
 ## Approach and rejected alternatives
 
@@ -308,7 +309,7 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
 
 ### Wave 3 — Providers and installation (SPEC-0012, SPEC-0013)
 
-- [ ] S3.1 Providers: lines 24, 25, and 26, with models and sessions made for tests
+- [x] S3.1 Providers: lines 24, 25, and 26, with models and sessions made for tests
 - [ ] S3.2 Installation: lines 27, 28, and 29, in `repository_hygiene.rs`
 
 **Acceptance:** SPEC-0013 has no line left, and SPEC-0012 only line 23, with its new reason.
@@ -711,3 +712,9 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   test used it for its events, which the watcher never does. Corrected. Repeated here with a
   temporary folder behind a link: 2,945 tests pass and only this one failed, before its
   correction
+- 2026-12-26 — llm:claude-opus-5-6 — S3.1 done: lines 24, 25, and 26. A small text model with
+  made-up sessions goes through the real loader, the comparison with the CPU, the fallback, the
+  index, and both ways to search, with each of the five accelerators. No defect found: what an
+  accelerator cannot do is done on the CPU in the same call, and a change of provider keeps the
+  model, the generation, and the vectors. Six rules broken on purpose were noticed, and 60 runs
+  in parallel passed
