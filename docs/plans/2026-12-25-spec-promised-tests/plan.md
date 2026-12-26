@@ -207,6 +207,8 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F79 | Many older tests leave their folders in the temporary folder of the system. On this machine there were about 24,000 of them, with 2 GB | run: counted | not here: [D14](#decisions) |
 | F89 | Since S2.1 (`7a62eb43`) a reindex walks a folder with several threads, and the files entered the index in the order in which the threads ended. Passages that match equally well are ranked in that order, so two indexes of one folder could give two lists. The check of a folder at the start did the same before this plan | run: the smoke gate of pull request 238, which indexes one folder twice | S2.20 |
 | F90 | The smoke gate compares `main` with a branch in two folders named `baseline` and `candidate`. Its old way to match file names looks at the whole path, and `and` is inside `candidate`: 8 of its 40 questions find other files because of the folder. A pull request without any code shows 0.56 points of gain | run, on pull request 235 | not here: the search plan, S1.3, lets the gate measure the app, which reads only the path below the folder. Its session has a note |
+| F91 | A reindex by hand can report its end while the second run of a file still waits. That happens when the check of the folder works on the same file at that moment: the end of its run counts for the reindex, too. The first test of S2.1 took the folder away in that gap and failed at times | run: 16 of 1,000 runs, 12 at once | S2.21, the test. The engine, not here: [D14](#decisions). The file is in the index, and the second run finds nothing new |
+| F92 | Tests with a made-up model looked at the real memory of the computer. When other programs leave little of it free, the index of meaning waits, as it should, and a new test took that for a fault | run: 1 of 4,400 runs of the new tests, 12 at once | S2.21 |
 
 ## Approach and rejected alternatives
 
@@ -291,6 +293,7 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
   F57, F69 to F75, [D13](#decisions))
 - [x] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
 - [x] S2.20 A walk gives its files in a fixed order (F89)
+- [x] S2.21 Two new tests do not depend on how busy the computer is (F91, F92)
 
 **Acceptance:** SPEC-0007 has no line left. A manual reindex of 20,000 files is not slower than
 today, measured before and after S2.1.
@@ -720,3 +723,9 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   files in the order of their paths. Two new tests failed before the correction, each time, and
   pass with it; the one with threads passed 20 times in a row. To sort 100,000 files takes about
   17 ms. The same look at the gate showed F90
+- 2026-12-26 — llm:claude-opus-5-6 — S2.21 done (F91, F92). One run of the whole suite failed in
+  `reindex_of_a_folder_out_of_reach_keeps_its_entries`. Repeated with 12 at once, 16 of 1,000
+  runs failed; the jobs in the database showed why. The test now waits until no work is left,
+  and 1,000 runs passed. Then every test that this branch adds ran 40 times in the same way. One
+  of 4,400 runs failed, because the computer had little free memory. A test with a made-up model
+  does not look at that any more. Then 4,400 runs with 20 at once passed.
