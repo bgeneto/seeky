@@ -1211,7 +1211,18 @@ mod tests {
     }
 
     fn open_dir(dir: &Path) -> Store {
-        Store::open(StoreConfig::new(dir), Arc::new(VolumeDiskSpace::new(dir))).unwrap()
+        let hooks = crate::TestHooks {
+            // A disk that stalls for longer than the shipped 5 s must not turn
+            // an exit that ends into one that does not.
+            stop_limit: Some(Duration::from_secs(60)),
+            ..crate::TestHooks::default()
+        };
+        Store::open_with(
+            StoreConfig::new(dir),
+            Arc::new(VolumeDiskSpace::new(dir)),
+            hooks,
+        )
+        .unwrap()
     }
 
     fn fresh() -> (tempfile::TempDir, Store, PathBuf) {
