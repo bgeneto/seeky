@@ -190,6 +190,7 @@ impl LexicalIndex for TantivyLexicalIndex {
         let none = || LexicalAnswer {
             passages: Vec::new(),
             by_start: vec![false; query.concepts.len()],
+            evidence: None,
         };
         if limit == 0 {
             return Ok(none());

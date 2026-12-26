@@ -224,6 +224,7 @@ impl LexicalIndex for FakeLexical<'_> {
         Ok(LexicalAnswer {
             passages: hits,
             by_start: Vec::new(),
+            evidence: None,
         })
     }
 }
@@ -861,6 +862,7 @@ impl LexicalIndex for Recording<'_, FakeLexical<'_>> {
         Ok(LexicalAnswer {
             passages: self.take("lexical", filter, limit, all, |hit| FileId(hit.unit.0)),
             by_start: Vec::new(),
+            evidence: None,
         })
     }
 }

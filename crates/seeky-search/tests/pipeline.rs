@@ -185,6 +185,7 @@ impl LexicalIndex for FakeLexical<'_> {
         Ok(LexicalAnswer {
             passages,
             by_start: Vec::new(),
+            evidence: None,
         })
     }
 }

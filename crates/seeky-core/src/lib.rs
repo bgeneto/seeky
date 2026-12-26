@@ -129,9 +129,9 @@ pub use storage::{
     GenerationConflict, GenerationId, GenerationRecipe, GenerationState, Hydration, IndexError,
     IndexKind, LexicalAnswer, LexicalIndex, LexicalIndexWriter, LexicalQuery, Locator, NameHit,
     PassageChange, PassageDigest, PassageId, QueryVector, RankingTag, RetrieverKind, Scored,
-    StorageEvent, StoreComponent, StoreError, TaggedRanking, UnavailableReason, UnitFilter,
-    UnitRef, VectorChange, VectorChoice, VectorIndex, VectorIndexWriter, VectorSpace, VisualUnit,
-    VisualUnitId, VisualUnitKind, path_quality_cmp,
+    StorageEvent, StoreComponent, StoreError, TaggedRanking, TextCounts, TextEvidence,
+    UnavailableReason, UnitFilter, UnitRef, VectorChange, VectorChoice, VectorIndex,
+    VectorIndexWriter, VectorSpace, VisualUnit, VisualUnitId, VisualUnitKind, path_quality_cmp,
 };
 
 pub type RootId = String;

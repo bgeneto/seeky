@@ -11,11 +11,14 @@
 //! as a bound pointer, so there is no global state and none on the connection.
 
 use crate::error::sqlite_to_store_error;
-use crate::index::{MAX_INLINE_FILE_BINDS, push_file_predicate};
+use crate::index::{MAX_INLINE_FILE_BINDS, SharedConnection, index_error, push_file_predicate};
 use crate::{Result, StoreError};
-use rusqlite::types::ToSqlOutput;
+use rusqlite::types::{ToSqlOutput, Value};
 use rusqlite::{Connection, OptionalExtension, ffi, params};
-use seeky_core::{Bm25Parameters, FileId, FileSet, MAX_CONCEPTS};
+use seeky_core::{
+    Bm25Parameters, FileId, FileSet, IndexError, IndexKind, MAX_CONCEPTS, PassageId,
+    StoreComponent, TextCounts, TextEvidence,
+};
 use std::cmp::Ordering;
 use std::ffi::{CStr, c_int, c_void};
 
@@ -123,6 +126,17 @@ impl Evidence {
             end: u32::try_from(self.counts.len()).ok()?,
         });
         Some(())
+    }
+
+    /// The length and the counts of one matched passage. The rows are in
+    /// ascending order of the ID.
+    fn row(&self, id: i64) -> Option<(u32, &[Count])> {
+        let at = self.rows.binary_search_by_key(&id, |row| row.id).ok()?;
+        let start = at
+            .checked_sub(1)
+            .map_or(0, |before| self.rows[before].end as usize);
+        let row = &self.rows[at];
+        Some((row.length, self.counts.get(start..row.end as usize)?))
     }
 
     /// In how many passages of the instance the concept is. All matches are
@@ -357,7 +371,8 @@ pub(crate) fn read(conn: &Connection, table: &str, phrases: &Phrases<'_>) -> Res
         let function = FUNCTION.to_string_lossy();
         let mut statement = conn
             .prepare(&format!(
-                "SELECT {function}({table}, ?2) FROM {table} WHERE {table} MATCH ?1"
+                "SELECT {function}({table}, ?2) FROM {table} WHERE {table} MATCH ?1
+                 ORDER BY rowid"
             ))
             .map_err(sqlite_to_store_error)?;
         let mut rows = statement
@@ -365,7 +380,59 @@ pub(crate) fn read(conn: &Connection, table: &str, phrases: &Phrases<'_>) -> Res
             .map_err(sqlite_to_store_error)?;
         while rows.next().map_err(sqlite_to_store_error)?.is_some() {}
     }
+    if state.evidence.rows.is_empty() {
+        return unmatched(conn, table);
+    }
     Ok(state.evidence)
+}
+
+/// The evidence of a search that matched nothing. The function did not run, so
+/// the passages and their tokens come from the record that FTS5 keeps of them,
+/// the one that the function reads them from.
+pub(crate) fn unmatched(conn: &Connection, table: &str) -> Result<Evidence> {
+    let record: Vec<u8> = conn
+        .query_row(
+            &format!("SELECT block FROM {table}_data WHERE id = 1"),
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sqlite_to_store_error)?;
+    let mut evidence = Evidence::empty();
+    // The record is empty until the first commit.
+    if record.is_empty() {
+        return Ok(evidence);
+    }
+    let mut rest = record.as_slice();
+    let (Some(passages), Some(tokens)) = (varint(&mut rest), varint(&mut rest)) else {
+        return Err(StoreError::Corrupt {
+            component: StoreComponent::Database,
+        });
+    };
+    evidence.instance_passages = passages;
+    if passages > 0 {
+        evidence.average_length = tokens as f64 / passages as f64;
+    }
+    Ok(evidence)
+}
+
+/// Take one SQLite varint from the front of `bytes`: seven bits a byte, the
+/// high bit says that more follow, and a ninth byte gives all its eight.
+fn varint(bytes: &mut &[u8]) -> Option<i64> {
+    let mut value = 0_u64;
+    for at in 0..9 {
+        let (&byte, rest) = bytes.split_first()?;
+        *bytes = rest;
+        if at == 8 {
+            value = (value << 8) | u64::from(byte);
+        } else {
+            value = (value << 7) | u64::from(byte & 0x7f);
+            if byte & 0x80 != 0 {
+                continue;
+            }
+        }
+        return i64::try_from(value).ok();
+    }
+    None
 }
 
 /// By score, then by ID.
@@ -376,20 +443,146 @@ fn best_first(left: &(i64, f64), right: &(i64, f64)) -> Ordering {
         .then_with(|| left.0.cmp(&right.0))
 }
 
-/// The IDs of the passages of `files`, ascending.
-fn passages_of(conn: &Connection, files: &FileSet) -> Result<Vec<i64>> {
-    let mut sql = String::from("SELECT id FROM passages WHERE 1");
+/// The passages of `files`, each as its ID and its file, in no order. With
+/// `instance`, only those of the chunking that it indexes. More than
+/// [`MAX_INLINE_FILE_BINDS`] files are not named to SQLite: the caller drops
+/// the passages of the other files.
+fn passages_of(
+    conn: &Connection,
+    files: &FileSet,
+    instance: Option<i64>,
+) -> Result<Vec<(i64, i64)>> {
+    let mut sql = String::from("SELECT id, file_id FROM passages WHERE 1");
     let mut values = Vec::new();
-    if !push_file_predicate(Some(files), "file_id", &mut sql, &mut values) {
+    if let Some(instance) = instance {
+        sql.push_str(
+            " AND chunking_id = COALESCE((
+                SELECT g.chunking_id FROM generation_components c
+                JOIN generations g ON g.id = c.generation_id
+                WHERE c.instance_id = ? AND g.chunking_id IS NOT NULL
+                LIMIT 1), chunking_id)",
+        );
+        values.push(Value::Integer(instance));
+    }
+    let named = Some(files).filter(|set| set.len() <= MAX_INLINE_FILE_BINDS);
+    if !push_file_predicate(named, "file_id", &mut sql, &mut values) {
         return Ok(Vec::new());
     }
-    sql.push_str(" ORDER BY id");
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
     let rows = statement
-        .query_map(rusqlite::params_from_iter(values), |row| row.get(0))
+        .query_map(rusqlite::params_from_iter(values), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .map_err(sqlite_to_store_error)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)
+}
+
+/// What a search read of the words of a query, kept with the snapshot that it
+/// read it from (SPEC-0006-R76).
+pub(crate) struct SearchEvidence {
+    connection: SharedConnection,
+    backend: &'static str,
+    instance_id: i64,
+    evidence: Evidence,
+    /// For each concept of the query, the passages that have it; `None` when
+    /// the search did not ask for it.
+    with: Vec<Option<u64>>,
+}
+
+impl SearchEvidence {
+    /// `concepts` is the number of concepts of the query, and `concept_of`
+    /// names those that the expression of the search asked for.
+    pub(crate) fn new(
+        connection: SharedConnection,
+        backend: &'static str,
+        instance_id: i64,
+        evidence: Evidence,
+        concept_of: &[u8],
+        concepts: usize,
+    ) -> Self {
+        let with = (0..concepts)
+            .map(|concept| {
+                let asked = concept_of.iter().any(|&at| usize::from(at) == concept);
+                evidence.with.get(concept).copied().filter(|_| asked)
+            })
+            .collect();
+        Self {
+            connection,
+            backend,
+            instance_id,
+            evidence,
+            with,
+        }
+    }
+}
+
+/// Add the counts of one passage to the places of each concept. A function word
+/// has a number past the concepts, so it is not added.
+fn add_counts(places: &mut [u32], counts: &[Count]) {
+    for count in counts {
+        if let Some(sum) = places.get_mut(usize::from(count.concept)) {
+            *sum = sum.saturating_add(u32::from(count.times));
+        }
+    }
+}
+
+impl TextEvidence for SearchEvidence {
+    fn counts(
+        &self,
+        passages: &[PassageId],
+        files: &[FileId],
+    ) -> std::result::Result<TextCounts, IndexError> {
+        let width = self.with.len();
+
+        let mut tokens = Vec::with_capacity(passages.len());
+        let mut in_passages = vec![0; passages.len() * width];
+        for (number, passage) in passages.iter().enumerate() {
+            let row = self.evidence.row(passage.0);
+            tokens.push(row.map(|(length, _)| length));
+            if let Some((_, counts)) = row {
+                add_counts(&mut in_passages[number * width..][..width], counts);
+            }
+        }
+
+        // The sums of each file once, then in the order of the call.
+        let set = FileSet::new(files.to_vec());
+        let mut sizes = vec![0_u32; set.len()];
+        let mut sums = vec![0; set.len() * width];
+        if !set.is_empty() {
+            let found = self
+                .connection
+                .with(|connection| passages_of(connection, &set, Some(self.instance_id)))
+                .map_err(|error| index_error(self.backend, IndexKind::Lexical, error))?;
+            for (id, file) in found {
+                let Ok(at) = set.ids().binary_search(&FileId(file)) else {
+                    continue;
+                };
+                sizes[at] = sizes[at].saturating_add(1);
+                if let Some((_, counts)) = self.evidence.row(id) {
+                    add_counts(&mut sums[at * width..][..width], counts);
+                }
+            }
+        }
+        let mut file_passages = Vec::with_capacity(files.len());
+        let mut in_files = Vec::with_capacity(files.len() * width);
+        for file in files {
+            // The set holds every asked file.
+            let at = set.ids().binary_search(file).unwrap_or_default();
+            file_passages.push(sizes[at]);
+            in_files.extend_from_slice(&sums[at * width..][..width]);
+        }
+
+        Ok(TextCounts {
+            passages: u64::try_from(self.evidence.instance_passages).unwrap_or(0),
+            average_tokens: self.evidence.average_length,
+            with: self.with.clone(),
+            tokens,
+            in_passages,
+            file_passages,
+            in_files,
+        })
+    }
 }
 
 /// The best `limit` of the scores that belong to `files` (when given) and exist
@@ -407,7 +600,11 @@ pub(crate) fn best(
     }
     // A few files have few passages: read them once and drop the rest.
     if let Some(few) = files.filter(|set| set.len() <= MAX_INLINE_FILE_BINDS) {
-        let allowed = passages_of(conn, few)?;
+        let mut allowed: Vec<i64> = passages_of(conn, few, None)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        allowed.sort_unstable();
         scores.retain(|(id, _)| allowed.binary_search(id).is_ok());
     }
     let mut file_of = conn
@@ -451,6 +648,8 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use std::collections::{BTreeMap, BTreeSet};
+    use std::ffi::c_uint;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
     const TABLE: &str = "lexical_fts_1";
@@ -460,8 +659,13 @@ mod tests {
         let conn = Connection::open_in_memory().expect("database");
         conn.execute_batch(
             "CREATE TABLE passages(
-               id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, UNIQUE (file_id, id)
+               id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL,
+               chunking_id INTEGER NOT NULL DEFAULT 1, UNIQUE (file_id, chunking_id, id)
              );
+             CREATE TABLE generations(id INTEGER PRIMARY KEY, chunking_id INTEGER);
+             CREATE TABLE generation_components(generation_id INTEGER, instance_id INTEGER);
+             INSERT INTO generations VALUES (1, 1), (2, 2);
+             INSERT INTO generation_components VALUES (1, 1), (2, 2);
              CREATE VIRTUAL TABLE lexical_fts_1 USING fts5(
                text, content='', contentless_delete=1,
                tokenize='unicode61 remove_diacritics 2'
@@ -652,28 +856,30 @@ mod tests {
         (&["nothing"], false, 5),
     ];
 
-    /// The score of every passage, counted over the tokens of the texts.
-    fn reference(corpus: &Corpus, needs: &[u64]) -> (Vec<(i64, f64)>, [u64; 6]) {
-        let places = |tokens: &[&str], concept: u8| {
-            let mut places = BTreeSet::new();
-            for &(phrase, start_of_word, of) in FORMS {
-                if of != concept {
-                    continue;
-                }
-                for (place, window) in tokens.windows(phrase.len()).enumerate() {
-                    let (last, whole) = window.split_last().expect("a word");
-                    let (end, words) = phrase.split_last().expect("a word");
-                    if whole == words && (last == end || (start_of_word && last.starts_with(end))) {
-                        places.insert(place);
-                    }
+    /// The places of a concept in the tokens of one text.
+    fn places(tokens: &[&str], concept: u8) -> usize {
+        let mut places = BTreeSet::new();
+        for &(phrase, start_of_word, of) in FORMS {
+            if of != concept {
+                continue;
+            }
+            for (place, window) in tokens.windows(phrase.len()).enumerate() {
+                let (last, whole) = window.split_last().expect("a word");
+                let (end, words) = phrase.split_last().expect("a word");
+                if whole == words && (last == end || (start_of_word && last.starts_with(end))) {
+                    places.insert(place);
                 }
             }
-            places.len() as f64
-        };
+        }
+        places.len()
+    }
+
+    /// The score of every passage, counted over the tokens of the texts.
+    fn reference(corpus: &Corpus, needs: &[u64]) -> (Vec<(i64, f64)>, [u64; 6]) {
         let rows: Vec<(i64, f64, [f64; 6])> = corpus
             .iter()
             .map(|(id, tokens)| {
-                let times = [0, 1, 2, 3, 4, 5].map(|concept| places(tokens, concept));
+                let times = [0, 1, 2, 3, 4, 5].map(|concept| places(tokens, concept) as f64);
                 (*id, tokens.len() as f64, times)
             })
             .collect();
@@ -702,7 +908,8 @@ mod tests {
         (scores, with)
     }
 
-    fn assert_equals_reference(conn: &Connection, corpus: &Corpus) {
+    /// The expression of all [`FORMS`], and the concept of each phrase.
+    fn all_forms() -> (String, Vec<u8>) {
         let expression = FORMS
             .iter()
             .map(|(words, start_of_word, _)| {
@@ -711,7 +918,11 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(" OR ");
-        let concept_of: Vec<u8> = FORMS.iter().map(|form| form.2).collect();
+        (expression, FORMS.iter().map(|form| form.2).collect())
+    }
+
+    fn assert_equals_reference(conn: &Connection, corpus: &Corpus) {
+        let (expression, concept_of) = all_forms();
         let found = evidence(conn, &expression, &concept_of).expect("evidence");
         for needs in [&[][..], &[0b10], &[0b1_0100], &[0b10, 0b1_0100]] {
             let (expected, with) = reference(corpus, needs);
@@ -1038,6 +1249,303 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A passage that the instance does not index: another chunking has it.
+    fn other_chunking(conn: &Connection, id: i64, file: i64) {
+        conn.execute(
+            "INSERT INTO passages(id, file_id, chunking_id) VALUES (?1, ?2, 2)",
+            params![id, file],
+        )
+        .expect("passage");
+    }
+
+    /// The evidence of a search of the instance 1 for `concepts` words.
+    fn searched(
+        shared: &SharedConnection,
+        expression: &str,
+        concept_of: &[u8],
+        concepts: usize,
+    ) -> SearchEvidence {
+        let found = shared
+            .with(|conn| evidence(conn, expression, concept_of))
+            .expect("evidence");
+        SearchEvidence::new(shared.clone(), "fts5", 1, found, concept_of, concepts)
+    }
+
+    fn passage_ids(ids: &[i64]) -> Vec<PassageId> {
+        ids.iter().copied().map(PassageId).collect()
+    }
+
+    fn file_ids(ids: &[i64]) -> Vec<FileId> {
+        ids.iter().copied().map(FileId).collect()
+    }
+
+    // SPEC-0006-R76
+    #[test]
+    fn evidence_of_the_whole_file_counts_every_passage() {
+        let conn = database();
+        // The words of file 1 lie in long passages, behind all of file 2.
+        let long = " nada".repeat(80);
+        add(&conn, 1, 1, "nada");
+        add(&conn, 2, 1, &format!("beta{long}"));
+        add(&conn, 3, 1, &format!("alfa alfa{long}"));
+        for id in 4..=253 {
+            add(&conn, id, 2, "alfa beta");
+        }
+        // File 3 has no passage; file 4 has one of another chunking only.
+        other_chunking(&conn, 1000, 1);
+        other_chunking(&conn, 1001, 4);
+        let shared = SharedConnection::new(conn);
+        let expression = r#""alfa" OR "beta""#;
+        let found = searched(&shared, expression, &[0, 1], 3);
+
+        let best: Vec<i64> = shared
+            .with(|conn| {
+                let scores = found.evidence.scores(Bm25Parameters::FTS5_DEFAULT, &[]);
+                best(conn, scores, None, 200)
+            })
+            .expect("best")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert!(!best.contains(&2) && !best.contains(&3));
+
+        let counts = found
+            .counts(
+                &passage_ids(&[3, 4, 1, 9999]),
+                &file_ids(&[9, 3, 1, 4, 2, 1]),
+            )
+            .expect("counts");
+        assert_eq!(counts.passages, 253);
+        assert!((counts.average_tokens - 664.0 / 253.0).abs() < 1e-12);
+        // The third word was not asked for.
+        assert_eq!(counts.with, [Some(251), Some(251), None]);
+        assert_eq!(counts.tokens, [Some(82), Some(2), None, None]);
+        assert_eq!(counts.in_passages, [2, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(counts.file_passages, [0, 0, 3, 0, 250, 3]);
+        #[rustfmt::skip]
+        assert_eq!(
+            counts.in_files,
+            [0, 0, 0,  0, 0, 0,  2, 1, 0,  0, 0, 0,  250, 250, 0,  2, 1, 0]
+        );
+
+        // More files than SQLite is given by name.
+        let many: Vec<i64> = (1..=600).collect();
+        let counts = found.counts(&[], &file_ids(&many)).expect("counts");
+        assert_eq!(counts.file_passages[..5], [3, 250, 0, 0, 0]);
+        assert_eq!(counts.file_passages.iter().sum::<u32>(), 253);
+        assert_eq!(counts.in_files[..6], [2, 1, 0, 250, 250, 0]);
+    }
+
+    // SPEC-0006-R76: the files of all candidates take one statement, and the
+    // words are not searched again.
+    #[test]
+    #[allow(unsafe_code)]
+    fn the_evidence_of_the_candidates_needs_no_second_search() {
+        unsafe extern "C" fn count(
+            _: c_uint,
+            statements: *mut c_void,
+            _: *mut c_void,
+            _: *mut c_void,
+        ) -> c_int {
+            // SAFETY: the context is the counter given to `sqlite3_trace_v2`,
+            // which lives until the trace is off.
+            if let Some(statements) = unsafe { statements.cast::<AtomicUsize>().as_ref() } {
+                statements.fetch_add(1, Ordering::Relaxed);
+            }
+            0
+        }
+        let conn = database();
+        for id in 1..=30 {
+            add(&conn, id, id / 3, "alfa beta");
+        }
+        let shared = SharedConnection::new(conn);
+        let found = searched(&shared, r#""alfa""#, &[0], 1);
+        let statements = AtomicUsize::new(0);
+        let trace = |mask| {
+            shared
+                .with(|conn| {
+                    let context = (&raw const statements).cast_mut().cast::<c_void>();
+                    // SAFETY: the handle is that of the open connection, and
+                    // `statements` outlives the trace, which is turned off below.
+                    let code =
+                        unsafe { ffi::sqlite3_trace_v2(conn.handle(), mask, Some(count), context) };
+                    assert_eq!(code, ffi::SQLITE_OK);
+                    Ok(())
+                })
+                .expect("trace");
+        };
+
+        trace(ffi::SQLITE_TRACE_STMT as c_uint);
+        let ids: Vec<i64> = (1..=30).collect();
+        let counts = found
+            .counts(&passage_ids(&ids), &file_ids(&[0, 1, 2, 3, 4, 5]))
+            .expect("counts");
+        trace(0);
+
+        assert_eq!(counts.file_passages, [2, 3, 3, 3, 3, 3]);
+        assert_eq!(statements.load(Ordering::Relaxed), 1);
+    }
+
+    // SPEC-0006-R76
+    #[test]
+    fn a_search_that_matched_nothing_still_has_the_totals() {
+        let conn = database();
+        let empty = evidence(&conn, r#""alfa""#, &[0]).expect("evidence");
+        assert_eq!((empty.instance_passages, empty.average_length), (0, 0.0));
+
+        add(&conn, 1, 1, "alfa");
+        add(&conn, 2, 1, &"beta ".repeat(300));
+        add(&conn, 3, 1, "gama delta");
+        let matched = evidence(&conn, r#""alfa""#, &[0]).expect("evidence");
+        let none = evidence(&conn, r#""zulu""#, &[0]).expect("evidence");
+        assert!(none.rows.is_empty());
+        assert_eq!(none.instance_passages, matched.instance_passages);
+        assert_eq!(none.average_length, matched.average_length);
+
+        conn.execute(
+            "UPDATE lexical_fts_1_data SET block = x'ff' WHERE id = 1",
+            [],
+        )
+        .expect("damage");
+        assert!(matches!(
+            unmatched(&conn, TABLE),
+            Err(StoreError::Corrupt { .. })
+        ));
+    }
+
+    /// The tokens of each passage, as FTS5 cut them.
+    fn tokens_of(conn: &Connection) -> BTreeMap<i64, Vec<String>> {
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE temp.vocabulary
+             USING fts5vocab(main, lexical_fts_1, instance)",
+        )
+        .expect("vocabulary");
+        let mut statement = conn
+            .prepare("SELECT doc, term FROM temp.vocabulary ORDER BY doc, \"offset\"")
+            .expect("tokens");
+        let mut tokens: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("tokens");
+        for row in rows {
+            let (passage, term) = row.expect("token");
+            tokens.entry(passage).or_default().push(term);
+        }
+        tokens
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+        // SPEC-0006-R76
+        #[test]
+        fn the_counts_equal_a_count_over_the_tokens(
+            texts in prop::collection::vec(
+                (0_i64..5, prop::collection::vec(0..WORDS.len(), 1..12)),
+                0..25,
+            ),
+        ) {
+            let conn = database();
+            for (id, (file, words)) in (1..).zip(&texts) {
+                let text: Vec<&str> = words.iter().map(|&word| WORDS[word].0).collect();
+                add(&conn, id, *file, &text.join(" "));
+            }
+            let tokens = tokens_of(&conn);
+            let shared = SharedConnection::new(conn);
+            let (expression, concept_of) = all_forms();
+            // The concepts 0 to 5 are asked for, and a seventh is not.
+            let found = searched(&shared, &expression, &concept_of, 7);
+            let ids: Vec<i64> = (0..=texts.len() as i64).collect();
+            let files: Vec<i64> = (0..6).collect();
+            let counts = found.counts(&passage_ids(&ids), &file_ids(&files)).expect("counts");
+
+            let of_passage = |id: i64| {
+                let words: Vec<&str> = tokens.get(&id).into_iter().flatten().map(String::as_str).collect();
+                [0, 1, 2, 3, 4, 5, 6].map(|concept| places(&words, concept) as u32)
+            };
+            let all: Vec<[u32; 7]> = (1..=texts.len() as i64).map(of_passage).collect();
+            prop_assert_eq!(counts.passages, texts.len() as u64);
+            let length: usize = tokens.values().map(Vec::len).sum();
+            let average = length as f64 / (texts.len() as f64).max(1.0);
+            prop_assert!((counts.average_tokens - average).abs() < 1e-12);
+            let with = [0, 1, 2, 3, 4, 5].map(|at| Some(all.iter().filter(|row| row[at] > 0).count() as u64));
+            prop_assert_eq!(&counts.with[..6], &with[..]);
+            prop_assert_eq!(counts.with[6], None);
+            for (number, &id) in ids.iter().enumerate() {
+                let matched = of_passage(id).iter().any(|&places| places > 0);
+                let length = matched.then(|| tokens[&id].len() as u32);
+                prop_assert_eq!(counts.tokens[number], length);
+                prop_assert_eq!(&counts.in_passages[number * 7..][..7], &of_passage(id)[..]);
+            }
+            for (number, &file) in files.iter().enumerate() {
+                let mut size = 0;
+                let mut sums = [0; 7];
+                for (row, (of, _)) in all.iter().zip(&texts) {
+                    if *of == file {
+                        size += 1;
+                        sums.iter_mut().zip(row).for_each(|(sum, places)| *sum += places);
+                    }
+                }
+                prop_assert_eq!(counts.file_passages[number], size);
+                prop_assert_eq!(&counts.in_files[number * 7..][..7], &sums[..]);
+            }
+        }
+    }
+
+    /// Run with:
+    /// `cargo test --release -p seeky-store --lib evidence_counts_microbenchmark -- --ignored --nocapture`
+    #[test]
+    #[ignore = "release microbenchmark; run explicitly with --release --ignored"]
+    #[allow(clippy::print_stdout)]
+    fn evidence_counts_microbenchmark() {
+        const PASSAGES: i64 = 50_000;
+        const VOCABULARY: usize = 5_000;
+        let conn = database();
+        let mut random = Random(0x000F_1E1D);
+        conn.execute_batch("BEGIN").expect("begin");
+        for id in 1..=PASSAGES {
+            let mut text = String::new();
+            for _ in 0..40 + random.below(160) {
+                text.push_str(&format!("w{} ", random.skewed(VOCABULARY + 1)));
+            }
+            // One file of 5,000 passages, the others of about 18.
+            let file = if id <= 5_000 { 0 } else { 1 + id % 2_500 };
+            add(&conn, id, file, &text);
+        }
+        conn.execute_batch("COMMIT").expect("commit");
+        let shared = SharedConnection::new(conn);
+
+        let mut samples = Vec::with_capacity(100);
+        let mut rows = 0;
+        for round in 0..101 {
+            let words: Vec<String> = (0..4)
+                .map(|_| format!("\"w{}\"", random.skewed(VOCABULARY + 1)))
+                .collect();
+            let found = searched(&shared, &words.join(" OR "), &[0, 1, 2, 3], 4);
+            let passages: Vec<i64> = (0..440)
+                .map(|_| 1 + random.below(PASSAGES as usize) as i64)
+                .collect();
+            let mut files: Vec<i64> = (0..239).map(|_| 1 + random.below(2_500) as i64).collect();
+            files.push(0);
+            let (passages, files) = (passage_ids(&passages), file_ids(&files));
+            let started = Instant::now();
+            std::hint::black_box(found.counts(&passages, &files).expect("counts"));
+            // The first one warms the page cache.
+            if round > 0 {
+                samples.push(started.elapsed().as_secs_f64() * 1e3);
+                rows += found.evidence.rows.len();
+            }
+        }
+        samples.sort_unstable_by(f64::total_cmp);
+        println!(
+            "evidence_counts_microbenchmark: 440 passages, 240 files, {} rows kept: p50 {:.2} ms, p95 {:.2} ms; {} bytes a row, {} a count",
+            rows / samples.len(),
+            samples[samples.len() / 2],
+            samples[samples.len() * 95 / 100],
+            size_of::<Passage>(),
+            size_of::<Count>()
+        );
     }
 
     /// Time of this module against FTS5's `bm25()` with the same expression.

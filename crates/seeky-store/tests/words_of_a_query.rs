@@ -7,14 +7,19 @@ mod common;
 
 use common::TestDir;
 use seeky_core::{
-    Concept, ConceptKind, FileSet, LexicalAnswer, LexicalQuery, PassageId, UnitFilter, WordStart,
+    Concept, ConceptKind, FileId, FileSet, IdentifierContext, LexicalAnswer, LexicalQuery,
+    PassageId, TextCounts, UnitFilter, WordStart,
 };
-use seeky_store::Store;
+use seeky_store::{Store, TestHooks};
 
 /// One file of one passage for each text.
 fn indexed(texts: &[&str]) -> (TestDir, Store) {
+    indexed_with(texts, TestHooks::default())
+}
+
+fn indexed_with(texts: &[&str], hooks: TestHooks) -> (TestDir, Store) {
     let dir = TestDir::new().expect("dir");
-    let store = common::open(&dir).expect("store");
+    let store = common::open_with(&dir, hooks).expect("store");
     let docs = dir.join("docs");
     let root = common::add_root(&store, &docs).expect("root");
     for (number, text) in texts.iter().enumerate() {
@@ -22,6 +27,34 @@ fn indexed(texts: &[&str]) -> (TestDir, Store) {
         common::write_file(&store, &root, &docs.join(&title), &title, text).expect("file");
     }
     (dir, store)
+}
+
+/// The root that [`indexed`] added.
+fn root_of(store: &Store, dir: &TestDir) -> String {
+    let snapshot = store.read().expect("snapshot");
+    let docs = dir.join("docs");
+    let root = snapshot.get_root_by_path(&docs.to_string_lossy());
+    root.expect("lookup").expect("root").id
+}
+
+/// The first passage and the file of the text `number` of [`indexed`].
+fn unit_of(store: &Store, dir: &TestDir, number: usize) -> (PassageId, FileId) {
+    let root = root_of(store, dir);
+    let snapshot = store.read().expect("snapshot");
+    let file = snapshot
+        .file_id_by_rel_path(&root, &format!("{number}.txt"))
+        .expect("lookup")
+        .expect("file");
+    let passage = common::first_passage(&snapshot, file)
+        .expect("passages")
+        .expect("a passage");
+    (passage, file)
+}
+
+/// What the evidence of `answer` says of one passage and one file.
+fn counts_of(answer: &LexicalAnswer, unit: (PassageId, FileId)) -> TextCounts {
+    let evidence = answer.evidence.as_ref().expect("evidence");
+    evidence.counts(&[unit.0], &[unit.1]).expect("counts")
 }
 
 fn concept(forms: &[&str], start: WordStart) -> Concept {
@@ -137,4 +170,76 @@ fn a_filter_does_not_change_the_score_of_a_passage() {
         assert_eq!(alone.passages[0].unit, hit.unit);
         assert_eq!(alone.passages[0].score.to_bits(), hit.score.to_bits());
     }
+}
+
+// SPEC-0006-R76: the counts follow the search, word by word.
+#[test]
+fn the_counts_follow_how_each_word_was_searched() {
+    // `relatorio` is in six of ten passages, so SPEC-0010-R63 leaves it out.
+    let mut texts = vec![
+        "relatorio garantia peça XT-6578 e xt6578",
+        "garantias sobre a XT 6578",
+    ];
+    texts.extend(["relatorio"; 5]);
+    texts.extend(["outro"; 3]);
+    let hooks = TestHooks {
+        high_df_ratio: Some(0.50),
+        high_df_min_passages: Some(5),
+        ..TestHooks::default()
+    };
+    let (dir, store) = indexed_with(&texts, hooks);
+    let mut code = concept(&["xt 6578", "xt6578"], WordStart::Never);
+    code.kind = ConceptKind::Code;
+    let mut query = asked(vec![
+        concept(&["relatorio", "relatorios"], WordStart::WhenAlone),
+        // No passage has it as a whole word.
+        concept(&["garant", "garants"], WordStart::WhenAlone),
+        code,
+        concept(&["zulu"], WordStart::Never),
+    ]);
+    query.context = IdentifierContext::Scored;
+    query.function_words = vec!["sobre".into()];
+
+    let answer = search(&store, &query, UnitFilter::All);
+    let first = counts_of(&answer, unit_of(&store, &dir, 0));
+    assert_eq!(first.passages, 10);
+    assert_eq!(first.with, [None, Some(2), Some(2), Some(0)]);
+    // A code counts once for the row of its parts, and once more joined.
+    assert_eq!(first.in_passages, [0, 1, 2, 0]);
+    assert_eq!(first.in_files, [0, 1, 2, 0]);
+    assert_eq!(first.file_passages, [1]);
+    // A function word is no concept and has no count.
+    let second = counts_of(&answer, unit_of(&store, &dir, 1));
+    assert_eq!(second.in_passages, [0, 1, 1, 0]);
+
+    query.context = IdentifierContext::Dropped;
+    let answer = search(&store, &query, UnitFilter::All);
+    let codes_only = counts_of(&answer, unit_of(&store, &dir, 0));
+    assert_eq!(codes_only.with, [None, None, Some(2), None]);
+    assert_eq!(codes_only.in_passages, [0, 0, 2, 0]);
+}
+
+// SPEC-0006-R76: the engine drops the snapshot of a search when it returns, and
+// a commit after it changes nothing of what the evidence says.
+#[test]
+fn the_evidence_stays_with_the_snapshot_of_its_search() {
+    let (dir, store) = indexed(&["contrato de aluguel", "recibo"]);
+    let query = asked(vec![concept(&["contrato"], WordStart::Never)]);
+    let answer = search(&store, &query, UnitFilter::All);
+    let unit = unit_of(&store, &dir, 0);
+    let before = counts_of(&answer, unit);
+    assert_eq!(
+        (before.passages, before.with.as_slice()),
+        (2, &[Some(1)][..])
+    );
+
+    let docs = dir.join("docs");
+    let root = root_of(&store, &dir);
+    common::write_file(&store, &root, &docs.join("2.txt"), "2.txt", "contrato novo").expect("file");
+
+    assert_eq!(counts_of(&answer, unit), before);
+    let added = counts_of(&answer, unit_of(&store, &dir, 2));
+    assert_eq!(added.tokens, [None]);
+    assert_eq!(added.file_passages, [0]);
+    assert_eq!(added.passages, 2);
 }

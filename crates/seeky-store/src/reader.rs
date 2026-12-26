@@ -228,7 +228,6 @@ impl GenerationSnapshot {
 /// Read one committed state and the generation snapshots pinned with it.
 pub struct ReadSnapshot {
     connection: SharedConnection,
-    pool: std::sync::Arc<ReaderPool>,
     /// The lease that pins the generation set for this snapshot's life; the
     /// snapshot itself owns only the connection, so the pin outlives it when a
     /// caller holds the lease (SPEC-0002-R31, SPEC-0006-R37).
@@ -253,7 +252,7 @@ impl ReadSnapshot {
         commit_seq: u64,
         folded_filenames: &names::NameTableCache,
     ) -> Self {
-        let connection = SharedConnection::new(connection);
+        let connection = SharedConnection::pooled(connection, pool);
         let indexes = GenerationIndexes::open(
             &connection,
             index_dir,
@@ -265,7 +264,6 @@ impl ReadSnapshot {
         );
         Self {
             connection,
-            pool,
             lease,
             indexes,
             names: folded_filenames.clone(),
@@ -1440,10 +1438,6 @@ impl Drop for ReadSnapshot {
                     "long-lived store read snapshot"
                 );
             }
-        }
-        if let Some(connection) = self.connection.take() {
-            let _ = connection.execute_batch("ROLLBACK");
-            self.pool.release(connection);
         }
         // The generation pin belongs to the lease, which may outlive this
         // snapshot; it is released when the last lease owner drops

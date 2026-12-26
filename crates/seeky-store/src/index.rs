@@ -14,11 +14,11 @@
 
 use crate::db;
 use crate::error::sqlite_to_store_error;
-use crate::evidence::{self, Phrases};
+use crate::evidence::{self, Phrases, SearchEvidence};
 use crate::flat_vector::{FLAT_INT8_MMAP, FlatInt8MmapIndex};
 use crate::high_df::CommonTerms;
 use crate::names;
-use crate::reader::InstanceRef;
+use crate::reader::{InstanceRef, ReaderPool};
 use crate::{LexicalAnalyzer, Result, StoreError};
 use rusqlite::Connection;
 use seeky_core::{
@@ -69,27 +69,63 @@ pub(crate) fn push_file_predicate(
     true
 }
 
-/// The read snapshot's connection, shared with the adapters it opens.
+/// The read snapshot's connection, shared with the adapters it opens and with
+/// the evidence of its search (SPEC-0006-R76).
 ///
-/// `rusqlite::Connection` is `Send` but not `Sync`, so the adapters reach it
-/// through a mutex; one snapshot serves one search, and the lock is never held
-/// across user-file I/O.
+/// `rusqlite::Connection` is `Send` but not `Sync`, so they reach it through a
+/// mutex; one snapshot serves one search, and the lock is never held across
+/// user-file I/O.
 #[derive(Clone)]
-pub(crate) struct SharedConnection(Arc<Mutex<Option<Connection>>>);
+pub(crate) struct SharedConnection(Arc<Lease>);
+
+struct Lease {
+    connection: Mutex<Option<Connection>>,
+    /// Where the connection goes back to.
+    pool: Option<Arc<ReaderPool>>,
+}
+
+/// The read transaction ends with its last owner: the engine drops a snapshot
+/// when its search returns, and the evidence of that search still reads it.
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let Some(pool) = &self.pool else {
+            return;
+        };
+        if let Ok(slot) = self.connection.get_mut()
+            && let Some(connection) = slot.take()
+        {
+            let _ = connection.execute_batch("ROLLBACK");
+            pool.release(connection);
+        }
+    }
+}
 
 impl SharedConnection {
+    /// A connection that closes with its last owner.
+    #[cfg(test)]
     pub(crate) fn new(connection: Connection) -> Self {
-        Self(Arc::new(Mutex::new(Some(connection))))
+        Self::with_pool(connection, None)
     }
 
-    /// Take the connection back when the snapshot is dropped.
-    pub(crate) fn take(&self) -> Option<Connection> {
-        self.0.lock().ok().and_then(|mut slot| slot.take())
+    /// The connection of a snapshot, which its pool gets back.
+    pub(crate) fn pooled(connection: Connection, pool: Arc<ReaderPool>) -> Self {
+        Self::with_pool(connection, Some(pool))
+    }
+
+    fn with_pool(connection: Connection, pool: Option<Arc<ReaderPool>>) -> Self {
+        Self(Arc::new(Lease {
+            connection: Mutex::new(Some(connection)),
+            pool,
+        }))
     }
 
     /// Run one query on the snapshot's connection.
     pub(crate) fn with<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let guard = self.0.lock().map_err(|_| StoreError::WriterClosed)?;
+        let guard = self
+            .0
+            .connection
+            .lock()
+            .map_err(|_| StoreError::WriterClosed)?;
         let connection = guard.as_ref().ok_or(StoreError::WriterClosed)?;
         run(connection)
     }
@@ -222,8 +258,9 @@ impl SqliteLexicalIndex {
         self.high_df.terms_for(self.instance_id)
     }
 
-    /// The best `limit` passages for the words of `query` (SPEC-0006-R73).
-    /// `by_start` gets, for each concept, whether its start was searched.
+    /// The best `limit` passages for the words of `query` (SPEC-0006-R73), and
+    /// what the pass read of them (R76). `by_start` gets, for each concept,
+    /// whether its start was searched.
     fn ranked(
         &self,
         connection: &Connection,
@@ -231,8 +268,18 @@ impl SqliteLexicalIndex {
         files: Option<&FileSet>,
         limit: usize,
         by_start: &mut [bool],
-    ) -> Result<Vec<(i64, f64)>> {
+    ) -> Result<(Vec<(i64, f64)>, SearchEvidence)> {
         let table = db::lexical_table_name(self.instance_id);
+        let kept_for = |found, concept_of: &[u8]| {
+            SearchEvidence::new(
+                self.connection.clone(),
+                self.descriptor.backend,
+                self.instance_id,
+                found,
+                concept_of,
+                query.concepts.len(),
+            )
+        };
         let concepts = &query.concepts[..query.concepts.len().min(MAX_CONCEPTS)];
         let has_code = concepts.iter().any(|concept| concept.kind.is_code());
         // SPEC-0010-R70: with `Dropped`, only the codes of a query with a code
@@ -275,7 +322,8 @@ impl SqliteLexicalIndex {
             }
         }
         if expression.concept_of.is_empty() {
-            return Ok(Vec::new());
+            let found = evidence::unmatched(connection, &table)?;
+            return Ok((Vec::new(), kept_for(found, &[])));
         }
         let needs = needs(concepts, query.context, &expression.concept_of);
         let phrases = Phrases {
@@ -283,7 +331,8 @@ impl SqliteLexicalIndex {
             concept_of: &expression.concept_of,
         };
         let found = evidence::read(connection, &table, &phrases)?;
-        evidence::best(connection, found.scores(query.bm25, &needs), files, limit)
+        let rows = evidence::best(connection, found.scores(query.bm25, &needs), files, limit)?;
+        Ok((rows, kept_for(found, &expression.concept_of)))
     }
 }
 
@@ -429,15 +478,17 @@ impl LexicalIndex for SqliteLexicalIndex {
             return Ok(LexicalAnswer {
                 passages: Vec::new(),
                 by_start,
+                evidence: None,
             });
         }
-        let rows = self
+        let (rows, evidence) = self
             .connection
             .with(|connection| self.ranked(connection, query, files, limit, &mut by_start))
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
         Ok(LexicalAnswer {
             passages: hits(rows),
             by_start,
+            evidence: Some(Arc::new(evidence)),
         })
     }
 
@@ -1346,7 +1397,7 @@ mod tests {
     }
 
     fn db<T>(shared: &SharedConnection, run: impl FnOnce(&Connection) -> T) -> T {
-        let guard = shared.0.lock().unwrap();
+        let guard = shared.0.connection.lock().unwrap();
         run(guard.as_ref().unwrap())
     }
 

@@ -357,7 +357,7 @@ other tests that SPEC-0002, SPEC-0010, and SPEC-0014 name for these steps.
 
 - [x] S4.1 The records of this wave, reviewed, with the grid of S4.8 written down before it runs
 - [ ] S4.3 Evidence per word from the name and the folder, for every file
-- [ ] S4.4 Evidence per word from the whole document, from the pass of S4.2
+- [x] S4.4 Evidence per word from the whole document, from the pass of S4.2
 - [ ] S4.5 The score as one pure function, with the rules for the cases without a value. The
   model manifest gets the optional field for the usual difference of meaning, measured by
   `seeky-bench` for each model
@@ -1401,3 +1401,5 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — The records of Wave 4 are written and accepted (S4.1, ADR-0110), with the grid of
   S4.8 (27,648 settings) written down before it runs. The same reader as for Wave 5; the corrections: the number of
   codes stands before the score, one rule for what a word is, and what a word weighs that a limit left out.
+- 2026-12-26 — llm:claude-opus-5-6 — S4.4: the one pass of the full text also gives, for every word, how often the whole
+  file and each candidate have it. The score reads no text again.

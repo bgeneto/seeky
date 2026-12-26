@@ -3448,6 +3448,7 @@ mod tests {
                     })
                     .collect(),
                 by_start: Vec::new(),
+                evidence: None,
             })
         }
     }

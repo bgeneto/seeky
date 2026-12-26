@@ -488,6 +488,7 @@ mod tests {
         ) -> Result<LexicalAnswer, IndexError> {
             Ok(LexicalAnswer {
                 by_start: Vec::new(),
+                evidence: None,
                 passages: vec![
                     Scored {
                         unit: PassageId(3),
@@ -809,6 +810,7 @@ mod tests {
             self.rendezvous.meet();
             Ok(LexicalAnswer {
                 by_start: Vec::new(),
+                evidence: None,
                 passages: vec![
                     Scored {
                         unit: PassageId(3),
@@ -864,6 +866,7 @@ mod tests {
         ) -> Result<LexicalAnswer, IndexError> {
             Ok(LexicalAnswer {
                 by_start: Vec::new(),
+                evidence: None,
                 passages: vec![
                     Scored {
                         unit: PassageId(3),

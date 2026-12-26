@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::infer::{ChannelId, Metric, Modality, SpaceRecipe};
 use crate::{Concept, ConceptKind, IdentifierContext, WordStart};
 use std::fmt;
+use std::sync::Arc;
 
 /// Internal, stable file identifier (renames keep it).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -555,14 +556,68 @@ impl fmt::Debug for LexicalQuery {
     }
 }
 
+/// What a search by text read of the words of a query, kept for the score
+/// (SPEC-0006-R76). It reads the snapshot of its search, so a later commit
+/// changes nothing of what it says.
+pub trait TextEvidence: Send + Sync {
+    /// The counts of `passages` and of `files`, each in the order in which
+    /// they are asked. A passage or a file that the snapshot does not have
+    /// gives `None` or zeros.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn counts(&self, passages: &[PassageId], files: &[FileId]) -> Result<TextCounts, IndexError>;
+}
+
+/// The counts of the words of a query in passages and files.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextCounts {
+    /// Passages of the instance, matched or not.
+    pub passages: u64,
+    /// Their average length in tokens; 0 without a passage.
+    pub average_tokens: f64,
+    /// For each concept of the query, in its order, the passages that have one
+    /// of its forms; `None` when the search left the word out
+    /// (SPEC-0010-R63) or could not ask for it (shorter than the tokenizer
+    /// matches, or `Dropped` context).
+    pub with: Vec<Option<u64>>,
+    /// For each asked passage its length in tokens; `None` when the search did
+    /// not match it.
+    pub tokens: Vec<Option<u32>>,
+    /// The places of each concept in each asked passage: row by row,
+    /// `with.len()` numbers each.
+    pub in_passages: Vec<u32>,
+    /// For each asked file the number of its passages in the chunking that the
+    /// instance indexes; 0 for a file without text.
+    pub file_passages: Vec<u32>,
+    /// The places of each concept in all passages of each asked file, row by
+    /// row like `in_passages`.
+    pub in_files: Vec<u32>,
+}
+
 /// What a lexical search found.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct LexicalAnswer {
     /// Best first (SPEC-0006-R21).
     pub passages: Vec<Scored<PassageId>>,
     /// For each concept of the query, in its order, whether its start was
     /// searched (SPEC-0006-R74).
     pub by_start: Vec<bool>,
+    /// The counts of the words, when the backend keeps them (SPEC-0006-R76).
+    pub evidence: Option<Arc<dyn TextEvidence>>,
+}
+
+/// Only how much there is, never the counts (SPEC-0017).
+impl fmt::Debug for LexicalAnswer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LexicalAnswer")
+            .field("passages", &self.passages.len())
+            .field("by_start", &self.by_start)
+            .field("evidence", &self.evidence.is_some())
+            .finish()
+    }
 }
 
 /// A strict Boolean/phrase predicate over indexed documents (ADR-0055, SPEC-0010-R59).
@@ -1587,6 +1642,7 @@ mod tests {
             Ok(LexicalAnswer {
                 passages,
                 by_start: Vec::new(),
+                evidence: None,
             })
         }
     }
@@ -1630,6 +1686,23 @@ mod tests {
             assert!(parameters.validate().is_err(), "{parameters:?}");
         }
         assert!(Bm25Parameters::FTS5_DEFAULT.validate().is_ok());
+    }
+
+    // SPEC-0017: the evidence holds the counts of files.
+    #[test]
+    fn debug_of_a_lexical_answer_says_only_how_much_there_is() {
+        let answer = LexicalAnswer {
+            passages: vec![Scored {
+                unit: PassageId(7041),
+                score: 1.5,
+            }],
+            by_start: vec![true],
+            evidence: None,
+        };
+        assert_eq!(
+            format!("{answer:?}"),
+            "LexicalAnswer { passages: 1, by_start: [true], evidence: false }"
+        );
     }
 
     #[test]
