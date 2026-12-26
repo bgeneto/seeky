@@ -12,7 +12,8 @@
 
 ## Current state
 
-- **Next:** the time gates of Waves 2, 3, and 5 on a quiet computer: S1, S2, R1, R2, R5, and O2 with large pictures.
+- **Next:** S4.6, S4.7 and S4.9 (the pipeline uses the one score), then S4.10, S4.8 (the weights, on the `dev` half),
+  S4.11, S4.12 and S5.5. S4.3 to S4.5 are done and follow as commits.
 - **Work in progress:** none on this branch. Every step of Waves 1, 2, 3, and 5 is done, but S5.5: it needs the score
   and comes with Wave 4 (D33), whose branch `-4` starts from this one.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
@@ -160,7 +161,7 @@ supersedes that decision, in part or whole, and that the index of ADRs says so.
 | 1 | new: measurements expire; how Q2 counts questions; `sdc-desk` with its own `test` split (ADR-0047, decision 6); the end of the frozen pipeline, which ADR-0051, 0054, 0083 (decision 1) and 0086 (decision 1) promise to keep | 0002 (R3, R4, R17, R25, R41, R42, R69, R70), 0003 (R17 to R19, R23, R24, R32, R41 to R49), 0004 (R15, R17, R20 to R22, R24, R28 to R32), 0005 (R19), 0006 (R23, R30, R44), 0008 (R8), 0009 (R2), 0010 (R1, R4, R17, R42, R45, R58, R70) |
 | 2 | [ADR-0106](../../adr/0106-every-file-can-be-found.md): every file can be found. Changes 0083 (the table of names also holds files without text), 0055 (quotes and minus read the name), 0078 (every page of a TIFF), and 0091 (a second recipe version for files without text). [ADR-0107](../../adr/0107-a-page-that-is-too-large-is-made-smaller.md), small: a page that is too large is made smaller, not refused; changes 0078 (its limit of pixels) | 0002 (R25, R41, R61, R64, R70 to R74), 0006 (R19, R57, R71, R72), 0007 (R62), 0008 (R8, R26, R27, R33, R36 to R38), 0009 (R17, R21, R38, R39), 0010 (R14, R17, R18, R28, R31 to R33, R61, R71 to R77), 0014 (R131 to R134) |
 | 3 | [ADR-0109](../../adr/0109-the-words-of-a-query-are-read-once.md): the words of a query are read once. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0046, 0055 (decision 3), 0070, 0084, and 0104 | 0001 (§5.3, `unsafe`), 0002 (R66, R67, R75, R76), 0006 (R44, R45, R57, R73, R74), 0010 (R15, R16, R19, R63, R70, R78 to R83), 0011 (R9, R11, R13), 0014 (R118, R120, R123, R135) |
-| 4 | new: one relevance score. Supersedes 0054 and decision 2 of 0086; changes 0035, 0046, 0081, 0083 | 0002 (R18), 0006 (R30, R57), 0010 (R8, R14, R19, R24, R25, R34, R41 to R43, R49, R61, R62, R70) |
+| 4 | [ADR-0110](../../adr/0110-one-relevance-score.md): one relevance score. Supersedes 0054, decision 2 of 0086, and 0003 in the application; changes 0013, 0035, 0046, 0070, 0081, 0083, 0104, 0106, 0109 | 0002 (R18), 0003 (measures the new field of the manifest), 0005 (the field, R35), 0006 (R30, R57, R72, R75, R76), 0010 (R8, R14, R19, R23 to R25, R34, R41 to R43, R49, R61, R62, R70, R84 to R93, §5.9) |
 | 5 | [ADR-0111](../../adr/0111-the-screen-says-what-happened.md): the screen says what happened. Changes 0045 (when a search is recorded), 0082 (more rows on request; the setting stays, for the first rows), 0088 and 0089 (previews open at the passage) | 0002 (R30, R39, R67, R77 to R81), 0010 (§5.1), 0011 (R30), 0014 (R7, R19, R20, R22, R23, R25, R28, R37, R38, R50, R75, R113, R115, R117, R118, R120, R121, R123, R134, R136 to R147) |
 | 6 | none | 0002 and 0010 (when each stage starts) |
 | 7 | new: the reranker on or off, by gate Q6 | 0010 (R45, R49) |
@@ -354,7 +355,7 @@ other tests that SPEC-0002, SPEC-0010, and SPEC-0014 name for these steps.
 
 ### Wave 4 — One score
 
-- [ ] S4.1 The records of this wave, reviewed, with the grid of S4.8 written down before it runs
+- [x] S4.1 The records of this wave, reviewed, with the grid of S4.8 written down before it runs
 - [ ] S4.3 Evidence per word from the name and the folder, for every file
 - [ ] S4.4 Evidence per word from the whole document, from the pass of S4.2
 - [ ] S4.5 The score as one pure function, with the rules for the cases without a value. The
@@ -1397,3 +1398,6 @@ for new indexing; a tie keeps what exists.
   63.4, and 65.7 (Wave 1, 2, 3); on the copy of a real index the right file is first for 40.8, 47.0, and 48.7 % of the
   questions. Wave 2 misses Q2 for typed filters (A35) and for questions in another language (A36). The first version of
   Wave 3 missed it for exact questions; the final one holds it. The times are not measured yet.
+- 2026-12-26 — llm:claude-opus-5-6 — The records of Wave 4 are written and accepted (S4.1, ADR-0110), with the grid of
+  S4.8 (27,648 settings) written down before it runs. The same reader as for Wave 5; the corrections: the number of
+  codes stands before the score, one rule for what a word is, and what a word weighs that a limit left out.
