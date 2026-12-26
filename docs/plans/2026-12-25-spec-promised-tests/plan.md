@@ -14,7 +14,7 @@
 
 ## Current state
 
-- **Next:** S4.1
+- **Next:** S4.2
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -117,7 +117,7 @@ that read the workflow file ([D1](#decisions)).
 | 44 | R33 `build_jobs_have_read_only_tokens` | write | only the job that publishes can write | S4.1 |
 | 45 | R34 `release_requires_green_ci_at_tag` | write, fails | F7 | S4.3 |
 | 46 | R34 `builder_images_are_pinned_and_recorded` | write, fails | F6 | S4.3 |
-| 47 | R34 `tag_workflow_blocks_on_red_ci` | write | without a green run of CI, nothing is built | S4.1 |
+| 47 | R34 `tag_workflow_blocks_on_red_ci` | write | without a green run of CI, nothing is built | S4.3 |
 
 ## What the reading found
 
@@ -317,11 +317,11 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
 
 ### Wave 4 — Release (SPEC-0015)
 
-- [ ] S4.1 CI runs the tests of `tools/seeky-release` (F10). Lines 35, 39, 42, 43, 44, and 47
+- [x] S4.1 CI runs the tests of `tools/seeky-release` (F10). Lines 35, 39, 42, 43, and 44
 - [ ] S4.2 A function with tests writes the release notes, in English and Portuguese. It names
   the system requirements and refuses a claim without a report (lines 32, 36, and 38, F8)
 - [ ] S4.3 A fixed Windows image. The smoke gate also runs on `main`, and a tag needs both runs
-  of its own commit, never the run of a pull request (lines 45 and 46, F6 and F7)
+  of its own commit, never the run of a pull request (lines 45, 46, and 47, F6 and F7)
 - [ ] S4.4 The six variables leave the released program (line 41, F2)
 - [ ] S4.5 Before the upload, the contents of each installer are checked: only expected files,
   and no model, tool, variable of S4.4, address for updates or telemetry, build path, or build
@@ -723,3 +723,9 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   or Portuguese, no field, and no download asks for an account or a key; three texts say that
   there is none. Nothing in the packages, the settings, or the code replaces the program. No
   defect found. Nine rules broken on purpose were noticed
+- 2026-12-26 — llm:claude-opus-5-6 — S4.1 done: lines 35, 39, 42, 43, and 44. The tests run the
+  scripts of `release.yml` as they are, with made-up installers and a made-up GitHub: 16 faults,
+  from a changed installer to a file that comes back damaged, and none ends in a public release.
+  No defect found there. Sixteen rules broken on purpose: 15 were noticed, and the other, the
+  size of a file, is also covered by its digest. CI now runs the tests of `tools/seeky-release`.
+  Line 47 moves to S4.3, which changes the same script

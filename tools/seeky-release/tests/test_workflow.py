@@ -1,0 +1,300 @@
+"""The workflow that builds and publishes a release (SPEC-0015 R12, R25, R33, R34).
+
+The scripts of `release.yml` run here as they are, in a temporary folder, with made-up installers
+and a made-up GitHub.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Callable
+
+import support
+import workflow
+
+RELEASE = workflow.read("release.yml")
+CI = workflow.read("ci.yml")
+JOBS = RELEASE["jobs"]
+PUBLISH = JOBS["publish"]
+
+VERSION = "1.2.3"
+TAG = f"v{VERSION}"
+CHANGELOG = f"# Changelog\n\n## Unreleased\n\n## {VERSION} - 2027-01-02\n\n- A change.\n\n## 1.2.2\n"
+INSTALLERS = {
+    "msi": f"Seeky_{VERSION}_x64_en-US.msi",
+    "nsis": f"Seeky_{VERSION}_x64-setup.exe",
+    "appimage": f"Seeky_{VERSION}_amd64.AppImage",
+    "deb": f"Seeky_{VERSION}_amd64.deb",
+    "rpm": f"Seeky-{VERSION}-1.x86_64.rpm",
+}
+CONTENTS = {name: f"the contents of {name}".encode() for name in INSTALLERS.values()}
+SUMS = "".join(
+    f"{support.release.sha256_bytes(CONTENTS[name])}  {name}\n" for name in sorted(CONTENTS)
+)
+VALUES = {
+    "needs.preflight.outputs.tag": TAG,
+    "needs.preflight.outputs.version": VERSION,
+    "needs.preflight.outputs.sha": support.COMMIT,
+    "github.token": "made-up",
+}
+
+
+class Release:
+    """The folder of the job that publishes, after good builds, and a made-up GitHub."""
+
+    def __init__(self, folder: Path, builds: Path) -> None:
+        self.github = workflow.GitHub(folder / "github")
+        self.work = folder / "work"
+        shutil.copytree(builds, self.work / "incoming")
+        (self.work / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
+
+    def publish(self) -> str | None:
+        failure, _ = self.github.run_job(PUBLISH, self.work, VALUES)
+        return failure
+
+    def installer(self, kind: str) -> Path:
+        return next(self.work.glob(f"incoming/*/{INSTALLERS[kind]}"))
+
+    def measured(self, kind: str) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+        """The measurement of a build, and in it the entry of one installer."""
+
+        path = self.installer(kind).with_name("measure.json")
+        measure = json.loads(path.read_text(encoding="utf-8"))
+        return path, measure, next(a for a in measure["artifacts"] if a["format"] == kind)
+
+    def measure(self, kind: str, **changes: Any) -> None:
+        path, measure, artifact = self.measured(kind)
+        artifact.update(changes)
+        path.write_text(json.dumps(measure), encoding="utf-8")
+
+    def on_github(self, *, draft: bool, files: dict[str, bytes]) -> None:
+        assets = self.github.folder / "assets"
+        assets.mkdir()
+        for name, content in files.items():
+            (assets / name).write_bytes(content)
+        self.github.change(release={"tag": TAG, "draft": draft, "notes": "from before"})
+
+    def files(self) -> dict[str, bytes]:
+        assets = self.github.folder / "assets"
+        return {path.name: path.read_bytes() for path in assets.glob("*")}
+
+    def is_public(self) -> bool:
+        release = self.github.read()["release"]
+        return release is not None and not release["draft"]
+
+
+class ReleaseWorkflowTest(unittest.TestCase):
+    builds: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Measure made-up installers with the scripts of the job that builds."""
+
+        temporary = tempfile.TemporaryDirectory(prefix="seeky-workflow-")
+        cls.addClassCleanup(temporary.cleanup)
+        folder = Path(temporary.name)
+        cls.builds = folder / "builds"
+        github = workflow.GitHub(folder / "github")
+        failure, outputs = github.run_job(JOBS["plan"], folder, {})
+        assert failure is None, failure
+        names = ("Measure the bundles", "Assert D1")
+        steps = [step for step in JOBS["bundle"]["steps"] if step.get("name", "").startswith(names)]
+        assert len(steps) == len(names)
+        for build in json.loads(outputs["matrix"])["include"]:
+            for kind in build["bundles"].split(","):
+                made = folder / "target" / build["target"] / "release" / "bundle" / kind
+                made.mkdir(parents=True)
+                (made / INSTALLERS[kind]).write_bytes(CONTENTS[INSTALLERS[kind]])
+            values = {**VALUES, **{f"matrix.{key}": value for key, value in build.items()}}
+            failure, _ = github.run_job({**JOBS["bundle"], "steps": steps}, folder, values)
+            assert failure is None, failure
+            measured = folder / "target" / "release-bundles" / build["id"]
+            shutil.copytree(measured, cls.builds / measured.name)
+
+    def release(self) -> Release:
+        temporary = tempfile.TemporaryDirectory(prefix="seeky-workflow-")
+        self.addCleanup(temporary.cleanup)
+        return Release(Path(temporary.name), self.builds)
+
+    def test_tag_push_publishes_verified_artifacts(self) -> None:
+        """R33: nobody can see the release before its files were read back and compared."""
+
+        self.assertEqual(RELEASE["on"]["push"], {"tags": ["v*"]})
+        # The second time a run before it stopped in the middle, with an older installer.
+        for left in (None, {INSTALLERS["msi"]: b"older"}):
+            with self.subTest(left=left):
+                release = self.release()
+                if left is not None:
+                    release.on_github(draft=True, files=left)
+                self.assertIsNone(release.publish())
+                self.assertTrue(release.is_public())
+                self.assertEqual(release.files(), {**CONTENTS, "SHA256SUMS.txt": SUMS.encode()})
+                calls = release.github.read()["calls"]
+                self.assertEqual(
+                    [call[0] for call in calls],
+                    [
+                        "release view",
+                        "release create" if left is None else "release edit",
+                        "release upload",
+                        "release download",
+                        "release edit",
+                    ],
+                )
+                self.assertNotIn("--draft=false", calls[1])
+                self.assertEqual(calls[-1][1:], [TAG, "--draft=false", "--latest"])
+                self.assertIn("A change.", release.github.read()["release"]["notes"])
+
+    def test_release_workflow_fails_closed(self) -> None:
+        """R33: whatever goes wrong, no release becomes public and a public one stays as it is."""
+
+        def installer(change: Callable[[bytes], bytes]) -> Callable[[Release], None]:
+            def apply(release: Release) -> None:
+                path = release.installer("deb")
+                path.write_bytes(change(path.read_bytes()))
+
+            return apply
+
+        def another_commit(release: Release) -> None:
+            path, measure, _ = release.measured("rpm")
+            path.write_text(json.dumps({**measure, "commit": "f" * 40}), encoding="utf-8")
+
+        def twice(release: Release) -> None:
+            shutil.copytree(release.installer("msi").parent, release.work / "incoming" / "again")
+
+        def fault(name: str) -> Callable[[Release], None]:
+            return lambda release: release.github.change(fault=name)
+
+        cases: dict[str, Callable[[Release], None]] = {
+            "no build": lambda release: shutil.rmtree(release.work / "incoming"),
+            "a system without a build": lambda release: shutil.rmtree(release.installer("msi").parent),
+            "a build of another commit": another_commit,
+            "a build twice": twice,
+            "an installer is missing": lambda release: release.installer("deb").unlink(),
+            "an installer is cut": installer(lambda content: content[:-1]),
+            "an installer is changed": installer(lambda content: content[::-1]),
+            "an installer is too large": lambda release: release.measure("deb", d1="fail"),
+            "a kind nobody expects": lambda release: release.measure("deb", format="snap"),
+            "a version without changes": lambda release: (release.work / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## 1.2.2\n", encoding="utf-8"
+            ),
+            "a file of another run in the draft": lambda release: release.on_github(
+                draft=True, files={"Seeky_1.2.2_x64-setup.exe": b"older"}
+            ),
+            "no draft": fault("release create"),
+            "the upload fails": fault("release upload"),
+            "the files cannot be read back": fault("release download"),
+            "a file comes back damaged": fault("a damaged file"),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                release = self.release()
+                change(release)
+                self.assertIsNotNone(release.publish())
+                self.assertFalse(release.is_public())
+
+        release = self.release()
+        release.on_github(draft=False, files={"SHA256SUMS.txt": b"as published"})
+        self.assertIsNotNone(release.publish())
+        self.assertEqual(release.files(), {"SHA256SUMS.txt": b"as published"})
+        self.assertEqual(release.github.read()["release"]["notes"], "from before")
+
+        # A job runs only after all jobs before it, and no failure is passed over.
+        self.assertEqual(JOBS["plan"]["needs"], ["preflight"])
+        self.assertEqual(JOBS["bundle"]["needs"], ["preflight", "plan"])
+        self.assertEqual(PUBLISH["needs"], ["preflight", "plan", "bundle"])
+        for name, job in JOBS.items():
+            for part in (job, *job["steps"]):
+                self.assertNotIn("continue-on-error", part)
+            self.assertNotRegex(job.get("if", ""), r"always|failure|cancelled")
+
+    def test_a_bundle_over_the_budget_fails_its_build(self) -> None:
+        """R5, R33: the size is looked at where the installer is made."""
+
+        release = self.release()
+        path, measure, artifact = release.measured("msi")
+        artifact["d1_budget_bytes"] = artifact["bytes"] - 1
+        folder = release.work / "target" / "release-bundles" / "windows-x86_64"
+        folder.mkdir(parents=True)
+        (folder / path.name).write_text(json.dumps(measure), encoding="utf-8")
+        steps = [s for s in JOBS["bundle"]["steps"] if s.get("name", "").startswith("Assert D1")]
+        job = {**JOBS["bundle"], "steps": steps}
+        values = {**VALUES, "matrix.id": "windows-x86_64"}
+        failure, _ = release.github.run_job(job, release.work, values)
+        self.assertIn("D1 MISS", failure or "")
+
+    def test_build_jobs_have_read_only_tokens(self) -> None:
+        """R33: only the job that publishes can write, and it builds nothing."""
+
+        self.assertEqual(set(RELEASE["permissions"].values()), {"read"})
+        writing = [
+            name
+            for name, job in JOBS.items()
+            if "read" not in job.get("permissions", RELEASE["permissions"]).values()
+            or "write" in job.get("permissions", RELEASE["permissions"]).values()
+        ]
+        self.assertEqual(writing, ["publish"])
+        self.assertEqual(PUBLISH["permissions"], {"contents": "write"})
+        for step in PUBLISH["steps"]:
+            self.assertNotRegex(step.get("run", ""), r"\b(cargo|npm|rustup|apt-get)\b")
+        # The token is the one that GitHub makes for the run, and the builds do not get it.
+        self.assertNotIn("secrets.", json.dumps(RELEASE))
+        self.assertNotIn("github.token", json.dumps(JOBS["bundle"]))
+
+    def test_cargo_deny_licenses_green_at_tag(self) -> None:
+        """R25: a green CI, which a tag needs, always includes the check of the licenses."""
+
+        self.assertIn("main", CI["on"]["push"]["branches"])
+        deny = CI["jobs"]["deny"]
+        steps = [step for step in deny["steps"] if step.get("run", "").startswith("cargo deny check")]
+        self.assertEqual(len(steps), 1)
+        self.assertLessEqual(
+            {"bans", "licenses", "advisories", "sources"}, set(steps[0]["run"].split())
+        )
+        # A job that is passed over leaves the run green.
+        for part in (deny, steps[0]):
+            self.assertNotIn("if", part)
+            self.assertNotIn("continue-on-error", part)
+
+    def test_installer_and_asset_signatures_are_distinct(self) -> None:
+        """R12, R19: what signs an installer never decides which download the program accepts."""
+
+        # The program accepts only what the manifest names that is a part of the program itself.
+        provision = support.REPO_ROOT / "crates" / "seeky-provision"
+        trusted = (provision / "src" / "trusted.rs").read_text(encoding="utf-8")
+        parts = re.findall(r'include_bytes!\("(.*?)"\)', trusted.split("#[cfg(test)]")[0])
+        self.assertEqual(parts, ["../manifests/stable.json"])
+        # That manifest has no place for a signature, a certificate, or a key.
+        fields: set[str] = set()
+
+        def note(value: Any) -> None:
+            if isinstance(value, dict):
+                fields.update(value)
+            for part in value.values() if isinstance(value, dict) else value:
+                if isinstance(part, (dict, list)):
+                    note(part)
+
+        note(json.loads((provision / "manifests" / "stable.json").read_text(encoding="utf-8")))
+        self.assertIn("sha256", fields)
+        for field in fields:
+            self.assertNotRegex(field, r"sign|cert|key|thumb")
+        # No code of the program looks at the signature of an installer.
+        words = "authenticode|wintrust|winverifytrust|thumbprint|codesign|notariz"
+        for folder, found in (
+            ("crates/seeky-provision/src", f"{words}|certificate|x509"),
+            ("crates/seeky-engine/src", words),
+            ("apps/desktop/src-tauri/src", words),
+        ):
+            sources = list((support.REPO_ROOT / folder).rglob("*.rs"))
+            self.assertTrue(sources, folder)
+            for source in sources:
+                code = source.read_text(encoding="utf-8").lower()
+                self.assertIsNone(re.search(found, code), source.relative_to(support.REPO_ROOT))
+
+
+if __name__ == "__main__":
+    unittest.main()

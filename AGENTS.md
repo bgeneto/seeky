@@ -280,6 +280,7 @@ python tools/spec-tests/spec_tests.py --check  # every spec-named test of an Imp
 python tools/plan-status/plan_status.py --check   # every plan has a valid header, status, and steps
 python -m unittest discover -s tools/plan-status/tests
 python -m unittest discover -s tools/spec-tests/tests
+python -m unittest discover -s tools/seeky-release/tests   # the release workflow and the release tool
 
 cd apps\desktop
 npm install                                    # also enables the Git hooks
