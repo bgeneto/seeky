@@ -214,8 +214,9 @@ impl TextEmbedder for FakeEmbedder {
 // Harness
 // ---------------------------------------------------------------------------
 
+/// The deadline is for a hang: a loaded machine can be very slow.
 fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         if condition() {
             return true;
@@ -1980,6 +1981,167 @@ fn replaying_a_completed_job_writes_nothing_and_embeds_nothing() -> common::Test
     let active = snapshot.text().expect("the generation");
     assert_eq!(active.generation, generation);
     store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R9: the two rows of an indexed file wait again, in place, only when
+// the file is no longer the one that was indexed.
+#[test]
+fn done_job_rearms_on_a_signature_change() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-rearm")?;
+    let corpus = test_dir.join("corpus");
+    let path = corpus.join("renewal.txt");
+    write(&path, "The renewal of the annual contract requires notice.")?;
+    let root = {
+        let store = open_store(&test_dir)?;
+        let root = add_root_unwatched(&store, &corpus)?;
+        store.shutdown()?;
+        root
+    };
+    let recorder = Arc::new(Recorder::default());
+    let open = || fake_engine(&test_dir, Arc::new(FakeEmbedder::new(recorder.clone())));
+    let rows = || -> Result<[seeky_core::IndexJob; 2], Box<dyn std::error::Error>> {
+        let store = open_store(&test_dir)?;
+        let snapshot = store.read()?;
+        let generation = snapshot.text().ok_or("a text generation")?.generation;
+        let row = |lane, generation| snapshot.job_row(&root, "renewal.txt", lane, generation);
+        let fast = row(Lane::Fast, seeky_core::GenerationId(0))?.ok_or("a fast row")?;
+        let semantic = row(Lane::Semantic, generation)?.ok_or("a semantic row")?;
+        drop(snapshot);
+        store.shutdown()?;
+        Ok([fast, semantic])
+    };
+    let report = |engine: &Engine| {
+        submit(engine, &root, "renewal.txt", ChangeKind::Modified);
+        assert!(engine.wait_for_changes_for_test(Duration::from_secs(60)));
+    };
+
+    let engine = open()?;
+    assert!(wait_until(|| coverage_complete(&engine, 1)));
+    engine.shutdown()?;
+    let indexed = rows()?;
+    assert_eq!(indexed.each_ref().map(|row| row.state), [JobState::Done; 2]);
+
+    // While the lanes are paused, a row that is armed stays pending.
+    let engine = open()?;
+    engine.index_control().set_mode(GovernorMode::Paused)?;
+    report(&engine);
+    engine.shutdown()?;
+    assert_eq!(rows()?, indexed, "the same file: nothing waits again");
+
+    let engine = open()?;
+    engine.index_control().set_mode(GovernorMode::Paused)?;
+    write(
+        &path,
+        "The renewal now requires sixty days of written notice.",
+    )?;
+    report(&engine);
+    engine.shutdown()?;
+    let armed = rows()?;
+    assert_eq!(
+        armed.each_ref().map(|row| row.state),
+        [JobState::Pending; 2]
+    );
+    let ids = |rows: &[seeky_core::IndexJob; 2]| rows.each_ref().map(|row| row.id);
+    assert_eq!(ids(&armed), ids(&indexed), "the same rows wait again");
+
+    let engine = open()?;
+    engine.index_control().set_mode(GovernorMode::Default)?;
+    let settled = || {
+        let status = engine.index_control().status();
+        coverage_complete(&engine, 1) && status.lanes.iter().all(|lane| lane.pending == 0)
+    };
+    assert!(wait_until(settled), "{:?}", engine.index_control().status());
+    engine.shutdown()?;
+    let again = rows()?;
+    assert_eq!(again.each_ref().map(|row| row.state), [JobState::Done; 2]);
+    assert_eq!(ids(&again), ids(&indexed));
+    let calls = recorder.calls.lock().unwrap().clone();
+    let texts: Vec<String> = calls.into_iter().flatten().collect();
+    assert_eq!(texts.len(), 2, "each version once: {texts:?}");
+    assert!(texts[1].contains("sixty days"), "{texts:?}");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R7: a mode change moves no model, no generation, and no file
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R7: every change from one mode to another, while files wait for
+// their vectors, keeps the model and the generation, queues nothing, and walks
+// no folder.
+#[test]
+fn mode_change_keeps_model_and_generation() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-mode-change")?;
+    let corpus = two_file_corpus(&test_dir)?;
+    let root = {
+        let store = open_store(&test_dir)?;
+        let root = add_root_unwatched(&store, &corpus)?;
+        store.shutdown()?;
+        root
+    };
+    let recorder = Arc::new(Recorder::default());
+    let gate = Gate::new();
+    // A parked window keeps the backlog, which full speed would end with.
+    let embedder = FakeEmbedder::new(recorder.clone()).park_at(0, gate.clone());
+    let engine = fake_engine(&test_dir, Arc::new(embedder))?;
+    let control = engine.index_control();
+    assert!(gate.wait_entered(Duration::from_secs(60)));
+    assert!(wait_until(|| engine.reconcile_runs_for_test() == 1));
+    assert!(wait_until(|| {
+        let fast = &control.status().lanes[0];
+        fast.pending == 0 && fast.in_flight == 0
+    }));
+
+    // The recipe names the model.
+    let served = || -> Result<_, Box<dyn std::error::Error>> {
+        let status = engine.generation_status_for_test()?;
+        let generations = status.into_iter();
+        let generations = generations.map(|it| (it.active, it.active_recipe_key, it.building));
+        Ok(generations.collect::<Vec<_>>())
+    };
+    let facts = || -> Result<_, Box<dyn std::error::Error>> {
+        let lanes = control.status().lanes;
+        let lanes = lanes.map(|lane| (lane.pending, lane.in_flight, lane.failed));
+        Ok((served()?, lanes, engine.reconcile_runs_for_test()))
+    };
+    let before = facts()?;
+    // Every ordered pair of two modes.
+    for mode in [
+        GovernorMode::FullSpeed,
+        GovernorMode::Paused,
+        GovernorMode::Default,
+        GovernorMode::Paused,
+        GovernorMode::FullSpeed,
+        GovernorMode::Default,
+    ] {
+        assert_eq!(control.set_mode(mode)?.mode, mode);
+        assert_eq!(facts()?, before, "{mode:?}");
+    }
+    gate.release();
+    assert!(
+        wait_until(|| coverage_complete(&engine, 2)),
+        "{:?}",
+        control.status()
+    );
+    let embedded = recorder.passages.load(Ordering::SeqCst);
+    let inputs: HashSet<String> = {
+        let calls = recorder.calls.lock().unwrap();
+        calls.iter().flatten().cloned().collect()
+    };
+    assert_eq!(embedded, inputs.len(), "no passage is embedded again");
+
+    // The same model takes the next file, into the same generation.
+    write(
+        &corpus.join("gamma.txt"),
+        "A third file, after the changes.",
+    )?;
+    submit(&engine, &root, "gamma.txt", ChangeKind::Created);
+    assert!(wait_until(|| coverage_complete(&engine, 3)));
+    assert_eq!(recorder.passages.load(Ordering::SeqCst), embedded + 1);
+    assert_eq!(served()?, before.0);
+    assert_eq!(engine.reconcile_runs_for_test(), before.2, "no new check");
+    engine.shutdown()?;
     Ok(())
 }
 

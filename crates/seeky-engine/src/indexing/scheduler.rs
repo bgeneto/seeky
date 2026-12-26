@@ -3748,6 +3748,8 @@ mod tests {
         Skip(JobErrorKind),
     }
 
+    type Meanwhile = Box<dyn Fn(&IndexJob) + Send>;
+
     struct ScriptedExecutor {
         replies: Mutex<VecDeque<Reply>>,
         default: Reply,
@@ -3761,6 +3763,8 @@ mod tests {
         step: Mutex<Option<(Arc<FakeClock>, i64)>>,
         /// Parks the call with this 1-based number, after the clock step.
         park_at: Mutex<Option<(usize, Arc<Gate>)>>,
+        /// What else happens while a job runs, after the clock step.
+        meanwhile: Mutex<Option<Meanwhile>>,
         /// Pressure-hook calls, for the memory-relief liveness test.
         pressure_calls: AtomicUsize,
         /// On a pressure hook, lower this gauge to the given value.
@@ -3782,6 +3786,7 @@ mod tests {
                 gate,
                 step: Mutex::new(None),
                 park_at: Mutex::new(None),
+                meanwhile: Mutex::new(None),
                 pressure_calls: AtomicUsize::new(0),
                 pressure_gauge: Mutex::new(None),
                 idle_ticks: AtomicUsize::new(0),
@@ -3810,6 +3815,9 @@ mod tests {
                 && at == call
             {
                 gate.park();
+            }
+            if let Some(meanwhile) = self.meanwhile.lock().expect("meanwhile").as_ref() {
+                meanwhile(job);
             }
             let reply = self
                 .replies
@@ -6244,6 +6252,74 @@ mod tests {
         );
 
         store.shutdown()?;
+        Ok(())
+    }
+
+    // SPEC-0007-R11: the user saves a file every ten seconds, which is as fast as
+    // the lane works, while a first scan waits. The saved files go first until the
+    // scan has waited three minutes; then it takes its turn. It never delays a
+    // document that the user opens.
+    #[test]
+    fn bulk_jobs_run_between_user_work() -> Result<(), Box<dyn std::error::Error>> {
+        const SAVES: usize = 18;
+        let gate = Gate::new();
+        let config = SchedulerConfig {
+            aging_ms: 60_000,
+            ..retry_config(1)
+        };
+        let gated = Some(gate.clone());
+        let harness = Harness::new("between", config, Vec::new(), Reply::Done, gated, false)?;
+        let queue = {
+            let (store, clock) = (harness.store.clone(), harness.clock.clone());
+            let root = harness.root.clone();
+            move |name: String, trigger, priority| {
+                let job = NewJob {
+                    root_id: root.clone(),
+                    rel_path: RelPath(name),
+                    lane: Lane::Fast,
+                    trigger,
+                    priority,
+                    generation: GenerationId(0),
+                    enqueued_at_ms: clock.now_ms(),
+                };
+                let queued = store.writer().submit(WriteCommand::EnqueueJobs(vec![job]));
+                queued.and_then(seeky_store::Pending::wait).expect("queued");
+            }
+        };
+        // The scan begins while the lane has its first file.
+        assert!(wait_until(|| harness.executor.calls() == 1));
+        for n in 1..=8 {
+            let band = seeky_core::BAND_BULK;
+            queue(format!("scan-{n}"), JobTrigger::BulkScan, band);
+        }
+        *harness.executor.step.lock().expect("step") = Some((harness.clock.clone(), 10_000));
+        let calls = AtomicUsize::new(0);
+        *harness.executor.meanwhile.lock().expect("meanwhile") = Some(Box::new(move |job| {
+            let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if call <= SAVES {
+                let band = seeky_core::BAND_RECENT;
+                queue(format!("save-{call}"), JobTrigger::Watcher, band);
+            }
+            if job.rel_path.as_str() == "scan-7" {
+                // The scan has waited long enough for the band of this one, but
+                // a scan never gets there.
+                let band = seeky_core::BAND_USER_OPEN;
+                queue("opened".into(), JobTrigger::UserOpened, band);
+            }
+        }));
+        gate.release();
+        let pending = || harness.scheduler.status().lanes[0].pending;
+        assert!(wait_until(|| pending() == 0));
+
+        let mut expected = vec!["job.txt".to_string()];
+        expected.extend((1..SAVES).map(|n| format!("save-{n}")));
+        expected.extend((1..=6).map(|n| format!("scan-{n}")));
+        // The last save has waited one minute.
+        expected.extend(["save-18", "scan-7", "opened", "scan-8"].map(String::from));
+        let ran = harness.executor.ran.lock().expect("ran").clone();
+        let ran: Vec<&str> = ran.iter().map(|job| job.rel_path.as_str()).collect();
+        assert_eq!(ran, expected);
+        harness.finish();
         Ok(())
     }
 

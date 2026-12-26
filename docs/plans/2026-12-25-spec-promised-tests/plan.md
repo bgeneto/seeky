@@ -13,7 +13,7 @@
 
 ## Current state
 
-- **Next:** S2.2
+- **Next:** S2.3
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -218,7 +218,7 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
   and a rename that is no longer true does not stop the check (F18, F19, F21, F24)
 - [x] S2.12 A change of the embedding model ends without a restart, and no index gets vectors of
   another model (F27 to F32)
-- [ ] S2.2 Jobs and modes: lines 2, 3, 4, and 20
+- [x] S2.2 Jobs and modes: lines 2, 3, 4, and 20
 - [ ] S2.3 Cancel, `index_path`, and `cancel_indexing`: lines 5, 15, and 16, and the existing test
   of R12 looks at the pending jobs (F14). A reindex that ended gives its memory back (F22)
 - [ ] S2.4 Removal: lines 17, 18, and 19; R42 describes the commands of today (F16)
@@ -277,8 +277,8 @@ No wave changes a budget. S2.1 is the only step that can change a speed.
 
 ## Affected files and modules
 
-- `crates/seeky-engine` (`src/indexing`, `src/engine.rs` for two variables, `tests`),
-  `crates/seeky-store` (`src/lib.rs`, `src/writer.rs`, `src/exit.rs`, `tests`),
+- `crates/seeky-engine` (`src/indexing`, `src/generations.rs`, `src/engine.rs`, `tests`),
+  `crates/seeky-store` (`src/{db,exit,generations,history,jobs,lib,reader,writer}.rs`, `tests`),
   `crates/seeky-core/src/infer.rs`,
   `crates/seeky-infer` (tests), the `Cargo.toml` of these crates and of `tools/seeky-bench`
 - `tools/spec-tests`, `tools/seeky-release`, `.github/workflows` (`release.yml`, `ci.yml`,
@@ -430,3 +430,6 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   question that follows each write while a build exists. For S2.10, measured in release mode
   with 20,000 small files on a busy machine, old and new code in turns: a reindex without
   changes takes 696 to 784 ms (723 to 764 ms before).
+- 2026-12-26 — llm:claude-opus-5-6 — S2.2: the four tests exist and pass with the code of S2.12;
+  each rule was broken on purpose once, and each time only the test of that rule failed. They
+  found no other defect: the ones of line 2 are F27 to F32. 79 lines left.

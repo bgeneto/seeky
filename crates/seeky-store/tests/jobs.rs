@@ -113,6 +113,70 @@ fn finish(
     Ok(())
 }
 
+// SPEC-0007-R9: while a new generation is built, a file has a semantic job in
+// each of the two, and what happens to one of them leaves the other as it is.
+#[test]
+fn active_and_building_generations_hold_separate_jobs() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let root = add_root(&store, &test_dir.join("corpus"))?;
+    let active = store.ensure_text_generation(semantic_recipe(4))?;
+    store
+        .writer()
+        .submit(WriteCommand::BeginGeneration(semantic_recipe(8)))?
+        .wait()?;
+    let building = store.read()?.building_generations()?[0];
+    assert_ne!(active, building);
+    let queue = |generation: GenerationId, trigger, priority| {
+        let lane = Lane::Semantic;
+        let new = job(&root, "a.txt", lane, trigger, priority, generation.0, 1);
+        enqueue(&store, vec![new])
+    };
+    let row = |generation| -> Result<seeky_core::IndexJob, Box<dyn std::error::Error>> {
+        let snapshot = store.read()?;
+        let row = snapshot.job_row(&root, "a.txt", Lane::Semantic, generation)?;
+        Ok(row.ok_or("a job row")?)
+    };
+    let ready = |generation| -> Result<Vec<seeky_core::IndexJob>, Box<dyn std::error::Error>> {
+        Ok(store
+            .read()?
+            .ready_jobs(Lane::Semantic, Some(generation), 10)?)
+    };
+
+    queue(active, JobTrigger::BulkScan, BAND_BULK)?;
+    queue(building, JobTrigger::GenerationBuild, BAND_BULK)?;
+    let background = row(building)?;
+    assert_ne!(row(active)?.id, background.id);
+    assert_eq!(ready(active)?, [row(active)?]);
+    assert_eq!(ready(building)?, [row(building)?]);
+
+    let first = row(active)?.id;
+    queue(active, JobTrigger::Watcher, BAND_WATCHER)?;
+    let changed = row(active)?;
+    assert_eq!((changed.id, changed.trigger), (first, JobTrigger::Watcher));
+    assert_eq!(row(building)?, background, "a change of the other");
+
+    let done = JobOutcome::Done {
+        passages: 1,
+        embedded: 1,
+        cached: 0,
+    };
+    finish(&store, &root, "a.txt", Lane::Semantic, active, done)?;
+    let served = row(active)?;
+    assert_eq!(served.state, seeky_core::JobState::Done);
+    assert_eq!(row(building)?, background, "the end of the other");
+    assert_eq!(ready(building)?, [background]);
+
+    let failed = JobOutcome::Failed {
+        reason: JobErrorKind::Inference,
+        attempts: 5,
+    };
+    finish(&store, &root, "a.txt", Lane::Semantic, building, failed)?;
+    assert_eq!(row(building)?.state, seeky_core::JobState::Failed);
+    assert_eq!(row(active)?, served, "a failure of the other");
+    Ok(())
+}
+
 // SPEC-0007-R21: the files that a build still lacks are looked for again and
 // again, so one that cannot get a vector must not come back each time.
 #[test]
