@@ -5,8 +5,8 @@
 - **Approved:** maintainer (bgeneto) via session directive, 2026-12-26
 - **Updated:** 2026-12-26
 - **Branch:** plan/2026-12-25-spec-promised-tests (one pull request per wave)
-- **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.6, R9, R22, R42, R70, R73,
-  R74),
+- **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.3, §5.6, R9, R21, R22, R42,
+  R70, R73, R74),
   SPEC-0012 (§6.1),
   SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34). Only test names: SPEC-0002 (R19, R22, R61,
   R62), SPEC-0006 (R53, R59), SPEC-0009 (R36), SPEC-0010 (R17), SPEC-0011 (R32)
@@ -151,6 +151,12 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F24 | On Linux, the system reports every folder of an unmounted disk as removed. Seeky then takes its files out of the index | read | S2.10; with a fixed folder (F23), the plan of its own |
 | F25 | On Linux, a file is also recognized by the number of its disk. This number can change at a restart (btrfs, USB); then every file could count as changed at each start | read, not run | the same plan of its own |
 | F26 | A store that ends late takes the search history of the store that was opened after it. The app opens one store, so this only made tests fail at times | run: 1 of 240 runs of `tests/history.rs` under load | a direct fix with its test, in this branch |
+| F27 | A file that arrives or changes while the index of a new embedding model is built gets no job there. The build never ends, and the search by meaning stays off until the next start. No released version has a second model, so F27 to F32 reach no user today | run | S2.12 |
+| F28 | The lane for vectors does not compare the loaded model with the index that it fills, so the vectors of one model enter the index and the cache of another (against SPEC-0006-R32) | run | S2.12 |
+| F29 | When the last file that a build waits for leaves, nobody takes the new index into use | read | S2.12 |
+| F30 | The jobs of a build that was given up count as waiting for ever, so the lane never counts as finished | read | S2.12 |
+| F31 | Going back to the model that is in use does not give up the build of the other one. When the analyzer changes too, each start gives up the build of the new model | read | S2.12 |
+| F32 | A code file that changed after its job in the new index is not looked for again | read | S2.12 |
 
 ## Approach and rejected alternatives
 
@@ -210,6 +216,8 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
   automatic check, a reindex, and the exclusions remove files in one way (F17, F20)
 - [x] S2.10 An error in the middle of a walk, or a folder that goes out of reach, removes nothing,
   and a rename that is no longer true does not stop the check (F18, F19, F21, F24)
+- [x] S2.12 A change of the embedding model ends without a restart, and no index gets vectors of
+  another model (F27 to F32)
 - [ ] S2.2 Jobs and modes: lines 2, 3, 4, and 20
 - [ ] S2.3 Cancel, `index_path`, and `cancel_indexing`: lines 5, 15, and 16, and the existing test
   of R12 looks at the pending jobs (F14). A reindex that ended gives its memory back (F22)
@@ -231,8 +239,9 @@ today, measured before and after S2.1.
 `a_renamed_spelling_leaves_no_second_entry`,
 `a_scope_does_not_wait_for_a_file_that_a_reconcile_removed`,
 `a_watched_change_does_not_empty_a_folder_out_of_reach`,
-`a_listing_that_ends_with_an_error_is_not_complete`, and
-`a_rename_that_is_old_news_does_not_fail_the_run`.
+`a_listing_that_ends_with_an_error_is_not_complete`,
+`a_rename_that_is_old_news_does_not_fail_the_run`, and for S2.12 the names that SPEC-0007-R21
+gained.
 
 ### Wave 3 — Providers and installation (SPEC-0012, SPEC-0013)
 
@@ -310,6 +319,17 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 | 3 | What happens to `tools/seeky-release`, which no release uses (F11)? | (a) a plan of its own: connect it or remove it, and correct the status of its requirements; (b) leave it | (a), after this plan. The 18 tests of this plan check the real workflow and do not need the answer | nothing here |
 
 ## Decisions
+
+### D6 — A file that cannot get a vector still holds back a new model (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- Options: (1) leave it: the old index serves until every file has a vector in the new one;
+  (2) take the new index into use although some files failed
+- Chosen: (1). The file is tried again after it changes and at each start. (2) changes the rule
+  for a promotion (SPEC-0006-R35), and a passing fault of the disk or of the model could then
+  put an index with holes into use. No released version has a second model, so the plan that
+  brings one decides
+- Revert: a change of SPEC-0006-R35
 
 ### D5 — A second look before a file leaves the index (2026-12-26)
 
@@ -401,3 +421,12 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   notes from the reading: a cancelled reindex no longer counts as a full walk of its folder
   (corrected here), and the state of the last scan does not show a reindex that is walking (left
   as it is: the screen has its own message, "Reindexing").
+- 2026-12-26 — llm:claude-opus-5-6 — S2.12: found while the test of line 2 was designed. A test
+  with a second model showed F27: the new index waited for ever for a file that arrived during
+  its build. F28 to F32 came from reading the same code. Now the lane for vectors, when it has
+  no work, queues what the build lacks and asks for the promotion; it computes nothing for the
+  index of another model; and the store lets no job of an unused index count as work. Each new
+  test was seen to fail with its rule broken on purpose. Not measured on a large index: the
+  question that follows each write while a build exists. For S2.10, measured in release mode
+  with 20,000 small files on a busy machine, old and new code in turns: a reindex without
+  changes takes 696 to 784 ms (723 to 764 ms before).

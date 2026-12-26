@@ -176,6 +176,25 @@ impl StallMonitor {
     }
 }
 
+/// Go on with the text channel's background build once no lane has work left:
+/// queue the files that are new or that changed since it began, and take the
+/// generation into use when none lacks a vector any more (SPEC-0007-R21).
+///
+/// Only the end of a job asks for the promotion otherwise, and neither a file
+/// that leaves the index nor one without a job has one. Returns how many files
+/// it queued; without a build it does nothing.
+pub(crate) fn finish_build(store: &Store) -> Result<usize> {
+    let Some(building) = building_text(store)? else {
+        return Ok(0);
+    };
+    let files = store.read()?.untried_targets(building)?;
+    let queued = enqueue_semantic(store, building, files)?;
+    if queued == 0 {
+        try_promote(store)?;
+    }
+    Ok(queued)
+}
+
 /// Resume the text channel's background build, if there is one (R34, R38),
 /// and otherwise backfill the active generation ([`backfill_active`]).
 ///

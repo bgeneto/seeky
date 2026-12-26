@@ -46,8 +46,10 @@ pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> 
     let mut rearmed = Vec::new();
     // A folder that an exit found being removed takes no work (SPEC-0006-R69).
     let removed = crate::root_removal::recorded(conn)?;
+    // Whoever asks may not know yet that a generation ended.
+    let unused = unused_generations(conn)?;
     for job in jobs {
-        if removed.contains(&job.root_id) {
+        if removed.contains(&job.root_id) || unused.contains(&job.generation.0) {
             continue;
         }
         let lane = job.lane.as_str();
@@ -167,6 +169,9 @@ pub(crate) fn finish(conn: &Connection, id: JobId, outcome: &JobOutcome) -> Resu
         ],
     )
     .map_err(sqlite_to_store_error)?;
+    if state == JobState::Failed {
+        settle_unused(conn)?;
+    }
     Ok(())
 }
 
@@ -195,7 +200,7 @@ pub(crate) fn defer(
         ],
     )
     .map_err(sqlite_to_store_error)?;
-    Ok(())
+    settle_unused(conn)
 }
 
 /// Make every waiting job with `reason` ready now; attempts stay as they are.
@@ -210,6 +215,32 @@ pub(crate) fn release_deferred(conn: &Connection, reason: JobErrorKind) -> Resul
     )
     .map_err(sqlite_to_store_error)?;
     Ok(())
+}
+
+/// End the jobs whose generation was given up or replaced: nobody runs them, so
+/// they are neither waiting nor failed work (SPEC-0007-R14).
+///
+/// A lane can still hold such a job, so this follows the end of a job as well as
+/// the end of a generation. `updated_seq` stays: nothing happened to the files.
+pub(crate) fn settle_unused(conn: &Connection) -> Result<()> {
+    let mut statement = conn
+        .prepare_cached(
+            "UPDATE jobs SET state = 'skipped', not_before = NULL,
+               last_error_kind = 'model_unavailable'
+             WHERE lane IN ('semantic', 'visual') AND state IN ('pending', 'failed')
+               AND generation_id IN (SELECT id FROM generations
+                                     WHERE state NOT IN ('active', 'building'))",
+        )
+        .map_err(sqlite_to_store_error)?;
+    statement.execute([]).map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// The generations whose jobs nobody runs.
+fn unused_generations(conn: &Connection) -> Result<Vec<i64>> {
+    conn.prepare_cached("SELECT id FROM generations WHERE state NOT IN ('active', 'building')")
+        .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
+        .map_err(sqlite_to_store_error)
 }
 
 /// Delete every job row of one root (SPEC-0007 §4.6 `PruneJobs`).

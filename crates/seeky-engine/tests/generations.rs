@@ -17,7 +17,7 @@ use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, Precision,
     ProviderKind, TaggedVector, TextEmbedder, UnitRef,
 };
-use seeky_engine::{Engine, SearchRequest};
+use seeky_engine::{Engine, SearchRequest, TestWatchEvent};
 use seeky_store::{
     BackendDefaults, FileRecord, GenerationId, GenerationRecipe, Store, StoreConfig,
     TEXT_CHUNKING_KEY, TEXT_INPUT_RECIPE_VERSION, VectorChoice, VolumeDiskSpace, WriteCommand,
@@ -404,6 +404,68 @@ fn search_continues_through_model_swap() -> common::TestResult {
             })
             .is_ok_and(|response| response.semantic_used)
     }));
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R34, SPEC-0007-R21: a file that is new or that changes while a build
+// runs gets its vectors in the generation being built too, so that the build
+// ends without a restart.
+#[test]
+fn files_that_change_during_a_build_reach_the_new_generation() -> common::TestResult {
+    let test_dir = TestDir::new("generations-change-during-build")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus.join("one.txt"), "The first note is about renewal.")?;
+    write(
+        &corpus.join("two.txt"),
+        "The second note is about a budget.",
+    )?;
+    let recorder = Arc::new(Recorder::default());
+    let embedder = |space: &str| {
+        let descriptor = FakeEmbedder::descriptor(space, ProviderKind::Cpu, Precision::Fp32);
+        FakeEmbedder::new(recorder.clone(), descriptor)
+    };
+    let engine = Engine::open_with_embedder_for_test(
+        config(&test_dir),
+        Arc::new(NoopEvents),
+        Arc::new(embedder("fake/space-a")),
+    )?;
+    let root = engine.add_root(&corpus)?;
+    engine.set_root_watching(&root.id, false)?;
+    engine.index_path(&corpus)?;
+    let idle = || {
+        let lanes = engine.index_control().status().lanes;
+        lanes[0].pending + lanes[1].pending == 0
+    };
+    assert!(wait_until(idle), "{:?}", engine.index_control().status());
+    let before = active_of(&engine);
+
+    let gate = Gate::new();
+    engine.install_embedder_for_test(Arc::new(embedder("fake/space-b").gated(gate.clone())))?;
+    assert!(gate.wait_entered(Duration::from_secs(30)), "the build runs");
+    let watched = Path::new(&root.path);
+    write(
+        &watched.join("one.txt"),
+        "The first note is now about an office atlas.",
+    )?;
+    write(&watched.join("three.txt"), "The third note is new.")?;
+    engine.submit_watch_events_for_test(
+        &root.id,
+        vec![
+            TestWatchEvent::Modify(watched.join("one.txt")),
+            TestWatchEvent::Create(watched.join("three.txt")),
+        ],
+    )?;
+    assert!(engine.wait_for_changes_for_test(Duration::from_secs(30)));
+    assert!(wait_until(|| engine.index_control().status().lanes[0]
+        .pending
+        == 0));
+    gate.release();
+    assert!(
+        wait_until(|| active_of(&engine) != before),
+        "the build ends: {:?}",
+        engine.index_control().status()
+    );
     engine.shutdown()?;
     Ok(())
 }

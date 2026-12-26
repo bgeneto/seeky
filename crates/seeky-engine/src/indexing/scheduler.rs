@@ -23,7 +23,7 @@ use seeky_core::{
 use seeky_store::{Store, WriteCommand};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -402,6 +402,9 @@ struct Inner {
     /// into `pending` (SPEC-0007-R43).
     rates: Mutex<[RateMeter; 3]>,
     drained: Mutex<[bool; 3]>,
+    /// The last commit after which the idle vector lane looked for files that a
+    /// build lacks (SPEC-0007-R21).
+    build_looked_at: AtomicU64,
     /// SPEC-0017-R12: the stranded-backlog check's throttle and de-dupe.
     stall: Mutex<crate::generations::StallMonitor>,
     /// SPEC-0017-R10/R13: the summary cadence and the unscanned-root check.
@@ -517,6 +520,7 @@ impl Scheduler {
             in_flight: Mutex::new(std::collections::HashMap::new()),
             rates: Mutex::new(Default::default()),
             drained: Mutex::new([false; 3]),
+            build_looked_at: AtomicU64::new(0),
             stall: Mutex::new(crate::generations::StallMonitor::default()),
             diagnostics: Mutex::new(LaneDiagnostics::default()),
             code_indexing,
@@ -2414,6 +2418,9 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
                 flush_commit(inner, lane, &mut in_flight_commit);
                 continue;
             }
+            if lane == Lane::Semantic && build_tick(inner) {
+                continue;
+            }
             mark_drained(inner, lane);
             inner.executor.on_idle(lane);
             if lane == Lane::Semantic {
@@ -3400,6 +3407,29 @@ fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
     }
 }
 
+/// Go on with the build of a new generation while neither lane has work
+/// (SPEC-0007-R21). Returns whether it queued some.
+///
+/// It looks at the files only after a write, so an idle lane that wakes up for
+/// something else reads nothing.
+fn build_tick(inner: &Arc<Inner>) -> bool {
+    if !lane_drained(inner, Lane::Fast) {
+        // The end of its work wakes this lane.
+        return false;
+    }
+    let written = inner.store.commit_seq().0;
+    if inner.build_looked_at.swap(written, Ordering::SeqCst) == written {
+        return false;
+    }
+    match crate::generations::finish_build(&inner.store) {
+        Ok(queued) => queued > 0,
+        Err(error) => {
+            tracing::warn!(error = %error, "the build of the new vectors did not go on");
+            false
+        }
+    }
+}
+
 /// SPEC-0017-R12: with the semantic lane idle (and so not paused), warn when
 /// the active generation still has files with no vector and no queued job.
 /// Throttled to one store read per minute; repeats only when the count
@@ -3722,6 +3752,8 @@ mod tests {
         replies: Mutex<VecDeque<Reply>>,
         default: Reply,
         calls: AtomicUsize,
+        /// Every job it ran, in order.
+        ran: Mutex<Vec<IndexJob>>,
         completed: AtomicUsize,
         gate: Option<Arc<Gate>>,
         /// Advances the scheduler's fake clock by this much on every call, so
@@ -3745,6 +3777,7 @@ mod tests {
                 replies: Mutex::new(replies.into()),
                 default,
                 calls: AtomicUsize::new(0),
+                ran: Mutex::new(Vec::new()),
                 completed: AtomicUsize::new(0),
                 gate,
                 step: Mutex::new(None),
@@ -3764,6 +3797,7 @@ mod tests {
     impl LaneExecutor for ScriptedExecutor {
         fn execute(&self, job: &IndexJob) -> JobExecution {
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            self.ran.lock().expect("ran").push(job.clone());
             if let Some(gate) = &self.gate {
                 gate.park();
             }
@@ -3982,8 +4016,9 @@ mod tests {
         }
     }
 
+    /// The deadline is for a hang: a loaded machine can be very slow.
     fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             if condition() {
                 return true;
@@ -6209,6 +6244,128 @@ mod tests {
         );
 
         store.shutdown()?;
+        Ok(())
+    }
+
+    // SPEC-0007-R21: a build ends without a restart. The lane takes a file that
+    // has no job, tries once a file that cannot get a vector, and needs no job to
+    // see that the last file without one has left.
+    #[test]
+    fn a_build_goes_on_until_no_file_lacks_a_vector() -> Result<(), Box<dyn std::error::Error>> {
+        let harness = Harness::new(
+            "build-goes-on",
+            retry_config(1),
+            Vec::new(),
+            Reply::Fail(JobErrorKind::Inference),
+            None,
+            false,
+        )?;
+        let write = |command| harness.store.writer().submit(command)?.wait();
+        let recipe = |space_id: &str| {
+            let defaults = seeky_store::BackendDefaults::default();
+            seeky_core::GenerationRecipe {
+                format: seeky_core::GenerationRecipe::FORMAT,
+                channel: seeky_core::ChannelId::text(),
+                space: Some(seeky_core::SpaceRecipe {
+                    space_id: space_id.into(),
+                    model_id: "test-model".into(),
+                    revision: "rev-1".into(),
+                    dimension: 4,
+                    tokenizer_revision: "tok-1".into(),
+                    input_recipe_version: seeky_store::TEXT_INPUT_RECIPE_VERSION,
+                    parity_group: "cpu".into(),
+                    image_preprocessing: None,
+                }),
+                chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.into()),
+                lexical: Some(defaults.lexical),
+                filename: Some(defaults.filename),
+                vectors: vec![seeky_core::VectorChoice {
+                    modality: seeky_core::Modality::Text,
+                    backend: defaults.vector,
+                    encoding: "f32le".into(),
+                    metric: seeky_core::Metric::Dot,
+                }],
+            }
+        };
+        harness.store.ensure_text_generation(recipe("one"))?;
+        write(WriteCommand::CommitFile {
+            file: FileRecord {
+                root_id: harness.root.clone(),
+                path: harness._dir.join("corpus").join("late.txt"),
+                title: "late".into(),
+                ext: "txt".into(),
+                size: 4,
+                modified: 1,
+                modified_ns: 1,
+                file_key: None,
+                doc_context: None,
+                lossy_replacements: 0,
+                extract_recipe: None,
+                content: "text".into(),
+                language: None,
+            },
+            passages: vec![seeky_store::PassageRecord {
+                ordinal: 0,
+                text: "text".into(),
+                page: None,
+                start: 0,
+                end: 4,
+                token_len: None,
+                locator: None,
+                heading_path: None,
+            }],
+            jobs_done: Vec::new(),
+        })?;
+        // Nobody queues the file for the new generation.
+        write(WriteCommand::BeginGeneration(recipe("two")))?;
+        let building = harness.store.read()?.building_generations()?;
+        let [generation] = building.as_slice() else {
+            return Err(format!("one build: {building:?}").into());
+        };
+        harness.scheduler.wake();
+        let state = || {
+            let snapshot = harness.store.read().ok()?;
+            let row = snapshot.job_row(&harness.root, "late.txt", Lane::Semantic, *generation);
+            Some(row.ok()??.state)
+        };
+        assert!(
+            wait_until(|| state() == Some(JobState::Failed)),
+            "the build takes the file: {:?}",
+            state()
+        );
+
+        let ran = || {
+            let ran = harness.executor.ran.lock().expect("ran");
+            ran.iter()
+                .filter(|job| job.generation == *generation)
+                .count()
+        };
+        for pass in 0..3 {
+            write(WriteCommand::Settings(vec![(
+                "k".to_string(),
+                pass.to_string(),
+            )]))?;
+            let ticks = harness.executor.idle_ticks.load(Ordering::SeqCst);
+            harness.scheduler.wake();
+            assert!(wait_until(|| {
+                harness.executor.idle_ticks.load(Ordering::SeqCst) > ticks + 1
+            }));
+        }
+        assert_eq!(ran(), 1, "the file did not change");
+        assert_eq!(harness.store.read()?.building_generations()?, building);
+
+        write(WriteCommand::RemovePath {
+            root_id: harness.root.clone(),
+            rel_path: "late.txt".into(),
+        })?;
+        harness.scheduler.wake();
+        let served = || Some(harness.store.read().ok()?.text()?.generation);
+        assert!(
+            wait_until(|| served() == Some(*generation)),
+            "the build ends: {:?}",
+            served()
+        );
+        harness.finish();
         Ok(())
     }
 

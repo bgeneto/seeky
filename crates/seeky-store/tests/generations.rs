@@ -16,7 +16,8 @@ use seeky_core::{
     StorageEvent, StoreError, UnitRef,
 };
 use seeky_store::{
-    BackendDefaults, LexicalAnalyzer, ReadSnapshot, Store, StoreConfig, WriteCommand,
+    AnalyzerLanguage, AnalyzerRouting, BackendDefaults, LexicalAnalyzer, ReadSnapshot, Store,
+    StoreConfig, WriteCommand,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1283,6 +1284,159 @@ fn new_request_abandons_building_generation() -> TestResult {
         "collected"
     );
     corpus.store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R38: the recipe that is served is also another one than the recipe
+// being built, so a request for it ends the build.
+#[test]
+fn a_request_for_the_served_recipe_abandons_the_build() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let store = &corpus.store;
+    let served = active_of(store, "text");
+    embed_all(store, served, &corpus.units(), 4, "pg-test")?;
+    let other = recipe_in_space("test/space-b", 4);
+    assert_eq!(store.ensure_text_generation(other)?, served);
+    let building = building_of(store, "text").expect("a build of the other recipe");
+
+    assert_eq!(store.ensure_text_generation(semantic_recipe(4))?, served);
+    assert_eq!(building_of(store, "text"), None);
+    assert_eq!(generation_state(store, &test_dir, building), "collected");
+    store.clone().shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R38, SPEC-0008-R16: each start asks for the analyzer before a model
+// is loaded. That changes the analyzer of what is being built; it does not give
+// up the build of a new model.
+#[test]
+fn a_request_for_an_analyzer_keeps_the_model_of_the_build() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let store = &corpus.store;
+    let served = active_of(store, "text");
+    embed_all(store, served, &corpus.units(), 4, "pg-test")?;
+    let begun = begin(store, recipe_in_space("test/space-b", 4));
+
+    let neutral = AnalyzerRouting::DEFAULT;
+    assert_eq!(store.ensure_text_analyzer(neutral)?, served);
+    assert_eq!(building_of(store, "text"), Some(begun), "the build goes on");
+
+    let english = AnalyzerRouting::Language(AnalyzerLanguage::En);
+    assert_eq!(store.ensure_text_analyzer(english)?, served);
+    let building = building_of(store, "text").expect("a build with the analyzer");
+    let space = |generation| -> Result<Option<String>, StoreError> {
+        let info = store.read()?.generation_space(generation)?;
+        Ok(info.and_then(|info| info.space_key))
+    };
+    assert_eq!(space(building)?, space(begun)?, "of the same model");
+    assert_ne!(space(building)?, space(served)?);
+    store.clone().shutdown()?;
+    Ok(())
+}
+
+/// Queue one semantic job of `generation`; its id, if there is one now.
+fn semantic_job(
+    corpus: &Corpus,
+    rel_path: &str,
+    generation: GenerationId,
+) -> Result<Option<seeky_core::JobId>, StoreError> {
+    let lane = seeky_core::Lane::Semantic;
+    corpus
+        .store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+            root_id: corpus.root.clone(),
+            rel_path: seeky_core::RelPath::from(rel_path),
+            lane,
+            trigger: seeky_core::JobTrigger::BulkScan,
+            priority: seeky_core::BAND_BULK,
+            generation,
+            enqueued_at_ms: 0,
+        }]))?
+        .wait()?;
+    let snapshot = corpus.store.read()?;
+    let row = snapshot.job_row(&corpus.root, rel_path, lane, generation)?;
+    Ok(row.map(|row| row.id))
+}
+
+// SPEC-0007-R14, SPEC-0006 R37, R38: nobody runs the jobs of a generation that
+// was given up or replaced, so they are neither waiting nor failed work, also
+// when a lane held one of them or somebody queues one late.
+#[test]
+fn a_generation_that_is_no_longer_used_leaves_no_work() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta"), ("beta.txt", "gamma delta")],
+        semantic_recipe(4),
+    )?;
+    let store = &corpus.store;
+    let end = |id: Option<seeky_core::JobId>| -> TestResult {
+        let outcome = seeky_core::JobOutcome::Failed {
+            reason: seeky_core::JobErrorKind::Inference,
+            attempts: 5,
+        };
+        let id = id.ok_or("a job row")?;
+        let writer = store.writer();
+        writer
+            .submit(WriteCommand::FinishJob { id, outcome })?
+            .wait()?;
+        Ok(())
+    };
+    let defer = |id: Option<seeky_core::JobId>| -> TestResult {
+        let retry = WriteCommand::DeferJob {
+            id: id.ok_or("a job row")?,
+            attempts: 1,
+            not_before_ms: 0,
+            reason: seeky_core::JobErrorKind::Io,
+        };
+        store.writer().submit(retry)?.wait()?;
+        Ok(())
+    };
+    let semantic = || -> Result<(u64, u64), StoreError> {
+        let [_, lane, _] = store.read()?.job_backlog()?;
+        Ok((lane.pending, lane.failed))
+    };
+    let first = active_of(store, "text");
+    end(semantic_job(&corpus, "alpha.txt", first)?)?;
+    semantic_job(&corpus, "beta.txt", first)?;
+    let second = begin(store, recipe_in_space("test/space-b", 4));
+    let held = semantic_job(&corpus, "alpha.txt", second)?;
+    end(semantic_job(&corpus, "beta.txt", second)?)?;
+    assert_eq!(semantic()?, (2, 2));
+
+    let third = begin(store, recipe_in_space("test/space-c", 4));
+    assert_eq!(semantic()?, (1, 1), "the second build was given up");
+    semantic_job(&corpus, "alpha.txt", third)?;
+    promote(store, third)?;
+    assert_eq!(semantic()?, (1, 0), "only the third generation has work");
+
+    end(held)?;
+    assert_eq!(semantic()?, (1, 0), "a lane held it until now");
+    defer(held)?;
+    assert_eq!(semantic()?, (1, 0));
+    semantic_job(&corpus, "alpha.txt", first)?;
+    assert_eq!(semantic()?, (1, 0), "whoever asked did not know yet");
+
+    let fourth = begin(store, recipe_in_space("test/space-d", 4));
+    semantic_job(&corpus, "beta.txt", fourth)?;
+    assert_eq!(semantic()?, (2, 0));
+    store
+        .writer()
+        .submit(WriteCommand::Abandon(fourth))?
+        .wait()?;
+    assert_eq!(semantic()?, (1, 0));
+    store.clone().shutdown()?;
     Ok(())
 }
 

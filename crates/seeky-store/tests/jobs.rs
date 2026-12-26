@@ -95,6 +95,125 @@ fn backfill_targets_matches_rebuild_with_per_file_pending_exclusion() -> TestRes
     Ok(())
 }
 
+/// End the pending job of one key.
+fn finish(
+    store: &seeky_store::Store,
+    root: &str,
+    rel_path: &str,
+    lane: Lane,
+    generation: GenerationId,
+    outcome: JobOutcome,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let row = store.read()?.job_row(root, rel_path, lane, generation)?;
+    let id = row.ok_or("a job row")?.id;
+    store
+        .writer()
+        .submit(WriteCommand::FinishJob { id, outcome })?
+        .wait()?;
+    Ok(())
+}
+
+// SPEC-0007-R21: the files that a build still lacks are looked for again and
+// again, so one that cannot get a vector must not come back each time.
+#[test]
+fn a_file_is_untried_until_a_job_ends_on_it_as_it_is() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    let root = add_root(&store, &corpus)?;
+    let generation = store.ensure_text_generation(semantic_recipe(4))?;
+    write_file(&store, &root, &corpus.join("a.txt"), "a", "one passage")?;
+    let queue = |lane: Lane, generation: i64| {
+        let trigger = JobTrigger::Watcher;
+        let new = job(&root, "a.txt", lane, trigger, BAND_WATCHER, generation, 0);
+        enqueue(&store, vec![new])
+    };
+    let end = |lane: Lane, generation: i64, outcome: JobOutcome| {
+        finish(
+            &store,
+            &root,
+            "a.txt",
+            lane,
+            GenerationId(generation),
+            outcome,
+        )
+    };
+    let untried = || -> Result<usize, Box<dyn std::error::Error>> {
+        Ok(store.read()?.untried_targets(generation)?.len())
+    };
+    let done = JobOutcome::Done {
+        passages: 1,
+        embedded: 0,
+        cached: 0,
+    };
+
+    assert_eq!(untried()?, 1, "no job saw the file");
+    queue(Lane::Semantic, generation.0)?;
+    assert_eq!(untried()?, 0, "a job will see it");
+    for outcome in [
+        JobOutcome::Failed {
+            reason: JobErrorKind::Inference,
+            attempts: 5,
+        },
+        JobOutcome::Skipped {
+            reason: JobErrorKind::ModelUnavailable,
+        },
+        done,
+    ] {
+        end(Lane::Semantic, generation.0, outcome)?;
+        assert_eq!(untried()?, 0, "{outcome:?} ended on the file as it is");
+        queue(Lane::Fast, 0)?;
+        assert_eq!(untried()?, 1, "the file changes");
+        end(Lane::Fast, 0, done)?;
+        assert_eq!(untried()?, 1, "the file changed");
+        queue(Lane::Semantic, generation.0)?;
+        assert_eq!(untried()?, 0);
+    }
+    assert_eq!(
+        store.read()?.rebuild_targets(generation)?.len(),
+        1,
+        "its vector is still missing"
+    );
+    Ok(())
+}
+
+// SPEC-0008-R31, SPEC-0006-R38: the passages that a code file lacks on purpose
+// are the ones of the text that its job saw.
+#[test]
+fn a_code_file_lacks_vectors_again_after_it_changed() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    let root = add_root(&store, &corpus)?;
+    let generation = store.ensure_text_generation(semantic_recipe(4))?;
+    let path = corpus.join("main.rs");
+    write_file(&store, &root, &path, "main", "fn main() {}")?;
+    let done = JobOutcome::Done {
+        passages: 1,
+        embedded: 0,
+        cached: 0,
+    };
+    let queue = |lane: Lane, generation: i64| {
+        let trigger = JobTrigger::Watcher;
+        let new = job(&root, "main.rs", lane, trigger, BAND_WATCHER, generation, 0);
+        enqueue(&store, vec![new])
+    };
+    queue(Lane::Semantic, generation.0)?;
+    finish(&store, &root, "main.rs", Lane::Semantic, generation, done)?;
+    assert!(store.read()?.rebuild_targets(generation)?.is_empty());
+
+    queue(Lane::Fast, 0)?;
+    write_file(&store, &root, &path, "main", "// It stops.\nfn stop() {}")?;
+    finish(&store, &root, "main.rs", Lane::Fast, GenerationId(0), done)?;
+    let missing = store.read()?.rebuild_targets(generation)?;
+    assert_eq!(missing, [(root.clone(), "main.rs".to_string())]);
+
+    queue(Lane::Semantic, generation.0)?;
+    finish(&store, &root, "main.rs", Lane::Semantic, generation, done)?;
+    assert!(store.read()?.rebuild_targets(generation)?.is_empty());
+    Ok(())
+}
+
 #[test]
 fn job_rows_are_keyed_by_root_path_lane_and_generation() -> TestResult {
     // SPEC-0007-R9: one row per key; a repeated enqueue updates in place.

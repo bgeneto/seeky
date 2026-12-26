@@ -961,6 +961,30 @@ impl FileLaneExecutor {
                 attempts: job.attempts,
             }));
         };
+        // A change of model fills a new generation while the old one still has
+        // jobs. The vectors of one space never enter the other (SPEC-0006-R32),
+        // so what only the model of the old one could compute stays undone.
+        if crate::capability::model_space_key(embedder.descriptor()).as_deref()
+            != Some(space_key.as_str())
+        {
+            if ocr_partial {
+                // The next pages do not need the model.
+                return super::BatchExecution::single(
+                    JobExecution::progress_with(JobOutcome::Done {
+                        passages: 0,
+                        embedded: 0,
+                        cached: 0,
+                    })
+                    .with_ocr(ocr),
+                );
+            }
+            return super::BatchExecution::single(
+                JobExecution::uncommitted(JobOutcome::Skipped {
+                    reason: JobErrorKind::ModelUnavailable,
+                })
+                .with_ocr(ocr),
+            );
+        }
         if !cached_entries.is_empty() {
             let execution = self.commit_vectors(job, generation, cached_entries, None, false);
             if execution.interrupted || (!execution.partial && !execution.completion_committed) {
@@ -3582,6 +3606,114 @@ mod tests {
             let _ = store.shutdown();
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// The recipe of a text generation in the space of `descriptor`.
+    fn recipe_of(descriptor: &ActiveModelDescriptor) -> seeky_core::GenerationRecipe {
+        let defaults = seeky_store::BackendDefaults::default();
+        seeky_core::GenerationRecipe {
+            format: seeky_core::GenerationRecipe::FORMAT,
+            channel: seeky_core::ChannelId::text(),
+            space: descriptor.space_recipe(seeky_store::TEXT_INPUT_RECIPE_VERSION),
+            chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.into()),
+            lexical: Some(defaults.lexical),
+            filename: Some(defaults.filename),
+            vectors: vec![seeky_core::VectorChoice {
+                modality: Modality::Text,
+                backend: defaults.vector,
+                encoding: "f32le".into(),
+                metric: seeky_core::Metric::Dot,
+            }],
+        }
+    }
+
+    // SPEC-0006-R32, SPEC-0007-R21: while a new model fills its generation, the
+    // old one still gets jobs. The new model writes nothing for them, neither to
+    // the index of the old space nor to its cache.
+    #[test]
+    fn a_model_computes_nothing_for_the_generation_of_another_space() {
+        let (dir, store, root) = recipe_store("foreign-space");
+        commit_indexed(&store, &root, &dir, Some(1), Coverage::complete());
+        let model = RecordingEmbedder::new();
+        let mut other = model.descriptor.clone();
+        other.space_id = Some("another-space".into());
+        let foreign = store.ensure_text_generation(recipe_of(&other)).unwrap();
+        let own = store
+            .writer()
+            .submit(WriteCommand::BeginGeneration(recipe_of(&model.descriptor)))
+            .unwrap()
+            .wait()
+            .map(|_| store.read().unwrap().building_generations().unwrap()[0])
+            .unwrap();
+        let job = |generation: GenerationId| {
+            let new = seeky_core::NewJob {
+                root_id: root.clone(),
+                rel_path: seeky_core::RelPath("old.txt".into()),
+                lane: Lane::Semantic,
+                generation,
+                trigger: JobTrigger::Watcher,
+                priority: seeky_core::BAND_WATCHER,
+                enqueued_at_ms: 0,
+            };
+            let queue = WriteCommand::EnqueueJobs(vec![new]);
+            store.writer().submit(queue).unwrap().wait().unwrap();
+            let snapshot = store.read().unwrap();
+            let row = snapshot.job_row(&root, "old.txt", Lane::Semantic, generation);
+            row.unwrap().unwrap()
+        };
+        let control = Control::new();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        let model = Arc::new(model);
+        let executor = FileLaneExecutor::new(
+            store.clone(),
+            Arc::new(move || Some(Arc::clone(&model) as Arc<dyn TextEmbedder>)),
+            governor,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(seeky_extract::InProcessExtraction::new()),
+            false,
+            None,
+            control,
+            None,
+        );
+        let run = |generation: GenerationId| {
+            let before = store.commit_seq();
+            let job = job(generation);
+            let batch = executor.semantic_batch(&job, &std::collections::HashSet::new());
+            if let Some(commit) = batch.pending_commit {
+                commit.wait().unwrap();
+            }
+            let snapshot = store.read().unwrap();
+            let file = snapshot.file_id_by_rel_path(&root, "old.txt");
+            let file = file.unwrap().unwrap();
+            let vectors = snapshot
+                .indexed_passage_ids_for_file(generation, file)
+                .unwrap()
+                .len();
+            // The enqueue is one write of its own.
+            let written = store.commit_seq().0 - before.0 - 1;
+            (batch.head.outcome, vectors, written)
+        };
+
+        let skipped = JobOutcome::Skipped {
+            reason: JobErrorKind::ModelUnavailable,
+        };
+        assert_eq!(run(foreign), (skipped, 0, 0));
+        let done = JobOutcome::Done {
+            passages: 1,
+            embedded: 1,
+            cached: 0,
+        };
+        assert_eq!(run(own), (done, 1, 1), "its own generation gets the vector");
+        store.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

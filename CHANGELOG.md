@@ -29,6 +29,7 @@ lines, the oldest released versions move to
 - A file that arrives, or that a program saves again, while Seeky checks its folder stays in the search. Until now the check could take it out until the next start.
 - Opening an index again in the same process no longer loses its search history; two tests failed at times for this reason.
 - On Linux, ejecting a disk while Seeky watches it no longer takes its files out of the search.
+- For contributors: a change of the embedding model ends without a restart, also when files arrive or leave meanwhile, and a model no longer writes vectors into the index of another one. No released version has a second model.
 
 ## 0.7.9 - 2026-12-24
 
