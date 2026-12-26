@@ -10,14 +10,17 @@ R24). `review-questions` checks the questions of a desk draft (R31, R32).
 Nothing here ships; no engine crate imports it; standard library only.
 
 `qrels-drafter` stays offline (ADR-0028, its network-boundary test). This tool
-is the separate hosted drafter that ADR-0028 allows **for synthetic,
-redistributable corpora only**. Never point it at real or private documents.
+is the separate hosted drafter that ADR-0028 allows for synthetic texts, and
+ADR-0108 for public texts that anyone may pass on, after a decision of the
+maintainer for the corpus. Never point it at the documents of a person.
 
 It also writes the questions of `sdc-desk-v1` that no rule can make
 (`draft-questions`, SPEC-0004 R31), about synthetic files only.
 
-For the pool of `sdc-desk-v1`, `check-others` asks a model on this computer
-about the files that are not synthetic (SPEC-0004 §5.6).
+For the pool of `sdc-desk-v1`, `check-others` asks a model about the files that
+are not synthetic (SPEC-0004 §5.6): one on this computer, or a hosted one with
+`--all-sources`. That flag needs a decision of the maintainer for the corpus, and
+never holds for the files of a person (ADR-0108).
 
 ## What it writes
 
@@ -48,6 +51,9 @@ grades 1–3 need positive evidence, grade 0 carries none, exploratory 2/3 need
 snake_case subtopic labels). An invalid reply is retried with the specific
 correction, up to three times; a pair that still fails stays missing and is
 retried on the next run.
+An endpoint that is busy may say how long to wait (`Retry-After`): the next
+attempt waits that long, at most five minutes. When it pauses a model again and
+again, use fewer `--workers`.
 
 `adjudicate` writes the adjudication log (conventionally
 `bench/qrels/sdc/reviews/<set>.adjudication-v1.jsonl`) and its resumable reply
@@ -122,7 +128,8 @@ python -m pool_drafter review --judgment-set bench/qrels/sdc/sdc-v1 --split dev 
 
 ### What leaves the machine
 
-A hosted model reads synthetic files only (ADR-0028, SPEC-0004 §5.5). `draft`,
+Without `--all-sources` a hosted model reads synthetic files only (ADR-0028,
+ADR-0108, SPEC-0004 §5.5). `draft`,
 `review`, `adjudicate`, and `review-questions` send a document only when its
 source set (`source_set_id` in `corpus.jsonl`) has only `synthetic` items in
 `bench/corpora/sdc/sources/`. An unknown or missing source set is an error.
@@ -143,14 +150,18 @@ the key to another host.
 The `conceptual`, `two_languages`, and `code` questions of `sdc-desk-v1` are
 about synthetic files. A rule drafts every pooled pair with a file that is not
 synthetic: it does not answer, grade 0 (SPEC-0004 §5.6). Two commands, in this
-order, with the same set, lists, corpus, and `--file-chars`:
+order, with the same corpus and `--file-chars`. The first one runs on the set of
+drafts, the second one after `freeze-split`. `trim` has removed questions by then,
+and `draft` refuses a list for a question that the set does not have: make the lists
+again for the set as it is (`seeky-bench blind --lists`, with the same index).
+The answers of the check stay valid:
 
 ```powershell
 $env:PYTHONPATH = "tools/pool-drafter"
 $pool = @("--judgment-set", "<draft set>", "--split", "all", "--corpus", "<sdc-desk tree>",
   "--kinds", "conceptual,two_languages,code", "--lists", "app=<lists.json>")   # one --lists per system
 
-# 1. A model on this computer checks the rule, one pair in each request.
+# 1. A model checks the rule, one pair in each request. A hosted model needs --all-sources.
 python -m pool_drafter check-others @pool --output <checks> `
   --base-url http://127.0.0.1:8099/v1 --model <model name> --checked-by llm:<model-id>@<revision>
   # --workers 1..16, --questions N (the first N of each kind and split, for a trial), --timeout
@@ -161,21 +172,22 @@ python -m pool_drafter draft @pool --output <out> --others-checked <checks> `
   --base-url <OpenAI-compatible URL ending in /v1>
 ```
 
-- `check-others` sends only files that are not synthetic, and only to a loopback
-  address (`localhost`, `127.x.x.x`, `[::1]`), past any proxy. No option changes
-  that. `SEEKY_DRAFT_API_KEY` is not sent. It refuses a set in which a question
+- `check-others` sends only files that are not synthetic. Without `--all-sources`
+  they go only to a loopback address (`localhost`, `127.x.x.x`, `[::1]`), past any
+  proxy, and `SEEKY_DRAFT_API_KEY` is not sent. It refuses a set in which a question
   has a judged target that is not synthetic.
-- Only the grade of a reply is read, and `max_tokens` is 16.
+- Only the grade of a reply is read. A model on this computer gets `max_tokens` 16
+  and does not reason first; a hosted one answers in full.
 - `<checks>/checks.jsonl` has one line for each answer, so a stopped run goes on.
   An answer holds for one brief, checker, model, question text, and file text.
 - When every pair has an answer, `<checks>/rejects.jsonl` has a `reject` row for
-  each question with a grade of 2 or 3, for `qrels-drafter apply-review`, and
+  each question with a grade above 0, for `qrels-drafter apply-review`, and
   `<checks>/check-summary.json` has the numbers. Such a question leaves the set.
   On a question that is already verified, `apply-review` records a disagreement,
   and a third reviewer decides it. When answers are missing, the exit code is 3
   and neither file is written.
 - `draft` and `emit` take `--others-checked`. They stop before the first request
-  when such a pair has no answer or a grade of 2 or 3. `--questions` is for a
+  when such a pair has no answer or a grade above 0. `--questions` is for a
   trial only: `draft` needs an answer for every pair.
 - The rows of the rule have `drafted_by: tool:pool-drafter@<version>`, `state:
   verified`, and the checker in `verified_by`. `review` reads drafts only, so a
@@ -281,7 +293,8 @@ The reply is validated against the OUTPUT schema of the prompt and the draft: th
 enum, grades 0–3, `draft_grade` equal to the draft, only ids from that query's
 draft, at least one evidence passage for a 2 or 3 with a positive passage
 grade, snake_case labels for an exploratory 2 or 3, an "accept" only when
-nothing changed and every check is true, and a non-empty `notes`. An invalid
+nothing changed (it may list the grades it confirms) and every check is true,
+and a non-empty `notes`. An invalid
 reply is retried with the correction up to three times.
 
 `--reviewed-by` must be `llm:<model-id>@<pinned revision or YYYY-MM-DD>`; the
@@ -441,7 +454,8 @@ python -m qrels_drafter apply-review --corpus <sdc-desk tree> --set $set `
 - **A third reviewer decides a disagreement.** A verified question with
   `disputed_by` in its provenance is asked again when neither of the two
   reviewers is `--reviewed-by`; `apply-review` writes the decision.
-- **Hosted models read synthetic files only** (ADR-0028, SPEC-0004 §5.5). A
+- **Without `--all-sources`, hosted models read synthetic files only** (ADR-0028,
+  ADR-0108, SPEC-0004 §5.5). A
   question is sent only when every file that it shows comes from a source set
   whose items are all `synthetic`. `desk-public-v1` and `desk-repository-v1`
   are not. `--all-sources` sends them too: use it only for a model on this
