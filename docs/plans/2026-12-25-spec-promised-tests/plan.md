@@ -1,0 +1,304 @@
+# The tests that the specs promise: indexing, providers, installation, release
+
+- **Status:** draft
+- **Owner:** llm:claude-opus-5-6
+- **Approved:**
+- **Updated:** 2026-12-25
+- **Branch:** plan/2026-12-25-spec-promised-tests (one pull request per wave)
+- **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, R9, R22, R42), SPEC-0012 (§6.1),
+  SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34). Only test names: SPEC-0002 (R61, R62),
+  SPEC-0009 (R36), SPEC-0011 (R32)
+
+## Current state
+
+- **Next:** the maintainer approves the plan and answers the three
+  [open questions](#open-questions). No test is written before that. Then S1.1.
+- **Work in progress:** none
+- **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
+- **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
+  `crates/seeky-search` belong to the plan `2026-12-25-search-ranking` (pull request 234).
+  Line numbers in this file are of commit `e064e169`.
+
+## Context and goal
+
+`tools/spec-tests/known-missing.txt` lists 84 tests that the specs name as the proof of a
+requirement marked `Implemented`, and that do not exist. The plan `2026-12-25-search-ranking`
+takes 37 of them. This plan takes the other 47: 20 of SPEC-0007 (indexing), 6 of SPEC-0012
+(providers), 3 of SPEC-0013 (installation), and 18 of SPEC-0015 (release).
+
+Where there is no test, a defect can hide. To sort the 47 lines, each requirement was read
+next to the code, and that alone found the defects of
+[What the reading found](#what-the-reading-found). Two of them reach the user:
+
+1. **Reindex can empty the index of a folder.** When the folder is out of reach (an external
+   disk that is not plugged in, a network share that is down), the **Reindex** button removes
+   all its files from the index. Seen in a throwaway test: 3 files before, 0 after. The files
+   themselves are not touched, but the folder has to be indexed again.
+2. **The released program obeys variables made for tests.** Six environment variables change
+   how it works, and `SEEKY_STORE_FAIL_POINT` stops it in the middle of a write.
+
+**Done when** the four specs have no line left in `known-missing.txt`, or a line that stays
+has a new approved reason; every check of `AGENTS.md` §5 passes; and the pull requests list
+the defects that the tests found.
+
+## Scope and non-scope
+
+- In scope: the 47 lines; the defects that they or the reading show in the same code; the
+  checker, where it reads a spec wrongly.
+- Not in scope: the 37 lines of the search plan; writing the four missing tests of other
+  specs (F13), which S1.4 puts in the list for a later plan; the future of
+  `tools/seeky-release` (question 3); runs on an NPU (maintainer queue).
+
+## The 47 lines
+
+| Kind | Lines | Meaning |
+|---|---:|---|
+| write | 34 | no failure is expected, but only the test will tell |
+| write, fails | 7 | the reading shows that the code or the workflow breaks the requirement |
+| other name | 2 | the test exists; the spec names it wrongly |
+| checker | 2 | the requirement is `Open`; the checker reads the table wrongly |
+| device | 1 | needs hardware that the maintainer or a tester has |
+| question | 1 | depends on [question 1](#open-questions) |
+
+The four lines whose reason was "inspection, not a code test" (42, 43, 44, 47) become tests
+that read the workflow file ([D1](#decisions)).
+
+| # | Requirement and test | Kind | What the test proves, or what exists | Step |
+|---:|---|---|---|---|
+| | **SPEC-0007, indexing** | | | |
+| 1 | R9 `job_enqueue_is_idempotent_per_path_lane_and_generation` | other name | `job_rows_are_keyed_by_root_path_lane_and_generation` | S1.1 |
+| 2 | R9 `active_and_building_generations_hold_separate_jobs` | write | one file, two generations, two jobs; the end of one leaves the other | S2.2 |
+| 3 | R9 `done_job_rearms_on_a_signature_change` | write | the same file again changes nothing; a changed file reuses its row | S2.2 |
+| 4 | R11 `bulk_jobs_run_between_user_work` | write | user work goes first, and the first scan still advances (fake clock) | S2.2 |
+| 5 | R12 `cancelled_lane_resumes_without_rework` | write | cancel, close, open: only the rest is done. The test of today stays in one session | S2.3 |
+| 6 | R14 `index_status_reads_no_user_files` | write | a counting extractor sees no read | S2.5 |
+| 7 | R16 `fast_commit_uses_one_writer_transaction_per_batch` | write | a reader sees all parts of a file or none | S2.5 |
+| 8 | R20 `pipeline_backpressure_is_bounded` | write | property: the work in flight does not grow with the number of files | S2.6 |
+| 9 | R22 `cache_hit_skips_inference` | other name | `no_inference_on_hit` | S1.1 |
+| 10 | R35 `indexer_progress_events_carry_ids_and_counts_only` | write | every kind of event, so that a new kind does not compile without a decision | S2.7 |
+| 11 | R36 `pipeline_errors_are_typed_without_free_text` | write | every kind of error, in the same way | S2.7 |
+| 12 | R36 `unreadable_and_vanished_files_yield_typed_outcomes` | write | a reason for each case, no panic | S2.7 |
+| 13 | R39 `indexer_spans_contain_no_sentinels` | write | the test of today misses file names, the data folder, and the semantic lane | S2.8 |
+| 14 | R39 `v1_index_progress_payload_is_the_only_path_bearing_event` | write | no other event carries a path | S2.7 |
+| 15 | R41 `index_path_runs_through_the_scheduler_and_is_single_flight` | write | the test of today does not look at the scheduler | S2.3 |
+| 16 | R41 `cancel_indexing_cancels_the_scope_and_unblocks_index_path` | write | the call returns, and the rest stays pending | S2.3 |
+| 17 | R42 `deleted_file_is_absent_from_the_next_snapshot` | write | name, words, and vectors leave together | S2.4 |
+| 18 | R42 `removal_bypasses_the_ingress_gate` | write | a file of a kind that is switched off can still be removed | S2.4 |
+| 19 | R42 `removal_finishes_pending_jobs_as_vanished` | write | in every lane | S2.4 |
+| 20 | R7 `mode_change_keeps_model_and_generation` | write | every change of mode | S2.2 |
+| | **SPEC-0012, providers** | | | |
+| 21 | R3 `gate_r3_peak_rss_with_accelerator` | checker | belongs to R25, which is `Open` | S1.2 |
+| 22 | R6 `gate_r6_warm_start_with_compiled_cache` | checker | belongs to R26, which is `Open` | S1.2 |
+| 23 | R6 `npu_parity_gate_on_real_device` | device | needs an Intel NPU; ADR-0038 leaves it for after 1.0 | S1.3 |
+| 24 | R7 `search_succeeds_when_every_accelerator_fails` | write | failure at load, in the comparison with the CPU, and while it runs | S3.1 |
+| 25 | R12 `provider_change_does_not_change_space_recipe` | write | in the engine: model, variant, and generation stay. The tests of today see only parts of it | S3.1 |
+| 26 | R12 `provider_change_keeps_ranked_output_within_parity_tolerance` | write | the same order after a change of provider | S3.1 |
+| | **SPEC-0013, installation** | | | |
+| 27 | R23 `adr_0007_is_marked_deprecated` | write | in the ADR and in the index | S3.2 |
+| 28 | R27 `no_account_or_key_prompt_in_provisioning` | write | in the code and in the texts of the screen | S3.2 |
+| 29 | R29 `no_self_update_of_app_binary` | write | in the code, the settings of Tauri, and the dependencies | S3.2 |
+| | **SPEC-0015, release** | | | |
+| 30 | R2 `installer_contains_no_model_weights_or_ir` | write | nobody looks inside the installers today (F3) | S4.5 |
+| 31 | R2 `installer_excludes_development_tooling` | write | the same | S4.5 |
+| 32 | R6 `release_notes_state_system_requirements` | write, fails | F8 | S4.2 |
+| 33 | R11 `artifacts_contain_no_build_paths_or_wall_clock_timestamps` | write, fails | F4 | S4.5 |
+| 34 | R11 `release_workflow_builds_twice_for_comparison` | question | F5 | S4.7 |
+| 35 | R12 `installer_and_asset_signatures_are_distinct` | write | the signature of an installer never makes the program trust a download | S4.1 |
+| 36 | R14 `release_notes_state_signature_status` | write | the notes say which files are signed and which are not | S4.2 |
+| 37 | R20 `built_artifact_has_no_update_or_release_manifest_fetch` | write | F3 | S4.5 |
+| 38 | R24 `release_notes_claims_match_reports` | write, fails | F8 | S4.2 |
+| 39 | R25 `cargo_deny_licenses_green_at_tag` | write | the CI that a tag asks for includes the check of licenses | S4.1 |
+| 40 | R26 `deny_ignores_have_justification_and_expiry` | write, fails | F9 | S4.6 |
+| 41 | R30 `dev_overrides_absent_from_release` | write, fails | F2 | S4.4 |
+| 42 | R33 `tag_push_publishes_verified_artifacts` | write | draft, upload, download again, compare, and only then publish | S4.1 |
+| 43 | R33 `release_workflow_fails_closed` | write | a failed check stops the release; a public release is never replaced | S4.1 |
+| 44 | R33 `build_jobs_have_read_only_tokens` | write | only the job that publishes can write | S4.1 |
+| 45 | R34 `release_requires_green_ci_at_tag` | write, fails | F7 | S4.3 |
+| 46 | R34 `builder_images_are_pinned_and_recorded` | write, fails | F6 | S4.3 |
+| 47 | R34 `tag_workflow_blocks_on_red_ci` | write | without a green run of CI, nothing is built | S4.1 |
+
+## What the reading found
+
+*Run* means that it was seen happening. *Read* means that the code says so, and the test
+will confirm it. "Release 0.7.9" is the program file that the release workflow built.
+
+| # | Found | How | Goes to |
+|---|---|---|---|
+| F1 | **Reindex** empties the index of a folder out of reach. It walks the folder in its own way and removes what it did not see (`scheduler.rs:1851`). The automatic check of the same folder refuses this case (`reconcile.rs:1113`, SPEC-0007 §7 Q11). A subfolder that cannot be read loses its files in the same way | run; subfolder: read | S2.1 |
+| F2 | The released program obeys `SEEKY_STORE_FAIL_POINT`, `SEEKY_HIGH_DF_RATIO`, `SEEKY_HIGH_DF_MIN_PASSAGES` (`seeky-store/src/lib.rs:1688`), `SEEKY_ANALYZER_POLICY`, `SEEKY_CHUNK_PROFILE` (`engine.rs:3079`, `3171`), and `SEEKY_INDEX_BATCH_SIZE` (`seeky-core/src/infer.rs:676`) | read; the names are in release 0.7.9 | S4.4 |
+| F3 | Nothing looks inside the installers before they are published | read | S4.5 |
+| F4 | The program file carries the time of its build, which R11 forbids | run, on release 0.7.9 | S4.5 |
+| F5 | The release builds once. R11 says that it builds twice and compares | read | question 1 |
+| F6 | The Windows builder is `windows-latest`, which changes without notice (`release.yml:147`) | read | S4.3 |
+| F7 | A tag asks for green CI but not for the smoke gate, and it accepts the run of a pull request, where the tests do not run (`release.yml:106`) | read | S4.3 |
+| F8 | The release notes do not name WebView2, WebKitGTK, and GTK, have no Portuguese part, and nothing checks their claims (`release.yml:511`) | read | S4.2 |
+| F9 | Seven exceptions in `deny.toml` have no expiry date | read | question 2 |
+| F10 | CI never runs the 91 tests of `tools/seeky-release`. They pass here | run | S4.1 |
+| F11 | No release uses `tools/seeky-release`. It still asks for macOS and for the old signing keys, so it would refuse a release of today. Many requirements of SPEC-0015 are `Implemented` only there | read | question 3 |
+| F12 | The checker takes the "R3" of "gate (R3, §6.2)" for requirement R3 of the spec | run: the correction changes lines 21 and 22 and no other of 2,026 names | S1.2 |
+| F13 | The checker does not see names that are only in the column Verification. Four have another name today (SPEC-0002-R61, SPEC-0009-R36, SPEC-0011-R32, SPEC-0013-R23), and five do not exist (SPEC-0002-R19, SPEC-0004-R20, SPEC-0006-R59, SPEC-0008-R4, SPEC-0015-R30) | run | S1.4; SPEC-0015-R30 in S4.5 |
+| F14 | Three tests prove less than their names: one never looks at the pending jobs (SPEC-0007-R12); two only call a third one (SPEC-0007-R45) | read | S2.3, S2.5 |
+| F15 | A walk keeps one small record per file of the folder in memory. SPEC-0007-R20 asks for no buffer without a limit | read | S2.6 |
+| F16 | SPEC-0007 does not list two kinds of error (§4.5), and describes a removal with commands that the code no longer uses (R42) | read | S2.4, S2.7 |
+
+## Approach and rejected alternatives
+
+1. **The test follows the requirement, not the code.** When it fails, the code is wrong: the
+   fix goes into the same commit. A fix that is too large for one step gets its own step here,
+   and its line stays in the list until then.
+2. **A test that passes at once proves nothing yet.** Each new test is seen failing once, with
+   the code broken on purpose, before its line leaves the list.
+3. **One cause, one fix.** F1 exists because two parts of the program walk the same folder with
+   different rules. Reindex takes the walk of the automatic check, not a second guard.
+4. **Release checks have two halves.** Tests with small made-up packages prove that the check
+   refuses a bad one, and the release workflow runs the same check on the real packages before
+   it uploads them. The check does not install anything.
+5. **Test variables leave the released program.** `SEEKY_STORE_FAIL_POINT` works only in debug
+   builds, like the other switches of this kind. The five variables for measurements work in a
+   release build only with a Cargo feature that `seeky-bench` alone turns on. The check of
+   S4.5 looks for the names in the program file.
+
+Rejected:
+
+- *Rename the closest existing test.* Most of them prove less than the requirement (lines 5,
+  13, 15, 16, and 25).
+- *Mark the requirement `Open`.* Honest only when nobody will do the work now: question 1.
+- *Block the variables in every release build.* `seeky-bench` measures in release mode and
+  needs them (ADR-0056, decision 3).
+
+## Waves
+
+The waves do not depend on each other. Each one lands by its own pull request, whose text
+lists the defects that it found. A step deletes its lines of `known-missing.txt` in its commit.
+
+### Wave 1 — The list tells the truth
+
+- [ ] S1.1 SPEC-0007 names the two tests that exist (lines 1 and 9)
+- [ ] S1.2 The checker takes requirement numbers only from the column of requirements
+  (lines 21 and 22, F12)
+- [ ] S1.3 Line 23 gets its real reason. One item in `maintainer-queue.md` for the runs that
+  need a device: lines 21, 22, and 23
+- [ ] S1.4 The checker also reads the column Verification. The four old names are corrected,
+  and the five tests that do not exist enter the list, where they can be seen (F13)
+
+**Acceptance:** the checker changes the state of no name besides those of this wave.
+**Tests:** `requirement_ids_come_only_from_their_column`,
+`names_in_the_verification_column_are_enforced`, and
+`a_manual_check_in_the_verification_column_is_not_enforced`, in `tools/spec-tests/tests`.
+
+### Wave 2 — Indexing (SPEC-0007)
+
+- [ ] S2.1 Reindex keeps the entries of a folder out of reach, watched or not, and of a subfolder
+  that cannot be read, and says that it failed. With **Reindex all folders**, the others go
+  on (F1)
+- [ ] S2.2 Jobs and modes: lines 2, 3, 4, and 20
+- [ ] S2.3 Cancel, `index_path`, and `cancel_indexing`: lines 5, 15, and 16, and the existing test
+  of R12 looks at the pending jobs (F14)
+- [ ] S2.4 Removal: lines 17, 18, and 19; R42 describes the commands of today (F16)
+- [ ] S2.5 Status and writes: lines 6 and 7; the two tests of R45 prove their own names (F14)
+- [ ] S2.6 Limits: line 8. The step also measures the memory of a walk (F15), and the result
+  becomes a fix with its own step or a clearer R20
+- [ ] S2.7 Events and errors: lines 10, 11, 12, and 14; §4.5 lists every kind of error (F16)
+- [ ] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
+
+**Acceptance:** SPEC-0007 has no line left. A manual reindex of 20,000 files is not slower than
+today, measured before and after S2.1.
+**Tests:** the names of the table, and `reindex_of_a_folder_out_of_reach_keeps_its_entries`,
+`reindex_keeps_the_entries_of_an_unreadable_subfolder`, and
+`reindex_all_goes_on_after_a_folder_out_of_reach`.
+
+### Wave 3 — Providers and installation (SPEC-0012, SPEC-0013)
+
+- [ ] S3.1 Providers: lines 24, 25, and 26, with models and sessions made for tests
+- [ ] S3.2 Installation: lines 27, 28, and 29, in `repository_hygiene.rs`
+
+**Acceptance:** SPEC-0013 has no line left, and SPEC-0012 only line 23, with its new reason.
+**Tests:** the names of the table.
+
+### Wave 4 — Release (SPEC-0015)
+
+- [ ] S4.1 CI runs the tests of `tools/seeky-release` (F10). Lines 35, 39, 42, 43, 44, and 47
+- [ ] S4.2 A function with tests writes the release notes, in English and Portuguese. It names
+  the system requirements and refuses a claim without a report (lines 32, 36, and 38, F8)
+- [ ] S4.3 A fixed Windows image. The smoke gate also runs on `main`, and a tag needs both runs
+  of its own commit, never the run of a pull request (lines 45 and 46, F6 and F7)
+- [ ] S4.4 The six variables leave the released program (line 41, F2)
+- [ ] S4.5 Before the upload, the contents of each installer are checked: only expected files,
+  and no model, tool, variable of S4.4, address for updates or telemetry, build path, or build
+  time (lines 30, 31, 33, and 37, F3 and F4, and the test of R30 from F13)
+- [ ] S4.6 Each exception of `deny.toml` has an expiry date. A release refuses an expired one;
+  the daily CI only asks for a date, so no build turns red by the calendar (line 40)
+- [ ] S4.7 The second build, as question 1 decides (line 34)
+- [ ] S4.8 A run of the release workflow with `publish=false` accepts a commit without a tag, so
+  that a release can be tried before its tag exists. One such run on this branch. Only a tag
+  can publish, as today
+
+**Acceptance:** SPEC-0015 has no line left. The run of S4.8 is green, with the checks of S4.5 on
+real installers of Windows and Linux. Nothing is published.
+**Tests:** the names of the table, and a made-up bad package for each rule of S4.5.
+
+No wave changes a budget. S2.1 is the only step that can change a speed.
+
+## Affected files and modules
+
+- `crates/seeky-engine` (`src/indexing`, `src/engine.rs` for two variables, `tests`),
+  `crates/seeky-store` (`src/lib.rs`, `tests`), `crates/seeky-core/src/infer.rs`,
+  `crates/seeky-infer` (tests), the `Cargo.toml` of these crates and of `tools/seeky-bench`
+- `tools/spec-tests`, `tools/seeky-release`, `.github/workflows` (`release.yml`, `ci.yml`,
+  `smoke-gate.yml`), `deny.toml`
+- the specs of the header, `AGENTS.md` §5 (one more command), `CHANGELOG.md`,
+  `docs/plans/maintainer-queue.md`
+
+Shared with `2026-12-25-search-ranking`: `known-missing.txt`, `engine.rs`, and
+`smoke-gate.yml`. S4.3 changes the last one only after an agreement with the owner of that plan.
+
+| Public contract | Change | An existing install or caller |
+|---|---|---|
+| Reindex of a folder | out of reach: an error that exists today, not an empty index | the screen shows today's message "Couldn't start reindexing" |
+| Variables for tests and measurements | no effect in the released program | `seeky-bench` and the tests: no change |
+| Release workflow | refuses more: a red smoke gate, an unexpected file, an expired exception | a tag that passes today can be refused, with the reason |
+| Database, settings, manifests | none | none |
+
+## Risks and rollback
+
+- **A release check that is too strict blocks a release.** This is why S4.8 comes before the
+  merge, and why Wave 4 is a pull request of its own.
+- **The variables of S4.4 could come back** if the application and `seeky-bench` were built by
+  one command, because Cargo then joins their features. A release builds the application
+  alone, and S4.5 looks at the result.
+- **Tests that fail on a slow machine.** No fixed waits. A wait ends with an event, and has a
+  limit of one minute that only a real failure reaches (see `aa8f6479`).
+- **Two plans edit `known-missing.txt`.** Each deletes only its own lines.
+- **Rollback:** revert the pull request of the wave. No wave changes the data of an install.
+
+## Open questions
+
+| # | Question | Options | Recommendation | Blocks |
+|---|---|---|---|---|
+| 1 | Does each release build everything twice and compare (F5)? | (a) yes, now; (b) the spec says that this part is not done (`Open`), and it waits for a plan of its own | (b). The installers carry their own dates, so someone would have to explain differences at each release, and the user gains little | S4.7 |
+| 2 | Until when are the seven exceptions of `deny.toml` valid (F9)? | one date for all; one date for each | 2027-03-31 for all. They came on 2026-11-27, to be removed after updates of other projects | S4.6 |
+| 3 | What happens to `tools/seeky-release`, which no release uses (F11)? | (a) a plan of its own: connect it or remove it, and correct the status of its requirements; (b) leave it | (a), after this plan. The 18 tests of this plan check the real workflow and do not need the answer | nothing here |
+
+## Decisions
+
+### D2 — F1 enters this plan although no line names it (2026-12-25)
+
+- By: llm:claude-opus-5-6
+- Options: a separate fix; a step here
+- Chosen: a step here, the first of Wave 2, because it is in the code that lines 8 and 12 test
+  and because it makes the user lose the index of a folder
+- Revert: move S2.1 to a direct fix on `main` (`AGENTS.md` §4.1)
+
+### D1 — The four "inspection" lines (2026-12-25)
+
+- By: llm:claude-opus-5-6
+- Options: a table of manual checks in the spec, which the checker skips; tests that read the
+  workflow file
+- Chosen: tests. Other inspections of this spec are tests already (`test_matrix.py`), and a
+  test looks at every change, while a person has to remember
+- Revert: move the four rows of SPEC-0015 §6.1 to a table with the header "Manual check"
+
+## Log
+
+- 2026-12-25 — llm:claude-opus-5-6 — plan written after reading the 47 requirements next to the
+  code. F1 was confirmed with a throwaway test that is not in the repository.
