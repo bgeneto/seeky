@@ -53,11 +53,8 @@ fn poisoned(provider: ProviderKind) -> InferError {
     InferError::Runtime { provider, code: -1 }
 }
 
-/// Environment knob for the recognizer micro-batch ceiling.
-///
-/// `OCR_REC_MAX_BATCH=1` disables line batching, which is the rollback
-/// affordance of plan S4.3 for a page whose batching changes CER.
-pub(crate) const OCR_REC_MAX_BATCH_ENV: &str = "OCR_REC_MAX_BATCH";
+/// Variable of a measurement for the recognizer micro-batch ceiling; `1` disables line batching.
+pub(crate) const OCR_REC_MAX_BATCH_ENV: &str = "SEEKY_OCR_REC_MAX_BATCH";
 /// Padding bucket of a batched recognizer input, in pixels (plan S4.3).
 const REC_WIDTH_BUCKET: usize = 32;
 /// Widest-to-narrowest padded width one batch may span.
@@ -76,8 +73,7 @@ struct PreparedLine {
 
 /// Lines the recognizer may see in one call (plan S4.3).
 ///
-/// `knob` is `OCR_REC_MAX_BATCH`: a positive integer replaces the ceiling, and
-/// `1` disables batching.
+/// `knob` is [`OCR_REC_MAX_BATCH_ENV`]: a positive integer replaces the ceiling.
 fn rec_batch_limit(provider: ProviderKind, knob: Option<&str>) -> usize {
     if let Some(limit) = knob
         .and_then(|value| value.trim().parse::<usize>().ok())
@@ -287,7 +283,7 @@ impl DetRecOcrEngine {
             table,
             rec_batch_limit: rec_batch_limit(
                 provider,
-                std::env::var(OCR_REC_MAX_BATCH_ENV).ok().as_deref(),
+                seeky_core::measurement_variable(OCR_REC_MAX_BATCH_ENV).as_deref(),
             ),
         }
     }
@@ -578,7 +574,10 @@ fn pixel_budget(width: usize, height: usize) -> Result<()> {
 /// `SEEKY_MODEL_DIR`: a release build never honours it (SPEC-0013-R22).
 #[must_use]
 pub fn dev_ocr_dir_override() -> Option<std::path::PathBuf> {
-    ocr_dir_override(std::env::var_os("SEEKY_OCR_DIR"), cfg!(debug_assertions))
+    ocr_dir_override(
+        seeky_core::development_variable("SEEKY_OCR_DIR"),
+        cfg!(debug_assertions),
+    )
 }
 
 fn ocr_dir_override(value: Option<std::ffi::OsString>, allow: bool) -> Option<std::path::PathBuf> {

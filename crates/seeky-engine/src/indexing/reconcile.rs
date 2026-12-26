@@ -1175,10 +1175,8 @@ fn signature_matches(committed: &ReconcileFile, observed: &ObservedFile) -> bool
 /// A test-only process abort after a committed reconcile batch, mirroring the
 /// store's crash-test fail points (SPEC-0007 §6.1, R37).
 fn maybe_abort_after_batch(batch: u64) {
-    if cfg!(debug_assertions)
-        && let Ok(value) = std::env::var("SEEKY_RECONCILE_ABORT_AFTER_BATCH")
-        && value.parse::<u64>().ok() == Some(batch)
-    {
+    let asked = seeky_core::development_variable("SEEKY_RECONCILE_ABORT_AFTER_BATCH");
+    if asked.is_some_and(|asked| asked == *batch.to_string()) {
         std::process::abort();
     }
 }

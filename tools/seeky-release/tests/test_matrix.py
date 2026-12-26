@@ -143,6 +143,21 @@ class BundleConfigurationTest(unittest.TestCase):
         for name in ("fst", "tantivy", "openvino"):
             self.assertNotIn(name, manifest.get("dependencies", {}))
 
+        # What the shell turns on in the crates of the engine, and they in each other.
+        turned_on = set()
+        crates = [SRC_TAURI]
+        for folder in crates:
+            manifest = tomllib.loads((folder / "Cargo.toml").read_text(encoding="utf-8"))
+            self.assertFalse(manifest["features"].get("default"), folder.name)
+            tables = [manifest, *manifest.get("target", {}).values()]
+            for name, crate in (item for table in tables for item in table["dependencies"].items()):
+                if "path" in crate:
+                    turned_on.update((name, feature) for feature in crate.get("features", []))
+                    path = (folder / crate["path"]).resolve()
+                    crates.extend([path] if path not in crates else [])
+        self.assertIn("seeky-core", [folder.name for folder in crates])
+        self.assertEqual(turned_on, {("seeky-provision", "http")})
+
 
 class ArtifactMatrixTest(unittest.TestCase):
     def setUp(self) -> None:

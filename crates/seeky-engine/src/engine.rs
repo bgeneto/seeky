@@ -36,6 +36,7 @@ use seeky_core::{
     ResolvedFilter, Root, RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome,
     SearchRequest, SearchResponse, SearchSessionOptions, SearchTelemetry, SearchUpdate,
     SequencedProviderEventSink, SessionConfig, SessionId, Supersession, TextEmbedder, Workload,
+    development_variable,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_infer::{SelectionComponent, SelectionKey, selection_key};
@@ -294,21 +295,27 @@ impl EngineConfig {
         let installed = InstalledAssets::read(&self.data_dir);
         Ok(ResolvedEngineConfig {
             db_path: self.data_dir.join("seeky.db"),
-            model_dir: dev_path_override(std::env::var_os("SEEKY_MODEL_DIR"), allow_overrides)
+            model_dir: dev_path_override(development_variable("SEEKY_MODEL_DIR"), allow_overrides)
                 .or_else(|| installed.embedding_model_dir()),
-            ort_lib: dev_path_override(std::env::var_os("SEEKY_ORT_LIB"), allow_overrides)
+            ort_lib: dev_path_override(development_variable("SEEKY_ORT_LIB"), allow_overrides)
                 .or_else(|| installed.runtime_library()),
-            webgpu_lib: dev_path_override(std::env::var_os("SEEKY_WEBGPU_LIB"), allow_overrides)
-                .or_else(|| installed.webgpu_library()),
+            webgpu_lib: dev_path_override(
+                development_variable("SEEKY_WEBGPU_LIB"),
+                allow_overrides,
+            )
+            .or_else(|| installed.webgpu_library()),
             cache_dir: self.data_dir.join("cache").join("ort"),
             pdfium_dll: resolve_pdfium(
                 self.resource_dir.as_deref(),
                 allow_overrides,
-                std::env::var_os("SEEKY_PDFIUM_DLL"),
+                development_variable("SEEKY_PDFIUM_DLL"),
                 installed.pdfium_library(),
             ),
-            rerank_dir: dev_path_override(std::env::var_os("SEEKY_RERANK_DIR"), allow_overrides)
-                .or_else(|| installed.rerank_model_dir()),
+            rerank_dir: dev_path_override(
+                development_variable("SEEKY_RERANK_DIR"),
+                allow_overrides,
+            )
+            .or_else(|| installed.rerank_model_dir()),
             data_dir: self.data_dir.clone(),
         })
     }
@@ -3227,11 +3234,7 @@ impl Engine {
         // WP-3.9: the engine owns the corpus-language policy, reads the store's
         // document tags, and asks for the routed analyzer. The default is
         // `Uniform`, whose recipe is unchanged, so this starts no build.
-        let analyzer_policy = crate::analyzer::resolve_policy(
-            std::env::var(crate::analyzer::ANALYZER_POLICY_ENV)
-                .ok()
-                .as_deref(),
-        )?;
+        let analyzer_policy = crate::analyzer::selected_policy()?;
         let mut refused = None;
         if !unchecked {
             refused = refused_for_room(crate::analyzer::apply(&store, analyzer_policy))?;
@@ -3320,9 +3323,7 @@ impl Engine {
         let clock: Arc<dyn Clock> = Arc::new(crate::indexing::SystemClock);
         // The benchmark chunking profile is read once, before any file work, so
         // a mistyped profile fails the open instead of the index (WP-2.10).
-        let chunk_plan = crate::chunker::resolve_plan(
-            std::env::var(crate::chunker::PROFILE_ENV).ok().as_deref(),
-        )?;
+        let chunk_plan = crate::chunker::selected_plan()?;
         // The structured extraction path is the engine's default for every
         // profile: `SEEKY_CHUNK_PROFILE` selects the chunking plan for a
         // benchmark, never the extractor (SPEC-0008-R2, R6, R8). The hardened

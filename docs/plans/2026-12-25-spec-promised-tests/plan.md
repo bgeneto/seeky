@@ -14,7 +14,7 @@
 
 ## Current state
 
-- **Next:** S4.4
+- **Next:** S4.5
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -209,6 +209,7 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F81 | Before a release becomes public, the files that GitHub gives back were compared only with the list of digests that came back with them, not with the build. An older run, whole in itself, would have passed | run | S4.2 |
 | F82 | `tools/seeky-release` has a second, weaker rule for claims: one report anywhere in the text is enough | read | not here: the plan about that tool (F11) decides |
 | F83 | The new test of S3.1 for the ranked output compared the names of the first hundred files of two indexes. Files that are equally near have another order in each index (SPEC-0002 §9.5.2), so it failed on Linux in CI. A fault of the test, not of the engine | run: CI | corrected on the branch of wave 3 |
+| F84 | A seventh variable changes the released program too: `OCR_REC_MAX_BATCH`, without the `SEEKY_` of the others. Also in the file are the names of six variables for folders and libraries, which a released program does not obey | run, on release 0.7.9 | S4.4 |
 
 ## Approach and rejected alternatives
 
@@ -325,7 +326,7 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
   the system requirements and refuses a claim without a report (lines 32, 36, and 38, F8)
 - [x] S4.3 A fixed Windows image. The smoke gate also runs on `main`, and a tag needs both runs
   of its own commit, never the run of a pull request (lines 45, 46, and 47, F6 and F7)
-- [ ] S4.4 The six variables leave the released program (line 41, F2)
+- [x] S4.4 The six variables leave the released program (line 41, F2)
 - [ ] S4.5 Before the upload, the contents of each installer are checked: only expected files,
   and no model, tool, variable of S4.4, address for updates or telemetry, build path, or build
   time (lines 30, 31, 33, and 37, F3 and F4, and the test of R30 from F13)
@@ -754,3 +755,9 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   are, computed from whole numbers, and allows a difference of 0.001: the index keeps 16 bits
   for each number of a vector, and three files that differ by 0.0004 are equal for it. 64 runs
   in parallel passed, and the same five broken rules are noticed
+- 2026-12-26 — llm:claude-opus-5-6 — S4.4 done: line 41 (F2, F84). The variables for tests exist
+  only in debug builds, and those for measurements only with the Cargo feature
+  `measurement-variables`, which `seeky-bench` alone turns on; one module of `seeky-core` reads them all.
+  `OCR_REC_MAX_BATCH` is now `SEEKY_OCR_REC_MAX_BATCH`. Seen in a release build of the app: none
+  of the names is in its file, except the two for everybody, `SEEKY_LOG` and
+  `SEEKY_STARTUP_LOG`. Eight rules broken on purpose were noticed
