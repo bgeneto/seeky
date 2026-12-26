@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.4: read in the second trial which of the installers are the same as a whole, then S2.5
+- **Next:** S2.5: the trial and the whole CI on the commit of S2.4
 - **Work in progress:** none
 - **Verify before continuing:** `python -m unittest discover -s tools/seeky-release/tests`
 - **Notes for the next agent:** stress runs fill the temporary folder; delete it between them
@@ -126,7 +126,7 @@ that run the code of the workflow; `spec_tests.py --check` passes with no new li
 - [x] S2.2 The matrix builds each system twice, and `assemble` compares them (R35). The second build
   is not published
 - [x] S2.3 The program that packs the AppImage has a fixed digest (F88), or the reason why not
-- [ ] S2.4 A trial on GitHub. Each difference is removed, or declared with its cause in ADR-0110
+- [x] S2.4 A trial on GitHub. Each difference is removed, or declared with its cause in ADR-0110
 - [x] S2.6 What the whole suite showed under load: F106, F107, and F108 of the other plan
 - [ ] S2.5 The trial is green on the last commit
 
@@ -223,3 +223,7 @@ None that stops the work.
   suite passes: 2,942 tests. The first trial that built everything twice (51978302736) found one
   difference, in the tables of the MSI. It is declared in ADR-0110 with its cause; the AppImage
   was the same as a whole
+- 2026-12-26 — llm:claude-opus-5-6 — S2.4 done: the second trial (51981704546) is green. The
+  AppImage is the same as a whole. The other four differ only as a whole, in the times that
+  their packers write, and ADR-0110 names each. CI on Windows failed once in an older test that
+  took a lane without its turn for one without work (F108); it waits for the end of the work now

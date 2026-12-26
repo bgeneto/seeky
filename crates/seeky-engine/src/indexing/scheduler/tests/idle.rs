@@ -18,6 +18,13 @@ fn long_sleep() -> SchedulerConfig {
 fn asleep(name: &str, config: SchedulerConfig) -> Result<Harness, Box<dyn std::error::Error>> {
     let harness = Harness::new(name, config, Vec::new(), Reply::Done, None, false)?;
     assert!(wait_until(|| harness.executor.calls() == 1), "first job");
+    // On a busy computer a lane can also be quiet because it does not get its turn.
+    let inner = &harness.scheduler.inner;
+    let no_work = || [Lane::Fast, Lane::Semantic].map(|lane| lane_drained(inner, lane));
+    assert!(
+        wait_until(|| no_work() == [true; 2]),
+        "the lanes find no work"
+    );
     quiet(&harness);
     Ok(harness)
 }
