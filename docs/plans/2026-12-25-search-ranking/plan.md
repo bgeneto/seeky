@@ -988,3 +988,6 @@ for new indexing; a tie keeps what exists.
   check depend on the files and not on how an index was made, so a later wave can ask the same ones. They can be
   made from an older copy and asked in a newer one, and the files of a folder can be left out. Another version of a
   document no longer counts as a wrong answer. Errors put back on purpose were found by the tests that name them.
+- 2026-12-26 — llm:claude-opus-5-6 — two tests of the engine failed now and then, also on `main`. They wait now for what
+  they need (a build that ended, a folder that Windows lets go). One of them had found a small fault of the application: a
+  queue that had just looked for a pause could still start one file after it. Corrected, with a test that forces that moment.

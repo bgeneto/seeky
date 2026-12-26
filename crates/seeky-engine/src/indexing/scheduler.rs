@@ -2256,10 +2256,9 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         // loss ends full speed and the battery policy pauses the semantic
         // lane (SPEC-0007-R5, §5.8, WP-8.5).
         inner.governor.poll_power();
-        let status = inner.governor.status();
-        let pauses = inner.governor.lane_pauses();
         let index = lane_slot(lane);
-        if status.mode == seeky_core::GovernorMode::Paused || pauses[index].is_some() {
+        let held = hold(inner, lane);
+        if held == Some(Hold::Pause) {
             flush_commit(inner, lane, &mut in_flight_commit);
             fast_prefetch.1.clear();
             let mut resumed_now = false;
@@ -2338,7 +2337,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         }
         // A speed test holds the lanes without presenting as the user's pause
         // (SPEC-0012-R60): no new job is claimed until the guard drops.
-        if inner.control.benchmark_quiesced() {
+        if held == Some(Hold::SpeedTest) {
             flush_commit(inner, lane, &mut in_flight_commit);
             fast_prefetch.1.clear();
             unannounced = rest(inner, lane, heard, Rest::Held);
@@ -2382,6 +2381,15 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
             unannounced = rest(inner, lane, heard, Rest::Drained);
             continue;
         };
+        // A pause can begin after the look above, and a job can be queued after
+        // it. A job that the claim saw was queued before this second look, so
+        // this one sees that pause. A claim is only the id: nothing to store.
+        if hold(inner, lane).is_some() {
+            if let Ok(mut ids) = inner.in_flight.lock() {
+                ids.remove(&job.id);
+            }
+            continue;
+        }
         if let Some(sleep) = unannounced.take() {
             report_missed_wake(inner, lane, &job, sleep);
         }
@@ -2396,6 +2404,27 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
                 .governor
                 .note_indexing_window_completed_snapshot(inner.memory.snapshot());
         }
+    }
+}
+
+/// What keeps a lane from taking a job.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Hold {
+    /// The user's pause, or a pause of this lane.
+    Pause,
+    /// A speed test (SPEC-0012-R60).
+    SpeedTest,
+}
+
+/// Asked before and after each claim, so it copies nothing: `paused_by_user` is
+/// the paused mode without a clone of the governor status.
+fn hold(inner: &Inner, lane: Lane) -> Option<Hold> {
+    if inner.governor.paused_by_user() || inner.governor.lane_pauses()[lane_slot(lane)].is_some() {
+        Some(Hold::Pause)
+    } else if inner.control.benchmark_quiesced() {
+        Some(Hold::SpeedTest)
+    } else {
+        None
     }
 }
 
@@ -3948,6 +3977,172 @@ mod tests {
             std::thread::yield_now();
         }
         condition()
+    }
+
+    struct AlwaysAc;
+
+    impl crate::indexing::PowerStatus for AlwaysAc {
+        fn current(&self) -> seeky_core::PowerSource {
+            seeky_core::PowerSource::Ac
+        }
+    }
+
+    type Hook = Box<dyn FnOnce() + Send>;
+
+    /// A clock that runs a hook once, at the first read by one thread. Only the
+    /// scheduler gets it, so a lane's first read comes after it has looked for a
+    /// pause and before it runs the job that it claims.
+    struct HookedClock {
+        time: FakeClock,
+        thread: String,
+        hook: Mutex<Option<Hook>>,
+    }
+
+    impl Clock for HookedClock {
+        fn now_ms(&self) -> i64 {
+            if std::thread::current().name() == Some(self.thread.as_str()) {
+                let hook = self.hook.lock().expect("hook").take();
+                if let Some(hook) = hook {
+                    hook();
+                }
+            }
+            self.time.now_ms()
+        }
+    }
+
+    /// The user pauses while the lane of a job is on its way to claim it. With
+    /// `queued_after`, the job enters the queue only after the pause.
+    fn pause_during_a_claim(
+        lane: Lane,
+        queued_after: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TestDir::new(&format!("pause-during-claim-{}", lane.as_str()))?;
+        let data = dir.join("data");
+        let store = Store::open(
+            StoreConfig::new(data.clone()),
+            Arc::new(VolumeDiskSpace::new(data)),
+        )?;
+        let corpus = dir.join("corpus");
+        std::fs::create_dir_all(&corpus)?;
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: corpus.to_string_lossy().into_owned(),
+            })?
+            .wait()?;
+        let job = NewJob {
+            root_id: store.read()?.list_roots()?[0].id.clone(),
+            rel_path: RelPath("job.txt".into()),
+            lane,
+            trigger: JobTrigger::Watcher,
+            priority: seeky_core::BAND_WATCHER,
+            generation: GenerationId((lane == Lane::Semantic).into()),
+            enqueued_at_ms: 1_000,
+        };
+        let executor = Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None));
+        let events = Arc::new(EventBus::default());
+        let control = Control::new();
+        let time: Arc<dyn Clock> = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(AlwaysAc),
+            Arc::new(CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            time.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            time,
+            ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let clock = Arc::new(HookedClock {
+            time: FakeClock::new(1_000),
+            thread: format!("seeky-index-{}", lane.as_str()),
+            hook: Mutex::new(None),
+        });
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor.clone(),
+            executor.clone(),
+            events,
+            control,
+            clock.clone(),
+            SchedulerConfig {
+                longest_sleep_ms: [5; 3],
+                ..SchedulerConfig::default()
+            },
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(UnknownMemory),
+            reconcile,
+        );
+        let enqueue = {
+            let store = store.clone();
+            move || {
+                store
+                    .writer()
+                    .submit(WriteCommand::EnqueueJobs(vec![job]))
+                    .expect("submit")
+                    .wait()
+                    .expect("enqueue");
+            }
+        };
+        let pause = {
+            let governor = governor.clone();
+            move || {
+                governor
+                    .set_mode(seeky_core::GovernorMode::Paused)
+                    .expect("pause");
+            }
+        };
+        let hook: Hook = if queued_after {
+            Box::new(move || {
+                pause();
+                enqueue();
+            })
+        } else {
+            enqueue();
+            Box::new(pause)
+        };
+        *clock.hook.lock().expect("hook") = Some(hook);
+        scheduler.start_threads(|| {});
+
+        // The lane rests only after it has dealt with what it claimed.
+        let slot = lane_slot(lane);
+        assert!(wait_until(|| {
+            let wakes = scheduler.lane_wakes()[slot];
+            wakes.announced + wakes.deadline + wakes.safety > 0
+        }));
+        assert_eq!(executor.calls(), 0, "no job runs in a pause");
+        assert_eq!(scheduler.status().lanes[slot].pending, 1);
+
+        // The claim was given back, so the job runs after the pause.
+        governor.set_mode(seeky_core::GovernorMode::Default)?;
+        assert!(wait_until(|| executor.calls() == 1));
+        assert!(wait_until(|| scheduler.status().lanes[slot].pending == 0));
+        scheduler.shutdown(Duration::from_secs(2));
+        store.shutdown()?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_job_queued_after_a_pause_waits_even_when_the_lane_was_looking()
+    -> Result<(), Box<dyn std::error::Error>> {
+        pause_during_a_claim(Lane::Fast, true)
+    }
+
+    // The semantic lane reads the queue before it reads the clock, so its job
+    // is there before the pause.
+    #[test]
+    fn a_job_claimed_as_a_pause_begins_waits_for_the_resume()
+    -> Result<(), Box<dyn std::error::Error>> {
+        pause_during_a_claim(Lane::Semantic, false)
     }
 
     // SPEC-0007-R14, SPEC-0006-R65: the engine passes `counting` on, never a
