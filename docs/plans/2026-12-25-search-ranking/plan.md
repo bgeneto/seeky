@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** S4.12, the report of Wave 4. Every other step of this wave is done.
+- **Next:** S6.2 to S6.9: the parts are built beside Wave 4 and are joined here one by one. Then S6.10.
 - **Work in progress:** none on this branch. Waves 1, 2, 3, and 5 are done, each with its pull request.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0114, D29). The model on the computer of the
   maintainer (D16) does no more work; its 9,203 answers stay.
@@ -161,7 +161,7 @@ supersedes that decision, in part or whole, and that the index of ADRs says so.
 | 3 | [ADR-0109](../../adr/0109-the-words-of-a-query-are-read-once.md): the words of a query are read once. Word forms are joined when the query runs, so the analyzer of 0030 stays. Changes 0083 and 0086 (names match whole words and their forms), 0046, 0055 (decision 3), 0070, 0084, and 0104 | 0001 (§5.3, `unsafe`), 0002 (R66, R67, R75, R76), 0006 (R44, R45, R57, R73, R74), 0010 (R15, R16, R19, R63, R70, R78 to R83), 0011 (R9, R11, R13), 0014 (R118, R120, R123, R135) |
 | 4 | [ADR-0110](../../adr/0110-one-relevance-score.md): one relevance score. Supersedes 0054, decision 2 of 0086, and 0003 in the application; changes 0013, 0035, 0046, 0070, 0081, 0083, 0104, 0106, 0109 | 0002 (R18), 0003 (measures the new field of the manifest), 0005 (the field, R35), 0006 (R30, R57, R72, R75, R76), 0010 (R8, R14, R19, R23 to R25, R34, R41 to R43, R49, R61, R62, R70, R84 to R93, §5.9) |
 | 5 | [ADR-0111](../../adr/0111-the-screen-says-what-happened.md): the screen says what happened. Changes 0045 (when a search is recorded), 0082 (more rows on request; the setting stays, for the first rows), 0088 and 0089 (previews open at the passage) | 0002 (R30, R39, R67, R77 to R81), 0010 (§5.1), 0011 (R30), 0014 (R7, R19, R20, R22, R23, R25, R28, R37, R38, R50, R75, R113, R115, R117, R118, R120, R121, R123, R134, R136 to R147) |
-| 6 | none | 0002 and 0010 (when each stage starts) |
+| 6 | [ADR-0112](../../adr/0112-equal-passages-take-one-place.md): equal passages take one place, one document at most eight, and a search for common words only reads the newest passages. Changes 0070, 0104, and 0110 (decisions 2, 3, and 7) | 0002 (R17, R31, R32, R34, R79, R82, R83, §9.5.1), 0006 (R10, R46, R57, R73, R77 to R79), 0010 (R3, R5, R10, R63, R87, R93 to R96), 0014 (R23, R145, R148) |
 | 7 | new: the reranker on or off, by gate Q6 | 0010 (R45, R49) |
 | 8 | new, only for what changes: passages (0033, 0068, 0069), model (0043, 0048), code and data (0075), context and short passages (0077, 0081, 0090) | 0008, 0010 (R32) |
 | 9 | new, if adopted | 0010 |
@@ -431,14 +431,16 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 
 ### Wave 6 — Faster, and no room wasted
 
-- [ ] S6.1 The records of this wave, reviewed
+- [x] S6.1 The records of this wave, reviewed
 - [ ] S6.2 Names, full text, and the embedding of the query start together; none waits for another
 - [ ] S6.3 The table of names and the list of extensions follow a commit by its difference
 - [ ] S6.4 A replaced search stops inside SQLite and inside the vector scan; the same text is
   not searched twice; replaced searches never make the engine "busy"
 - [ ] S6.5 Equal passages take one place among the candidates, and one document only some
-- [ ] S6.6 Equal vectors are read once
-- [ ] S6.7 A search for one function word alone has a limit of rows
+- [ ] S6.6 A commit does not open again the vector files that did not change (B36). Equal vectors are
+  read once only when that saves at least 10 % of the scan without a new format of files; else D7 is
+  refused, with the numbers
+- [ ] S6.7 A search for common words only, whatever their number, reads the newest 20,000 passages
 - [ ] S6.8 A search with a filter reads only the best passages
 - [ ] S6.9 Measure the 40 ms outside the full text by stage, and remove the copies of texts
 - [ ] S6.10 Report S1 to S5 on the tier of the gates, the desk copy (median, p95, maximum), and
@@ -446,12 +448,13 @@ them; on the desk copy, p95 not above today's; R1 and R2.
   there, approximate search gets its own plan; if another stage does, it gets a step in this wave
 
 **Acceptance:** on the desk copy p95 and maximum are below those of
-[`evidence.md`](evidence.md) section 6; the results do not change, except in S6.5.
-**Gates:** S1 to S5; Q2 and Q3 for S6.5; R1 and R2.
+[`evidence.md`](evidence.md) section 6; the results do not change, except in S6.5 and S6.7.
+**Gates:** S1 to S5; Q2 and Q3 for S6.5 and S6.7; R1 and R2.
 **Tests:** `the_dense_stage_starts_before_the_quick_list_is_sent`,
 `a_vector_commit_does_not_reload_names`, `names_after_a_commit_equal_a_full_reload`,
 `a_cancelled_search_leaves_sqlite_within_the_budget`,
-`equal_passages_take_one_candidate_slot`, `distinct_scan_equals_the_full_scan`.
+`equal_passages_take_one_candidate_slot`, `distinct_scan_equals_the_full_scan` (only when S6.6 adopts it),
+`enter_does_not_start_a_running_search_again`, and the tests that the new requirements name.
 
 ### Wave 7 — A reranker that adds
 
@@ -1464,3 +1467,6 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S4.8 and S4.11. The new score is the only order, with the values of the fit and a
   weight of 0.35 for the reranker. The path of before is gone from the application: 10,000 lines, five ways to join
   lists, three weights by class, three document signals. `PIPELINE_VERSION` is 16.
+- 2026-12-26 — llm:claude-opus-5-6 — The records of Wave 6 are written and accepted (S6.1, ADR-0112). Their reader found
+  thirteen points; the largest: a passage that only one list cut keeps its cosine, and a word of a search for common
+  words only never counts as missing from a file.

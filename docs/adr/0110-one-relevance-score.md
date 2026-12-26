@@ -18,6 +18,8 @@
   (a code is no longer required in the text; and the digits of a date such as `2024-03-15` make no code, as those of a
   year do not: SPEC-0010-R83, so since Wave 3). The other decisions of these ADRs stay in force. Everything else that
   this ADR changes stays as it is until step S4.11
+- **Changed by:** [ADR-0112](0112-equal-passages-take-one-place.md) (decision 7: a depth counts places; decisions 2 and 3:
+  what a search for common words only counts)
 - **Related:** [ADR-0105](0105-a-measurement-names-what-it-measured-and-expires.md); SPEC-0002, SPEC-0005, SPEC-0006,
   SPEC-0010, SPEC-0014; plan [`2026-12-25-search-ranking`](../plans/2026-12-25-search-ranking/plan.md), Wave 4
 
