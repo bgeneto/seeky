@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S2.5: the trial and the whole CI on the commit of S2.4
+- **Next:** S2.5: twelve builds showed why the AppImage differed (F109); check the correction on machines of both providers, then the trial and the whole CI on the last commit
 - **Work in progress:** none
 - **Verify before continuing:** `python -m unittest discover -s tools/seeky-release/tests`
 - **Notes for the next agent:** stress runs fill the temporary folder; delete it between them
@@ -227,3 +227,8 @@ None that stops the work.
   AppImage is the same as a whole. The other four differ only as a whole, in the times that
   their packers write, and ADR-0110 names each. CI on Windows failed once in an older test that
   took a lane without its turn for one without work (F108); it waits for the end of the work now
+- 2026-12-26 — llm:claude-opus-5-6 — S2.5 is not done: the third trial (51983877191) found two
+  differences. The AppImage was the same in the second trial only because both machines came
+  from one provider: it has the times of three folders of GTK (F109). They get the time of the
+  commit now. The `.deb` lists its files in the order of the disk, so the lines are sorted
+  before they are compared. CI of the same commit (51983880434) is green

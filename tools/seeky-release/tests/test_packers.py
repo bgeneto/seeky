@@ -174,6 +174,37 @@ class Packers(unittest.TestCase):
         for number in (order[0], order[2]):
             self.assertEqual(steps[number]["if"], "matrix.os_name == 'linux'")
 
+    def test_the_folders_of_gtk_have_the_time_of_the_commit(self) -> None:
+        """R35: the time of a folder depends on the machine and goes into the AppImage."""
+
+        bundle = workflow.read("release.yml")["jobs"]["bundle"]
+        names = [step.get("name", "") for step in bundle["steps"]]
+        at = names.index("Give the folders of GTK the time of the commit (SPEC-0015-R35)")
+        self.assertLess(names.index("Install Tauri's Linux system dependencies"), at)
+        self.assertLess(at, names.index("Build the unsigned bundles"))
+        step = bundle["steps"][at]
+        self.assertEqual(step["if"], "matrix.os_name == 'linux'")
+        self.assertIn("/usr/lib/x86_64-linux-gnu", step["env"]["FOLDERS"].split())
+
+        with tempfile.TemporaryDirectory() as temporary:
+            github = workflow.GitHub(Path(temporary) / "github")
+            sudo = github.folder / "bin" / "sudo"
+            sudo.write_text('#!/bin/sh\nexec "$@"\n', encoding="utf-8", newline="\n")
+            sudo.chmod(0o755)
+            modules = Path(temporary) / "one" / "gtk-3.0" / "immodules"
+            modules.mkdir(parents=True)
+            (Path(temporary) / "two").mkdir()
+            library = modules / "library.so"
+            library.write_bytes(b"")
+            os.utime(library, (1_700_000_000, 1_700_000_000))
+            given = {"FOLDERS": "one two", "SOURCE_DATE_EPOCH": "1750000000"}
+            job = {"env": {}, "steps": [step]}
+            failure, _ = github.run_job(job, Path(temporary), {}, given)
+            self.assertIsNone(failure)
+            for folder in (modules, modules.parent, Path(temporary) / "two"):
+                self.assertEqual(int(folder.stat().st_mtime), 1_750_000_000, folder)
+            self.assertEqual(int(library.stat().st_mtime), 1_700_000_000)
+
     def test_every_address_has_a_fixed_version(self) -> None:
         self.assertEqual(tuple(packer.place for packer in REAL_PACKERS), PLACES)
         for packer in REAL_PACKERS:

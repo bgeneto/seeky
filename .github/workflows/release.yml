@@ -292,6 +292,15 @@ jobs:
         if: matrix.os_name == 'linux'
         run: python tools/seeky-release/packers.py fetch
 
+      # They are copied into the AppImage with their time. That is when the image of the builder
+      # was made, which is not the same on all machines with one label.
+      - name: Give the folders of GTK the time of the commit (SPEC-0015-R35)
+        if: matrix.os_name == 'linux'
+        shell: bash
+        env:
+          FOLDERS: /usr/lib/x86_64-linux-gnu /usr/share/glib-2.0
+        run: sudo find $FOLDERS -type d -exec touch --date="@$SOURCE_DATE_EPOCH" {} +
+
       - name: Build the unsigned bundles
         working-directory: apps/desktop
         shell: bash

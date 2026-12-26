@@ -483,6 +483,20 @@ class PayloadTest(unittest.TestCase):
         # Only so are the files that tell the system in the folder.
         self.assertIn("--raw-extract", payload.PACKAGES["deb"].unpack)
 
+    def test_the_order_of_the_md5sums_is_no_difference(self) -> None:
+        """R35: the disk of the builder decides that order. A changed line is still seen."""
+
+        def listed(sums: bytes) -> dict[str, object]:
+            installer = Installer(self, "deb")
+            installer.put("DEBIAN/md5sums", sums)
+            code, output, lists = self.look_at({"deb": installer})
+            self.assertEqual(code, 0, output)
+            return json.loads((lists / "deb.json").read_bytes())["files"]
+
+        first = listed(b"11  usr/bin/seeky\n22  usr/lib/x\n")
+        self.assertEqual(first, listed(b"22  usr/lib/x\n11  usr/bin/seeky\n"))
+        self.assertNotEqual(first, listed(b"33  usr/bin/seeky\n22  usr/lib/x\n"))
+
     def test_a_script_of_a_package_is_refused(self) -> None:
         """R35: Seeky runs nothing when it is installed."""
 

@@ -234,6 +234,7 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F106 | A commit that began while the disk was full can be refused after Seeky saw room again. This began a new wait, for more room than there was or for half an hour. And between a refusal and the pause, a lane could take another job | the whole suite failed once; then run under load, 22 of 1,040 runs | plan `2026-12-26-one-release-tool`, S2.6 |
 | F107 | A change of model can end with an error when the indexing takes the complete build into use a moment earlier. Since S2 of this plan the indexing does that on its own | run under load, 11 of 960 runs | the same, S2.6 |
 | F108 | Three tests of the indexing depend on which thread is first: `a_build_goes_on_until_no_file_lacks_a_vector` (of this plan), and the older `remove_root_rearms_idle_vacuum_until_freelist_empty` and `the_power_source_is_watched_only_while_it_matters` | run under load, and on GitHub | the same, S2.6 |
+| F109 | Two builds of the AppImage were equal only when both machines came from the same provider. It has three folders of GTK with the time at which the image of the builder was made, and that differs by minutes between the providers of GitHub. The `.deb` lists its files in the order of the disk | run, on GitHub: the third trial, then twelve builds of one commit | the same, S2.5 |
 
 ## Approach and rejected alternatives
 

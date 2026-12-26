@@ -7,7 +7,8 @@ temporary folder, not installed. One thing that nobody expects stops the release
 
 For each kind it writes `<contents>/<kind>.json`, by which two builds are compared: each file
 with its digest and whether it may be run, or where a link leads, and which files are of Seeky.
-For an rpm, `(needs)` is what it tells the system to install.
+For an rpm, `(needs)` is what it tells the system to install. For a deb, `DEBIAN/md5sums` is
+listed by its sorted lines: Tauri writes them in the order in which the disk names the files.
 """
 
 from __future__ import annotations
@@ -246,7 +247,10 @@ def contents(package: Package, folder: Path) -> dict:
         else:
             # Windows has no right to run a file. Python makes one up for an `.exe`.
             run = os.name != "nt" and bool(path.stat().st_mode & stat.S_IXUSR)
-            files[name] = entry(path.read_bytes(), run)
+            content = path.read_bytes()
+            if name == "DEBIAN/md5sums":
+                content = b"".join(sorted(content.splitlines(keepends=True)))
+            files[name] = entry(content, run)
     return {"files": files, "ours": sorted(package.folder + name for name in package.files)}
 
 
