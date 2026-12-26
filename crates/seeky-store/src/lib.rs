@@ -596,6 +596,8 @@ pub(crate) struct StoreInner {
     /// Open read snapshots per generation (SPEC-0006-R37).
     pub(crate) generation_readers: Arc<GenerationReaders>,
     pub(crate) commit_seq: AtomicU64,
+    /// Whether the store is at schema 16 (SPEC-0006-R80).
+    pub(crate) page_versions: AtomicBool,
     /// Monotonic counter incremented whenever the jobs queue changes outside a
     /// routine `CommitFile` / `CommitEmbeddings` completion (`EnqueueJobs`,
     /// `DeferJob`, `FinishJob`, `RemovePath`, `PruneJobs`, `RemoveRoot`). Lets
@@ -763,8 +765,8 @@ impl Store {
         //
         // ADR-0096: a caller may defer the check. The open still runs it when
         // the last one found damage, before a migration, and when the file does
-        // not match its own header. The step from v14 to v15 alone can wait for
-        // the check, so it does not hold the open back (ADR-0097).
+        // not match its own header. The steps from v14 on can wait
+        // for the check, so they do not hold the open back (ADR-0097, ADR-0117).
         let owes_check =
             existed && (!clean_shutdown || checks::damage_marker_exists(&config.data_dir));
         let pages_deferred = owes_check
@@ -775,7 +777,9 @@ impl Store {
                 matches!(
                     state,
                     schema::SchemaState::Current
-                        | schema::SchemaState::Older(schema::EXTRACT_RECIPE_SCHEMA)
+                        | schema::SchemaState::Older(
+                            schema::EXTRACT_RECIPE_SCHEMA | schema::STATUS_ROWS_SCHEMA
+                        )
                 )
             });
         let lexical_deferred = owes_check && config.defer_checks;
@@ -829,7 +833,7 @@ impl Store {
                 if version < schema::EXTRACT_RECIPE_SCHEMA {
                     schema::migrate_v13_to_v14(&mut connection)?;
                 }
-                // The step to v15 follows below, or later on the writer thread.
+                // The later steps follow below, or on the writer thread.
                 apply_pragmas(&connection)?;
                 schema_state = schema::SchemaState::Current;
                 if version < schema::EXTRACT_RECIPE_SCHEMA {
@@ -1032,6 +1036,7 @@ impl Store {
             total_ms = started.elapsed().as_millis() as u64,
         );
 
+        let page_versions = schema::read_user_version(&connection)? >= schema::PAGE_VERSIONS_SCHEMA;
         let pause = Arc::new(writer::WritePause::default());
         let fail_sqlite_full = hooks.fail_point == Some(FailPoint::SqliteFull);
         let backend_counts = hooks.backend_counts.clone();
@@ -1048,6 +1053,7 @@ impl Store {
             published: RwLock::new(Arc::new(published)),
             generation_readers: Arc::new(GenerationReaders::default()),
             commit_seq: AtomicU64::new(commit_seq),
+            page_versions: AtomicBool::new(page_versions),
             job_queue_seq: AtomicU64::new(0),
             subscribers: Mutex::new(Vec::new()),
             commit_listeners: RwLock::default(),
@@ -1334,6 +1340,16 @@ impl Store {
     #[must_use]
     pub fn commit_seq(&self) -> ChangeSeq {
         ChangeSeq(self.inner.commit_seq.load(Ordering::Acquire))
+    }
+
+    /// Whether the store can say from which version of a file a page was read
+    /// (schema 16, SPEC-0006-R80). While it cannot, the upgrade waits for the
+    /// page check or for a failed step to be tried again, and
+    /// [`StorageEvent::PageVersionsReady`] says when it is done: subscribe
+    /// first, then ask.
+    #[must_use]
+    pub fn page_versions_known(&self) -> bool {
+        self.inner.page_versions.load(Ordering::SeqCst)
     }
 
     /// Bytes per component and unit counts per generation (R14).
@@ -1906,8 +1922,8 @@ pub(crate) fn clean_shutdown_verified(data_dir: &Path, db_path: &Path) -> bool {
     let Some(current) = read_db_stamp(db_path) else {
         return false;
     };
-    // A clean stop at v14 counts (SPEC-0006-R60): the step to v15 needs no
-    // page check then.
+    // A clean stop at v14 or v15 counts (SPEC-0006-R60): the later steps need
+    // no page check then.
     saved == current
         && (schema::EXTRACT_RECIPE_SCHEMA..=schema::LATEST_SCHEMA).contains(&current.schema_version)
 }

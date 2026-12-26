@@ -31,8 +31,13 @@ pub(crate) const EXTRACT_RECIPE_SCHEMA: u32 = 14;
 /// `root_semantic`, `generations.counted_through`; ADR-0097, SPEC-0006-R63).
 pub(crate) const STATUS_ROWS_SCHEMA: u32 = 15;
 
+/// `user_version` at which a recognized page says from which version of its
+/// file it was read (`ocr_pages.source_size`, `source_modified_ns`; ADR-0117,
+/// SPEC-0006-R80).
+pub(crate) const PAGE_VERSIONS_SCHEMA: u32 = 16;
+
 /// Newest schema version this build writes.
-pub(crate) const LATEST_SCHEMA: u32 = STATUS_ROWS_SCHEMA;
+pub(crate) const LATEST_SCHEMA: u32 = PAGE_VERSIONS_SCHEMA;
 
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
@@ -296,6 +301,8 @@ CREATE TABLE ocr_pages (
   text_sha256 BLOB NOT NULL,
   characters INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
+  source_size INTEGER,
+  source_modified_ns INTEGER,
   PRIMARY KEY (file_id, page)
 ) WITHOUT ROWID;
 
@@ -539,6 +546,25 @@ pub(crate) fn migrate_v14_to_v15(conn: &Connection) -> Result<()> {
     })
 }
 
+/// Forward-migrate a v15 store to v16 in place, adding the two columns
+/// idempotently (ADR-0117, SPEC-0006-R80). No row is read or changed: NULL
+/// means that the version of the page is not known. A failed step leaves the
+/// store at v15.
+pub(crate) fn migrate_v15_to_v16(conn: &Connection) -> Result<()> {
+    status_rows::transaction(conn, || {
+        let columns = table_columns(conn, "ocr_pages")?;
+        for column in ["source_size", "source_modified_ns"] {
+            if !columns.iter().any(|name| name == column) {
+                conn.execute_batch(&format!(
+                    "ALTER TABLE ocr_pages ADD COLUMN {column} INTEGER;"
+                ))
+                .map_err(sqlite_to_store_error)?;
+            }
+        }
+        set_user_version(conn, PAGE_VERSIONS_SCHEMA)
+    })
+}
+
 /// Schema step 15 in the caller's transaction.
 fn add_status_rows(conn: &Connection) -> Result<()> {
     conn.execute_batch(STATUS_ROWS_DDL)
@@ -572,7 +598,8 @@ pub(crate) fn create_latest_schema(
         // Nothing to count: an empty store never says that it is counting.
         status_rows::start(conn)?;
         status_rows::count_files(conn, status_rows::Budget::UNLIMITED)?;
-        status_rows::Totals::count(conn)?.store(conn)
+        status_rows::Totals::count(conn)?.store(conn)?;
+        set_user_version(conn, PAGE_VERSIONS_SCHEMA)
     })();
     match applied {
         Ok(()) => conn.execute_batch("COMMIT").map_err(sqlite_to_store_error),
@@ -1046,9 +1073,9 @@ mod tests {
     }
 
     #[test]
-    fn latest_schema_is_v15() {
-        assert_eq!(LATEST_SCHEMA, 15);
-        assert_eq!(STATUS_ROWS_SCHEMA, LATEST_SCHEMA);
+    fn latest_schema_is_v16() {
+        assert_eq!(LATEST_SCHEMA, 16);
+        assert_eq!(PAGE_VERSIONS_SCHEMA, LATEST_SCHEMA);
     }
 
     fn open_store(data_dir: &std::path::Path) -> crate::Result<crate::Store> {
@@ -1068,8 +1095,19 @@ mod tests {
             == 1
     }
 
+    /// Turn a fresh database into the v15 layout: pages without a version.
+    fn downgrade_to_v15(conn: &Connection) {
+        conn.execute_batch(
+            "ALTER TABLE ocr_pages DROP COLUMN source_size;
+             ALTER TABLE ocr_pages DROP COLUMN source_modified_ns;",
+        )
+        .unwrap();
+        set_user_version(conn, STATUS_ROWS_SCHEMA).unwrap();
+    }
+
     /// Turn a fresh database into the v14 layout: no status rows.
     fn downgrade_to_v14(conn: &Connection) {
+        downgrade_to_v15(conn);
         conn.execute_batch(
             "DROP TABLE file_semantic;
              DROP TABLE root_semantic;
@@ -1276,6 +1314,105 @@ mod tests {
         assert!(!has_table(&conn, "file_semantic"));
         assert!(!has_table(&conn, "root_semantic"));
         assert!(!has_cursor(&conn));
+    }
+
+    /// One file with one recognized page.
+    fn insert_a_recognized_page(conn: &Connection) {
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO roots(id, path, created_at) VALUES ('r1', '/tmp/r1', 1);
+             INSERT INTO files(id, doc_id, root_id, rel_path, path, title, ext, size, modified,
+                               indexed_at)
+             VALUES (7, 'd7', 'r1', 'scan.pdf', '/tmp/r1/scan.pdf', 'scan', 'pdf', 42, 1, 1);
+             INSERT INTO ocr_pages(file_id, page, engine_id, engine_revision,
+                                   preprocessing_version, mean_confidence, raster_sha256,
+                                   text_sha256, characters, updated_at)
+             VALUES (7, 1, 'engine', 'rev', 1, 0.5, x'01', x'02', 12, 34);",
+        )
+        .unwrap();
+    }
+
+    fn page_row(conn: &Connection) -> Vec<rusqlite::types::Value> {
+        conn.query_row(
+            "SELECT file_id, page, engine_id, engine_revision, preprocessing_version,
+                    mean_confidence, raster_sha256, text_sha256, characters, updated_at
+             FROM ocr_pages",
+            [],
+            |row| (0..10).map(|at| row.get(at)).collect(),
+        )
+        .unwrap()
+    }
+
+    // SPEC-0006-R80: from every older layout the open adds the two columns, and
+    // reads and changes no row.
+    #[test]
+    fn schema_16_adds_the_version_of_a_page_and_is_idempotent() {
+        type Downgrade = fn(&Connection);
+        let older: [(u32, Downgrade); 3] = [
+            (COMPACT_STORAGE_SCHEMA, |conn| {
+                downgrade_to_v13(conn);
+                conn.execute_batch(
+                    "ALTER TABLE files DROP COLUMN lossy_replacements;
+                     ALTER TABLE files DROP COLUMN doc_context;",
+                )
+                .unwrap();
+                set_user_version(conn, COMPACT_STORAGE_SCHEMA).unwrap();
+            }),
+            (EXTRACT_RECIPE_SCHEMA, downgrade_to_v14),
+            (STATUS_ROWS_SCHEMA, downgrade_to_v15),
+        ];
+        for (from, downgrade) in older {
+            let directory = tempfile::tempdir().unwrap();
+            let data_dir = directory.path().join("data");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            let database = data_dir.join("seeky.db");
+            let before = {
+                let mut conn = Connection::open(&database).unwrap();
+                create_latest_schema(&mut conn, &crate::BackendDefaults::default()).unwrap();
+                downgrade(&conn);
+                insert_a_recognized_page(&conn);
+                page_row(&conn)
+            };
+            for _ in 0..2 {
+                drop(open_store(&data_dir).unwrap());
+                let conn = Connection::open(&database).unwrap();
+                assert_eq!(read_user_version(&conn).unwrap(), 16, "from {from}");
+                assert_eq!(page_row(&conn), before, "from {from}");
+                let version: (Option<i64>, Option<i64>) = conn
+                    .query_row(
+                        "SELECT source_size, source_modified_ns FROM ocr_pages",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .unwrap();
+                assert_eq!(version, (None, None), "not known for an older page");
+            }
+            // The step can run again, also over a half-added pair of columns.
+            let conn = Connection::open(&database).unwrap();
+            conn.execute_batch("ALTER TABLE ocr_pages DROP COLUMN source_modified_ns;")
+                .unwrap();
+            set_user_version(&conn, STATUS_ROWS_SCHEMA).unwrap();
+            migrate_v15_to_v16(&conn).unwrap();
+            migrate_v15_to_v16(&conn).unwrap();
+            assert_eq!(read_user_version(&conn).unwrap(), 16);
+            assert_eq!(page_row(&conn), before);
+        }
+    }
+
+    // SPEC-0006-R80, R3: a failed v16 step leaves the store at v15.
+    #[test]
+    fn failed_v16_step_leaves_the_v15_store_unchanged() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        create_latest_schema(&mut conn, &crate::BackendDefaults::default()).unwrap();
+        downgrade_to_v15(&conn);
+        // A view cannot get a column.
+        conn.execute_batch(
+            "ALTER TABLE ocr_pages RENAME TO ocr_pages_kept;
+             CREATE VIEW ocr_pages AS SELECT * FROM ocr_pages_kept;",
+        )
+        .unwrap();
+        assert!(migrate_v15_to_v16(&conn).is_err());
+        assert!(conn.is_autocommit(), "no transaction is left open");
+        assert_eq!(read_user_version(&conn).unwrap(), STATUS_ROWS_SCHEMA);
     }
 
     // SPEC-0006-R59

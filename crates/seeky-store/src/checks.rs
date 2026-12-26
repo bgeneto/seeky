@@ -272,6 +272,17 @@ impl Store {
                 tracing::warn!(error = %error, "recovery after the page check failed");
             }
         }
+        // The schema steps that waited for the pages. A failed one is not a
+        // failed recovery: the next open reads the version the store has, and
+        // the writer tries again.
+        let upgraded = self
+            .writer
+            .submit(WriteCommand::UpgradeSchema)
+            .and_then(crate::writer::Pending::wait);
+        if let Err(error) = upgraded {
+            mark_if_damage(&self.inner.data_dir, &error);
+            tracing::warn!(error = %error, "the store could not be upgraded; trying again later");
+        }
         self.warm_high_df();
         Ok(true)
     }

@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.1
+- **Next:** S1.2, the store
 - **Work in progress:** none
 - **Verify before continuing:** `cargo test --workspace --test ocr_provenance --test ocr_integration --test ocr_scheduling`
 - **Notes for the next agent:** the plan `2026-12-25-search-ranking` changes `crates/seeky-store/src/ocr.rs`, `ocr_lane.rs`, and SPEC-0009 on its own branches; keep the change small
@@ -170,7 +170,7 @@ Rejected:
 
 ### Wave 1 — No old text of a scan in the search
 
-- [ ] S1.1 Schema 16 and its upgrade; ADR-0117; SPEC-0006-R61, R63, R80
+- [x] S1.1 Schema 16 and its upgrade; ADR-0117; SPEC-0006-R61, R63, R80
 - [ ] S1.2 The store: a page is written, confirmed, removed, and read with its version; page order
   and dates; the version of the file at `CommitOcr`; the new number of the job; the search for files
   that need OCR; SPEC-0006-R56 and R72 (page order)
@@ -278,3 +278,6 @@ None for the maintainer.
 - 2026-12-26 — llm:claude-opus-5-6 — plan written, at the maintainer's direction.
 - 2026-12-26 — llm:claude-opus-5-6 — first review: accept with changes, taken over ([D2](#decisions)).
 - 2026-12-26 — llm:claude-opus-5-6 — second review: accept with changes, taken over ([D3](#decisions)); the work begins.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.1: schema 16. The store tells with
+  `StorageEvent::PageVersionsReady` when an upgrade that waited is done; S1.3 needs it. Next:
+  S1.2.

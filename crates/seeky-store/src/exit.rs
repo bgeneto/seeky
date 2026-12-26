@@ -81,6 +81,7 @@ pub(crate) fn kept(command: WriteCommand) -> Option<WriteCommand> {
         | WriteCommand::RecordRootExtractRecipes { .. }
         | WriteCommand::PruneJobs { .. }
         | WriteCommand::PruneDeadRows
+        | WriteCommand::UpgradeSchema
         | WriteCommand::FinishJob { .. }
         | WriteCommand::DeferJob { .. }
         | WriteCommand::ReleaseDeferredJobs { .. }

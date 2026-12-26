@@ -147,7 +147,8 @@ fn ocr_step_adds_tables_and_leaves_existing_rows_unchanged() {
         ),
     ];
     assert_eq!(after, before, "reopening rewrites no existing row");
-    // The tables carry exactly the columns SPEC-0009 §4.3 names.
+    // The tables carry exactly the columns SPEC-0009 §4.3 names, and the two of
+    // SPEC-0006-R80.
     assert_eq!(
         column_names(&connection, "ocr_files"),
         vec![
@@ -174,6 +175,8 @@ fn ocr_step_adds_tables_and_leaves_existing_rows_unchanged() {
             "text_sha256",
             "characters",
             "updated_at",
+            "source_size",
+            "source_modified_ns",
         ]
     );
 }
