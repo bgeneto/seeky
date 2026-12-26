@@ -3,8 +3,8 @@
     python tools/seeky-release/packers.py fetch    # before the build, on Linux x86_64
     python tools/seeky-release/packers.py check    # after the build
 
-Tauri downloads what packs the AppImage and compares nothing, but takes a file from its cache when
-it is there already. `fetch` puts each file of the table into that cache once its digest is right,
+Tauri downloads what packs the AppImage and compares almost nothing, but takes a file from its
+cache when it is there already. `fetch` puts each file of the table into that cache once its digest is right,
 and names the runtime in `$GITHUB_ENV`, so that the packer does not download one. `check` refuses
 unless the cache then has exactly those files: a new Tauri that wants another one is noticed.
 
@@ -44,6 +44,13 @@ PACKERS = (
         "AppRun-x86_64",
         f"{TAURI}/apprun-old/AppRun-x86_64",
         "f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f",
+    ),
+    # Tauri compares this one itself, with the same digest.
+    Packer(
+        "gstreamer-1.0/x86_64/libgsttauriasset.so",
+        "https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/download/"
+        "gst-plugin-tauri-v0.0.2/libgsttauriasset-x86_64.so",
+        "7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8",
     ),
     Packer(
         "linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage",

@@ -20,6 +20,7 @@ import workflow
 # Where Tauri looks for each file, below `<cache>/tauri`.
 PLACES = (
     "AppRun-x86_64",
+    "gstreamer-1.0/x86_64/libgsttauriasset.so",
     "linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage",
     "linuxdeploy-plugin-appimage-x86_64/linuxdeploy-plugin-appimage.AppImage",
     "runtime-x86_64",
@@ -141,7 +142,7 @@ class Packers(unittest.TestCase):
 
     def test_the_check_notices_what_tauri_added(self) -> None:
         self.run_command("fetch")
-        self.assertIn("4 packers", self.run_command("check"))
+        self.assertIn("5 packers", self.run_command("check"))
 
         more = self.cache / "linuxdeploy-07333c6-x86_64" / "one-more.sh"
         more.write_bytes(b"new")
