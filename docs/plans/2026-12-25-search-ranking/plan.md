@@ -20,7 +20,7 @@
   `judgments trim`, `judgments freeze-split`; then `pool_drafter draft --others-checked` and `review`,
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
 - **Wave 2** has begun on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1
-  (D25). Its records are corrected after two readings (D26) and wait for the last one. S2.9 and the dates of S2.10 are
+  (D25). Its records are accepted after three readings (D26). S2.9 and the dates of S2.10 are
   done. S2.2, S2.6, S2.15, S2.17, and S2.18 are written and tested apart, and come next, each in its own commit; then
   S2.8 with `in:`.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
@@ -255,7 +255,7 @@ are equal.
 
 ### Wave 2 — No file is hidden
 
-- [ ] S2.1 The records of this wave, reviewed
+- [x] S2.1 The records of this wave, reviewed
 - [ ] S2.2 Recognized text gives a file its own identity, also in existing indexes: computed
   from the stored passages, without recognizing again. The identity of an empty text is never
   a reason to join two files. When only the date of a scan changes, the identity stays: today
@@ -264,8 +264,9 @@ are equal.
 - [ ] S2.3 The name search returns files, with or without passages (`UnitRef::File`; the table
   of names reads `files` only)
 - [ ] S2.4 A hit that is a file goes through the whole pipeline: order, limits; no snippet; it
-  is not sent to the reranker and keeps its place. When its name holds every word of the
-  query, the name counts like a text (SPEC-0010-R71, D26). The scores as computed decide the
+  is not sent to the reranker and keeps its place. When its name holds a word of the query,
+  and name and folders together hold every word, the name counts like a text (SPEC-0010-R71,
+  D26). The scores as computed decide the
   order, not the rounded ones (SPEC-0010-R8)
 - [ ] S2.5 The screen shows it with name, folder, and why there is no text; the preview opens
   the file (en, pt)
@@ -1106,3 +1107,5 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S2.9 and the dates of S2.10: the application sends its distance from UTC with each search,
   and a day begins at that midnight. A date filters only with a word; dates that exclude each other stay text. The order
   has version 4, and both golden files keep their lists. The tests were written first. Next: S2.17.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.1: ADR-0106 and the amendments of seven specs are accepted after the third reading, with
+  four corrections of words (which score a file without text carries, and what is not done yet).

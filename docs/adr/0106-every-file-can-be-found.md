@@ -1,6 +1,7 @@
 # ADR-0106 — Every file of the index can be found
 
-- **Status:** Proposed
+- **Status:** Accepted (delegated: llm:claude-sonnet-5-6@revision-unavailable, 2026-12-26, ADR-0029; same-model-family limitation;
+  plan `2026-12-25-search-ranking`)
 - **Date:** 2026-12-26
 - **Amends / Supersedes:** changes [ADR-0083](0083-relevance-funnel-filename-scoring-and-identifier-clause.md)
   decision 2 (the table of names holds every file, also one without text),
@@ -68,8 +69,8 @@ Vision: a search engine that does not show a file which is there fails at its fi
      also takes the place of this rule.
    - **It keeps its place when the reranker orders the others.** The reranker reads text, so the file is not sent to it. The
      documents share the other places in their new order. ADR-0081 put everything that the reranker did not read
-     behind the rest; that still holds for documents with text. The file carries the score of the result before it (of
-     the one after it when it is the first), and its place decides, not its ID.
+     behind the rest; that still holds for documents with text. The file carries the score of the nearest document
+     before it, else of the first one after it, and its place decides, not its ID.
    - **The scores as computed decide the order, once.** The answer shows them with three decimals. Until now it also sorted
      by these rounded numbers, so two results that differed by less than 0.001 were ordered by a hash of their IDs.
 2. **The identity of a file is the identity of the text that the index holds.**
