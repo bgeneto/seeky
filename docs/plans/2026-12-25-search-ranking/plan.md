@@ -14,11 +14,13 @@
 
 - **Next:** the questions of `sdc-desk-v1` (S1.6, S1.16), then the report (S1.9), with indexes and records made by the
   last commit of the wave: those of the days before have the faults C33 to C35.
-- **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and
-  `pool_drafter draft-questions`, `judgments draft`, `seeky-bench blind --lists` for the three systems of the pool,
-  `pool_drafter check-others` and `apply-review` of its rejections (D24, D28), `review-questions`, `apply-review`,
-  `judgments trim`, `judgments freeze-split`; the lists again; then `pool_drafter draft --others-checked` and `review`,
-  `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
+- **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and `pool_drafter
+  draft-questions`, `judgments draft`, `seeky-bench blind --lists` for the three systems of the pool, `pool_drafter
+  check-others` and `apply-review` of its rejections (D24, D28), `review-questions`, `apply-review`, `judgments trim`,
+  `judgments freeze-split`; the lists again; then `pool_drafter draft --others-checked` and `review`, `apply-review`,
+  `judgments add-pool`, `judgments publish`. Everything up to `draft` is done and kept, with the answers of the
+  models, in the private repository `seeky-bench-data` (D31). `review` runs with `qwen4-35b-a3b`, the model that the
+  maintainer chose for it.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
   maintainer (D16) does no more work; its 9,203 answers stay.
 - **The corpus:** `sdc-desk` is built with the commands of
@@ -950,6 +952,17 @@ for new indexing; a tie keeps what exists.
   *code* questions are left, 60 and 52 *conceptual* ones, and 52 and 56 in *two languages*. Each kind was checked in the
   order of its numbers until it had enough; the questions after that leave with `trim`, unchecked.
 
+### D31 — The answer key of `sdc-desk-v1` lives in a private repository (2026-12-26)
+
+- By: the maintainer
+- The questions, the grades, and the answers of the models are 33 MB, and the finished set adds to that. The maintainer
+  does not want them in the public repository. They were on the branch of Wave 1 for about ten minutes.
+- Decision: the private repository `seeky-bench-data` of the maintainer keeps them under the same paths, and the finished
+  set too. The public repository has the tools, the recipe of the corpus, the reports, and the hashes of the set, and
+  its `.gitignore` keeps the files out.
+- What it costs: who cannot read the private repository cannot repeat a measurement on `sdc-desk`. The older sets stay
+  public, and the smoke gate of CI uses one of them. SPEC-0004 gets the rule with the publication (S1.6).
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1101,3 +1114,7 @@ for new indexing; a tie keeps what exists.
   what the tools do without the flag was   said wrongly, and five texts of `pool_drafter` still had the old rule. S1.6:
   the checks and the reviews are applied, the   set has 52 questions of each kind in each split (1,976, and 104 without
   an answer), its splits are frozen, and the pool   is being graded.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.6, S1.16: the questions of `sdc-desk-v1`, the first grades of their pool, and
+  every answer of the models are in the private repository `seeky-bench-data` (D31), so that this work is never paid for
+  twice. A fresh copy of it has the same 24 files. The maintainer chose `qwen4-35b-a3b` in place of Gemini for the
+  second check of the pool.
