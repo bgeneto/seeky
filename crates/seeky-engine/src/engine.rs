@@ -27,13 +27,14 @@ use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
     AssetClass, AssetEntry, Backend, CapabilityFailure, CapabilityKind, CapabilityState,
-    DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FilterSupport,
-    GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexSummary, Lane,
-    LaneStatus, MeasurementTable, MetadataFilter, PlatformArch, PlatformOs, ProviderAvailability,
-    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
-    ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe,
-    QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root,
-    RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
+    DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FileClass,
+    FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, HitUnit, IndexHealth,
+    IndexProgress, IndexSummary, JobErrorKind, Lane, LaneStatus, MeasurementTable, MetadataFilter,
+    NoTextReason, PlatformArch, PlatformOs, ProviderAvailability, ProviderDiagnostics,
+    ProviderEvent, ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal,
+    ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming,
+    RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root, RootCoverage, RootId,
+    SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
     SearchSessionOptions, SearchTelemetry, SearchUpdate, SequencedProviderEventSink, SessionConfig,
     SessionId, Supersession, TextEmbedder, Workload,
 };
@@ -48,8 +49,8 @@ use seeky_search::{
     QueryEnvironment, QueryRoot, RerankWiring, SnippetWiring,
 };
 use seeky_store::{
-    AnalyzerPolicy, AnalyzerRouting, BackendDefaults, GenerationRecipe, ReadSnapshot, Store,
-    StoreConfig, VectorChoice, VolumeDiskSpace, WriteCommand,
+    AnalyzerPolicy, AnalyzerRouting, BackendDefaults, GenerationRecipe, NoTextRecord, ReadSnapshot,
+    Store, StoreConfig, VectorChoice, VolumeDiskSpace, WriteCommand,
 };
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
@@ -67,6 +68,68 @@ macro_rules! internal {
 
 fn elapsed_ns(started: Instant) -> u64 {
     started.elapsed().as_nanos().min(u64::MAX as u128) as u64
+}
+
+/// Why a file without text has none, from what indexing recorded: the table of
+/// SPEC-0002 section 10.5.10, first fitting row. Nothing recorded gives no
+/// reason.
+fn no_text_reason(record: &NoTextRecord, class: Option<FileClass>) -> Option<NoTextReason> {
+    let reason = match record.job? {
+        JobErrorKind::Empty if class == Some(FileClass::Image) => NoTextReason::PictureTooSmall,
+        JobErrorKind::Empty => NoTextReason::Empty,
+        // The labels are those of the recorded outcome of recognition.
+        JobErrorKind::ImageOnly => match record.recognition.as_deref() {
+            Some("failed") => NoTextReason::RecognitionFailed,
+            Some("ocred" | "text_only") => NoTextReason::NoTextFound,
+            Some("partial_ocred") if !record.pages_left => NoTextReason::NoTextFound,
+            _ => NoTextReason::NotRecognized,
+        },
+        JobErrorKind::Encrypted => NoTextReason::Password,
+        JobErrorKind::TooLarge | JobErrorKind::MemoryLimit | JobErrorKind::Timeout => {
+            NoTextReason::TooLarge
+        }
+        JobErrorKind::Corrupt | JobErrorKind::Panic => NoTextReason::Damaged,
+        JobErrorKind::Unsupported | JobErrorKind::Binary => NoTextReason::Unsupported,
+        JobErrorKind::PermissionDenied
+        | JobErrorKind::Vanished
+        | JobErrorKind::Io
+        | JobErrorKind::Busy
+        | JobErrorKind::ModelUnavailable
+        | JobErrorKind::Store
+        | JobErrorKind::Inference => NoTextReason::NotRead,
+    };
+    Some(reason)
+}
+
+/// Give each file without text of a result list its reason (SPEC-0002-R71),
+/// with one query for all of them. A failed read leaves the reasons out, so
+/// that the results still arrive.
+fn fill_no_text_reasons(store: &Store, hits: &mut [SearchHit]) {
+    let is_file = |hit: &SearchHit| hit.unit == Some(HitUnit::File);
+    let files: Vec<&str> = hits
+        .iter()
+        .filter(|hit| is_file(hit))
+        .map(|hit| hit.doc_id.as_str())
+        .collect();
+    if files.is_empty() {
+        return;
+    }
+    let records = match store
+        .read()
+        .and_then(|snapshot| snapshot.no_text_records(&files))
+    {
+        Ok(records) => records,
+        Err(error) => {
+            tracing::warn!(%error, "the reasons of files without text are unavailable");
+            return;
+        }
+    };
+    for hit in hits.iter_mut().filter(|hit| is_file(hit)) {
+        let class = seeky_core::classify_extension(&hit.ext).map(|(_, class)| class);
+        hit.no_text = records
+            .get(&hit.doc_id)
+            .and_then(|record| no_text_reason(record, class));
+    }
 }
 
 /// The settings-store spelling of a boolean, matching `index.paused`.
@@ -6201,7 +6264,8 @@ impl Engine {
                 }
             )
         });
-        let result = outcome.into_result();
+        let mut result = outcome.into_result();
+        fill_no_text_reasons(&self.inner.store, &mut result.hits);
         let backend = self
             .inner
             .engine
@@ -8011,12 +8075,13 @@ struct SessionObserver<'a> {
 }
 
 impl EmissionObserver for SessionObserver<'_> {
-    fn emit(&mut self, payload: EmissionPayload) -> bool {
+    fn emit(&mut self, mut payload: EmissionPayload) -> bool {
         // The phase is over: release its snapshot before this update can be
         // delivered and before the next stage may run inference (R31).
         if let Some(release) = self.release_phase {
             release();
         }
+        fill_no_text_reasons(&self.inner.store, &mut payload.hits);
         let elapsed_ns = self.started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         let snippets: Vec<HitSnippet> = payload
             .hits
@@ -8949,7 +9014,82 @@ mod measurement_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::indexing::outcome_label;
     use notify::event::{CreateKind, RemoveKind};
+    use seeky_core::{OcrFailure, OcrFileOutcome, OcrUnavailableReason};
+
+    #[test]
+    fn every_recorded_outcome_has_one_reason() {
+        // SPEC-0002-R71, section 10.5.10.
+        use NoTextReason as Reason;
+        let reason = |job, recognition: Option<OcrFileOutcome>, class, pages_left| {
+            let record = NoTextRecord {
+                job,
+                recognition: recognition.map(|outcome| outcome_label(outcome).to_string()),
+                pages_left,
+            };
+            no_text_reason(&record, class)
+        };
+        let outcomes = [
+            OcrFileOutcome::TextOnly,
+            OcrFileOutcome::Ocred { pages: 1 },
+            OcrFileOutcome::PartialOcred {
+                pages: 1,
+                pages_skipped: 1,
+            },
+            OcrFileOutcome::ImageOnly,
+            OcrFileOutcome::Unavailable {
+                reason: OcrUnavailableReason::Disabled,
+            },
+            OcrFileOutcome::Failed {
+                reason: OcrFailure::Render,
+            },
+        ];
+        for class in [None, Some(FileClass::Document), Some(FileClass::Image)] {
+            assert_eq!(reason(None, None, class, false), None);
+            for job in JobErrorKind::ALL {
+                let expected = match job {
+                    JobErrorKind::Empty if class == Some(FileClass::Image) => {
+                        Reason::PictureTooSmall
+                    }
+                    JobErrorKind::Empty => Reason::Empty,
+                    // Before any recognition.
+                    JobErrorKind::ImageOnly => Reason::NotRecognized,
+                    JobErrorKind::Encrypted => Reason::Password,
+                    JobErrorKind::TooLarge | JobErrorKind::MemoryLimit | JobErrorKind::Timeout => {
+                        Reason::TooLarge
+                    }
+                    JobErrorKind::Corrupt | JobErrorKind::Panic => Reason::Damaged,
+                    JobErrorKind::Unsupported | JobErrorKind::Binary => Reason::Unsupported,
+                    JobErrorKind::PermissionDenied
+                    | JobErrorKind::Vanished
+                    | JobErrorKind::Io
+                    | JobErrorKind::Busy
+                    | JobErrorKind::ModelUnavailable
+                    | JobErrorKind::Store
+                    | JobErrorKind::Inference => Reason::NotRead,
+                };
+                assert_eq!(reason(Some(job), None, class, false), Some(expected));
+            }
+        }
+        for outcome in outcomes {
+            let (ended, left) = match outcome {
+                OcrFileOutcome::TextOnly | OcrFileOutcome::Ocred { .. } => {
+                    (Reason::NoTextFound, Reason::NoTextFound)
+                }
+                OcrFileOutcome::PartialOcred { .. } => (Reason::NoTextFound, Reason::NotRecognized),
+                OcrFileOutcome::ImageOnly | OcrFileOutcome::Unavailable { .. } => {
+                    (Reason::NotRecognized, Reason::NotRecognized)
+                }
+                OcrFileOutcome::Failed { .. } => {
+                    (Reason::RecognitionFailed, Reason::RecognitionFailed)
+                }
+            };
+            let job = Some(JobErrorKind::ImageOnly);
+            assert_eq!(reason(job, Some(outcome), None, false), Some(ended));
+            assert_eq!(reason(job, Some(outcome), None, true), Some(left));
+        }
+    }
 
     /// Captured log output plus the buffer it wrote into.
     #[derive(Clone, Default)]

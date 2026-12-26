@@ -9,7 +9,7 @@ use seeky_core::{
     ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChannelId,
     ChunkContext, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
     DocumentConfig, DocumentDigest, DocumentWeights, Emission, FileId, FileSet, FilenameIndex,
-    FilterKind, FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalIndex,
+    FilterKind, FilterSupport, HitUnit, Hydration, IndexError, IndexKind, InferError, LexicalIndex,
     LexicalQuery, Metric, Modality, ModelRole, NameHit, PassageId, Precision, ProviderKind,
     QueryVector, RankingConfig, RankingEvent, RankingStage, RankingTag, RerankConfig,
     RerankOptions, RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason, StageSwitch,
@@ -217,7 +217,11 @@ impl FilenameIndex for FakeFilename<'_> {
             .enumerate()
             .map(|(index, (file, passage))| NameHit {
                 file: FileId(*file),
-                unit: UnitRef::Passage(PassageId(*passage)),
+                // The passage 0 stands for a file without a passage.
+                unit: match *passage {
+                    0 => UnitRef::File(FileId(*file)),
+                    id => UnitRef::Passage(PassageId(id)),
+                },
                 score: 1.0 / (index as f32 + 1.0),
                 every_word: false,
             })
@@ -301,9 +305,17 @@ impl Hydration for FakeStore {
 
     fn hydrate_files(
         &self,
-        _files: &[FileId],
+        files: &[FileId],
     ) -> std::result::Result<Vec<ChunkContext>, StoreError> {
-        Ok(Vec::new())
+        Ok(files
+            .iter()
+            .filter_map(|file| {
+                self.chunks
+                    .iter()
+                    .find(|chunk| chunk.unit == UnitRef::File(*file))
+                    .cloned()
+            })
+            .collect())
     }
 
     fn matching_files(&self, filter: &ResolvedFilter) -> std::result::Result<FileSet, StoreError> {
@@ -4483,4 +4495,105 @@ fn reranked_cross_language_hit_is_not_overruled_by_lexical_coverage_or_consensus
         outcome.hits[0].doc_id, "doc-pt-true-match",
         "cross-encoder winner (+6.0) must beat lexical+title false positive (-2.0)"
     );
+}
+
+/// The context of a file without text: its record, and no text.
+fn file_context(file: i64, doc: &str) -> ChunkContext {
+    ChunkContext {
+        unit: UnitRef::File(FileId(file)),
+        text: String::new(),
+        ..context(file, doc, 0, 0, "png")
+    }
+}
+
+/// Three documents and a picture that the name index finds first. `picture`
+/// decides where the tie with the best document puts it.
+fn store_with_a_picture(picture: &str) -> FakeStore {
+    FakeStore::new(
+        vec![
+            context(1, "a", 0, 10, "txt"),
+            context(2, "b", 0, 10, "txt"),
+            context(3, "c", 0, 10, "txt"),
+            file_context(7, picture),
+        ],
+        vec![(1, 4.0), (3, 3.0), (2, 2.0)],
+        vec![(7, 0)],
+        Vec::new(),
+        true,
+    )
+}
+
+#[test]
+fn a_file_without_text_keeps_its_place_among_reranked_documents() {
+    // SPEC-0010-R49, R71: the reranker turns the documents around, and the
+    // picture keeps the number of its place with the score of a neighbour.
+    let config = RankingConfig {
+        rerank: RerankConfig {
+            enabled: true,
+            ..RerankConfig::default()
+        },
+        diversity: DiversityConfig {
+            enabled: false,
+            ..DiversityConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    // (name of the picture, limit, list before, list after)
+    let cases: [(&str, usize, &[i64], &[i64]); 3] = [
+        // In the middle: the score of the nearest document before it.
+        ("picture", 10, &[1, 0, 3, 2], &[2, 0, 3, 1]),
+        // First: the score of the first document after it.
+        ("0-picture", 10, &[0, 1, 3, 2], &[0, 2, 3, 1]),
+        // A short list: the documents fill the places that are left.
+        ("picture", 3, &[1, 0, 3], &[2, 0, 3]),
+    ];
+    for (picture, limit, before, after) in cases {
+        let store = store_with_a_picture(picture);
+        let refined = run_ranking(&store, "chunk", None, limit, &config, None).expect("ranking");
+        assert_eq!(hit_ids(&refined), before, "{picture}, {limit}");
+
+        let reranker = OrdinalReranker::new();
+        let reranked = run_ranking_reranked(
+            &store,
+            "chunk",
+            None,
+            limit,
+            &config,
+            &RerankWiring {
+                reranker: Some(&reranker),
+                cache: None,
+                per_pair_ms: None,
+                clock: None,
+                cost_sink: None,
+            },
+        )
+        .expect("ranking");
+        assert!(
+            matches!(reranked.rerank, RerankOutcome::Applied { pairs: 3, .. }),
+            "the picture is not counted: {:?}",
+            reranked.rerank
+        );
+        assert_eq!(hit_ids(&reranked), after, "{picture}, {limit}");
+
+        let place = after.iter().position(|id| *id == 0).expect("the picture");
+        let file = &reranked.hits[place];
+        assert_eq!(file.unit, Some(HitUnit::File));
+        assert_eq!((file.start, file.end, file.page), (0, 0, None));
+        assert_eq!(file.snippet, "");
+        let neighbour = if place == 0 { 1 } else { place - 1 };
+        assert_eq!(file.score, reranked.hits[neighbour].score);
+        assert_eq!(reranked.ranked_hits[place].passage_id, PassageId(0));
+        assert_eq!(
+            reranked
+                .ranked_hits
+                .iter()
+                .map(|hit| hit.doc_id.as_str())
+                .collect::<Vec<_>>(),
+            reranked
+                .hits
+                .iter()
+                .map(|hit| hit.doc_id.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
 }

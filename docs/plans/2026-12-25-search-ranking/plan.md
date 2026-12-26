@@ -262,9 +262,9 @@ are equal.
   a reason to join two files. When only the date of a scan changes, the identity stays: today
   that update writes the one of the empty text (`crates/seeky-store/src/writer.rs`, the branch
   that keeps the recognized pages). A page that is recognized again keeps its place in the file
-- [ ] S2.3 The name search returns files, with or without passages (`UnitRef::File`; the table
+- [x] S2.3 The name search returns files, with or without passages (`UnitRef::File`; the table
   of names reads `files` only)
-- [ ] S2.4 A hit that is a file goes through the whole pipeline: order, limits; no snippet; it
+- [x] S2.4 A hit that is a file goes through the whole pipeline: order, limits; no snippet; it
   is not sent to the reranker and keeps its place. When its name holds a word of the query,
   and name and folders together hold every word, the name counts like a text (SPEC-0010-R71,
   D26). The scores as computed decide the
@@ -314,8 +314,7 @@ of names grows by a third.
 `today_is_the_local_day_late_in_the_evening`, `a_bare_date_is_text`,
 `after_and_before_filter_by_date`, `a_minus_word_in_the_name_excludes_the_file`,
 `the_newest_copy_is_shown` (SPEC-0010-R28), `two_documents_with_one_equal_page_are_two_results`,
-`copies_do_not_make_a_text_repeated`, and the others that the new requirements name. One of
-them is written and fails today: it waits in [`failing-tests/`](failing-tests/) for S2.3.
+`copies_do_not_make_a_text_repeated`, and the others that the new requirements name.
 
 ### Wave 3 — The query is read once
 
@@ -1159,3 +1158,9 @@ for new indexing; a tie keeps what exists.
   was complete (a scan that waits for recognition). Found beside it and fixed: B31. Two tests that count jobs no longer
   depend on when the system tells the same change, and the unit tests of the engine no longer depend on the free memory
   of the computer.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.3 and S2.4: the names come from one table in memory that reads `files` only, and
+  a hit is a passage or a file. A file without text goes through the whole pipeline: it has no snippet, is never sent to
+  the reranker, and keeps its place while the reranked files are ordered. A name that holds every word of the query,
+  folders included, counts like a text (D26). The scores as computed decide the order; the response rounds them
+  afterwards (B27). `seeky-bench` stopped at such a hit as at a broken contract; it counts the document now. Order
+  version 7; in the golden files one query changes: a PDF without text whose name is the query stands first.

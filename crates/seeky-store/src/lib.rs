@@ -61,7 +61,7 @@ pub use analyzer::{
 pub use checks::CheckReport;
 pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
-    PassageRecord, PassageView, StaleSelector, UnitKind,
+    NoTextRecord, PassageRecord, PassageView, StaleSelector, UnitKind,
 };
 pub use derived_sets::DerivedSet;
 pub use exit::StoreShutdown;

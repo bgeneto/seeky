@@ -1469,6 +1469,21 @@ mod tests {
     }
 
     #[test]
+    fn the_folder_alone_does_not_make_a_name_count_twice() {
+        // SPEC-0010-R71: forty pictures of one folder whose name holds the
+        // words must not stand before the documents.
+        let row = |id, title, rel_path| (id, title, rel_path, rel_path, "png", 100_i64);
+        let conn = seed_scored_db(&[
+            row(1, "img 0001", "ferias na praia/img 0001.png"),
+            row(2, "img 0002", "ferias na praia/img 0002.png"),
+            row(3, "praia", "ferias na praia/praia.png"),
+        ]);
+        let table = super::NameTable::load(&conn, 1).unwrap();
+        assert_eq!(table.search("ferias praia", 10, None).len(), 3);
+        assert_eq!(files_with_every_word(&conn, &table, "ferias praia"), [3]);
+    }
+
+    #[test]
     fn filename_scorer_ranks_higher_term_coverage_above_newer_partial_match() {
         // SPEC-0006-R57: higher IDF-weighted term coverage beats recency.
         let conn = seed_scored_db(&[

@@ -7,7 +7,7 @@
 //! never held across I/O. Hydration is authoritative: an index hit whose unit
 //! is absent from the snapshot's transaction is dropped and counted.
 
-use crate::db::{self, FileView, PassageView};
+use crate::db::{self, FileView, NoTextRecord, PassageView};
 use crate::error::sqlite_to_store_error;
 use crate::index::{BackendOpenCounts, GenerationIndexes, SharedConnection};
 use crate::names;
@@ -18,6 +18,7 @@ use seeky_core::{
     GenerationRecipe, Hydration, IndexKind, LexicalIndex, MetadataFilter, Metric, Modality,
     PassageId, ResolvedFilter, Root, StoreComponent, UnavailableReason, VectorIndex,
 };
+use std::collections::HashMap;
 
 /// A pool of read-only connections.
 pub(crate) struct ReaderPool {
@@ -1279,6 +1280,16 @@ impl ReadSnapshot {
         file: FileId,
     ) -> Result<(Option<crate::OcrFileRow>, Vec<crate::OcrPageRow>)> {
         self.with(|connection| crate::ocr::read(connection, file.0))
+    }
+
+    /// What indexing recorded about the files of `doc_ids`, in one query. A
+    /// document that no file has is left out.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn no_text_records(&self, doc_ids: &[&str]) -> Result<HashMap<String, NoTextRecord>> {
+        self.with(|connection| db::no_text_records(connection, doc_ids))
     }
 
     /// Files whose OCR text can differ from what the active engine would

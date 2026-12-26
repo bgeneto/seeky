@@ -14,10 +14,11 @@ use crate::root_removal::NOT_REMOVED;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    Coverage, DocumentDigest, EntityKind, FileId, FileSet, IndexError, IndexKind, Locator,
-    Modality, PartialReason, PassageDigest, PassageId, ResolvedFilter, Root, StoreComponent,
-    UnitRef, VectorSpace,
+    Coverage, DocumentDigest, EntityKind, FileId, FileSet, IndexError, IndexKind, JobErrorKind,
+    Locator, Modality, PartialReason, PassageDigest, PassageId, ResolvedFilter, Root,
+    StoreComponent, UnitRef, VectorSpace,
 };
+use std::collections::HashMap;
 
 /// One chunk as the indexing pipeline prepared it.
 #[derive(Clone, Debug)]
@@ -1787,6 +1788,63 @@ fn passage_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PassageRow> {
         locator: row.get(12)?,
         doc_context: row.get(13)?,
     })
+}
+
+/// What indexing recorded about one file, as far as it says why the file has
+/// no text.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct NoTextRecord {
+    /// The last error of the lexical job.
+    pub job: Option<JobErrorKind>,
+    /// The stored label of the outcome of recognition.
+    pub recognition: Option<String>,
+    /// Whether recognition ended for some pages only.
+    pub pages_left: bool,
+}
+
+/// What indexing recorded about the files of `doc_ids`, by document ID: the
+/// last error of the lexical job and the outcome of recognition
+/// (SPEC-0002 section 10.5.10).
+pub(crate) fn no_text_records(
+    conn: &Connection,
+    doc_ids: &[&str],
+) -> Result<HashMap<String, NoTextRecord>> {
+    let mut result = HashMap::with_capacity(doc_ids.len());
+    for window in doc_ids.chunks(MAX_INLINE_FILE_BINDS) {
+        let sql = format!(
+            "SELECT f.doc_id, j.last_error_kind, o.outcome,
+                    o.outcome = 'partial_ocred'
+                    AND (SELECT COUNT(*) FROM ocr_pages p WHERE p.file_id = f.id)
+                        < o.pages_total
+             FROM files f
+             LEFT JOIN jobs j
+               ON j.root_id = f.root_id AND j.rel_path = f.rel_path
+              AND j.lane = 'fast' AND j.generation_id = 0
+             LEFT JOIN ocr_files o ON o.file_id = f.id
+             WHERE f.doc_id IN ({placeholders})",
+            placeholders = vec!["?"; window.len()].join(",")
+        );
+        let mut statement = conn.prepare_cached(&sql).map_err(sqlite_to_store_error)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(window), |row| {
+                let job = row
+                    .get::<_, Option<String>>(1)?
+                    .as_deref()
+                    .and_then(JobErrorKind::parse);
+                let record = NoTextRecord {
+                    job,
+                    recognition: row.get(2)?,
+                    pages_left: row.get::<_, Option<bool>>(3)?.unwrap_or(false),
+                };
+                Ok((row.get::<_, String>(0)?, record))
+            })
+            .map_err(sqlite_to_store_error)?;
+        for row in rows {
+            let (doc_id, record) = row.map_err(sqlite_to_store_error)?;
+            result.insert(doc_id, record);
+        }
+    }
+    Ok(result)
 }
 
 /// The context of files as units of their own ([`UnitRef::File`]), in the

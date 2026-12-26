@@ -238,8 +238,44 @@ impl FileSignature {
     }
 }
 
+/// What a hit stands for when it is not a passage (SPEC-0002-R71).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HitUnit {
+    /// A file without text, found by its name.
+    File,
+}
+
+/// Why a file has no text: the closed list of SPEC-0002-R71, by the table of
+/// SPEC-0002 section 10.5.10.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoTextReason {
+    /// The file holds no text.
+    Empty,
+    /// The picture is too small to hold text.
+    PictureTooSmall,
+    /// The text is in pictures that are not recognized yet, or not all of them.
+    NotRecognized,
+    /// Recognition ended and found no text.
+    NoTextFound,
+    /// Recognition failed.
+    RecognitionFailed,
+    /// The file is protected by a password.
+    Password,
+    /// The file is over a limit of size, memory, or time.
+    TooLarge,
+    /// The file is malformed.
+    Damaged,
+    /// The type or the content is not supported.
+    Unsupported,
+    /// The file could not be read for another reason.
+    NotRead,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct SearchHit {
+    /// The passage of the hit; 0 for a file without text.
     pub chunk_id: i64,
     pub doc_id: String,
     pub title: String,
@@ -259,6 +295,14 @@ pub struct SearchHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partial_reason: Option<PartialReason>,
     pub matched: Vec<String>,
+    /// `file` for a file without text; left out for a passage, which then
+    /// serializes as before (SPEC-0002-R71).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<HitUnit>,
+    /// Why the file has no text; left out for a passage, and when indexing
+    /// recorded nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_text: Option<NoTextReason>,
 }
 
 const fn is_false(value: &bool) -> bool {
@@ -411,6 +455,46 @@ pub fn now_secs() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hit_for_a_passage_serializes_as_before() {
+        // SPEC-0002-R71
+        let passage = SearchHit {
+            chunk_id: 7,
+            doc_id: "doc-7".into(),
+            title: "contrato".into(),
+            path: "C:/corpus/contrato.pdf".into(),
+            ext: "pdf".into(),
+            snippet: "o contrato".into(),
+            score: 0.5,
+            page: Some(2),
+            start: 10,
+            end: 20,
+            partial: false,
+            partial_reason: None,
+            matched: vec!["bm25".into()],
+            unit: None,
+            no_text: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&passage).expect("serialize"),
+            concat!(
+                r#"{"chunk_id":7,"doc_id":"doc-7","title":"contrato","#,
+                r#""path":"C:/corpus/contrato.pdf","ext":"pdf","snippet":"o contrato","#,
+                r#""score":0.5,"page":2,"start":10,"end":20,"matched":["bm25"]}"#
+            )
+        );
+        let file = SearchHit {
+            unit: Some(HitUnit::File),
+            no_text: Some(NoTextReason::PictureTooSmall),
+            ..passage
+        };
+        let json = serde_json::to_string(&file).expect("serialize");
+        assert!(
+            json.ends_with(r#""unit":"file","no_text":"picture_too_small"}"#),
+            "{json}"
+        );
+    }
 
     // SPEC-0012-R45
     #[test]

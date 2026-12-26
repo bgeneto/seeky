@@ -57,7 +57,15 @@ pub fn select_pairs(documents: &[DocumentGroup], config: &RerankConfig) -> Vec<P
             .saturating_mul(config.passages_per_document),
     );
     let mut pairs = Vec::with_capacity(capacity);
-    for (document_rank, document) in documents.iter().take(config.documents).enumerate() {
+    // A file without text has nothing to read: it is never sent, and it takes
+    // no place among the documents that are read (SPEC-0010-R71).
+    let readable = documents.iter().filter(|document| {
+        document
+            .candidates
+            .iter()
+            .any(|candidate| candidate.unit.file().is_none())
+    });
+    for (document_rank, document) in readable.take(config.documents).enumerate() {
         for candidate in document
             .candidates
             .iter()
@@ -1005,6 +1013,36 @@ mod tests {
                 Pair {
                     document_rank: 1,
                     unit: unit(5)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_without_text_is_never_sent_to_the_reranker() {
+        // SPEC-0010-R71: it takes none of the places among the documents that
+        // are read, so the second document of two is still read.
+        let (mut documents, _) = corpus(3, 1);
+        let file = Candidate {
+            unit: UnitRef::File(seeky_core::FileId(1)),
+            ..candidate(0, "picture", 9.0)
+        };
+        documents.insert(0, document("picture", 9.0, vec![file]));
+        let config = RerankConfig {
+            documents: 2,
+            passages_per_document: 1,
+            ..RerankConfig::default()
+        };
+        assert_eq!(
+            select_pairs(&documents, &config),
+            vec![
+                Pair {
+                    document_rank: 0,
+                    unit: unit(1)
+                },
+                Pair {
+                    document_rank: 1,
+                    unit: unit(2)
                 },
             ]
         );

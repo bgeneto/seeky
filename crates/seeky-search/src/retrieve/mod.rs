@@ -44,6 +44,9 @@ pub struct FusionRanking {
     pub units: Vec<UnitRef>,
     /// Parallel raw scores; empty when only ranks are available.
     pub scores: Vec<f32>,
+    /// The units of this ranking whose name holds every word of the query
+    /// (SPEC-0006-R72). Only the ranking of the names fills it.
+    pub every_word: Vec<UnitRef>,
 }
 
 impl FusionRanking {
@@ -57,6 +60,7 @@ impl FusionRanking {
             },
             units: hits.iter().map(|hit| UnitRef::Passage(hit.unit)).collect(),
             scores: hits.iter().map(|hit| hit.score).collect(),
+            every_word: Vec::new(),
         }
     }
 
@@ -70,6 +74,11 @@ impl FusionRanking {
             },
             units: hits.iter().map(|hit| hit.unit).collect(),
             scores: hits.iter().map(|hit| hit.score).collect(),
+            every_word: hits
+                .iter()
+                .filter(|hit| hit.every_word)
+                .map(|hit| hit.unit)
+                .collect(),
         }
     }
 }
@@ -216,12 +225,7 @@ pub fn retrieve(
         )
     };
     let (lexical, lexical_ns) = lexical_run;
-    let (filename_hits, filename_ns) = filename_run;
-    // A file without a passage is not shown yet.
-    let filename = filename_hits.map(|mut hits| {
-        hits.retain(|hit| hit.unit.passage().is_some());
-        hits
-    });
+    let (filename, filename_ns) = filename_run;
 
     poll(cancel)?;
     let started = Instant::now();
@@ -302,6 +306,7 @@ pub fn retrieve(
             },
             units: dense.iter().map(|hit| hit.unit).collect(),
             scores: dense.iter().map(|hit| hit.score).collect(),
+            every_word: Vec::new(),
         },
     ];
 

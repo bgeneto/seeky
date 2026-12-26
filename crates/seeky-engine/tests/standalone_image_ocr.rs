@@ -11,9 +11,9 @@ mod common;
 use common::{NoopEvents, TestDir, TestResult, config};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, DocumentFormat, ExtractRecipe, FileSignature, GenerationId,
-    GovernorHint, GovernorMode, ImageInput, InferError, JobErrorKind, JobState, Lane, Modality,
-    ModelRole, OcrCapabilityIdentity, OcrEngine, OcrPageText, Precision, ProviderKind,
-    SearchRequest, TaggedVector, TextEmbedder,
+    GovernorHint, GovernorMode, HitUnit, ImageInput, InferError, JobErrorKind, JobState, Lane,
+    Modality, ModelRole, NoTextReason, OcrCapabilityIdentity, OcrEngine, OcrPageText, Precision,
+    ProviderKind, SearchRequest, TaggedVector, TextEmbedder,
 };
 use seeky_engine::indexing::{
     DocumentRasterizers, NoMemoryPressure, OcrLane, OcrPassHooks, OcrRasterizers, OcrRunConfig,
@@ -669,12 +669,18 @@ fn standalone_image_ocr_end_to_end_filters_small_and_irrelevant() -> TestResult 
         noise_hits.hits
     );
 
-    // Decision D1: NoText photo still keeps its filename entry.
+    // Decision D1: NoText photo still keeps its filename entry, so its name
+    // finds it (SPEC-0006-R72). The bill follows as a neighbour by meaning.
     let name_hits = engine.search(&search_req("vacation_photo"))?;
+    let photo = name_hits.hits.first().ok_or("the photo")?;
+    assert!(
+        photo.path.ends_with("vacation_photo.bmp"),
+        "NoText standalone image must keep its filename entry (D1): {:?}",
+        name_hits.hits
+    );
     assert_eq!(
-        name_hits.hits.len(),
-        1,
-        "NoText standalone image must keep its filename entry (D1)"
+        (photo.unit, photo.no_text),
+        (Some(HitUnit::File), Some(NoTextReason::NoTextFound))
     );
 
     engine.shutdown()?;

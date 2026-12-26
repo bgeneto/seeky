@@ -12,9 +12,9 @@ use common::{NoopEvents, TestDir, lexical_engine};
 use proptest::prelude::*;
 use proptest::test_runner::{Config as ProptestConfig, RngSeed, TestRunner};
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, CrossEncoderReranker, Emission, GovernorHint, InferError,
-    Modality, ModelRole, Precision, ProviderKind, RankingConfig, RerankOptions, TaggedVector,
-    TextEmbedder,
+    ActiveModelDescriptor, CancelToken, CrossEncoderReranker, Emission, GovernorHint, HitUnit,
+    InferError, Modality, ModelRole, NoTextReason, Precision, ProviderKind, RankingConfig,
+    RerankOptions, TaggedVector, TextEmbedder,
 };
 use seeky_engine::{
     Engine, EngineConfig, EngineError, SearchHit, SearchPoll, SearchRequest, SearchSession,
@@ -1052,6 +1052,66 @@ fn empty_results_are_a_successful_emission() -> TestResult {
     assert!(!updates.is_empty());
     assert!(updates.iter().all(|update| update.response.hits.is_empty()));
     assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// A transparent picture of one pixel.
+const ONE_PIXEL_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\
+\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\x0dIDATx\x9cc\0\x01\0\0\x05\0\x01\x0d\x0a\x2d\xb4\
+\0\0\0\0IEND\xaeB`\x82";
+
+// SPEC-0010-R71, SPEC-0006-R72, SPEC-0002-R71: a picture without text and an
+// empty file are found by their names, among documents, in the first list and
+// in the final one, with and without a reranker.
+#[test]
+fn a_file_without_text_is_found_by_its_name() -> TestResult {
+    let test_dir = TestDir::new("file-without-text")?;
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join("recibo ferias.png"), ONE_PIXEL_PNG)?;
+    write(&root, "recibo vazio.txt", "")?;
+    for index in 0..4 {
+        let text = format!("O recibo do contrato numero {index} foi entregue hoje.");
+        write(&root, &format!("doc-{index}.txt"), &text)?;
+    }
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    engine.set_image_ocr(true)?;
+    common::settle_class_changes(&engine);
+    engine.index_path(&root)?;
+
+    for reranked in [false, true] {
+        let mut config = RankingConfig::default();
+        config.rerank.enabled = reranked;
+        engine.set_ranking_config(config)?;
+        engine.set_reranker_for_test(
+            reranked.then(|| Arc::new(RecordingReranker::new()) as Arc<dyn CrossEncoderReranker>),
+        );
+        let (updates, _) = drain(&engine.start_search(&request("recibo", None), &interactive())?);
+        let first = updates.first().ok_or("the first list")?;
+        let last = updates.last().ok_or("the final list")?;
+        assert_eq!(first.stage, Emission::Instant);
+        assert!(last.is_final);
+        assert_eq!(last.stage == Emission::Reranked, reranked);
+        for update in [first, last] {
+            let hits = &update.response.hits;
+            assert_eq!(hits.len(), 6, "{:?}", update.stage);
+            for (name, reason) in [
+                ("recibo ferias.png", NoTextReason::PictureTooSmall),
+                ("recibo vazio.txt", NoTextReason::Empty),
+            ] {
+                let hit = hits
+                    .iter()
+                    .find(|hit| Path::new(&hit.path).ends_with(name))
+                    .ok_or(name)?;
+                assert_eq!(hit.unit, Some(HitUnit::File), "{name}");
+                assert_eq!(hit.no_text, Some(reason), "{name}: {:?}", update.stage);
+                assert_eq!((hit.chunk_id, hit.start, hit.end), (0, 0, 0));
+                assert!(hit.snippet.is_empty());
+            }
+            assert_eq!(hits.iter().filter(|hit| hit.unit.is_none()).count(), 4);
+        }
+    }
     engine.shutdown()?;
     Ok(())
 }

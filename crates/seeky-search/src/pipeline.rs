@@ -512,6 +512,7 @@ fn run_layered(
             },
             units: dense.iter().map(|hit| hit.unit).collect(),
             scores: dense.iter().map(|hit| hit.score).collect(),
+            every_word: Vec::new(),
         };
         retrieval.candidate_cap_reached |= retrieval.dense.len() == depths.dense;
         retrieval.timings.dense_ns = Some(dense_ns);
@@ -620,28 +621,18 @@ fn run_layered(
             pool_len.min(limit)
         };
         retrieve::poll(cancel)?;
-        let missing: Vec<PassageId> = fused_units[..fetch]
-            .iter()
-            .filter(|(unit, _)| !hydrated.contains_key(unit))
-            .filter_map(|(unit, _)| unit.passage())
-            .collect();
-        let hydration_started = Instant::now();
-        let mut hydrated_now = 0;
-        if !missing.is_empty() {
-            let contexts = params
-                .hydration
-                .hydrate(&missing)
-                .map_err(RankingError::Store)?;
-            hydrated_now = contexts.len();
-            hydrated.extend(contexts.into_iter().map(|context| (context.unit, context)));
-        }
-        if progressive && !missing.is_empty() {
+        let hydration = hydrate_missing(
+            params.hydration,
+            fused_units[..fetch].iter().map(|(unit, _)| unit),
+            &mut hydrated,
+        )?;
+        if progressive && hydration.requested > 0 {
             stage_log.record(
                 Emission::Hybrid,
                 SearchStage::Hydrate,
-                retrieve::elapsed_ns(hydration_started),
-                Some(missing.len()),
-                hydrated_now,
+                hydration.duration_ns,
+                Some(hydration.requested),
+                hydration.returned,
             );
         }
         let mut candidates: Vec<(ChunkContext, f64)> = Vec::new();
@@ -1106,33 +1097,20 @@ fn run_layered(
     // A reranked pass never delays it: when one will run, this emission is
     // delivered first and `is_final` is false (ADR-0027 decision 1,
     // SPEC-0002-R28).
-    let selected = survivors.len().min(limit);
     // The snippets the Refined update extracted, for the Reranked update that
     // follows it in this pass (S3.4).
     let mut snippet_reuse: Option<HashMap<UnitRef, outcome::ReusedSnippet>> = None;
     if let Some(options) = progress.as_mut() {
         let options = &mut **options;
-        let refined_top = if ranking.document.enabled {
-            collapse_to_document_hits(
-                &survivors,
-                &diverse,
-                &protected_units,
-                None,
-                ranking.document.order_non_reranked_by_document_score,
-                &phrases,
-                limit,
-            )
-        } else {
-            let mut top = survivors.clone();
-            if refine_allowed && ranking.diversity.enabled {
-                top = apply_diversity_selection(top, &diverse);
-            }
-            if !phrases.is_empty() {
-                top.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, &phrases));
-            }
-            top.truncate(selected);
-            top
-        };
+        let refined_top = refined_selection(
+            &survivors,
+            &diverse,
+            &protected_units,
+            &phrases,
+            ranking,
+            refine_allowed,
+            limit,
+        );
         let selected_refined = refined_top.len();
         // S3.4: the text of each Refined hit, so the Reranked emission can tell
         // an unchanged hit from a changed one and reuse its snippet.
@@ -1504,6 +1482,10 @@ fn run_reranked_stage(
     // Refined ordering, so a skip or a failure keeps it untouched (R48).
     let mut rerank = seeky_core::RerankOutcome::Disabled;
     let mut reranked_units: Option<HashSet<UnitRef>> = None;
+    // SPEC-0010-R49: once documents are reranked, a file keeps the number of
+    // the place that it had, and is ordered and scored with none of them.
+    let mut held_files: Vec<((ChunkContext, f64), usize)> = Vec::new();
+    let mut held_groups: Vec<crate::document::DocumentGroup> = Vec::new();
     if !rerank_allowed {
         // R19: the class forbids the reranked emission and says so.
         rerank = rerank::class_forbidden().0;
@@ -1597,6 +1579,21 @@ fn run_reranked_stage(
                 scored_pairs,
             );
             let scores = report.scores;
+            held_files = files_in_place(refined_selection(
+                &survivors,
+                &diverse,
+                &protected_units,
+                &phrases,
+                ranking,
+                refine_allowed,
+                limit,
+            ));
+            survivors.retain(|(context, _)| context.unit.file().is_none());
+            let (file_groups, pre_diversity): (Vec<_>, Vec<_>) = pre_diversity
+                .unwrap_or_default()
+                .into_iter()
+                .partition(is_file_group);
+            held_groups = file_groups;
             reranked_units = Some(scores.keys().copied().collect());
             for (context, score) in &mut survivors {
                 if let Some(value) = scores.get(&context.unit) {
@@ -1609,10 +1606,8 @@ fn run_reranked_stage(
             // RRF scores of unreranked tail documents `U` or unscored sibling
             // passages (ADR-0081, SPEC-0010-R49). There is no second Document
             // stage.
-            let (mut reranked_docs, mut unreranked_docs): (Vec<_>, Vec<_>) = pre_diversity
-                .unwrap_or_default()
-                .into_iter()
-                .partition(|grouped| {
+            let (mut reranked_docs, mut unreranked_docs): (Vec<_>, Vec<_>) =
+                pre_diversity.into_iter().partition(|grouped| {
                     grouped
                         .candidates
                         .iter()
@@ -1745,6 +1740,8 @@ fn run_reranked_stage(
     }
 
     let rerank_ran = matches!(rerank, seeky_core::RerankOutcome::Applied { .. });
+    // The documents fill the places that the held files leave.
+    let room = limit.saturating_sub(held_files.len());
 
     // Refined/Reranked final selection (R9, R52, R53): when the document layer
     // is enabled, collapse to one representative passage per document over
@@ -1759,7 +1756,7 @@ fn run_reranked_stage(
             reranked_units.as_ref(),
             ranking.document.order_non_reranked_by_document_score,
             &phrases,
-            limit,
+            room,
         );
     } else {
         if refine_allowed && ranking.diversity.enabled {
@@ -1771,15 +1768,21 @@ fn run_reranked_stage(
             // and the final hit order is still score-first inside `build_hits`.
             survivors.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, &phrases));
         }
-        survivors.truncate(limit);
+        survivors.truncate(room);
     }
+    let held: Vec<(UnitRef, usize)> = held_files
+        .iter()
+        .map(|((context, _), place)| (context.unit, *place))
+        .collect();
+    survivors.extend(held_files.into_iter().map(|(entry, _)| entry));
+    diverse.extend(held_groups);
     let selected = survivors.len();
     retrieve::poll(cancel)?;
     let started = Instant::now();
     // Snippets run last, in the Refined emission, over the results this
     // emission will show (SPEC-0011-R30). The class budget may stop the pass at
     // Hybrid; the stage still reports why.
-    let (hits, units, built_snippets, snippet_report) = {
+    let (hits, units, computed_scores, built_snippets, snippet_report) = {
         let owned_clock = crate::snippet::SnippetPassClock::default();
         let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
         let expanded_sources = doc_sources
@@ -1811,6 +1814,7 @@ fn run_reranked_stage(
                 headroom_ms: snippet_wiring.headroom_ms,
                 reuse: snippet_reuse.as_ref(),
             },
+            &held,
         )?;
         let degraded_emission = if progressive && rerank_ran {
             Emission::Reranked
@@ -1851,7 +1855,13 @@ fn run_reranked_stage(
                 );
             }
         }
-        (built.hits, built.units, built.snippets, built.report)
+        (
+            built.hits,
+            built.units,
+            built.scores,
+            built.snippets,
+            built.report,
+        )
     };
     // SPEC-0002-R22: the final selection truncated the survivors again, so the
     // report's `returned` follows the hits this outcome carries.
@@ -1889,7 +1899,7 @@ fn run_reranked_stage(
                 .is_some_and(|report| report.dropped_by_cap > 0),
     };
     let shortfall = limit.saturating_sub(hits.len());
-    let ranked_hits = outcome::ranked_hits(&hits, &units, &ranks_by_unit);
+    let ranked_hits = outcome::ranked_hits(&hits, &units, &computed_scores, &ranks_by_unit);
     let length_report = document.as_ref().map(|report| report.length.clone());
     if rerank_ran {
         retrieval.unanswered.report(Emission::Reranked, &mut events);
@@ -2237,6 +2247,58 @@ fn collapse_to_document_hits(
     selected
 }
 
+/// The results that the `Refined` emission shows, before their snippets.
+fn refined_selection(
+    survivors: &[(ChunkContext, f64)],
+    diverse: &[crate::document::DocumentGroup],
+    protected_units: &HashSet<UnitRef>,
+    phrases: &[String],
+    ranking: &RankingConfig,
+    refine_allowed: bool,
+    limit: usize,
+) -> Vec<(ChunkContext, f64)> {
+    if ranking.document.enabled {
+        return collapse_to_document_hits(
+            survivors,
+            diverse,
+            protected_units,
+            None,
+            ranking.document.order_non_reranked_by_document_score,
+            phrases,
+            limit,
+        );
+    }
+    let mut top = survivors.to_vec();
+    if refine_allowed && ranking.diversity.enabled {
+        top = apply_diversity_selection(top, diverse);
+    }
+    if !phrases.is_empty() {
+        top.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, phrases));
+    }
+    top.truncate(limit);
+    top
+}
+
+/// The files of a list and the number of the place of each in the order in
+/// which it is shown (SPEC-0010-R49).
+fn files_in_place(mut shown: Vec<(ChunkContext, f64)>) -> Vec<((ChunkContext, f64), usize)> {
+    shown.sort_by(|left, right| outcome::shown_order((&left.0, left.1), (&right.0, right.1)));
+    shown
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (context, _))| context.unit.file().is_some())
+        .map(|(place, entry)| (entry, place))
+        .collect()
+}
+
+/// Whether a document is a file without a passage, its only unit.
+fn is_file_group(document: &crate::document::DocumentGroup) -> bool {
+    document
+        .candidates
+        .iter()
+        .all(|candidate| candidate.unit.file().is_some())
+}
+
 /// Build the v1 hit list of one emission from hydrated candidates.
 #[allow(clippy::too_many_arguments)]
 fn build_hit_list(
@@ -2278,6 +2340,7 @@ fn build_hit_list(
             headroom_ms: snippet_wiring.headroom_ms,
             reuse: None,
         },
+        &[],
     )
 }
 
@@ -2330,6 +2393,44 @@ pub(crate) struct EmissionOutcome {
     hydration: HydrationTiming,
 }
 
+/// Read the context of every unit of `units` that this search has not read
+/// yet: a passage by its ID, a file without one by its record (SPEC-0006-R72).
+fn hydrate_missing<'a>(
+    hydration: &dyn Hydration,
+    units: impl Iterator<Item = &'a UnitRef>,
+    hydrated: &mut HashMap<UnitRef, ChunkContext>,
+) -> std::result::Result<HydrationTiming, RankingError> {
+    let mut passages = Vec::new();
+    let mut files = Vec::new();
+    for unit in units.filter(|unit| !hydrated.contains_key(unit)) {
+        match *unit {
+            UnitRef::Passage(id) => passages.push(id),
+            UnitRef::File(id) => files.push(id),
+            // The text path drops visual units after the fusion (ADR-0023).
+            UnitRef::Visual(_) => {}
+        }
+    }
+    let started = Instant::now();
+    let mut returned = 0;
+    if !passages.is_empty() {
+        let contexts = hydration.hydrate(&passages).map_err(RankingError::Store)?;
+        returned += contexts.len();
+        hydrated.extend(contexts.into_iter().map(|context| (context.unit, context)));
+    }
+    if !files.is_empty() {
+        let contexts = hydration
+            .hydrate_files(&files)
+            .map_err(RankingError::Store)?;
+        returned += contexts.len();
+        hydrated.extend(contexts.into_iter().map(|context| (context.unit, context)));
+    }
+    Ok(HydrationTiming {
+        duration_ns: retrieve::elapsed_ns(started),
+        requested: passages.len() + files.len(),
+        returned,
+    })
+}
+
 /// One emission's passage hydration, for the `hydrate` stage row.
 ///
 /// The duration covers the store read and the zstd decompression of every
@@ -2371,25 +2472,7 @@ fn instant_emission(
             units.push(*unit);
         }
     }
-    let missing: Vec<PassageId> = units
-        .iter()
-        .filter(|unit| !hydrated.contains_key(unit))
-        .filter_map(|unit| unit.passage())
-        .collect();
-    let hydration_started = Instant::now();
-    let mut hydration = HydrationTiming {
-        requested: missing.len(),
-        ..HydrationTiming::default()
-    };
-    if !missing.is_empty() {
-        let contexts = params
-            .hydration
-            .hydrate(&missing)
-            .map_err(RankingError::Store)?;
-        hydration.returned = contexts.len();
-        hydrated.extend(contexts.into_iter().map(|context| (context.unit, context)));
-    }
-    hydration.duration_ns = retrieve::elapsed_ns(hydration_started);
+    let hydration = hydrate_missing(params.hydration, units.iter(), hydrated)?;
     let mut candidates: Vec<(ChunkContext, f64)> = Vec::with_capacity(units.len());
     for (position, unit) in units.iter().enumerate() {
         if let Some(context) = hydrated.get(unit) {
