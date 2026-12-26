@@ -44,7 +44,7 @@ SOURCE_SETS = Path(__file__).resolve().parents[3] / "bench" / "corpora" / "sdc" 
 _SOURCE_SET_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 # The rule for a pooled file that is not synthetic (SPEC-0004 5.6): it does not
 # answer a question about an invented file. A model on this computer checks it.
-RULE = {"name": "a_file_of_another_source_does_not_answer", "grade": 0, "question_leaves_from": 2}
+RULE = {"name": "a_file_of_another_source_does_not_answer", "grade": 0, "question_leaves_from": 1}
 RULE_SHA256 = hashlib.sha256(json.dumps(RULE, sort_keys=True).encode("utf-8")).hexdigest()
 RULE_TOOL = f"tool:pool-drafter@{__version__}"
 
@@ -240,8 +240,10 @@ def reply_key(brief: Brief, model: str, document: Document, **asked: str) -> str
     return hashlib.sha256(json.dumps(material, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def response_key(brief: Brief, drafted_by: str, model: str, query_id: str, document: Document) -> str:
-    return reply_key(brief, model, document, drafted_by=drafted_by, query_id=query_id)
+def response_key(brief: Brief, drafted_by: str, model: str, query: dict, document: Document) -> str:
+    # The ID alone is a number that a new draft of the set gives to another question.
+    asked = {"query_id": query["_id"], "query_text": query["text"]}
+    return reply_key(brief, model, document, drafted_by=drafted_by, **asked)
 
 
 def load_cache(output: Path, name: str = RESPONSES, answer: str = "judgment") -> dict[str, dict]:
@@ -286,7 +288,7 @@ class DraftContext:
 
     def key(self, query_id: str, document_id: str) -> str:
         return response_key(
-            self.brief, self.drafted_by, self.model, query_id, self.shown(query_id, document_id)
+            self.brief, self.drafted_by, self.model, self.queries[query_id], self.shown(query_id, document_id)
         )
 
 

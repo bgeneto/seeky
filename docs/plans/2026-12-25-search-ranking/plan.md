@@ -16,8 +16,8 @@
   last commit of the wave: those of the days before have the faults C33 to C35.
 - **Work in progress:** S1.6 and S1.16 have their tools, in this order: `seeky-bench desk-questions` and
   `pool_drafter draft-questions`, `judgments draft`, `seeky-bench blind --lists` for the three systems of the pool,
-  `pool_drafter check-others` and `apply-review` of its rejections (D24), `review-questions`, `apply-review`,
-  `judgments trim`, `judgments freeze-split`; then `pool_drafter draft --others-checked` and `review`,
+  `pool_drafter check-others` and `apply-review` of its rejections (D24, D28), `review-questions`, `apply-review`,
+  `judgments trim`, `judgments freeze-split`; the lists again; then `pool_drafter draft --others-checked` and `review`,
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
@@ -910,6 +910,21 @@ for new indexing; a tie keeps what exists.
 - The check comes before the reviews of the questions are applied, because only a draft question can be rejected.
 - Refused: to send public text to a hosted model; to publish the grades 1 to 3 of the local model as judgments.
 
+### D28 — "A little related" also takes the question out (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The delegated reader did not accept D24 as it was written. A pair to which the local model gives grade 1 got the
+  grade 0 of the rule, with that model as its checker, although it had given another grade. Recall and MRR count
+  grade 1 as relevant. In the table of D24, the published grade is 1 or more for 46 of the 53 pairs to which the
+  model gives 1.
+- Decision: the question leaves the set at any grade above 0. So each published 0 of a public file is one that the
+  rule and the model both gave.
+- Cost, counted on the first 328 questions of the check: 40 instead of 25 of 111 *conceptual* questions leave, and 25
+  instead of 18 of 217 *code* ones. Enough stay for 50 of each kind in each split.
+- What stays true, and belongs in every report on the set: the model misses 48 of 242 files that do satisfy (D24),
+  and it sees only parts of a long file.
+- (D25 to D27 are decisions of Wave 2.)
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1048,3 +1063,7 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.16, second part: `pool_drafter check-others`. A rule judges the pooled files that are not
   synthetic, a model on this computer checks each pair, and a question that such a file satisfies leaves the set (D24). The
   command sends nothing to another computer, neither the files nor the key. Errors put back on purpose were found by the tests.
+- 2026-12-26 — llm:claude-opus-5-6 — third reading of Wave 1, by the same two readers: the last amendments of SPEC-0003 and
+  SPEC-0004, and the code of the last five commits. One rule was too soft (D28), the order of the work around the pool was
+  not whole, `trim` could leave too small a set, and a stored judgment did not say which text its question had (C49 to C52).
+  The new test for the last one failed before. Next: the reviews of the questions.

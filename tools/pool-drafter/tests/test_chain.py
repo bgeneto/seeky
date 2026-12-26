@@ -313,17 +313,17 @@ class ChainTests(unittest.TestCase):
             self.assertTrue(row["provenance"]["drafted_by"].startswith("tool:pool-drafter@"))
 
     def test_a_question_that_a_file_of_another_source_satisfies_leaves_the_set(self):
-        # SPEC-0004-R24, 5.6: grade 2 takes the question out, grade 1 agrees with the rule.
+        # SPEC-0004-R24, 5.6: a grade above 0 takes the question out.
         set_source(self.corpus_root, PICTURE, "desk-public-v1")
         dev, test, chosen = self.choose()
-        checks = self.check_others(chosen, Checker({dev["text"]: 2, test["text"]: 1}))
+        checks = self.check_others(chosen, Checker({dev["text"]: 1}))
         [row] = desk._rows(checks / "rejects.jsonl")
         self.assertEqual((row["query_id"], row["verdict"]), (dev["_id"], "reject"))
         self.assertEqual(row["notes"], "a file of another source satisfies it")
         summary = desk._json(checks / "check-summary.json")
         self.assertEqual(summary["pairs"], 2)
         self.assertEqual(summary["grade_counts"], {
-            "code": {"0": 0, "1": 1, "2": 0, "3": 0}, "conceptual": {"0": 0, "1": 0, "2": 1, "3": 0}})
+            "code": {"0": 1, "1": 0, "2": 0, "3": 0}, "conceptual": {"0": 0, "1": 1, "2": 0, "3": 0}})
         self.assertEqual(summary["questions_checked"], {"code": {"test": 1}, "conceptual": {"dev": 1}})
         self.assertEqual(summary["questions_rejected"], {"conceptual": {"dev": 1}})
         self.assertEqual((summary["checked_by"], summary["model"]), (CHECKER, "local-alias"))

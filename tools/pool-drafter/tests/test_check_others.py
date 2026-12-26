@@ -266,7 +266,7 @@ class DraftWithCheckedZerosTests(CheckCase):
     def test_draft_writes_the_zeros_that_were_checked(self):
         self.add_copy()
         self.make_family_set(self.VERIFIED)
-        checker = Checker({(CODE, "doc-a"): 1})
+        checker = Checker()
         self.assertEqual(self.check(checker), 0, self.stderr)
         # One request for the two copies.
         self.assertEqual(checker.asked(), self.OTHERS)
@@ -321,7 +321,7 @@ class DraftWithCheckedZerosTests(CheckCase):
             self.assert_refused("1 pair(s)", "q-code", "run check-others")
 
     def test_draft_refuses_pairs_with_a_grade_that_breaks_the_rule(self):
-        for grade in (2, 3):
+        for grade in (1, 2, 3):
             with self.subTest(grade=grade):
                 self.checks = self.tmp / f"checks-{grade}"
                 self.assertEqual(self.check(Checker({(CONCEPT, "doc-b"): grade})), 0, self.stderr)

@@ -245,7 +245,7 @@ def checked_zeros(context: DraftContext, pairs: list[tuple[str, str]], folder: P
             ruled[pair] = answers[0]["checked_by"]
     for found, why in (
         (unchecked, "have no answer of the check; run check-others"),
-        (broken, "have a grade of 2 or 3: the question has to leave the set"),
+        (broken, "have a grade above 0: the question has to leave the set"),
     ):
         if found:
             questions = sorted({query_id for query_id, _ in found})

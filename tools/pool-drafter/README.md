@@ -143,7 +143,11 @@ the key to another host.
 The `conceptual`, `two_languages`, and `code` questions of `sdc-desk-v1` are
 about synthetic files. A rule drafts every pooled pair with a file that is not
 synthetic: it does not answer, grade 0 (SPEC-0004 §5.6). Two commands, in this
-order, with the same set, lists, corpus, and `--file-chars`:
+order, with the same corpus and `--file-chars`. The first one runs on the set of
+drafts, the second one after `freeze-split`. `trim` has removed questions by then,
+and `draft` refuses a list for a question that the set does not have: make the lists
+again for the set as it is (`seeky-bench blind --lists`, with the same index).
+The answers of the check stay valid:
 
 ```powershell
 $env:PYTHONPATH = "tools/pool-drafter"
@@ -169,7 +173,7 @@ python -m pool_drafter draft @pool --output <out> --others-checked <checks> `
 - `<checks>/checks.jsonl` has one line for each answer, so a stopped run goes on.
   An answer holds for one brief, checker, model, question text, and file text.
 - When every pair has an answer, `<checks>/rejects.jsonl` has a `reject` row for
-  each question with a grade of 2 or 3, for `qrels-drafter apply-review`, and
+  each question with a grade above 0, for `qrels-drafter apply-review`, and
   `<checks>/check-summary.json` has the numbers. Such a question leaves the set.
   On a question that is already verified, `apply-review` records a disagreement,
   and a third reviewer decides it. When answers are missing, the exit code is 3
