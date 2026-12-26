@@ -14,7 +14,7 @@
 
 ## Current state
 
-- **Next:** S2.8
+- **Next:** the measurement of wave 2 and its pull request, then S3.1
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -287,7 +287,7 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
   is back (F63)
 - [x] S2.17 Nothing is lost that a full disk refuses, and Seeky goes on when there is room (F55,
   F57, F69 to F75, [D13](#decisions))
-- [ ] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
+- [x] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
 
 **Acceptance:** SPEC-0007 has no line left. A manual reindex of 20,000 files is not slower than
 today, measured before and after S2.1.
@@ -694,3 +694,9 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   tests that proved less than they said, and three pieces of code that nothing needed; both are
   corrected. Reading the same code found F76 to F79, and none of them is corrected here. 66
   lines left.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.8: a test program of its own listens to all spans and
+  events while an engine reads, searches, watches, excludes, meets a broken file and a full
+  disk, loses a folder, and stops. No line holds a name, a path, or a text. Seven values put in
+  on purpose, each at another place, are all noticed. No line of SPEC-0007 is left, 65 in all.
+  The test found a mistake of S2.17: a refusal that is heard late began the wait for room anew.
+  Corrected in a commit of its own

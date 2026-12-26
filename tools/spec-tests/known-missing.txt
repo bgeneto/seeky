@@ -22,7 +22,6 @@ SPEC-0015-R30 dev_overrides_absent_from_release  # not written yet; the provisio
 SPEC-0004-R18 document_qrels_validate_grades_and_references  # not written yet
 SPEC-0004-R22 draft_judgment_set_is_not_benchmark_eligible  # not written yet
 SPEC-0008-R8 image_only_pdf_keeps_its_filename_entry_with_a_typed_reason  # not written yet
-SPEC-0007-R39 indexer_spans_contain_no_sentinels  # likely renamed: closest existing test infer_spans_contain_no_sentinels
 SPEC-0010-R17 inline_filter_reaches_every_retriever_before_cap  # not written yet
 SPEC-0015-R12 installer_and_asset_signatures_are_distinct  # not written yet
 SPEC-0015-R2 installer_contains_no_model_weights_or_ir  # not written yet
