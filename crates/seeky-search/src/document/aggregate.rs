@@ -19,8 +19,8 @@ use super::group::DocumentGroup;
 use super::length::{self, LengthBiasReport};
 use crate::query::normalize;
 use seeky_core::{
-    DocumentConfig, DocumentSignals, DocumentWeights, LengthConfig, PassageId, RankingTag,
-    RetrieverKind,
+    DocumentConfig, DocumentSignals, DocumentWeights, LengthConfig, RankingTag, RetrieverKind,
+    UnitRef,
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -150,8 +150,8 @@ pub struct PassageEvidence<'a> {
 pub struct RankingEvidence {
     /// Retriever, channel, and modality of the ranking.
     pub tag: RankingTag,
-    /// Passage units the ranking surfaced, in rank order.
-    pub passages: Vec<PassageId>,
+    /// Units the ranking surfaced, in rank order.
+    pub units: Vec<UnitRef>,
 }
 
 impl RankingEvidence {
@@ -171,15 +171,15 @@ pub struct AggregateInput<'a> {
     pub content_terms: &'a [String],
     /// Enabled first-stage rankings of the pass, in fusion order.
     pub rankings: &'a [RankingEvidence],
-    /// Passage evidence by passage ID; a candidate without an entry covers no
-    /// term and contributes no tokens.
-    pub evidence: &'a BTreeMap<i64, PassageEvidence<'a>>,
+    /// Evidence by unit; a candidate without an entry covers no term and
+    /// contributes no tokens.
+    pub evidence: &'a BTreeMap<UnitRef, PassageEvidence<'a>>,
     /// When `Some` (post-rerank `Reaggregate`, ADR-0081 / SPEC-0010-R49),
-    /// `p_max` and `p_topk` read exclusively from candidates whose passage ID
-    /// is in this set, preventing unscored sibling RRF scores from mixing with
+    /// `p_max` and `p_topk` read exclusively from candidates whose unit is in
+    /// this set, preventing unscored sibling RRF scores from mixing with
     /// cross-encoder logits. Document-level signals (`coverage`, `title`,
     /// `consensus`, `length_prior`) still see all capped passages.
-    pub scored_passages: Option<&'a HashSet<i64>>,
+    pub scored_units: Option<&'a HashSet<UnitRef>>,
 }
 
 /// What the document layer did in one pass (WP-4.4, WP-4.6).
@@ -328,7 +328,7 @@ fn length_bias(documents: &[DocumentGroup], input: &AggregateInput<'_>) -> Lengt
         let tokens: usize = document
             .candidates
             .iter()
-            .filter_map(|candidate| input.evidence.get(&candidate.passage.0))
+            .filter_map(|candidate| input.evidence.get(&candidate.unit))
             .map(|evidence| length::tokens(evidence.text))
             .sum();
         let rank_ratio = if count > 1 {
@@ -354,25 +354,25 @@ pub fn order_documents(documents: &mut [DocumentGroup]) {
 /// The document-layer-disabled ordering: score by best fused (or reranked)
 /// passage (R12, ADR-0081).
 ///
-/// When `scored_passages` is `Some`, passage-score selection is restricted to
+/// When `scored_units` is `Some`, passage-score selection is restricted to
 /// scored passages so unscored sibling RRF scores never override a reranked
 /// logit.
 pub fn order_by_best_passage_scoped(
     documents: &mut [DocumentGroup],
-    scored_passages: Option<&HashSet<i64>>,
+    scored_units: Option<&HashSet<UnitRef>>,
 ) {
     for document in documents.iter_mut() {
-        document.score = best_passage_score(document, scored_passages);
+        document.score = best_passage_score(document, scored_units);
     }
     order_documents(documents);
 }
 
-/// One bitmask of the rankings that surfaced each passage (R25).
-fn ranking_bits(rankings: &[RankingEvidence]) -> BTreeMap<i64, u64> {
-    let mut bits: BTreeMap<i64, u64> = BTreeMap::new();
+/// One bitmask of the rankings that surfaced each unit (R25).
+fn ranking_bits(rankings: &[RankingEvidence]) -> BTreeMap<UnitRef, u64> {
+    let mut bits: BTreeMap<UnitRef, u64> = BTreeMap::new();
     for (index, ranking) in rankings.iter().take(64).enumerate() {
-        for passage in &ranking.passages {
-            *bits.entry(passage.0).or_insert(0) |= 1 << index;
+        for unit in &ranking.units {
+            *bits.entry(*unit).or_insert(0) |= 1 << index;
         }
     }
     bits
@@ -382,15 +382,15 @@ fn raw_signals(
     document: &DocumentGroup,
     input: &AggregateInput<'_>,
     mask: SignalMask,
-    ranking_bits: &BTreeMap<i64, u64>,
+    ranking_bits: &BTreeMap<UnitRef, u64>,
 ) -> RawSignals {
     let p_max = if mask.is_enabled(DocumentSignal::PMax) {
-        best_passage_score(document, input.scored_passages)
+        best_passage_score(document, input.scored_units)
     } else {
         0.0
     };
     let p_topk = if mask.is_enabled(DocumentSignal::PTopk) {
-        top_k_mean(document, input.config.topk_k, input.scored_passages)
+        top_k_mean(document, input.config.topk_k, input.scored_units)
     } else {
         0.0
     };
@@ -406,7 +406,7 @@ fn raw_signals(
             .find_map(|candidate| {
                 input
                     .evidence
-                    .get(&candidate.passage.0)
+                    .get(&candidate.unit)
                     .and_then(|evidence| evidence.filename_score)
             })
             .map(f64::from)
@@ -434,12 +434,12 @@ fn raw_signals(
 }
 
 /// Best fused (or reranked) passage score of the document.
-fn best_passage_score(document: &DocumentGroup, scored_passages: Option<&HashSet<i64>>) -> f64 {
-    if let Some(scored) = scored_passages {
+fn best_passage_score(document: &DocumentGroup, scored_units: Option<&HashSet<UnitRef>>) -> f64 {
+    if let Some(scored) = scored_units {
         let mut best = f64::NEG_INFINITY;
         let mut found = false;
         for candidate in &document.candidates {
-            if scored.contains(&candidate.passage.0) {
+            if scored.contains(&candidate.unit) {
                 best = best.max(candidate.score);
                 found = true;
             }
@@ -456,13 +456,13 @@ fn best_passage_score(document: &DocumentGroup, scored_passages: Option<&HashSet
 }
 
 /// Mean of the best `k` fused (or reranked) passage scores (§5.4).
-fn top_k_mean(document: &DocumentGroup, k: usize, scored_passages: Option<&HashSet<i64>>) -> f64 {
-    let mut scores: Vec<f64> = match scored_passages {
+fn top_k_mean(document: &DocumentGroup, k: usize, scored_units: Option<&HashSet<UnitRef>>) -> f64 {
+    let mut scores: Vec<f64> = match scored_units {
         Some(scored) => {
             let filtered: Vec<f64> = document
                 .candidates
                 .iter()
-                .filter(|candidate| scored.contains(&candidate.passage.0))
+                .filter(|candidate| scored.contains(&candidate.unit))
                 .map(|candidate| candidate.score)
                 .collect();
             if filtered.is_empty() {
@@ -499,7 +499,7 @@ fn coverage(document: &DocumentGroup, input: &AggregateInput<'_>) -> f64 {
     }
     let mut covered = vec![false; terms.len()];
     for candidate in &document.candidates {
-        let Some(evidence) = input.evidence.get(&candidate.passage.0) else {
+        let Some(evidence) = input.evidence.get(&candidate.unit) else {
             continue;
         };
         for (slot, matched) in covered.iter_mut().zip(covered_terms(evidence.text, terms)) {
@@ -532,13 +532,13 @@ fn covered_terms(text: &str, terms: &[String]) -> Vec<bool> {
 fn consensus(
     document: &DocumentGroup,
     rankings: &[RankingEvidence],
-    ranking_bits: &BTreeMap<i64, u64>,
+    ranking_bits: &BTreeMap<UnitRef, u64>,
 ) -> f64 {
     if rankings.is_empty() {
         return 0.0;
     }
     let bits = document.candidates.iter().fold(0_u64, |bits, candidate| {
-        bits | ranking_bits.get(&candidate.passage.0).copied().unwrap_or(0)
+        bits | ranking_bits.get(&candidate.unit).copied().unwrap_or(0)
     });
     let mut identities: Vec<(RetrieverKind, &str)> = Vec::new();
     for (index, ranking) in rankings.iter().take(64).enumerate() {
@@ -558,7 +558,7 @@ fn length_prior(document: &DocumentGroup, input: &AggregateInput<'_>) -> f64 {
     let tokens: usize = document
         .candidates
         .iter()
-        .filter_map(|candidate| input.evidence.get(&candidate.passage.0))
+        .filter_map(|candidate| input.evidence.get(&candidate.unit))
         .map(|evidence| length::tokens(evidence.text))
         .sum();
     length::length_prior(tokens, input.length)
@@ -610,11 +610,15 @@ fn title_signal(raw: &[RawSignals], mask: SignalMask, absolute: bool) -> Vec<f64
 mod tests {
     use super::*;
     use crate::document::Candidate;
-    use seeky_core::{ChannelId, DocId, Modality};
+    use seeky_core::{ChannelId, DocId, Modality, PassageId};
+
+    fn unit(passage: i64) -> UnitRef {
+        UnitRef::Passage(PassageId(passage))
+    }
 
     fn candidate(passage: i64, doc: &str, score: f64) -> Candidate {
         Candidate {
-            passage: PassageId(passage),
+            unit: unit(passage),
             doc_id: DocId::from(doc),
             score,
             ranks: Vec::new(),
@@ -647,7 +651,7 @@ mod tests {
     fn ranking(retriever: RetrieverKind, passages: &[i64]) -> RankingEvidence {
         RankingEvidence {
             tag: tag(retriever),
-            passages: passages.iter().map(|id| PassageId(*id)).collect(),
+            units: passages.iter().map(|id| unit(*id)).collect(),
         }
     }
 
@@ -663,16 +667,16 @@ mod tests {
         documents: Vec<DocumentGroup>,
         terms: Vec<String>,
         rankings: Vec<RankingEvidence>,
-        evidence: BTreeMap<i64, PassageEvidence<'a>>,
+        evidence: BTreeMap<UnitRef, PassageEvidence<'a>>,
     }
 
     fn fixture() -> Fixture<'static> {
         let mut evidence = BTreeMap::new();
-        evidence.insert(1, passage("alpha beta", Some(5.0)));
-        evidence.insert(2, passage("alpha", None));
-        evidence.insert(3, passage("alpha", None));
-        evidence.insert(4, passage("beta", None));
-        evidence.insert(5, passage("alpha beta", None));
+        evidence.insert(unit(1), passage("alpha beta", Some(5.0)));
+        evidence.insert(unit(2), passage("alpha", None));
+        evidence.insert(unit(3), passage("alpha", None));
+        evidence.insert(unit(4), passage("beta", None));
+        evidence.insert(unit(5), passage("alpha beta", None));
         Fixture {
             documents: vec![
                 group("a", vec![candidate(1, "a", 4.0), candidate(2, "a", 2.0)]),
@@ -700,7 +704,7 @@ mod tests {
                 content_terms: &fixture.terms,
                 rankings: &fixture.rankings,
                 evidence: &fixture.evidence,
-                scored_passages: None,
+                scored_units: None,
             },
         );
         documents
@@ -759,8 +763,8 @@ mod tests {
     fn all_equal_signals_normalize_to_one() {
         // SPEC-0010-R24: a uniform candidate set does not zero every score.
         let mut evidence = BTreeMap::new();
-        evidence.insert(1, self::passage("alpha", Some(3.0)));
-        evidence.insert(2, self::passage("alpha", Some(3.0)));
+        evidence.insert(unit(1), self::passage("alpha", Some(3.0)));
+        evidence.insert(unit(2), self::passage("alpha", Some(3.0)));
         let fixture = Fixture {
             documents: vec![
                 group("a", vec![candidate(1, "a", 2.0)]),
@@ -896,8 +900,8 @@ mod tests {
     fn consensus_counts_distinct_retrievers_and_normalizes_by_enabled_rankings() {
         // SPEC-0010-R25: distinct (kind, channel) over the enabled rankings.
         let mut evidence = BTreeMap::new();
-        evidence.insert(1, self::passage("alpha", None));
-        evidence.insert(2, self::passage("alpha", None));
+        evidence.insert(unit(1), self::passage("alpha", None));
+        evidence.insert(unit(2), self::passage("alpha", None));
         // A duplicated (kind, channel) ranking counts once in the numerator.
         let rankings = vec![
             ranking(RetrieverKind::Lexical, &[1]),
@@ -937,9 +941,9 @@ mod tests {
     fn coverage_matches_analyzed_terms_and_is_capped() {
         // SPEC-0010-R25: union over the capped passages, fraction of terms.
         let mut evidence = BTreeMap::new();
-        evidence.insert(1, self::passage("Alpha beta", None));
-        evidence.insert(2, self::passage("gamma", None));
-        evidence.insert(3, self::passage("nothing here", None));
+        evidence.insert(unit(1), self::passage("Alpha beta", None));
+        evidence.insert(unit(2), self::passage("gamma", None));
+        evidence.insert(unit(3), self::passage("nothing here", None));
         let fixture = Fixture {
             documents: vec![
                 group("a", vec![candidate(1, "a", 2.0), candidate(2, "a", 1.0)]),
@@ -971,9 +975,9 @@ mod tests {
     fn title_signal_is_zero_without_filename_hit() {
         // SPEC-0010-R25: no filename hit means no title evidence.
         let mut evidence = BTreeMap::new();
-        evidence.insert(1, self::passage("alpha", Some(2.0)));
-        evidence.insert(2, self::passage("alpha", None));
-        evidence.insert(3, self::passage("alpha", Some(4.0)));
+        evidence.insert(unit(1), self::passage("alpha", Some(2.0)));
+        evidence.insert(unit(2), self::passage("alpha", None));
+        evidence.insert(unit(3), self::passage("alpha", Some(4.0)));
         let fixture = Fixture {
             documents: vec![
                 group("a", vec![candidate(1, "a", 1.0)]),
@@ -1014,8 +1018,8 @@ mod tests {
         // ADR-0083 S4.5: absolute_title_signal keeps the normalized filename
         // score in [0, 1] directly instead of min-max inflating a lone weak hit.
         let mut single_evidence = BTreeMap::new();
-        single_evidence.insert(1, self::passage("alpha", Some(0.35)));
-        single_evidence.insert(2, self::passage("alpha", None));
+        single_evidence.insert(unit(1), self::passage("alpha", Some(0.35)));
+        single_evidence.insert(unit(2), self::passage("alpha", None));
         let single = Fixture {
             documents: vec![
                 group("a", vec![candidate(1, "a", 1.0)]),
@@ -1055,10 +1059,10 @@ mod tests {
 
         // Multiple hits keep their own clamped scores rather than remapping to {0, 1}.
         let mut multi_evidence = BTreeMap::new();
-        multi_evidence.insert(1, self::passage("alpha", Some(0.25)));
-        multi_evidence.insert(2, self::passage("alpha", Some(0.80)));
-        multi_evidence.insert(3, self::passage("alpha", Some(1.40)));
-        multi_evidence.insert(4, self::passage("alpha", None));
+        multi_evidence.insert(unit(1), self::passage("alpha", Some(0.25)));
+        multi_evidence.insert(unit(2), self::passage("alpha", Some(0.80)));
+        multi_evidence.insert(unit(3), self::passage("alpha", Some(1.40)));
+        multi_evidence.insert(unit(4), self::passage("alpha", None));
         let multi = Fixture {
             documents: vec![
                 group("a", vec![candidate(1, "a", 1.0)]),
@@ -1142,9 +1146,9 @@ mod tests {
         let mut evidence = BTreeMap::new();
         let thousand = "word ".repeat(1_000);
         let two_thousand = "word ".repeat(2_000);
-        evidence.insert(1, self::passage(&thousand, None));
-        evidence.insert(2, self::passage(&two_thousand, None));
-        evidence.insert(3, self::passage("", None));
+        evidence.insert(unit(1), self::passage(&thousand, None));
+        evidence.insert(unit(2), self::passage(&two_thousand, None));
+        evidence.insert(unit(3), self::passage("", None));
         let fixture = Fixture {
             documents: vec![
                 group("a", vec![candidate(1, "a", 1.0)]),

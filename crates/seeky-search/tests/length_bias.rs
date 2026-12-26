@@ -100,7 +100,7 @@ impl Corpus {
         self.passages
             .iter()
             .map(|passage| ChunkContext {
-                chunk_id: passage.chunk,
+                unit: UnitRef::Passage(PassageId(passage.chunk)),
                 doc_id: passage.doc.into(),
                 title: passage.title.into(),
                 path: format!("C:/corpus/{}.txt", passage.doc),
@@ -340,7 +340,7 @@ impl Hydration for FakeHydration<'_> {
             .corpus
             .contexts()
             .into_iter()
-            .filter(|context| ids.iter().any(|id| id.0 == context.chunk_id))
+            .filter(|context| ids.iter().any(|id| id.0 == context.unit.id()))
             .collect())
     }
 

@@ -21,8 +21,9 @@
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
 - **Wave 2** has begun on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1
   (D25). Its records are accepted after three readings (D26). S2.6, S2.9, the dates of S2.10,
-  S2.15, and S2.17 are done. S2.2 and S2.18 are written and tested apart, and come next, each in its own commit; then
-  S2.8 with `in:`.
+  S2.15, S2.17, and S2.18 are done. S2.2 is written and tested apart, and comes next. Then these at the same time,
+  each in its own worktree (D25): S2.3 with S2.4, S2.7, S2.8, S2.16 with S2.20, S2.19, and the screens S2.5 and S2.13;
+  after them `in:`, S2.11, S2.12, and S2.14.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -292,7 +293,7 @@ are equal.
 - [x] S2.17 The versions of a format follow from one list of its changes, and a change can be
   for files without text only: so an update reads again only what was refused, and no later
   change is lost (SPEC-0008-R38)
-- [ ] S2.18 Before S2.3, and without a change of behavior: the pipeline names what it ranks as
+- [x] S2.18 Before S2.3, and without a change of behavior: the pipeline names what it ranks as
   a unit (`UnitRef`), not as a passage
 - [ ] S2.19 A file that is renamed or moved keeps the record of its reading: why it has no text,
   and that its pages wait for recognition (B26)
@@ -1130,3 +1131,5 @@ for new indexing; a tie keeps what exists.
   letters, one of the 642 others had lost more than half of its text, and no file gets less. Next: S2.6.
 - 2026-12-26 — llm:claude-opus-5-6 — S2.6: every PDF without text has its reason (evidence, section 5). Eleven were refused by
   mistake and are read now; five more fail for the size of their page, and get a step of their own (D27, S2.20). Next: S2.18.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.18: the pipeline ranks units (`UnitRef`), and nothing moves: 1,679 searches of the real
+  copy without the reranker and 560 with it give the same list in every stage and field. Next: S2.2.

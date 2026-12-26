@@ -138,8 +138,8 @@ impl FakeStore {
         Some(
             self.chunks
                 .iter()
-                .filter(|chunk| files.contains(FileId(chunk.chunk_id)))
-                .map(|chunk| chunk.chunk_id)
+                .filter(|chunk| files.contains(FileId(chunk.unit.id())))
+                .map(|chunk| chunk.unit.id())
                 .collect(),
         )
     }
@@ -291,7 +291,7 @@ impl Hydration for FakeStore {
             .filter_map(|id| {
                 self.chunks
                     .iter()
-                    .find(|chunk| chunk.chunk_id == id.0)
+                    .find(|chunk| chunk.unit.id() == id.0)
                     .cloned()
             })
             .collect())
@@ -327,7 +327,7 @@ impl DedupeHydration for FakeStore {
 
 fn context(chunk_id: i64, doc: &str, start: i64, end: i64, ext: &str) -> ChunkContext {
     ChunkContext {
-        chunk_id,
+        unit: UnitRef::Passage(PassageId(chunk_id)),
         doc_id: doc.into(),
         title: doc.into(),
         path: format!("C:/corpus/{doc}.{ext}"),
@@ -371,7 +371,7 @@ fn run(
                 .chunks
                 .iter()
                 .filter(|chunk| filter.is_none_or(|filter| context_matches(filter, chunk)))
-                .map(|chunk| FileId(chunk.chunk_id))
+                .map(|chunk| FileId(chunk.unit.id()))
                 .collect(),
         ))
     } else {
@@ -464,7 +464,7 @@ fn run_ranking_filtered(
             .chunks
             .iter()
             .filter(|chunk| context_matches(filter, chunk))
-            .map(|chunk| FileId(chunk.chunk_id))
+            .map(|chunk| FileId(chunk.unit.id()))
             .collect(),
     );
     let first_stage = FirstStage {
@@ -1089,7 +1089,7 @@ fn stages_never_invent_units() {
     )
     .expect("ranking");
     let corpus: std::collections::BTreeSet<i64> =
-        store.chunks.iter().map(|chunk| chunk.chunk_id).collect();
+        store.chunks.iter().map(|chunk| chunk.unit.id()).collect();
     for hit in &outcome.hits {
         assert!(
             corpus.contains(&hit.chunk_id),
@@ -1105,9 +1105,9 @@ fn stages_never_invent_units() {
     for document in &outcome.documents {
         for candidate in &document.candidates {
             assert!(
-                produced.contains(&candidate.passage.0),
+                produced.contains(&candidate.unit.id()),
                 "document layer invented passage {}",
-                candidate.passage.0
+                candidate.unit.id()
             );
         }
     }
@@ -1252,7 +1252,7 @@ fn ties_are_broken_by_stable_ids() {
             .expect("doc b group")
             .candidates
             .iter()
-            .map(|candidate| candidate.passage.0)
+            .map(|candidate| candidate.unit.id())
             .collect();
         assert_eq!(
             b_passages,
@@ -1425,7 +1425,7 @@ fn no_duplicate_documents_or_passages() {
         let mut passages = std::collections::BTreeSet::new();
         for candidate in &document.candidates {
             assert!(
-                passages.insert(candidate.passage.0),
+                passages.insert(candidate.unit.id()),
                 "duplicate passage in one document"
             );
         }
@@ -2763,7 +2763,7 @@ fn heuristic_snippets_work_without_any_model() {
         let chunk = store
             .chunks
             .iter()
-            .find(|chunk| chunk.chunk_id == hit.chunk_id)
+            .find(|chunk| chunk.unit.id() == hit.chunk_id)
             .expect("chunk");
         assert!(chunk.text.contains(hit.snippet.as_str()), "not a slice");
         assert!(!hit.snippet.contains('…'));

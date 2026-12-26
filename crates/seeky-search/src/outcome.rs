@@ -8,7 +8,7 @@ use seeky_core::{
     CancelToken, ChunkContext, DedupeReport, DegradeReason, DepthReport, DocId, DocumentSignals,
     FilterReport, Locator, PassageId, PassageSpan, QueryAnalysis, RankedHit,
     RankingCandidateDepths, RankingDiagnostics, RankingEvent, RerankOutcome, RetrieverRank,
-    SearchHit, SnippetConfig, SnippetError, SnippetScorer, StageTiming,
+    SearchHit, SnippetConfig, SnippetError, SnippetScorer, StageTiming, UnitRef,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -25,14 +25,14 @@ pub struct SearchResult {
     pub stages: Vec<StageTiming>,
 }
 
-/// Which retrievers surfaced a returned passage, for the `matched` tags.
+/// Which retrievers surfaced a returned unit, for the `matched` tags.
 pub struct HitSources<'a> {
-    /// Lexical passages.
-    pub lexical: &'a [PassageId],
-    /// Dense passages.
-    pub dense: &'a [PassageId],
-    /// Filename passages.
-    pub filename: &'a [PassageId],
+    /// Lexical units.
+    pub lexical: &'a [UnitRef],
+    /// Dense units.
+    pub dense: &'a [UnitRef],
+    /// Filename units.
+    pub filename: &'a [UnitRef],
 }
 
 /// The internal view of one ranking pass (SPEC-0010 §4.3).
@@ -161,10 +161,10 @@ pub struct SnippetPass<'a> {
     pub headroom_ms: Option<u64>,
     /// Snippets an earlier emission of this pass already extracted (S3.4).
     ///
-    /// Keyed by passage ID. A hit whose passage and text match an entry keeps
+    /// Keyed by unit. A hit whose unit and text match an entry keeps
     /// that snippet instead of being extracted again; the report describes the
     /// extraction this call performed, so a fully reused list reports none.
-    pub reuse: Option<&'a HashMap<i64, ReusedSnippet>>,
+    pub reuse: Option<&'a HashMap<UnitRef, ReusedSnippet>>,
 }
 
 /// Hits plus what the snippet pass did (WP-4.10).
@@ -172,6 +172,9 @@ pub struct SnippetPass<'a> {
 pub struct BuiltHits {
     /// v1 hits in their frozen order; `snippet` is the bare slice (R5, R31).
     pub hits: Vec<SearchHit>,
+    /// The unit of each hit, aligned 1:1. A hit carries only its number, which
+    /// does not say what kind of unit it is.
+    pub units: Vec<UnitRef>,
     /// The structured snippet of each hit, aligned 1:1; `None` without a
     /// snippet. SPEC-0002 v2 projects these without duplicating the text.
     pub snippets: Vec<Option<seeky_core::Snippet>>,
@@ -239,9 +242,9 @@ pub fn build_hits(
     sources: &HitSources<'_>,
     snippets: &SnippetPass<'_>,
 ) -> Result<BuiltHits, RankingError> {
-    let lexical: HashSet<i64> = sources.lexical.iter().map(|id| id.0).collect();
-    let dense: HashSet<i64> = sources.dense.iter().map(|id| id.0).collect();
-    let filename: HashSet<i64> = sources.filename.iter().map(|id| id.0).collect();
+    let lexical: HashSet<UnitRef> = sources.lexical.iter().copied().collect();
+    let dense: HashSet<UnitRef> = sources.dense.iter().copied().collect();
+    let filename: HashSet<UnitRef> = sources.filename.iter().copied().collect();
     let _span = tracing::info_span!("search.snippets", results = top.len()).entered();
 
     // Snippets first, in result order, so the later sort cannot mis-associate
@@ -266,7 +269,7 @@ pub fn build_hits(
             }
             let earlier = snippets
                 .reuse
-                .and_then(|map| map.get(&context.chunk_id))
+                .and_then(|map| map.get(&context.unit))
                 .filter(|earlier| earlier.text == context.text);
             if earlier.is_none() {
                 fresh.push(rank);
@@ -323,15 +326,16 @@ pub fn build_hits(
     let scale = ScoreScale::over(top.iter().map(|(_, score)| *score));
     let mut hits: Vec<SearchHit> = Vec::with_capacity(top.len());
     let mut snippets = Vec::with_capacity(top.len());
+    let mut units = Vec::with_capacity(top.len());
     for (index, (context, score)) in top.into_iter().enumerate() {
         let mut matched = Vec::new();
-        if lexical.contains(&context.chunk_id) {
+        if lexical.contains(&context.unit) {
             matched.push("bm25".to_string());
         }
-        if dense.contains(&context.chunk_id) {
+        if dense.contains(&context.unit) {
             matched.push("semantic".to_string());
         }
-        if filename.contains(&context.chunk_id) {
+        if filename.contains(&context.unit) {
             matched.push("filename".to_string());
         }
         let score = (scale.apply(score) * 1000.0).round() / 1000.0;
@@ -339,7 +343,7 @@ pub fn build_hits(
             return Err(RankingError::NonFiniteScore { retriever: "fuse" });
         }
         hits.push(SearchHit {
-            chunk_id: context.chunk_id,
+            chunk_id: context.unit.id(),
             doc_id: context.doc_id.clone(),
             title: context.title.clone(),
             path: context.path.clone(),
@@ -354,21 +358,29 @@ pub fn build_hits(
             matched,
         });
         snippets.push(details.get(index).cloned().flatten());
+        units.push(context.unit);
     }
-    // Keep the structured snippets aligned with the hits the sort reorders
-    // (SPEC-0002-R39): the pair moves together, so `hit_index` is exact.
-    let mut ordered: Vec<(SearchHit, Option<seeky_core::Snippet>)> =
-        hits.drain(..).zip(snippets.drain(..)).collect();
+    // Keep the structured snippets and the units aligned with the hits the
+    // sort reorders (SPEC-0002-R39): they move together, so `hit_index` is
+    // exact.
+    let mut ordered: Vec<(SearchHit, Option<seeky_core::Snippet>, UnitRef)> = hits
+        .drain(..)
+        .zip(snippets.drain(..))
+        .zip(units.drain(..))
+        .map(|((hit, snippet), unit)| (hit, snippet, unit))
+        .collect();
     ordered.sort_by(|left, right| rank_hits(&left.0, &right.0));
-    for (hit, snippet) in ordered {
+    for (hit, snippet, unit) in ordered {
         if !hit.score.is_finite() {
             return Err(RankingError::NonFiniteScore { retriever: "fuse" });
         }
         hits.push(hit);
         snippets.push(snippet);
+        units.push(unit);
     }
     Ok(BuiltHits {
         hits,
+        units,
         snippets,
         report,
         degraded,
@@ -401,15 +413,17 @@ fn passage_locator(context: &ChunkContext) -> Locator {
 #[must_use]
 pub fn ranked_hits(
     hits: &[SearchHit],
-    ranks: &std::collections::HashMap<i64, Vec<RetrieverRank>>,
+    units: &[UnitRef],
+    ranks: &std::collections::HashMap<UnitRef, Vec<RetrieverRank>>,
 ) -> Vec<RankedHit> {
     let mut ranked: Vec<RankedHit> = hits
         .iter()
-        .map(|hit| RankedHit {
+        .zip(units)
+        .map(|(hit, unit)| RankedHit {
             doc_id: hit.doc_id.clone(),
             passage_id: PassageId(hit.chunk_id),
             score: hit.score as f32,
-            ranks: ranks.get(&hit.chunk_id).cloned().unwrap_or_default(),
+            ranks: ranks.get(unit).cloned().unwrap_or_default(),
         })
         .collect();
     ranked.sort_by(|left, right| {
@@ -475,7 +489,7 @@ mod tests {
 
     fn context(chunk_id: i64, doc: &str, start: i64) -> ChunkContext {
         ChunkContext {
-            chunk_id,
+            unit: UnitRef::Passage(PassageId(chunk_id)),
             doc_id: doc.to_string(),
             title: doc.to_string(),
             path: format!("C:/corpus/{doc}.txt"),
@@ -619,7 +633,7 @@ mod tests {
             vec![(context(1, "a", 0), 1.0)],
             "chunk",
             &HitSources {
-                lexical: &[PassageId(1)],
+                lexical: &[UnitRef::Passage(PassageId(1))],
                 dense: &[],
                 filename: &[],
             },
@@ -723,7 +737,7 @@ mod tests {
             &pass.pass(),
         )
         .expect("hits");
-        let ranked = ranked_hits(&built.hits, &std::collections::HashMap::new());
+        let ranked = ranked_hits(&built.hits, &built.units, &std::collections::HashMap::new());
         let order: Vec<(&str, i64)> = ranked
             .iter()
             .map(|hit| (hit.doc_id.as_str(), hit.passage_id.0))
@@ -769,7 +783,7 @@ mod tests {
         };
         let mut reuse = HashMap::new();
         reuse.insert(
-            1,
+            UnitRef::Passage(PassageId(1)),
             ReusedSnippet {
                 text: top[0].0.text.clone(),
                 snippet_text: "reused-1".to_string(),
@@ -777,7 +791,7 @@ mod tests {
             },
         );
         reuse.insert(
-            3,
+            UnitRef::Passage(PassageId(3)),
             ReusedSnippet {
                 text: top[2].0.text.clone(),
                 snippet_text: "reused-3".to_string(),

@@ -1,13 +1,13 @@
 //! Grouping of fused passage candidates by document (SPEC-0010 §5.4, R23).
 
-use seeky_core::{DocId, DocumentConfig, DocumentSignals, PassageId, RetrieverRank};
+use seeky_core::{DocId, DocumentConfig, DocumentSignals, RetrieverRank, UnitRef};
 use std::collections::HashMap;
 
-/// One passage candidate of the document layer.
+/// One candidate of the document layer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
-    /// Passage identifier.
-    pub passage: PassageId,
+    /// Retrieval unit.
+    pub unit: UnitRef,
     /// Owning document.
     pub doc_id: DocId,
     /// Fused passage score; the document layer's input evidence.
@@ -47,17 +47,17 @@ impl Grouping {
     /// Drop candidates that a later stage removed, and documents left empty.
     ///
     /// Used by passage dedupe, which runs over the capped candidate set (R31).
-    pub fn retain(&mut self, kept: &std::collections::HashSet<i64>) {
+    pub fn retain(&mut self, kept: &std::collections::HashSet<UnitRef>) {
         for document in &mut self.documents {
             document
                 .candidates
-                .retain(|candidate| kept.contains(&candidate.passage.0));
+                .retain(|candidate| kept.contains(&candidate.unit));
         }
         self.documents
             .retain(|document| !document.candidates.is_empty());
     }
 
-    /// Every candidate passage of the grouped set, in document order.
+    /// Every candidate of the grouped set, in document order.
     #[must_use]
     pub fn candidates(&self) -> Vec<Candidate> {
         self.documents
@@ -70,7 +70,7 @@ impl Grouping {
 /// Group fused candidates by document and apply the configured passage cap.
 ///
 /// R23: within a document the candidates are ordered by fused score descending
-/// with the R8 tie-break (passage ID ascending), and only the best
+/// with the R8 tie-break (unit ascending: the passage ID), and only the best
 /// `document.passages_per_document` survive for later stages; the dropped count
 /// is recorded per document and for the whole set. The grouping therefore
 /// sorts each document's candidates itself instead of trusting the caller's
@@ -102,12 +102,12 @@ pub fn group(candidates: Vec<Candidate>, config: &DocumentConfig) -> Grouping {
         documents[position].candidates.push(candidate);
     }
     for document in &mut documents {
-        // R23: fused score descending, then the R8 passage-ID tie-break.
+        // R23: fused score descending, then the R8 unit tie-break.
         document.candidates.sort_by(|left, right| {
             right
                 .score
                 .total_cmp(&left.score)
-                .then_with(|| left.passage.cmp(&right.passage))
+                .then_with(|| left.unit.cmp(&right.unit))
         });
         if config.enabled && document.candidates.len() > config.passages_per_document {
             let dropped = document.candidates.len() - config.passages_per_document;
@@ -126,10 +126,11 @@ pub fn group(candidates: Vec<Candidate>, config: &DocumentConfig) -> Grouping {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seeky_core::PassageId;
 
     fn candidate(passage: i64, doc: &str, score: f64) -> Candidate {
         Candidate {
-            passage: PassageId(passage),
+            unit: UnitRef::Passage(PassageId(passage)),
             doc_id: doc.to_string(),
             score,
             ranks: Vec::new(),
@@ -160,7 +161,7 @@ mod tests {
             grouping.documents[0]
                 .candidates
                 .iter()
-                .map(|candidate| candidate.passage.0)
+                .map(|candidate| candidate.unit.id())
                 .collect::<Vec<_>>(),
             vec![1, 2]
         );
@@ -250,13 +251,65 @@ mod tests {
             grouping.documents[0]
                 .candidates
                 .iter()
-                .map(|candidate| candidate.passage.0)
+                .map(|candidate| candidate.unit.id())
                 .collect::<Vec<_>>(),
             vec![4, 2],
             "score descending, then passage ID ascending"
         );
         assert_eq!(grouping.documents[0].dropped, 2);
         assert_eq!(grouping.dropped_by_cap, 2);
+    }
+
+    #[test]
+    fn candidates_sorted_by_unit_come_in_passage_number_order() {
+        // SPEC-0010-R8: with every score equal, only the tie-break orders the
+        // candidates. It is the document ID, then the passage number.
+        let config = DocumentConfig {
+            enabled: false,
+            ..DocumentConfig::default()
+        };
+        let mut seed = 11_u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            seed >> 33
+        };
+        for _ in 0..64 {
+            // Distinct passage numbers in a random order, spread over three
+            // documents. Both signs and both ends of the range occur.
+            let mut numbers = vec![i64::MIN, -1, 0, i64::MAX];
+            numbers.extend((0..12).map(|_| i64::try_from(next()).unwrap_or(0)));
+            numbers.sort_unstable();
+            numbers.dedup();
+            let mut input: Vec<(u64, i64, &str)> = numbers
+                .iter()
+                .map(|number| {
+                    let doc = ["a", "b", "c"][(next() % 3) as usize];
+                    (next(), *number, doc)
+                })
+                .collect();
+            input.sort_unstable();
+
+            let mut grouping = group(
+                input
+                    .iter()
+                    .map(|(_, number, doc)| candidate(*number, doc, 0.5))
+                    .collect(),
+                &config,
+            );
+            super::super::aggregate::order_documents(&mut grouping.documents);
+
+            let got: Vec<(String, i64)> = grouping
+                .candidates()
+                .iter()
+                .map(|candidate| (candidate.doc_id.clone(), candidate.unit.id()))
+                .collect();
+            let mut expected: Vec<(String, i64)> = input
+                .iter()
+                .map(|(_, number, doc)| ((*doc).to_string(), *number))
+                .collect();
+            expected.sort();
+            assert_eq!(got, expected);
+        }
     }
 
     #[test]

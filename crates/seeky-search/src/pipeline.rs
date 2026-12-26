@@ -27,7 +27,7 @@ use crate::retrieve::{self, FirstStage, RetrievalRequest};
 use seeky_core::{
     BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DedupeHydration, DedupeReport,
     DepthReport, DocId, DocumentMetadata, Emission, FilterApplication, FilterMode, FilterReport,
-    FilterSupport, Hydration, MaxStage, PassageId, QueryAnalysis, QueryEmbeddingTiming,
+    FilterSupport, Hydration, MaxStage, Modality, PassageId, QueryAnalysis, QueryEmbeddingTiming,
     RankingCandidateDepths, RankingConfig, RankingEvent, RankingStage, ResolvedFilter,
     RetrieverKind, RetrieverRank, SearchHit, SearchStage, StageEvent, StageSwitch, UnitFilter,
     UnitRef, document_matches,
@@ -353,7 +353,7 @@ fn run_layered(
     // The contexts it hydrates and decompresses are carried into the Hybrid
     // stage, which then hydrates only the passage ids this map does not hold —
     // the dense candidates — instead of the whole fused pool again (S3.2).
-    let mut hydrated: HashMap<i64, ChunkContext> = HashMap::new();
+    let mut hydrated: HashMap<UnitRef, ChunkContext> = HashMap::new();
     let mut semantic_used = false;
     let mut query_embedding: Option<QueryEmbeddingTiming> = None;
     if let Some(options) = progress.as_mut() {
@@ -456,18 +456,12 @@ fn run_layered(
             &ranking.length,
         )?;
         let dense_ns = retrieve::elapsed_ns(started);
-        retrieval.dense = dense
-            .iter()
-            .filter_map(|hit| match hit.unit {
-                UnitRef::Passage(id) => Some(id),
-                UnitRef::Visual(_) => None,
-            })
-            .collect();
+        retrieval.dense = dense.iter().map(|hit| hit.unit).collect();
         retrieval.rankings[2] = retrieve::FusionRanking {
             tag: seeky_core::RankingTag {
                 retriever: RetrieverKind::Dense,
                 channel: seeky_core::ChannelId::text(),
-                modality: seeky_core::Modality::Text,
+                modality: Modality::Text,
             },
             units: dense.iter().map(|hit| hit.unit).collect(),
             scores: dense.iter().map(|hit| hit.score).collect(),
@@ -513,24 +507,11 @@ fn run_layered(
     // Fuse, then hydrate and post-filter the fused pool (§5.1: Hybrid).
     retrieve::poll(cancel)?;
     let started = Instant::now();
-    let fused = {
+    let mut fused = {
         let _span = tracing::info_span!("search.fuse").entered();
         fuse::fuse(&retrieval.rankings, &ranking.fusion, analysis.class)
     };
     let fused_ns = retrieve::elapsed_ns(started);
-    let mut ranks_by_passage: HashMap<i64, Vec<RetrieverRank>> = HashMap::new();
-    for unit in &fused {
-        if let UnitRef::Passage(id) = unit.unit {
-            ranks_by_passage.insert(id.0, unit.ranks.clone());
-        }
-    }
-    let fused_passages: Vec<(PassageId, f64)> = fused
-        .iter()
-        .filter_map(|unit| match unit.unit {
-            UnitRef::Passage(id) => Some((id, unit.score)),
-            UnitRef::Visual(_) => None,
-        })
-        .collect();
     let candidates_in = retrieval.lexical.len() + retrieval.dense.len() + retrieval.filename.len();
     record_event(
         &mut events,
@@ -550,7 +531,20 @@ fn run_layered(
             fused.len(),
         );
     }
-    let pool_len = fused_passages.len();
+    // The text path ends here for a visual unit: it belongs to an image space,
+    // and there is no text to hydrate, show, or rerank for it (ADR-0023). It
+    // has kept its place in the ranks of its list, and the Fuse counts above
+    // include it. Nothing after this line has to ask what a unit is.
+    fused.retain(|fused| fused.unit.modality() == Modality::Text);
+    let ranks_by_unit: HashMap<UnitRef, Vec<RetrieverRank>> = fused
+        .iter()
+        .map(|fused| (fused.unit, fused.ranks.clone()))
+        .collect();
+    let fused_units: Vec<(UnitRef, f64)> = fused
+        .iter()
+        .map(|fused| (fused.unit, fused.score))
+        .collect();
+    let pool_len = fused_units.len();
     let inline_filter = inline_filter(&analysis, environment);
     let inline_active = inline_filter.is_some();
     let post_filtering = (params.filter.is_some() && pushdown.is_none()) || inline_active;
@@ -561,7 +555,7 @@ fn run_layered(
     let mut survivors: Vec<(ChunkContext, f64)> = Vec::new();
     let mut examined = pool_len;
     let mut matched = pool_len;
-    if !fused_passages.is_empty() {
+    if !fused_units.is_empty() {
         // Post filtering must see the complete pool; the phrase survival rule
         // needs it too (R14); and when the document layer is enabled, one
         // multi-chunk document can occupy several top fused passages, so the
@@ -577,10 +571,10 @@ fn run_layered(
             pool_len.min(limit)
         };
         retrieve::poll(cancel)?;
-        let missing: Vec<PassageId> = fused_passages[..fetch]
+        let missing: Vec<PassageId> = fused_units[..fetch]
             .iter()
-            .map(|(id, _)| *id)
-            .filter(|id| !hydrated.contains_key(&id.0))
+            .filter(|(unit, _)| !hydrated.contains_key(unit))
+            .filter_map(|(unit, _)| unit.passage())
             .collect();
         let hydration_started = Instant::now();
         let mut hydrated_now = 0;
@@ -590,11 +584,7 @@ fn run_layered(
                 .hydrate(&missing)
                 .map_err(RankingError::Store)?;
             hydrated_now = contexts.len();
-            hydrated.extend(
-                contexts
-                    .into_iter()
-                    .map(|context| (context.chunk_id, context)),
-            );
+            hydrated.extend(contexts.into_iter().map(|context| (context.unit, context)));
         }
         if progressive && !missing.is_empty() {
             stage_log.record(
@@ -606,8 +596,8 @@ fn run_layered(
             );
         }
         let mut candidates: Vec<(ChunkContext, f64)> = Vec::new();
-        for (id, score) in &fused_passages[..fetch] {
-            if let Some(context) = hydrated.get(&id.0) {
+        for (unit, score) in &fused_units[..fetch] {
+            if let Some(context) = hydrated.get(unit) {
                 candidates.push((context.clone(), *score));
             }
         }
@@ -678,7 +668,7 @@ fn run_layered(
             retrieve::poll(cancel)?;
             let ids: Vec<PassageId> = survivors
                 .iter()
-                .map(|(context, _)| PassageId(context.chunk_id))
+                .filter_map(|(context, _)| context.unit.passage())
                 .collect();
             hydration
                 .passage_digests(&ids)
@@ -692,15 +682,17 @@ fn run_layered(
     let candidates: Vec<Candidate> = survivors
         .iter()
         .map(|(context, score)| Candidate {
-            passage: PassageId(context.chunk_id),
+            unit: context.unit,
             doc_id: context.doc_id.clone(),
             score: *score,
-            ranks: ranks_by_passage
-                .get(&context.chunk_id)
+            ranks: ranks_by_unit
+                .get(&context.unit)
                 .cloned()
                 .unwrap_or_default(),
-            content_hash: passage_digests
-                .get(&PassageId(context.chunk_id))
+            content_hash: context
+                .unit
+                .passage()
+                .and_then(|passage| passage_digests.get(&passage))
                 .copied()
                 .flatten(),
         })
@@ -725,13 +717,13 @@ fn run_layered(
     let grouped_candidates = grouping.candidates();
     let vectors = hydrate_passage_vectors(params.dedupe_hydration, &grouped_candidates, ranking)?;
     let dedupe = dedupe_passages(&grouped_candidates, &ranking.dedupe, vectors.as_ref());
-    let kept_passages: HashSet<i64> = dedupe
+    let kept_units: HashSet<UnitRef> = dedupe
         .candidates
         .iter()
-        .map(|candidate| candidate.passage.0)
+        .map(|candidate| candidate.unit)
         .collect();
-    grouping.retain(&kept_passages);
-    survivors.retain(|(context, _)| kept_passages.contains(&context.chunk_id));
+    grouping.retain(&kept_units);
+    survivors.retain(|(context, _)| kept_units.contains(&context.unit));
 
     // R32: boilerplate runs after the collapse and before aggregation, so a
     // down-weighted passage cannot dominate `p_topk` and is never removed.
@@ -757,14 +749,14 @@ fn run_layered(
             down_weighted +=
                 down_weight_boilerplate(&mut document.candidates, &ranking.dedupe, &frequencies);
         }
-        let scores: HashMap<i64, f64> = grouping
+        let scores: HashMap<UnitRef, f64> = grouping
             .documents
             .iter()
             .flat_map(|document| document.candidates.iter())
-            .map(|candidate| (candidate.passage.0, candidate.score))
+            .map(|candidate| (candidate.unit, candidate.score))
             .collect();
         for (context, score) in &mut survivors {
-            if let Some(updated) = scores.get(&context.chunk_id) {
+            if let Some(updated) = scores.get(&context.unit) {
                 *score = *updated;
             }
         }
@@ -855,18 +847,18 @@ fn run_layered(
     // R14: a quoted-phrase match is a constraint the ranking keeps. The dedupe
     // collapse and the diversity stage both read these sets, so they are built
     // once from the post-filter survivors.
-    let protected_passages: HashSet<i64> = if phrases.is_empty() {
+    let protected_units: HashSet<UnitRef> = if phrases.is_empty() {
         HashSet::new()
     } else {
         survivors
             .iter()
             .filter(|(context, _)| query::phrase_matches(&context.text, &phrases))
-            .map(|(context, _)| context.chunk_id)
+            .map(|(context, _)| context.unit)
             .collect()
     };
     let protected_documents: HashSet<DocId> = survivors
         .iter()
-        .filter(|(context, _)| protected_passages.contains(&context.chunk_id))
+        .filter(|(context, _)| protected_units.contains(&context.unit))
         .map(|(context, _)| context.doc_id.clone())
         .collect();
 
@@ -934,7 +926,7 @@ fn run_layered(
             collapse_to_document_hits(
                 &survivors,
                 &grouping.documents,
-                &protected_passages,
+                &protected_units,
                 None,
                 ranking.document.order_non_reranked_by_document_score,
                 &phrases,
@@ -1047,9 +1039,9 @@ fn run_layered(
     let started = Instant::now();
     let diversity_in = grouping.documents.len();
     let diverse = if refine_allowed {
-        let diversity_texts: BTreeMap<i64, &str> = survivors
+        let diversity_texts: BTreeMap<UnitRef, &str> = survivors
             .iter()
-            .map(|(context, _)| (context.chunk_id, context.text.as_str()))
+            .map(|(context, _)| (context.unit, context.text.as_str()))
             .collect();
         diversity::diversify(
             &diversity::DiversityInput {
@@ -1060,7 +1052,7 @@ fn run_layered(
                 texts: &diversity_texts,
                 aspects: &diversity_aspects,
                 protected_documents: &protected_documents,
-                protected_passages: &protected_passages,
+                protected_units: &protected_units,
             },
             &ranking.diversity,
         )
@@ -1098,14 +1090,14 @@ fn run_layered(
     let selected = survivors.len().min(limit);
     // The snippets the Refined update extracted, for the Reranked update that
     // follows it in this pass (S3.4).
-    let mut snippet_reuse: Option<HashMap<i64, outcome::ReusedSnippet>> = None;
+    let mut snippet_reuse: Option<HashMap<UnitRef, outcome::ReusedSnippet>> = None;
     if let Some(options) = progress.as_mut() {
         let options = &mut **options;
         let refined_top = if ranking.document.enabled {
             collapse_to_document_hits(
                 &survivors,
                 &diverse,
-                &protected_passages,
+                &protected_units,
                 None,
                 ranking.document.order_non_reranked_by_document_score,
                 &phrases,
@@ -1125,9 +1117,9 @@ fn run_layered(
         let selected_refined = refined_top.len();
         // S3.4: the text of each Refined hit, so the Reranked emission can tell
         // an unchanged hit from a changed one and reuse its snippet.
-        let refined_texts: HashMap<i64, String> = refined_top
+        let refined_texts: HashMap<UnitRef, String> = refined_top
             .iter()
-            .map(|(context, _)| (context.chunk_id, context.text.clone()))
+            .map(|(context, _)| (context.unit, context.text.clone()))
             .collect();
         let started_snippets = Instant::now();
         let refined = build_hit_list(
@@ -1220,7 +1212,7 @@ fn run_layered(
                     diversity_vectors: diversity_vectors.clone(),
                     diversity_aspects: diversity_aspects.clone(),
                     protected_documents: protected_documents.clone(),
-                    protected_passages: protected_passages.clone(),
+                    protected_units: protected_units.clone(),
                     document: document.clone(),
                     filter_report: filter_report.clone(),
                     events: events.clone(),
@@ -1228,7 +1220,7 @@ fn run_layered(
                     phrases: phrases.clone(),
                     fused_ns,
                     candidates_in,
-                    ranks_by_passage: ranks_by_passage.clone(),
+                    ranks_by_unit: ranks_by_unit.clone(),
                     dedupe: report,
                     duplicates: duplicates.clone(),
                     limit,
@@ -1307,7 +1299,7 @@ fn run_layered(
         diversity_vectors,
         diversity_aspects,
         protected_documents,
-        protected_passages,
+        protected_units,
         document,
         filter_report,
         events,
@@ -1315,7 +1307,7 @@ fn run_layered(
         phrases,
         fused_ns,
         candidates_in,
-        ranks_by_passage,
+        ranks_by_unit,
         dedupe: report,
         duplicates,
         limit,
@@ -1352,7 +1344,7 @@ pub struct RefinedState {
     diversity_vectors: Option<HashMap<PassageId, Vec<f32>>>,
     diversity_aspects: Vec<String>,
     protected_documents: HashSet<DocId>,
-    protected_passages: HashSet<i64>,
+    protected_units: HashSet<UnitRef>,
     document: Option<DocumentLayerReport>,
     filter_report: Option<FilterReport>,
     events: Vec<RankingEvent>,
@@ -1362,7 +1354,7 @@ pub struct RefinedState {
     /// Fusion diagnostics the reranked outcome reports unchanged.
     fused_ns: u64,
     candidates_in: usize,
-    ranks_by_passage: HashMap<i64, Vec<RetrieverRank>>,
+    ranks_by_unit: HashMap<UnitRef, Vec<RetrieverRank>>,
     dedupe: DedupeReport,
     duplicates: Vec<crate::document::DuplicateCluster>,
     limit: usize,
@@ -1372,7 +1364,7 @@ pub struct RefinedState {
     query_embedding: Option<QueryEmbeddingTiming>,
     /// Snippets already extracted during the `Refined` emission, carried so a
     /// Tier-2 `search_reranked_from_refined` upgrade reuses them (S3.4 / M4).
-    snippet_reuse: Option<HashMap<i64, outcome::ReusedSnippet>>,
+    snippet_reuse: Option<HashMap<UnitRef, outcome::ReusedSnippet>>,
 }
 
 impl RefinedState {
@@ -1466,7 +1458,7 @@ fn run_reranked_stage(
         diversity_vectors,
         diversity_aspects,
         protected_documents,
-        protected_passages,
+        protected_units,
         mut document,
         mut filter_report,
         mut events,
@@ -1474,7 +1466,7 @@ fn run_reranked_stage(
         phrases,
         fused_ns,
         candidates_in,
-        ranks_by_passage,
+        ranks_by_unit,
         dedupe: report,
         duplicates,
         limit,
@@ -1489,7 +1481,7 @@ fn run_reranked_stage(
     // Reranked emission (WP-4.8; R44-R50; ADR-0027). It starts from the final
     // Refined ordering, so a skip or a failure keeps it untouched (R48).
     let mut rerank = seeky_core::RerankOutcome::Disabled;
-    let mut reranked_passages: Option<HashSet<i64>> = None;
+    let mut reranked_units: Option<HashSet<UnitRef>> = None;
     if !rerank_allowed {
         // R19: the class forbids the reranked emission and says so.
         rerank = rerank::class_forbidden().0;
@@ -1507,19 +1499,19 @@ fn run_reranked_stage(
         // cross-encoder scoring so `token_budget` truncation never strips date
         // context on long passages or OCR pages, while leaving `context.text`
         // verbatim for snippets.
-        let owned_texts: BTreeMap<i64, std::borrow::Cow<'_, str>> = survivors
+        let owned_texts: BTreeMap<UnitRef, std::borrow::Cow<'_, str>> = survivors
             .iter()
             .map(|(context, _)| {
                 let text = match context.doc_context.as_deref().filter(|ctx| !ctx.is_empty()) {
                     Some(ctx) => std::borrow::Cow::Owned(format!("{ctx}\n{}", context.text)),
                     None => std::borrow::Cow::Borrowed(context.text.as_str()),
                 };
-                (context.chunk_id, text)
+                (context.unit, text)
             })
             .collect();
-        let texts: BTreeMap<i64, &str> = owned_texts
+        let texts: BTreeMap<UnitRef, &str> = owned_texts
             .iter()
-            .map(|(&id, text)| (id, text.as_ref()))
+            .map(|(&unit, text)| (unit, text.as_ref()))
             .collect();
         // A pass-local cache is the default; the engine shares one instance.
         let owned_cache = rerank::RerankCache::new(ranking.rerank.cache_capacity);
@@ -1583,9 +1575,9 @@ fn run_reranked_stage(
                 scored_pairs,
             );
             let scores = report.scores;
-            reranked_passages = Some(scores.keys().copied().collect());
+            reranked_units = Some(scores.keys().copied().collect());
             for (context, score) in &mut survivors {
-                if let Some(value) = scores.get(&context.chunk_id) {
+                if let Some(value) = scores.get(&context.unit) {
                     *score = f64::from(*value);
                 }
             }
@@ -1602,11 +1594,11 @@ fn run_reranked_stage(
                     grouped
                         .candidates
                         .iter()
-                        .any(|candidate| scores.contains_key(&candidate.passage.0))
+                        .any(|candidate| scores.contains_key(&candidate.unit))
                 });
             for grouped in &mut reranked_docs {
                 for candidate in &mut grouped.candidates {
-                    if let Some(value) = scores.get(&candidate.passage.0) {
+                    if let Some(value) = scores.get(&candidate.unit) {
                         candidate.score = f64::from(*value);
                     }
                 }
@@ -1633,7 +1625,7 @@ fn run_reranked_stage(
                 &retrieval.rankings,
                 &survivors,
                 &depths,
-                reranked_passages.as_ref(),
+                reranked_units.as_ref(),
             );
             if !reaggregation.documents.is_empty() && !unreranked_docs.is_empty() {
                 stitch_reranked_and_tail_scores(&mut reaggregation.documents, &mut unreranked_docs);
@@ -1660,9 +1652,9 @@ fn run_reranked_stage(
             retrieve::poll(cancel)?;
             let started = Instant::now();
             let diversity_in = reaggregation.documents.len();
-            let reranked_texts: BTreeMap<i64, &str> = survivors
+            let reranked_texts: BTreeMap<UnitRef, &str> = survivors
                 .iter()
-                .map(|(context, _)| (context.chunk_id, context.text.as_str()))
+                .map(|(context, _)| (context.unit, context.text.as_str()))
                 .collect();
             let reranked_documents = diversity::diversify(
                 &diversity::DiversityInput {
@@ -1672,7 +1664,7 @@ fn run_reranked_stage(
                     texts: &reranked_texts,
                     aspects: &diversity_aspects,
                     protected_documents: &protected_documents,
-                    protected_passages: &protected_passages,
+                    protected_units: &protected_units,
                 },
                 &ranking.diversity,
             )
@@ -1696,32 +1688,32 @@ fn run_reranked_stage(
             );
             // The reranked ordering replaces the refined one: survivors follow
             // the document order and each document's passage order.
-            let by_passage: HashMap<i64, (ChunkContext, f64)> = survivors
+            let by_unit: HashMap<UnitRef, (ChunkContext, f64)> = survivors
                 .drain(..)
-                .map(|(context, score)| (context.chunk_id, (context, score)))
+                .map(|(context, score)| (context.unit, (context, score)))
                 .collect();
-            let mut ordered: Vec<(ChunkContext, f64)> = Vec::with_capacity(by_passage.len());
-            let mut placed: HashSet<i64> = HashSet::with_capacity(by_passage.len());
+            let mut ordered: Vec<(ChunkContext, f64)> = Vec::with_capacity(by_unit.len());
+            let mut placed: HashSet<UnitRef> = HashSet::with_capacity(by_unit.len());
             for grouped in &reranked_documents {
                 for candidate in &grouped.candidates {
-                    if placed.contains(&candidate.passage.0) {
+                    if placed.contains(&candidate.unit) {
                         continue;
                     }
-                    if let Some((context, _)) = by_passage.get(&candidate.passage.0) {
-                        placed.insert(candidate.passage.0);
+                    if let Some((context, _)) = by_unit.get(&candidate.unit) {
+                        placed.insert(candidate.unit);
                         ordered.push((context.clone(), candidate.score));
                     }
                 }
             }
-            let mut leftovers: Vec<(ChunkContext, f64)> = by_passage
+            let mut leftovers: Vec<(ChunkContext, f64)> = by_unit
                 .into_values()
-                .filter(|(context, _)| !placed.contains(&context.chunk_id))
+                .filter(|(context, _)| !placed.contains(&context.unit))
                 .collect();
             leftovers.sort_by(|left, right| {
                 right
                     .1
                     .total_cmp(&left.1)
-                    .then_with(|| left.0.chunk_id.cmp(&right.0.chunk_id))
+                    .then_with(|| left.0.unit.cmp(&right.0.unit))
             });
             ordered.extend(leftovers);
             survivors = ordered;
@@ -1741,8 +1733,8 @@ fn run_reranked_stage(
         survivors = collapse_to_document_hits(
             &survivors,
             &diverse,
-            &protected_passages,
-            reranked_passages.as_ref(),
+            &protected_units,
+            reranked_units.as_ref(),
             ranking.document.order_non_reranked_by_document_score,
             &phrases,
             limit,
@@ -1765,7 +1757,7 @@ fn run_reranked_stage(
     // Snippets run last, in the Refined emission, over the results this
     // emission will show (SPEC-0011-R30). The class budget may stop the pass at
     // Hybrid; the stage still reports why.
-    let (hits, built_snippets, snippet_report) = {
+    let (hits, units, built_snippets, snippet_report) = {
         let owned_clock = crate::snippet::SnippetPassClock::default();
         let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
         let expanded_sources = doc_sources
@@ -1837,7 +1829,7 @@ fn run_reranked_stage(
                 );
             }
         }
-        (built.hits, built.snippets, built.report)
+        (built.hits, built.units, built.snippets, built.report)
     };
     // SPEC-0002-R22: the final selection truncated the survivors again, so the
     // report's `returned` follows the hits this outcome carries.
@@ -1875,7 +1867,7 @@ fn run_reranked_stage(
                 .is_some_and(|report| report.dropped_by_cap > 0),
     };
     let shortfall = limit.saturating_sub(hits.len());
-    let ranked_hits = outcome::ranked_hits(&hits, &ranks_by_passage);
+    let ranked_hits = outcome::ranked_hits(&hits, &units, &ranks_by_unit);
     let length_report = document.as_ref().map(|report| report.length.clone());
     // The Reranked emission closes a progressive pass whose Refined update was
     // already delivered (and marked non-final). A rerank that failed open keeps
@@ -2058,19 +2050,19 @@ fn document_channel_sources(
     survivors: &[(ChunkContext, f64)],
     retrieval: &retrieve::Retrieval,
 ) -> HashMap<DocId, u8> {
-    let lexical: HashSet<i64> = retrieval.lexical.iter().map(|id| id.0).collect();
-    let dense: HashSet<i64> = retrieval.dense.iter().map(|id| id.0).collect();
-    let filename: HashSet<i64> = retrieval.filename.iter().map(|id| id.0).collect();
+    let lexical: HashSet<UnitRef> = retrieval.lexical.iter().copied().collect();
+    let dense: HashSet<UnitRef> = retrieval.dense.iter().copied().collect();
+    let filename: HashSet<UnitRef> = retrieval.filename.iter().copied().collect();
     let mut by_doc: HashMap<DocId, u8> = HashMap::new();
     for (context, _) in survivors {
         let mut bits = 0_u8;
-        if lexical.contains(&context.chunk_id) {
+        if lexical.contains(&context.unit) {
             bits |= CHANNEL_LEXICAL;
         }
-        if dense.contains(&context.chunk_id) {
+        if dense.contains(&context.unit) {
             bits |= CHANNEL_DENSE;
         }
-        if filename.contains(&context.chunk_id) {
+        if filename.contains(&context.unit) {
             bits |= CHANNEL_FILENAME;
         }
         if bits != 0 {
@@ -2081,26 +2073,26 @@ fn document_channel_sources(
 }
 
 /// Project document-level matched channels onto the chosen representative
-/// passage IDs so `outcome::build_hits` tags each document card with every
+/// units so `outcome::build_hits` tags each document card with every
 /// channel that matched any of its chunks.
 fn hit_sources_for_hits(
     hits: &[(ChunkContext, f64)],
     doc_sources: &HashMap<DocId, u8>,
-) -> (Vec<PassageId>, Vec<PassageId>, Vec<PassageId>) {
+) -> (Vec<UnitRef>, Vec<UnitRef>, Vec<UnitRef>) {
     let mut lexical = Vec::new();
     let mut dense = Vec::new();
     let mut filename = Vec::new();
     for (context, _) in hits {
         let bits = doc_sources.get(&context.doc_id).copied().unwrap_or(0);
-        let id = PassageId(context.chunk_id);
+        let unit = context.unit;
         if bits & CHANNEL_LEXICAL != 0 {
-            lexical.push(id);
+            lexical.push(unit);
         }
         if bits & CHANNEL_DENSE != 0 {
-            dense.push(id);
+            dense.push(unit);
         }
         if bits & CHANNEL_FILENAME != 0 {
-            filename.push(id);
+            filename.push(unit);
         }
     }
     (lexical, dense, filename)
@@ -2112,32 +2104,32 @@ fn hit_sources_for_hits(
 /// cross-encoder scores were applied (so a negative logit is never overridden
 /// by an unscored sibling chunk's positive RRF score), and breaks ties by score
 /// descending then passage ID ascending (R8).
-fn select_document_passage<'a>(
+fn select_document_unit<'a>(
     document: &'a crate::document::DocumentGroup,
-    protected_passages: &HashSet<i64>,
-    reranked_passages: Option<&HashSet<i64>>,
+    protected_units: &HashSet<UnitRef>,
+    reranked_units: Option<&HashSet<UnitRef>>,
 ) -> Option<&'a Candidate> {
     let best_of = |iter: &mut dyn Iterator<Item = &'a Candidate>| {
         iter.max_by(|left, right| {
             left.score
                 .total_cmp(&right.score)
-                .then_with(|| right.passage.cmp(&left.passage))
+                .then_with(|| right.unit.cmp(&left.unit))
         })
     };
-    if !protected_passages.is_empty() {
+    if !protected_units.is_empty() {
         let mut protected = document
             .candidates
             .iter()
-            .filter(|candidate| protected_passages.contains(&candidate.passage.0));
+            .filter(|candidate| protected_units.contains(&candidate.unit));
         if let Some(best) = best_of(&mut protected) {
             return Some(best);
         }
     }
-    if let Some(reranked) = reranked_passages {
+    if let Some(reranked) = reranked_units {
         let mut scored = document
             .candidates
             .iter()
-            .filter(|candidate| reranked.contains(&candidate.passage.0));
+            .filter(|candidate| reranked.contains(&candidate.unit));
         if let Some(best) = best_of(&mut scored) {
             return Some(best);
         }
@@ -2176,28 +2168,27 @@ fn title_tiebreak_doc_config(document: &seeky_core::DocumentConfig) -> seeky_cor
 fn collapse_to_document_hits(
     survivors: &[(ChunkContext, f64)],
     documents: &[crate::document::DocumentGroup],
-    protected_passages: &HashSet<i64>,
-    reranked_passages: Option<&HashSet<i64>>,
+    protected_units: &HashSet<UnitRef>,
+    reranked_units: Option<&HashSet<UnitRef>>,
     order_by_document_score: bool,
     phrases: &[String],
     limit: usize,
 ) -> Vec<(ChunkContext, f64)> {
-    let by_passage: HashMap<i64, &(ChunkContext, f64)> = survivors
+    let by_unit: HashMap<UnitRef, &(ChunkContext, f64)> = survivors
         .iter()
-        .map(|entry| (entry.0.chunk_id, entry))
+        .map(|entry| (entry.0.unit, entry))
         .collect();
     let mut selected: Vec<(ChunkContext, f64)> = Vec::with_capacity(documents.len());
     for document in documents {
-        let Some(best) = select_document_passage(document, protected_passages, reranked_passages)
-        else {
+        let Some(best) = select_document_unit(document, protected_units, reranked_units) else {
             continue;
         };
-        if let Some((context, _)) = by_passage.get(&best.passage.0) {
+        if let Some((context, _)) = by_unit.get(&best.unit) {
             // ADR-0081 / SPEC-0010-R49: on the Reranked emission (and when
             // ADR-0083 S3.4 enables `order_non_reranked_by_document_score`),
             // emit `document.score` instead of raw passage `best.score` so
             // document signals (`p_max 10 : title 1`) decide the visible order.
-            let hit_score = if reranked_passages.is_some() || order_by_document_score {
+            let hit_score = if reranked_units.is_some() || order_by_document_score {
                 document.score
             } else {
                 best.score
@@ -2212,7 +2203,7 @@ fn collapse_to_document_hits(
             .then_with(|| left.0.doc_id.cmp(&right.0.doc_id))
             .then_with(|| left.0.start.cmp(&right.0.start))
             .then_with(|| left.0.end.cmp(&right.0.end))
-            .then_with(|| left.0.chunk_id.cmp(&right.0.chunk_id))
+            .then_with(|| left.0.unit.cmp(&right.0.unit))
     });
     if !phrases.is_empty() {
         selected.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, phrases));
@@ -2275,8 +2266,8 @@ fn build_hit_list(
 /// as it did before.
 fn reusable_snippets(
     built: &outcome::BuiltHits,
-    texts: &HashMap<i64, String>,
-) -> Option<HashMap<i64, outcome::ReusedSnippet>> {
+    texts: &HashMap<UnitRef, String>,
+) -> Option<HashMap<UnitRef, outcome::ReusedSnippet>> {
     if built
         .report
         .as_ref()
@@ -2284,16 +2275,16 @@ fn reusable_snippets(
     {
         return None;
     }
-    let mut reusable: HashMap<i64, outcome::ReusedSnippet> = HashMap::new();
-    for (hit, snippet) in built.hits.iter().zip(built.snippets.iter()) {
+    let mut reusable: HashMap<UnitRef, outcome::ReusedSnippet> = HashMap::new();
+    for (unit, snippet) in built.units.iter().zip(built.snippets.iter()) {
         let Some(snippet) = snippet else {
             continue;
         };
-        let Some(text) = texts.get(&hit.chunk_id) else {
+        let Some(text) = texts.get(unit) else {
             continue;
         };
         reusable.insert(
-            hit.chunk_id,
+            *unit,
             outcome::ReusedSnippet {
                 text: text.clone(),
                 snippet_text: snippet.text.clone(),
@@ -2346,20 +2337,20 @@ fn instant_emission(
     cancel: Option<&CancelToken>,
     document_config: &seeky_core::DocumentConfig,
     ranking: &RankingConfig,
-    hydrated: &mut HashMap<i64, ChunkContext>,
+    hydrated: &mut HashMap<UnitRef, ChunkContext>,
 ) -> std::result::Result<EmissionOutcome, RankingError> {
-    let mut ids: Vec<PassageId> =
+    let mut units: Vec<UnitRef> =
         Vec::with_capacity(retrieval.filename.len() + retrieval.lexical.len());
-    let mut seen: HashSet<i64> = HashSet::new();
-    for id in retrieval.filename.iter().chain(retrieval.lexical.iter()) {
-        if seen.insert(id.0) {
-            ids.push(*id);
+    let mut seen: HashSet<UnitRef> = HashSet::new();
+    for unit in retrieval.filename.iter().chain(retrieval.lexical.iter()) {
+        if seen.insert(*unit) {
+            units.push(*unit);
         }
     }
-    let missing: Vec<PassageId> = ids
+    let missing: Vec<PassageId> = units
         .iter()
-        .copied()
-        .filter(|id| !hydrated.contains_key(&id.0))
+        .filter(|unit| !hydrated.contains_key(unit))
+        .filter_map(|unit| unit.passage())
         .collect();
     let hydration_started = Instant::now();
     let mut hydration = HydrationTiming {
@@ -2372,16 +2363,12 @@ fn instant_emission(
             .hydrate(&missing)
             .map_err(RankingError::Store)?;
         hydration.returned = contexts.len();
-        hydrated.extend(
-            contexts
-                .into_iter()
-                .map(|context| (context.chunk_id, context)),
-        );
+        hydrated.extend(contexts.into_iter().map(|context| (context.unit, context)));
     }
     hydration.duration_ns = retrieve::elapsed_ns(hydration_started);
-    let mut candidates: Vec<(ChunkContext, f64)> = Vec::with_capacity(ids.len());
-    for (position, id) in ids.iter().enumerate() {
-        if let Some(context) = hydrated.get(&id.0) {
+    let mut candidates: Vec<(ChunkContext, f64)> = Vec::with_capacity(units.len());
+    for (position, unit) in units.iter().enumerate() {
+        if let Some(context) = hydrated.get(unit) {
             candidates.push((context.clone(), 1.0 / (position as f64 + 1.0)));
         }
     }
@@ -2403,15 +2390,15 @@ fn instant_emission(
     } else {
         None
     };
-    let by_chunk: HashMap<i64, (ChunkContext, f64)> = candidates
+    let by_unit: HashMap<UnitRef, (ChunkContext, f64)> = candidates
         .iter()
-        .map(|(context, score)| (context.chunk_id, (context.clone(), *score)))
+        .map(|(context, score)| (context.unit, (context.clone(), *score)))
         .collect();
     let grouping = group(
         candidates
             .into_iter()
             .map(|(context, score)| Candidate {
-                passage: PassageId(context.chunk_id),
+                unit: context.unit,
                 doc_id: context.doc_id.clone(),
                 score,
                 ranks: Vec::new(),
@@ -2428,7 +2415,7 @@ fn instant_emission(
             document.candidates.len()
         };
         for candidate in document.candidates.iter().take(take) {
-            if let Some(entry) = by_chunk.get(&candidate.passage.0) {
+            if let Some(entry) = by_unit.get(&candidate.unit) {
                 top.push(entry.clone());
             }
         }
@@ -2530,11 +2517,8 @@ fn rerank_would_run(
     if pairs.is_empty() {
         return false;
     }
-    let available: HashSet<i64> = survivors
-        .iter()
-        .map(|(context, _)| context.chunk_id)
-        .collect();
-    if !pairs.iter().all(|pair| available.contains(&pair.passage.0)) {
+    let available: HashSet<UnitRef> = survivors.iter().map(|(context, _)| context.unit).collect();
+    if !pairs.iter().all(|pair| available.contains(&pair.unit)) {
         return false;
     }
     let budget_ms = config
@@ -2608,7 +2592,7 @@ fn hydrate_passage_vectors(
     };
     let ids: Vec<PassageId> = candidates
         .iter()
-        .map(|candidate| candidate.passage)
+        .filter_map(|candidate| candidate.unit.passage())
         .collect();
     let vectors: HashMap<PassageId, Vec<f32>> = hydration
         .passage_vectors(&ids)
@@ -2638,7 +2622,7 @@ fn hydrate_diversity_vectors(
     }
     let ids: Vec<PassageId> = candidates
         .iter()
-        .map(|candidate| candidate.passage)
+        .filter_map(|candidate| candidate.unit.passage())
         .collect();
     let vectors: HashMap<PassageId, Vec<f32>> = hydration
         .passage_vectors(&ids)
@@ -2662,14 +2646,14 @@ fn apply_diversity_selection(
     survivors: Vec<(ChunkContext, f64)>,
     documents: &[crate::document::DocumentGroup],
 ) -> Vec<(ChunkContext, f64)> {
-    let by_passage: HashMap<i64, (ChunkContext, f64)> = survivors
+    let by_unit: HashMap<UnitRef, (ChunkContext, f64)> = survivors
         .into_iter()
-        .map(|(context, score)| (context.chunk_id, (context, score)))
+        .map(|(context, score)| (context.unit, (context, score)))
         .collect();
-    let mut ordered = Vec::with_capacity(by_passage.len());
+    let mut ordered = Vec::with_capacity(by_unit.len());
     for document in documents {
         for candidate in &document.candidates {
-            if let Some(entry) = by_passage.get(&candidate.passage.0) {
+            if let Some(entry) = by_unit.get(&candidate.unit) {
                 ordered.push(entry.clone());
             }
         }
@@ -2706,10 +2690,10 @@ fn aggregate_documents_scoped(
     rankings: &[retrieve::FusionRanking],
     survivors: &[(ChunkContext, f64)],
     depths: &RankingCandidateDepths,
-    scored_passages: Option<&HashSet<i64>>,
+    scored_units: Option<&HashSet<UnitRef>>,
 ) -> Option<DocumentLayerReport> {
     if !config.enabled {
-        order_by_best_passage_scoped(&mut grouping.documents, scored_passages);
+        order_by_best_passage_scoped(&mut grouping.documents, scored_units);
         return None;
     }
     let content_terms: Vec<String> =
@@ -2717,32 +2701,29 @@ fn aggregate_documents_scoped(
             .into_iter()
             .map(str::to_string)
             .collect();
-    let mut evidence: BTreeMap<i64, PassageEvidence<'_>> = BTreeMap::new();
+    let mut evidence: BTreeMap<UnitRef, PassageEvidence<'_>> = BTreeMap::new();
     for (context, _) in survivors {
-        evidence.entry(context.chunk_id).or_insert(PassageEvidence {
+        evidence.entry(context.unit).or_insert(PassageEvidence {
             text: &context.text,
             filename_score: None,
         });
     }
     // `title` reads the raw filename score of the ordinal-0 passage the
     // retriever surfaced (§5.4); those are exactly the filename ranking's units.
-    let filename_scores: BTreeMap<i64, f32> = rankings
+    let filename_scores: BTreeMap<UnitRef, f32> = rankings
         .iter()
         .find(|ranking| ranking.tag.retriever == RetrieverKind::Filename)
         .map(|ranking| {
             ranking
                 .units
                 .iter()
-                .zip(ranking.scores.iter())
-                .filter_map(|(unit, score)| match unit {
-                    UnitRef::Passage(id) => Some((id.0, *score)),
-                    UnitRef::Visual(_) => None,
-                })
+                .copied()
+                .zip(ranking.scores.iter().copied())
                 .collect()
         })
         .unwrap_or_default();
-    for (passage, score) in &filename_scores {
-        if let Some(evidence) = evidence.get_mut(passage) {
+    for (unit, score) in &filename_scores {
+        if let Some(evidence) = evidence.get_mut(unit) {
             evidence.filename_score = Some(*score);
         }
     }
@@ -2754,14 +2735,7 @@ fn aggregate_documents_scoped(
         .filter(|ranking| ranking_enabled(ranking.tag.retriever, depths))
         .map(|ranking| RankingEvidence {
             tag: ranking.tag.clone(),
-            passages: ranking
-                .units
-                .iter()
-                .filter_map(|unit| match unit {
-                    UnitRef::Passage(id) => Some(*id),
-                    UnitRef::Visual(_) => None,
-                })
-                .collect(),
+            units: ranking.units.clone(),
         })
         .collect();
     Some(aggregate(
@@ -2772,7 +2746,7 @@ fn aggregate_documents_scoped(
             content_terms: &content_terms,
             rankings: &enabled_rankings,
             evidence: &evidence,
-            scored_passages,
+            scored_units,
         },
     ))
 }
@@ -2974,7 +2948,7 @@ mod tests {
         BackendDescriptor, ChunkContext, DedupeHydration, DocumentDigest, Emission, FileId,
         FilenameIndex, FilenameQuery, FilterSupport, Hydration, IndexError, IndexKind,
         LexicalIndex, LexicalQuery, Modality, PassageDigest, PassageId, RankingConfig, Scored,
-        StoreError, UnitFilter,
+        StoreError, UnitFilter, UnitRef,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -2991,7 +2965,7 @@ mod tests {
 
     fn context(id: i64) -> ChunkContext {
         ChunkContext {
-            chunk_id: id,
+            unit: UnitRef::Passage(PassageId(id)),
             doc_id: "doc-1".into(),
             title: "doc".into(),
             path: "C:/corpus/doc.txt".into(),

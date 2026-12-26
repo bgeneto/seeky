@@ -74,12 +74,13 @@ pub struct RetrievalTimings {
 pub struct Retrieval {
     /// Rankings in the fixed fusion order filename, lexical, dense (§5.3).
     pub rankings: Vec<FusionRanking>,
-    /// Lexical passages, in backend rank order.
-    pub lexical: Vec<PassageId>,
-    /// Dense passages, in backend rank order.
-    pub dense: Vec<PassageId>,
-    /// Filename passages (ordinal-0 of each file hit), in backend rank order.
-    pub filename: Vec<PassageId>,
+    /// Lexical units, in backend rank order.
+    pub lexical: Vec<UnitRef>,
+    /// Dense units, in backend rank order.
+    pub dense: Vec<UnitRef>,
+    /// Filename units (ordinal-0 passage of each file hit), in backend rank
+    /// order.
+    pub filename: Vec<UnitRef>,
     /// True when an enabled retriever returned exactly its requested depth.
     pub candidate_cap_reached: bool,
     /// Stage durations for the v1.1 telemetry records.
@@ -220,17 +221,6 @@ pub fn retrieve(
     let dense_ns = dense_ran.then(|| elapsed_ns(started));
     poll(cancel)?;
 
-    let lexical_ids = lexical.iter().map(|hit| hit.unit).collect::<Vec<_>>();
-    // A visual unit is not a passage; the v1 text pipeline drops it here and
-    // keeps its ranking for later phases (ADR-0023).
-    let dense_ids = dense
-        .iter()
-        .filter_map(|hit| match hit.unit {
-            UnitRef::Passage(id) => Some(id),
-            UnitRef::Visual(_) => None,
-        })
-        .collect::<Vec<_>>();
-    let filename_ids = filename.iter().map(|hit| hit.unit).collect::<Vec<_>>();
     let candidate_cap_reached = cap_reached(
         &request.depths,
         request.query_vector,
@@ -239,9 +229,11 @@ pub fn retrieve(
         filename.len(),
     );
 
+    let filename = FusionRanking::text(RetrieverKind::Filename, &filename);
+    let lexical = FusionRanking::text(RetrieverKind::Lexical, &lexical);
     let rankings = vec![
-        FusionRanking::text(RetrieverKind::Filename, &filename),
-        FusionRanking::text(RetrieverKind::Lexical, &lexical),
+        filename,
+        lexical,
         FusionRanking {
             tag: RankingTag {
                 retriever: RetrieverKind::Dense,
@@ -254,10 +246,10 @@ pub fn retrieve(
     ];
 
     Ok(Retrieval {
+        lexical: rankings[1].units.clone(),
+        dense: rankings[2].units.clone(),
+        filename: rankings[0].units.clone(),
         rankings,
-        lexical: lexical_ids,
-        dense: dense_ids,
-        filename: filename_ids,
         candidate_cap_reached,
         timings: RetrievalTimings {
             lexical_ns,
@@ -457,7 +449,7 @@ mod tests {
                 .map(|id| {
                     let tokens = if id.0 == 1 { 10 } else { 300 };
                     ChunkContext {
-                        chunk_id: id.0,
+                        unit: UnitRef::Passage(*id),
                         doc_id: "doc".into(),
                         title: "doc".into(),
                         path: "C:/corpus/doc.txt".into(),
@@ -561,7 +553,13 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             vec![2, 1]
         );
-        assert_eq!(retrieval.dense, vec![PassageId(1), PassageId(2)]);
+        assert_eq!(
+            retrieval.dense,
+            vec![
+                UnitRef::Passage(PassageId(1)),
+                UnitRef::Passage(PassageId(2))
+            ]
+        );
         // The dense ranking's raw scores are the calibrated ones, but the other
         // two rankings keep exactly the scores their backends returned.
         let dense = retrieval
@@ -582,8 +580,20 @@ mod tests {
             .find(|ranking| ranking.tag.retriever == RetrieverKind::Filename)
             .expect("filename ranking");
         assert_eq!(filename_ranking.scores, vec![2.0, 1.0]);
-        assert_eq!(retrieval.lexical, vec![PassageId(3), PassageId(1)]);
-        assert_eq!(retrieval.filename, vec![PassageId(4), PassageId(1)]);
+        assert_eq!(
+            retrieval.lexical,
+            vec![
+                UnitRef::Passage(PassageId(3)),
+                UnitRef::Passage(PassageId(1))
+            ]
+        );
+        assert_eq!(
+            retrieval.filename,
+            vec![
+                UnitRef::Passage(PassageId(4)),
+                UnitRef::Passage(PassageId(1))
+            ]
+        );
     }
 
     #[test]
@@ -634,7 +644,13 @@ mod tests {
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");
-        assert_eq!(retrieval.dense, vec![PassageId(2), PassageId(1)]);
+        assert_eq!(
+            retrieval.dense,
+            vec![
+                UnitRef::Passage(PassageId(2)),
+                UnitRef::Passage(PassageId(1))
+            ]
+        );
         let dense = retrieval
             .rankings
             .iter()
@@ -873,7 +889,7 @@ mod tests {
             retrieval.lexical,
             expected_lexical
                 .iter()
-                .map(|hit| hit.unit)
+                .map(|hit| UnitRef::Passage(hit.unit))
                 .collect::<Vec<_>>(),
             "the lexical order and its repeated score keep the v1 tie-break"
         );
@@ -881,12 +897,12 @@ mod tests {
             retrieval.filename,
             expected_filename
                 .iter()
-                .map(|hit| hit.unit)
+                .map(|hit| UnitRef::Passage(hit.unit))
                 .collect::<Vec<_>>()
         );
         // Both retrievers surfaced passage 1, and the fused input keeps both.
-        assert!(retrieval.lexical.contains(&PassageId(1)));
-        assert!(retrieval.filename.contains(&PassageId(1)));
+        assert!(retrieval.lexical.contains(&UnitRef::Passage(PassageId(1))));
+        assert!(retrieval.filename.contains(&UnitRef::Passage(PassageId(1))));
         assert_eq!(retrieval.rankings.len(), 3);
         assert_eq!(
             retrieval.rankings[0],

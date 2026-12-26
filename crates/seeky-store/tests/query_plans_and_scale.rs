@@ -165,8 +165,8 @@ fn hydration_batches_passage_reads() -> TestResult {
     assert_eq!(ids.len(), 80);
     let hydrated = seeky_core::Hydration::hydrate(&snapshot, &ids)?;
     assert_eq!(hydrated.len(), 80);
-    assert_eq!(hydrated[0].chunk_id, ids[0].0);
-    assert_eq!(hydrated[79].chunk_id, ids[79].0);
+    assert_eq!(hydrated[0].unit.passage(), Some(ids[0]));
+    assert_eq!(hydrated[79].unit.passage(), Some(ids[79]));
     Ok(())
 }
 

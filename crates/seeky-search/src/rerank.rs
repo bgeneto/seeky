@@ -23,8 +23,8 @@ use crate::document::DocumentGroup;
 use crate::document::length;
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, CrossEncoderReranker, DegradeReason, Emission, InferError,
-    LengthConfig, PassageId, QueryClass, RERANK_PAIR_FLOOR, RankingEvent, RankingStage,
-    RerankConfig, RerankOptions, RerankOutcome, RetrieverKind, S6_RERANK_BUDGET_MS, SkipReason,
+    LengthConfig, QueryClass, RERANK_PAIR_FLOOR, RankingEvent, RankingStage, RerankConfig,
+    RerankOptions, RerankOutcome, RetrieverKind, S6_RERANK_BUDGET_MS, SkipReason, UnitRef,
     sha256_hex_bytes,
 };
 use std::collections::BTreeMap;
@@ -36,8 +36,8 @@ use std::time::Instant;
 pub struct Pair {
     /// Zero-based rank of the owning document in the refined ordering.
     pub document_rank: usize,
-    /// Passage sent to the model.
-    pub passage: PassageId,
+    /// Unit whose text is sent to the model.
+    pub unit: UnitRef,
 }
 
 /// Select the reranking pairs of one pass (R44).
@@ -68,7 +68,7 @@ pub fn select_pairs(documents: &[DocumentGroup], config: &RerankConfig) -> Vec<P
             }
             pairs.push(Pair {
                 document_rank,
-                passage: candidate.passage,
+                unit: candidate.unit,
             });
         }
     }
@@ -285,8 +285,8 @@ pub struct RerankRequest<'a> {
     pub class: QueryClass,
     /// Documents in the refined ordering, best first.
     pub documents: &'a [DocumentGroup],
-    /// Hydrated text of the pass's passages, by passage ID.
-    pub texts: &'a BTreeMap<i64, &'a str>,
+    /// Hydrated text of the pass's passages, by unit.
+    pub texts: &'a BTreeMap<UnitRef, &'a str>,
     /// Length configuration: the cross-encoder bucket calibration (R36).
     pub length: &'a LengthConfig,
     /// Rolling per-pair cost estimate in milliseconds; `None` until measured.
@@ -303,7 +303,7 @@ pub struct RerankReport {
     /// Typed outcome for the diagnostics (R44, R48).
     pub outcome: RerankOutcome,
     /// Scores to integrate, empty unless [`RerankReport::applied`].
-    pub scores: BTreeMap<i64, f32>,
+    pub scores: BTreeMap<UnitRef, f32>,
     /// Pairs selected by [`select_pairs`].
     pub selected: usize,
     /// Pairs answered from the cache (R47).
@@ -442,14 +442,9 @@ pub fn run(
     };
 
     let selected = select_pairs(request.documents, config);
-    let pairs: Vec<(PassageId, &str)> = selected
+    let pairs: Vec<(UnitRef, &str)> = selected
         .iter()
-        .filter_map(|pair| {
-            request
-                .texts
-                .get(&pair.passage.0)
-                .map(|text| (pair.passage, *text))
-        })
+        .filter_map(|pair| request.texts.get(&pair.unit).map(|text| (pair.unit, *text)))
         .collect();
     if pairs.is_empty() {
         return Ok(RerankReport::skipped(
@@ -477,10 +472,10 @@ pub fn run(
 
     let variant = variant_identity(reranker.descriptor());
     let query_digest = sha256_hex_bytes(request.query.as_bytes());
-    let mut scores: BTreeMap<i64, f32> = BTreeMap::new();
-    let mut uncached: Vec<(PassageId, String, &str)> = Vec::with_capacity(pairs.len());
+    let mut scores: BTreeMap<UnitRef, f32> = BTreeMap::new();
+    let mut uncached: Vec<(UnitRef, String, &str)> = Vec::with_capacity(pairs.len());
     let mut cache_hits = 0;
-    for (passage, text) in &pairs {
+    for (unit, text) in &pairs {
         let passage_digest = sha256_hex_bytes(text.as_bytes());
         let key = CacheKey {
             query: query_digest.clone(),
@@ -489,10 +484,10 @@ pub fn run(
         };
         match cache.get(&key) {
             Some(score) => {
-                scores.insert(passage.0, calibrated_score(score, text, request.length)?);
+                scores.insert(*unit, calibrated_score(score, text, request.length)?);
                 cache_hits += 1;
             }
-            None => uncached.push((*passage, passage_digest, text)),
+            None => uncached.push((*unit, passage_digest, text)),
         }
     }
 
@@ -629,8 +624,8 @@ pub fn run(
         // completed batches so length-sorted late batches do not bias the
         // rolling estimate upward.
         measured_per_pair = Some(total_uncached_cost_ms / total_uncached_pairs as f64);
-        for ((passage, passage_digest, text), value) in batch.iter().zip(values) {
-            scores.insert(passage.0, calibrated_score(value, text, request.length)?);
+        for ((unit, passage_digest, text), value) in batch.iter().zip(values) {
+            scores.insert(*unit, calibrated_score(value, text, request.length)?);
             cache.insert(
                 CacheKey {
                     query: query_digest.clone(),
@@ -715,13 +710,18 @@ mod tests {
     use super::*;
     use crate::document::Candidate;
     use seeky_core::{
-        DocumentSignals, Modality, ModelRole, Precision, ProviderKind, RankingConfig, RetrieverRank,
+        DocumentSignals, Modality, ModelRole, PassageId, Precision, ProviderKind, RankingConfig,
+        RetrieverRank,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     // ------------------------------------------------------------------
     // Fixtures
     // ------------------------------------------------------------------
+
+    fn unit(passage: i64) -> UnitRef {
+        UnitRef::Passage(PassageId(passage))
+    }
 
     fn descriptor(sha: char) -> ActiveModelDescriptor {
         ActiveModelDescriptor {
@@ -744,7 +744,7 @@ mod tests {
 
     fn candidate(passage: i64, doc: &str, score: f64) -> Candidate {
         Candidate {
-            passage: PassageId(passage),
+            unit: unit(passage),
             doc_id: doc.to_string(),
             score,
             ranks: vec![RetrieverRank {
@@ -779,7 +779,7 @@ mod tests {
     fn corpus(
         documents: usize,
         per_document: usize,
-    ) -> (Vec<DocumentGroup>, BTreeMap<i64, &'static str>) {
+    ) -> (Vec<DocumentGroup>, BTreeMap<UnitRef, &'static str>) {
         let mut groups = Vec::new();
         let mut texts = BTreeMap::new();
         for index in 0..documents {
@@ -793,7 +793,7 @@ mod tests {
                 ));
                 let text: &'static str =
                     Box::leak(format!("passage {passage} of document {index}").into_boxed_str());
-                texts.insert(passage, text);
+                texts.insert(unit(passage), text);
             }
             groups.push(document(
                 &format!("doc-{index:02}"),
@@ -945,7 +945,7 @@ mod tests {
     fn request<'a>(
         config: &'a RerankConfig,
         documents: &'a [DocumentGroup],
-        texts: &'a BTreeMap<i64, &'a str>,
+        texts: &'a BTreeMap<UnitRef, &'a str>,
     ) -> RerankRequest<'a> {
         RerankRequest {
             config,
@@ -992,19 +992,19 @@ mod tests {
             vec![
                 Pair {
                     document_rank: 0,
-                    passage: PassageId(1)
+                    unit: unit(1)
                 },
                 Pair {
                     document_rank: 0,
-                    passage: PassageId(2)
+                    unit: unit(2)
                 },
                 Pair {
                     document_rank: 1,
-                    passage: PassageId(4)
+                    unit: unit(4)
                 },
                 Pair {
                     document_rank: 1,
-                    passage: PassageId(5)
+                    unit: unit(5)
                 },
             ]
         );
@@ -1096,10 +1096,10 @@ mod tests {
             }
             let mut seen = std::collections::BTreeSet::new();
             for pair in &pairs {
-                assert!(seen.insert(pair.passage), "a pair is requested twice");
+                assert!(seen.insert(pair.unit), "a pair is requested twice");
             }
             let mut ordered = pairs.clone();
-            ordered.sort_by_key(|pair| (pair.document_rank, pair.passage));
+            ordered.sort_by_key(|pair| (pair.document_rank, pair.unit));
             assert_eq!(ordered, pairs, "document rank then passage rank");
         }
     }
@@ -1217,15 +1217,15 @@ mod tests {
         let (documents, _) = corpus(6, 2);
         let short: &'static str = "alpha beta";
         let long: &'static str = Box::leak("word ".repeat(40).into_boxed_str());
-        let mut texts: BTreeMap<i64, &str> = BTreeMap::new();
+        let mut texts: BTreeMap<UnitRef, &str> = BTreeMap::new();
         for document in &documents {
             for candidate in &document.candidates {
-                let text = if candidate.passage.0 % 2 == 0 {
+                let text = if candidate.unit.id() % 2 == 0 {
                     long
                 } else {
                     short
                 };
-                texts.insert(candidate.passage.0, text);
+                texts.insert(candidate.unit, text);
             }
         }
         let config = enabled_config();
@@ -1267,7 +1267,7 @@ mod tests {
             let observed = f64::from(calibrated.scores[passage]);
             assert!(
                 (observed - expected).abs() < 1e-4,
-                "{passage} ({tokens} tokens): {observed} != {expected}"
+                "{passage:?} ({tokens} tokens): {observed} != {expected}"
             );
         }
         // The raw cache entry is unchanged by the calibration.
@@ -1660,7 +1660,7 @@ mod tests {
         // Deliberately interleaved word counts, in refined selection order.
         let word_counts = [1usize, 9, 2, 8, 3, 7, 4, 6, 5, 5, 10, 1];
         let mut documents: Vec<DocumentGroup> = Vec::new();
-        let mut texts: BTreeMap<i64, &'static str> = BTreeMap::new();
+        let mut texts: BTreeMap<UnitRef, &'static str> = BTreeMap::new();
         for document_index in 0..6 {
             let doc = format!("doc-{document_index:02}");
             let mut candidates = Vec::new();
@@ -1669,7 +1669,7 @@ mod tests {
                 let passage = position as i64 + 1;
                 let text: &'static str =
                     Box::leak(vec!["w"; word_counts[position]].join(" ").into_boxed_str());
-                texts.insert(passage, text);
+                texts.insert(unit(passage), text);
                 candidates.push(candidate(passage, &doc, 1.0 / (passage as f64 + 1.0)));
             }
             documents.push(document(&doc, candidates[0].score, candidates));
@@ -1855,12 +1855,12 @@ mod tests {
         //   ranks 12..16 (passages 13..=16):  1 word  (shortest, lowest rank)
         let word_counts = [20, 20, 20, 20, 10, 10, 10, 10, 3, 3, 3, 3, 1, 1, 1, 1usize];
         let mut documents: Vec<DocumentGroup> = Vec::new();
-        let mut texts: BTreeMap<i64, &'static str> = BTreeMap::new();
+        let mut texts: BTreeMap<UnitRef, &'static str> = BTreeMap::new();
         for (rank, &words) in word_counts.iter().enumerate() {
             let doc = format!("doc-{rank:02}");
             let passage = rank as i64 + 1;
             let text: &'static str = Box::leak(vec!["w"; words].join(" ").into_boxed_str());
-            texts.insert(passage, text);
+            texts.insert(unit(passage), text);
             let score = 1.0 / (passage as f64 + 1.0);
             documents.push(document(&doc, score, vec![candidate(passage, &doc, score)]));
         }
@@ -1905,13 +1905,13 @@ mod tests {
         // shortest low-rank passages 13..=16 were dropped by rank-priority cutoff.
         for passage in 1..=12 {
             assert!(
-                report.scores.contains_key(&passage),
+                report.scores.contains_key(&unit(passage)),
                 "top-ranked passage {passage} must be preserved"
             );
         }
         for passage in 13..=16 {
             assert!(
-                !report.scores.contains_key(&passage),
+                !report.scores.contains_key(&unit(passage)),
                 "low-ranked passage {passage} must be cut off"
             );
         }

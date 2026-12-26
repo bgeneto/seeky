@@ -256,8 +256,8 @@ impl FileSet {
 /// (SPEC-0006 section 4.5).
 #[derive(Clone, Debug)]
 pub struct ChunkContext {
-    /// Passage identifier.
-    pub chunk_id: i64,
+    /// The unit that this context belongs to.
+    pub unit: UnitRef,
     /// Public opaque document identifier.
     pub doc_id: String,
     /// File title.
@@ -336,6 +336,18 @@ impl UnitRef {
         match self {
             Self::Passage(_) => Modality::Text,
             Self::Visual(_) => Modality::Image,
+        }
+    }
+
+    /// The passage of this unit, or `None` for every other kind of unit.
+    ///
+    /// Digests, vectors, and hydration exist for passages only, and are asked
+    /// for through this.
+    #[must_use]
+    pub fn passage(self) -> Option<PassageId> {
+        match self {
+            Self::Passage(id) => Some(id),
+            Self::Visual(_) => None,
         }
     }
 
@@ -1474,6 +1486,13 @@ mod tests {
         assert_eq!(UnitRef::Visual(VisualUnitId(2)).modality(), Modality::Image);
         assert_eq!(UnitRef::Passage(PassageId(1)).id(), 1);
         assert_eq!(UnitRef::Visual(VisualUnitId(2)).id(), 2);
+    }
+
+    // ADR-0106: what only a passage has is asked for through this.
+    #[test]
+    fn only_a_passage_unit_has_a_passage() {
+        assert_eq!(UnitRef::Passage(PassageId(7)).passage(), Some(PassageId(7)));
+        assert_eq!(UnitRef::Visual(VisualUnitId(7)).passage(), None);
     }
 
     // SPEC-0006-R25: the visual-unit vocabulary is closed and round-trips.

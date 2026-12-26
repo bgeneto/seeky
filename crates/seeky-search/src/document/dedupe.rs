@@ -22,7 +22,7 @@
 //! (R12).
 
 use super::group::Candidate;
-use seeky_core::{DedupeConfig, DocId, DocumentDigest, PassageId};
+use seeky_core::{DedupeConfig, DocId, DocumentDigest, PassageId, UnitRef};
 use std::collections::{HashMap, HashSet};
 
 /// Why a document was collapsed into a canonical result (R33).
@@ -121,8 +121,8 @@ pub struct DedupeOutcome {
 /// Duplicate clusters are the transitive closure of both rules, so the output
 /// carries at most one member per cluster and a second pass collapses nothing.
 /// `vectors` is the active text generation's hydrated vectors keyed by
-/// passage; `None` or a missing entry makes the cosine rule inapplicable and
-/// is counted, never guessed.
+/// passage; `None`, a missing entry, or a unit that is not a passage makes the
+/// cosine rule inapplicable and is counted, never guessed.
 #[must_use]
 pub fn dedupe_passages(
     candidates: &[Candidate],
@@ -150,9 +150,12 @@ pub fn dedupe_passages(
     }
 
     if let Some(threshold) = config.passage_cosine_threshold {
-        let mut compared: Vec<usize> = Vec::with_capacity(candidates.len());
+        let mut compared: Vec<(usize, &Vec<f32>)> = Vec::with_capacity(candidates.len());
         for (index, candidate) in candidates.iter().enumerate() {
-            let vector = vectors.and_then(|vectors| vectors.get(&candidate.passage));
+            let vector = candidate
+                .unit
+                .passage()
+                .and_then(|passage| vectors?.get(&passage));
             let Some(vector) = vector else {
                 passage_vector_unavailable += 1;
                 continue;
@@ -161,20 +164,17 @@ pub fn dedupe_passages(
                 passage_vector_unavailable += 1;
                 continue;
             }
-            for &other in &compared {
-                let other_vector = vectors
-                    .and_then(|vectors| vectors.get(&candidates[other].passage))
-                    .expect("only hydrated passages enter the comparison");
+            for &(other, other_vector) in &compared {
                 if cosine(vector, other_vector) >= threshold {
                     union(&mut parent, other, index);
                 }
             }
-            compared.push(index);
+            compared.push((index, vector));
         }
     }
 
     // Keep the best-scored member of each cluster: score descending, then
-    // passage ID ascending (R8/R31).
+    // unit ascending (R8/R31).
     let mut best: HashMap<usize, usize> = HashMap::new();
     for index in 0..candidates.len() {
         let root = find(&mut parent, index);
@@ -182,9 +182,9 @@ pub fn dedupe_passages(
             Some(&current)
                 if !better(
                     candidates[index].score,
-                    candidates[index].passage,
+                    candidates[index].unit,
                     candidates[current].score,
-                    candidates[current].passage,
+                    candidates[current].unit,
                 ) => {}
             _ => {
                 best.insert(root, index);
@@ -480,10 +480,10 @@ fn same_label(left: &Option<String>, right: &Option<String>) -> bool {
     }
 }
 
-fn better(score: f64, passage: PassageId, other_score: f64, other_passage: PassageId) -> bool {
+fn better(score: f64, unit: UnitRef, other_score: f64, other_unit: UnitRef) -> bool {
     score
         .total_cmp(&other_score)
-        .then_with(|| other_passage.cmp(&passage))
+        .then_with(|| other_unit.cmp(&unit))
         .is_gt()
 }
 
@@ -534,7 +534,7 @@ mod tests {
 
     fn candidate(passage: i64, doc: &str, score: f64, hash: Option<[u8; 32]>) -> Candidate {
         Candidate {
-            passage: PassageId(passage),
+            unit: UnitRef::Passage(PassageId(passage)),
             doc_id: doc.to_string(),
             score,
             ranks: Vec::new(),
@@ -612,7 +612,7 @@ mod tests {
         ];
         let outcome = dedupe_passages(&input, &config, None);
         assert_eq!(outcome.candidates.len(), 1);
-        assert_eq!(outcome.candidates[0].passage.0, 2);
+        assert_eq!(outcome.candidates[0].unit.id(), 2);
         assert_eq!(outcome.passage_collapsed, 1);
     }
 
@@ -647,7 +647,8 @@ mod tests {
         let outcome = dedupe_passages(&input, &config, Some(&vectors));
         assert_eq!(outcome.candidates.len(), 2);
         assert_eq!(
-            outcome.candidates[0].passage.0, 2,
+            outcome.candidates[0].unit.id(),
+            2,
             "the best-scored similar member survives"
         );
         assert_eq!(outcome.passage_collapsed, 1);

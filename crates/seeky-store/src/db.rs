@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
     Coverage, DocumentDigest, EntityKind, FileId, FileSet, IndexError, IndexKind, Locator,
     Modality, PartialReason, PassageDigest, PassageId, ResolvedFilter, Root, StoreComponent,
-    VectorSpace,
+    UnitRef, VectorSpace,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -2821,7 +2821,7 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
     let mut result = Vec::with_capacity(rows.len());
     for row in rows {
         result.push(ChunkContext {
-            chunk_id: row.chunk_id,
+            unit: UnitRef::Passage(PassageId(row.chunk_id)),
             doc_id: row.doc_id,
             title: row.title,
             path: row.path,
@@ -2839,7 +2839,7 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
             doc_context: row.doc_context,
         });
     }
-    order_by_input(&mut result, ids, |context| context.chunk_id);
+    order_by_input(&mut result, ids, |context| context.unit.id());
     Ok(result)
 }
 
@@ -4173,13 +4173,13 @@ mod tests {
         assert_eq!(
             contexts
                 .iter()
-                .map(|context| context.chunk_id)
+                .map(|context| context.unit.id())
                 .collect::<Vec<_>>(),
             ids
         );
         let single = chunk_contexts(&connection, &[5]).expect("hydration");
         assert_eq!(single.len(), 1);
-        assert_eq!(single[0].chunk_id, 5);
+        assert_eq!(single[0].unit.id(), 5);
         assert!(
             chunk_contexts(&connection, &[])
                 .expect("hydration")

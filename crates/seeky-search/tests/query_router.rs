@@ -15,7 +15,7 @@ use seeky_core::{
     BackendDescriptor, ChunkContext, Emission, FileId, FilenameIndex, FilenameQuery, Hydration,
     IndexError, IndexKind, LexicalIndex, LexicalQuery, MaxStage, Modality, PassageId, QueryClass,
     QueryRule, RankingConfig, RankingEvent, RankingStage, RerankOutcome, ResolvedFilter, Scored,
-    SkipReason, StageSwitch, StoreError, UnitFilter,
+    SkipReason, StageSwitch, StoreError, UnitFilter, UnitRef,
 };
 use seeky_search::{
     FirstStage, QueryEnvironment, QueryRoot, RankingOutcome, SearchParameters, analyze,
@@ -134,7 +134,7 @@ impl Corpus {
         self.docs
             .iter()
             .map(|doc| ChunkContext {
-                chunk_id: doc.chunk,
+                unit: UnitRef::Passage(PassageId(doc.chunk)),
                 doc_id: doc.doc.into(),
                 title: doc.title.into(),
                 path: format!("C:/corpus/{}.{}", doc.doc, doc.ext),
@@ -258,7 +258,7 @@ impl Hydration for FakeHydration<'_> {
             .corpus
             .contexts()
             .into_iter()
-            .filter(|context| ids.iter().any(|id| id.0 == context.chunk_id))
+            .filter(|context| ids.iter().any(|id| id.0 == context.unit.id()))
             .collect())
     }
 
