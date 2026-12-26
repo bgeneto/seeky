@@ -492,7 +492,7 @@ for new indexing; a tie keeps what exists.
 
 ### Wave 9 — A question in one language, a document in the other
 
-- [ ] S9.1 On half A of `sdc-xlang-dev-v1`: why meaning alone reaches 34.9 and the whole search
+- [x] S9.1 On half A of `sdc-xlang-dev-v1`: why meaning alone reaches 34.9 and the whole search
   27.0 (today 19.8)
 - [ ] S9.2 At most three candidates, written down first; for example, more weight for meaning
   when the best results by meaning are in another language than the question
@@ -1084,6 +1084,23 @@ for new indexing; a tie keeps what exists.
 - Chosen: S4.11 is built on the branch of Wave 4, the pairs are prepared, and its pull request says that it must not be merged
   before they are judged. The queue has the item.
 
+### D37 — The three candidates of S9.2, written down before any was tried (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- S9.1, on half A (86 questions, `sdc-s`, the program of Wave 4): meaning alone gets 38.1 (nDCG@10), 50.0 % right file first,
+  and recall@100 of 55.8; the whole search 21.6, 23.3 %, and 41.1. Meaning alone is better in 63 questions, equal in 23, and
+  worse in none. The cause is the share of meaning (ADR-0110 decision 5): one file in the language of the question that
+  has all its words is enough for the smallest share, 10 %, also when the best files by meaning are in another language and
+  cannot have these words.
+- Each candidate changes only the share `a`. The language of a file is the one that the index stores already.
+  - (a) When at least 6 of the first 10 files by meaning have one known language, `cover` is the largest among the
+    candidates of this language and those of no known language. Else as today.
+  - (b) `cover` is the largest among the first 10 files by meaning, whatever their language.
+  - (c) When (a) finds a language, and at least 6 of the first 10 files by text have one other known language, `a` is the
+    largest share, 0.8. Else as today.
+- The choice, on half A: the best mean nDCG@10 among those that hold Q2 on `sdc-desk-v1` `dev` (each kind, each language) and
+  on `sdc-v1` to `sdc-v3` `dev`. Within 1 point: (a), then (c), then (b). Only the chosen one is read on half B, once.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1486,3 +1503,5 @@ for new indexing; a tie keeps what exists.
   passages 3.8, meaning of the query 2.3, snippets 1.6 (before: 2.0), the rest below 1.6 each. The whole search did not
   get faster by more than the noise. Only the scan of the vectors takes more than a fifth of the time outside the full
   text, and it has no small remedy, so no step is added.
+- 2026-12-26 — llm:claude-opus-5-6 — S9.1 (D37): the share of meaning is what makes the whole search worse than meaning
+  alone. The three candidates of S9.2 are written down; none was tried yet.
