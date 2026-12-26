@@ -20,8 +20,10 @@
   `judgments trim`, `judgments freeze-split`; then `pool_drafter draft --others-checked` and `review`,
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
 - **Wave 2** is on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1 (D25). Its
-  records are accepted (D26) and its steps are done. Open are the joined test run and the gates, which wait for the
-  report of S1.9.
+  steps are done and its records accepted (D26). Open are the gates, which wait for the report of S1.9.
+- **Wave 3** is on `plan/2026-12-25-search-ranking-3`, which starts at the branch of Wave 2. Its records are accepted
+  (S3.1). S4.2 is done; next come the analyzer (S3.2 to S3.7, S3.11), then the full text and the names by concept
+  (S3.8), then the marks (S3.9, S3.10).
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -328,7 +330,7 @@ of names grows by a third.
   are `1o`; in `vitamina c`, `C#` and `aula 5` the last character counts. A glued word also stays whole,
   because the text index holds `getUserName` as one word
 - [ ] S3.7 A word equal to an extension is a word, and also evidence for files of that type
-- [ ] S4.2 Full-text evidence per word in one pass: a function inside FTS5, in one audited
+- [x] S4.2 Full-text evidence per word in one pass: a function inside FTS5, in one audited
   `unsafe` module; the old path for BM25 parameters is removed. (From Wave 4: without it the forms
   of a word lose, D30)
 - [ ] S3.8 The full text and the names search whole words and their forms. The start of a word
@@ -1226,3 +1228,9 @@ for new indexing; a tie keeps what exists.
   second asked for six sentences: punctuation around a word is taken off before a code is looked for, `1°` keeps its
   sign, a path needs a separator, the function words inside quotes count, the first 64 words count, and a path in a name
   scores like a title.
+- 2026-12-26 — llm:claude-opus-5-6 — S4.2: a function inside FTS5 counts, for each matching passage, how often it has
+  each word of the query. The forms of a word count as one word, and one place counts once. The store computes the score
+  from the counts with the formula of `bm25()`. The reference test compares it with SQLite's own `bm25()` and with a
+  plain count; ten faults put in by hand are each caught. One release run on a busy computer: 18.5 ms (median) and 51.9
+  ms (p95), against 20.3 and 60.0 ms for `bm25()` on the same data. Nothing calls it before S3.8, so SPEC-0006-R73 stays
+  open until then. A query has at most 64 words; function words take the numbers that the others leave.

@@ -18,6 +18,11 @@ mod codec;
 mod db;
 mod derived_sets;
 mod error;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the search uses it with step S3.8")
+)]
+mod evidence;
 mod exit;
 mod file_texts;
 #[cfg(feature = "filename-challenger")]
