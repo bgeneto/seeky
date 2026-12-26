@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** S1.3, S1.10, and S1.11 are being written, each in a worktree of its own; then S1.5.
+- **Next:** S1.3 and S1.10 are being written, each in a worktree of its own; then S1.5.
 - **Work in progress:** none is pushed. A step that stays `[~]` without a commit starts again.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
@@ -221,7 +221,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   The set is published
 - [~] S1.10 The eight tests of search, extraction, text recognition, and reranker that specs
   promise and nobody wrote. One that fails today goes to its step in Wave 2 or 7
-- [~] S1.11 The promised tests of SPEC-0003 (the evaluation), such as "a filter does not hide a
+- [x] S1.11 The promised tests of SPEC-0003 (the evaluation), such as "a filter does not hide a
   cut list": written, or the requirement is amended with the reason
 - [x] S1.17 The promised tests of SPEC-0004 (the test data), such as "a document with copies can
   be judged": the same rule
@@ -649,6 +649,18 @@ for new indexing; a tie keeps what exists.
 - Decision: a step of the job that checks the specs runs them. They need no package, no network, and
   no large file: tried on a clone without the files of Git LFS, in 40 s.
 
+### D11 — What a list means that was cut before a filter (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- Found in S1.11 by the promised test `post_filtering_does_not_hide_truncated_depth`: the harness took a
+  short list for a complete one when the candidates had been cut before a filter. The engine said so
+  (`candidate_cap_reached`), and nobody read it.
+- Options for a filter that the user typed (`ext:pdf`): stop the run; measure the list as it is.
+- Chosen: measure it. A hybrid search always fills its candidate list, so the other rule would stop
+  every run of `sdc-desk-v1`, which has these questions, and it would hide the loss that S2.8
+  repairs. The record counts the questions. For filters that a question declares the run stops, as R32
+  says.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -683,3 +695,7 @@ for new indexing; a tie keeps what exists.
   the promised name, 3 with a corrected one, 2 were there under another name, and 1 belongs to an open
   requirement. For each one the error that it names was put back, and the test failed. The CI runs
   them now (D10). Next: S1.3, S1.10, and S1.11, at the same time.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.11: the seven promised tests of SPEC-0003 exist: two were written, and
+  five were there under other names. One of them found that a list cut before a filter passed for a
+  complete one (D11). Errors put back on purpose were found by the tests that name them. Next: S1.3 and
+  S1.10.

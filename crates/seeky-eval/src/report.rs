@@ -282,6 +282,10 @@ pub struct QualityReport {
     pub queries_without_positive: u64,
     /// Chunks that mapped to no gold passage.
     pub unmapped_chunks: u64,
+    /// Questions whose list passed a filter after its candidates had been cut,
+    /// and shows fewer than the largest cutoff.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cut_before_filter: u64,
     /// Per-query rows; omitted for private data.
     pub per_query: Vec<QueryMetrics>,
     /// Nonfatal warnings.
@@ -429,6 +433,7 @@ impl QualityReport {
             queries_without_positive: u64::try_from(result.queries_without_positive)
                 .unwrap_or(u64::MAX),
             unmapped_chunks,
+            cut_before_filter: 0,
             per_query,
             warnings: result
                 .unavailable_metrics
@@ -437,6 +442,10 @@ impl QualityReport {
                 .collect(),
         }
     }
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 /// Latency percentile set.
@@ -1292,6 +1301,14 @@ pub fn render_markdown(report: &Report) -> String {
                 out,
                 "- {} engine chunks mapped to no canonical passage.",
                 quality.unmapped_chunks
+            );
+        }
+        if quality.cut_before_filter > 0 {
+            let _ = writeln!(
+                out,
+                "- In {} questions a typed filter acted after the candidates were cut: \
+                 a match beyond the cut counts as not found.",
+                quality.cut_before_filter
             );
         }
     }

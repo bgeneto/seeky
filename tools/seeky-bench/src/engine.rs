@@ -703,27 +703,37 @@ pub fn hit_document(
 /// when the engine was asked for at least that cutoff; the metric is computed
 /// over the documents it returned (a capped first stage does not make the
 /// response fabricated). A post-filter can hide lower-ranked matches only when
-/// the unfiltered response filled the requested depth; a list that was already
-/// short cannot have more hits beyond it.
+/// the list was cut before it: the response filled the requested depth, or a
+/// first-stage candidate list was full. The engine counts `returned_hits` after
+/// its own post-filter, so only the cap tells of the second case (R32).
+///
+/// The second case fails only a question that declares structured filters
+/// (`declared_filter`). A filter typed in the text is part of the search of the
+/// application: its short list is what a user gets, the metrics count the
+/// missing match, and the record counts the question (`cut_before_filter`).
 #[must_use]
 pub fn depth_is_insufficient(
     depth: &DepthReport,
     filter: Option<&FilterReport>,
     cutoff: usize,
+    declared_filter: bool,
 ) -> bool {
     // Fail closed on a malformed or clamped request: the engine never saw the
     // depth the metric needs.
     if depth.requested_hits < cutoff {
         return true;
     }
-    if let Some(report) = filter
-        && report.mode == seeky_engine::FilterMode::Post
-        && depth.returned_hits >= depth.requested_hits
-        && report.returned < cutoff
-    {
-        return true;
+    let Some(report) = filter else {
+        return false;
+    };
+    if report.mode != seeky_engine::FilterMode::Post {
+        return false;
     }
-    false
+    let full_response_starved =
+        depth.returned_hits >= depth.requested_hits && report.returned < cutoff;
+    let full_candidates_starved =
+        declared_filter && depth.candidate_cap_reached && depth.returned_hits < cutoff;
+    full_response_starved || full_candidates_starved
 }
 
 /// Aggregate filter mode over the run.
@@ -857,14 +867,27 @@ mod tests {
             candidate_cap_reached: false,
         };
         // A short list from a request at the cutoff is a real result.
-        assert!(!depth_is_insufficient(&depth, None, 100));
+        assert!(!depth_is_insufficient(&depth, None, 100, false));
         // A first-stage cap alone does not make the response truncated.
         depth.candidate_cap_reached = true;
-        assert!(!depth_is_insufficient(&depth, None, 100));
+        assert!(!depth_is_insufficient(&depth, None, 100, false));
         // A clamped request below the cutoff cannot satisfy the metric.
         depth.requested_hits = 50;
-        assert!(depth_is_insufficient(&depth, None, 100));
+        assert!(depth_is_insufficient(&depth, None, 100, false));
         depth.requested_hits = 100;
+        // A post-filter after a full candidate list hides matches (R32). It
+        // fails a declared filter. A typed one is counted in the record.
+        let cut = FilterReport {
+            mode: seeky_engine::FilterMode::Post,
+            applications: Vec::new(),
+            examined: 100,
+            matched: 20,
+            returned: 20,
+            possibly_incomplete: true,
+        };
+        assert!(depth_is_insufficient(&depth, Some(&cut), 100, true));
+        assert!(!depth_is_insufficient(&depth, Some(&cut), 100, false));
+        assert!(!depth_is_insufficient(&depth, Some(&cut), 20, true));
         // A post-filter that starves a full-depth list hides matches.
         let post = FilterReport {
             mode: seeky_engine::FilterMode::Post,
@@ -874,16 +897,16 @@ mod tests {
             returned: 5,
             possibly_incomplete: true,
         };
-        assert!(!depth_is_insufficient(&depth, Some(&post), 100));
+        assert!(!depth_is_insufficient(&depth, Some(&post), 100, false));
         depth.returned_hits = 100;
-        assert!(depth_is_insufficient(&depth, Some(&post), 100));
-        assert!(!depth_is_insufficient(&depth, Some(&post), 5));
+        assert!(depth_is_insufficient(&depth, Some(&post), 100, false));
+        assert!(!depth_is_insufficient(&depth, Some(&post), 5, false));
         // A pushdown filter returns a real short list.
         let pushdown = FilterReport {
             mode: seeky_engine::FilterMode::Pushdown,
             ..post
         };
-        assert!(!depth_is_insufficient(&depth, Some(&pushdown), 100));
+        assert!(!depth_is_insufficient(&depth, Some(&pushdown), 100, true));
     }
 
     #[test]

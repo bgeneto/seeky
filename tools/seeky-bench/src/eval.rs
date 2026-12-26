@@ -124,6 +124,7 @@ pub(crate) fn execute(
     let mut mapped_documents: BTreeSet<String> = BTreeSet::new();
     let mut saw_filter = false;
     let mut saw_post = false;
+    let mut cut_before_filter = 0_u64;
 
     // The evaluator averages over every question of the data set, so the run
     // asks them all, in the order of their IDs.
@@ -139,6 +140,7 @@ pub(crate) fn execute(
             ),
             None => None,
         };
+        let declared_filter = filter.is_some();
         let outcome = adapter.final_list(
             &SearchRequest {
                 query: query.text.clone(),
@@ -154,9 +156,17 @@ pub(crate) fn execute(
             saw_filter = true;
             if report.mode == seeky_engine::FilterMode::Post {
                 saw_post = true;
+                if report.possibly_incomplete && outcome.depth.returned_hits < max_cutoff {
+                    cut_before_filter += 1;
+                }
             }
         }
-        if engine::depth_is_insufficient(&outcome.depth, outcome.filter.as_ref(), max_cutoff) {
+        if engine::depth_is_insufficient(
+            &outcome.depth,
+            outcome.filter.as_ref(),
+            max_cutoff,
+            declared_filter,
+        ) {
             return Err(Failure::report(format!(
                 "INSUFFICIENT_DEPTH: query {} returned {} hits below the {max_cutoff} cutoff",
                 query.id, outcome.depth.returned_hits
@@ -254,8 +264,9 @@ pub(crate) fn execute(
     }
 
     let filter_mode = engine::aggregate_filter_mode(saw_filter, saw_post);
-    let quality =
+    let mut quality =
         QualityReport::from_evaluation(dataset, &result, filter_mode, unmapped_chunks as u64);
+    quality.cut_before_filter = cut_before_filter;
 
     let commit = crate::commit_info(&paths.root)?;
     let environment = environment::capture("T2", None, None);

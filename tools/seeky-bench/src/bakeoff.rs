@@ -733,6 +733,7 @@ fn run_engine_system(
             ),
             None => None,
         };
+        let declared_filter = filter.is_some();
         let began = Instant::now();
         let outcome = adapter.final_list(
             &SearchRequest {
@@ -746,7 +747,12 @@ fn run_engine_system(
             },
         )?;
         samples_ms.push(began.elapsed().as_secs_f64() * 1000.0);
-        if engine::depth_is_insufficient(&outcome.depth, outcome.filter.as_ref(), max_cutoff) {
+        if engine::depth_is_insufficient(
+            &outcome.depth,
+            outcome.filter.as_ref(),
+            max_cutoff,
+            declared_filter,
+        ) {
             return Err(Failure::report(format!(
                 "INSUFFICIENT_DEPTH: query {} returned {} hits below the {max_cutoff} cutoff",
                 query.id, outcome.depth.returned_hits

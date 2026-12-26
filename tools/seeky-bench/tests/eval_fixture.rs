@@ -663,6 +663,79 @@ fn unsupported_filter_metadata_is_an_error() {
     );
 }
 
+/// SPEC-0003-R32: an `ext:` filter in the text of a query is applied to the
+/// candidates after retrieval. When the candidate list was full, a matching
+/// document can be beyond it. The filter is part of the search of the
+/// application, so the run goes on, the match counts as not found, and the
+/// record says that the list was cut.
+#[test]
+fn post_filtering_does_not_hide_truncated_depth() {
+    let fixture = support::build();
+    support::add_dev_query(&fixture, "q5", "needle alpha ext:md", Value::Null);
+    let paths = BenchPaths::at(fixture.root.clone());
+    let finds_the_match = |output: &Path| {
+        std::fs::read_to_string(output.join("run.trec"))
+            .unwrap()
+            .lines()
+            .any(|line| line.starts_with("q5 ") && line.split(' ').nth(2) == Some("d4"))
+    };
+    let eval_with_lexical_depth = |name: &str, depth: u64| {
+        let mut ranking = lexical_only_ranking();
+        ranking["candidate"]["lexical"] = json!(depth);
+        let config = ranking_config_file(&fixture, &format!("{name}.json"), false, &ranking);
+        let data = fixture.data_dir(name);
+        index(
+            &fixture,
+            &data,
+            &config,
+            &fixture.output(&format!("{name}-index")),
+        );
+        let output = fixture.output(name);
+        let outcome = run(
+            &paths,
+            &[
+                "eval",
+                "--corpus",
+                "tiny",
+                "--split",
+                "dev",
+                "--config",
+                config.to_str().unwrap(),
+                "--data-dir",
+                data.to_str().unwrap(),
+                "--output",
+                output.to_str().unwrap(),
+            ],
+        );
+        (outcome, output)
+    };
+
+    // Every candidate fits: the filter keeps the one Markdown match, and the
+    // report says that the filter was applied to returned hits.
+    let (outcome, output) = eval_with_lexical_depth("whole-depth", 200);
+    outcome.expect("eval with every candidate");
+    let results = read_json(&output.join("results.json"));
+    assert_eq!(results["quality"]["filter_mode"], "post");
+    assert_eq!(results["quality"].get("cut_before_filter"), None);
+    assert!(finds_the_match(&output));
+    let line = "a typed filter acted after the candidates were cut: \
+                a match beyond the cut counts as not found.";
+    let summary = std::fs::read_to_string(output.join("summary.md")).unwrap();
+    assert!(!summary.contains(line), "{summary}");
+
+    // One candidate: the list is cut before the filter, and the match is lost.
+    let (outcome, output) = eval_with_lexical_depth("cut-depth", 1);
+    outcome.expect("a typed filter does not stop the run");
+    let results = read_json(&output.join("results.json"));
+    assert_eq!(results["quality"]["cut_before_filter"], 1);
+    assert!(!finds_the_match(&output));
+    let summary = std::fs::read_to_string(output.join("summary.md")).unwrap();
+    assert!(
+        summary.contains(&format!("- In 1 questions {line}")),
+        "{summary}"
+    );
+}
+
 /// SPEC-0003-R15
 #[test]
 fn perf_writes_a_not_budget_eligible_report() {
