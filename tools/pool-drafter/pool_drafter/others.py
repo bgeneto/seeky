@@ -3,7 +3,7 @@
 The questions of the pool are about invented files. So a rule drafts the other
 pairs: such a file does not answer, grade 0 (SPEC-0004 5.6). A model grades each
 pair without knowing the rule. It runs on this computer, or it is a hosted one
-when the maintainer has allowed it for the corpus (ADR-0108). A grade above 0
+when the maintainer has allowed it for the corpus (ADR-0114). A grade above 0
 says that the rule is wrong for the question, and the question leaves the set.
 
 The answers are appended to ``checks.jsonl`` as they arrive. Their key holds no
