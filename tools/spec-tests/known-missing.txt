@@ -26,7 +26,6 @@ SPEC-0007-R41 index_path_runs_through_the_scheduler_and_is_single_flight  # not 
 SPEC-0007-R14 index_status_reads_no_user_files  # not written yet
 SPEC-0007-R35 indexer_progress_events_carry_ids_and_counts_only  # not written yet
 SPEC-0007-R39 indexer_spans_contain_no_sentinels  # likely renamed: closest existing test infer_spans_contain_no_sentinels
-SPEC-0010-R17 inline_filter_reaches_every_retriever_before_cap  # written, and fails until S2.8 of plan 2026-12-25-search-ranking (failing-tests/ there)
 SPEC-0015-R12 installer_and_asset_signatures_are_distinct  # not written yet
 SPEC-0015-R2 installer_contains_no_model_weights_or_ir  # not written yet
 SPEC-0015-R2 installer_excludes_development_tooling  # not written yet

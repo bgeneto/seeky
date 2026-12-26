@@ -338,6 +338,13 @@ impl Hydration for FakeHydration {
     fn hydrate_files(&self, _files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
         Ok(Vec::new())
     }
+
+    fn matching_files(
+        &self,
+        _filter: &seeky_core::ResolvedFilter,
+    ) -> Result<seeky_core::FileSet, StoreError> {
+        Ok(seeky_core::FileSet::default())
+    }
 }
 
 struct Fixture {

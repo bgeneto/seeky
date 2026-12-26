@@ -1419,6 +1419,142 @@ fn evaluation() -> seeky_engine::SearchOptions {
     }
 }
 
+/// Text files that hold the word of the question often, and two Markdown files
+/// that hold it once in a long text. No list of four candidates has a Markdown
+/// file, in text, in names, or in meaning.
+fn crowded_corpus(test_dir: &TestDir) -> Result<Engine, Box<dyn Error>> {
+    let root = test_dir.join("corpus");
+    for number in 0..12 {
+        write(
+            &root,
+            &format!("note-{number}.txt"),
+            &format!("needle needle needle, note {number}"),
+        )?;
+    }
+    let engine = Engine::open_with_embedder_for_test(
+        EngineConfig {
+            data_dir: test_dir.join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+        Arc::new(CountingEmbedder::new()),
+    )?;
+    engine.index_path(&root)?;
+    // Indexed later, so that their passages lose every tie of the fake model.
+    let filler = "Other matters of the year are told here at length. ".repeat(6);
+    for name in ["first", "second"] {
+        write(
+            &root,
+            &format!("{name}.md"),
+            &format!("{filler}The {name} needle."),
+        )?;
+    }
+    engine.index_path(&root)?;
+    let mut ranking = RankingConfig::default();
+    ranking.candidate.filename = 4;
+    ranking.candidate.lexical = 4;
+    ranking.candidate.dense = 4;
+    engine.set_ranking_config(ranking)?;
+    Ok(engine)
+}
+
+fn file_names(hits: &[seeky_core::SearchHit]) -> Vec<String> {
+    let mut names: Vec<String> = hits
+        .iter()
+        .filter_map(|hit| Path::new(&hit.path).file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn markdown_only() -> seeky_engine::MetadataFilter {
+    seeky_engine::MetadataFilter {
+        extensions: vec!["md".into()],
+        ..Default::default()
+    }
+}
+
+/// SPEC-0010-R17: a filter that is typed acts before each index cuts its list,
+/// so a file that no list held is found, from the first emission on.
+#[test]
+fn a_typed_filter_finds_what_no_candidate_list_held() -> TestResult {
+    let test_dir = TestDir::new("typed-filter-deep")?;
+    let engine = crowded_corpus(&test_dir)?;
+    let without = engine.search(&request("needle", Some(20)))?;
+    assert!(
+        file_names(&without.hits)
+            .iter()
+            .all(|name| name.ends_with(".txt")),
+        "the fixture must keep the Markdown files out of every list"
+    );
+
+    let typed = request("needle ext:md", Some(20));
+    let (updates, outcome) = drain(&engine.start_search(&typed, &interactive())?);
+    assert!(matches!(*outcome, SessionOutcome::Completed { .. }));
+    assert!(
+        updates.len() > 1,
+        "an instant list comes before the last one"
+    );
+    for update in &updates {
+        assert_eq!(file_names(&update.response.hits), ["first.md", "second.md"]);
+    }
+    let ranked = engine.search_with(&typed, &evaluation())?;
+    assert_eq!(file_names(&ranked.response.hits), ["first.md", "second.md"]);
+    let report = ranked.filter.expect("filter report");
+    assert_eq!(report.mode, seeky_engine::FilterMode::Pushdown);
+    assert_eq!(
+        (report.examined, report.matched, report.returned),
+        (2, 2, 2)
+    );
+    assert!(!report.possibly_incomplete);
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R17: a filter is one thing, however the person gives it.
+#[test]
+fn a_typed_filter_and_a_filter_of_the_screen_give_the_same_list() -> TestResult {
+    let test_dir = TestDir::new("typed-filter-screen")?;
+    let engine = crowded_corpus(&test_dir)?;
+    let typed = request("needle ext:md", Some(20));
+    let plain = request("needle", Some(20));
+
+    let typed_outcome = engine.search_with(&typed, &evaluation())?;
+    let screen_outcome = engine.search_with(
+        &plain,
+        &seeky_engine::SearchOptions {
+            filters: Some(markdown_only()),
+            ..evaluation()
+        },
+    )?;
+    assert_eq!(screen_outcome.response.hits.len(), 2);
+    assert_eq!(
+        hits_json(&typed_outcome.response.hits),
+        hits_json(&screen_outcome.response.hits)
+    );
+    assert_eq!(typed_outcome.filter, screen_outcome.filter);
+
+    let (typed_updates, _) = drain(&engine.start_search(&typed, &interactive())?);
+    let screen_session = SearchSessionOptions {
+        search: seeky_engine::SearchOptions {
+            filters: Some(markdown_only()),
+            ..Default::default()
+        },
+        ..SearchSessionOptions::default()
+    };
+    let (screen_updates, _) = drain(&engine.start_search(&plain, &screen_session)?);
+    assert_eq!(typed_updates.len(), screen_updates.len());
+    for (typed, screen) in typed_updates.iter().zip(&screen_updates) {
+        assert_eq!(
+            hits_json(&typed.response.hits),
+            hits_json(&screen.response.hits)
+        );
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// SPEC-0002-R69: the engine holds one ranking, and every entry point runs it.
 #[test]
 fn every_entry_point_returns_the_list_of_the_session() -> TestResult {
@@ -1480,8 +1616,8 @@ fn a_typed_filter_is_not_embedded_on_any_entry_point() -> TestResult {
         capacity: 8,
     })?;
     // A folder and a relative date need the roots and the clock of the engine.
-    let folder = format!("needle in:{}/first", engine.list_roots()?[0].id);
-    for query in ["ext:md needle", folder.as_str(), "needle yesterday"] {
+    // Each filter lets a file pass: a search with no file asks no model.
+    for query in ["ext:md needle", "needle in:first", "needle this year"] {
         queries.lock().unwrap().clear();
         let wanted = request(query, Some(10));
         let _ = drain(&engine.start_search(&wanted, &interactive())?);

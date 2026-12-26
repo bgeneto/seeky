@@ -1427,6 +1427,10 @@ impl Hydration for ReadSnapshot {
         let raw: Vec<i64> = files.iter().map(|id| id.0).collect();
         self.with(|connection| db::file_unit_contexts(connection, &raw))
     }
+
+    fn matching_files(&self, filter: &ResolvedFilter) -> Result<FileSet> {
+        self.filter_file_set(filter)
+    }
 }
 
 impl seeky_core::DedupeHydration for ReadSnapshot {

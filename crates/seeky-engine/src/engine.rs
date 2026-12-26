@@ -7556,6 +7556,13 @@ impl seeky_core::Hydration for LeasedReader<'_> {
         // The snapshot's own `hydrate_files` returns file rows, not contexts.
         self.read_phase(|snapshot| seeky_core::Hydration::hydrate_files(snapshot, files))
     }
+
+    fn matching_files(
+        &self,
+        filter: &seeky_core::ResolvedFilter,
+    ) -> std::result::Result<seeky_core::FileSet, seeky_core::StoreError> {
+        self.read_phase(|snapshot| snapshot.filter_file_set(filter))
+    }
 }
 
 impl seeky_core::DedupeHydration for LeasedReader<'_> {

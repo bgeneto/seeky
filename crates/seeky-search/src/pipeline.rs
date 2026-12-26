@@ -26,12 +26,13 @@ use crate::rerank;
 use crate::retrieve::{self, FirstStage, RetrievalRequest};
 use seeky_core::{
     BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DedupeHydration, DedupeReport,
-    DepthReport, DocId, DocumentMetadata, Emission, FilterApplication, FilterMode, FilterReport,
-    FilterSupport, Hydration, MaxStage, Modality, PassageId, QueryAnalysis, QueryEmbeddingTiming,
-    RankingCandidateDepths, RankingConfig, RankingEvent, RankingStage, ResolvedFilter,
-    RetrieverKind, RetrieverRank, SearchHit, SearchStage, StageEvent, StageSwitch, UnitFilter,
-    UnitRef, document_matches,
+    DepthReport, DocId, DocumentMetadata, Emission, FileSet, FilterApplication, FilterKind,
+    FilterMode, FilterReport, FilterSupport, Hydration, MaxStage, Modality, PassageId,
+    QueryAnalysis, QueryEmbeddingTiming, RankingCandidateDepths, RankingConfig, RankingEvent,
+    RankingStage, ResolvedFilter, RetrieverKind, RetrieverRank, SearchHit, SearchStage, StageEvent,
+    StageSwitch, StoreError, UnitFilter, UnitRef, document_matches,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
@@ -52,7 +53,7 @@ pub struct SearchParameters<'a> {
     /// Which predicate kinds the caller's configuration can push down.
     pub filter_support: FilterSupport,
     /// Allowed files of `filter`, built by the store (SPEC-0006 section 4.4).
-    pub allowed_files: Option<&'a seeky_core::FileSet>,
+    pub allowed_files: Option<&'a FileSet>,
     /// First-stage backends of the snapshot.
     pub first_stage: FirstStage<'a>,
     /// Hydration seam of the same snapshot.
@@ -282,32 +283,43 @@ fn run_layered(
 
     // Retrieve (§5.1: filename ∥ lexical in Instant, dense in Hybrid).
     let mut query_vector: Option<Vec<f32>> = params.query_vector.map(<[f32]>::to_vec);
-    let pushdown = pushdown_filter(params, &depths, query_vector.as_deref());
-    let base_unit_filter = match (pushdown, params.allowed_files) {
-        (Some(_), Some(files)) => UnitFilter::Files(files),
-        _ => UnitFilter::All,
-    };
+    let filters = SearchFilters::of(params, &depths, &analysis, environment);
+    // The one set of files of this search, made before the first list: that of
+    // the request, cut with that of the typed filter (SPEC-0010-R17).
+    let filter_files = filters.files(params).map_err(RankingError::Store)?;
+    let base_unit_filter = filter_files
+        .as_deref()
+        .map_or(UnitFilter::All, UnitFilter::Files);
     // ADR-0055 / SPEC-0010-R61: when a strict Boolean or quoted-phrase
     // constraint is present, resolve the exact matching document set once and
     // push it down to every retriever (lexical, filename, dense).
-    let strict_files: Option<seeky_core::FileSet> =
-        match (&analysis.boolean, params.first_stage.lexical) {
-            (Some(expr), Some(lexical)) => lexical
-                .matching_files(expr, base_unit_filter)
-                .map_err(RankingError::Index)?,
-            _ => None,
-        };
+    let strict_files: Option<FileSet> = match (&analysis.boolean, params.first_stage.lexical) {
+        (Some(expr), Some(lexical)) => lexical
+            .matching_files(expr, base_unit_filter)
+            .map_err(RankingError::Index)?,
+        _ => None,
+    };
     let unit_filter = match &strict_files {
         Some(files) => UnitFilter::Files(files),
         None => base_unit_filter,
     };
     // Instant runs filename and lexical retrieval only: the dense channel is
     // the Hybrid emission's own Retrieve stage (§5.1).
-    let instant_depths = if progressive {
+    let mut instant_depths = if progressive {
         RankingCandidateDepths { dense: 0, ..depths }
     } else {
         depths
     };
+    // An empty set has no answer, so no index and no model is asked.
+    let no_file_passes = matches!(unit_filter, UnitFilter::Files(files) if files.is_empty());
+    if no_file_passes {
+        instant_depths = RankingCandidateDepths {
+            filename: 0,
+            lexical: 0,
+            dense: 0,
+            ..instant_depths
+        };
+    }
     let mut retrieval = retrieve::retrieve(
         &RetrievalRequest {
             analysis: &analysis,
@@ -364,9 +376,8 @@ fn run_layered(
             &analysis,
             &retrieval,
             &depths,
-            pushdown,
+            &filters,
             strict_files.is_none(),
-            environment,
             limit,
             cancel,
             &ranking.document,
@@ -434,15 +445,10 @@ fn run_layered(
 
     // Hybrid's own Retrieve stage: the dense channel, embedded lazily so the
     // Instant emission is never delayed by the model (SPEC-0002-R28).
-    // When a strict Boolean/phrase predicate already eliminated every document,
-    // skip query embedding and dense retrieval (ADR-0055).
-    let strict_empty = strict_files
-        .as_ref()
-        .is_some_and(seeky_core::FileSet::is_empty);
     retrieve::poll(cancel)?;
     if let Some(options) = progress.as_mut()
         && depths.dense > 0
-        && !strict_empty
+        && !no_file_passes
         && let Some(query) = options.dense.dense_query()
     {
         retrieve::poll(cancel)?;
@@ -545,13 +551,10 @@ fn run_layered(
         .map(|fused| (fused.unit, fused.score))
         .collect();
     let pool_len = fused_units.len();
-    let inline_filter = inline_filter(&analysis, environment);
-    let inline_active = inline_filter.is_some();
-    let post_filtering = (params.filter.is_some() && pushdown.is_none()) || inline_active;
+    let post_filtering = filters.acts_after_cut();
     let boolean_post_filter = analysis.boolean.is_some() && strict_files.is_none();
     let phrases = analysis.phrases.clone();
 
-    let mut filter_report = None;
     let mut survivors: Vec<(ChunkContext, f64)> = Vec::new();
     let mut examined = pool_len;
     let mut matched = pool_len;
@@ -602,14 +605,7 @@ fn run_layered(
             }
         }
         survivors = candidates;
-        if let Some(filter) = params.filter
-            && post_filtering
-        {
-            survivors.retain(|(context, _)| context_matches(filter, context));
-        }
-        if let Some(filter) = &inline_filter {
-            survivors.retain(|(context, _)| context_matches(filter, context));
-        }
+        survivors.retain(|(context, _)| filters.passes_after_cut(context));
         if boolean_post_filter && let Some(expr) = &analysis.boolean {
             retain_boolean_matches(expr, &mut survivors);
         }
@@ -618,37 +614,13 @@ fn run_layered(
             matched = survivors.len();
         }
     }
-    if params.filter.is_some() || inline_active {
-        let mode = if inline_active || pushdown.is_none() {
-            FilterMode::Post
-        } else {
-            FilterMode::Pushdown
-        };
-        let mut applications = params
-            .filter
-            .map(ResolvedFilter::active_kinds)
-            .unwrap_or_default();
-        if let Some(filter) = &inline_filter {
-            for kind in filter.active_kinds() {
-                if !applications.contains(&kind) {
-                    applications.push(kind);
-                }
-            }
-        }
-        let applications = applications
-            .into_iter()
-            .map(|kind| FilterApplication { kind, mode })
-            .collect::<Vec<_>>();
-        let returned = matched.min(limit);
-        filter_report = Some(FilterReport {
-            mode,
-            applications,
-            examined,
-            matched,
-            returned,
-            possibly_incomplete: retrieval.candidate_cap_reached && matched < limit,
-        });
-    }
+    let mut filter_report = filters.report(
+        examined,
+        matched,
+        matched.min(limit),
+        retrieval.candidate_cap_reached,
+        limit,
+    );
 
     // Record per-document matched channels before the passage cap drops any
     // sibling chunk (for example chunk 0 carrying a filename match while a body
@@ -2330,9 +2302,8 @@ fn instant_emission(
     analysis: &seeky_core::QueryAnalysis,
     retrieval: &retrieve::Retrieval,
     depths: &RankingCandidateDepths,
-    pushdown: Option<&ResolvedFilter>,
+    filters: &SearchFilters<'_>,
     boolean_post_filter: bool,
-    environment: &QueryEnvironment<'_>,
     limit: usize,
     cancel: Option<&CancelToken>,
     document_config: &seeky_core::DocumentConfig,
@@ -2373,14 +2344,7 @@ fn instant_emission(
         }
     }
     let examined = candidates.len();
-    if let Some(filter) = params.filter
-        && pushdown.is_none()
-    {
-        candidates.retain(|(context, _)| context_matches(filter, context));
-    }
-    if let Some(filter) = inline_filter(analysis, environment) {
-        candidates.retain(|(context, _)| context_matches(&filter, context));
-    }
+    candidates.retain(|(context, _)| filters.passes_after_cut(context));
     if boolean_post_filter && let Some(expr) = &analysis.boolean {
         retain_boolean_matches(expr, &mut candidates);
     }
@@ -2441,9 +2405,7 @@ fn instant_emission(
         &instant_depths,
         retrieval.candidate_cap_reached,
     );
-    let filter_report = instant_filter_report(
-        params,
-        pushdown,
+    let filter_report = filters.report(
         examined,
         matched,
         built.hits.len(),
@@ -2456,37 +2418,6 @@ fn instant_emission(
         depth,
         filter: filter_report,
         hydration,
-    })
-}
-
-/// The FilterReport of an emission that ran no post-filtering of its own.
-fn instant_filter_report(
-    params: &SearchParameters<'_>,
-    pushdown: Option<&ResolvedFilter>,
-    examined: usize,
-    matched: usize,
-    returned: usize,
-    candidate_cap_reached: bool,
-    limit: usize,
-) -> Option<FilterReport> {
-    let filter = params.filter?;
-    let mode = if pushdown.is_some() {
-        FilterMode::Pushdown
-    } else {
-        FilterMode::Post
-    };
-    let applications = filter
-        .active_kinds()
-        .into_iter()
-        .map(|kind| FilterApplication { kind, mode })
-        .collect();
-    Some(FilterReport {
-        mode,
-        applications,
-        examined,
-        matched,
-        returned,
-        possibly_incomplete: candidate_cap_reached && matched < limit,
     })
 }
 
@@ -2822,41 +2753,138 @@ fn record_event(
     }));
 }
 
-/// The filter to push down, if every enabled backend applies it itself.
+/// The filters of one search, and how each one acts: before the lists, as part
+/// of the one set of files that every index gets (SPEC-0010-R17), or after
+/// them, for a backend that cannot take a set (SPEC-0006-R22).
+struct SearchFilters<'a> {
+    /// The filter of the request.
+    request: Option<(&'a ResolvedFilter, FilterMode)>,
+    /// The filter that the query has.
+    inline: Option<(ResolvedFilter, FilterMode)>,
+}
+
+impl<'a> SearchFilters<'a> {
+    fn of(
+        params: &SearchParameters<'a>,
+        depths: &RankingCandidateDepths,
+        analysis: &QueryAnalysis,
+        environment: &QueryEnvironment<'_>,
+    ) -> Self {
+        let takes_sets = backends_take_files(params, depths);
+        let mode = |filter: &ResolvedFilter| {
+            let supported = filter
+                .active_kinds()
+                .iter()
+                .all(|kind| params.filter_support.supports(*kind));
+            if takes_sets && supported {
+                FilterMode::Pushdown
+            } else {
+                FilterMode::Post
+            }
+        };
+        let request = params.filter.map(|filter| {
+            // Without its set, or without a predicate, there is nothing to push.
+            let mode = if params.allowed_files.is_some() && !filter.is_empty() {
+                mode(filter)
+            } else {
+                FilterMode::Post
+            };
+            (filter, mode)
+        });
+        let inline = inline_filter(analysis, environment).map(|filter| {
+            let mode = mode(&filter);
+            (filter, mode)
+        });
+        Self { request, inline }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&ResolvedFilter, FilterMode)> {
+        let inline = self.inline.as_ref().map(|(filter, mode)| (filter, *mode));
+        self.request.into_iter().chain(inline)
+    }
+
+    /// The files that every index may return; `None` when no filter narrows
+    /// them before the lists.
+    fn files(
+        &self,
+        params: &SearchParameters<'a>,
+    ) -> std::result::Result<Option<Cow<'a, FileSet>>, StoreError> {
+        let request = params
+            .allowed_files
+            .filter(|_| matches!(self.request, Some((_, FilterMode::Pushdown))));
+        let Some((inline, FilterMode::Pushdown)) = &self.inline else {
+            return Ok(request.map(Cow::Borrowed));
+        };
+        let matching = params.hydration.matching_files(inline)?;
+        Ok(Some(Cow::Owned(match request {
+            Some(request) => request.intersect(&matching),
+            None => matching,
+        })))
+    }
+
+    fn acts_after_cut(&self) -> bool {
+        self.iter().any(|(_, mode)| mode == FilterMode::Post)
+    }
+
+    /// Whether a candidate passes the filters that no index applied.
+    fn passes_after_cut(&self, context: &ChunkContext) -> bool {
+        self.iter()
+            .filter(|(_, mode)| *mode == FilterMode::Post)
+            .all(|(filter, _)| context_matches(filter, context))
+    }
+
+    fn report(
+        &self,
+        examined: usize,
+        matched: usize,
+        returned: usize,
+        candidate_cap_reached: bool,
+        limit: usize,
+    ) -> Option<FilterReport> {
+        self.iter().next()?;
+        let mode_of = |after_cut: bool| {
+            if after_cut {
+                FilterMode::Post
+            } else {
+                FilterMode::Pushdown
+            }
+        };
+        let applications = FilterKind::ORDER
+            .into_iter()
+            .filter_map(|kind| {
+                let mut modes = self
+                    .iter()
+                    .filter(|(filter, _)| filter.active_kinds().contains(&kind))
+                    .map(|(_, mode)| mode)
+                    .peekable();
+                modes.peek()?;
+                let mode = mode_of(modes.any(|mode| mode == FilterMode::Post));
+                Some(FilterApplication { kind, mode })
+            })
+            .collect();
+        Some(FilterReport {
+            mode: mode_of(self.acts_after_cut()),
+            applications,
+            examined,
+            matched,
+            returned,
+            possibly_incomplete: candidate_cap_reached && matched < limit,
+        })
+    }
+}
+
+/// Whether every enabled backend applies a set of files before its own cut.
 ///
 /// SPEC-0002-R22: a backend that does not declare `supports_pushdown` makes the
 /// caller post-filter and report `Post`, never `Pushdown`.
-fn pushdown_filter<'a>(
-    params: &SearchParameters<'a>,
-    depths: &RankingCandidateDepths,
-    query_vector: Option<&[f32]>,
-) -> Option<&'a ResolvedFilter> {
-    let filter = params.filter.filter(|filter| !filter.is_empty())?;
-    params.allowed_files?;
-    if !filter
-        .active_kinds()
-        .iter()
-        .all(|kind| params.filter_support.supports(*kind))
-    {
-        return None;
-    }
+fn backends_take_files(params: &SearchParameters<'_>, depths: &RankingCandidateDepths) -> bool {
     let lexical = params.first_stage.lexical.filter(|_| depths.lexical > 0);
     let filename = params.first_stage.filename.filter(|_| depths.filename > 0);
-    let vector = params
-        .first_stage
-        .vector
-        .filter(|_| depths.dense > 0 && query_vector.is_some());
+    let vector = params.first_stage.vector.filter(|_| depths.dense > 0);
     let declared = |descriptor: &BackendDescriptor| descriptor.supports_pushdown;
-    if lexical.is_some_and(|index| !declared(index.descriptor())) {
-        return None;
-    }
-    if filename.is_some_and(|index| !declared(index.descriptor())) {
-        return None;
-    }
-    if vector.is_some_and(|index| !declared(index.descriptor())) {
-        return None;
-    }
-    Some(filter)
+    lexical.is_none_or(|index| declared(index.descriptor()))
+        && filename.is_none_or(|index| declared(index.descriptor()))
+        && vector.is_none_or(|index| declared(index.descriptor()))
 }
 
 /// Post-filter hydrated candidates at document scope when the lexical backend
@@ -3019,6 +3047,13 @@ mod tests {
 
         fn hydrate_files(&self, _files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError> {
             Ok(Vec::new())
+        }
+
+        fn matching_files(
+            &self,
+            _filter: &seeky_core::ResolvedFilter,
+        ) -> Result<seeky_core::FileSet, StoreError> {
+            Ok(seeky_core::FileSet::default())
         }
     }
 

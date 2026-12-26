@@ -275,7 +275,7 @@ are equal.
   repair what is ours: a signature that does not stand first, and pages whose text has no
   letter (SPEC-0008-R37)
 - [ ] S2.7 When one index is not available, the search answers with the others and says so
-- [ ] S2.8 Typed filters act before the cut, in text, names, and meaning
+- [x] S2.8 Typed filters act before the cut, in text, names, and meaning
 - [x] S2.9 "Today" is the day of the user: the shell sends its offset from UTC
 - [~] S2.10 (two commits: the dates with S2.9, and `in:`, which needs S2.8) `in:` takes the
   name of a folder, without regard to case and accents, with any number of folders. A bare date
@@ -314,9 +314,8 @@ of names grows by a third.
 `today_is_the_local_day_late_in_the_evening`, `a_bare_date_is_text`,
 `after_and_before_filter_by_date`, `a_minus_word_in_the_name_excludes_the_file`,
 `the_newest_copy_is_shown` (SPEC-0010-R28), `two_documents_with_one_equal_page_are_two_results`,
-`copies_do_not_make_a_text_repeated`, and the others that the new requirements name. Two of
-them are written and fail today: they wait in [`failing-tests/`](failing-tests/) for S2.3 and
-S2.8.
+`copies_do_not_make_a_text_repeated`, and the others that the new requirements name. One of
+them is written and fails today: it waits in [`failing-tests/`](failing-tests/) for S2.3.
 
 ### Wave 3 — The query is read once
 
@@ -1140,3 +1139,8 @@ for new indexing; a tie keeps what exists.
   file that was touched at the update kept its failure, a recognition that failed as a whole was never tried again, and the
   preview kept the old limit. The text is corrected (SPEC-0008 0.27, SPEC-0009 0.11), and the reader accepts it. The failed
   PDFs come back with the version that S2.6 gave to their reader, so S2.6 and S2.20 have to be in the same release.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.8: the pipeline asks for the files of a typed filter before it searches, once
+  for each search, and each index gets that set, as for a filter of the screen. With 40,000 of 50,000 files in the set,
+  it takes 2.9 ms to make, and a word that is in every file takes 26 ms instead of 16; names take 26 ms instead of 35.
+  The promised test exists and failed before. A list that was cut before its filter can only come now from an index that
+  takes no set, and none that ships is one.

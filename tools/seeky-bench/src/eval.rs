@@ -491,6 +491,47 @@ fn chunk_offsets_address_canonical_text(
 mod tests {
     use super::*;
 
+    // SPEC-0003-R32: the application never filters after the cut. A backend
+    // that cannot take a set of files does, and its cut lists are counted.
+    #[test]
+    fn a_short_list_that_was_filtered_after_the_cut_is_counted() {
+        let outcome = |mode, possibly_incomplete, returned_hits| SearchOutcome {
+            response: seeky_engine::SearchResponse {
+                hits: Vec::new(),
+                backend: String::new(),
+                semantic_used: false,
+                took_ms: 0,
+            },
+            depth: seeky_engine::DepthReport {
+                requested_hits: 100,
+                returned_hits,
+                distinct_documents: returned_hits,
+                candidate_depths: seeky_engine::CandidateDepths::default(),
+                candidate_cap_reached: true,
+            },
+            filter: Some(seeky_engine::FilterReport {
+                mode,
+                applications: Vec::new(),
+                examined: 100,
+                matched: returned_hits,
+                returned: returned_hits,
+                possibly_incomplete,
+            }),
+            telemetry: None,
+        };
+        assert!(was_cut_before_filter(
+            &outcome(FilterMode::Post, true, 5),
+            10
+        ));
+        for complete in [
+            outcome(FilterMode::Pushdown, true, 5),
+            outcome(FilterMode::Post, false, 5),
+            outcome(FilterMode::Post, true, 10),
+        ] {
+            assert!(!was_cut_before_filter(&complete, 10));
+        }
+    }
+
     fn file(relative_path: &str, title: &str, text: &str) -> Document {
         Document {
             id: relative_path.to_owned(),

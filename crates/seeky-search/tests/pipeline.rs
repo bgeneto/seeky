@@ -305,6 +305,16 @@ impl Hydration for FakeStore {
     ) -> std::result::Result<Vec<ChunkContext>, StoreError> {
         Ok(Vec::new())
     }
+
+    fn matching_files(&self, filter: &ResolvedFilter) -> std::result::Result<FileSet, StoreError> {
+        Ok(FileSet::new(
+            self.chunks
+                .iter()
+                .filter(|chunk| context_matches(filter, chunk))
+                .map(|chunk| FileId(chunk.unit.id()))
+                .collect(),
+        ))
+    }
 }
 
 impl DedupeHydration for FakeStore {

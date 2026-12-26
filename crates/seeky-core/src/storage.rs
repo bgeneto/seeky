@@ -904,6 +904,15 @@ pub trait Hydration {
     ///
     /// Typed store failures; malformed rows report `Corrupt`.
     fn hydrate_files(&self, files: &[FileId]) -> Result<Vec<ChunkContext>, StoreError>;
+
+    /// The files that match a filter. The pipeline asks before it searches, so
+    /// that a filter typed in the query acts before each retriever cuts its
+    /// list (SPEC-0010-R17).
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures.
+    fn matching_files(&self, filter: &crate::ResolvedFilter) -> Result<FileSet, StoreError>;
 }
 
 /// One passage's recorded content digest, the near-duplicate key of
