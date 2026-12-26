@@ -20,8 +20,8 @@
   `judgments trim`, `judgments freeze-split`; then `pool_drafter draft --others-checked` and `review`,
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
 - **Wave 2** has begun on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1
-  (D25). Its records are accepted after three readings (D26). S2.9, the dates of S2.10, S2.15,
-  and S2.17 are done. S2.2, S2.6, and S2.18 are written and tested apart, and come next, each in its own commit; then
+  (D25). Its records are accepted after three readings (D26). S2.6, S2.9, the dates of S2.10,
+  S2.15, and S2.17 are done. S2.2 and S2.18 are written and tested apart, and come next, each in its own commit; then
   S2.8 with `in:`.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
@@ -270,7 +270,7 @@ are equal.
   order, not the rounded ones (SPEC-0010-R8)
 - [ ] S2.5 The screen shows it with name, folder, and why there is no text; the preview opens
   the file (en, pt)
-- [ ] S2.6 Find out why 148 PDFs larger than 1 KB have no text, record the exact reason, and
+- [x] S2.6 Find out why 148 PDFs larger than 1 KB have no text, record the exact reason, and
   repair what is ours: a signature that does not stand first, and pages whose text has no
   letter (SPEC-0008-R37)
 - [ ] S2.7 When one index is not available, the search answers with the others and says so
@@ -296,6 +296,8 @@ are equal.
   a unit (`UnitRef`), not as a passage
 - [ ] S2.19 A file that is renamed or moved keeps the record of its reading: why it has no text,
   and that its pages wait for recognition (B26)
+- [ ] S2.20 A page or a picture that is too large for recognition is made smaller, not refused, and
+  pages whose recognition failed are tried again once after an update that can read them (B29, B30)
 
 **Acceptance:** in the desk check, files without text and scans are found by name and by
 content like any other; two scans appear in one list.
@@ -960,6 +962,19 @@ for new indexing; a tie keeps what exists.
   folders. The words that do not count come from the fixed list of ADR-0104, because a small index has no common words.
   A TIFF whose other pages wait is marked as unfinished: with recognition off at the update they were lost for good.
 
+### D27 — A page that is too large is made smaller, not refused (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- S2.6 looked for the reason of every PDF without text. The last five are scans whose recognition failed, all for one
+  reason: a page is drawn at 300 dots per inch, and may have 16,777,216 pixels. A page of A3 has 17.4 million, so
+  Seeky refuses every scanned A3 page, and every scan that was stored at 72 dots per inch. Pictures have the same limit:
+  14 of 11,388 are refused, all below 40 million pixels. A page of A4 at 600 dots per inch has 35 million.
+- Drawing a page smaller costs nothing. A larger picture must be decoded whole first, so its limit becomes 40 million
+  pixels, if the peak of memory stays within O2; what was decoded is then reduced to the old limit.
+- A repair alone would reach nobody's files: a page whose recognition failed once is never tried again. So a file that is
+  read again for a newer reader also tries its failed pages again, once.
+- It is a step of its own (S2.20), with a small ADR, because ADR-0078 set the limit for pictures.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -1113,3 +1128,5 @@ for new indexing; a tie keeps what exists.
   changed yet, so an update reads nothing again. Next: S2.15.
 - 2026-12-26 — llm:claude-opus-5-6 — S2.15: the reader of RTF. On the real copy, the 12 files without text get 457 to 10,470
   letters, one of the 642 others had lost more than half of its text, and no file gets less. Next: S2.6.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.6: every PDF without text has its reason (evidence, section 5). Eleven were refused by
+  mistake and are read now; five more fail for the size of their page, and get a step of their own (D27, S2.20). Next: S2.18.

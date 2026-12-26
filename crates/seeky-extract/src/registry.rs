@@ -385,7 +385,7 @@ mod tests {
         let with_pdfium = InProcessExtraction::with_pdfium(PathBuf::from("pdfium-not-loaded"));
         assert_eq!(
             with_pdfium.recipe_versions(DocumentFormat::Pdf, "pdf"),
-            Some(RecipeVersions::same(1))
+            Some(crate::recipe::recipe_versions(DocumentFormat::Pdf, "pdf"))
         );
     }
 

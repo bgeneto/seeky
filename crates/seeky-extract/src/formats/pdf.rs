@@ -21,8 +21,12 @@ use std::time::Instant;
 /// `extract.ocr.text_threshold_chars_per_page` (§4.5), owned by SPEC-0009.
 pub(crate) const OCR_TEXT_THRESHOLD_CHARS_PER_PAGE: u32 = 40;
 
-/// Marker every PDF has at the start of the file.
+/// Marker every PDF has at or near the start of the file.
 const PDF_HEADER: &[u8] = b"%PDF-";
+
+/// Where the marker may stand: files with bytes before it exist, and PDFium
+/// reads them (SPEC-0008-R37 (a)).
+const PDF_HEADER_PROBE_BYTES: usize = 1_024;
 
 /// The cross-reference trailer's encryption entry.
 const PDF_ENCRYPT: &[u8] = b"/Encrypt";
@@ -63,8 +67,8 @@ impl Extractor for PdfExtractor {
         let declared = std::fs::metadata(input.path)
             .map_err(|error| crate::read::io_error(&error))?
             .len();
-        let header = read_prefix(input.path, PDF_HEADER.len() as u64, cancel)?;
-        if !header.starts_with(PDF_HEADER) {
+        let header = read_prefix(input.path, PDF_HEADER_PROBE_BYTES as u64, cancel)?;
+        if !has_signature(&header) {
             return Err(malformed(ParseStage::Open));
         }
         let tail = read_tail(input.path, PDF_TAIL_PROBE_BYTES, cancel)?;
@@ -153,7 +157,8 @@ impl Extractor for PdfExtractor {
                 }
                 builder.block(BlockKind::Paragraph, locator, Some(number), line)?;
             }
-            chars_per_page[usize::try_from(index).unwrap_or(usize::MAX)] = page_chars;
+            chars_per_page[usize::try_from(index).unwrap_or(usize::MAX)] =
+                candidate_chars(&text, page_chars);
             visited = visited.saturating_add(1);
             if builder.deadline_expired() {
                 next_page = Some(number.saturating_add(1));
@@ -183,9 +188,10 @@ impl Extractor for PdfExtractor {
         }
 
         let candidates = ocr::scan_candidates(&chars_per_page, OCR_TEXT_THRESHOLD_CHARS_PER_PAGE);
-        let text_chars: u32 = chars_per_page.iter().copied().sum();
-        if text_chars == 0 && start == 1 {
-            builder.mark_image_only();
+        // SPEC-0008-R37 (b): the pages are pictures, whatever marks stand on
+        // them, so the file goes to OCR instead of being one without text.
+        if without_searchable_text(start, &chars_per_page) {
+            return Err(ExtractError::ImageOnly);
         }
         let normalized = crate::registry::finish(builder, limits, cancel)?;
         if normalized.text.trim().is_empty() {
@@ -193,6 +199,31 @@ impl Extractor for PdfExtractor {
         }
         Ok(normalized)
     }
+}
+
+/// Whether the signature stands in the first 1,024 bytes of `start`, the
+/// beginning of a file.
+pub(crate) fn has_signature(start: &[u8]) -> bool {
+    contains(
+        &start[..start.len().min(PDF_HEADER_PROBE_BYTES)],
+        PDF_HEADER,
+    )
+}
+
+/// How many of a page's characters count when the pages for OCR are chosen: none
+/// without a letter or a digit of any script (SPEC-0008-R37 (b), as in R35).
+fn candidate_chars(text: &str, page_chars: u32) -> u32 {
+    if text.chars().any(char::is_alphanumeric) {
+        page_chars
+    } else {
+        0
+    }
+}
+
+/// Whether a pass from the first page found no page with a letter or a digit. A
+/// later pass says nothing about the whole document.
+fn without_searchable_text(start: u32, chars_per_page: &[u32]) -> bool {
+    start == 1 && chars_per_page.iter().all(|chars| *chars == 0)
 }
 
 fn malformed(stage: ParseStage) -> ExtractError {
@@ -312,6 +343,80 @@ mod tests {
                 format: DocumentFormat::Pdf
             }
         );
+    }
+
+    // SPEC-0008-R37 (a). Without the library, a file that passes the signature
+    // check reaches the encryption hint.
+    #[test]
+    fn a_pdf_with_bytes_before_its_signature_is_read() {
+        let directory = std::env::temp_dir().join(format!("seeky-preamble-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let extractor = PdfExtractor::new(std::env::temp_dir().join("missing-pdfium.dll"));
+        let limits = ExtractLimits::for_format(DocumentFormat::Pdf);
+        let refusal = |preamble: usize| {
+            let path = directory.join(format!("{preamble}.pdf"));
+            let mut bytes = vec![b' '; preamble];
+            bytes.extend_from_slice(b"%PDF-1.7\ntrailer << /Encrypt 1 0 R >>\n%%EOF");
+            std::fs::write(&path, bytes).expect("write");
+            let input = ExtractInput {
+                path: &path,
+                format: DocumentFormat::Pdf,
+                class: seeky_core::FileClass::Document,
+            };
+            extractor
+                .extract(&input, &limits, &CancelToken::new())
+                .expect_err("no library")
+        };
+        let encrypted = ExtractError::Encrypted {
+            format: DocumentFormat::Pdf,
+        };
+        // 1,019 is the last place where the whole signature is in 1,024 bytes.
+        for preamble in [0, 3, 27, 1_019] {
+            assert_eq!(refusal(preamble), encrypted, "{preamble} bytes before");
+        }
+        for preamble in [1_020, 4_096] {
+            assert_eq!(
+                refusal(preamble),
+                malformed(ParseStage::Open),
+                "{preamble} bytes before"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    // SPEC-0008-R37 (b): marks are not text, and letters and digits of every
+    // script are.
+    #[test]
+    fn a_pdf_page_without_a_letter_is_a_candidate() {
+        let counted = |page: &str| {
+            candidate_chars(page, u32::try_from(page.chars().count()).expect("length"))
+        };
+        let marks = "\u{2022} \u{2014} \u{2026} ( ) . . . . . . . . . . . . . . . . . . . . .";
+        let pages = [
+            marks,
+            "Renova\u{00e7}\u{00e3}o autom\u{00e1}tica do contrato de arrendamento.",
+            "\u{5408}\u{540c}\u{7eed}\u{7ea6}\u{6761}\u{6b3e}\u{5408}\u{540c}\u{7eed}\u{7ea6}\
+             \u{6761}\u{6b3e}\u{5408}\u{540c}\u{7eed}\u{7ea6}\u{6761}\u{6b3e}\u{5408}\u{540c}\
+             \u{7eed}\u{7ea6}\u{6761}\u{6b3e}\u{5408}\u{540c}\u{7eed}\u{7ea6}\u{6761}\u{6b3e}\
+             \u{5408}\u{540c}\u{7eed}\u{7ea6}\u{6761}\u{6b3e}\u{5408}\u{540c}\u{7eed}\u{7ea6}\
+             \u{6761}\u{6b3e}\u{5408}\u{540c}\u{7eed}\u{7ea6}\u{6761}\u{6b3e}",
+            "12 345 678 901 234 567 890 123 456 789 012 345",
+        ];
+        let chars = pages.map(counted);
+        assert_eq!(chars[0], 0);
+        assert_eq!(
+            ocr::scan_candidates(&chars, OCR_TEXT_THRESHOLD_CHARS_PER_PAGE),
+            vec![1]
+        );
+
+        // A document of such pages only is pictures.
+        assert!(without_searchable_text(1, &[counted(marks), counted("")]));
+        assert!(!without_searchable_text(
+            1,
+            &[counted(marks), counted("- 3 -")]
+        ));
+        // A later pass of a long document says nothing about the whole.
+        assert!(!without_searchable_text(2, &[counted(marks)]));
     }
 
     #[test]

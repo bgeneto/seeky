@@ -5,6 +5,7 @@
 //! extracted with the detected format or refused with a typed error, and it is
 //! never handed to the wrong parser.
 
+use crate::formats::pdf;
 use crate::xml::{Event, Events, local_name};
 use seeky_core::{DocumentFormat, ExtractError, ParseStage};
 use std::io::Read;
@@ -85,6 +86,11 @@ fn by_signature(
             || (declared == DocumentFormat::Mbox && has_mbox_from_header(signature)))
     {
         return Ok(Some(DocumentFormat::Mbox));
+    }
+    // SPEC-0008-R37 (a): bytes may stand before the signature of a PDF. Only
+    // for a file named as one: other files quote the marker, or hold a PDF.
+    if declared == DocumentFormat::Pdf && pdf::has_signature(signature) {
+        return Ok(Some(DocumentFormat::Pdf));
     }
     Ok(None)
 }
@@ -250,6 +256,19 @@ mod tests {
                 stage: ParseStage::Open
             })
         ));
+    }
+
+    // SPEC-0008-R37 (a)
+    #[test]
+    fn a_marker_after_the_start_routes_only_a_file_named_as_a_pdf() {
+        let bytes = b"\r\n\r\n about %PDF-1.7";
+        let pdf = scratch("preamble.pdf", bytes);
+        assert_eq!(detect(&pdf, DocumentFormat::Pdf), Ok(DocumentFormat::Pdf));
+        let text = scratch("about.txt", bytes);
+        assert_eq!(
+            detect(&text, DocumentFormat::PlainText),
+            Ok(DocumentFormat::PlainText)
+        );
     }
 
     // SPEC-0008-R3: a PDF renamed to .docx is never parsed as DOCX.

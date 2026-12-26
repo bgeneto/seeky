@@ -18,10 +18,6 @@ enum Change {
     /// The output of files with text changes.
     Every,
     /// Only what was refused or without text changes.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no reader has such a change yet")
-    )]
     WithoutText,
 }
 
@@ -60,11 +56,13 @@ fn changes(format: DocumentFormat, extension: &str, tiff: &'static [Change]) -> 
         // 2: a group that is not text hides nothing outside itself, and `\u`
         // above 32,767 is read (SPEC-0008-R37).
         DocumentFormat::Rtf => &[Change::Every],
+        // 2: bytes may stand before the signature, and a PDF whose pages hold no
+        // letter and no digit goes to OCR (SPEC-0008-R37).
+        DocumentFormat::Pdf => &[Change::WithoutText],
         DocumentFormat::Image if TIFF_EXTENSIONS.contains(&extension) => tiff,
         DocumentFormat::PlainText
         | DocumentFormat::Markdown
         | DocumentFormat::Html
-        | DocumentFormat::Pdf
         | DocumentFormat::Xlsx
         | DocumentFormat::Xls
         | DocumentFormat::Ods
@@ -107,6 +105,10 @@ mod tests {
                 | DocumentFormat::Pptx
                 | DocumentFormat::Odt
                 | DocumentFormat::Rtf => RecipeVersions::same(2),
+                DocumentFormat::Pdf => RecipeVersions {
+                    with_text: 1,
+                    without_text: 2,
+                },
                 _ => RecipeVersions::same(1),
             };
             assert_eq!(recipe_versions(format, ""), expected, "{format:?}");
@@ -160,7 +162,8 @@ mod tests {
     // SPEC-0008-R38, ADR-0106 decision 10
     #[test]
     fn tiff_has_a_version_of_its_own() {
-        const RAISED: &[Change] = &[Change::WithoutText];
+        // A list that no reader has.
+        const RAISED: &[Change] = &[Change::WithoutText, Change::WithoutText, Change::Every];
         for entry in SUPPORTED_EXTENSIONS {
             let tiff = matches!(entry.extension, "tif" | "tiff");
             assert_eq!(
