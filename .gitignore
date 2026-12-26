@@ -66,6 +66,11 @@ temp/
 bench/qrels/sdc/pool-drafts/*/*/review-responses.jsonl
 bench/qrels/sdc/pool-drafts/*/*/adjudication-responses.jsonl
 bench/qrels/sdc/drafts/
+# The answer key of sdc-desk-v1 lives in the private repository seeky-bench-data
+# (plan 2026-12-25-search-ranking, D31).
+bench/qrels/sdc/sdc-desk-v1/
+bench/qrels/sdc/pool-drafts/sdc-desk-v1/
+bench/qrels/sdc/reviews/sdc-desk-v1.*
 
 # OS-generated archives
 *.zip

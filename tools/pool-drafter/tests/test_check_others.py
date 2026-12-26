@@ -17,7 +17,7 @@ from unittest import mock
 # The modules, not their classes: an imported TestCase would run a second time.
 import test_lists
 import test_source_gate
-from pool_drafter import __version__, cli
+from pool_drafter import __version__, cli, others
 from pool_drafter.client import ClientError, Completion, FatalClientError
 
 LOCAL = "http://127.0.0.1:8099/v1"
@@ -139,6 +139,31 @@ class CheckOthersTests(CheckCase):
         for url in ("http://localhost:8099/v1", "http://[::1]:8099/v1", "http://127.8.9.1/v1"):
             with self.subTest(url=url):
                 self.assertEqual(self.check(Checker(), url=url), 0, self.stderr)
+
+    def test_check_others_asks_a_hosted_model_only_with_all_sources(self):
+        model = Checker()
+        self.assertEqual(self.check(model, url=None), 2)
+        self.assertEqual(model.requests, [])
+        self.assertEqual(self.check(model, "--all-sources", url=None), 0, self.stderr)
+        self.assertEqual(model.asked(), self.OTHERS)
+        [(arguments, options)] = self.clients
+        self.assertEqual(arguments, ("http://hosted.invalid/v1", "local-alias", KEY))
+        self.assertFalse(options.get("disable_reasoning") or options.get("direct"))
+        self.assertGreater(options["max_tokens"], 1000)
+        self.assertIn("--all-sources", self.stderr)
+        self.assertNotIn(KEY, self.stdout + self.stderr)
+
+    def test_the_grade_of_the_file_is_read_and_not_that_of_a_passage(self):
+        passage = {"passage_id": "x", "grade": 3}
+        for reply, grade in (
+            (cut(2), 2),
+            (json.dumps({"passages": [passage], "grade": 0}), 0),
+            (json.dumps({"passages": [passage]}), None),
+            (json.dumps({"grade": True}), None),
+            ("[]", None),
+        ):
+            with self.subTest(reply=reply):
+                self.assertEqual(others.grade_of(reply), grade)
 
     def test_check_others_never_sends_the_key(self):
         sent = []
@@ -266,7 +291,7 @@ class DraftWithCheckedZerosTests(CheckCase):
     def test_draft_writes_the_zeros_that_were_checked(self):
         self.add_copy()
         self.make_family_set(self.VERIFIED)
-        checker = Checker({(CODE, "doc-a"): 1})
+        checker = Checker()
         self.assertEqual(self.check(checker), 0, self.stderr)
         # One request for the two copies.
         self.assertEqual(checker.asked(), self.OTHERS)
@@ -321,7 +346,7 @@ class DraftWithCheckedZerosTests(CheckCase):
             self.assert_refused("1 pair(s)", "q-code", "run check-others")
 
     def test_draft_refuses_pairs_with_a_grade_that_breaks_the_rule(self):
-        for grade in (2, 3):
+        for grade in (1, 2, 3):
             with self.subTest(grade=grade):
                 self.checks = self.tmp / f"checks-{grade}"
                 self.assertEqual(self.check(Checker({(CONCEPT, "doc-b"): grade})), 0, self.stderr)

@@ -1,6 +1,6 @@
 """Command line: ``plan`` (offline), ``draft`` (calls the model), ``emit``,
-``check-others`` (a model on this computer checks the rule for the pooled files
-that are not synthetic), ``draft-questions`` (a model writes questions from
+``check-others`` (a model checks the rule for the pooled files that are not
+synthetic), ``draft-questions`` (a model writes questions from
 synthetic files),
 ``review`` (calls a different model to verify with the review prompt),
 ``review-questions`` (a model checks the questions of a desk draft), and
@@ -42,6 +42,7 @@ from .adjudicate import (
 from .client import FatalClientError, OpenAICompatibleClient
 from .draft import (
     ALL_SOURCES_HELP,
+    ALL_SOURCES_NOTE,
     DraftContext,
     DraftError,
     LostJudgments,
@@ -187,15 +188,19 @@ def _context(args, judgment_set, pool, hits, drafted_by: str, client) -> DraftCo
 
 
 def _check_others(args, judgment_set, pool, hits) -> int:
-    """Ask a model on this computer about each pooled file that is not synthetic."""
+    """Ask a model about each pooled file that is not synthetic."""
 
     check_drafted_by(args.checked_by, args.model, "--checked-by")
-    url = others.require_this_computer(args.base_url or os.environ.get(URL_ENV))
+    if args.all_sources:
+        print(ALL_SOURCES_NOTE, file=sys.stderr)
+        client = _drafting_client(args)
+    else:
+        url = others.require_this_computer(args.base_url or os.environ.get(URL_ENV))
+        # A local server takes any key, and that of a hosted model must not reach it.
+        client = OpenAICompatibleClient(
+            url, args.model, "local", max_tokens=16, timeout=args.timeout, disable_reasoning=True, direct=True
+        )
     others.require_invented_targets(judgment_set, args.corpus)
-    # A local server takes any key, and that of a hosted model must not reach it.
-    client = OpenAICompatibleClient(
-        url, args.model, "local", max_tokens=16, timeout=args.timeout, disable_reasoning=True, direct=True
-    )
     context = _context(args, judgment_set, pool, hits, "", client)
     pairs = others.of_other_sources(context, pool.targets)
     if args.questions:
@@ -723,13 +728,15 @@ def main(argv: list[str] | None = None) -> int:
     _common(emit_cmd)
     _draft_args(emit_cmd)
     check = sub.add_parser(
-        "check-others", help="a model on this computer checks the rule for the pooled files that are not synthetic"
+        "check-others", help="a model checks the rule for the pooled files that are not synthetic"
     )
     _common(check)
     check.add_argument("--model", required=True, help="model name the server expects")
     check.add_argument("--checked-by", required=True, help="llm:<model-id>@<revision>")
     check.add_argument("--brief", type=Path, default=DEFAULT_BRIEF)
-    check.add_argument("--base-url", help=f"URL of a server on this computer, ending in /v1 (or {URL_ENV})")
+    check.add_argument("--base-url", help=f"URL of the server, ending in /v1 (or {URL_ENV}); on this computer without --all-sources")
+    check.add_argument("--all-sources", action="store_true", help="let a hosted model check, after a decision of the maintainer for this corpus")
+    check.add_argument("--max-tokens", type=int, default=4096, help="with --all-sources, the longest reply")
     check.add_argument(
         "--workers",
         type=int,

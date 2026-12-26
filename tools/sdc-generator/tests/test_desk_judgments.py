@@ -32,6 +32,7 @@ from support import (
 )
 
 from sdc_generator import add_pool as add_pool_module
+from sdc_generator import judgments
 from sdc_generator.add_pool import POOLED_KINDS, add_pool
 from sdc_generator.errors import SdcError
 from sdc_generator.judgments import (
@@ -808,6 +809,12 @@ class NegativeQueryTests(DeskTestCase):
 
 
 class TrimTests(DeskTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        patched = mock.patch.object(judgments, "FAMILY_SET_MINIMUM", 2)
+        patched.start()
+        self.addCleanup(patched.stop)
+
     def _reviewed(self) -> _Draft:
         """Three questions of each kind; the first of one kind is rejected."""
 
@@ -915,6 +922,14 @@ class TrimTests(DeskTestCase):
         root = draft.write(self.tmp)
         before = tree_digests(root)
         self.assert_refused(lambda: trim(root), "scan", "test")
+        self.assertEqual(tree_digests(root), before)
+
+    def test_trim_refuses_a_set_that_would_be_too_small(self) -> None:
+        # SPEC-0004-R31: every kind would be cut to a number that `freeze-split` refuses.
+        root = self._reviewed().write(self.tmp)
+        before = tree_digests(root)
+        with mock.patch.object(judgments, "FAMILY_SET_MINIMUM", 3):
+            self.assert_refused(lambda: trim(root), "name", "dev", "fewer than 3")
         self.assertEqual(tree_digests(root), before)
 
     def test_trim_works_on_a_draft_that_is_split_by_family(self) -> None:
