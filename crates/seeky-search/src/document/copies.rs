@@ -90,6 +90,26 @@ impl CopySets {
                 .iter()
                 .filter_map(|&(place, _)| list.scores.get(place).copied())
                 .collect();
+            // The places that are left are numbered again from 1.
+            let mut numbers = HashMap::new();
+            list.places = places
+                .iter()
+                .filter_map(|&(place, _)| list.places.get(place))
+                .map(|&old| {
+                    let next = numbers.len() as u32 + 1;
+                    *numbers.entry(old).or_insert(next)
+                })
+                .collect();
+            // A cut unit that another list kept has its stand-in too.
+            list.cut.retain_mut(|(unit, _)| {
+                match stand_ins.get(unit).copied().unwrap_or(Some(*unit)) {
+                    Some(stand_in) => {
+                        *unit = stand_in;
+                        true
+                    }
+                    None => false,
+                }
+            });
             list.units = places.into_iter().map(|(_, unit)| unit).collect();
         }
         for units in [
@@ -194,6 +214,52 @@ mod tests {
     }
 
     #[test]
+    fn a_join_keeps_the_shared_places_and_the_cut_units() {
+        // SPEC-0010-R76, R94: the ranks stay numbers of places without a gap,
+        // and a unit that a cut took out of a list has its stand-in too.
+        let mut retrieval = Retrieval {
+            rankings: vec![SourceRanking {
+                tag: seeky_core::RankingTag {
+                    retriever: seeky_core::RetrieverKind::Dense,
+                    channel: seeky_core::ChannelId::text(),
+                    modality: seeky_core::Modality::Text,
+                },
+                units: [10, 11, 12, 13].map(unit).to_vec(),
+                scores: vec![0.9, 0.8, 0.7, 0.6],
+                places: vec![1, 2, 1, 3],
+                cut: vec![(unit(14), 0.5), (unit(15), 0.4)],
+            }],
+            lexical: Vec::new(),
+            dense: Vec::new(),
+            filename: Vec::new(),
+            by_start: Vec::new(),
+            candidate_cap_reached: false,
+            timings: Default::default(),
+            unanswered: Default::default(),
+            answered: true,
+            evidence: Default::default(),
+        };
+        let group = CopyGroup {
+            units: vec![
+                (unit(10), Some(unit(20))),
+                (unit(11), None),
+                (unit(14), Some(unit(24))),
+                (unit(15), None),
+            ],
+            others: 0,
+            named: Vec::new(),
+            joined: 1,
+        };
+
+        CopySets::join(&mut retrieval, vec![group]);
+
+        let list = &retrieval.rankings[0];
+        assert_eq!(list.units, [20, 12, 13].map(unit));
+        assert_eq!(list.places, [1, 1, 2]);
+        assert_eq!(list.cut, [(unit(24), 0.5)]);
+    }
+
+    #[test]
     fn units_are_asked_in_the_order_of_their_best_place() {
         // SPEC-0010-R76: the shown file must have the passage of the best
         // placed unit.
@@ -205,6 +271,8 @@ mod tests {
             },
             units: ids.iter().map(|&id| unit(id)).collect(),
             scores: Vec::new(),
+            places: Vec::new(),
+            cut: Vec::new(),
         };
 
         let asked = by_place(&[list(&[5]), list(&[1, 2, 5]), list(&[3, 4])]);

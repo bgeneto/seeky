@@ -243,6 +243,7 @@ All knobs live in one versioned `RankingConfig`
 | Parameter | Default |
 |---|---:|
 | Filename / lexical / dense / visual depth | 40 / 200 / 200 / 0 (no pack) |
+| What a depth of the lexical and the dense list counts | places: equal passages share one, one file holds at most 8 (ADR-0112) |
 | BM25 `k1` / `b` | 1.2 / 0.75 |
 | Score: saturation | 0.3 |
 | Score: name / folder / document weight | 40 / 3 / 0.05 |

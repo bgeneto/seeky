@@ -59,12 +59,12 @@ pub(crate) fn candidates(rankings: &[SourceRanking]) -> Vec<UnitRef> {
 pub(crate) fn ranks(rankings: &[SourceRanking]) -> HashMap<UnitRef, Vec<RetrieverRank>> {
     let mut ranks: HashMap<UnitRef, Vec<RetrieverRank>> = HashMap::new();
     for list in rankings {
-        for (place, unit) in list.units.iter().enumerate() {
+        for (at, unit) in list.units.iter().enumerate() {
             let places = ranks.entry(*unit).or_default();
             if places.iter().all(|rank| rank.kind != list.tag.retriever) {
                 places.push(RetrieverRank {
                     kind: list.tag.retriever,
-                    rank: u32::try_from(place + 1).unwrap_or(u32::MAX),
+                    rank: u32::try_from(list.place(at)).unwrap_or(u32::MAX),
                 });
             }
         }
@@ -101,21 +101,29 @@ pub(crate) fn scored(
         })
         .collect();
 
-    // The cosine of each passage of the list by meaning.
+    // The cosine of each passage that the list by meaning returned, and the
+    // range of those that it kept (R94).
     let mut cosines: HashMap<UnitRef, f64> = HashMap::new();
+    let mut kept_cosines: Vec<f64> = Vec::new();
     for list in request.rankings {
         if !request.meaning || list.tag.retriever != RetrieverKind::Dense {
             continue;
         }
-        for (&unit, &cosine) in list.units.iter().zip(&list.scores) {
+        let kept = list.units.iter().copied().zip(list.scores.iter().copied());
+        kept_cosines.extend(
+            kept.clone()
+                .filter(|(unit, _)| unit.modality() == Modality::Text)
+                .map(|(_, cosine)| f64::from(cosine)),
+        );
+        for (unit, cosine) in kept.chain(list.cut.iter().copied()) {
             if unit.modality() == Modality::Text {
                 let best = cosines.entry(unit).or_insert(f64::from(cosine));
                 *best = best.max(f64::from(cosine));
             }
         }
     }
-    let range = cosines
-        .values()
+    let range = kept_cosines
+        .iter()
         .fold(None, |range: Option<CosineRange>, &cosine| {
             Some(range.map_or(
                 CosineRange {
@@ -388,6 +396,8 @@ mod tests {
             },
             units: passages.iter().copied().map(unit).collect(),
             scores: Vec::new(),
+            places: Vec::new(),
+            cut: Vec::new(),
         }
     }
 

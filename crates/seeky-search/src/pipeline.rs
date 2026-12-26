@@ -31,7 +31,7 @@ use seeky_core::{
     BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DedupeHydration, DedupeReport,
     DepthReport, DocId, DocumentMetadata, Emission, FileSet, FilterApplication, FilterKind,
     FilterMode, FilterReport, FilterSupport, Hydration, IndexError, LengthConfig, MaxStage,
-    Modality, PassageId, QueryAnalysis, QueryEmbeddingTiming, QueryWords, RankingCandidateDepths,
+    PassageId, QueryAnalysis, QueryEmbeddingTiming, QueryWords, RankingCandidateDepths,
     RankingConfig, RankingEvent, RankingStage, ResolvedFilter, RetrieverKind, RetrieverRank,
     Scored, SearchHit, SearchStage, SnippetConfig, SnippetEngineKind, StageEvent, StageSwitch,
     StoreError, UnitFilter, UnitRef, VectorIndex, WordStart, document_matches,
@@ -471,6 +471,10 @@ fn run_layered(
             ..instant_depths
         };
     }
+    // The lists of the text and of the meaning are cut to their depths in
+    // places, so their retrievers are asked for more (R94).
+    let cut = retrieve::ListCut::new(&depths, &analysis, params.hydration);
+    let dense_asked = cut.asked(depths.dense);
     // R82: the query is embedded, and the vectors are scanned, beside the
     // first searches. A pass that cannot use the vector embeds nothing.
     let (observer, meaning) = match progress.as_mut() {
@@ -482,8 +486,10 @@ fn run_layered(
                 .filter(|_| depths.dense > 0 && !no_file_passes)
                 .map(|index| {
                     let source = &mut *options.dense;
-                    let (depth, length) = (depths.dense, &ranking.length);
-                    move || search_by_meaning(source, index, depth, unit_filter, length, cancel)
+                    let length = &ranking.length;
+                    move || {
+                        search_by_meaning(source, index, dense_asked, unit_filter, length, cancel)
+                    }
                 });
             (Some(&mut *options.observer), meaning)
         }
@@ -695,21 +701,18 @@ fn run_layered(
     if let Some(found) = meaning.flatten() {
         let started = Instant::now();
         let dense = found.hits.and_then(|hits| {
-            retrieve::dense::calibrate(hits, depths.dense, params.hydration, &ranking.length)
+            retrieve::dense::calibrate(hits, dense_asked, params.hydration, &ranking.length)
         });
         let dense = retrieval.unanswered.settle(RetrieverKind::Dense, dense)?;
         let dense_ns = found.scan_ns.saturating_add(retrieve::elapsed_ns(started));
-        retrieval.dense = dense.iter().map(|hit| hit.unit).collect();
-        retrieval.rankings[2] = retrieve::SourceRanking {
-            tag: seeky_core::RankingTag {
-                retriever: RetrieverKind::Dense,
-                channel: seeky_core::ChannelId::text(),
-                modality: Modality::Text,
-            },
-            units: dense.iter().map(|hit| hit.unit).collect(),
-            scores: dense.iter().map(|hit| hit.score).collect(),
-        };
-        retrieval.candidate_cap_reached |= retrieval.dense.len() == depths.dense;
+        let dense = cut.list(
+            dense.iter().map(|hit| (hit.unit, hit.score)).collect(),
+            &[],
+            depths.dense,
+        )?;
+        retrieval.candidate_cap_reached |= dense.capped;
+        retrieval.dense.clone_from(&dense.units);
+        retrieval.rankings[2] = retrieve::SourceRanking::text(RetrieverKind::Dense, dense);
         retrieval.timings.dense_ns = Some(dense_ns);
         semantic_used = !retrieval.unanswered.contains(RetrieverKind::Dense);
         retrieval.answered |= semantic_used;
@@ -754,7 +757,7 @@ fn run_layered(
     );
 
     if let Some(measure) = measure.as_deref_mut() {
-        measure.input.full_list = retrieval.dense.len() == depths.dense;
+        measure.input.full_list = retrieval.rankings[2].places_held() == depths.dense;
     }
 
     // The files with the same text are one document before the lists are scored

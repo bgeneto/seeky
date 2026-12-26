@@ -6,16 +6,18 @@
 //! (R11).
 
 mod availability;
+mod cut;
 pub mod dense;
 pub mod filename;
 pub mod lexical;
 
 pub use availability::{IndexState, Unanswered};
+pub(crate) use cut::{CutList, ListCut};
 
 use crate::RankingError;
 use seeky_core::{
-    CancelToken, ChannelId, LengthConfig, Modality, NameEvidence, NameHit, PassageId,
-    RankingCandidateDepths, RankingTag, RetrieverKind, StoreError, TextEvidence, UnitRef,
+    CancelToken, ChannelId, LengthConfig, Modality, NameEvidence, NameHit, RankingCandidateDepths,
+    RankingTag, RetrieverKind, StoreError, TextEvidence, UnitRef,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -44,19 +46,42 @@ pub struct SourceRanking {
     pub units: Vec<UnitRef>,
     /// Parallel raw scores; empty when only ranks are available.
     pub scores: Vec<f32>,
+    /// The place of each unit, from 1, where equal passages share one
+    /// (SPEC-0010-R94); empty when each unit has its own.
+    pub places: Vec<u32>,
+    /// What the cut of this list took out of it, with the scores: a unit that
+    /// another list kept still has its cosine (R94).
+    pub cut: Vec<(UnitRef, f32)>,
 }
 
 impl SourceRanking {
-    /// A text ranking of passages under the given retriever.
-    fn text(retriever: RetrieverKind, hits: &[seeky_core::Scored<PassageId>]) -> Self {
+    /// The rank of the unit at `index`: the number of its place.
+    pub(crate) fn place(&self, index: usize) -> usize {
+        self.places
+            .get(index)
+            .map_or(index + 1, |&place| place as usize)
+    }
+
+    /// How many places the list holds.
+    pub(crate) fn places_held(&self) -> usize {
+        self.units
+            .len()
+            .checked_sub(1)
+            .map_or(0, |last| self.place(last))
+    }
+
+    /// A text ranking of passages under the given retriever, after its cut.
+    pub(crate) fn text(retriever: RetrieverKind, list: CutList) -> Self {
         Self {
             tag: RankingTag {
                 retriever,
                 channel: ChannelId::text(),
                 modality: Modality::Text,
             },
-            units: hits.iter().map(|hit| UnitRef::Passage(hit.unit)).collect(),
-            scores: hits.iter().map(|hit| hit.score).collect(),
+            units: list.units,
+            scores: list.scores,
+            places: list.places,
+            cut: list.cut,
         }
     }
 
@@ -70,6 +95,8 @@ impl SourceRanking {
             },
             units: hits.iter().map(|hit| hit.unit).collect(),
             scores: hits.iter().map(|hit| hit.score).collect(),
+            places: Vec::new(),
+            cut: Vec::new(),
         }
     }
 }
@@ -100,7 +127,8 @@ pub struct Retrieval {
     pub dense: Vec<UnitRef>,
     /// Filename units, one for each file hit, in backend rank order.
     pub filename: Vec<UnitRef>,
-    /// True when an enabled retriever returned exactly its requested depth.
+    /// True when an enabled retriever or its depth held something back
+    /// (R94, R95).
     pub candidate_cap_reached: bool,
     /// Stage durations for the v1.1 telemetry records.
     pub timings: RetrievalTimings,
@@ -181,6 +209,8 @@ pub fn retrieve(
     let unit_filter = request.unit_filter;
     let length = request.length;
     let lexical_depth = request.depths.lexical;
+    let cut = ListCut::new(&request.depths, analysis, request.hydration);
+    let lexical_asked = cut.asked(lexical_depth);
     let filename_depth = request.depths.filename;
     let filename_scoring = request.filename_scoring;
     let every_word = request.every_word;
@@ -197,7 +227,7 @@ pub fn retrieve(
                     lexical::retrieve(
                         lexical_index,
                         analysis,
-                        lexical_depth,
+                        lexical_asked,
                         every_word,
                         unit_filter,
                         length,
@@ -225,7 +255,7 @@ pub fn retrieve(
                 lexical::retrieve(
                     lexical_index,
                     analysis,
-                    lexical_depth,
+                    lexical_asked,
                     every_word,
                     unit_filter,
                     length,
@@ -251,7 +281,7 @@ pub fn retrieve(
     let dense = dense::retrieve(
         request.first_stage.vector.ready(),
         request.query_vector,
-        request.depths.dense,
+        cut.asked(request.depths.dense),
         request.unit_filter,
         request.hydration,
         request.length,
@@ -314,28 +344,43 @@ pub fn retrieve(
             && depths.dense > 0
             && !unanswered.contains(RetrieverKind::Dense));
 
-    let candidate_cap_reached = cap_reached(
-        &request.depths,
-        request.query_vector,
-        lexical.len(),
-        dense.len(),
-        filename.len(),
-    );
+    let lexical: Vec<(UnitRef, f32)> = lexical
+        .iter()
+        .map(|hit| (UnitRef::Passage(hit.unit), hit.score))
+        .collect();
+    let codes = if depths.passages_per_document > 0 {
+        let units: Vec<UnitRef> = lexical.iter().map(|&(unit, _)| unit).collect();
+        cut::codes_of(
+            evidence.text.as_deref(),
+            &units,
+            &analysis.concepts,
+            request.hydration,
+            &mut unanswered,
+        )?
+    } else {
+        Vec::new()
+    };
+    let left_unread = evidence
+        .text
+        .as_ref()
+        .is_some_and(|text| text.left_unread());
+    let lexical = cut.list(lexical, &codes, depths.lexical)?;
+    let dense = cut.list(
+        dense.iter().map(|hit| (hit.unit, hit.score)).collect(),
+        &[],
+        depths.dense,
+    )?;
+
+    let candidate_cap_reached = left_unread
+        || lexical.capped
+        || (request.query_vector.is_some() && dense.capped)
+        || (depths.filename > 0 && filename.len() == depths.filename);
 
     let filename = SourceRanking::names(&filename);
-    let lexical = SourceRanking::text(RetrieverKind::Lexical, &lexical);
     let rankings = vec![
         filename,
-        lexical,
-        SourceRanking {
-            tag: RankingTag {
-                retriever: RetrieverKind::Dense,
-                channel: ChannelId::text(),
-                modality: Modality::Text,
-            },
-            units: dense.iter().map(|hit| hit.unit).collect(),
-            scores: dense.iter().map(|hit| hit.score).collect(),
-        },
+        SourceRanking::text(RetrieverKind::Lexical, lexical),
+        SourceRanking::text(RetrieverKind::Dense, dense),
     ];
 
     Ok(Retrieval {
@@ -393,27 +438,14 @@ pub(crate) fn elapsed_ns(started: Instant) -> u64 {
     started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64
 }
 
-fn cap_reached(
-    depths: &RankingCandidateDepths,
-    query_vector: Option<&[f32]>,
-    lexical_len: usize,
-    dense_len: usize,
-    filename_len: usize,
-) -> bool {
-    let lexical_capped = depths.lexical > 0 && lexical_len == depths.lexical;
-    let dense_capped = query_vector.is_some() && depths.dense > 0 && dense_len == depths.dense;
-    let filename_capped = depths.filename > 0 && filename_len == depths.filename;
-    lexical_capped || dense_capped || filename_capped
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use seeky_core::{
         BackendDescriptor, ChunkContext, FileId, FilenameIndex, FilenameQuery, Hydration,
         IndexError, IndexKind, LengthBucket, LengthConfig, LexicalAnswer, LexicalIndex,
-        LexicalQuery, Modality, NameAnswer, NameHit, Scored, StoreError, UnitFilter, UnitRef,
-        VectorIndex, VectorSpace,
+        LexicalQuery, Modality, NameAnswer, NameHit, PassageId, Scored, StoreError, UnitFilter,
+        UnitRef, VectorIndex, VectorSpace,
     };
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -651,6 +683,7 @@ mod tests {
                 lexical: 10,
                 dense: 10,
                 visual: 0,
+                passages_per_document: 8,
             },
             first_stage: FirstStage {
                 lexical: IndexState::Ready(&lexical),
@@ -750,6 +783,7 @@ mod tests {
                 lexical: 10,
                 dense: 10,
                 visual: 0,
+                passages_per_document: 8,
             },
             first_stage: FirstStage {
                 lexical: IndexState::Ready(&lexical),
@@ -932,6 +966,7 @@ mod tests {
             lexical: 10,
             dense: 0,
             visual: 0,
+            passages_per_document: 8,
         };
         let hydration = TokenHydration;
 
@@ -1017,9 +1052,13 @@ mod tests {
             retrieval.rankings[0],
             SourceRanking::names(&expected_filename)
         );
+        assert_eq!(retrieval.rankings[1].units, retrieval.lexical);
         assert_eq!(
-            retrieval.rankings[1],
-            SourceRanking::text(RetrieverKind::Lexical, &expected_lexical)
+            retrieval.rankings[1].scores,
+            expected_lexical
+                .iter()
+                .map(|hit| hit.score)
+                .collect::<Vec<_>>()
         );
         assert!(retrieval.rankings[2].units.is_empty());
         assert!(!retrieval.candidate_cap_reached);

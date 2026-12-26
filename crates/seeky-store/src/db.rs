@@ -2224,13 +2224,13 @@ pub(crate) fn unit_places(conn: &Connection, units: &[UnitRef]) -> Result<Vec<Un
     let reads: [Read<'_>; 2] = [
         (
             &passages,
-            "SELECT p.id, p.file_id, p.ordinal, f.rel_path
+            "SELECT p.id, p.file_id, p.ordinal, f.rel_path, p.text_hash
              FROM passages p JOIN files f ON f.id = p.file_id WHERE p.id",
             |id| UnitRef::Passage(PassageId(id)),
         ),
         (
             &files,
-            "SELECT f.id, f.id, 0, f.rel_path FROM files f WHERE f.id",
+            "SELECT f.id, f.id, 0, f.rel_path, NULL FROM files f WHERE f.id",
             |id| UnitRef::File(FileId(id)),
         ),
     ];
@@ -2245,6 +2245,10 @@ pub(crate) fn unit_places(conn: &Connection, units: &[UnitRef]) -> Result<Vec<Un
                         file: FileId(row.get(1)?),
                         ordinal: row.get(2)?,
                         rel_path: row.get(3)?,
+                        text_hash: row
+                            .get::<_, Option<Vec<u8>>>(4)?
+                            .map(|bytes| digest(&bytes))
+                            .transpose()?,
                     })
                 })
                 .map_err(sqlite_to_store_error)?;

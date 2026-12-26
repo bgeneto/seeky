@@ -559,6 +559,10 @@ pub struct LexicalQuery {
     /// as it is written. For a measurement only; a search of the application
     /// never sets it.
     pub every_word: bool,
+    /// The query has a quoted phrase or a strict operator: every passage that
+    /// has one of the words is read, also when all words are common
+    /// (SPEC-0010-R95).
+    pub exact: bool,
 }
 
 impl LexicalQuery {
@@ -581,6 +585,7 @@ impl LexicalQuery {
             function_words: Vec::new(),
             bm25: Bm25Parameters::FTS5_DEFAULT,
             every_word: false,
+            exact: false,
         }
     }
 }
@@ -594,6 +599,7 @@ impl fmt::Debug for LexicalQuery {
             .field("function_words", &self.function_words.len())
             .field("bm25", &self.bm25)
             .field("every_word", &self.every_word)
+            .field("exact", &self.exact)
             .finish()
     }
 }
@@ -633,6 +639,13 @@ pub trait TextEvidence: Send + Sync {
     ) -> Result<Vec<WordPassage>, IndexError> {
         let _ = (files, reader);
         Ok(Vec::new())
+    }
+
+    /// The search read only the newest passages that have one of the words,
+    /// and more passages have one (SPEC-0010-R95). A passage without counts
+    /// may then have the words.
+    fn left_unread(&self) -> bool {
+        false
     }
 }
 
@@ -1102,6 +1115,8 @@ pub struct UnitPlace {
     pub ordinal: u32,
     /// The path below the root, with `/`.
     pub rel_path: String,
+    /// The recorded hash of the text of a passage, when the index has one.
+    pub text_hash: Option<[u8; 32]>,
 }
 
 /// The path stays out of logs (SPEC-0017).
@@ -1127,9 +1142,10 @@ pub trait Hydration {
     /// A store that keeps none keeps the default.
     fn release_reads(&self) {}
 
-    /// Where each of `units` stands: its file, for a passage its ordinal, and
-    /// the path below the root. One statement for passages and one for files,
-    /// not one for each unit. A unit that the snapshot does not have is left
+    /// Where each of `units` stands: its file, for a passage its ordinal and
+    /// the recorded hash of its text, and the path below the root. It reads no
+    /// text. One statement for passages and one for files, not one for each
+    /// unit. A unit that the snapshot does not have is left
     /// out. A store without this keeps the default: the score then has no
     /// counts of names and of whole files.
     ///

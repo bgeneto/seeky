@@ -35,6 +35,11 @@ const OLD_MEMO_PREFIX: &str = "high_df_v1:";
 /// stable notion of a "high-DF" term, and `S1` is already far inside budget.
 pub(crate) const MIN_PASSAGES_FOR_PRUNING: u64 = 1_000;
 
+/// Passages that the full text reads of a search for common words only: those
+/// stored last among the ones that have one of the words (SPEC-0010-R95,
+/// ADR-0112).
+pub(crate) const COMMON_WORDS_PASSAGES: usize = 20_000;
+
 /// Default share of the corpus at or above which a term is low-information.
 pub(crate) const HIGH_DF_RATIO: f64 = 0.50;
 
@@ -107,6 +112,9 @@ pub(crate) struct Kept {
     pub(crate) concepts: Vec<bool>,
     /// For each function word, whether it is searched.
     pub(crate) function_words: Vec<bool>,
+    /// Every word of the query is one that a longer query would leave out
+    /// (SPEC-0010-R95).
+    pub(crate) only_common: bool,
 }
 
 impl CommonTerms {
@@ -134,6 +142,11 @@ impl CommonTerms {
         if none_stays {
             stays.fill(true);
         }
+        let only_common = none_stays
+            && !(concepts.is_empty() && function_words.is_empty())
+            && function_words
+                .iter()
+                .all(|word| self.dropped.contains(word));
         let words_stay: Vec<bool> = function_words
             .iter()
             .map(|word| none_stays || !self.dropped.contains(word))
@@ -181,6 +194,7 @@ impl CommonTerms {
         Kept {
             concepts: stays,
             function_words: words_stay,
+            only_common,
         }
     }
 }
@@ -288,6 +302,8 @@ pub(crate) struct HighDfCache {
     rules: Arc<str>,
     /// Counts actual `fts5vocab` walks (test seam, `None` in production).
     scans: Option<Arc<AtomicU64>>,
+    /// [`COMMON_WORDS_PASSAGES`], or fewer in a test.
+    common_words_passages: usize,
 }
 
 impl HighDfCache {
@@ -302,7 +318,19 @@ impl HighDfCache {
             min_passages,
             rules: rules_version(df_ratio, min_passages).into(),
             scans: None,
+            common_words_passages: COMMON_WORDS_PASSAGES,
         }
+    }
+
+    /// Read at most `passages` in a search for common words only (test seam).
+    pub(crate) fn with_common_words_passages(mut self, passages: usize) -> Self {
+        self.common_words_passages = passages;
+        self
+    }
+
+    /// See [`COMMON_WORDS_PASSAGES`].
+    pub(crate) fn common_words_passages(&self) -> usize {
+        self.common_words_passages
     }
 
     /// Count real `fts5vocab` walks through `scans` (test seam).

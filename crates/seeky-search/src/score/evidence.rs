@@ -99,6 +99,14 @@ impl Evidence {
         self.text.is_some()
     }
 
+    /// Whether the search by text left passages with a word unread (R95).
+    pub(crate) fn left_unread(&self) -> bool {
+        self.sources
+            .text
+            .as_ref()
+            .is_some_and(|text| text.left_unread())
+    }
+
     /// Whether the search by names gave its counts.
     pub(crate) fn names_answered(&self) -> bool {
         self.names.is_some()
@@ -240,7 +248,8 @@ impl Evidence {
 
     /// The counts of the candidates `contexts`, which were read. A word that a
     /// limit left out of the search is counted in the text of each candidate by
-    /// the matcher of the highlights (`words`).
+    /// the matcher of the highlights (`words`), and so is every word in a
+    /// passage that a search for common words only did not read (R95).
     pub(crate) fn rows(
         &self,
         contexts: &[&ChunkContext],
@@ -257,6 +266,7 @@ impl Evidence {
             .map(|rarity| matches!(rarity, Rarity::LeftOut { .. }))
             .collect();
         let any_left_out = left_out.contains(&true);
+        let left_unread = self.left_unread();
         let width = concepts.len();
         let mut counts = vec![Counts::default(); contexts.len() * width];
         let mut lengths = Vec::with_capacity(contexts.len());
@@ -279,10 +289,14 @@ impl Evidence {
                     document: of(text.map(|row| &row.counts), at),
                 };
             }
-            if any_left_out && context.unit.passage().is_some() {
+            let unread = left_unread && passage.is_none_or(|row| row.tokens.is_none());
+            if (any_left_out || unread) && context.unit.passage().is_some() {
                 let chars: Vec<char> = context.text.chars().collect();
                 words.each(&chars, &mut |concept, _, _| {
-                    if left_out.get(concept) == Some(&true) {
+                    let counted = left_out
+                        .get(concept)
+                        .is_some_and(|&left_out| left_out || unread);
+                    if counted {
                         row[concept].passage += 1;
                     }
                 });
@@ -362,7 +376,7 @@ fn row(table: &[u32], at: usize, width: usize) -> Vec<u32> {
 
 /// The counts of one index, or nothing when it did not answer. A cancelled
 /// search stops.
-pub(super) fn answered<T>(
+pub(crate) fn answered<T>(
     counts: Result<T, IndexError>,
     retriever: RetrieverKind,
     unanswered: &mut Unanswered,

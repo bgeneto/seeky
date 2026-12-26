@@ -90,10 +90,12 @@ impl Why {
             words,
         } = *candidates;
         let text_answered = evidence.text_answered();
+        // A search for common words only may have left passages unread (R95).
+        let all_read = text_answered && !evidence.left_unread();
         let whole_text = bits(
             rows.rarity
                 .iter()
-                .map(|rarity| text_answered && !matches!(rarity, Rarity::LeftOut { .. })),
+                .map(|rarity| all_read && !matches!(rarity, Rarity::LeftOut { .. })),
         );
         let mut of = HashMap::with_capacity(contexts.len());
         for (at, context) in contexts.iter().enumerate() {
@@ -216,7 +218,7 @@ impl Why {
         // A quoted phrase or an operator keeps files with the words out of the
         // candidates. A filter that acted after the cut may have kept some
         // that it allows out of them.
-        let strict = analysis.boolean.is_some() || !analysis.phrases.is_empty();
+        let strict = analysis.is_strict();
         let allowed_has_one = match filter {
             Some(report)
                 if !strict && !(report.mode == FilterMode::Post && report.possibly_incomplete) =>
