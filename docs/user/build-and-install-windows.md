@@ -245,7 +245,7 @@ library (`fetch_pdfium.py --host --check`), or name a copy with
 | PDFs are found by name but not by content | PDFium was not staged before bundling, or the installed copy is missing. Run `fetch_pdfium.py --host --check`, rebuild, and reindex. **PDFium** in **Settings › Diagnostics › Engine and paths** should show a path |
 | "Indexing is already running for this data directory" | Another Seeky process holds the write lock. Close it, then retry |
 | The build fails with a path-length error | Enable Windows long paths, or move the clone closer to the drive root |
-| The first release build is very slow | Expected: the release profile uses link-time optimization and one codegen unit. Later builds reuse the cache |
+| The first release build is very slow | Expected: the release profile optimizes every crate with one codegen unit. Later builds reuse the cache |
 
 ## 8. Verify the toolchain like CI
 
