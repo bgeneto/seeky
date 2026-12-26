@@ -199,8 +199,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Remap builder paths in Rust diagnostics (SPEC-0015-R11)
+      - name: Leave the builder and the time out of the program (SPEC-0015-R11)
         shell: bash
+        env:
+          BUILD_OS: ${{ matrix.os_name }}
         run: |
           python - <<'PY'
           import os
@@ -211,6 +213,9 @@ jobs:
               f"--remap-path-prefix={Path.cwd()}=/src",
               f"--remap-path-prefix={cargo_home}=/cargo",
           ]
+          if os.environ["BUILD_OS"] == "windows":
+              # A number made from the content in place of the time.
+              flags.append("-Clink-arg=/Brepro")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
               env.write("CARGO_ENCODED_RUSTFLAGS=" + "\x1f".join(flags) + "\n")
           PY
@@ -268,6 +273,16 @@ jobs:
             --config src-tauri/tauri.release.conf.json \
             --target ${{ matrix.target }} \
             --bundles ${{ matrix.bundles }}
+
+      # Before the next step, which copies them to where anybody can download them.
+      - name: Look inside the installers (SPEC-0015 R2, R11, R20, R30)
+        shell: bash
+        env:
+          BUNDLES: target/${{ matrix.target }}/release/bundle
+          FORMATS: ${{ matrix.bundles }}
+        run: |
+          python tools/seeky-release/payload.py \
+            --bundles "$BUNDLES" --formats "$FORMATS" --pages apps/desktop/dist
 
       - name: Measure the bundles and declare them unsigned (D1, R9, R14)
         shell: bash

@@ -14,7 +14,7 @@
 
 ## Current state
 
-- **Next:** S4.5
+- **Next:** S4.8 before S4.6 and S4.7, because only its run shows what the packers of the real installers add; then the lists in `payload.py` get these names
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -327,7 +327,7 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
 - [x] S4.3 A fixed Windows image. The smoke gate also runs on `main`, and a tag needs both runs
   of its own commit, never the run of a pull request (lines 45, 46, and 47, F6 and F7)
 - [x] S4.4 The six variables leave the released program (line 41, F2)
-- [ ] S4.5 Before the upload, the contents of each installer are checked: only expected files,
+- [x] S4.5 Before the upload, the contents of each installer are checked: only expected files,
   and no model, tool, variable of S4.4, address for updates or telemetry, build path, or build
   time (lines 30, 31, 33, and 37, F3 and F4, and the test of R30 from F13)
 - [ ] S4.6 Each exception of `deny.toml` has an expiry date. A release refuses an expired one;
@@ -761,3 +761,13 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   `OCR_REC_MAX_BATCH` is now `SEEKY_OCR_REC_MAX_BATCH`. Seen in a release build of the app: none
   of the names is in its file, except the two for everybody, `SEEKY_LOG` and
   `SEEKY_STARTUP_LOG`. Eight rules broken on purpose were noticed
+- 2026-12-26 — llm:claude-opus-5-6 — S4.5 done: lines 30, 31, 33, and 37, and the test of R30
+  from F13. `tools/seeky-release/payload.py` unpacks each installer before the step that copies
+  it to the upload. It refuses a missing or unexpected file, an address that nobody decided on,
+  a way to update itself, a variable for developers, a secret, a folder of the builder, and the
+  time of the build. The pages of the window are read from their folder, because they are
+  compressed in the program, which has to name each of them. The linker of Windows now writes a
+  number made from the content in place of the time (`/Brepro`): linked twice here, the two
+  programs were the same to the last byte. Tried on that program, the checks found nothing after
+  two rules were made precise. Twenty-nine rules broken on purpose were all noticed. Not seen
+  yet: real installers (S4.8)

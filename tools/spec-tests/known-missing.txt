@@ -6,9 +6,6 @@
 # real name when a test was renamed. C-S4 in the 2026-12-01 audit owns the sweep.
 
 SPEC-0004-R20 adjudication_requires_distinct_humans_and_adjudicator  # not written yet
-SPEC-0015-R11 artifacts_contain_no_build_paths_or_wall_clock_timestamps  # not written yet
-SPEC-0015-R30 built_artifact_has_no_telemetry_or_update_endpoint  # not written yet; S4.5 of docs/plans/2026-12-25-spec-promised-tests
-SPEC-0015-R20 built_artifact_has_no_update_or_release_manifest_fetch  # not written yet
 SPEC-0004-R25 changed_target_text_invalidates_qrel  # not written yet
 SPEC-0004-R12 code_queries_require_code_enabled_configuration  # not written yet
 SPEC-0003-R24 constructed_cross_lingual_pairs_are_stable  # not written yet
@@ -19,8 +16,6 @@ SPEC-0004-R18 document_qrels_validate_grades_and_references  # not written yet
 SPEC-0004-R22 draft_judgment_set_is_not_benchmark_eligible  # not written yet
 SPEC-0008-R8 image_only_pdf_keeps_its_filename_entry_with_a_typed_reason  # not written yet
 SPEC-0010-R17 inline_filter_reaches_every_retriever_before_cap  # not written yet
-SPEC-0015-R2 installer_contains_no_model_weights_or_ir  # not written yet
-SPEC-0015-R2 installer_excludes_development_tooling  # not written yet
 SPEC-0004-R18 known_item_duplicates_and_multiple_relevant_docs_are_representable  # not written yet
 SPEC-0004-R21 llm_draft_cannot_be_promoted_without_human_verification  # not written yet
 SPEC-0008-R4 malformed_pdf_keeps_readable_pages_and_lists_failed_ones  # not written yet; needs a small PDF with one damaged page, and PDFium

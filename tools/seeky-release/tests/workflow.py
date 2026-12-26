@@ -144,6 +144,7 @@ class GitHub:
                 **os.environ,
                 **{key: _resolve(value, values) for key, value in given.items()},
                 **(environment or {}),
+                "GITHUB_ENV": str(self.folder / "environment.txt"),
                 "GITHUB_OUTPUT": str(outputs),
                 "GITHUB_REPOSITORY": "made-up/seeky",
                 "STAND_IN_GITHUB": str(self.folder),

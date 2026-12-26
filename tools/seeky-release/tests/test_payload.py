@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
+import struct
+import tempfile
+import time
 import unittest
 from collections.abc import Iterator
 from pathlib import Path
+from unittest import mock
 
 import support  # first: it adds the folder of the tool
 import payload
+import tag_release
+import workflow
+
+RELEASE = workflow.read("release.yml")
+BUNDLE = RELEASE["jobs"]["bundle"]
 
 SOURCES = [
     *sorted((support.REPO_ROOT / "crates").glob("*/src")),
@@ -38,15 +49,206 @@ def shipped_code() -> Iterator[tuple[str, str]]:
                 yield name, TEST_MODULE.sub("", text)
 
 
+def windows_program(stamp: int, texts: bytes) -> bytes:
+    """The start of a program of Windows, with the time in its header, and the texts in it."""
+
+    header = b"PE" + bytes(6) + struct.pack("<I", stamp)
+    return b"MZ" + bytes(58) + struct.pack("<I", 64) + header + texts
+
+
+class Installer:
+    """An installer that is unpacked in a folder, with nothing wrong."""
+
+    pages = {"index.html": b"<html>", "assets/index.js": b'"https://react.dev/errors/1"'}
+    # Nothing separates the texts of a program.
+    texts = b"/index.html/assets/index.jsSEEKY_STARTUP_LOGSEEKY_LOGGetUpdateRectno telemetry"
+
+    def __init__(self, case: "PayloadTest", kind: str) -> None:
+        self.folder = case.folder()
+        self.package = payload.PACKAGES[kind]
+        self.builder = [self.folder / "Checkout", self.folder / "Home"]
+        for name, content in self.pages.items():
+            self.write(f"pages/{name}", content)
+        for name in self.package.files:
+            self.put(name)
+        self.add_to_program(b"")
+
+    def write(self, name: str, content: bytes) -> None:
+        path = self.folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    def put(self, name: str, content: bytes = b"made up") -> None:
+        self.write(f"unpacked/{self.package.folder}{name}", content)
+
+    def add_to_program(self, texts: bytes, stamp: int = 0x17650F39) -> None:
+        known = b"".join(payload.ADDRESSES)
+        self.put(self.package.files[0], windows_program(stamp, self.texts + texts + known))
+
+    def problems(self) -> list[str]:
+        return payload.look_inside(
+            self.package, self.folder / "unpacked", self.folder / "pages", self.builder
+        )
+
+
 class PayloadTest(unittest.TestCase):
+    def folder(self) -> Path:
+        temporary = tempfile.TemporaryDirectory(prefix="seeky-payload-")
+        self.addCleanup(temporary.cleanup)
+        return Path(temporary.name)
+
+    def assert_refused(self, installer: Installer, text: str) -> None:
+        problems = installer.problems()
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(text, problems[0])
+
+    def assert_unexpected(self, names: list[str]) -> None:
+        for kind in payload.PACKAGES:
+            self.assertEqual(Installer(self, kind).problems(), [], kind)
+            for name in names:
+                with self.subTest(kind=kind, name=name):
+                    installer = Installer(self, kind)
+                    installer.put(name)
+                    self.assert_refused(installer, f"{name} is not expected")
+
+    def test_installer_contains_no_model_weights_or_ir(self) -> None:
+        """R2: Seeky downloads its models when the user asks for them."""
+
+        names = ["model.onnx", "model.json", "model.safetensors", "openvino.xml", "openvino.bin"]
+        self.assert_unexpected([f"resources/models/{name}" for name in names])
+        for kind, name in (("nsis", "$PLUGINSDIR/model.onnx"), ("appimage", "usr/lib/model.onnx")):
+            installer = Installer(self, kind)
+            installer.put(name)
+            self.assert_refused(installer, f"{name} is not expected")
+
+    def test_installer_excludes_development_tooling(self) -> None:
+        """R2: nothing of the workshop, and everything that Seeky needs."""
+
+        self.assert_unexpected(
+            ["tools/seeky-bench/run.ps1", "seeky-bench.exe", "bench/qrels.tsv", "seeky.pdb", ".env"]
+        )
+        for kind, package in payload.PACKAGES.items():
+            for name in package.files:
+                with self.subTest(kind=kind, name=name):
+                    installer = Installer(self, kind)
+                    (installer.folder / "unpacked" / package.folder / name).unlink()
+                    self.assertIn(f"{name} is missing", installer.problems())
+        without_page = Installer(self, "msi")
+        without_page.write("pages/assets/index-2.js", b"")
+        self.assert_refused(without_page, "the program has no /assets/index-2.js")
+
+    def test_artifacts_contain_no_build_paths_or_wall_clock_timestamps(self) -> None:
+        """R11: the program does not say where and when it was built."""
+
+        for kind in payload.PACKAGES:
+            for folder in ("Checkout/target/release", "home/.cargo/registry"):
+                for slash in ("/", "\\"):
+                    with self.subTest(kind=kind, folder=folder, slash=slash):
+                        installer = Installer(self, kind)
+                        path = f"{installer.folder.as_posix()}/{folder}".replace("/", slash)
+                        installer.add_to_program(path.encode())
+                        self.assert_refused(installer, "a folder of the builder")
+            in_notices = Installer(self, kind)
+            notices = next(name for name in in_notices.package.files if "notices" in name)
+            in_notices.put(notices, f"from {in_notices.builder[0]}".encode())
+            self.assert_refused(in_notices, f"{notices} has a folder of the builder")
+        for age in (0, 60 * 60):
+            stamped = Installer(self, "msi")
+            stamped.add_to_program(b"", stamp=int(time.time()) - age)
+            self.assert_refused(stamped, "the time of its build")
+
+        steps = [step for step in BUNDLE["steps"] if step.get("name", "").endswith("(SPEC-0015-R11)")]
+        for system in ("windows", "linux"):
+            github = workflow.GitHub(self.folder() / "github")
+            job = {**BUNDLE, "env": {}, "steps": steps}
+            failure, _ = github.run_job(job, support.REPO_ROOT, {"matrix.os_name": system})
+            self.assertIsNone(failure)
+            given = (github.folder / "environment.txt").read_text(encoding="utf-8")
+            self.assertRegex(given, r"(?m)^SOURCE_DATE_EPOCH=\d{10}$")
+            flags = given.partition("CARGO_ENCODED_RUSTFLAGS=")[2].strip().split("\x1f")
+            self.assertIn(f"--remap-path-prefix={support.REPO_ROOT}=/src", flags)
+            self.assertEqual("-Clink-arg=/Brepro" in flags, system == "windows")
+
+    def test_built_artifact_has_no_telemetry_or_update_endpoint(self) -> None:
+        """R30: no address that nobody decided on, and no secret."""
+
+        for text, problem in (
+            (b"https://o1.ingest.sentry.io/1", "the address"),
+            (b"https://www.google-analytics.com/collect", "the address"),
+            (b"http://192.0.2.1:4318/v1/traces", "the address"),
+            (b"wss://telemetry.example.org", "the address"),
+            (b"-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0000", "a secret"),
+            (b"ghp_" + b"0" * 36, "a secret"),
+        ):
+            with self.subTest(text=text):
+                in_program = Installer(self, "nsis")
+                in_program.add_to_program(text)
+                self.assert_refused(in_program, problem)
+                in_page = Installer(self, "nsis")
+                in_page.write("pages/index.html", text)
+                self.assert_refused(in_page, f"/index.html has {problem}")
+
+    def test_built_artifact_has_no_update_or_release_manifest_fetch(self) -> None:
+        """R20: nothing in the program asks for a newer one."""
+
+        for text in (
+            b"https://github.com/bgeneto/seeky/releases/latest",
+            b"/releases/download/v1.2.3/latest.json",
+            b"https://api.github.com/repos/bgeneto/seeky/releases",
+            b"plugin:updater|check",
+            b"tauri-plugin-updater-2.9.0",
+        ):
+            with self.subTest(text=text):
+                installer = Installer(self, "deb")
+                installer.add_to_program(text)
+                self.assert_refused(installer, "usr/bin/seeky has")
+
+    def test_no_installer_leaves_the_builder_unseen(self) -> None:
+        """R2, R11, R20, R30: the workflow looks at each installer before anybody can get it."""
+
+        steps = {step["name"].split(" (")[0]: step for step in BUNDLE["steps"] if "name" in step}
+        look = steps["Look inside the installers"]
+        copied = "Measure the bundles and declare them unsigned"
+        order = ["Build the unsigned bundles", "Look inside the installers", copied]
+        self.assertEqual([name for name in steps if name in order], order)
+        self.assertFalse({"if", "continue-on-error"} & look.keys())
+        self.assertIn("payload.py", look["run"])
+
+        self.assertEqual(set(payload.PACKAGES), {kind for _, kind in tag_release.INSTALLERS})
+
+        def unpack(package: payload.Package, file: Path, folder: Path) -> None:
+            for path in (installers[file.parent.name].folder / "unpacked").iterdir():
+                path.rename(folder / path.name)
+
+        for formats in ("msi,nsis", "appimage,deb,rpm"):
+            kinds = formats.split(",")
+            faults = [(kind, fault) for kind in kinds for fault in ("no installer", "an address")]
+            for wrong, fault in [("", ""), *faults]:
+                with self.subTest(formats, wrong=wrong, fault=fault):
+                    installers = {kind: Installer(self, kind) for kind in kinds}
+                    bundles = self.folder()
+                    for kind, installer in installers.items():
+                        (bundles / kind).mkdir()
+                        if (kind, fault) != (wrong, "no installer"):
+                            name = installer.package.name.replace("*", "Seeky")
+                            (bundles / kind / name).write_bytes(b"packed")
+                        if (kind, fault) == (wrong, "an address"):
+                            installer.add_to_program(b"http://a.bc")
+                    given = ["--bundles", str(bundles), "--formats", formats]
+                    given += ["--pages", str(installer.folder / "pages")]
+                    with (
+                        mock.patch.object(payload, "unpack", unpack),
+                        contextlib.redirect_stdout(io.StringIO()),
+                    ):
+                        self.assertEqual(payload.main(given), 1 if wrong else 0)
+
     def test_dev_overrides_absent_from_release(self) -> None:
         """R30: no variable for developers in the program file, and one place that reads them."""
 
-        program = b"seeky=infoSEEKY_STARTUP_LOGSEEKY_LOGseeky: no log file"
-        self.assertEqual(payload.development_variables(program), [])
         for name in ("SEEKY_MODEL_DIR", "SEEKY_STORE_FAIL_POINT", "SEEKY_X"):
-            found = payload.development_variables(b"open" + name.encode() + b"close" + program)
-            self.assertEqual(found, [name])
+            installer = Installer(self, "rpm")
+            installer.add_to_program(b"open" + name.encode() + b"close")
+            self.assert_refused(installer, f"a variable for developers: {name}")
 
         readers = {
             ("crates/seeky-core/src/environment.rs", "name"),
