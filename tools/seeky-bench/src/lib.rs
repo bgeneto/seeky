@@ -8,6 +8,7 @@
 
 pub mod artifact;
 pub mod bakeoff;
+mod blind;
 pub mod corpus;
 pub mod desk_questions;
 pub mod engine;
@@ -216,6 +217,7 @@ pub fn run_with_paths(paths: &BenchPaths, args: Vec<String>) -> Result<()> {
         "ocr" => command_ocr(paths, rest),
         "compare" => command_compare(paths, rest),
         "bakeoff" => bakeoff::command(paths, rest),
+        "blind" => blind::command(paths, rest),
         "idle" => idle::command(rest),
         "report" => command_report(rest),
         perf::startup::PROBE_COMMAND => command_startup_probe(rest),
@@ -233,6 +235,9 @@ fn print_usage() {
            seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench compare --pair <baseline.json>,<candidate.json> [--pair ...] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--judgment-set <id>] [--tier <T0|T1|T1-emulated|T2>] [--config <path>] [--data-dir <dir>] [--confirmation <manifest.json>] [--cpus <list>] [--memory-limit <bytes>]\n\
+           seeky-bench blind   --index <dir> --queries <file> --lists <file> [--config <path>] [--depth <1..=50>]\n\
+           seeky-bench blind   --baseline <lists> --candidate <lists> --output <dir>\n\
+           seeky-bench blind   --score <answers.json> --key <key.json>\n\
            seeky-bench ocr     --pages <dir> --output <dir> [--repetitions <n>] [--no-text <n>] [--backend <cpu|webgpu|auto>] [--corpus <id> --config <path> --data-dir <dir>]\n\
            seeky-bench idle    --config <path> --data-dir <empty dir> --output <dir> [--seconds <n>] [--samples <n>] [--soak-seconds <n>]\n\
            seeky-bench report  --results <results.json> --output <summary.md> [--overwrite]\n\n\

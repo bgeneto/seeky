@@ -186,7 +186,7 @@ pub struct DerivedSetInfo {
 }
 
 /// What an index could read besides plain documents (SPEC-0003-R43).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct IndexReaders {
     /// The text of PDF files.
     pub pdf: bool,

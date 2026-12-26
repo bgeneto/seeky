@@ -4,7 +4,10 @@
 use crate::engine::EngineAdapter;
 use crate::environment::RunConfig;
 use crate::{Failure, Result};
+use seeky_engine::{Engine, IndexedFile};
+use seeky_eval::IndexReaders;
 use std::io::{ErrorKind, Write};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use tracing_subscriber::filter::LevelFilter;
@@ -88,7 +91,8 @@ impl ScratchIndex {
     pub fn open(&mut self, config: &RunConfig) -> Result<&EngineAdapter> {
         silence_logs()?;
         self.shut_down()?;
-        let engine = EngineAdapter::open_for_measurement(&self.folder, config)?;
+        let engine = EngineAdapter::open_for_measurement(&self.folder, config)
+            .map_err(|failure| unsaid("the copy of the index did not open", failure))?;
         Ok(self.engine.insert(engine))
     }
 
@@ -102,7 +106,10 @@ impl ScratchIndex {
     }
 
     fn shut_down(&mut self) -> Result<()> {
-        self.engine.take().map_or(Ok(()), EngineAdapter::shutdown)
+        self.engine
+            .take()
+            .map_or(Ok(()), EngineAdapter::shutdown)
+            .map_err(|failure| unsaid("the engine of the copy did not shut down", failure))
     }
 
     fn discard(&mut self) -> Result<()> {
@@ -120,6 +127,57 @@ impl Drop for ScratchIndex {
             let _ = writeln!(std::io::stderr(), "seeky-bench: {}", failure.message);
         }
     }
+}
+
+/// The search of the application: its model, the settings that are saved in
+/// the index, and the ranking that ships.
+pub(crate) fn application() -> RunConfig {
+    RunConfig {
+        name: "app".to_string(),
+        backend: "auto".to_string(),
+        semantic: true,
+        measured_auto: false,
+        ranking: None,
+    }
+}
+
+/// What an index has read (SPEC-0003-R43). The application does not record the
+/// readers of its index, so the files have to show them.
+///
+/// # Errors
+///
+/// An index whose files cannot be read.
+pub(crate) fn readers(engine: &Engine) -> Result<IndexReaders> {
+    let mut readers = IndexReaders::default();
+    engine
+        .visit_indexed_files(&mut |file| {
+            note_readers(&mut readers, &file);
+            if readers.pdf && readers.ocr {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .map_err(|_| Failure::engine("the files of the index cannot be read"))?;
+    Ok(readers)
+}
+
+/// Add what one file of an index shows.
+pub(crate) fn note_readers(readers: &mut IndexReaders, file: &IndexedFile) {
+    readers.pdf |= file.extension == "pdf" && !file.passages.is_empty();
+    readers.ocr |= file.recognized;
+}
+
+/// A failure of the engine without its words, which can name a file. The
+/// refusals of the harness, and the name of a stale set, keep theirs.
+pub(crate) fn unsaid(what: &str, failure: Failure) -> Failure {
+    if failure.code != Failure::engine("").code || failure.message.starts_with("DERIVED_SET_STALE")
+    {
+        return failure;
+    }
+    Failure::engine(format!(
+        "{what}; the words of the engine are not shown, since they can name a file"
+    ))
 }
 
 /// Refuse the data folder that the application uses for this user, a parent of
@@ -306,4 +364,41 @@ fn silence_logs() -> Result<()> {
         "LOG_ACTIVE: a log is on in this process, and a private index must not be logged; run \
          without SEEKY_BENCH_INDEX_TRACE",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SPEC-0003-R43
+    #[test]
+    fn the_files_of_an_index_show_what_it_has_read() {
+        let file = |extension: &str, recognized, passages: &[&str]| IndexedFile {
+            file_id: 1,
+            document_id: None,
+            root: "root".to_string(),
+            relative_path: format!("file.{extension}"),
+            root_name: "root".to_string(),
+            extension: extension.to_string(),
+            bytes: 1,
+            content_hash: None,
+            language: None,
+            recognized,
+            passages: passages.iter().map(ToString::to_string).collect(),
+        };
+        let shown = |files: &[IndexedFile]| {
+            let mut readers = IndexReaders::default();
+            for file in files {
+                note_readers(&mut readers, file);
+            }
+            (readers.pdf, readers.ocr)
+        };
+
+        // A PDF file without text, and other formats, show nothing.
+        let plain = [file("txt", false, &["text"]), file("pdf", false, &[])];
+        assert_eq!(shown(&plain), (false, false));
+        assert_eq!(shown(&[file("pdf", false, &["text"])]), (true, false));
+        assert_eq!(shown(&[file("png", true, &["text"])]), (false, true));
+        assert_eq!(shown(&[file("pdf", true, &["text"])]), (true, true));
+    }
 }

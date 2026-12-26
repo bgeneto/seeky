@@ -12,8 +12,8 @@
 
 ## Current state
 
-- **Next:** `blind` (S1.8) is written and waits for its review, and `desk-check` (S1.7) is being
-  written. Then the questions of `sdc-desk-v1` are made and checked.
+- **Next:** `desk-check` (S1.7) is written and in its trial on a private copy. The questions of
+  `sdc-desk-v1` (S1.6) are being drafted; then a second model checks them, and S1.16 adds its three kinds.
 - **Work in progress:** S1.6 has its tools: sets split by family, questions without an answer, `judgments trim`.
   Missing: the questions. S1.7 has two of its three parts on this branch: a private copy of an index is
   opened, searched, and deleted (`tools/seeky-bench/src/private_index.rs`), and the questions are made
@@ -219,7 +219,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
   the folder of the application and any path inside a repository. It also gives the proportions
   of that index beside those of `sdc-desk`, so that a set that no longer looks like real use is
   noticed
-- [ ] S1.8 `seeky-bench blind`: writes one HTML file, which opens without a server, with two lists
+- [x] S1.8 `seeky-bench blind`: writes one HTML file, which opens without a server, with two lists
   for each query, sides at random, "left / right / the same". The file has names of the user, so
   it follows the rules of S1.7, stays on that computer, and only totals can be exported
 - [ ] S1.16 Queries that a model writes: *conceptual* (an idea in other words), two languages,
@@ -838,3 +838,6 @@ for new indexing; a tie keeps what exists.
 - 2026-12-26 — llm:claude-opus-5-6 — S1.6, first part: the tools for the set. The split goes by family of
   files, every kind has the same number of questions, and questions without an answer are counted
   outside every average. Next: the questions.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.8: `seeky-bench blind` makes the page with two lists for each search. Nothing
+  in it says which side is new. What an index of the application has read is taken from its files, since nobody
+  recorded it; `desk-check` does the same. Nine errors put back on purpose were found by the tests.
