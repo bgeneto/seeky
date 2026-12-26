@@ -34,7 +34,6 @@ SPEC-0004-R20 provenance_is_complete_for_human_llm_and_tool_drafts  # the same t
 SPEC-0003-R24 public_dataset_transform_is_byte_deterministic  # not written yet
 SPEC-0004-R15 query_schema_accepts_all_nine_categories  # not written yet
 SPEC-0010-R49 reaggregation_uses_same_signals_and_weights  # not written yet
-SPEC-0015-R11 release_workflow_builds_twice_for_comparison  # not written yet
 SPEC-0010-R45 rerank_call_uses_configured_options  # not written yet
 SPEC-0010-R49 reranked_pass_reports_reaggregate_not_document  # not written yet
 SPEC-0010-R45 search_completes_while_reranker_holds_a_barrier  # not written yet

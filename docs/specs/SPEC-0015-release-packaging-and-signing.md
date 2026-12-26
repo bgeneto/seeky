@@ -2,13 +2,13 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v0.5 is a maintainer revision (2026-11-30) for [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md): asset trust is the manifest compiled into the build, not an Ed25519 key set; v0.6 (2026-12-04, maintainer) raises D1 to 200 MB ([ADR-0062](../adr/0062-installer-budget-200-mb.md)), sets the Linux minimum to Ubuntu 24.04 ([ADR-0063](../adr/0063-linux-minimum-ubuntu-24-04.md)), drops the signing, notarization, and clean-machine obligations, and removes the Windows ARM64 artifact; v0.7 (2026-12-05, maintainer) adds the Linux RPM artifact, removes macOS from the public matrix, and makes a `v<version>` tag build and publish the release ([ADR-0072](../adr/0072-linux-packages-and-tag-releases.md)); v0.8 (2026-12-06, maintainer) clarifies the site update trigger and the manual release path ([ADR-0074](../adr/0074-release-site-trigger.md)) |
-| Version | 0.8 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v0.5 is a maintainer revision (2026-11-30) for [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md): asset trust is the manifest compiled into the build, not an Ed25519 key set; v0.6 (2026-12-04, maintainer) raises D1 to 200 MB ([ADR-0062](../adr/0062-installer-budget-200-mb.md)), sets the Linux minimum to Ubuntu 24.04 ([ADR-0063](../adr/0063-linux-minimum-ubuntu-24-04.md)), drops the signing, notarization, and clean-machine obligations, and removes the Windows ARM64 artifact; v0.7 (2026-12-05, maintainer) adds the Linux RPM artifact, removes macOS from the public matrix, and makes a `v<version>` tag build and publish the release ([ADR-0072](../adr/0072-linux-packages-and-tag-releases.md)); v0.8 (2026-12-06, maintainer) clarifies the site update trigger and the manual release path ([ADR-0074](../adr/0074-release-site-trigger.md)); v0.9 (2026-12-26, maintainer) says what the release workflow really checks, and splits the second build from R11 into the open R35 (plan `2026-12-25-spec-promised-tests`) |
+| Version | 0.9 |
 | Owner | Maintainer (draft written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 9 — WP-9.1, WP-9.2 (WP-9.3 documentation and WP-9.4 GA gate are out of scope) |
 | Crates touched | `seeky-provision` gains two **additive, non-shipping** release-tooling items and a dev-only example (§4.9) — no existing shape, dependency, or client behavior changes. Packaging: `apps/desktop/src-tauri/tauri.conf.json` and its bundle metadata; new non-shipping tooling `tools/seeky-release/` (stdlib Python, never a workspace member, never imported by a crate); CI `.github/workflows/release.yml`; release records under `releases/` |
 | Governing docs | vision §2 (P3, P4, P6), §4, §5.1, §5.3; [ADR-0008](../adr/0008-no-sidecar-no-http-api.md), [ADR-0009](../adr/0009-mit-license.md), [ADR-0010](../adr/0010-no-account-no-license-key.md), [ADR-0011](../adr/0011-slim-first-run-provisioning.md), [ADR-0018](../adr/0018-lexical-first-availability.md), [ADR-0022](../adr/0022-permissive-license-gate.md), [ADR-0029](../adr/0029-autonomous-agent-operation.md); [`architecture/distribution-and-provisioning.md`](../architecture/distribution-and-provisioning.md) §1–§13; [`architecture/overview.md`](../architecture/overview.md) §3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) (asset manifest, client trust, publish contract); [SPEC-0002](SPEC-0002-engine-api.md) §2, §9.4, §9.5.9 (frozen API, config snapshot, privacy); [SPEC-0003](SPEC-0003-evaluation-harness.md) §4.9, R16 (configuration hash); [methodology](../benchmarks/methodology.md) §5.3, §5.5, §10 |
-| Benchmark gates | D1 per artifact (installer ≤ 200,000,000 bytes), rebuild equality, and the release checklist (all items pass) — §6.2. D2/O3 are measured and owned by [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) and only read here |
+| Benchmark gates | D1 per artifact (installer ≤ 200,000,000 bytes), rebuild equality (R35, not measured yet), and the release checklist (all items pass) — §6.2. D2/O3 are measured and owned by [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) and only read here |
 
 > **Accepted** (delegated: `llm:deepseek-flash@2026-11-29`, ADR-0029) at v0.4,
 > after the acceptance reviewer approved head `2085339` in the PR without
@@ -63,7 +63,7 @@ the privacy principles.
     SHA-256, `SHA256SUMS`, and a machine-readable **release record**;
   - build provenance and the reproducibility rules (pinned builder image, pinned
     toolchain, no wall-clock timestamps, no host paths, a measured rebuild
-    comparison);
+    comparison (R35, not done yet));
   - the code-signing **contract**: which signature protects which artifact, the
     per-artifact signature state, CI secret separation, and the maintainer-only
     key/certificate actions;
@@ -124,12 +124,12 @@ agent tests.
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0015-R1 | The release shall produce exactly the artifacts of the matrix in §4.1 — Windows x86_64 MSI and NSIS, Linux x86_64 AppImage, `.deb`, and `.rpm` — one artifact per (OS, architecture, format), with no other shipping format, and the bundle configuration shall name its targets explicitly per platform instead of relying on a host-dependent "all". | integration `release_artifacts_match_the_matrix` (reads the release record); inspection `bundle_targets_are_explicit_per_platform` | Implemented (WP-9.1) |
-| SPEC-0015-R2 | The installed payload shall contain the application, its web assets, the icons, the notices document, and only the Tier-0 extraction dependencies lexical search needs — PDFium per **SPEC-0013-R24** — and shall contain no model weights, no OpenVINO IR, no evaluation corpus, no `tools/` directory, no development override, no test-only or challenger cargo feature, and no publishing credential. | integration `installer_contains_no_model_weights_or_ir`; integration `installer_excludes_development_tooling`; unit `shipped_build_has_no_test_or_challenger_features`; inspection `bundle_resources_list_only_shipping_files` | Implemented (WP-9.1) |
-| SPEC-0015-R3 | The installer shall require no network access and shall perform no download, registration, or license check; the application's first launch shall perform only SPEC-0013's asset provisioning (the channel-manifest fetch and the verified asset downloads), with no registration or license check, and if a required OS webview runtime is absent the installation shall fail with one actionable sentence that names the component rather than attempting a download. | inspection `installer_has_no_download_step` (bundler configuration and installer template); inspection `first_launch_only_requests_the_provisioning_channel`; `[human]` §6.4 item 2 (offline install, then a first launch whose only requests are provisioning) | Open |
+| SPEC-0015-R1 | The release shall produce exactly the artifacts of the matrix in §4.1 — Windows x86_64 MSI and NSIS, Linux x86_64 AppImage, `.deb`, and `.rpm` — one artifact per (OS, architecture, format), with no other shipping format, and the bundle configuration shall name its targets explicitly per platform instead of relying on a host-dependent "all". | integration `release_artifacts_match_the_matrix` (reads the release record); unit `bundle_targets_are_explicit_per_platform` | Implemented (WP-9.1) |
+| SPEC-0015-R2 | The installed payload shall contain the application, its web assets, the icons, the notices document, and only the Tier-0 extraction dependencies lexical search needs — PDFium per **SPEC-0013-R24** — and shall contain no model weights, no OpenVINO IR, no evaluation corpus, no `tools/` directory, no development override, no test-only or challenger cargo feature, and no publishing credential. Before an installer can be downloaded, the release workflow shall compare what is in it with a list of the expected files, and any other file shall fail the release. | integration `installer_contains_no_model_weights_or_ir`; integration `installer_excludes_development_tooling`; unit `shipped_build_has_no_test_or_challenger_features`; unit `bundle_resources_list_only_shipping_files`; integration `no_installer_leaves_the_builder_unseen` | Implemented (WP-9.1) |
+| SPEC-0015-R3 | The installer shall require no network access and shall perform no download, registration, or license check; the application's first launch shall perform only SPEC-0013's asset provisioning (the channel-manifest fetch and the verified asset downloads), with no registration or license check, and if a required OS webview runtime is absent the installation shall fail with one actionable sentence that names the component rather than attempting a download. | unit `installer_has_no_download_step` (bundler configuration and installer template); inspection `first_launch_only_requests_the_provisioning_channel`; `[human]` §6.4 item 2 (offline install, then a first launch whose only requests are provisioning) | Open |
 | SPEC-0015-R4 | The installer shall write only to the install directory and the platform's uninstall records; every user-data file — index database, asset cache, logs, configuration — shall live under the platform app-data directory the shell resolves, so that install, upgrade, repair (reinstall over the same version), and uninstall never read or delete user data, and only an explicit user action outside the installer removes it. | inspection `installer_writes_only_install_dir_and_uninstall_records`; inspection `user_data_paths_come_from_the_shell_data_dir`; `[human]` §6.4 item 3 (install → upgrade → uninstall with an existing index) | Open |
 | SPEC-0015-R5 | Each artifact shall be measured as the exact file size on disk and shall fit D1, `release.installer_budget_bytes` (default 200,000,000 bytes — decimal MB, ADR-0062); the release record shall carry the exact byte count per artifact and a miss shall be reported as a miss, never rounded in the client's favour. | gate D1 (§6.2); unit `installer_size_gate_reports_exact_bytes`; unit `installer_budget_uses_the_release_key` | Implemented (WP-9.1) |
-| SPEC-0015-R6 | The release record and the release notes shall declare, per artifact, the minimum supported operating-system version and the runtime system dependencies the artifact relies on but does not contain — the Windows WebView2 Evergreen runtime, WebKitGTK 4.1 and GTK 3 on Linux (also declared in the `.deb` `Depends` and `.rpm` `Requires` fields) — and shall record whether the minimum was verified on that system or is declared unverified (1.0 declares every platform unverified; no clean-machine check is a 1.0 requirement), so that a supported system is never discovered to be unsupported after download. | integration `deb_declares_webkit_and_gtk_dependencies`; integration `rpm_declares_webkit_and_gtk_dependencies`; unit `release_record_declares_minimum_os_and_runtime_deps`; inspection `release_notes_state_system_requirements` | Implemented (WP-9.1) |
+| SPEC-0015-R6 | The release record and the release notes shall declare, per artifact, the minimum supported operating-system version and the runtime system dependencies the artifact relies on but does not contain — the Windows WebView2 Evergreen runtime, WebKitGTK 4.1 and GTK 3 on Linux (also declared in the `.deb` `Depends` and `.rpm` `Requires` fields) — and shall record whether the minimum was verified on that system or is declared unverified (1.0 declares every platform unverified; no clean-machine check is a 1.0 requirement), so that a supported system is never discovered to be unsupported after download. | integration `deb_declares_webkit_and_gtk_dependencies`; integration `rpm_declares_webkit_and_gtk_dependencies`; unit `release_record_declares_minimum_os_and_runtime_deps`; unit `release_notes_state_system_requirements` | Implemented (WP-9.1) |
 
 ### 3.2 WP-9.1 — artifact identity and provenance
 
@@ -139,17 +139,18 @@ agent tests.
 | SPEC-0015-R8 | The version shall have exactly one source of truth — the workspace package version — and the bundle configuration and the frontend package manifest shall not disagree with it; a release shall require a clean tree, a tag `v<version>` pointing at the release commit, and a version that increases over every published version, and shall fail on a dirty tree, a mismatched tag, or a duplicated version literal. | unit `version_sources_agree`; unit `release_requires_clean_tree_and_matching_tag`; unit `release_rejects_a_version_that_does_not_increase` | Implemented (WP-9.1) |
 | SPEC-0015-R9 | The release tool shall recompute the SHA-256 and byte count of every artifact from the built files rather than trusting an upstream report; a mismatch between the built file and the record shall fail the release, and the tool itself — never the platform `sha256sum` — shall emit a `SHA256SUMS` file with one `<64 lowercase hex>  <file name>` line per artifact, sorted by file name, with no directory component and no binary marker. | unit `digest_mismatch_fails_the_release`; unit `sha256sums_is_sorted_and_path_free`; unit `sha256sums_is_emitted_by_the_release_tool` | Implemented (WP-9.1) |
 | SPEC-0015-R10 | The release record shall describe one `builds[]` entry per (OS, architecture) build — at least `windows-x86_64` and `linux-x86_64` — each naming its target triple, the Rust/Node/npm/Python toolchain versions, the SHA-256 of each committed lockfile, the builder (workflow path, run identifier, pinned runner image label), the build command, and `config_hash`; every artifact shall reference exactly one build entry, every build entry shall produce at least one artifact, and `config_hash` shall be the SHA-256 of the canonical evaluation configuration snapshot that `seeky-bench` records for the release configuration at the release commit (SPEC-0003 §4.9 and R16; SPEC-0002 §9.4) — identical across every build entry, and never a lockfile or installer digest; a missing field, an orphan build, an artifact without a build, or differing `config_hash` values shall fail the release, and no value shall identify a person or a local machine. | unit `builds_cover_every_target_and_every_artifact`; unit `provenance_fields_are_complete`; unit `provenance_omits_personal_identifiers`; unit `config_hash_is_the_evaluation_snapshot_digest`; unit `build_config_hashes_agree` | Implemented (WP-9.1) |
-| SPEC-0015-R11 | When two builds of the same commit run in the same pinned builder image with the same toolchain, the release tool shall compare every artifact produced by that build entry and classify the result in the entry's `reproducibility` block as `reproduced` (byte-identical) or `declared_differences` naming each differing artifact and the measured difference with its cause; an undeclared difference shall fail the release, a declared difference shall be recorded in the decision log under ADR-0029 and reported as not reproducible, and the build shall set `SOURCE_DATE_EPOCH` from the commit time, embed no wall-clock timestamp, and contain no absolute build path. | unit `rebuild_comparison_classifies_identical_and_differs`; unit `undeclared_rebuild_difference_fails`; unit `reproducibility_is_recorded_per_build`; integration `artifacts_contain_no_build_paths_or_wall_clock_timestamps`; inspection `release_workflow_builds_twice_for_comparison` | Implemented (WP-9.1) |
+| SPEC-0015-R11 | The build shall set `SOURCE_DATE_EPOCH` from the commit time and shall write neither the folders of the builder nor the time of the build into the program; the release workflow shall check both in each installer before it can be downloaded. The times that the packers write into their own formats are described in §5.3. | integration `artifacts_contain_no_build_paths_or_wall_clock_timestamps` | Implemented (WP-9.1) |
+| SPEC-0015-R35 | When two builds of the same commit run in the same pinned builder image with the same toolchain, the release tool shall compare every artifact produced by that build entry and classify the result in the entry's `reproducibility` block as `reproduced` (byte-identical) or `declared_differences` naming each differing artifact and the measured difference with its cause; an undeclared difference shall fail the release, a declared difference shall be recorded in the decision log under ADR-0029 and reported as not reproducible. | unit `rebuild_comparison_classifies_identical_and_differs`; unit `undeclared_rebuild_difference_fails`; unit `reproducibility_is_recorded_per_build`; inspection `release_workflow_builds_twice_for_comparison` | Open (v0.9: a release builds once; the comparison needs a plan of its own) |
 
 ### 3.3 WP-9.1 — signing and key custody
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0015-R12 | The installer signature shall be a release-scoped mechanism, separate from asset trust: the OS verifies the installer (Authenticode, Apple Developer ID and notarization) or the artifact is declared unsigned, while the client trusts assets only through the manifest compiled into the build (**SPEC-0013-R2/R3**, ADR-0042). The release record shall keep the two in separate blocks, and no installer signature, certificate, or public key shall become an asset trust root. | inspection `installer_and_asset_signatures_are_distinct`; unit `release_record_separates_artifact_signature_from_asset_trust` | Implemented (WP-9.1) |
+| SPEC-0015-R12 | The installer signature shall be a release-scoped mechanism, separate from asset trust: the OS verifies the installer (Authenticode, Apple Developer ID and notarization) or the artifact is declared unsigned, while the client trusts assets only through the manifest compiled into the build (**SPEC-0013-R2/R3**, ADR-0042). The release record shall keep the two in separate blocks, and no installer signature, certificate, or public key shall become an asset trust root. | integration `installer_and_asset_signatures_are_distinct`; unit `release_record_separates_artifact_signature_from_asset_trust` | Implemented (WP-9.1) |
 | SPEC-0015-R13 | The repository, the shipped artifacts, the build logs, and any developer machine shall contain no private signing key, code-signing certificate with its private key, release write token, or account token; signing shall run only in CI from secrets, no automated step shall generate a key or certificate, and key generation, custody, rotation, revocation, certificate acquisition, and the first signed publish shall be maintainer actions. | inspection `no_signing_material_in_repository_or_artifacts` (key-pattern and certificate scan in CI); inspection `signing_job_uses_only_ci_secrets`; inspection `no_key_or_certificate_generation_step`; `[human]` §6.4 item 1 | Open |
-| SPEC-0015-R14 | Every artifact shall carry an explicit signature state — `signed` with kind, public identity, and whether a trusted timestamp is present, or `unsigned` with a reason — and an unknown, absent, or invented state shall fail the release; the default policy shall be `declared`, so an unsigned artifact may ship only when the notes say so, and tightening the policy to `required` needs an ADR. | unit `signature_state_must_be_declared`; unit `unsigned_artifact_requires_a_reason`; unit `unknown_signature_state_fails`; inspection `release_notes_state_signature_status` | Implemented (WP-9.1) |
+| SPEC-0015-R14 | Every artifact shall carry an explicit signature state — `signed` with kind, public identity, and whether a trusted timestamp is present, or `unsigned` with a reason — and an unknown, absent, or invented state shall fail the release; the default policy shall be `declared`, so an unsigned artifact may ship only when the notes say so, and tightening the policy to `required` needs an ADR. | unit `signature_state_must_be_declared`; unit `unsigned_artifact_requires_a_reason`; unit `unknown_signature_state_fails`; unit `release_notes_state_signature_status` | Implemented (WP-9.1) |
 | SPEC-0015-R15 | Build jobs that produce the application binary shall hold neither a release write token nor an installer certificate outside the signing job. The asset publish job (SPEC-0013-R5) shall hold only its own `contents: write` token and no installer certificate. No job and no secret scope shall hold both classes, so a compromised build cannot publish assets and a compromised publish cannot sign installers. | inspection `build_jobs_have_no_publish_or_signing_secrets`; inspection `no_job_holds_both_secret_classes` | Open |
-| SPEC-0015-R16 | Windows timestamping shall be recorded as performed or explicitly absent (1.0 records it absent) — a `[human]` step backed by a certificate — the signing certificate's identity and expiry shall be recorded and later than the release date, a certificate with 60 days or fewer of remaining validity at the release date shall be recorded as a checklist warning and one that expires before the release date shall fail, and no artifact shall be described as timestamped or signed without the corresponding recorded evidence. | inspection `notarization_and_timestamp_are_recorded_not_assumed`; unit `signature_certificate_expiry_is_recorded_and_current`; unit `certificate_expiry_within_sixty_days_warns` | Implemented (WP-9.1) |
+| SPEC-0015-R16 | Windows timestamping shall be recorded as performed or explicitly absent (1.0 records it absent) — a `[human]` step backed by a certificate — the signing certificate's identity and expiry shall be recorded and later than the release date, a certificate with 60 days or fewer of remaining validity at the release date shall be recorded as a checklist warning and one that expires before the release date shall fail, and no artifact shall be described as timestamped or signed without the corresponding recorded evidence. | unit `notarization_and_timestamp_are_recorded_not_assumed`; unit `signature_certificate_expiry_is_recorded_and_current`; unit `certificate_expiry_within_sixty_days_warns` | Implemented (WP-9.1) |
 
 ### 3.4 WP-9.1/WP-9.2 — boundaries with provisioning, updates, and packs
 
@@ -158,7 +159,7 @@ agent tests.
 | SPEC-0015-R17 | The release record's `asset_trust` block shall name the channel, the manifest ID, the `minimum_app_version`, and the SHA-256 of the asset manifest embedded in the shipped build, copied from the build-emitted `asset-trust.json` (§4.9). The checklist shall fail unless that digest equals the digest of the committed `crates/seeky-provision/manifests/<channel>.json` at the tag. The artifact shall be produced by the non-shipping `seeky-provision` release-trust helper from the compile-time constant, never from configuration or the network. | unit `record_asset_trust_matches_the_build_artifact`; unit `embedded_manifest_digest_equals_the_committed_file`; integration `asset_trust_matches_the_build_artifact`; integration (Rust) `release_trust_reports_the_embedded_manifest`; inspection `asset_trust_is_compile_time` | Open |
 | SPEC-0015-R18 | The manifest embedded in a release shall declare a `minimum_app_version` no higher than the release version, and the release ordering shall be: the asset release `assets-<manifest_id>` is published first, and then the application release that embeds that manifest. No app version is therefore ever shipped whose pinned files cannot be downloaded. | unit `manifest_minimum_app_version_not_above_release`; inspection `app_release_follows_its_asset_release` | Open |
 | SPEC-0015-R19 | This spec shall not change the asset trust contract: the client trusts only the manifest bytes compiled into the build (SPEC-0013 §4.1 and R2/R3, ADR-0042). A runtime-fetched manifest, a signature container, a runtime key, or any other new trust root shall require a superseding ADR and a coordinated change to SPEC-0013 before any implementation. | inspection `manifest_container_and_trust_unchanged` | Open |
-| SPEC-0015-R20 | A 1.0 release shall contain no in-app updater and no update check: provisioning (SPEC-0013) remains the only network path, the built artifact shall contain no updater plugin, endpoint, or release-manifest fetch, and adding a signed updater shall require a superseding ADR to architecture §10 before implementation. | inspection `no_updater_plugin_or_endpoint`; integration `built_artifact_has_no_update_or_release_manifest_fetch` | Open |
+| SPEC-0015-R20 | A 1.0 release shall contain no in-app updater and no update check: provisioning (SPEC-0013) remains the only network path, the built artifact shall contain no updater plugin, endpoint, or release-manifest fetch, and adding a signed updater shall require a superseding ADR to architecture §10 before implementation. | unit `no_updater_plugin_or_endpoint`; integration `built_artifact_has_no_update_or_release_manifest_fetch` | Implemented (v0.9) |
 | SPEC-0015-R21 | Optional packs — the CPU OCR pack and the visual pack of **SPEC-0016**/WP-10.6 — shall never be bundled in an installer and shall stay outside the D1 and D2 accounting; the OCR pack's own download budget remains O3 (SPEC-0013), which is not waived, so a release that offers it shall list it in `opt_in_packs` together with the gates that apply (O1–O4 for OCR; V1–V5 and Q8 for the visual pack). | unit `opt_in_packs_are_listed_separately`; unit `ocr_pack_is_not_counted_in_d1_or_d2_but_keeps_o3`; inspection `installer_contains_no_pack_assets` | Open |
 
 ### 3.5 WP-9.2 — the release checklist
@@ -167,17 +168,17 @@ agent tests.
 |---|---|---|---|
 | SPEC-0015-R22 | The checklist shall run as one offline command over committed evidence, write a machine-readable checklist record with one item per requirement, and fail closed: a missing or failed item exits non-zero, an item may be `not_applicable` only with a recorded reason, and two runs on the same inputs shall produce identical output. | unit `checklist_fails_closed`; unit `checklist_is_deterministic`; unit `not_applicable_requires_a_reason` | Implemented (WP-9.2) |
 | SPEC-0015-R23 | The checklist shall require, for every budget in methodology §5 that applies to the shipped configuration (S1–S6, I1–I5, R1–R6, D1, D2 — measured and owned by **SPEC-0013-R6/R28** and only read here — and O*/V* only when the matching pack ships), a committed report on the tag's lineage whose recorded configuration hash equals the `config_hash` of the build entry whose platform the report names and whose hardware tier is labelled; it shall mark an item `provisional` when the budget is not yet locked and shall never omit it, and it shall report a budget miss as `fail` with the measured value and the threshold rather than omitting it. | unit `checklist_blocks_on_missing_or_stale_budget_report`; unit `checklist_reports_a_budget_miss_as_a_miss`; unit `checklist_marks_provisional_budgets_without_omitting_them`; unit `checklist_reads_d2_from_the_provisioning_report`; unit `checklist_requires_a_tier_label` | Implemented (WP-9.2) |
-| SPEC-0015-R24 | The checklist shall require a recorded decision for each quality gate that applies (Q1–Q7, Q8 only with the visual pack) with the methodology's decision rule, a linked committed report, and the Q2 bound of no language slice or category regressing by more than 2.0 nDCG@10 points; a gate without a report or an ADR shall fail, and no claim shall be made that a report inside its confidence interval does not support. | unit `checklist_requires_each_quality_gate_decision`; unit `checklist_blocks_on_missing_quality_report`; inspection `release_notes_claims_match_reports` | Implemented (WP-9.2) |
-| SPEC-0015-R25 | The checklist shall require that every shipped dependency and every advertised asset passes ADR-0022 — or is `review_required` and passes only through SPEC-0013-R25's explicit review flag recorded in the release record, never silently — that the third-party notices document covers both sets and is deterministic (SPEC-0013-R26), and that `cargo deny check` is green at the tag; the notices document shall be committed as `releases/<version>/notices.md` and carried in the installed payload (R2), and a forbidden license, an unknown license, or a missing notice shall fail the release. | unit `checklist_blocks_on_forbidden_or_missing_notice`; unit `review_required_asset_passes_only_with_the_recorded_flag`; inspection `cargo_deny_licenses_green_at_tag` | Implemented (WP-9.2) |
-| SPEC-0015-R26 | The checklist shall require that no unignored advisory affects a shipped Rust crate, that every `deny.toml` ignore has a recorded justification and expiry, and that each **bundled or advertised** native runtime has a recorded review naming its upstream version, review date, and open advisories with a mitigation — PDFium as bundled in the installer, and ONNX Runtime plus any execution-provider library as provisioned assets named by the SPEC-0013 channel manifest rather than by this record — and an unmitigated critical or high advisory shall fail the release. | unit `checklist_blocks_on_open_advisory`; unit `native_runtime_review_is_required`; unit `advertised_provisioned_runtime_is_reviewed`; inspection `deny_ignores_have_justification_and_expiry` | Implemented (WP-9.2) |
+| SPEC-0015-R24 | The checklist shall require a recorded decision for each quality gate that applies (Q1–Q7, Q8 only with the visual pack) with the methodology's decision rule, a linked committed report, and the Q2 bound of no language slice or category regressing by more than 2.0 nDCG@10 points; a gate without a report or an ADR shall fail, and no claim shall be made that a report inside its confidence interval does not support. | unit `checklist_requires_each_quality_gate_decision`; unit `checklist_blocks_on_missing_quality_report`; unit `release_notes_claims_match_reports` | Implemented (WP-9.2) |
+| SPEC-0015-R25 | The checklist shall require that every shipped dependency and every advertised asset passes ADR-0022 — or is `review_required` and passes only through SPEC-0013-R25's explicit review flag recorded in the release record, never silently — that the third-party notices document covers both sets and is deterministic (SPEC-0013-R26), and that `cargo deny check` is green at the tag; the notices document shall be committed as `releases/<version>/notices.md` and carried in the installed payload (R2), and a forbidden license, an unknown license, or a missing notice shall fail the release. | unit `checklist_blocks_on_forbidden_or_missing_notice`; unit `review_required_asset_passes_only_with_the_recorded_flag`; integration `cargo_deny_licenses_green_at_tag` | Implemented (WP-9.2) |
+| SPEC-0015-R26 | The checklist shall require that no unignored advisory affects a shipped Rust crate, that every `deny.toml` ignore has a recorded justification and expiry, and that each **bundled or advertised** native runtime has a recorded review naming its upstream version, review date, and open advisories with a mitigation — PDFium as bundled in the installer, and ONNX Runtime plus any execution-provider library as provisioned assets named by the SPEC-0013 channel manifest rather than by this record — and an unmitigated critical or high advisory shall fail the release. A release shall refuse an ignore whose last day is over, while the CI of each commit only asks that each one has a reason and a last day. | unit `checklist_blocks_on_open_advisory`; unit `native_runtime_review_is_required`; unit `advertised_provisioned_runtime_is_reviewed`; integration `deny_ignores_have_justification_and_expiry` | Implemented (WP-9.2) |
 | SPEC-0015-R27 | The release notes shall exist in English and Portuguese, state the version, the supported systems, the signature status of each artifact, and that no account, key, telemetry, or document upload is involved, and shall make no performance or quality claim that does not link a committed report; a missing locale or an unbacked claim shall fail the release. | unit `notes_exist_in_both_locales`; unit `notes_reject_unbacked_claims`; unit `notes_state_privacy_and_signature_status` | Implemented (WP-9.2) |
-| SPEC-0015-R28 | The checklist shall require that every artifact named in the record exists with its recorded bytes and digest, that provenance is complete (R10), and that a rebuild comparison exists (R11); a missing artifact, an incomplete provenance block, an undeclared unsigned artifact, or an undeclared rebuild difference shall fail the release. | unit `checklist_blocks_on_missing_artifact_or_provenance`; unit `checklist_blocks_on_undeclared_signature_or_rebuild_state` | Implemented (WP-9.2) |
+| SPEC-0015-R28 | The checklist shall require that every artifact named in the record exists with its recorded bytes and digest, that provenance is complete (R10), and that a rebuild comparison exists (R35); a missing artifact, an incomplete provenance block, an undeclared unsigned artifact, or an undeclared rebuild difference shall fail the release. | unit `checklist_blocks_on_missing_artifact_or_provenance`; unit `checklist_blocks_on_undeclared_signature_or_rebuild_state` | Implemented (WP-9.2) |
 | SPEC-0015-R29 | The checklist shall verify the asset manifest of the release offline, by invoking the non-shipping `seeky-provision` release-trust helper (§4.9) with the committed manifest file, before reading any other manifest field. The helper reports whether those bytes equal the manifest compiled into the build. The Python release tool shall not carry its own copy of the embedded manifest or of the comparison. The checklist shall fail on a `rejected` verdict, a channel mismatch, or a `minimum_app_version` above the release (R18). | unit `checklist_fails_on_a_manifest_the_helper_rejects`; unit `checklist_blocks_on_manifest_version_or_channel_mismatch`; integration `checklist_verifies_manifest_through_the_release_trust_helper`; integration (Rust) `committed_manifest_is_compared_with_the_embedded_one`; inspection `python_release_tool_has_no_manifest_copy` | Open (v0.5, ADR-0042) |
-| SPEC-0015-R30 | The checklist shall scan the artifacts for secret patterns (private-key blocks, `.env` files, tokens, CI credential names), for an enabled development override, for any telemetry, analytics, crash-upload, or update endpoint, and for personal identifiers or host paths in the record and notes, and shall fail on any hit. | unit `secret_and_privacy_scan_blocks_release`; integration `built_artifact_has_no_telemetry_or_update_endpoint`; inspection `dev_overrides_absent_from_release` | Implemented (WP-9.2) |
+| SPEC-0015-R30 | Before an installer can be downloaded, the release workflow shall scan the program and its pages for an enabled development override and for any telemetry, analytics, crash-upload, or update endpoint, and every address in them shall be on a reviewed list. It shall scan Seeky's own files in the installer (not PDFium, and not what the packer adds) for secret patterns (private-key blocks, tokens, CI credential names). A `.env` file is refused like every unexpected file (R2). The checklist shall scan the record and the notes for secrets, personal identifiers, and host paths. Any hit shall fail the release. | unit `secret_and_privacy_scan_blocks_release`; integration `built_artifact_has_no_telemetry_or_update_endpoint`; integration `dev_overrides_absent_from_release`; integration `no_installer_leaves_the_builder_unseen` | Implemented (WP-9.2) |
 | SPEC-0015-R31 | The release shall commit `release.json`, `checklist.json`, `SHA256SUMS`, `asset-trust.json`, `notices.md`, and both locale notes files under `releases/<version>/`, with the checklist, asset trust, notices, and both notes files linked by digest from the record, and a published artifact shall be immutable: an artifact whose bytes differ from the record shall never be re-uploaded under an existing version, and a correction shall be a new version. | unit `release_record_links_record_files_by_digest` (covers every recorded file, both note locales included); unit `notes_digest_mismatch_fails_the_release`; inspection `published_artifacts_are_never_overwritten` | Open (v0.5: `asset-trust.json` replaces `trusted-keys.json`) |
 | SPEC-0015-R32 | The release tool shall express every failure as a typed code with a one-line actionable message, exit non-zero, never panic on malformed JSON, checksum, or archive input, and never print a host path, user name, or document content. | unit `release_errors_are_typed_and_path_free`; unit `release_tool_never_panics_on_malformed_input` | Implemented (WP-9.2) |
-| SPEC-0015-R33 | Pushing a `v<major>.<minor>.<patch>` tag shall build and publish the application release without a manual publication step: the tag workflow shall verify the tag and the version sources, require green CI at that commit, build the §4.1 matrix, create a draft release, upload exactly the built installers and `SHA256SUMS`, re-download and re-hash every asset, and publish only after every check passes. It shall fail closed, shall never overwrite an existing public release, shall give build jobs read-only tokens, and shall leave `contents: write` to the publish job only; a manual `gh release create` remains supported, and its site update is rendered by dispatching the `Update site for release` workflow with the tag (ADR-0074). The completed tag-triggered Release run triggers that workflow through `workflow_run`; the Release workflow does not call it directly. | inspection `tag_push_publishes_verified_artifacts`; inspection `release_workflow_fails_closed`; inspection `build_jobs_have_read_only_tokens`; `[human]` §6.4 item 4 | Implemented (v0.7.2) |
-| SPEC-0015-R34 | A release shall require green CI at the release commit — formatting, clippy with and without `hw-tests`, hardware-free tests, `cargo deny`, the frontend build, locale parity, and the smoke gate (SPEC-0003-R29–R31) — and the pinned builder image label shall be recorded, so a release is never cut from a tree that a PR check rejected. The tag workflow shall query CI for the tagged commit and fail before building when no successful run exists. | inspection `release_requires_green_ci_at_tag`; inspection `builder_images_are_pinned_and_recorded`; inspection `tag_workflow_blocks_on_red_ci` | Implemented (WP-9.2) |
+| SPEC-0015-R33 | Pushing a `v<major>.<minor>.<patch>` tag shall build and publish the application release without a manual publication step: the tag workflow shall verify the tag and the version sources, require green CI at that commit, build the §4.1 matrix, create a draft release, upload exactly the built installers and `SHA256SUMS`, re-download and re-hash every asset, and publish only after every check passes. It shall fail closed, shall never overwrite an existing public release, shall give build jobs read-only tokens, and shall leave `contents: write` to the publish job only; a manual `gh release create` remains supported, and its site update is rendered by dispatching the `Update site for release` workflow with the tag (ADR-0074). The completed tag-triggered Release run triggers that workflow through `workflow_run`; the Release workflow does not call it directly. The workflow can also be started by hand without a tag. That is a trial: it shall build and check the same files, needs no green CI, need not be on `main`, and shall publish nothing. Only a tag shall be published. | integration `tag_push_publishes_verified_artifacts`; integration `release_workflow_fails_closed`; integration `build_jobs_have_read_only_tokens`; integration `a_trial_needs_no_tag_and_only_a_tag_can_be_published`; integration `a_trial_gathers_the_files_and_publishes_nothing`; `[human]` §6.4 item 4 | Implemented (v0.7.2) |
+| SPEC-0015-R34 | A release shall require green CI at the release commit — formatting, clippy with and without `hw-tests`, hardware-free tests, `cargo deny`, the frontend build, locale parity, and the smoke gate (SPEC-0003-R29–R31) — and the pinned builder image label shall be recorded, so a release is never cut from a tree that a PR check rejected. The tag workflow shall query CI for the tagged commit and fail before building when no successful run exists. Green means a successful run of both `ci.yml` and `smoke-gate.yml` for the release commit itself. A run started by a push or by hand shall count; the run of a pull request shall not count, because it passes over the tests and can come from a copy of the repository. The builder images shall be fixed (`windows-2025` and `ubuntu-24.04`), never a `latest` label, and the release notes shall name each image and its version. | integration `release_requires_green_ci_at_tag`; integration `builder_images_are_pinned_and_recorded`; integration `tag_workflow_blocks_on_red_ci` | Implemented (WP-9.2) |
 
 ## 4. Interfaces
 
@@ -479,7 +480,7 @@ what was published and what proved it.
 | `release.signature_policy` | `declared` (each artifact states signed or unsigned with a reason) | WP-9.1 |
 | `release.installer_budget_bytes` | `200000000` (D1, decimal; ADR-0062) | WP-9.1 |
 | `release.evidence_tiers` | `["T1", "T1-emulated"]`, each report labelled | WP-9.2 |
-| `release.rebuild_mode` | `same_image` (two builds, one pinned image) | WP-9.1 |
+| `release.rebuild_mode` | `same_image` (two builds, one pinned image; not used until R35) | WP-9.1 |
 | `release.notarize_macos` | `false`; unused (macOS is not in the public matrix), kept for a future macOS release | WP-9.1 |
 | `release.required_locales` | `["en", "pt"]` | WP-9.2 |
 | `release.asset_trust_file` | `releases/<version>/asset-trust.json`, build-emitted, never hand-edited | WP-9.1 |
@@ -522,10 +523,10 @@ cargo run -p seeky-provision --example release_trust --offline -- verify <manife
    bumped in the single source, and the release config and lockfiles are
    committed (R8, R34).
 2. **Build.** One pinned builder image per build entry (OS/architecture), from
-   the recorded target list, with `SOURCE_DATE_EPOCH` set from the commit time,
-   then a second build of the same commit in the same image for that entry's
-   rebuild comparison; the job also runs the release-trust helper's `manifest`
-   mode into `asset-trust.json` (R10, R11, R17).
+   the recorded target list, with `SOURCE_DATE_EPOCH` set from the commit time;
+   the job also runs the release-trust helper's `manifest` mode into
+   `asset-trust.json` (R10, R11, R17). A second build of the same commit for a
+   rebuild comparison is not done yet (R35).
 3. **Declare the signature state.** 1.0 has no signing job: every artifact is
    recorded as `unsigned` with a reason, and the notes say so (R12–R16). If a
    maintainer later supplies a certificate, the signing job runs in CI with
@@ -584,16 +585,20 @@ Consequences, stated so an implementer cannot invert them:
 
 - Deterministic inputs: pinned toolchain files, committed lockfiles, a pinned
   builder image, a fixed bundle target list, and `SOURCE_DATE_EPOCH`.
-- Deterministic archives: no wall-clock timestamps, no build user or host path,
-  no random identifier; where a bundler writes its own metadata, the record
-  names the field if it is a measured non-determinism (R11).
-- Two builds of one commit in one image must match for every artifact the build
-  entry produced; a difference is either fixed or declared with its cause and a
-  decision-log entry, and a declared difference is a **reported** reproducibility
-  failure, not a pass.
-- Reproducibility is verified per build entry and per artifact, never inferred
-  from one platform to another: the Windows and Linux bundlers are
-  different programs.
+- In the program (R11): the folders of the builder are replaced by `/src` and
+  `/cargo` (`--remap-path-prefix`), and on Windows the linker writes a number
+  made from the content in place of the time (`/Brepro`). The release workflow
+  checks in each installer that no folder of the builder and no time of the
+  build is in the program.
+- PACKERS: to be written after the first real run.
+- Not done yet (R35): a release builds each installer once, and nobody compares
+  two builds. When R35 is done, two builds of one commit in one image must
+  match for every artifact the build entry produced; a difference is either
+  fixed or declared with its cause and a decision-log entry, and a declared
+  difference is a **reported** reproducibility failure, not a pass.
+- Not done yet (R35): reproducibility is to be verified per build entry and per
+  artifact, never inferred from one platform to another: the Windows and Linux
+  bundlers are different programs.
 - A same-commit rebuild is not a substitute for provenance: the record keeps the
   first build's identity, and a later rebuild cannot overwrite a published
   artifact (R31).
@@ -709,19 +714,21 @@ directories and synthetic fixtures (a fake artifact directory, a fake report
 set, a fake signature state, a two-build pair, and a stub release-trust helper
 that returns a canned verdict); the Rust rows are
 `cargo test -p seeky-provision --test release_trust` (hardware-free, no network);
-`integration` tests read a real artifact built on its own platform in the release
-workflow and never install it. No test needs the network, a model, a certificate,
-or a physical machine.
+`integration` tests run the scripts of the release workflow with made-up
+installers and a made-up GitHub. In a release the same scripts check the real
+installers, on the machine that built them, and never install them. No test needs
+the network, a model, a certificate, or a physical machine.
 
 | Test | Kind | Verifies |
 |---|---|---|
 | `release_artifacts_match_the_matrix` | integration | R1 |
-| `bundle_targets_are_explicit_per_platform` | inspection | R1, R20 |
+| `bundle_targets_are_explicit_per_platform` | unit | R1, R20 |
 | `installer_contains_no_model_weights_or_ir` | integration | R2 |
 | `installer_excludes_development_tooling` | integration | R2 |
 | `shipped_build_has_no_test_or_challenger_features` | unit | R2 |
-| `bundle_resources_list_only_shipping_files` | inspection | R2 |
-| `installer_has_no_download_step` | inspection | R3 |
+| `bundle_resources_list_only_shipping_files` | unit | R2 |
+| `no_installer_leaves_the_builder_unseen` | integration | R2, R30 |
+| `installer_has_no_download_step` | unit | R3 |
 | `first_launch_only_requests_the_provisioning_channel` | inspection | R3 |
 | `installer_writes_only_install_dir_and_uninstall_records` | inspection | R4 |
 | `user_data_paths_come_from_the_shell_data_dir` | inspection | R4 |
@@ -730,7 +737,7 @@ or a physical machine.
 | `deb_declares_webkit_and_gtk_dependencies` | integration | R6 |
 | `rpm_declares_webkit_and_gtk_dependencies` | integration | R6 |
 | `release_record_declares_minimum_os_and_runtime_deps` | unit | R6 |
-| `release_notes_state_system_requirements` | inspection | R6 |
+| `release_notes_state_system_requirements` | unit | R6 |
 | `release_record_roundtrips` | unit | R7 |
 | `release_record_rejects_unknown_fields` | unit | R7 |
 | `release_record_requires_both_note_locales_with_digests` | unit | R7 |
@@ -746,12 +753,12 @@ or a physical machine.
 | `provenance_omits_personal_identifiers` | unit | R10, R30 |
 | `config_hash_is_the_evaluation_snapshot_digest` | unit | R10 |
 | `build_config_hashes_agree` | unit | R10 |
-| `rebuild_comparison_classifies_identical_and_differs` | unit | R11 |
-| `undeclared_rebuild_difference_fails` | unit | R11 |
-| `reproducibility_is_recorded_per_build` | unit | R11 |
+| `rebuild_comparison_classifies_identical_and_differs` | unit | R35 |
+| `undeclared_rebuild_difference_fails` | unit | R35 |
+| `reproducibility_is_recorded_per_build` | unit | R35 |
 | `artifacts_contain_no_build_paths_or_wall_clock_timestamps` | integration | R11 |
-| `release_workflow_builds_twice_for_comparison` | inspection | R11 |
-| `installer_and_asset_signatures_are_distinct` | inspection | R12, R19 |
+| `release_workflow_builds_twice_for_comparison` | inspection | R35 |
+| `installer_and_asset_signatures_are_distinct` | integration | R12, R19 |
 | `release_record_separates_artifact_signature_from_asset_trust` | unit | R12 |
 | `no_signing_material_in_repository_or_artifacts` | inspection (CI scan) | R13 |
 | `signing_job_uses_only_ci_secrets` | inspection | R13, R15 |
@@ -759,10 +766,10 @@ or a physical machine.
 | `signature_state_must_be_declared` | unit | R14 |
 | `unsigned_artifact_requires_a_reason` | unit | R14 |
 | `unknown_signature_state_fails` | unit | R14 |
-| `release_notes_state_signature_status` | inspection | R14 |
+| `release_notes_state_signature_status` | unit | R14 |
 | `build_jobs_have_no_publish_or_signing_secrets` | inspection | R15 |
 | `no_job_holds_both_secret_classes` | inspection | R15 |
-| `notarization_and_timestamp_are_recorded_not_assumed` | inspection | R16 |
+| `notarization_and_timestamp_are_recorded_not_assumed` | unit | R16 |
 | `signature_certificate_expiry_is_recorded_and_current` | unit | R16 |
 | `certificate_expiry_within_sixty_days_warns` | unit | R16 |
 | `record_asset_trust_matches_the_build_artifact` | unit | R17 |
@@ -773,7 +780,7 @@ or a physical machine.
 | `manifest_minimum_app_version_not_above_release` | unit | R18 |
 | `app_release_follows_its_asset_release` | inspection | R18 |
 | `manifest_container_and_trust_unchanged` | inspection | R19 |
-| `no_updater_plugin_or_endpoint` | inspection | R20 |
+| `no_updater_plugin_or_endpoint` | unit | R20 |
 | `built_artifact_has_no_update_or_release_manifest_fetch` | integration | R20, R30 |
 | `opt_in_packs_are_listed_separately` | unit | R21 |
 | `ocr_pack_is_not_counted_in_d1_or_d2_but_keeps_o3` | unit | R21 |
@@ -788,14 +795,14 @@ or a physical machine.
 | `checklist_requires_a_tier_label` | unit | R23 |
 | `checklist_requires_each_quality_gate_decision` | unit | R24 |
 | `checklist_blocks_on_missing_quality_report` | unit | R24 |
-| `release_notes_claims_match_reports` | inspection | R24, R27 |
+| `release_notes_claims_match_reports` | unit | R24, R27 |
 | `checklist_blocks_on_forbidden_or_missing_notice` | unit | R25 |
 | `review_required_asset_passes_only_with_the_recorded_flag` | unit | R25 |
-| `cargo_deny_licenses_green_at_tag` | inspection | R25 |
+| `cargo_deny_licenses_green_at_tag` | integration | R25 |
 | `checklist_blocks_on_open_advisory` | unit | R26 |
 | `native_runtime_review_is_required` | unit | R26 |
 | `advertised_provisioned_runtime_is_reviewed` | unit | R26 |
-| `deny_ignores_have_justification_and_expiry` | inspection | R26 |
+| `deny_ignores_have_justification_and_expiry` | integration | R26 |
 | `notes_exist_in_both_locales` | unit | R27 |
 | `notes_reject_unbacked_claims` | unit | R27 |
 | `notes_state_privacy_and_signature_status` | unit | R27 |
@@ -807,18 +814,20 @@ or a physical machine.
 | `committed_manifest_is_compared_with_the_embedded_one` | integration (Rust) | R29 |
 | `python_release_tool_has_no_manifest_copy` | inspection | R29 |
 | `secret_and_privacy_scan_blocks_release` | unit | R30 |
-| `dev_overrides_absent_from_release` | inspection | R30 |
+| `dev_overrides_absent_from_release` | integration | R30 |
 | `release_record_links_record_files_by_digest` | unit | R31 |
 | `notes_digest_mismatch_fails_the_release` | unit | R31 |
 | `published_artifacts_are_never_overwritten` | inspection | R31 |
 | `release_errors_are_typed_and_path_free` | unit | R32 |
 | `release_tool_never_panics_on_malformed_input` | unit | R32 |
-| `tag_push_publishes_verified_artifacts` | inspection | R33 |
-| `release_workflow_fails_closed` | inspection | R33 |
-| `build_jobs_have_read_only_tokens` | inspection | R33 |
-| `release_requires_green_ci_at_tag` | inspection | R34 |
-| `builder_images_are_pinned_and_recorded` | inspection | R34 |
-| `tag_workflow_blocks_on_red_ci` | inspection | R34 |
+| `tag_push_publishes_verified_artifacts` | integration | R33 |
+| `release_workflow_fails_closed` | integration | R33 |
+| `build_jobs_have_read_only_tokens` | integration | R33 |
+| `a_trial_needs_no_tag_and_only_a_tag_can_be_published` | integration | R33 |
+| `a_trial_gathers_the_files_and_publishes_nothing` | integration | R33 |
+| `release_requires_green_ci_at_tag` | integration | R34 |
+| `builder_images_are_pinned_and_recorded` | integration | R34 |
+| `tag_workflow_blocks_on_red_ci` | integration | R34 |
 
 Fixture discipline: a synthetic artifact is a small file tree with a known
 digest; a fake report set carries a config hash and a tier; a fake record is
@@ -831,7 +840,7 @@ document, and no fixture asserts on a project key's bytes.
 | Gate | Dataset/split | Tier | Threshold | Baseline report |
 |---|---|---|---|---|
 | D1 (installer size) | each artifact of §4.1, measured after bundling PDFium and notices | per build platform | ≤ 200,000,000 bytes per artifact (ADR-0062) | `docs/benchmarks/results/<date>-release-d1/summary.md` (WP-9.1) |
-| Rebuild equality | two builds of one commit in one pinned image | per build entry | byte-identical, or declared differences with causes | `releases/<version>/release.json` `builds[].reproducibility` |
+| Rebuild equality (R35, not measured yet) | two builds of one commit in one pinned image | per build entry | byte-identical, or declared differences with causes | `releases/<version>/release.json` `builds[].reproducibility` |
 | Release checklist | the release tree and its evidence | n/a | every item `pass`, `provisional` with a measured value, or `not_applicable` with a reason | `releases/<version>/checklist.json` (WP-9.2) |
 
 **Status.** D1 was measured on 2026-11-30 for the whole matrix: Windows MSI
@@ -898,7 +907,7 @@ release checklist as `[human]` evidence (ADR-0029 decision 5).
 | ID | Question / risk | Owner, when | Blocking? |
 |---|---|---|---|
 | Q1 | **WebView2 and D1.** Windows needs the Evergreen WebView2 runtime. Bundling a fixed-version runtime is ~150 MB and cannot fit D1; the NSIS bootstrapper would need the network during install, which R3 forbids. Recommendation: declare Evergreen as an OS prerequisite (present on supported Windows 10/11 by default), fail with one actionable sentence when absent, and record any gap as a user report, since 1.0 has no clean-machine check. | WP-9.1 + maintainer, before WP-9.4 | No (recorded; R3/R6 carry the behavior) |
-| Q2 | **Tauri bundler determinism.** The MSI, NSIS, AppImage, `.deb`, and `.rpm` bundlers may embed host- or time-derived bytes. The `same_image` rule and declared-difference list are the honest 1.0 position; bit-identical output across bundler versions is not claimed. A difference that resists a fix becomes a decision-log entry, never a silent pass. | WP-9.1, first release build | No |
+| Q2 | **Tauri bundler determinism.** The MSI, NSIS, AppImage, `.deb`, and `.rpm` bundlers may embed host- or time-derived bytes. 1.0 builds once, and the comparison waits for a plan of its own (R35); bit-identical output across bundler versions is not claimed. A difference that resists a fix becomes a decision-log entry, never a silent pass. | WP-9.1, first release build | No |
 | Q3 | **macOS is not in the public release matrix** (v0.7, ADR-0072). Local builds remain possible but no DMG is built, signed, notarized, or published. If macOS returns, it needs its own verification plan, signing decision, and spec amendment. | maintainer | No |
 | Q4 | **Linux signing.** Neither the AppImage, the `.deb`, nor the `.rpm` has an OS-level signature in 1.0. A GPG key or a repository would be a new key and a new distribution channel; recommendation: unsigned with a declared digest, revisit if a Linux repository is added. | maintainer | No |
 | Q5 | **Where the release record lives.** Committed under `releases/<version>/` (digests, notes, checklist) with artifacts on the release page keeps the record auditable and the repository small. Publishing the record only on a website would make an offline audit impossible; recommendation: commit, publish a copy alongside the artifacts. | WP-9.2 + orchestrator | No |
@@ -906,7 +915,7 @@ release checklist as `[human]` evidence (ADR-0029 decision 5).
 | Q7 | **D2 is missed today** (SPEC-0013 §6.2, Q4). The checklist will fail `budget.D2` honestly until a smaller selected model or a budgets ADR exists. This spec neither reopens nor hides it. | WP-2.6/WP-4.8 + budgets ADR | No (reported) |
 | Q8 | **"Update manifest" reading.** The brief's "update/notice manifest" is satisfied by `release.json` plus `SHA256SUMS`, `notes.*`, and the notices document published with a release; the app does not consume it in 1.0. If an in-app updater is wanted, architecture §10 requires a signed-updater ADR first, and the trust boundary of §5.2 must be extended. | orchestrator + maintainer | No (resolved by R20) |
 | Q9 | **Current bundle configuration disagrees with the release contract.** `apps/desktop/src-tauri/tauri.conf.json` still lists the `gety-embed-v0` OpenVINO IR as a bundle resource and duplicates `version`; SPEC-0013-R23 removes the IR in WP-6.4. The checklist item for R2 fails until that lands, which is intended. Recorded so the failure is not mistaken for a spec defect. | WP-6.4, then WP-9.1 | No |
-| Q10 | **First-release unknowns.** No D1 measurement, no signed artifact, and no release workflow exist yet, so R1–R34 are all `Open` and both gates are unmeasured. The first release record is the evidence that closes them; nothing here may be marked `Verified` without it. | WP-9.1/WP-9.2 | No |
+| Q10 | **No release writes a release record yet.** The workflow of R33 builds, checks, and publishes; the record and the checklist (R7, R22–R29, R31) exist only in the release tool and its tests. The first release record is the evidence that closes them; nothing here may be marked `Verified` without it. | a plan of its own, after `2026-12-25-spec-promised-tests` | No |
 | Q11 | **The release-trust helper touches a crate SPEC-0013 owns.** `seeky-provision` gains two additive items plus a dev-only example (§4.9) so the Python tool reuses the verifier and the compile-time key set instead of duplicating crypto. They change no existing shape, dependency, or client behavior, and the example ships in nothing. The implementation PR must have those paths assigned by the orchestrator, and the decision log records the addition; if WP-6.1 already exposes an equivalent report, only the example is added. | WP-9.1 + orchestrator, at implementation | No (coordination recorded) |
 
 ### 7.1 Document conflicts resolved (recorded per ADR-0029)
@@ -922,6 +931,7 @@ release checklist as `[human]` evidence (ADR-0029 decision 5).
 
 | Version | Date | Change |
 |---|---|---|
+| 0.9 | 2026-12-26 | The spec says what the release workflow really checks (plan `2026-12-25-spec-promised-tests`). R2: an installer with a file that is not on the expected list fails the release. R11: only what is done, no folder of the builder and no time of the build in the program. R35 is new and Open: the second build and the comparison, taken from R11. R20 is Implemented. R26: a release refuses an exception of `deny.toml` that is over. R28: the rebuild comparison is now R35. R30: who scans what; an address needs a place on a reviewed list. R33: a trial without a tag publishes nothing. R34: both workflows, which runs count, and fixed builder images. Also §2, §4.8, §5.1 step 2, §5.3, §6.1 (test kinds and three new rows), §6.2, Q2, and Q10. Accepted with the plan (maintainer directive, 2026-12-26) |
 | 0.8 | 2026-12-06 | Maintainer correction for [ADR-0074](../adr/0074-release-site-trigger.md) (amending [ADR-0072](../adr/0072-linux-packages-and-tag-releases.md) decision 4): a tag-triggered Release run ends after publishing and its completion starts the site workflow through `workflow_run` on the default branch; a manual application release is rendered by dispatching the site workflow with the tag. The `github-pages` environment only allows `main`, and a manual `gh release create` does not emit a release event that can deploy Pages. R33 and §5.1 step 7 are reworded; no matrix, artifact, version, or budget change. |
 | 0.7 | 2026-12-05 | Maintainer revision for [ADR-0072](../adr/0072-linux-packages-and-tag-releases.md): the public matrix becomes Windows x86_64 (MSI, NSIS) and Linux x86_64 (AppImage, `.deb`, `.rpm`); macOS leaves the matrix; a `v<version>` tag builds, verifies, and publishes the release and then updates the site (R33 supersedes the manual-publication rule; R34 requires the tag workflow to check green CI). Requirement changes: R1 and R10 drop macOS and add `.rpm`; R6 adds the `.rpm` `Requires` declaration and drops the macOS webview sentence; R33 and R34 are rewritten. Also §4.1 (matrix and note), §4.2 (Linux command), §4.3 (`SHA256SUMS` example), §4.4 (dependency lists), §4.8, §5.1 step 3, §5.5, §5.9, §6.1, §6.3, §6.4, Q2-Q4. |
 | 0.6 | 2026-12-04 | Maintainer revision for [ADR-0062](../adr/0062-installer-budget-200-mb.md) (D1 200,000,000 bytes) and [ADR-0063](../adr/0063-linux-minimum-ubuntu-24-04.md) (Ubuntu 24.04, glibc 2.39), with the 2026-12-04 release-scope decisions: 1.0 ships unsigned with no certificate or notarization step, there is no clean-machine gate, and Windows ARM64 leaves the matrix. Requirement changes: R1 and R10 drop `windows-aarch64`, R5's default becomes 200,000,000, R6 records the minimum as declared and unverified, and R13/R16 lose their removed §6.4 references. Also §4.1 (matrix and note), §4.2 (unsigned example, `ubuntu-24.04`), §4.8, §5.1 step 3, §5.5, §5.9, §6.2, §6.3, §6.4 (certificate, notarization, and clean-VM steps removed; the rest renumbered), Q1, Q3, Q6, and C4. No requirement is deleted: the signature recording contract R12–R16 stands. |

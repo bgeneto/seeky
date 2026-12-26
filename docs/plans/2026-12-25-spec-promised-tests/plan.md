@@ -8,13 +8,13 @@
 - **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.2, §5.3, §5.6, §5.8, §5.9,
   R9, R12, R20, R21, R22, R27, R33, R36, R39, R41, R42, R63, R64, R70, R72, R73, R74, R75),
   SPEC-0008 (§5.9, R3, R4, R36), SPEC-0009 (§5.6, R13), SPEC-0012 (§6.1), SPEC-0013 (R23),
-  SPEC-0015 (R11, R30, R33, R34).
+  SPEC-0015 (R2, R11, R20, R26, R28, R30, R33, R34, R35, §5.1, §5.3).
   Only test names: SPEC-0002 (R19, R22, R61, R62), SPEC-0006 (R53, R59), SPEC-0009 (R36),
   SPEC-0010 (R17), SPEC-0011 (R32)
 
 ## Current state
 
-- **Next:** S4.7 (the amendment of SPEC-0015), then S4.9: read what the checks of S4.5 say about the installers of the trial, decide on each name and address, and correct the lists in `payload.py`
+- **Next:** S4.9: read what the checks of S4.5 say about the installers of the trial, decide on each name and address, and correct the lists in `payload.py`; then the bullet about the packers in SPEC-0015 §5.3, and the pull request of this wave
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -332,7 +332,7 @@ names that SPEC-0007 gained in R21, R12, R41, R33, R64, R72, and R75.
   time (lines 30, 31, 33, and 37, F3 and F4, and the test of R30 from F13)
 - [x] S4.6 Each exception of `deny.toml` has an expiry date. A release refuses an expired one;
   the daily CI only asks for a date, so no build turns red by the calendar (line 40)
-- [ ] S4.7 The second build, as question 1 decides (line 34)
+- [x] S4.7 The second build, as question 1 decides (line 34)
 - [x] S4.8 A run of the release workflow with `publish=false` accepts a commit without a tag, so
   that a release can be tried before its tag exists. Only a tag can publish, as today
 - [ ] S4.9 One such run on this branch. The lists of S4.5 get what the packers of the real
@@ -785,3 +785,7 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   found four entries that ended the first draft with an error of Python in place of a refusal:
   one without a reason, one for a crate, an impossible day, and a file without exceptions.
   Thirteen rules broken on purpose were all noticed
+- 2026-12-26 — llm:claude-opus-5-6 — S4.7 done: SPEC-0015 v0.9 says what the release really
+  does. R11 keeps the part that is done; the second build is the new R35, `Open`, as question 1
+  decided (line 34). R20 is `Implemented`, because both its tests exist. R2, R26, R30, R33, and
+  R34 name the checks of this wave. Promised tests that run now are no longer called inspections
