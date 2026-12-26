@@ -13,12 +13,13 @@ mod common;
 use common::{NoopEvents, TestDir};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, Precision,
-    ProviderKind, RankingConfig, TaggedVector, TextEmbedder,
+    ProviderKind, RankingConfig, TaggedVector, TextEmbedder, UnitFilter,
 };
 use seeky_engine::{
     Engine, EngineConfig, SearchMode, SearchOptions, SearchPoll, SearchRequest,
     SearchSessionOptions, SessionOutcome,
 };
+use seeky_store::{Store, StoreConfig, VolumeDiskSpace};
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -205,6 +206,43 @@ fn ranked_names(engine: &Engine, query: &str) -> Result<Vec<String>, Box<dyn Err
                 .into_owned()
         })
         .collect())
+}
+
+/// The names of the files that the lexical index accepts for a query.
+fn exact_set(test_dir: &TestDir, query: &str) -> Result<Vec<String>, Box<dyn Error>> {
+    let data_dir = test_dir.join("data");
+    let store = Store::open(
+        StoreConfig::new(data_dir.clone()),
+        Arc::new(VolumeDiskSpace::new(data_dir)),
+    )?;
+    let snapshot = store.read()?;
+    let analysis = seeky_search::analyze(
+        query,
+        &seeky_core::QueryConfig::default(),
+        &seeky_search::QueryEnvironment::default(),
+    );
+    let expr = analysis.boolean.as_ref().ok_or("no Boolean constraint")?;
+    let files = snapshot
+        .lexical()?
+        .ok_or("no lexical index")?
+        .matching_files(expr, UnitFilter::All)?
+        .ok_or("no exact set")?;
+    let names = seeky_core::Hydration::hydrate_files(&snapshot, files.ids())?
+        .into_iter()
+        .map(|context| {
+            Path::new(&context.path)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    Ok(sorted(names))
+}
+
+fn sorted(mut names: Vec<String>) -> Vec<String> {
+    names.sort();
+    names
 }
 
 fn progressive_names(engine: &Engine, query: &str) -> Result<Vec<String>, Box<dyn Error>> {
@@ -502,8 +540,154 @@ fn strict_boolean_ranks_survivors_with_semantic_complement() -> TestResult {
     Ok(())
 }
 
-// SPEC-0010-R61 property test: seeded sweep over Boolean combinations never
-// surfaces a document violating the predicate.
+// SPEC-0010-R75 (ADR-0106): an excluded word in a name leaves the file out.
+#[test]
+fn a_minus_word_in_the_name_excludes_the_file() -> TestResult {
+    let test_dir = TestDir::new("strict-minus-name")?;
+    let (engine, _queries) = hybrid_engine(
+        &test_dir,
+        &[
+            ("report.txt", "The quarterly budget of the first team."),
+            ("draft-3.txt", "The quarterly budget of the second team."),
+            ("Draft/plan.txt", "The quarterly budget of the third team."),
+            ("drafts.txt", "The quarterly budget of the fourth team."),
+            ("notes.md", "The quarterly budget of the fifth team."),
+            // Without text, so only its name can hold a word.
+            ("blank.txt", ""),
+        ],
+    )?;
+
+    for (query, expected) in [
+        (
+            "budget -draft",
+            &["drafts.txt", "notes.md", "report.txt"][..],
+        ),
+        // The extension is a word of the file name.
+        ("budget -md -draft", &["drafts.txt", "report.txt"]),
+        (
+            "+budget -\"draft 3\" -drafts",
+            &["notes.md", "plan.txt", "report.txt"],
+        ),
+    ] {
+        assert_eq!(sorted(ranked_names(&engine, query)?), expected, "{query}");
+        assert_eq!(
+            sorted(progressive_names(&engine, query)?),
+            expected,
+            "{query}"
+        );
+    }
+    engine.shutdown()?;
+
+    // A query of exclusions only has no words to rank by, so its exact set is
+    // read from the store: it starts from all files, also those without text.
+    assert_eq!(exact_set(&test_dir, "-budget -draft")?, ["blank.txt"]);
+    Ok(())
+}
+
+// SPEC-0010-R75 (ADR-0106): a required word can stand in a name, also the name
+// of a file without text.
+#[test]
+fn a_plus_word_in_the_name_keeps_the_file() -> TestResult {
+    let test_dir = TestDir::new("strict-plus-name")?;
+    let (engine, _queries) = hybrid_engine(
+        &test_dir,
+        &[
+            ("invoice.txt", ""),
+            ("Invoice/scan.txt", "The total of the first order."),
+            ("order.txt", "The invoice of the second order."),
+            ("invoices.txt", "The total of the third order."),
+            ("Or\u{e7}amento.md", "The total of the fourth order."),
+        ],
+    )?;
+
+    for (query, expected) in [
+        ("+invoice", &["invoice.txt", "order.txt", "scan.txt"][..]),
+        // One word in the name, the other in the text.
+        ("+invoice +total", &["scan.txt"]),
+        ("+orcamento", &["Or\u{e7}amento.md"]),
+        ("+md", &["Or\u{e7}amento.md"]),
+    ] {
+        assert_eq!(sorted(ranked_names(&engine, query)?), expected, "{query}");
+        assert_eq!(
+            sorted(progressive_names(&engine, query)?),
+            expected,
+            "{query}"
+        );
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0010-R75, R14: a phrase stands in one passage, in the file name, or in
+// the name of one folder.
+#[test]
+fn a_phrase_in_a_name_matches() -> TestResult {
+    let test_dir = TestDir::new("strict-phrase-name")?;
+    let (engine, _queries) = hybrid_engine(
+        &test_dir,
+        &[
+            ("annual report.txt", ""),
+            ("annual-report.md", "Figures of the first team."),
+            ("Annual Report/figures.txt", "Figures of the second team."),
+            ("report annual.txt", "Figures of the third team."),
+            ("annual/report.txt", "Figures of the fourth team."),
+            ("text.txt", "The annual report of the fifth team."),
+        ],
+    )?;
+
+    let expected = [
+        "annual report.txt",
+        "annual-report.md",
+        "figures.txt",
+        "text.txt",
+    ];
+    assert_eq!(
+        sorted(ranked_names(&engine, "\"annual report\"")?),
+        expected
+    );
+    assert_eq!(
+        sorted(progressive_names(&engine, "\"annual report\"")?),
+        expected
+    );
+    // The extension belongs to the file name.
+    assert_eq!(
+        sorted(ranked_names(&engine, "\"report md\"")?),
+        ["annual-report.md"]
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0010-R75: the registered folder and what lies above it are not words of
+// any file.
+#[test]
+fn a_word_of_the_root_path_never_matches() -> TestResult {
+    let test_dir = TestDir::new("strict-zanzibar")?;
+    // The registered folder is `corpus`, below a folder that has `zanzibar` in
+    // its name.
+    let (engine, _queries) = hybrid_engine(
+        &test_dir,
+        &[("physics.txt", "Notes on physics for the laboratory.")],
+    )?;
+
+    for query in [
+        "+corpus",
+        "+zanzibar",
+        "\"corpus physics\"",
+        "physics AND corpus",
+    ] {
+        assert!(ranked_names(&engine, query)?.is_empty(), "{query}");
+    }
+    assert_eq!(
+        ranked_names(&engine, "physics -corpus -zanzibar")?,
+        ["physics.txt"]
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0010-R61, R75 property test: seeded sweep over Boolean combinations
+// returns exactly the files that a model of the text and the names accepts.
 #[test]
 fn strict_boolean_never_surfaces_non_matching_documents() -> TestResult {
     let test_dir = TestDir::new("strict-boolean-prop")?;
@@ -517,6 +701,12 @@ fn strict_boolean_never_surfaces_non_matching_documents() -> TestResult {
         ("d5.txt", format!("beta{pad}")),
         ("d6.txt", format!("gamma{pad}")),
         ("d7.txt", format!("delta epsilon{pad}")),
+        // Files whose names hold words: without text, below a folder, and
+        // with a phrase.
+        ("alpha.txt", String::new()),
+        ("gamma/d8.txt", format!("beta again{pad}")),
+        ("beta gamma.txt", format!("plain{pad}")),
+        ("delta/d9.txt", String::new()),
     ];
     let doc_refs: Vec<(&str, &str)> = docs.iter().map(|(n, c)| (*n, c.as_str())).collect();
     let (engine, _queries) = hybrid_engine(&test_dir, &doc_refs)?;
@@ -524,13 +714,14 @@ fn strict_boolean_never_surfaces_non_matching_documents() -> TestResult {
     let queries: &[(&str, usize)] = &[
         ("alpha AND beta", 2),
         ("alpha AND gamma", 2),
-        ("beta AND gamma", 2),
-        ("alpha OR beta", 6),
-        ("alpha OR delta", 5),
+        ("beta AND gamma", 4),
+        ("alpha OR beta", 9),
+        ("alpha OR delta", 7),
         ("+alpha +beta -gamma", 1),
-        ("+alpha -beta", 2),
+        ("+alpha -beta", 3),
+        ("+beta -gamma", 2),
         ("\"alpha beta\"", 2),
-        ("\"beta gamma\" -alpha", 1),
+        ("\"beta gamma\" -alpha", 2),
         ("(alpha OR delta) AND gamma", 2),
         ("alpha AND beta AND gamma", 1),
         ("+delta +epsilon", 1),
@@ -547,92 +738,44 @@ fn strict_boolean_never_surfaces_non_matching_documents() -> TestResult {
             .boolean
             .as_ref()
             .unwrap_or_else(|| panic!("expected strict BooleanExpr for `{query}`"));
+        let matching: BTreeSet<String> = docs
+            .iter()
+            .filter(|(path, text)| model_accepts(expr, &places(path, text)))
+            .map(|(path, _)| path.rsplit('/').next().unwrap().to_string())
+            .collect();
+        assert_eq!(matching.len(), expected_count, "the model, for `{query}`");
         let hits: BTreeSet<String> = ranked_names(&engine, query)?.into_iter().collect();
-        assert_eq!(
-            hits.len(),
-            expected_count,
-            "query `{query}` expected {expected_count} docs, got {hits:?}"
-        );
-        for name in &hits {
-            let content = docs
-                .iter()
-                .find(|(doc_name, _)| doc_name == &name.as_str())
-                .map(|(_, text)| text.as_str())
-                .unwrap();
-            let has_alpha = content.contains("alpha");
-            let has_beta = content.contains("beta");
-            let has_gamma = content.contains("gamma");
-            let has_delta = content.contains("delta");
-            let has_epsilon = content.contains("epsilon");
-            assert!(
-                check_expr(
-                    expr,
-                    content,
-                    has_alpha,
-                    has_beta,
-                    has_gamma,
-                    has_delta,
-                    has_epsilon
-                ),
-                "query `{query}` surfaced non-matching doc `{name}` (`{content}`)"
-            );
-        }
+        assert_eq!(hits, matching, "query `{query}`");
     }
 
     engine.shutdown()?;
     Ok(())
 }
 
-fn check_expr(
-    expr: &seeky_core::BooleanExpr,
-    content: &str,
-    has_alpha: bool,
-    has_beta: bool,
-    has_gamma: bool,
-    has_delta: bool,
-    has_epsilon: bool,
-) -> bool {
+/// Where a file can hold a word or a phrase (SPEC-0010-R75): its text, its
+/// file name with the extension, and each folder by itself.
+fn places(path: &str, text: &str) -> Vec<Vec<String>> {
+    std::iter::once(text)
+        .chain(path.split('/'))
+        .map(|place| {
+            place
+                .split(|character: char| !character.is_alphanumeric())
+                .filter(|token| !token.is_empty())
+                .map(str::to_lowercase)
+                .collect()
+        })
+        .collect()
+}
+
+fn model_accepts(expr: &seeky_core::BooleanExpr, places: &[Vec<String>]) -> bool {
     use seeky_core::BooleanExpr;
     match expr {
-        BooleanExpr::Term { term } => match term.as_str() {
-            "alpha" => has_alpha,
-            "beta" => has_beta,
-            "gamma" => has_gamma,
-            "delta" => has_delta,
-            "epsilon" => has_epsilon,
-            other => content.contains(other),
-        },
-        BooleanExpr::Phrase { terms } => content.contains(&terms.join(" ")),
-        BooleanExpr::And { children } => children.iter().all(|c| {
-            check_expr(
-                c,
-                content,
-                has_alpha,
-                has_beta,
-                has_gamma,
-                has_delta,
-                has_epsilon,
-            )
-        }),
-        BooleanExpr::Or { children } => children.iter().any(|c| {
-            check_expr(
-                c,
-                content,
-                has_alpha,
-                has_beta,
-                has_gamma,
-                has_delta,
-                has_epsilon,
-            )
-        }),
-        BooleanExpr::Not { inner } => !check_expr(
-            inner,
-            content,
-            has_alpha,
-            has_beta,
-            has_gamma,
-            has_delta,
-            has_epsilon,
-        ),
+        BooleanExpr::Term { term } => places.iter().any(|place| place.contains(term)),
+        BooleanExpr::Phrase { terms } => places
+            .iter()
+            .any(|place| place.windows(terms.len()).any(|window| window == terms)),
+        BooleanExpr::And { children } => children.iter().all(|c| model_accepts(c, places)),
+        BooleanExpr::Or { children } => children.iter().any(|c| model_accepts(c, places)),
+        BooleanExpr::Not { inner } => !model_accepts(inner, places),
     }
 }

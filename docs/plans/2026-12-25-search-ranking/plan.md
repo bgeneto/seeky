@@ -20,8 +20,8 @@
   `judgments trim`, `judgments freeze-split`; then `pool_drafter draft --others-checked` and `review`,
   `apply-review`, `judgments add-pool`, `judgments publish`. The questions of the last draft are being checked.
 - **Wave 2** is on its own branch, `plan/2026-12-25-search-ranking-2`, which starts at the branch of Wave 1 (D25). Its
-  records are accepted (D26). Open are S2.11, S2.12 with S2.13, and S2.14; their code exists and is being reviewed.
-  Then come the joined test run and the gates, which wait for the report of S1.9.
+  records are accepted (D26). Open are S2.12 with S2.13, and S2.14; their code exists and is being reviewed. Then come
+  the joined test run and the gates, which wait for the report of S1.9.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -280,7 +280,7 @@ are equal.
   (`2024-03-15`) is text; `after:`, `before:`, and `date:` make it a filter (the screen already
   waits for the first two, and also for a `size:` that does not exist and leaves). `hoje`, `ontem`, `last week`, and the like stay filters, and appear as a
   chip (S5.7)
-- [ ] S2.11 Quotes, `-`, `+`, AND and OR read the name as well as the text
+- [x] S2.11 Quotes, `-`, `+`, AND and OR read the name as well as the text
 - [ ] S2.12 Copies: documents are compared before passages, so the newest copy is shown and
   two documents with one equal page both stay
 - [ ] S2.13 A result says how many copies it has and lists their folders (en, pt)
@@ -1177,3 +1177,7 @@ for new indexing; a tie keeps what exists.
   and answers whether a chain of folder names exists, and which files lie below it. The analyzer asks through
   `FolderNames`, so it still reads no index. What is typed is its own type, `InlineFilter`. Behind a backend that cannot
   take a set of files the paths of the set decide after the cut. Order 8.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.11: the exact set of a search with quotes, `+`, `-`, `AND`, or `OR` takes each
+  word and each phrase from the full text and from the table of names, where a phrase has to stand in one name. A file
+  without text counts by its names. The property test compares the results with a model of texts and names. A search of
+  exclusions only still shows nothing, because no word is left to order by. Order 9.

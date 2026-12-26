@@ -84,6 +84,7 @@ longer say how fast Seeky is. S6.10 of the plan measures S1 to S5 again.
 | 6 | A filter that is typed (`ext:pdf`, `after:2024`) acts before each index cuts its list, as a filter of the screen does. Until now it acted after the cut, and files that match could be missing | [0106](../adr/0106-every-file-can-be-found.md), decision 4 |
 | 7 | A file without text is found by its name and can stand among the first; the scores as computed decide the order, not the rounded ones | [0106](../adr/0106-every-file-can-be-found.md), decision 1 |
 | 8 | `in:` takes the name of a folder, at any depth and below any registered folder, without regard to case and accents. Until now it needed the exact path from the only registered folder | [0106](../adr/0106-every-file-can-be-found.md), decision 7 |
+| 9 | Quotes, `+`, `-`, `AND`, and `OR` also read the name of a file, its extension, and the names of its folders below the registered one. Until now they read the text only | [0106](../adr/0106-every-file-can-be-found.md), decision 8 |
 
 ## How to keep this table
 

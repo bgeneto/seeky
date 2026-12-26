@@ -179,6 +179,10 @@ pub struct SqliteLexicalIndex {
     instance_id: i64,
     analyzer: LexicalAnalyzer,
     high_df: crate::high_df::HighDfCache,
+    /// The table of names, for the exact set (SPEC-0010-R75), and the commit
+    /// that the connection reads.
+    names: names::NameTableCache,
+    commit_seq: u64,
 }
 
 impl SqliteLexicalIndex {
@@ -187,6 +191,8 @@ impl SqliteLexicalIndex {
         instance: &InstanceRef,
         analyzer: LexicalAnalyzer,
         high_df: crate::high_df::HighDfCache,
+        commit_seq: u64,
+        names: names::NameTableCache,
     ) -> Self {
         Self {
             connection,
@@ -194,6 +200,8 @@ impl SqliteLexicalIndex {
             instance_id: instance.instance_id,
             analyzer,
             high_df,
+            names,
+            commit_seq,
         }
     }
 
@@ -328,9 +336,12 @@ impl LexicalIndex for SqliteLexicalIndex {
             return Ok(Some(FileSet::default()));
         }
         let matched = self
-            .connection
-            .with(|connection| {
-                db::boolean_matching_files(connection, self.instance_id, expr, files)
+            .names
+            .table(&self.connection, self.commit_seq)
+            .and_then(|names| {
+                self.connection.with(|connection| {
+                    db::boolean_matching_files(connection, self.instance_id, &names, expr, files)
+                })
             })
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
         Ok(Some(matched))
@@ -645,6 +656,8 @@ impl IndexBackends {
         connection: SharedConnection,
         instance: &InstanceRef,
         high_df: &crate::high_df::HighDfCache,
+        commit_seq: u64,
+        names: &names::NameTableCache,
     ) -> Opened<SqliteLexicalIndex> {
         if instance.external {
             return Opened::Unavailable;
@@ -660,6 +673,8 @@ impl IndexBackends {
             instance,
             analyzer,
             high_df.clone(),
+            commit_seq,
+            names.clone(),
         )))
     }
 
@@ -851,7 +866,13 @@ impl GenerationIndexes {
                 if let Some(counts) = &counts {
                     counts.record_lexical();
                 }
-                backends.lexical(connection.clone(), instance, high_df)
+                backends.lexical(
+                    connection.clone(),
+                    instance,
+                    high_df,
+                    commit_seq,
+                    folded_cache,
+                )
             }
             (crate::Retriever::Unavailable(_), true) => Opened::Unavailable,
             _ => Opened::Absent,

@@ -674,6 +674,36 @@ impl NameTable {
         )
     }
 
+    /// The files that have the words, one behind the other, in a name: in the
+    /// file name, whose extension is a part of it, or in the name of one folder
+    /// below the root (SPEC-0010-R75). One word is a phrase of one.
+    pub(crate) fn files_with(&self, words: &[String]) -> FileSet {
+        if words.is_empty() {
+            return FileSet::default();
+        }
+        let fold = |text: &String| crate::bm25::fold_token(text);
+        let words: Vec<String> = words.iter().map(fold).collect();
+        let exts: Vec<String> = self.exts.iter().map(fold).collect();
+        // Once per interned folder, not per file.
+        let in_folder: Vec<bool> = self
+            .dirs
+            .iter()
+            .map(|dir| components(dir).any(|name| holds(crate::bm25::tokens(name), &words)))
+            .collect();
+        FileSet::new(
+            self.entries
+                .iter()
+                .filter(|entry| {
+                    let ext = exts.get(usize::from(entry.ext_id));
+                    let file_name = crate::bm25::tokens(entry.folded_title(&self.folded_titles))
+                        .chain(crate::bm25::tokens(ext.map_or("", String::as_str)));
+                    in_folder.get(entry.dir_id as usize) == Some(&true) || holds(file_name, &words)
+                })
+                .map(|entry| FileId(entry.file_id))
+                .collect(),
+        )
+    }
+
     /// Whether a file of the index lies below a folder with this chain.
     pub(crate) fn has_folder(&self, chain: &[String]) -> bool {
         let folder = self.folder(chain);
@@ -1638,6 +1668,60 @@ mod tests {
             ("docs/projects", &[]),
         ] {
             assert_eq!(files_in(&table, typed), expected, "{typed}");
+        }
+    }
+
+    /// The files that have the words, one behind the other, in a name.
+    fn files_named(table: &super::NameTable, words: &str) -> Vec<i64> {
+        let words: Vec<String> = words.split_whitespace().map(str::to_owned).collect();
+        table
+            .files_with(&words)
+            .ids()
+            .iter()
+            .map(|file| file.0)
+            .collect()
+    }
+
+    #[test]
+    fn the_table_of_names_answers_for_words_folders_and_copies() {
+        // SPEC-0006-R72, SPEC-0010-R75: a word or a phrase is in the file name,
+        // whose extension is a part of it, or in the name of one folder below
+        // the root. The copies are added with step S2.12.
+        let table = table_below(
+            &["C:/corpus/root words"],
+            &[
+                (1, 0, "Reports/annual report.pdf"),
+                (2, 0, "x/annual/report.txt"),
+                (3, 0, "report_annual.txt"),
+                (4, 0, "Or\u{e7}amento 2024.DOCX"),
+                (5, 0, "a/b c/d.md"),
+                (6, 0, "readme"),
+                (7, 0, "Stra\u{df}e/e.\u{e9}t\u{e9}"),
+            ],
+        );
+        for (words, expected) in [
+            // Whole words only, without regard to case and accents.
+            ("report", &[1, 2, 3][..]),
+            ("reports", &[1]),
+            ("repor", &[]),
+            ("annual", &[1, 2, 3]),
+            ("orcamento", &[4]),
+            ("docx", &[4]),
+            ("readme", &[6]),
+            ("ete", &[7]),
+            // A phrase stands in one name.
+            ("annual report", &[1]),
+            ("report pdf", &[1]),
+            ("report annual", &[3]),
+            ("b c", &[5]),
+            ("a b", &[]),
+            ("c d", &[]),
+            // The path of the root never counts, nor its last component.
+            ("corpus", &[]),
+            ("root", &[]),
+            ("", &[]),
+        ] {
+            assert_eq!(files_named(&table, words), expected, "{words:?}");
         }
     }
 

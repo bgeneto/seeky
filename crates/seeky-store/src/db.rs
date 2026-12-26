@@ -10,6 +10,7 @@
 
 use crate::error::sqlite_to_store_error;
 use crate::index::{MAX_INLINE_FILE_BINDS, push_file_predicate};
+use crate::names::NameTable;
 use crate::root_removal::NOT_REMOVED;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -1279,99 +1280,122 @@ fn best_rows_first(
 }
 
 /// Resolve the exact set of documents satisfying a strict Boolean/phrase
-/// predicate at document scope (ADR-0055, SPEC-0010-R61).
+/// predicate at document scope (ADR-0055, SPEC-0010-R61). A file has a word or
+/// a phrase when its text or a name of it has it (R75).
 pub(crate) fn boolean_matching_files(
     conn: &Connection,
     instance_id: i64,
+    names: &NameTable,
     expr: &seeky_core::BooleanExpr,
     scope: Option<&FileSet>,
 ) -> Result<FileSet> {
-    if scope.is_some_and(FileSet::is_empty) {
-        return Ok(FileSet::default());
-    }
-    let table = lexical_table_name(instance_id);
-    eval_boolean_expr(conn, &table, expr, scope)
+    let mut search = ExactSearch {
+        conn,
+        table: lexical_table_name(instance_id),
+        names,
+        named: std::collections::HashMap::new(),
+    };
+    search.eval(expr, scope)
 }
 
-fn eval_boolean_expr(
-    conn: &Connection,
-    table: &str,
-    expr: &seeky_core::BooleanExpr,
-    scope: Option<&FileSet>,
-) -> Result<FileSet> {
-    use seeky_core::BooleanExpr;
-    if scope.is_some_and(FileSet::is_empty) {
-        return Ok(FileSet::default());
+/// One evaluation of a predicate.
+struct ExactSearch<'a> {
+    conn: &'a Connection,
+    /// The full-text table.
+    table: String,
+    names: &'a NameTable,
+    /// The files that have a word or a phrase in a name, so that one which
+    /// stands twice in the query is looked up once.
+    named: std::collections::HashMap<&'a [String], FileSet>,
+}
+
+impl<'a> ExactSearch<'a> {
+    /// The files with the words in their text or in a name.
+    fn with_words(&mut self, words: &'a [String], scope: Option<&FileSet>) -> Result<FileSet> {
+        if words.iter().all(String::is_empty) {
+            return Ok(FileSet::default());
+        }
+        let joined = words
+            .iter()
+            .map(|word| word.replace('"', "\"\""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let match_expr = format!("\"{joined}\"");
+        let in_text = fts_match_files(self.conn, &self.table, &match_expr, scope)?;
+        let names = self.names;
+        let named = self
+            .named
+            .entry(words)
+            .or_insert_with(|| names.files_with(words));
+        Ok(match scope {
+            Some(scope) => in_text.union(&named.intersect(scope)),
+            None => in_text.union(named),
+        })
     }
-    match expr {
-        BooleanExpr::Term { term } => {
-            if term.is_empty() {
-                return Ok(FileSet::default());
-            }
-            let match_expr = format!("\"{}\"", term.replace('"', "\"\""));
-            fts_match_files(conn, table, &match_expr, scope)
+
+    fn eval(
+        &mut self,
+        expr: &'a seeky_core::BooleanExpr,
+        scope: Option<&FileSet>,
+    ) -> Result<FileSet> {
+        use seeky_core::BooleanExpr;
+        let conn = self.conn;
+        if scope.is_some_and(FileSet::is_empty) {
+            return Ok(FileSet::default());
         }
-        BooleanExpr::Phrase { terms } => {
-            if terms.is_empty() {
-                return Ok(FileSet::default());
-            }
-            let joined = terms
-                .iter()
-                .map(|term| term.replace('"', "\"\""))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let match_expr = format!("\"{joined}\"");
-            fts_match_files(conn, table, &match_expr, scope)
-        }
-        BooleanExpr::And { children } => {
-            if children.is_empty() {
-                return all_indexed_files(conn, scope);
-            }
-            let mut positives = Vec::new();
-            let mut negatives = Vec::new();
-            for child in children {
-                match child {
-                    BooleanExpr::Not { inner } => negatives.push(inner.as_ref()),
-                    other => positives.push(other),
+        match expr {
+            BooleanExpr::Term { term } => self.with_words(std::slice::from_ref(term), scope),
+            BooleanExpr::Phrase { terms } => self.with_words(terms, scope),
+            BooleanExpr::And { children } => {
+                if children.is_empty() {
+                    return all_indexed_files(conn, scope);
                 }
-            }
-            let mut current: Option<FileSet> = None;
-            for child in positives {
-                let child_scope = current.as_ref().or(scope);
-                let matched = eval_boolean_expr(conn, table, child, child_scope)?;
-                if matched.is_empty() {
-                    return Ok(FileSet::default());
+                let mut positives = Vec::new();
+                let mut negatives = Vec::new();
+                for child in children {
+                    match child {
+                        BooleanExpr::Not { inner } => negatives.push(inner.as_ref()),
+                        other => positives.push(other),
+                    }
                 }
-                current = Some(matched);
-            }
-            let mut acc = match current {
-                Some(set) => set,
-                None => all_indexed_files(conn, scope)?,
-            };
-            for inner in negatives {
-                if acc.is_empty() {
-                    break;
+                let mut current: Option<FileSet> = None;
+                for child in positives {
+                    let child_scope = current.as_ref().or(scope);
+                    let matched = self.eval(child, child_scope)?;
+                    if matched.is_empty() {
+                        return Ok(FileSet::default());
+                    }
+                    current = Some(matched);
                 }
-                let excluded = eval_boolean_expr(conn, table, inner, Some(&acc))?;
-                acc = acc.difference(&excluded);
+                let mut acc = match current {
+                    Some(set) => set,
+                    None => all_indexed_files(conn, scope)?,
+                };
+                for inner in negatives {
+                    if acc.is_empty() {
+                        break;
+                    }
+                    let excluded = self.eval(inner, Some(&acc))?;
+                    acc = acc.difference(&excluded);
+                }
+                Ok(acc)
             }
-            Ok(acc)
-        }
-        BooleanExpr::Or { children } => {
-            let mut acc = FileSet::default();
-            for child in children {
-                let matched = eval_boolean_expr(conn, table, child, scope)?;
-                acc = acc.union(&matched);
+            BooleanExpr::Or { children } => {
+                let mut acc = FileSet::default();
+                for child in children {
+                    let matched = self.eval(child, scope)?;
+                    acc = acc.union(&matched);
+                }
+                Ok(acc)
             }
-            Ok(acc)
-        }
-        BooleanExpr::Not { inner } => {
-            let universe = all_indexed_files(conn, scope)?;
-            if universe.is_empty() {
-                return Ok(universe);
+            BooleanExpr::Not { inner } => {
+                let universe = all_indexed_files(conn, scope)?;
+                if universe.is_empty() {
+                    return Ok(universe);
+                }
+                let excluded = self.eval(inner, Some(&universe))?;
+                Ok(universe.difference(&excluded))
             }
-            let excluded = eval_boolean_expr(conn, table, inner, Some(&universe))?;
-            Ok(universe.difference(&excluded))
         }
     }
 }

@@ -317,6 +317,12 @@ fn fold_nfc_chars(characters: impl Iterator<Item = char>, folded: &mut String) {
     }
 }
 
+/// The tokens of a text, as the `unicode61` tokenizer parts them.
+pub(crate) fn tokens(text: &str) -> impl Iterator<Item = &str> + Clone {
+    text.split(|character: char| !character.is_alphanumeric() && !is_combining_mark(character))
+        .filter(|token| !token.is_empty())
+}
+
 /// Count one decomposed term's occurrences in a passage.
 ///
 /// Terms are folded and each alphanumeric run is one token, matching the
@@ -325,12 +331,7 @@ fn fold_nfc_chars(characters: impl Iterator<Item = char>, folded: &mut String) {
 #[must_use]
 pub(crate) fn term_frequency(text: &str, term: &Term) -> u64 {
     let mut frequency = 0_u64;
-    for token in
-        text.split(|character: char| !character.is_alphanumeric() && !is_combining_mark(character))
-    {
-        if token.is_empty() {
-            continue;
-        }
+    for token in tokens(text) {
         let folded = fold_token(token);
         let matches = if term.prefix {
             folded.starts_with(&term.text)
