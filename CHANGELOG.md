@@ -33,6 +33,7 @@ lines, the oldest released versions move to
 - A reindex waits for the files that Seeky tries again. Until now it could end with an error for a file that was in the search a moment later.
 - When very many files arrive in an indexed folder at once (more than about 10,000), Seeky looks through the folder once in place of noting each file by itself. Its memory no longer grows with the number of files that arrive.
 - A file that Seeky cannot read for a moment, because another program holds it or its disk is away, is tried again, also a scanned page that waits for its text recognition. Until now it could stay out of the search until the next start, and a scanned page could stay without text for good. When access to a file is denied, Seeky says so.
+- When a disk or a network folder goes away while Seeky reads its files, the next check of the folder goes on with what is missing: scans that wait for their text recognition, the rest of a long document, and files that an update reads once more. Until now some of them stayed without their text for good.
 - A spreadsheet or an image that another program holds while Seeky reads it is no longer called damaged, and a spreadsheet with the wrong extension (an `.xlsx` named `.xls`) is read. After the update, Seeky reads the spreadsheets and images once more, in the background.
 - For contributors: a change of the embedding model ends without a restart, also when files arrive or leave meanwhile, and a model no longer writes vectors into the index of another one. No released version has a second model.
 

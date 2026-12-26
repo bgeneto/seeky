@@ -6,14 +6,14 @@
 - **Updated:** 2026-12-26
 - **Branch:** plan/2026-12-25-spec-promised-tests (one pull request per wave)
 - **Records:** no new ADR. Amendments: SPEC-0007 (§4.5, §4.6, §5.2, §5.3, §5.6, §5.8, §5.9,
-  R9, R12, R20, R21, R22, R36, R39, R41, R42, R63, R70, R73, R74), SPEC-0008 (§5.9, R3, R4, R36),
+  R9, R12, R20, R21, R22, R27, R36, R39, R41, R42, R63, R70, R73, R74, R75), SPEC-0008 (§5.9, R3, R4, R36),
   SPEC-0009 (§5.6, R13), SPEC-0012 (§6.1), SPEC-0013 (R23), SPEC-0015 (R11, R30, R33, R34).
   Only test names: SPEC-0002 (R19, R22, R61, R62), SPEC-0006 (R53, R59), SPEC-0009 (R36),
   SPEC-0010 (R17), SPEC-0011 (R32)
 
 ## Current state
 
-- **Next:** S2.18
+- **Next:** S2.17
 - **Work in progress:** none
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the other 37 lines of `known-missing.txt` and
@@ -187,9 +187,12 @@ will confirm it. "Release 0.7.9" is the program file that the release workflow b
 | F60 | A job that failed once and waits for its next try is told as ended with an error. A reindex then answers too early, with an error for a file that is in the index half a second later | run: a test of S2.16 | S2.19 |
 | F61 | PDFium reads the pages of a PDF one by one and does not say when it could not read the file. A PDF whose disk goes away in the middle is called damaged, or loses its last pages, and each page of a scan counts as failed for good | run: with the real library and a PDF that is held | S2.16 |
 | F62 | A watched change, a rename, or a reindex drops a file without a word when nothing can be read about it at that moment | read | S2.16 |
-| F63 | When the disk of a folder goes away, the waiting jobs of its files end as "gone". For a scan that waits for its OCR, and for a file that has to be read once more after an update, nothing changes on the disk, so no check takes them up when the disk is back. The scans wait for the next start; the others are never taken up | read | S2.18 |
+| F63 | When the disk of a folder goes away, the waiting jobs of its files end as "gone". For a scan that waits for its OCR, and for a file that has to be read once more after an update, nothing changes on the disk, so no check takes them up when the disk is back. The scans wait for the next start; the others are never taken up. A long text whose disk goes away between two passes keeps only its first part | run: a folder that is renamed away | S2.18 |
 | F64 | Two older tests read a job right after the engine ends. The watcher can have reported the file once more by then, so the job waits again and the test fails. One of them is switched off since 2026-12-09 for this reason | run: on a busy machine | S2.14 |
-| F65 | The pages of a scan that older versions recorded as failed while the file could not be read stay without text, also after S2.16 | read | S2.18 |
+| F65 | The pages of a scan that older versions recorded as failed while the file could not be read stay without text, also after S2.16 | read | not here: [D12](#decisions) |
+| F66 | A scan that changes, and that is too long for one pass, keeps its old text: the first pass compares its pages, and the next one takes every stored page for a new one | run: 3 pages, one in each pass. Only the first was read again | not here: [D12](#decisions) |
+| F67 | A scan that changes while the text recognition is off keeps its old text, also after it is on again | run | not here: [D12](#decisions) |
+| F68 | A scan that loses pages keeps the text of the pages that are gone | run: 3 pages, then 2 | not here: [D12](#decisions) |
 
 ## Approach and rejected alternatives
 
@@ -268,8 +271,8 @@ lists the defects that it found. A step deletes its lines of `known-missing.txt`
 - [x] S2.19 A job that waits for its next try has not ended (F60)
 - [x] S2.16 A file that cannot be read for a moment is tried again, also when it is the turn of the
   OCR, and each end of a job has its own reason: line 12 (F49, F51, F54, F56, F61, F62)
-- [ ] S2.18 What ended without an answer, because a disk was away, is taken up again when the disk
-  is back (F63), once also what older versions gave up (F65)
+- [x] S2.18 What ended without an answer, because a disk was away, is taken up again when the disk
+  is back (F63)
 - [ ] S2.17 A change that Seeky sees while the disk is full is not lost (F55, F57)
 - [ ] S2.8 Trace spans: line 13, in a test program of its own, because the listener is global
 - [ ] S2.14 The older tests that fail on a busy machine no longer depend on its speed (F44, F64),
@@ -289,8 +292,8 @@ today, measured before and after S2.1.
 `a_scope_does_not_wait_for_a_file_that_a_reconcile_removed`,
 `a_watched_change_does_not_empty_a_folder_out_of_reach`,
 `a_listing_that_ends_with_an_error_is_not_complete`,
-`a_rename_that_is_old_news_does_not_fail_the_run`, and for S2.12 and S2.13 the names that
-SPEC-0007 gained in R21, R12, and R41.
+`a_rename_that_is_old_news_does_not_fail_the_run`, and for S2.12, S2.13, and S2.18 the names
+that SPEC-0007 gained in R21, R12, R41, and R75.
 
 ### Wave 3 — Providers and installation (SPEC-0012, SPEC-0013)
 
@@ -328,7 +331,7 @@ No wave changes a budget. S2.1 is the only step that can change a speed.
 
 - `crates/seeky-engine` (`src/indexing`, `src/generations.rs`, `src/engine.rs`, `tests`),
   `crates/seeky-store` (`src/{db,exit,generations,history,jobs,lib,reader,writer}.rs`, `tests`),
-  `crates/seeky-core/src/infer.rs`,
+  `crates/seeky-core/src/{indexing,infer}.rs`,
   `crates/seeky-infer` (tests), the `Cargo.toml` of these crates and of `tools/seeky-bench`
 - `crates/seeky-extract/src/{detect,read,recipe,registry,zip_support}.rs`, its
   `ocr/{image,pdfium,raster}.rs` and `formats/{image,office,pdf,sheets}.rs`, and its tests
@@ -373,6 +376,21 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
 | 3 | What happens to `tools/seeky-release`, which no release uses (F11)? | (a) a plan of its own: connect it or remove it, and correct the status of its requirements; (b) leave it | (a), after this plan. The 18 tests of this plan check the real workflow and do not need the answer | nothing here |
 
 ## Decisions
+
+### D12 — Scans that change get a plan of their own (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- The search for all that S2.18 has to take up found F65 to F68: the search can show the old text
+  of a scan that has changed. They have one cause. The index does not know to which version of
+  the file a stored page belongs, and guesses it from the reason of the job.
+- Options: (1) a better guess in each of the four places; (2) a mark at the stored page, "from an
+  older version", that the commit of a changed file sets and that goes when the page was compared
+- Chosen: (2), in a plan of its own. It needs a new column, a migration, and changes of SPEC-0006
+  and SPEC-0009. None of the promised tests is about it, this plan changes no database, and the
+  search plan is editing SPEC-0006. The plan is offered to the maintainer when this one ends, to
+  be done before the next release.
+- S2.18 covers F65 no more: the same mark is the place for pages that older versions gave up.
+- Revert: nothing to revert
 
 ### D11 — What S2.16 leaves as it is (2026-12-26)
 
@@ -614,3 +632,12 @@ Answered by the maintainer on 2026-12-26: the three recommendations ([D3](#decis
   matters on Linux, one is repeated by the next step of a rename, and one needs a database that
   fails for a single reading. What it leaves: D11. Reading the same code found F63 to F65. 66
   lines left.
+- 2026-12-26 — llm:claude-opus-5-6 — S2.18: a walk asks again for each file whose last job could
+  not reach it (F63), for the same lane and index and with the same trigger, so that the text
+  recognition still knows that the pages of a changed scan may be old. Its tests fail without
+  the correction: a scan, a scan that changed, a long text whose disk goes away between two
+  passes, and a file that an update reads once more, each with the automatic check and with a
+  manual reindex. Of 23 rules broken on purpose, the tests notice all; one of them only after
+  the test got a file with two such jobs. In an index of 200,000 files, the new question to the
+  database takes 10 to 90 ms for each walk of a folder. The search for all that a disk can
+  interrupt found F66 to F68; they and F65 go to a plan of their own (D12). 66 lines left.

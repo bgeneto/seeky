@@ -1857,16 +1857,12 @@ fn new_jobs(
     trigger: JobTrigger,
     band: i32,
 ) -> Result<Vec<NewJob>, IndexerError> {
-    let generation = snapshot
-        .text()
-        .filter(|text| text.space_key.is_some())
-        .map(|text| text.generation);
     Ok(super::reconcile::jobs_for(
         root_id,
         rel_path,
         trigger,
         band,
-        generation,
+        super::reconcile::active_text(snapshot),
         inner.clock.now_ms(),
     ))
 }
@@ -1954,22 +1950,25 @@ fn walk_root(
         &walk.files,
         goes_on,
     )?);
+    let mut unread =
+        super::reconcile::unread_jobs(&inner.store.read()?, &root.id, inner.clock.now_ms())?;
     for files in walk.files.chunks(128) {
         if !goes_on() {
             return Ok(());
         }
-        queue_changed(inner, tracker, root, files)?;
+        queue_changed(inner, tracker, root, files, &mut unread)?;
     }
     Ok(())
 }
 
 /// Queue those of the files in a folder's listing that are not in the index as
-/// they are now.
+/// they are now, and the `unread` jobs of the others (SPEC-0007-R75).
 fn queue_changed(
     inner: &Arc<Inner>,
     tracker: &Arc<ScopeTracker>,
     root: &seeky_core::Root,
     files: &[super::reconcile::ObservedFile],
+    unread: &mut super::reconcile::JobsByPath,
 ) -> Result<(), IndexerError> {
     // The size and time in a folder's listing can be old for a file that is
     // open or has a second name, and the user asked for a full look.
@@ -1991,7 +1990,10 @@ fn queue_changed(
         for (path, rel_path, observed) in observed {
             // The lane finds out why nothing can be read about a file (R36).
             if observed.is_some() && snapshot.document_signature(path)? == observed {
-                tracker.unchanged();
+                match unread.remove(rel_path.as_str()) {
+                    Some(jobs) => pending_jobs.extend(jobs),
+                    None => tracker.unchanged(),
+                }
                 continue;
             }
             let trigger = JobTrigger::BulkScan;
@@ -3692,6 +3694,7 @@ mod tests {
     mod changes;
     mod idle;
     mod scopes;
+    mod walks;
 
     static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 

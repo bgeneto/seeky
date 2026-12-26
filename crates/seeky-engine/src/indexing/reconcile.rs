@@ -21,7 +21,7 @@ use seeky_core::{
     JobErrorKind, JobTrigger, Lane, NewJob, ReconcileFile, ReconcileReport, ReconcileState,
     RelPath, Root, RootId,
 };
-use seeky_store::{Store, StoreError, WriteCommand};
+use seeky_store::{ReadSnapshot, Store, StoreError, WriteCommand};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -830,10 +830,7 @@ impl ReconcileCoordinator {
     }
 
     fn active_generation(&self) -> Option<GenerationId> {
-        let snapshot = self.store.read().ok()?;
-        let text = snapshot.text()?;
-        text.space_key.as_ref()?;
-        Some(text.generation)
+        active_text(&self.store.read().ok()?)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -856,10 +853,13 @@ impl ReconcileCoordinator {
         }
         let mut created: Vec<&ObservedFile> = Vec::new();
         let mut modified: Vec<&ObservedFile> = Vec::new();
+        let mut unread = unread_jobs(&self.store.read()?, &root.id, now)?;
+        let mut again: Vec<NewJob> = Vec::new();
         for file in &walk.files {
             match stored_by_path.get(file.path.as_str()) {
                 Some(committed) if signature_matches(committed, file) => {
                     report.unchanged += 1;
+                    again.extend(unread.remove(&file.rel_path).unwrap_or_default());
                 }
                 Some(_) => modified.push(file),
                 None => created.push(file),
@@ -900,6 +900,7 @@ impl ReconcileCoordinator {
                 now,
             ));
         }
+        jobs.extend(again);
 
         for batch in jobs.chunks(self.config.batch_size.max(1)) {
             if cancel.load(Ordering::SeqCst) {
@@ -1073,6 +1074,49 @@ pub(super) fn jobs_for(
         });
     }
     jobs
+}
+
+/// The text generation that answers queries, once it has a vector space.
+pub(super) fn active_text(snapshot: &ReadSnapshot) -> Option<GenerationId> {
+    let text = snapshot.text()?;
+    text.space_key.as_ref()?;
+    Some(text.generation)
+}
+
+/// Jobs by the path of their file.
+pub(super) type JobsByPath = HashMap<String, Vec<NewJob>>;
+
+/// What a walk asks again of the files that it finds as they were. The last job
+/// could not reach the file, its disk, or the database, and nothing about the
+/// file changes when that is over (SPEC-0007-R75).
+pub(super) fn unread_jobs(
+    snapshot: &ReadSnapshot,
+    root_id: &str,
+    now_ms: i64,
+) -> Result<JobsByPath, StoreError> {
+    let active = active_text(snapshot);
+    let mut by_path = JobsByPath::new();
+    for job in snapshot.unread_jobs(root_id)? {
+        let (path, trigger) = (&job.rel_path, job.trigger);
+        // The trigger stays: it says whether the pages of a scan may be old
+        // (SPEC-0009-R33).
+        let band = seeky_core::band_for_change(trigger, now_ms, None, None);
+        let jobs = by_path.entry(path.0.clone()).or_default();
+        if job.lane == Lane::Fast {
+            jobs.extend(jobs_for(root_id, path, trigger, band, active, now_ms));
+        } else {
+            jobs.push(NewJob {
+                root_id: root_id.to_string(),
+                rel_path: path.clone(),
+                lane: job.lane,
+                trigger,
+                priority: band,
+                generation: job.generation,
+                enqueued_at_ms: now_ms,
+            });
+        }
+    }
+    Ok(by_path)
 }
 
 /// One semantic-lane job for a path, with no fast job (SPEC-0009-R14).

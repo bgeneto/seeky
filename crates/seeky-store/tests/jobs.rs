@@ -747,6 +747,77 @@ fn model_unavailable_failures_are_listed_and_rearmable() -> TestResult {
     Ok(())
 }
 
+// SPEC-0007-R75: the jobs of one folder that ended because the file, its disk, or the
+// database was out of reach. Not those that found something out about the file, those
+// that a model can do again, those that wait, and those of another folder.
+#[test]
+fn jobs_that_left_their_file_unread_are_listed_per_folder() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let mut roots = Vec::new();
+    for name in ["one", "two"] {
+        let folder = test_dir.join(name);
+        std::fs::create_dir_all(&folder)?;
+        roots.push(add_root(&store, &folder)?);
+    }
+    let lanes = [
+        (Lane::Fast, GenerationId(0)),
+        (Lane::Semantic, GenerationId(2)),
+    ];
+    let trigger = JobTrigger::Watcher;
+    let queue = |root: &str, name: &str, (lane, generation): (Lane, GenerationId)| {
+        let job = job(root, name, lane, trigger, BAND_WATCHER, generation.0, 1);
+        enqueue(&store, vec![job])
+    };
+    for root in &roots {
+        for (reason, (lane, generation)) in JobErrorKind::ALL
+            .into_iter()
+            .flat_map(|reason| lanes.map(|lane| (reason, lane)))
+        {
+            queue(root, reason.as_str(), (lane, generation))?;
+            let outcome = if reason.is_transient() {
+                JobOutcome::Failed {
+                    reason,
+                    attempts: 5,
+                }
+            } else {
+                JobOutcome::Skipped { reason }
+            };
+            finish(&store, root, reason.as_str(), lane, generation, outcome)?;
+        }
+        // This one waits for its next try.
+        queue(root, "waits", lanes[0])?;
+        let row = store
+            .read()?
+            .job_row(root, "waits", lanes[0].0, lanes[0].1)?;
+        store
+            .writer()
+            .submit(WriteCommand::DeferJob {
+                id: row.ok_or("a job row")?.id,
+                attempts: 2,
+                not_before_ms: 4_000_000_000_000_000,
+                reason: JobErrorKind::Io,
+            })?
+            .wait()?;
+    }
+
+    for root in &roots {
+        let mut unread = Vec::new();
+        for job in store.read()?.unread_jobs(root)? {
+            assert_eq!((&job.root_id, job.trigger), (root, trigger));
+            unread.push((job.rel_path.0, job.lane.as_str(), job.generation.0));
+        }
+        unread.sort();
+        let expected: Vec<_> = ["busy", "io", "permission_denied", "store", "vanished"]
+            .into_iter()
+            .flat_map(|reason| [(reason, "fast", 0), (reason, "semantic", 2)])
+            .map(|(reason, lane, generation)| (reason.to_string(), lane, generation))
+            .collect();
+        assert_eq!(unread, expected);
+    }
+    Ok(())
+}
+
 #[test]
 fn deferred_job_is_not_ready_until_its_instant() -> TestResult {
     // SPEC-0007-R10: a transient failure parks the job with its attempts.

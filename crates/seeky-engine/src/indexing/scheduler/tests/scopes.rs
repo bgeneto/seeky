@@ -42,7 +42,7 @@ fn set_mode(harness: &Harness, mode: GovernorMode) {
 }
 
 /// What a handle answers. One that never does fails the test.
-fn answer(handle: JobHandle) -> IndexSummary {
+pub(super) fn answer(handle: JobHandle) -> IndexSummary {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || sender.send(handle.wait()));
     receiver

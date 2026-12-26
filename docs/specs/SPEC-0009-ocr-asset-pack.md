@@ -489,7 +489,7 @@ be a GPU-pack candidate with an explicit language limit (R15, §7 Q3).
 | Pack absent / disabled | `ImageOnly` | `ImageOnly` | No (permanent skip) |
 | Provisioning, missing OS language pack, OS API absent, unsupported platform | `ImageOnly` | `Unavailable { reason }` | No, until the state changes |
 | Language not supported by the engine | `UnsupportedLanguage` | `PartialOcred` with a skip count | No, until the engine or document changes |
-| The file cannot be read: another program holds it, or its disk or network folder went away | none | none; the pages read before stay, as a counted partial | Yes, by SPEC-0007-R10; the next try goes on after these pages |
+| The file cannot be read: another program holds it, or its disk or network folder went away | none | none; the pages read before stay, as a counted partial | Yes, by SPEC-0007-R10 and, when the disk is back, by R75 there; the next try goes on after these pages |
 | The system does not let Seeky open the file | none | none | No, until the file changes |
 | Render or decode failure, some pages succeeded | `Failed { Render/Decode }` | `PartialOcred` | No (permanent page, §7 Q8) |
 | Render or decode failure, every candidate page failed | `Failed { Render/Decode }` | `Failed` | No (permanent page, §7 Q8) |

@@ -1319,6 +1319,16 @@ impl ReadSnapshot {
         })
     }
 
+    /// The ended jobs of one root that found out nothing about their file
+    /// (SPEC-0007-R75).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn unread_jobs(&self, root_id: &str) -> Result<Vec<seeky_core::IndexJob>> {
+        self.with(|connection| crate::jobs::unread(connection, root_id))
+    }
+
     /// The generations in `building` state, by id: the background rebuilds
     /// the semantic lane fills behind the active backlog (SPEC-0007-R21).
     ///

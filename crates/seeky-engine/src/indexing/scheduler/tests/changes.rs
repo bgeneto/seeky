@@ -17,18 +17,26 @@ fn report(harness: &Harness, name: &str, kind: ChangeKind) {
     assert!(applied, "the change is applied");
 }
 
-/// Put a file into the index, whatever the index would take in.
-fn commit(harness: &Harness, name: &str) -> TestResult {
+/// Put a file into the index, whatever the index would take in. The index knows it
+/// as it is on the disk, if it is there.
+pub(super) fn commit(harness: &Harness, name: &str) -> TestResult {
     let path = harness._dir.join("corpus").join(name);
     let ext = path.extension().expect("an extension");
+    let not_there = FileSignature {
+        size: 4,
+        modified_ns: 1,
+    };
+    let signature = std::fs::metadata(&path)
+        .as_ref()
+        .map_or(not_there, FileSignature::from_metadata);
     let file = FileRecord {
         root_id: harness.root.clone(),
         title: name.into(),
         ext: ext.to_string_lossy().into_owned(),
         path,
-        size: 4,
-        modified: 1,
-        modified_ns: 1,
+        size: signature.size,
+        modified: signature.modified_ns / 1_000_000_000,
+        modified_ns: signature.modified_ns,
         file_key: None,
         language: None,
         doc_context: None,
@@ -172,7 +180,13 @@ fn a_change_of_a_file_that_cannot_be_looked_at_waits_for_the_lane() -> TestResul
         file_key: None,
     };
     let (tracker, _summary) = ScopeTracker::new(ReindexScope::All);
-    queue_changed(&harness.scheduler.inner, &tracker, &root, &[file])?;
+    queue_changed(
+        &harness.scheduler.inner,
+        &tracker,
+        &root,
+        &[file],
+        &mut crate::indexing::reconcile::JobsByPath::new(),
+    )?;
 
     let snapshot = harness.store.read()?;
     assert_eq!(snapshot.file_id_by_rel_path(&root.id, "old.txt")?, None);

@@ -243,6 +243,34 @@ fn unused_generations(conn: &Connection) -> Result<Vec<i64>> {
         .map_err(sqlite_to_store_error)
 }
 
+/// The ended jobs of one root that found out nothing about their file: the file,
+/// its disk, or the database was out of reach (SPEC-0007-R75).
+pub(crate) fn unread(conn: &Connection, root_id: &str) -> Result<Vec<IndexJob>> {
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let sql = SQL.get_or_init(|| {
+        let reasons: Vec<String> = JobErrorKind::ALL
+            .iter()
+            .filter(|reason| reason.leaves_file_unread())
+            .map(|reason| format!("'{}'", reason.as_str()))
+            .collect();
+        // Most rows of a root are `done`; this index leaves them out.
+        format!(
+            "SELECT {JOB_COLUMNS}
+             FROM jobs j INDEXED BY idx_jobs_ready
+             WHERE j.lane IN ('fast', 'semantic', 'visual') AND j.state IN ('skipped', 'failed')
+               AND j.root_id = ?1 AND j.last_error_kind IN ({})",
+            reasons.join(", ")
+        )
+    });
+    conn.prepare_cached(sql)
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![root_id], job_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(sqlite_to_store_error)
+}
+
 /// Delete every job row of one root (SPEC-0007 §4.6 `PruneJobs`).
 ///
 /// The path-scoped mechanism is [`finish`] with `Skipped { Vanished }`; this one

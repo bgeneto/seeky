@@ -14,16 +14,17 @@ use seeky_core::{
     ActiveModelDescriptor, CancelToken, GenerationId, GovernorHint, GovernorMode, ImageInput,
     IndexerEvent, InferError, JobErrorKind, JobOutcome, JobState, JobTrigger, Lane, Modality,
     ModelRole, NewJob, OcrCapabilityIdentity, OcrEngine, OcrFileOutcome, OcrLine, OcrPageText,
-    Precision, ProviderKind, RelPath, TaggedVector, TextEmbedder, band_for_change,
+    Precision, ProviderKind, ReindexScope, RelPath, TaggedVector, TextEmbedder, band_for_change,
 };
 use seeky_engine::Engine;
 use seeky_engine::indexing::{
-    FakeClock, OcrLane, OcrMemorySignal, OcrPassHooks, OcrRasterizers, OcrRunConfig, now_ms,
+    FakeClock, OcrLane, OcrMemorySignal, OcrPassHooks, OcrRasterizers, OcrRunConfig,
+    ReconcileScope, now_ms,
 };
 use seeky_extract::{PageImage, PageRasterizer, RasterError, RasterRequest};
 use seeky_store::{Store, StoreConfig, VolumeDiskSpace, WriteCommand};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1137,6 +1138,125 @@ fn modified_scanned_pdf_reuses_unchanged_ocr_pages() -> TestResult {
         vec![1, 2, 99],
         "SPEC-0009-R20: modified scanned doc must reuse unchanged page 1 and only re-OCR changed page 2"
     );
+    Ok(())
+}
+
+/// Scans of two pages on a disk that can go away. A page shows its version and number.
+struct ScansOnADisk {
+    folder: PathBuf,
+    away: PathBuf,
+    version: AtomicU8,
+    leaves: AtomicBool,
+}
+
+struct OneVersion(u8);
+
+impl PageRasterizer for OneVersion {
+    fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
+        let shows = self.0 * 10 + u8::try_from(page).unwrap();
+        let (dpi, version) = (request.dpi, request.preprocessing_version);
+        PageImage::new(page, 1, 1, vec![shows, 17, 42], dpi, version)
+    }
+
+    fn page_count(&self) -> Result<u32, RasterError> {
+        Ok(2)
+    }
+}
+
+impl OcrRasterizers for ScansOnADisk {
+    fn rasterizer(&self, _path: &Path) -> Result<(Arc<dyn PageRasterizer>, u32), RasterError> {
+        if self.leaves.swap(false, Ordering::SeqCst) {
+            std::fs::rename(&self.folder, &self.away).unwrap();
+            return Err(RasterError::Unreadable(std::io::ErrorKind::NotFound));
+        }
+        let version = self.version.load(Ordering::SeqCst);
+        Ok((Arc::new(OneVersion(version)), 2))
+    }
+}
+
+// SPEC-0007-R75: a scan whose disk goes away before its turn is read when the disk is
+// back, by a reconcile and by a manual reindex. One that changed gets the text of its
+// new pages and not the one that it had (SPEC-0009-R20).
+#[test]
+fn a_scan_is_read_when_its_disk_is_back() -> TestResult {
+    for by_hand in [false, true] {
+        let test_dir = TestDir::new("ocr-disk-away")?;
+        let folder = test_dir.join("corpus");
+        std::fs::create_dir_all(&folder)?;
+        let disk = Arc::new(ScansOnADisk {
+            folder: folder.clone(),
+            away: test_dir.join("away"),
+            version: AtomicU8::new(0),
+            leaves: AtomicBool::new(false),
+        });
+        let ocr_engine = Arc::new(CountingOcrEngine::new("transcribed scan text"));
+        let lane = Arc::new(OcrLane::production(
+            OcrRunConfig::default(),
+            Arc::clone(&disk) as Arc<dyn OcrRasterizers>,
+            Arc::new(FakeClock::new(now_ms())),
+            Arc::new(NoPressure(AtomicBool::new(false))),
+            Arc::new(|| GovernorMode::Default),
+            OcrPassHooks::default(),
+        ));
+        lane.install(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>);
+        let engine = Engine::open_with_ocr_for_test(
+            config(&test_dir),
+            Arc::new(common::NoopEvents),
+            Arc::new(CountingEmbedder::new()),
+            lane,
+        )?;
+        let root = engine.add_root(&folder)?;
+        engine.set_root_watching(&root.id, false)?;
+        let control = engine.index_control();
+        let reindex = || control.reindex(ReindexScope::All).unwrap().wait();
+        let walk = || {
+            if by_hand {
+                let summary = reindex();
+                assert_eq!(summary.errors, 0, "{summary:?}");
+            } else {
+                let report = control.reconcile(ReconcileScope::All);
+                assert!(report.failed.is_none(), "{report:?}");
+                wait_for_idle(&engine);
+            }
+        };
+
+        let mut read = Vec::new();
+        for version in [1, 2] {
+            let image = "v".repeat(usize::from(version));
+            std::fs::write(
+                folder.join("scanned.html"),
+                format!("<html><body><img src=\"{image}.png\" alt=\"\"></body></html>"),
+            )?;
+            disk.version.store(version, Ordering::SeqCst);
+            disk.leaves.store(true, Ordering::SeqCst);
+            reindex();
+            assert_eq!(ocr_engine.calls(), read, "the disk is away");
+
+            std::fs::rename(&disk.away, &folder)?;
+            walk();
+            read.extend([1, 2].map(|page| u32::from(version) * 10 + page));
+            assert_eq!(ocr_engine.calls(), read, "the disk is back");
+        }
+        walk();
+        assert_eq!(ocr_engine.calls(), read, "what is known is not asked again");
+        engine.shutdown()?;
+
+        let store = open_store(&test_dir);
+        let snapshot = store.read()?;
+        let file = snapshot.file_id_by_rel_path(&root.id, "scanned.html")?;
+        let texts: Vec<String> = snapshot
+            .passages_for_file(file.ok_or("the scan")?)?
+            .into_iter()
+            .map(|passage| passage.text)
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "transcribed scan text page 21",
+                "transcribed scan text page 22"
+            ]
+        );
+    }
     Ok(())
 }
 
