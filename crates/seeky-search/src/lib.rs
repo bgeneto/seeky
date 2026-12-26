@@ -73,6 +73,21 @@ pub enum RankingError {
     Snippet(#[from] seeky_core::SnippetError),
 }
 
+impl RankingError {
+    /// A read that the store stopped because its search was cancelled is a
+    /// cancellation, not a failed index or store (SPEC-0006-R78).
+    pub(crate) fn of_a_stopped_read(self) -> Self {
+        use seeky_core::{IndexError, StoreError};
+        match self {
+            Self::Index(IndexError::Cancelled)
+            | Self::Store(StoreError::Cancelled | StoreError::Index(IndexError::Cancelled)) => {
+                Self::Cancelled
+            }
+            other => other,
+        }
+    }
+}
+
 impl From<RankingError> for Error {
     fn from(error: RankingError) -> Self {
         match error {

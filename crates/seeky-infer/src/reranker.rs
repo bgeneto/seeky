@@ -216,6 +216,11 @@ impl CrossEncoderReranker for OrtCrossEncoderReranker {
                 }
             }
             let mut session = self.session.lock().map_err(|_| poisoned(self.provider()))?;
+            // Another search can have held the session for a long time
+            // (SPEC-0002-R83).
+            if cancel.is_cancelled() {
+                return Err(InferError::Cancelled);
+            }
             let outputs = session.run(&inputs, &self.io.outputs)?;
             let logits = outputs
                 .iter()
@@ -423,6 +428,64 @@ mod tests {
             ),
             Err(InferError::Cancelled)
         ));
+    }
+
+    /// Cancels its token while the batch is padded, which is after the last
+    /// look before the wait for the session.
+    struct CancelsWhilePadding {
+        inner: FakeTokenizer,
+        cancel: CancelToken,
+    }
+
+    impl TokenizerBackend for CancelsWhilePadding {
+        fn encode_single(&self, text: &str) -> Result<crate::tokens::Encoded> {
+            self.inner.encode_single(text)
+        }
+
+        fn encode_pair(&self, query: &str, passage: &str) -> Result<crate::tokens::Encoded> {
+            self.inner.encode_pair(query, passage)
+        }
+
+        fn decode(&self, ids: &[u32]) -> Result<String> {
+            self.inner.decode(ids)
+        }
+
+        fn pad_id(&self) -> u32 {
+            self.cancel.cancel();
+            self.inner.pad_id()
+        }
+
+        fn padding_side(&self) -> seeky_core::PaddingSide {
+            self.inner.padding_side()
+        }
+
+        fn max_tokens(&self) -> u32 {
+            self.inner.max_tokens()
+        }
+    }
+
+    // SPEC-0002-R83
+    #[test]
+    fn a_reranker_that_was_cancelled_while_it_waited_makes_no_call() {
+        let cancel = CancelToken::new();
+        let tokenizer = Arc::new(CancelsWhilePadding {
+            inner: FakeTokenizer::new(64),
+            cancel: cancel.clone(),
+        });
+        let fake = FakeRunner::logits(ProviderKind::Cpu, Workload::Query);
+        let calls = Arc::clone(&fake.calls);
+        let reranker =
+            OrtCrossEncoderReranker::new(descriptor(), io(), None, tokenizer, Box::new(fake));
+        let options = RerankOptions {
+            max_pairs: 1,
+            max_pair_tokens: 64,
+            micro_batch_size: 1,
+        };
+
+        let scored = reranker.score_pairs("query", &["a"], options, &cancel);
+
+        assert!(matches!(scored, Err(InferError::Cancelled)), "{scored:?}");
+        assert!(calls.lock().expect("calls").is_empty());
     }
 
     // SPEC-0005-R13

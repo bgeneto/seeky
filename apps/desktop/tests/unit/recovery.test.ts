@@ -232,6 +232,8 @@ describe("error recovery (SPEC-0014 R59, §5.12)", () => {
         kind: "metadataUnavailable",
         field: "extension",
       });
+      // Another text: Enter does not start the running search again (R148).
+      controller.setDraft("needles");
       await act(async () => {
         await controller.submit();
       });

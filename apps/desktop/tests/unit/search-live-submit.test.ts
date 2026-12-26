@@ -362,6 +362,8 @@ describe("adaptive live-search scheduler (SPEC-0014-R23 v0.20)", () => {
 
     // Enter, the history, a change of filters, and a repetition say nothing.
     const before = sent().length;
+    // Another text: Enter does not start the running search again (R148).
+    controller.setDraft("alugueis");
     await controller.submit();
     await controller.activateHistory({
       id: "1",

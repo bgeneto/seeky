@@ -765,7 +765,9 @@ fn a_running_embedding_holds_no_read() -> TestResult {
     engine.index_path(&root)?;
     let session = engine.start_search(&request("needle", None), &interactive())?;
     assert!(blocked.recv_timeout(DEADLINE).is_ok(), "the model is asked");
-    assert_eq!(session.waiting_updates_for_test(), 1);
+    // The model is asked beside the first searches (R82). After the quick list
+    // the worker only waits for the vector.
+    wait_until(|| session.waiting_updates_for_test() == 1);
     wait_until(|| engine.open_snapshots_for_test() == 0);
     let SearchPoll::Update(first) = session.next_timeout(DEADLINE) else {
         panic!("the first list");
@@ -2584,6 +2586,108 @@ fn shutdown_timeout_is_a_typed_failure() -> TestResult {
     Ok(())
 }
 
+/// An engine with `model` over one file that has the needle.
+fn needle_engine(test_dir: &TestDir, model: BlockingEmbedder) -> Result<Engine, Box<dyn Error>> {
+    let root = test_dir.join("corpus");
+    std::fs::create_dir_all(&root)?;
+    write(&root, "a.txt", NEEDLE)?;
+    let engine = Engine::open_with_embedder_for_test(
+        EngineConfig {
+            data_dir: test_dir.join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+        Arc::new(model),
+    )?;
+    engine.index_path(&root)?;
+    Ok(engine)
+}
+
+fn final_of(session: &SearchSession) -> SearchUpdate {
+    let (mut updates, outcome) = drain(session);
+    assert!(
+        matches!(*outcome, SessionOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    updates.pop().expect("a final list")
+}
+
+/// SPEC-0002-R82: the quick list does not wait for the model.
+#[test]
+fn the_quick_list_does_not_wait_for_the_model() -> TestResult {
+    let test_dir = TestDir::new("quick-without-model")?;
+    let (model, blocked, release) = BlockingEmbedder::new();
+    let engine = needle_engine(&test_dir, model)?;
+    let session = engine.start_search(&request("needle", None), &interactive())?;
+    assert!(blocked.recv_timeout(DEADLINE).is_ok(), "the model is asked");
+
+    // The model is inside its call until it is released below.
+    let SearchPoll::Update(quick) = session.next_timeout(DEADLINE) else {
+        panic!("the quick list");
+    };
+    assert_eq!(quick.stage, Emission::Instant);
+    assert!(!quick.response.hits.is_empty());
+    assert!(!quick.response.semantic_used);
+
+    release.send(())?;
+    assert!(final_of(&session).response.semantic_used);
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R83: replaced searches do not count for the limit of eight, also
+/// while they wait for the model.
+#[test]
+fn replaced_searches_do_not_make_the_engine_busy() -> TestResult {
+    let test_dir = TestDir::new("replaced-not-busy")?;
+    let (model, blocked, release) = BlockingEmbedder::new();
+    let calls = Arc::clone(&model.calls);
+    let engine = needle_engine(&test_dir, model)?;
+    let mut newest = engine.start_search(&request("needle 0", None), &superseding())?;
+    assert!(blocked.recv_timeout(DEADLINE).is_ok(), "the model is asked");
+
+    for replaced in 1..=12 {
+        newest = engine.start_search(
+            &request(&format!("needle {replaced}"), None),
+            &superseding(),
+        )?;
+        wait_until(|| engine.session_workers_waiting_for_model_for_test() == replaced);
+    }
+    assert_eq!(engine.session_live_workers_for_test(), 13);
+
+    drop(release);
+    assert!(final_of(&newest).response.semantic_used);
+    wait_until(|| engine.session_live_workers_for_test() == 0);
+    // The first and the last. The others were replaced before their turn.
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R83: a search that waits for the model and is replaced makes no
+/// call when its turn comes.
+#[test]
+fn a_superseded_search_starts_no_model_call() -> TestResult {
+    let test_dir = TestDir::new("superseded-no-call")?;
+    let (model, blocked, release) = BlockingEmbedder::new();
+    let calls = Arc::clone(&model.calls);
+    let engine = needle_engine(&test_dir, model)?;
+    let _first = engine.start_search(&request("needle one", None), &superseding())?;
+    assert!(blocked.recv_timeout(DEADLINE).is_ok(), "the model is asked");
+    let _second = engine.start_search(&request("needle two", None), &superseding())?;
+    wait_until(|| engine.session_workers_waiting_for_model_for_test() == 1);
+    let third = engine.start_search(&request("needle three", None), &superseding())?;
+    wait_until(|| engine.session_workers_waiting_for_model_for_test() == 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    drop(release);
+    assert!(final_of(&third).response.semantic_used);
+    wait_until(|| engine.session_live_workers_for_test() == 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "not the second search");
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// SPEC-0002-R49
 #[test]
 fn index_control_surface_is_published_verbatim() -> TestResult {
@@ -3101,6 +3205,8 @@ struct BlockingEmbedder {
     descriptor: ActiveModelDescriptor,
     blocked: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>,
     release: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+    /// How often the model was asked for a query.
+    calls: Arc<AtomicUsize>,
 }
 
 impl BlockingEmbedder {
@@ -3116,6 +3222,7 @@ impl BlockingEmbedder {
                 descriptor: fake_descriptor(ModelRole::Embedding, "blocking-embedder"),
                 blocked: Arc::new(Mutex::new(Some(blocked_tx))),
                 release: Arc::new(Mutex::new(release_rx)),
+                calls: Arc::default(),
             },
             blocked_rx,
             release_tx,
@@ -3131,6 +3238,7 @@ impl TextEmbedder for BlockingEmbedder {
         8
     }
     fn embed_query(&self, _text: &str) -> Result<TaggedVector, InferError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(notify) = self.blocked.lock().unwrap().take() {
             let _ = notify.send(());
         }

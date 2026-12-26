@@ -13,7 +13,7 @@ use seeky_core::{
     LexicalQuery, Metric, Modality, ModelRole, NameAnswer, NameHit, OutputActivation, PassageId,
     Precision, ProviderKind, QueryVector, RankingConfig, RankingEvent, RankingStage, RerankConfig,
     RerankOptions, RerankOutcome, ResolvedFilter, Scored, SkipReason, StageEvent, StageSwitch,
-    StoreError, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    StoreError, UnitFilter, UnitPlace, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, IndexState, QueryEnvironment, RankingError, RankingOutcome, RerankCache,
@@ -22,6 +22,7 @@ use seeky_search::{
 };
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// Embedding dimension of the synthetic test vectors.
 const TEST_DIM: usize = 384;
@@ -3241,15 +3242,9 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
 
     struct RecordingObserver {
         payloads: Vec<EmissionPayload>,
-        cancel_on_instant: Option<CancelToken>,
     }
     impl EmissionObserver for RecordingObserver {
         fn emit(&mut self, payload: EmissionPayload) -> bool {
-            if payload.emission == Emission::Instant
-                && let Some(token) = &self.cancel_on_instant
-            {
-                token.cancel();
-            }
             self.payloads.push(payload);
             true
         }
@@ -3286,7 +3281,6 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
     };
     let mut observer = RecordingObserver {
         payloads: Vec::new(),
-        cancel_on_instant: None,
     };
     let mut options = ProgressiveOptions {
         observer: &mut observer,
@@ -3330,14 +3324,21 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
         refined.stages
     );
 
-    // 2. Cancellation triggered during Instant must prevent dense embedding from running.
+    // 2. Cancellation during the quick list, while the model is still busy:
+    // its vector is used for nothing, so the vectors are not scanned (R83).
     let cancel = CancelToken::new();
-    let mut dense_cancelled = CountingDense {
-        calls: AtomicUsize::new(0),
+    let scans = store.dense_calls.load(Ordering::SeqCst);
+    let (release, released) = channel();
+    let mut dense_cancelled = SignallingDense {
+        release: Some(released),
+        ..SignallingDense::default()
     };
-    let mut cancel_observer = RecordingObserver {
-        payloads: Vec::new(),
-        cancel_on_instant: Some(cancel.clone()),
+    let mut cancel_observer = AtInstant {
+        at_instant: || {
+            cancel.cancel();
+            release.send(()).expect("the model waits");
+        },
+        emissions: Vec::new(),
     };
     let mut cancel_options = ProgressiveOptions {
         observer: &mut cancel_observer,
@@ -3357,10 +3358,11 @@ fn progressive_refined_records_snippets_stage_enabled_and_skips_dense_on_cancel(
     )
     .expect_err("cancelled after instant");
     assert!(matches!(err, RankingError::Cancelled));
+    assert_eq!(cancel_observer.emissions.len(), 1, "only the quick list");
     assert_eq!(
-        dense_cancelled.calls.load(Ordering::SeqCst),
-        0,
-        "dense_query must not run after cancellation"
+        store.dense_calls.load(Ordering::SeqCst),
+        scans,
+        "no scan after cancellation"
     );
 }
 
@@ -3877,6 +3879,691 @@ fn typing_reaches_the_analysis_of_every_pass() {
                 .collect();
             assert_eq!(marks.first(), Some(&("chunk", false)), "{marks:?}");
             assert!(marks.contains(&("text", typing)), "{marks:?}");
+        }
+    }
+}
+
+// ---- The search by meaning beside the first searches (SPEC-0002-R82) and
+// reads that were stopped (SPEC-0006-R78) ----
+
+/// A bound for a signal that has to come; no test sleeps to synchronize.
+const SIGNAL: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// A model that counts its calls, says when it is asked, and can hold its
+/// answer until it is released.
+#[derive(Default)]
+struct SignallingDense {
+    asked: Option<Sender<()>>,
+    release: Option<Receiver<()>>,
+    calls: AtomicUsize,
+}
+
+impl seeky_search::DenseQuerySource for SignallingDense {
+    fn dense_query(&mut self) -> Option<seeky_search::DenseQuery> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(asked) = &self.asked {
+            asked.send(()).expect("the test waits");
+        }
+        if let Some(release) = &self.release {
+            release.recv_timeout(SIGNAL).expect("released");
+        }
+        Some(seeky_search::DenseQuery {
+            vector: dense_vec(3),
+            timing: None,
+            usual_difference: None,
+        })
+    }
+}
+
+/// The vectors of the fake store, saying when they were scanned.
+struct SignallingVector<'a> {
+    inner: FakeVector<'a>,
+    scanned: Sender<()>,
+}
+
+impl VectorIndex for SignallingVector<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn space(&self) -> &VectorSpace {
+        self.inner.space()
+    }
+
+    fn search(
+        &self,
+        query: &QueryVector<'_>,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<Scored<UnitRef>>, IndexError> {
+        let hits = self.inner.search(query, filter, limit);
+        self.scanned.send(()).expect("the test waits");
+        hits
+    }
+}
+
+/// Collects the lists and runs `at_instant` while the quick list is handed over.
+struct AtInstant<F: FnMut()> {
+    at_instant: F,
+    emissions: Vec<seeky_search::EmissionPayload>,
+}
+
+impl<F: FnMut()> seeky_search::EmissionObserver for AtInstant<F> {
+    fn emit(&mut self, payload: seeky_search::EmissionPayload) -> bool {
+        if payload.emission == Emission::Instant {
+            (self.at_instant)();
+        }
+        self.emissions.push(payload);
+        true
+    }
+}
+
+/// One progressive pass over the fake store with the given vectors.
+fn beside_pass(
+    store: &FakeStore,
+    config: &RankingConfig,
+    vector: IndexState<'_, dyn VectorIndex + '_>,
+    dense: &mut dyn seeky_search::DenseQuerySource,
+    observer: &mut dyn seeky_search::EmissionObserver,
+    stop_after: Option<Emission>,
+    allowed: Option<&FileSet>,
+) -> RankingOutcome {
+    let lexical = FakeLexical { store };
+    let filename = FakeFilename { store };
+    let filter = ResolvedFilter {
+        extensions: vec!["txt".to_string()],
+        ..ResolvedFilter::default()
+    };
+    let params = SearchParameters {
+        query: "chunk text",
+        typing: false,
+        query_vector: None,
+        usual_difference: None,
+        limit: 5,
+        filter: allowed.map(|_| &filter),
+        filter_support: FilterSupport::FULL,
+        allowed_files: allowed,
+        first_stage: FirstStage {
+            lexical: IndexState::Ready(&lexical),
+            filename: IndexState::Ready(&filename),
+            vector,
+        },
+        hydration: store,
+        dedupe_hydration: Some(store),
+        telemetry: false,
+    };
+    let mut options = seeky_search::ProgressiveOptions {
+        observer,
+        dense,
+        stop_after,
+        started: std::time::Instant::now(),
+        handoff: None,
+    };
+    search_with_ranking_progressive_in(
+        &params,
+        config,
+        None,
+        &QueryEnvironment::default(),
+        &RerankWiring::none(),
+        &seeky_search::SnippetWiring::none(),
+        &mut options,
+    )
+    .expect("progressive pass")
+}
+
+// SPEC-0002-R82: the query is embedded, and the vectors are scanned, while the
+// quick list is still to be sent.
+#[test]
+fn the_dense_stage_starts_before_the_quick_list_is_sent() {
+    let store = small_store();
+    let (asked_tx, asked) = channel();
+    let (scanned_tx, scanned) = channel();
+    let vector = SignallingVector {
+        inner: FakeVector { store: &store },
+        scanned: scanned_tx,
+    };
+    let mut dense = SignallingDense {
+        asked: Some(asked_tx),
+        ..SignallingDense::default()
+    };
+    let mut observer = AtInstant {
+        at_instant: || {
+            asked
+                .recv_timeout(SIGNAL)
+                .expect("the embedding started before the quick list was sent");
+            scanned
+                .recv_timeout(SIGNAL)
+                .expect("the scan does not wait for the quick list");
+        },
+        emissions: Vec::new(),
+    };
+
+    beside_pass(
+        &store,
+        &RankingConfig::default(),
+        IndexState::Ready(&vector),
+        &mut dense,
+        &mut observer,
+        None,
+        None,
+    );
+
+    assert!(observer.emissions.last().expect("a list").semantic_used);
+}
+
+// SPEC-0002-R82: nothing is embedded for a pass that cannot use the vector.
+#[test]
+fn a_pass_that_ends_at_instant_embeds_nothing() {
+    let store = small_store();
+    let vector = FakeVector { store: &store };
+    let ready: IndexState<'_, dyn VectorIndex + '_> = IndexState::Ready(&vector);
+    let no_file = FileSet::default();
+    for (case, vector, stop_after, allowed) in [
+        ("ends at Instant", ready, Some(Emission::Instant), None),
+        ("no file can answer", ready, None, Some(&no_file)),
+        ("no vectors", IndexState::Off, None, None),
+    ] {
+        let mut dense = SignallingDense::default();
+        let mut observer = EmissionCollector::default();
+        beside_pass(
+            &store,
+            &RankingConfig::default(),
+            vector,
+            &mut dense,
+            &mut observer,
+            stop_after,
+            allowed,
+        );
+        assert_eq!(dense.calls.load(Ordering::SeqCst), 0, "{case}");
+        assert!(
+            observer.emissions.iter().all(|list| !list.semantic_used),
+            "{case}"
+        );
+    }
+}
+
+/// The full text of the fake store, cancelling the search while it resolves the
+/// exact set of an AND query, which is before anything else starts.
+struct CancelsAtTheExactSet<'a> {
+    inner: FakeLexical<'a>,
+    token: &'a CancelToken,
+}
+
+impl LexicalIndex for CancelsAtTheExactSet<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn search(
+        &self,
+        query: &LexicalQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<LexicalAnswer, IndexError> {
+        self.inner.search(query, filter, limit)
+    }
+
+    fn matching_files(
+        &self,
+        _expr: &seeky_core::BooleanExpr,
+        _filter: UnitFilter<'_>,
+    ) -> std::result::Result<Option<FileSet>, IndexError> {
+        self.token.cancel();
+        Ok(None)
+    }
+}
+
+// SPEC-0002-R82, R83: a search that was cancelled starts no embedding.
+#[test]
+fn a_cancelled_pass_starts_no_embedding() {
+    let store = small_store();
+    let token = CancelToken::new();
+    let lexical = CancelsAtTheExactSet {
+        inner: FakeLexical { store: &store },
+        token: &token,
+    };
+    let vector = FakeVector { store: &store };
+    let params = SearchParameters {
+        query: "chunk AND text",
+        typing: false,
+        query_vector: None,
+        usual_difference: None,
+        limit: 5,
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage: FirstStage {
+            lexical: IndexState::Ready(&lexical),
+            filename: IndexState::Off,
+            vector: IndexState::Ready(&vector),
+        },
+        hydration: &store,
+        dedupe_hydration: None,
+        telemetry: false,
+    };
+    let mut observer = EmissionCollector::default();
+    let mut dense = SignallingDense::default();
+    let mut options = seeky_search::ProgressiveOptions {
+        observer: &mut observer,
+        dense: &mut dense,
+        stop_after: None,
+        started: std::time::Instant::now(),
+        handoff: None,
+    };
+
+    let pass = search_with_ranking_progressive_in(
+        &params,
+        &RankingConfig::default(),
+        Some(&token),
+        &QueryEnvironment::default(),
+        &RerankWiring::none(),
+        &seeky_search::SnippetWiring::none(),
+        &mut options,
+    );
+
+    assert!(matches!(pass, Err(RankingError::Cancelled)), "{pass:?}");
+    assert_eq!(dense.calls.load(Ordering::SeqCst), 0);
+}
+
+/// The fake store, releasing the model when the pass lets go of its reads.
+struct ReleasesTheModel<'a> {
+    store: &'a FakeStore,
+    release: Sender<()>,
+}
+
+impl Hydration for ReleasesTheModel<'_> {
+    fn hydrate(&self, ids: &[PassageId]) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        self.store.hydrate(ids)
+    }
+
+    fn hydrate_files(
+        &self,
+        files: &[FileId],
+    ) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        self.store.hydrate_files(files)
+    }
+
+    fn matching_files(&self, filter: &ResolvedFilter) -> std::result::Result<FileSet, StoreError> {
+        self.store.matching_files(filter)
+    }
+
+    fn release_reads(&self) {
+        self.release.send(()).expect("the model waits");
+    }
+}
+
+// SPEC-0002-R31: a pass that fails before its first list also lets go of its
+// reads before it waits for the model.
+#[test]
+fn a_pass_lets_go_of_its_reads_before_it_waits_for_the_model() {
+    let store = small_store();
+    let stopped = Stopped {
+        store: &store,
+        at: Read::Names,
+    };
+    let vector = FakeVector { store: &store };
+    let (release, released) = channel();
+    let hydration = ReleasesTheModel {
+        store: &store,
+        release,
+    };
+    let params = SearchParameters {
+        query: "chunk text",
+        typing: false,
+        query_vector: None,
+        usual_difference: None,
+        limit: 5,
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage: FirstStage {
+            lexical: IndexState::Off,
+            filename: IndexState::Ready(&stopped),
+            vector: IndexState::Ready(&vector),
+        },
+        hydration: &hydration,
+        dedupe_hydration: None,
+        telemetry: false,
+    };
+    // The model answers only after the reads are let go.
+    let mut dense = SignallingDense {
+        release: Some(released),
+        ..SignallingDense::default()
+    };
+    let mut observer = EmissionCollector::default();
+    let mut options = seeky_search::ProgressiveOptions {
+        observer: &mut observer,
+        dense: &mut dense,
+        stop_after: None,
+        started: std::time::Instant::now(),
+        handoff: None,
+    };
+
+    let pass = search_with_ranking_progressive_in(
+        &params,
+        &RankingConfig::default(),
+        None,
+        &QueryEnvironment::default(),
+        &RerankWiring::none(),
+        &seeky_search::SnippetWiring::none(),
+        &mut options,
+    );
+
+    assert!(matches!(pass, Err(RankingError::Cancelled)), "{pass:?}");
+    assert!(observer.emissions.is_empty());
+}
+
+/// What a list says, without the times it took.
+fn without_times(emissions: &[seeky_search::EmissionPayload]) -> Vec<String> {
+    emissions
+        .iter()
+        .map(|list| {
+            let events: Vec<String> = list
+                .events
+                .iter()
+                .map(|event| match event {
+                    RankingEvent::Stage(stage) => format!(
+                        "{:?} {:?} {:?} {:?} {:?}",
+                        stage.emission, stage.stage, stage.switch, stage.items_in, stage.items_out
+                    ),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            format!(
+                "{:?} {} {} {:?} {:?} {:?} {:?} {events:?}",
+                list.emission,
+                list.is_final,
+                list.semantic_used,
+                list.hits,
+                list.snippets,
+                list.depth,
+                list.filter,
+            )
+        })
+        .collect()
+}
+
+// SPEC-0002-R82, R37: when the model answers does not change what the lists say.
+#[test]
+fn an_early_embedding_changes_no_list() {
+    let store = small_store();
+    let config = RankingConfig::default();
+
+    // One after the other: the model answers after the quick list.
+    let (release, released) = channel();
+    let mut late = SignallingDense {
+        release: Some(released),
+        ..SignallingDense::default()
+    };
+    let mut after = AtInstant {
+        at_instant: || release.send(()).expect("the model waits"),
+        emissions: Vec::new(),
+    };
+    let vector = FakeVector { store: &store };
+    beside_pass(
+        &store,
+        &config,
+        IndexState::Ready(&vector),
+        &mut late,
+        &mut after,
+        None,
+        None,
+    );
+
+    // Beside: the scan is over before the quick list is sent.
+    let (scanned_tx, scanned) = channel();
+    let signalling = SignallingVector {
+        inner: FakeVector { store: &store },
+        scanned: scanned_tx,
+    };
+    let mut early = SignallingDense::default();
+    let mut before = AtInstant {
+        at_instant: || scanned.recv_timeout(SIGNAL).expect("scanned"),
+        emissions: Vec::new(),
+    };
+    beside_pass(
+        &store,
+        &config,
+        IndexState::Ready(&signalling),
+        &mut early,
+        &mut before,
+        None,
+        None,
+    );
+
+    assert_eq!(after.emissions.len(), 3);
+    assert_eq!(
+        without_times(&after.emissions),
+        without_times(&before.emissions)
+    );
+}
+
+/// The read of a search that the store stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Read {
+    Lexical,
+    MatchingFiles,
+    Names,
+    Vectors,
+    Passages,
+    Places,
+    Copies,
+    Digests,
+}
+
+/// The fake store with one read that answers as a stopped one does.
+struct Stopped<'a> {
+    store: &'a FakeStore,
+    at: Read,
+}
+
+impl Stopped<'_> {
+    fn index<T>(
+        &self,
+        read: Read,
+        answer: impl FnOnce() -> std::result::Result<T, IndexError>,
+    ) -> std::result::Result<T, IndexError> {
+        if self.at == read {
+            return Err(IndexError::Cancelled);
+        }
+        answer()
+    }
+
+    fn row<T>(
+        &self,
+        read: Read,
+        answer: impl FnOnce() -> std::result::Result<T, StoreError>,
+    ) -> std::result::Result<T, StoreError> {
+        if self.at == read {
+            return Err(StoreError::Cancelled);
+        }
+        answer()
+    }
+}
+
+impl LexicalIndex for Stopped<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        &self.store.lexical_descriptor
+    }
+
+    fn search(
+        &self,
+        query: &LexicalQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<LexicalAnswer, IndexError> {
+        self.index(Read::Lexical, || {
+            FakeLexical { store: self.store }.search(query, filter, limit)
+        })
+    }
+
+    fn matching_files(
+        &self,
+        _expr: &seeky_core::BooleanExpr,
+        _filter: UnitFilter<'_>,
+    ) -> std::result::Result<Option<FileSet>, IndexError> {
+        self.index(Read::MatchingFiles, || Ok(None))
+    }
+}
+
+impl FilenameIndex for Stopped<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        &self.store.filename_descriptor
+    }
+
+    fn search(
+        &self,
+        query: &seeky_core::FilenameQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<NameAnswer, IndexError> {
+        self.index(Read::Names, || {
+            FakeFilename { store: self.store }.search(query, filter, limit)
+        })
+    }
+}
+
+impl VectorIndex for Stopped<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        &self.store.vector_descriptor
+    }
+
+    fn space(&self) -> &VectorSpace {
+        &self.store.space
+    }
+
+    fn search(
+        &self,
+        query: &QueryVector<'_>,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<Scored<UnitRef>>, IndexError> {
+        self.index(Read::Vectors, || {
+            FakeVector { store: self.store }.search(query, filter, limit)
+        })
+    }
+}
+
+impl Hydration for Stopped<'_> {
+    fn hydrate(&self, ids: &[PassageId]) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        self.row(Read::Passages, || self.store.hydrate(ids))
+    }
+
+    fn hydrate_files(
+        &self,
+        files: &[FileId],
+    ) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        self.store.hydrate_files(files)
+    }
+
+    fn matching_files(&self, filter: &ResolvedFilter) -> std::result::Result<FileSet, StoreError> {
+        self.store.matching_files(filter)
+    }
+
+    fn places(&self, units: &[UnitRef]) -> std::result::Result<Vec<UnitPlace>, StoreError> {
+        self.row(Read::Places, || self.store.places(units))
+    }
+}
+
+impl DedupeHydration for Stopped<'_> {
+    fn copy_groups(
+        &self,
+        names: &seeky_core::FilenameQuery,
+        units: &[UnitRef],
+        files: Option<&FileSet>,
+    ) -> std::result::Result<Vec<CopyGroup>, StoreError> {
+        self.row(Read::Copies, || self.store.copy_groups(names, units, files))
+    }
+
+    fn document_digests(
+        &self,
+        documents: &[String],
+    ) -> std::result::Result<Vec<DocumentDigest>, StoreError> {
+        self.row(Read::Digests, || self.store.document_digests(documents))
+    }
+}
+
+// SPEC-0006-R78: a read that was stopped ends the search as cancelled. It is
+// never an index that did not answer.
+#[test]
+fn an_interrupted_search_is_cancelled_not_degraded() {
+    let store = small_store();
+    let config = RankingConfig::default();
+    for at in [
+        Read::Lexical,
+        Read::MatchingFiles,
+        Read::Names,
+        Read::Vectors,
+        Read::Passages,
+        Read::Places,
+        Read::Copies,
+        Read::Digests,
+    ] {
+        let stopped = Stopped { store: &store, at };
+        let query = if at == Read::MatchingFiles {
+            "chunk AND text"
+        } else {
+            "chunk text"
+        };
+        let vector = dense_vec(3);
+        let params = SearchParameters {
+            query,
+            typing: false,
+            query_vector: Some(&vector),
+            usual_difference: None,
+            limit: 5,
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: IndexState::Ready(&stopped),
+                filename: IndexState::Ready(&stopped),
+                vector: IndexState::Ready(&stopped),
+            },
+            hydration: &stopped,
+            dedupe_hydration: Some(&stopped),
+            telemetry: false,
+        };
+
+        let blocking = search_with_ranking(&params, &config, None);
+        assert!(
+            matches!(blocking, Err(RankingError::Cancelled)),
+            "{at:?}: {blocking:?}"
+        );
+
+        let mut observer = EmissionCollector::default();
+        let mut dense = SignallingDense::default();
+        let mut options = seeky_search::ProgressiveOptions {
+            observer: &mut observer,
+            dense: &mut dense,
+            stop_after: None,
+            started: std::time::Instant::now(),
+            handoff: None,
+        };
+        let progressive = search_with_ranking_progressive_in(
+            &SearchParameters {
+                query_vector: None,
+                ..params
+            },
+            &config,
+            None,
+            &QueryEnvironment::default(),
+            &RerankWiring::none(),
+            &seeky_search::SnippetWiring::none(),
+            &mut options,
+        );
+        assert!(
+            matches!(progressive, Err(RankingError::Cancelled)),
+            "{at:?}: {progressive:?}"
+        );
+        for list in &observer.emissions {
+            assert!(
+                list.events
+                    .iter()
+                    .all(|event| !matches!(event, RankingEvent::Degraded { .. })),
+                "{at:?}: {:?}",
+                list.events
+            );
         }
     }
 }

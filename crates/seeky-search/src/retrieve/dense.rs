@@ -50,6 +50,24 @@ pub fn retrieve(
     let (Some(values), Some(index)) = (query_vector, index) else {
         return Ok(Vec::new());
     };
+    let hits = scan(index, values, depth, unit_filter, length)?;
+    calibrate(hits, depth, hydration, length)
+}
+
+/// The search of the vectors alone, without the calibration. It reads nothing
+/// but the index, so a pass can run it on the thread of the embedding
+/// (SPEC-0002-R82).
+///
+/// # Errors
+///
+/// As [`retrieve`].
+pub fn scan(
+    index: &dyn VectorIndex,
+    values: &[f32],
+    depth: usize,
+    unit_filter: UnitFilter<'_>,
+    length: &LengthConfig,
+) -> Result<Vec<Scored<UnitRef>>, RankingError> {
     let _span = tracing::info_span!(
         "search.dense",
         limit = depth,
@@ -76,6 +94,20 @@ pub fn retrieve(
         ) => return Ok(Vec::new()),
         Err(error) => return Err(RankingError::Index(error)),
     };
+    Ok(hits)
+}
+
+/// The calibration of [`retrieve`] on what [`scan`] found.
+///
+/// # Errors
+///
+/// As [`retrieve`].
+pub fn calibrate(
+    hits: Vec<Scored<UnitRef>>,
+    depth: usize,
+    hydration: &dyn Hydration,
+    length: &LengthConfig,
+) -> Result<Vec<Scored<UnitRef>>, RankingError> {
     if length.dense_min_tokens.is_none() {
         return Ok(hits);
     }

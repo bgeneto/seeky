@@ -1122,6 +1122,11 @@ impl fmt::Debug for UnitPlace {
 /// This is not first-stage retrieval: the store implements it for a read
 /// snapshot so the search crate never sees SQL or a `rusqlite` type (R20).
 pub trait Hydration {
+    /// Let go of the reads of the store that are kept from one call to the
+    /// next. A search calls this before it waits for the model (SPEC-0002-R31).
+    /// A store that keeps none keeps the default.
+    fn release_reads(&self) {}
+
     /// Where each of `units` stands: its file, for a passage its ordinal, and
     /// the path below the root. One statement for passages and one for files,
     /// not one for each unit. A unit that the snapshot does not have is left

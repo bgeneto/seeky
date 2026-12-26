@@ -122,6 +122,11 @@ export type SearchState = {
   shown: SearchRun | null;
   /** The search of the last submit, which may not have a list yet. */
   asked: SearchRun | null;
+  /**
+   * Whether the last update of `asked` marks a word by its start; `null` before
+   * its first update (R148).
+   */
+  askedByStart: boolean | null;
   stage: StageLine | null;
   selection: SelectionState;
   outcome: TerminalOutcome | null;
@@ -141,6 +146,7 @@ export type SearchState = {
     filters: MetadataFilter | null;
     lastQuery: string | null;
     asked: SearchRun | null;
+    askedByStart: boolean | null;
   } | null;
   /** History disclosure open/closed; starts false, never persisted (R72). */
   historyOpen: boolean;
@@ -172,6 +178,7 @@ export function initialSearchState(
     view: null,
     shown: null,
     asked: null,
+    askedByStart: null,
     stage: null,
     selection: {
       selected: null,
@@ -239,6 +246,7 @@ export function submitSearch(
     lastQuery: text,
     filters,
     asked: { ...NO_SETTINGS, ...adoption.run, text, filters },
+    askedByStart: null,
     status: preservedStage !== null ? "streaming" : "starting",
     stage: preservedStage,
     outcome: null,
@@ -252,6 +260,7 @@ export function submitSearch(
       filters: state.filters,
       lastQuery: state.lastQuery,
       asked: state.asked,
+      askedByStart: state.askedByStart,
     },
   };
 }
@@ -366,6 +375,7 @@ export function applySearchUpdate(
     slot,
     view,
     shown,
+    askedByStart: (update.marks ?? []).some((mark) => mark.start),
     stage,
     selection,
     status: update.is_final === true ? "settled" : "streaming",
@@ -477,6 +487,7 @@ export function searchBusy(state: SearchState): SearchState {
     filters: state.resume?.filters ?? state.filters,
     lastQuery: state.resume?.lastQuery ?? state.lastQuery,
     asked: state.resume?.asked ?? state.asked,
+    askedByStart: state.resume?.askedByStart ?? state.askedByStart,
     busy: true,
     retry: null,
     filterUnavailable: null,
@@ -500,6 +511,7 @@ export function filterUnavailable(
     filters: state.resume?.filters ?? state.filters,
     lastQuery: state.resume?.lastQuery ?? state.lastQuery,
     asked: state.resume?.asked ?? state.asked,
+    askedByStart: state.resume?.askedByStart ?? state.askedByStart,
     filterUnavailable: kind,
     busy: false,
     retry: null,
@@ -588,6 +600,7 @@ export function leaveSearch(state: SearchState): SearchState {
     view: filtered ? null : state.view,
     shown: filtered ? null : state.shown,
     asked: null,
+    askedByStart: null,
     selection: { ...state.selection, selected: null },
     historyOpen: false,
     historyError: null,
@@ -701,6 +714,15 @@ export function isListOld(state: SearchState): boolean {
   return state.shown !== null && !isOfNow(state, state.shown);
 }
 
+/** Whether a search has the settings of this moment (R145). */
+function hasSettings(search: SearchRun, now: SearchSettings): boolean {
+  return (
+    search.limit === now.limit &&
+    search.reranking === now.reranking &&
+    search.utcOffsetMinutes === now.utcOffsetMinutes
+  );
+}
+
 /**
  * Whether Enter keeps the list on screen (R145): a search by itself made it, no
  * Enter has kept it, and it is the final list of the text, the filters, and the
@@ -719,12 +741,40 @@ export function isListFinished(
   // A search that is on its way replaces the list, unless it only extends it.
   if (isSearching(state) && state.asked?.id !== shown.id) return false;
   return (
-    shown.limit === now.limit &&
-    shown.reranking === now.reranking &&
-    shown.utcOffsetMinutes === now.utcOffsetMinutes &&
+    hasSettings(shown, now) &&
     !shown.capped &&
     !(shown.typing && view.marks.some((mark) => mark.start))
   );
+}
+
+/**
+ * Whether a search is running that would be the one that Enter starts (R148).
+ * One that says `typing` is that only after an update showed that no word of it
+ * counts by its start.
+ */
+function isAskedRunning(state: SearchState, now: SearchSettings): boolean {
+  const { asked } = state;
+  return (
+    asked !== null &&
+    isSearching(state) &&
+    isOfNow(state, asked) &&
+    hasSettings(asked, now) &&
+    !asked.capped &&
+    !(asked.typing && state.askedByStart !== false)
+  );
+}
+
+/**
+ * The search that Enter and the Search button keep in place of starting one:
+ * that of a finished list (R145), or the one that runs (R148). `null` when they
+ * search.
+ */
+export function searchKeptByEnter(
+  state: SearchState,
+  now: SearchSettings,
+): SearchRun | null {
+  if (isListFinished(state, now)) return state.shown;
+  return isAskedRunning(state, now) ? state.asked : null;
 }
 
 /**

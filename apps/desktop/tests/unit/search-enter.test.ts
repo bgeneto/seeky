@@ -10,6 +10,7 @@ import {
   initialSearchState,
   isListFinished,
   keepList,
+  searchKeptByEnter,
   setDraft,
   submitSearch,
   type SearchState,
@@ -76,11 +77,15 @@ describe("Enter on a finished list (SPEC-0014 R145)", () => {
     assert.ok(screen.getByRole("listbox") === list);
     assert.deepEqual(recorded(app), ["budget"]);
 
-    // Another text, and a list that is not final, are searched.
+    // Another text is searched, and only once while it runs (R148).
     await app.search("house");
     await app.enter();
-    assert.equal(searched(app).length, 3);
-    await app.emit({ hits: HITS });
+    assert.equal(searched(app).length, 2);
+    // A list that is not final, with a word that counts by its start, is
+    // searched.
+    await app.type("flat");
+    await wait();
+    await app.emit({ hits: HITS, marks: [{ text: "flat", start: true }] });
     await app.enter();
     assert.equal(searched(app).length, 4);
     assert.equal(searched(app)[3].typing, undefined);
@@ -186,6 +191,81 @@ describe("Enter on a finished list (SPEC-0014 R145)", () => {
     await app.enter();
     await wait();
     assert.equal(searched(app).length, 4);
+  });
+
+  // SPEC-0014-R148
+  test("enter_does_not_start_a_running_search_again", async () => {
+    const app = await startSearchApp();
+    await app.type("budget");
+    await wait();
+    // The search by itself has sent nothing: its last word may still count by
+    // its start, so Enter searches.
+    await app.enter();
+    assert.equal(searched(app).length, 2);
+    assert.equal(searched(app)[1].typing, undefined);
+    // That search runs and did not say `typing`. Each Enter records it.
+    await app.enter();
+    await app.emit({ hits: HITS });
+    await app.enter();
+    assert.equal(searched(app).length, 2);
+    assert.deepEqual(recorded(app), ["budget", "budget", "budget"]);
+
+    // A search by itself whose words have counted whole goes on, too.
+    await app.type("house");
+    await wait();
+    await app.emit({ hits: HITS, marks: [{ text: "house", start: false }] });
+    await app.enter();
+    assert.equal(searched(app).length, 3);
+    assert.deepEqual(recorded(app).slice(3), ["house"]);
+    // That Enter kept no list: the final list is kept once (R145).
+    await app.emit({ is_final: true, hits: HITS });
+    await app.enter();
+    assert.equal(searched(app).length, 3);
+    await app.enter();
+    assert.equal(searched(app).length, 4);
+
+    // One whose last word counts by its start is searched again.
+    await app.type("budg");
+    await wait();
+    await app.emit({ hits: HITS, marks: [{ text: "budg", start: true }] });
+    await app.enter();
+    assert.equal(searched(app).length, 6);
+  });
+
+  // SPEC-0014-R148
+  test("only_a_running_search_of_this_moment_is_kept", () => {
+    const running = (
+      run: Partial<NonNullable<SearchState["asked"]>> = {},
+    ): SearchState =>
+      submitSearch(setDraft(initialSearchState(), "alpha"), "alpha", null, {
+        run: { ...NOW, ...run },
+      });
+    assert.equal(searchKeptByEnter(running(), NOW)?.text, "alpha");
+    assert.equal(searchKeptByEnter(running({ capped: true }), NOW), null);
+    assert.equal(searchKeptByEnter(running({ typing: true }), NOW), null);
+    assert.equal(
+      searchKeptByEnter(setDraft(running(), "alphas"), NOW),
+      null,
+      "another text",
+    );
+    assert.ok(searchKeptByEnter(setDraft(running(), " alpha "), NOW));
+    for (const [name, value] of Object.entries({
+      limit: 30,
+      reranking: true,
+      utcOffsetMinutes: -120,
+    })) {
+      assert.equal(
+        searchKeptByEnter(running(), { ...NOW, [name]: value }),
+        null,
+        name,
+      );
+    }
+    // The pass of the reranker of a running search is part of it.
+    const reranking = applySearchUpdate(
+      running({ reranking: true }),
+      makeUpdate({ stage: "refined", hits: HITS }),
+    );
+    assert.ok(searchKeptByEnter(reranking, { ...NOW, reranking: true }));
   });
 
   test("only_a_final_list_of_this_moment_is_finished", () => {

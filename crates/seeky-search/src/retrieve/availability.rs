@@ -93,13 +93,14 @@ impl Unanswered {
 
     /// The answer of one retriever. An index or store error empties its own
     /// ranking only. Every other error stays one: a cancelled search stops,
-    /// and a score that is not finite is a broken contract (R39).
+    /// also when its read says so (SPEC-0006-R78), and a score that is not
+    /// finite is a broken contract (R39).
     pub(crate) fn settle<T>(
         &mut self,
         retriever: RetrieverKind,
         answer: Result<Vec<T>, RankingError>,
     ) -> Result<Vec<T>, RankingError> {
-        let cause = match answer {
+        let cause = match answer.map_err(RankingError::of_a_stopped_read) {
             Err(RankingError::Index(error)) => StoreError::Index(error),
             Err(RankingError::Store(error)) => error,
             other => return other,

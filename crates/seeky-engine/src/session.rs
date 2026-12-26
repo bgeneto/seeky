@@ -14,22 +14,26 @@
 //! The hand-off is a bounded queue of two undelivered updates per session
 //! (SPEC-0002-R31): a stalled consumer blocks only its own worker, and only
 //! after the pass has dropped every engine lock. Admission is capped at four
-//! visible sessions and eight live workers (R34). Nothing here holds a store
+//! visible sessions and eight live workers, not counting those of replaced
+//! searches, and at 32 workers in all (R34, R83). Nothing here holds a store
 //! snapshot, an index lock, or an inference lock; the store read snapshot of the
 //! pass belongs to the search call and is not reachable from this module.
 
 use crate::EngineError;
 use seeky_core::{Emission, SearchUpdate, SessionId, StoreComponent, StoreError};
 use serde::Serialize;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 /// Visible sessions one engine admits (SPEC-0002-R34).
 pub(crate) const MAX_VISIBLE_SESSIONS: usize = 4;
-/// Live session workers, visible plus cancelled-but-retiring (R34).
+/// Live session workers, visible plus cancelled-but-retiring (R34). The worker
+/// of a replaced search does not count (R83).
 pub(crate) const MAX_LIVE_WORKERS: usize = 8;
+/// Live session workers of every kind (R83).
+const MAX_WORKERS_OF_ANY_KIND: usize = 32;
 /// Undelivered updates one session buffers (R31).
 pub(crate) const HANDOFF_CAPACITY: usize = 2;
 
@@ -69,9 +73,13 @@ pub enum SessionError {
 }
 
 impl SessionError {
-    /// Map a store failure to its typed session error.
+    /// Map a store failure to its typed session error. A read that was stopped
+    /// is the cancellation of the search (SPEC-0006-R78).
     pub(crate) fn from_store(error: &StoreError) -> Self {
         match error {
+            StoreError::Cancelled | StoreError::Index(seeky_core::IndexError::Cancelled) => {
+                Self::Ranking(seeky_search::RankingError::Cancelled)
+            }
             StoreError::Corrupt { component } => Self::Store {
                 component: *component,
             },
@@ -394,11 +402,15 @@ impl SessionState {
 
     /// A newer interactive query superseded this session (SPEC-0002-R33).
     pub(crate) fn supersede(&self, by: SessionId) -> bool {
-        self.cancel_with(|emissions, last_stage| SessionOutcome::Superseded {
+        let superseded = self.cancel_with(|emissions, last_stage| SessionOutcome::Superseded {
             by,
             last_stage,
             emissions,
-        })
+        });
+        if superseded {
+            self.registry.replaced(self.id);
+        }
+        superseded
     }
 
     /// Shutdown begins: no update may be delivered and no `Cancelled` outcome
@@ -563,7 +575,18 @@ fn wall_ms() -> i64 {
 struct RegistryState {
     visible: Vec<Visible>,
     active_interactive: Option<SessionId>,
-    live_workers: usize,
+    /// Every live worker, and whether a newer search replaced its own.
+    workers: HashMap<SessionId, bool>,
+}
+
+impl RegistryState {
+    /// Whether one more session may not be admitted (R34, R83).
+    fn is_full(&self) -> bool {
+        let counted = self.workers.values().filter(|&&replaced| !replaced).count();
+        self.visible.len() >= MAX_VISIBLE_SESSIONS
+            || counted >= MAX_LIVE_WORKERS
+            || self.workers.len() >= MAX_WORKERS_OF_ANY_KIND
+    }
 }
 
 /// Atomic admission result returned by [`SessionRegistry::admit_session`].
@@ -621,9 +644,7 @@ impl SessionRegistry {
         supersede_active: bool,
     ) -> Result<AdmittedSession, EngineError> {
         let mut registry = self.lock();
-        if registry.visible.len() >= MAX_VISIBLE_SESSIONS
-            || registry.live_workers >= MAX_LIVE_WORKERS
-        {
+        if registry.is_full() {
             return Err(EngineError::SearchBusy);
         }
         let id = next_session_id();
@@ -646,7 +667,7 @@ impl SessionRegistry {
         if interactive {
             registry.active_interactive = Some(id);
         }
-        registry.live_workers += 1;
+        registry.workers.insert(id, false);
         Ok(AdmittedSession {
             id,
             state,
@@ -663,9 +684,7 @@ impl SessionRegistry {
         state: &Arc<SessionState>,
     ) -> Result<(), EngineError> {
         let mut registry = self.lock();
-        if registry.visible.len() >= MAX_VISIBLE_SESSIONS
-            || registry.live_workers >= MAX_LIVE_WORKERS
-        {
+        if registry.is_full() {
             return Err(EngineError::SearchBusy);
         }
         registry.visible.push(Visible {
@@ -675,7 +694,7 @@ impl SessionRegistry {
         if interactive {
             registry.active_interactive = Some(id);
         }
-        registry.live_workers += 1;
+        registry.workers.insert(id, false);
         Ok(())
     }
 
@@ -686,7 +705,7 @@ impl SessionRegistry {
         if registry.active_interactive == Some(id) {
             registry.active_interactive = None;
         }
-        registry.live_workers = registry.live_workers.saturating_sub(1);
+        registry.workers.remove(&id);
         self.idle.notify_all();
     }
 
@@ -699,10 +718,17 @@ impl SessionRegistry {
         }
     }
 
+    /// A newer search replaced that of this worker, if it is still live.
+    fn replaced(&self, id: SessionId) {
+        if let Some(replaced) = self.lock().workers.get_mut(&id) {
+            *replaced = true;
+        }
+    }
+
     /// A worker thread exited.
-    pub(crate) fn worker_exited(&self) {
+    pub(crate) fn worker_exited(&self, id: SessionId) {
         let mut registry = self.lock();
-        registry.live_workers = registry.live_workers.saturating_sub(1);
+        registry.workers.remove(&id);
         drop(registry);
         self.idle.notify_all();
     }
@@ -714,7 +740,7 @@ impl SessionRegistry {
 
     /// Number of live session workers (tests and diagnostics).
     pub(crate) fn live_workers(&self) -> usize {
-        self.lock().live_workers
+        self.lock().workers.len()
     }
 
     /// The active interactive session, if any.
@@ -739,7 +765,7 @@ impl SessionRegistry {
     /// Wait until every worker exited or the deadline passes.
     pub(crate) fn wait_for_workers(&self, deadline: Instant) -> bool {
         let mut registry = self.lock();
-        while registry.live_workers > 0 {
+        while !registry.workers.is_empty() {
             let now = Instant::now();
             if now >= deadline {
                 return false;
@@ -749,7 +775,7 @@ impl SessionRegistry {
                 .wait_timeout(registry, deadline - now)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             registry = guard;
-            if timeout.timed_out() && registry.live_workers > 0 && Instant::now() >= deadline {
+            if timeout.timed_out() && !registry.workers.is_empty() && Instant::now() >= deadline {
                 return false;
             }
         }
@@ -902,6 +928,72 @@ mod tests {
             .admit(SessionId(999), false, &state)
             .expect_err("the ninth worker is refused");
         assert!(matches!(error, EngineError::SearchBusy));
+    }
+
+    /// SPEC-0002-R83: a worker of a replaced search does not count for the
+    /// eight; a worker of a cancelled one does.
+    #[test]
+    fn live_workers_never_exceed_thirty_two() {
+        let registry = Arc::new(SessionRegistry::default());
+        let mut states = Vec::new();
+        for index in 0..32 {
+            let admitted = registry
+                .admit_session(true, true)
+                .unwrap_or_else(|_| panic!("worker {index} is admitted"));
+            if let Some(previous) = admitted.previous {
+                previous.supersede(admitted.id);
+            }
+            states.push(admitted.state);
+        }
+        assert_eq!(registry.live_workers(), 32);
+        assert!(matches!(
+            registry.admit_session(true, true),
+            Err(EngineError::SearchBusy)
+        ));
+
+        // A replaced worker that ends makes room under the hard limit.
+        registry.worker_exited(states[0].id());
+        assert!(registry.admit_session(true, true).is_ok());
+        assert_eq!(registry.live_workers(), 32);
+    }
+
+    /// SPEC-0002-R83: a worker that ends before its search is replaced leaves
+    /// no trace in the count.
+    #[test]
+    fn a_worker_that_ended_is_not_counted_as_replaced() {
+        let registry = Arc::new(SessionRegistry::default());
+        let gone = registry.admit_session(true, true).expect("admitted");
+        registry.worker_exited(gone.id);
+        gone.state.supersede(SessionId(gone.id.0 + 1));
+        let mut kept = Vec::new();
+        for _ in 0..8 {
+            let admitted = registry.admit_session(false, false).expect("admitted");
+            registry.release(admitted.id);
+            kept.push(admitted.state);
+        }
+        assert_eq!(registry.live_workers(), 8, "the ended one is gone");
+        assert!(matches!(
+            registry.admit_session(false, false),
+            Err(EngineError::SearchBusy)
+        ));
+    }
+
+    /// SPEC-0006-R78: a read that was stopped is a cancellation, never a
+    /// failed session.
+    #[test]
+    fn a_stopped_read_is_a_cancellation() {
+        for error in [
+            StoreError::Cancelled,
+            StoreError::Index(seeky_core::IndexError::Cancelled),
+        ] {
+            assert!(
+                matches!(
+                    SessionError::from_store(&error),
+                    SessionError::Ranking(seeky_search::RankingError::Cancelled)
+                ),
+                "{error:?}"
+            );
+        }
     }
 
     /// SPEC-0002-R33: a superseded session terminates with its superseder.

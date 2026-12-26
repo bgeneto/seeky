@@ -8,9 +8,9 @@
 //! equality of the final emission with the blocking pass (SPEC-0002-R37), which
 //! hold because the same pipeline body produces both.
 //!
-//! The dense query is supplied lazily: the engine embeds the query between the
-//! `Instant` and `Hybrid` emissions, so `Instant` never waits for a model
-//! (SPEC-0002-R28, gate S1).
+//! The dense query is supplied lazily: the pass asks for it on a thread of its
+//! own, beside the first searches, so `Instant` never waits for a model
+//! (SPEC-0002-R28, R82, gate S1).
 
 use crate::RankingOutcome;
 use crate::pipeline::{SearchParameters, search_with_ranking_progressive_in};
@@ -62,7 +62,7 @@ pub trait EmissionObserver {
     fn emit(&mut self, payload: EmissionPayload) -> bool;
 }
 
-/// The query embedding supplied between `Instant` and `Hybrid`.
+/// The query embedding of one pass.
 #[derive(Clone, Debug)]
 pub struct DenseQuery {
     /// The unit-length query vector.
@@ -76,8 +76,9 @@ pub struct DenseQuery {
 /// Lazy source of the dense query vector.
 ///
 /// `None` is the v1 degradation path: the dense channel is absent and the pass
-/// continues with filename and lexical results (SPEC-0002-R35).
-pub trait DenseQuerySource {
+/// continues with filename and lexical results (SPEC-0002-R35). The pass asks
+/// from another thread (SPEC-0002-R82), at most once.
+pub trait DenseQuerySource: Send {
     /// Produce the query vector, or `None` when no model can serve it.
     fn dense_query(&mut self) -> Option<DenseQuery>;
 }

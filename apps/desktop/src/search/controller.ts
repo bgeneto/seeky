@@ -66,7 +66,6 @@ import {
   dismissBusy,
   filterUnavailable as filterUnavailableState,
   initialSearchState,
-  isListFinished,
   isListOld,
   isSearching,
   keepList,
@@ -75,6 +74,7 @@ import {
   offersMore,
   resultRows,
   searchBusy,
+  searchKeptByEnter,
   selectSearchRow,
   sessionFailed,
   sessionFinished,
@@ -117,7 +117,8 @@ export interface SearchController {
   invalidateLiveCache(): void;
   /**
    * Enter or the Search button: supersedes the previous session (R22, R23),
-   * or keeps, once, a finished list and only records its search (R145).
+   * or only records the search that it keeps: once, that of a finished list
+   * (R145), or the one that is running (R148).
    */
   submit(): Promise<void>;
   /** Searches the text of the full list again, for a longer one (R146). */
@@ -516,11 +517,12 @@ export function createSearchController(
 
   async function submit(): Promise<void> {
     if (stopped) return;
-    const { shown } = state;
-    if (shown !== null && isListFinished(state, settingsNow())) {
+    const kept = searchKeptByEnter(state, settingsNow());
+    if (kept !== null) {
       clearLiveTimers();
-      commit({ type: "kept", search: historySearch(shown) });
-      publish(keepList(state));
+      commit({ type: "kept", search: historySearch(kept) });
+      // A search that only runs has no list to have been kept yet (R145).
+      if (kept === state.shown) publish(keepList(state));
       return;
     }
     await searchNow("submit");

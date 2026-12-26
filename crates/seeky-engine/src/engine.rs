@@ -27,9 +27,9 @@ use crate::watcher::{
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
-    AssetClass, AssetEntry, Backend, CapabilityFailure, CapabilityKind, CapabilityState,
-    DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FileClass,
-    FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, HitUnit, IndexHealth,
+    AssetClass, AssetEntry, Backend, CancelToken, CapabilityFailure, CapabilityKind,
+    CapabilityState, DeliveryStage, DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService,
+    FileClass, FilterSupport, GovernorCeilings, HardwareProfile, HitSnippet, HitUnit, IndexHealth,
     IndexProgress, IndexSummary, JobErrorKind, Lane, LaneStatus, MAX_MARKS, Mark, MeasurementTable,
     MetadataFilter, MissingMeaning, NoTextReason, PlatformArch, PlatformOs, ProviderAvailability,
     ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
@@ -55,13 +55,12 @@ use seeky_store::{
     AnalyzerPolicy, AnalyzerRouting, BackendDefaults, GenerationRecipe, NoTextRecord, ReadSnapshot,
     Store, StoreConfig, VectorChoice, VolumeDiskSpace, WriteCommand,
 };
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 macro_rules! internal {
@@ -108,7 +107,7 @@ fn no_text_reason(record: &NoTextRecord, class: Option<FileClass>) -> Option<NoT
 /// Give each file without text of a result list its reason (SPEC-0002-R71),
 /// with one query for all of them. A failed read leaves the reasons out, so
 /// that the results still arrive.
-fn fill_no_text_reasons(store: &Store, hits: &mut [SearchHit]) {
+fn fill_no_text_reasons(store: &Store, hits: &mut [SearchHit], cancel: Option<&CancelToken>) {
     let is_file = |hit: &SearchHit| hit.unit == Some(HitUnit::File);
     let files: Vec<&str> = hits
         .iter()
@@ -118,16 +117,16 @@ fn fill_no_text_reasons(store: &Store, hits: &mut [SearchHit]) {
     if files.is_empty() {
         return;
     }
-    let records = match store
-        .read()
-        .and_then(|snapshot| snapshot.no_text_records(&files))
-    {
-        Ok(records) => records,
-        Err(error) => {
-            tracing::warn!(%error, "the reasons of files without text are unavailable");
-            return;
-        }
-    };
+    let records =
+        match snapshot_of(store, cancel).and_then(|snapshot| snapshot.no_text_records(&files)) {
+            Ok(records) => records,
+            // The search was cancelled, and its list is not sent.
+            Err(seeky_core::StoreError::Cancelled) => return,
+            Err(error) => {
+                tracing::warn!(%error, "the reasons of files without text are unavailable");
+                return;
+            }
+        };
     for hit in hits.iter_mut().filter(|hit| is_file(hit)) {
         let class = seeky_core::classify_extension(&hit.ext).map(|(_, class)| class);
         hit.no_text = records
@@ -561,6 +560,7 @@ struct Inner {
     ranking_config: RwLock<RankingConfig>,
     /// Process-local query-embedding LRU (SPEC-0002-R44).
     query_cache: Mutex<QueryCache>,
+    query_turn: QueryTurn,
     /// The provisioned cross-encoder sessions may use (WP-4.8); `None` keeps
     /// every session at `Refined` and never fabricates a `Reranked` emission
     /// (SPEC-0002-R40).
@@ -750,7 +750,7 @@ impl QueryEnvironmentSources {
 
 /// The folders that `in:` can name, from the table of names of the index
 /// (SPEC-0010-R74).
-struct IndexFolders(Store);
+struct IndexFolders(Store, Option<CancelToken>);
 
 impl std::fmt::Debug for IndexFolders {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -762,14 +762,28 @@ impl FolderNames for IndexFolders {
     fn find_folder(&self, names: &[&str]) -> Option<Vec<String>> {
         // A store that cannot answer leaves the words as text, as for a
         // folder that does not exist.
-        self.0
-            .read()
+        snapshot_of(&self.0, self.1.as_ref())
             .and_then(|snapshot| snapshot.find_folder(names))
             .unwrap_or_else(|error| {
-                tracing::warn!(%error, "the folders of `in:` could not be read");
+                // A cancelled search drops what it reads here (SPEC-0006-R78).
+                if !matches!(error, seeky_core::StoreError::Cancelled) {
+                    tracing::warn!(%error, "the folders of `in:` could not be read");
+                }
                 None
             })
     }
+}
+
+/// A read snapshot that stops when `cancel` is cancelled (SPEC-0006-R78).
+fn snapshot_of(
+    store: &Store,
+    cancel: Option<&CancelToken>,
+) -> std::result::Result<ReadSnapshot, seeky_core::StoreError> {
+    let snapshot = store.read()?;
+    if let Some(cancel) = cancel {
+        snapshot.cancel_with(cancel)?;
+    }
+    Ok(snapshot)
 }
 
 /// Resolve the analyzer's external inputs from the engine's own sources.
@@ -781,6 +795,7 @@ impl FolderNames for IndexFolders {
 fn query_environment(
     state: &Inner,
     utc_offset_minutes: Option<i32>,
+    cancel: Option<&CancelToken>,
 ) -> Result<QueryEnvironmentSources> {
     let commit = state.store.read()?.commit_seq().0;
     // A poisoned clock lock is not a search failure: the documented behaviour of
@@ -790,12 +805,12 @@ fn query_environment(
         .read()
         .ok()
         .map(|clock| clock.now_ms().saturating_mul(NS_PER_MS));
-    let extensions = corpus_extensions(state, commit)?;
+    let extensions = corpus_extensions(state, commit, cancel)?;
     Ok(QueryEnvironmentSources {
         now_ns,
         utc_offset_minutes: utc_offset_minutes.unwrap_or(0),
         extensions,
-        folders: IndexFolders(state.store.clone()),
+        folders: IndexFolders(state.store.clone(), cancel.cloned()),
     })
 }
 
@@ -805,7 +820,11 @@ fn query_environment(
 /// (WP-4.2). The cache keeps the search path off the `files` table: reading the
 /// distinct extensions costs one index scan, and no ranking budget pays for it
 /// once per search.
-fn corpus_extensions(state: &Inner, commit: u64) -> Result<Arc<Vec<String>>> {
+fn corpus_extensions(
+    state: &Inner,
+    commit: u64,
+    cancel: Option<&CancelToken>,
+) -> Result<Arc<Vec<String>>> {
     {
         let cached = state
             .extensions
@@ -817,7 +836,7 @@ fn corpus_extensions(state: &Inner, commit: u64) -> Result<Arc<Vec<String>>> {
             return Ok(Arc::clone(extensions));
         }
     }
-    let extensions = Arc::new(state.store.read()?.file_extensions()?);
+    let extensions = Arc::new(snapshot_of(&state.store, cancel)?.file_extensions()?);
     let mut cached = state
         .extensions
         .lock()
@@ -3684,6 +3703,7 @@ impl Engine {
                 ranking
             }),
             query_cache: Mutex::new(QueryCache::new()),
+            query_turn: QueryTurn::default(),
             reranker: RwLock::new(None),
             rerank_dir: RwLock::new(config.rerank_dir.clone()),
             reranker_cache: Mutex::new(crate::rerank::RerankerCache::new(
@@ -6188,7 +6208,7 @@ impl Engine {
         // from the engine, so `ext:`, `in:`, and relative dates resolve instead
         // of staying literal text (SPEC-0010-R16, R17, R18), here and in the
         // text that the model reads (SPEC-0002-R69).
-        let environment_sources = query_environment(&self.inner, request.utc_offset_minutes)?;
+        let environment_sources = query_environment(&self.inner, request.utc_offset_minutes, None)?;
         let environment = environment_sources.environment();
 
         // An embedding failure degrades to lexical search; it never fails the
@@ -6203,7 +6223,7 @@ impl Engine {
             telemetry: options.telemetry,
             // An evaluation reads the time of the embedding, not of the cache.
             cached: false,
-            found: &Cell::default(),
+            found: &OnceLock::new(),
         }
         .dense_query();
         let (query_vector, usual_difference, query_embedding) = match dense {
@@ -6308,7 +6328,7 @@ impl Engine {
             )
         });
         let mut result = outcome.into_result();
-        fill_no_text_reasons(&self.inner.store, &mut result.hits);
+        fill_no_text_reasons(&self.inner.store, &mut result.hits, None);
         let backend = self
             .inner
             .engine
@@ -6563,6 +6583,13 @@ impl Engine {
     #[must_use]
     pub fn session_live_workers_for_test(&self) -> usize {
         self.inner.sessions.live_workers()
+    }
+
+    /// Searches that wait for their turn at the model; hidden, for tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn session_workers_waiting_for_model_for_test(&self) -> usize {
+        self.inner.query_turn.waiting.load(Ordering::SeqCst)
     }
 
     /// The active interactive session; hidden, for tests and diagnostics.
@@ -7267,7 +7294,7 @@ struct SessionHandoffSink<'a> {
     inner: Arc<Inner>,
     key: RefinedHandoffKey,
     typed_filters: Vec<TypedFilter>,
-    query_vector: &'a Cell<QueryVector>,
+    query_vector: &'a OnceLock<QueryVector>,
 }
 
 impl seeky_search::RefinedHandoffSink for SessionHandoffSink<'_> {
@@ -7276,7 +7303,7 @@ impl seeky_search::RefinedHandoffSink for SessionHandoffSink<'_> {
         key.semantic_available = semantic_available(&self.inner);
         let read = ReadOfQuery {
             typed_filters: self.typed_filters.clone(),
-            query_vector: self.query_vector.get(),
+            query_vector: self.query_vector.get().copied().unwrap_or_default(),
         };
         store_refined_handoff(&self.inner, key, state, read);
     }
@@ -7506,7 +7533,28 @@ fn run_session_worker(inner: &Arc<Inner>, job: &SessionJob, state: &Arc<SessionS
         // A stage panic never unwinds across the session (SPEC-0002-R35).
         Err(_) => state.worker_finished(false, Some(SessionError::Internal("stage panic"))),
     }
-    inner.sessions.worker_exited();
+    inner.sessions.worker_exited(state.id());
+}
+
+/// The turns in which searches ask the model for their query vectors.
+///
+/// The model session makes one call at a time in any case. Waiting here, before
+/// it, lets a search look at its token when its turn comes and then make no
+/// call (SPEC-0002-R83). It guards no data, and no other lock and no read
+/// snapshot is held while a search waits for it or has it.
+#[derive(Default)]
+struct QueryTurn {
+    turn: Mutex<()>,
+    waiting: AtomicUsize,
+}
+
+impl QueryTurn {
+    fn wait(&self) -> MutexGuard<'_, ()> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        turn
+    }
 }
 
 /// Short-lived per-read adapter over a session's pinned [`seeky_store::GenerationLease`]
@@ -7519,6 +7567,9 @@ fn run_session_worker(inner: &Arc<Inner>, job: &SessionJob, state: &Arc<SessionS
 struct LeasedReader<'a> {
     store: &'a Store,
     lease: &'a Arc<seeky_store::GenerationLease>,
+    /// The token of the session; every snapshot of the pass takes it
+    /// (SPEC-0006-R78).
+    cancel: &'a CancelToken,
     // What the first snapshot of the pass said of each index.
     lexical: std::result::Result<Option<seeky_core::BackendDescriptor>, seeky_core::StoreError>,
     filename: std::result::Result<Option<seeky_core::BackendDescriptor>, seeky_core::StoreError>,
@@ -7562,7 +7613,9 @@ impl LeasedReader<'_> {
     /// snapshot.
     fn snapshot(&self) -> std::result::Result<seeky_store::ReadSnapshot, seeky_core::StoreError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
-        self.store.read_leased(self.lease)
+        let snapshot = self.store.read_leased(self.lease)?;
+        snapshot.cancel_with(self.cancel)?;
+        Ok(snapshot)
     }
 
     /// Runs one read of the current emission phase on the phase snapshot,
@@ -7578,8 +7631,7 @@ impl LeasedReader<'_> {
                 component: seeky_core::StoreComponent::Database,
             })?;
         if slot.is_none() {
-            self.reads.fetch_add(1, Ordering::Relaxed);
-            *slot = Some(self.store.read_leased(self.lease)?);
+            *slot = Some(self.snapshot()?);
         }
         let Some(snapshot) = slot.as_ref() else {
             return Err(seeky_core::StoreError::Corrupt {
@@ -7747,6 +7799,10 @@ impl seeky_core::VectorIndex for LeasedVector<'_> {
 }
 
 impl seeky_core::Hydration for LeasedReader<'_> {
+    fn release_reads(&self) {
+        self.release_phase();
+    }
+
     fn hydrate(
         &self,
         ids: &[seeky_core::PassageId],
@@ -7879,6 +7935,9 @@ fn run_session_pass(
             .store
             .read_leased(&lease)
             .map_err(|error| SessionError::from_store(&error))?;
+        snapshot
+            .cancel_with(state.cancel_token())
+            .map_err(|error| SessionError::from_store(&error))?;
         let allowed = match &job.filter {
             Some(filter) => Some(
                 snapshot
@@ -7901,6 +7960,7 @@ fn run_session_pass(
             LeasedReader {
                 store: &inner.store,
                 lease: &lease,
+                cancel: state.cancel_token(),
                 lexical,
                 filename,
                 vector,
@@ -7962,15 +8022,17 @@ fn run_session_pass(
     // WP-4.2: a session analyzes with the same environment as the blocking
     // path, so `ext:`, `in:`, and relative dates resolve here too.
     let environment_sources =
-        query_environment(inner, job.utc_offset_minutes).map_err(|error| match error {
-            EngineError::Storage(error) => SessionError::from_store(&error),
-            _ => SessionError::Internal("query environment unavailable"),
-        })?;
+        query_environment(inner, job.utc_offset_minutes, Some(state.cancel_token())).map_err(
+            |error| match error {
+                EngineError::Storage(error) => SessionError::from_store(&error),
+                _ => SessionError::Internal("query environment unavailable"),
+            },
+        )?;
     let environment = environment_sources.environment();
     // One reading of the query, for the text that the model reads and for the
     // filters that the updates name (SPEC-0002-R77).
     let analysis = seeky_search::analyze(&job.query, &job.ranking.query, &environment);
-    let query_vector = Cell::default();
+    let query_vector = OnceLock::new();
     let mut dense = PassDense {
         inner,
         lease: &lease,
@@ -8066,7 +8128,7 @@ fn run_rerank_only_pass(
         clock: rerank_clock.as_deref(),
         cost_sink: Some(&cost_sink),
     };
-    let query_vector = Cell::new(read.query_vector);
+    let query_vector = OnceLock::from(read.query_vector);
     let mut observer = SessionObserver {
         state: Arc::clone(state),
         job,
@@ -8112,7 +8174,7 @@ struct PassDense<'a> {
     cached: bool,
     /// Takes what keeps the pass from a query vector, for the update to say
     /// (SPEC-0002-R78).
-    found: &'a Cell<QueryVector>,
+    found: &'a OnceLock<QueryVector>,
 }
 
 impl PassDense<'_> {
@@ -8141,7 +8203,7 @@ impl DenseQuerySource for PassDense<'_> {
         if ensure_engine(self.inner).is_err() {
             // Without a model there was nothing to load: that is not a failure.
             if has_query_model(self.inner) {
-                self.found.set(QueryVector::Failed);
+                let _ = self.found.set(QueryVector::Failed);
             }
             return None;
         }
@@ -8150,8 +8212,11 @@ impl DenseQuerySource for PassDense<'_> {
         }
         self.inner.session_reads.fetch_add(1, Ordering::Relaxed);
         let snapshot = self.inner.store.read_leased(self.lease).ok()?;
+        if let Some(cancel) = self.cancel {
+            snapshot.cancel_with(cancel).ok()?;
+        }
         if !dense_space_matches(self.inner, &snapshot) {
-            self.found.set(QueryVector::OtherModel);
+            let _ = self.found.set(QueryVector::OtherModel);
             return None;
         }
         if !snapshot.dense_available() {
@@ -8178,9 +8243,16 @@ impl DenseQuerySource for PassDense<'_> {
                 }),
             });
         }
+        let turn = self.inner.query_turn.wait();
+        // R83: a search that was cancelled while it waited makes no call.
+        if self.is_cancelled() {
+            return None;
+        }
         let started = Instant::now();
-        let Ok(embedded) = embedder.embed_query(self.query) else {
-            self.found.set(QueryVector::Failed);
+        let embedded = embedder.embed_query(self.query);
+        drop(turn);
+        let Ok(embedded) = embedded else {
+            let _ = self.found.set(QueryVector::Failed);
             return None;
         };
         let vector = embedded.values;
@@ -8232,7 +8304,7 @@ struct SessionObserver<'a> {
     release_phase: Option<&'a dyn Fn()>,
     /// The filters read in this query; every update names them.
     typed_filters: Vec<TypedFilter>,
-    query_vector: &'a Cell<QueryVector>,
+    query_vector: &'a OnceLock<QueryVector>,
 }
 
 impl SessionObserver<'_> {
@@ -8258,7 +8330,7 @@ impl SessionObserver<'_> {
         });
         Meaning {
             capability: capability.as_ref(),
-            query: self.query_vector.get(),
+            query: self.query_vector.get().copied().unwrap_or_default(),
             vectors_unanswered,
             has_model: has_query_model(self.inner),
         }
@@ -8273,7 +8345,11 @@ impl EmissionObserver for SessionObserver<'_> {
         if let Some(release) = self.release_phase {
             release();
         }
-        fill_no_text_reasons(&self.inner.store, &mut payload.hits);
+        fill_no_text_reasons(
+            &self.inner.store,
+            &mut payload.hits,
+            Some(self.state.cancel_token()),
+        );
         let meaning = payload
             .is_final
             .then(|| self.missing_meaning(&payload))
@@ -10924,6 +11000,78 @@ mod tests {
             Engine::open_lexical_for_test(config, Arc::new(NoopEvents)).unwrap(),
             dir,
         )
+    }
+
+    // SPEC-0006-R78: the reads of a session stop with its token.
+    #[test]
+    fn the_snapshots_of_a_session_stop_with_its_token() {
+        use seeky_core::Hydration as _;
+        let (engine, dir) = gpu_picker_test_engine("stopped-session");
+        let lease = engine.inner.store.lease().unwrap();
+        let token = seeky_core::CancelToken::new();
+        let reads = AtomicUsize::new(0);
+        let reader = LeasedReader {
+            store: &engine.inner.store,
+            lease: &lease,
+            cancel: &token,
+            lexical: Ok(None),
+            filename: Ok(None),
+            vector: Ok(None),
+            reads: &reads,
+            phase: Mutex::new(None),
+        };
+        let ids = [seeky_core::PassageId(1)];
+        assert!(reader.hydrate(&ids).is_ok());
+        reader.release_phase();
+
+        token.cancel();
+        let stopped = reader.hydrate(&ids);
+        assert!(
+            matches!(stopped, Err(seeky_core::StoreError::Cancelled)),
+            "{stopped:?}"
+        );
+        let stopped = reader.snapshot().unwrap().file_extensions();
+        assert!(
+            matches!(stopped, Err(seeky_core::StoreError::Cancelled)),
+            "{stopped:?}"
+        );
+
+        drop(reader);
+        drop(lease);
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // SPEC-0002-R31: what a pass does before it waits for the model.
+    #[test]
+    fn a_session_lets_go_of_its_read_when_the_pass_asks() {
+        use seeky_core::Hydration as _;
+        let (engine, dir) = gpu_picker_test_engine("released-session");
+        let lease = engine.inner.store.lease().unwrap();
+        let token = seeky_core::CancelToken::new();
+        let reads = AtomicUsize::new(0);
+        let reader = LeasedReader {
+            store: &engine.inner.store,
+            lease: &lease,
+            cancel: &token,
+            lexical: Ok(None),
+            filename: Ok(None),
+            vector: Ok(None),
+            reads: &reads,
+            phase: Mutex::new(None),
+        };
+        // Not the count of open snapshots: the engine reads on its own too.
+        let kept = || reader.phase.lock().unwrap().is_some();
+        assert!(reader.hydrate(&[seeky_core::PassageId(1)]).is_ok());
+        assert!(kept());
+
+        reader.release_reads();
+        assert!(!kept());
+
+        drop(reader);
+        drop(lease);
+        engine.shutdown().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

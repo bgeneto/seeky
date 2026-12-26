@@ -30,17 +30,18 @@ use crate::score::pool::{self, PoolRequest, ScoreLog};
 use seeky_core::{
     BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DedupeHydration, DedupeReport,
     DepthReport, DocId, DocumentMetadata, Emission, FileSet, FilterApplication, FilterKind,
-    FilterMode, FilterReport, FilterSupport, Hydration, MaxStage, Modality, PassageId,
-    QueryAnalysis, QueryEmbeddingTiming, QueryWords, RankingCandidateDepths, RankingConfig,
-    RankingEvent, RankingStage, ResolvedFilter, RetrieverKind, RetrieverRank, SearchHit,
-    SearchStage, SnippetConfig, SnippetEngineKind, StageEvent, StageSwitch, StoreError, UnitFilter,
-    UnitRef, WordStart, document_matches,
+    FilterMode, FilterReport, FilterSupport, Hydration, IndexError, LengthConfig, MaxStage,
+    Modality, PassageId, QueryAnalysis, QueryEmbeddingTiming, QueryWords, RankingCandidateDepths,
+    RankingConfig, RankingEvent, RankingStage, ResolvedFilter, RetrieverKind, RetrieverRank,
+    Scored, SearchHit, SearchStage, SnippetConfig, SnippetEngineKind, StageEvent, StageSwitch,
+    StoreError, UnitFilter, UnitRef, VectorIndex, WordStart, document_matches,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use crate::document::copies::{CopySets, by_place};
+use crate::progressive::{DenseQuerySource, EmissionObserver};
 use crate::query::QueryEnvironment;
 
 /// One search pipeline invocation.
@@ -212,6 +213,7 @@ pub fn search_with_ranking_layered_in(
         snippet_wiring,
         (None, None),
     )
+    .map_err(RankingError::of_a_stopped_read)
 }
 
 /// The blocking pass of [`search_with_ranking_reranked_in`] that also keeps what
@@ -275,6 +277,7 @@ pub fn search_with_ranking_progressive_in(
         snippet_wiring,
         (Some(options), None),
     )
+    .map_err(RankingError::of_a_stopped_read)
 }
 
 /// Who follows a pass besides the reader of its outcome: the emissions of the
@@ -282,6 +285,88 @@ pub fn search_with_ranking_progressive_in(
 type Followers<'a, 'p> = (
     Option<&'a mut crate::progressive::ProgressiveOptions<'p>>,
     Option<&'a mut ScoreMeasurement>,
+);
+
+/// What the search by meaning of a pass found beside its first searches.
+struct Meaning {
+    vector: Vec<f32>,
+    timing: Option<QueryEmbeddingTiming>,
+    usual_difference: Option<f64>,
+    /// The nearest vectors, before the calibration of SPEC-0010-R35.
+    hits: std::result::Result<Vec<Scored<UnitRef>>, RankingError>,
+    scan_ns: u64,
+}
+
+/// The embedding of the query and the scan of the vectors (SPEC-0002-R82).
+fn search_by_meaning(
+    source: &mut dyn DenseQuerySource,
+    index: &dyn VectorIndex,
+    depth: usize,
+    unit_filter: UnitFilter<'_>,
+    length: &LengthConfig,
+    cancel: Option<&CancelToken>,
+) -> Option<Meaning> {
+    // R83: a cancelled pass starts no model call, and one that was cancelled
+    // during the call scans nothing.
+    retrieve::poll(cancel).ok()?;
+    let query = source.dense_query()?;
+    let started = Instant::now();
+    let hits = retrieve::poll(cancel)
+        .and_then(|()| retrieve::dense::scan(index, &query.vector, depth, unit_filter, length));
+    Some(Meaning {
+        vector: query.vector,
+        timing: query.timing,
+        usual_difference: query.usual_difference,
+        hits,
+        scan_ns: retrieve::elapsed_ns(started),
+    })
+}
+
+/// Runs `first` on this thread and `meaning` on one beside it, so that the
+/// first does not wait for the other. Both have ended when this returns.
+/// `before_wait` runs before this thread waits for `meaning`, also when `first`
+/// failed.
+fn beside<F, M: Send>(
+    meaning: Option<impl FnOnce() -> M + Send>,
+    before_wait: impl FnOnce(),
+    first: impl FnOnce() -> std::result::Result<F, RankingError>,
+) -> std::result::Result<(F, Option<M>), RankingError> {
+    std::thread::scope(|scope| {
+        let span = tracing::Span::current();
+        let thread = meaning.map(|run| scope.spawn(move || span.in_scope(run)));
+        let first = first();
+        if thread.is_some() {
+            before_wait();
+        }
+        let first = first?;
+        let meaning = thread.map(|thread| {
+            thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        Ok((first, meaning))
+    })
+}
+
+/// What the part of a pass up to the `Instant` list leaves for the rest.
+struct FirstLists {
+    retrieval: retrieve::Retrieval,
+    words: QueryWords,
+    evidence: Evidence,
+    score_log: ScoreLog,
+    hydrated: HashMap<UnitRef, ChunkContext>,
+    /// The snippets of the last list, for the one that follows it (S3.4).
+    snippet_reuse: Option<HashMap<UnitRef, outcome::ReusedSnippet>>,
+    /// The `Instant` list, when the pass ends with it.
+    ended: Option<EndedAtInstant>,
+}
+
+/// Of a final `Instant` list, what the outcome of the pass takes.
+type EndedAtInstant = (
+    Vec<SearchHit>,
+    Option<crate::snippet::SnippetReport>,
+    DepthReport,
+    Option<FilterReport>,
 );
 
 #[allow(clippy::too_many_lines)]
@@ -354,6 +439,7 @@ fn run_layered(
         (Some(expr), IndexState::Ready(lexical)) => {
             match lexical.matching_files(expr, base_unit_filter) {
                 Ok(files) => files,
+                Err(IndexError::Cancelled) => return Err(RankingError::Cancelled),
                 Err(error) => {
                     unreadable = StoreError::from(error);
                     first_stage.lexical = IndexState::Unavailable(&unreadable);
@@ -385,176 +471,218 @@ fn run_layered(
             ..instant_depths
         };
     }
-    let mut retrieval = retrieve::retrieve(
-        &RetrievalRequest {
-            analysis: &analysis,
-            query_vector: query_vector.as_deref(),
-            depths: instant_depths,
-            first_stage,
-            hydration: params.hydration,
-            length: &ranking.length,
-            filename_scoring: ranking.filename_scoring,
-            every_word: measure.as_ref().is_some_and(|measure| !measure.limits),
-            unit_filter,
-        },
-        cancel,
-    )?;
-    // The counts of the words, for the score (R84).
-    let mut evidence = Evidence::new(std::mem::take(&mut retrieval.evidence));
-    let mut score_log = ScoreLog::default();
-    // One list of words for the whole pass, as the full text searched them.
-    let words = words_for(&analysis, &retrieval.by_start);
-    // An index that can serve has answered when no file is left to rank.
-    retrieval.answered |= no_file_passes
-        && ((depths.lexical > 0 && first_stage.lexical.ready().is_some())
-            || (depths.filename > 0 && first_stage.filename.ready().is_some())
-            || (depths.dense > 0 && first_stage.vector.ready().is_some()));
-    // The exact set needs the full text also when its depth is zero.
-    if analysis.boolean.is_some()
-        && let IndexState::Unavailable(cause) = first_stage.lexical
-    {
-        retrieval.unanswered.record(RetrieverKind::Lexical, cause);
-    }
-    // When no index can answer any more, fail before the first list.
-    if !(progressive && depths.dense > 0 && first_stage.vector.ready().is_some()) {
-        retrieval.unanswered.require_an_answer(retrieval.answered)?;
-    }
-    retrieval.unanswered.report(Emission::Instant, &mut events);
-    let instant_units = retrieval.filename.len() + retrieval.lexical.len();
-    record_event(
-        &mut events,
-        Emission::Instant,
-        RankingStage::Retrieve,
-        StageSwitch::Enabled,
-        None,
-        Some(instant_units),
-        retrieval.timings.lexical_ns + retrieval.timings.filename_ns,
-    );
-    stage_log.record(
-        Emission::Instant,
-        SearchStage::Lexical,
-        retrieval.timings.lexical_ns,
-        None,
-        retrieval.lexical.len(),
-    );
-    stage_log.record(
-        Emission::Instant,
-        SearchStage::Filename,
-        retrieval.timings.filename_ns,
-        None,
-        retrieval.filename.len(),
-    );
-
-    // The Instant emission: analysis, the two Instant retrievers, and grouping.
-    // It never waits for the model, so S1 measures lexical work only.
-    //
-    // The contexts it hydrates and decompresses are carried into the Hybrid
-    // stage, which then hydrates only the passage ids this map does not hold —
-    // the dense candidates — instead of the whole pool again (S3.2).
-    let mut hydrated: HashMap<UnitRef, ChunkContext> = HashMap::new();
-    let mut semantic_used = false;
-    let mut query_embedding: Option<QueryEmbeddingTiming> = None;
-    // The snippets of the last list, for the one that follows it (S3.4).
-    let mut snippet_reuse: Option<HashMap<UnitRef, outcome::ReusedSnippet>> = None;
-    if let Some(options) = progress.as_mut() {
-        let options = &mut **options;
-        let started = Instant::now();
-        let before = retrieval.unanswered.clone();
-        let instant = instant_emission(
-            params,
-            &analysis,
-            &words,
-            &mut retrieval,
-            &depths,
-            &filters,
-            filter_files.as_deref(),
-            &strict_files,
-            limit,
-            cancel,
-            ranking,
-            &mut hydrated,
-            &mut evidence,
-            &mut score_log,
-            &mut events,
-        )?;
-        retrieval
-            .unanswered
-            .report_since(&before, Emission::Instant, &mut events);
-        if instant.hydration.requested > 0 {
-            stage_log.record(
-                Emission::Instant,
-                SearchStage::Hydrate,
-                instant.hydration.duration_ns,
-                Some(instant.hydration.requested),
-                instant.hydration.returned,
-            );
+    // R82: the query is embedded, and the vectors are scanned, beside the
+    // first searches. A pass that cannot use the vector embeds nothing.
+    let (observer, meaning) = match progress.as_mut() {
+        Some(options) => {
+            let options = &mut **options;
+            let meaning = first_stage
+                .vector
+                .ready()
+                .filter(|_| depths.dense > 0 && !no_file_passes)
+                .map(|index| {
+                    let source = &mut *options.dense;
+                    let (depth, length) = (depths.dense, &ranking.length);
+                    move || search_by_meaning(source, index, depth, unit_filter, length, cancel)
+                });
+            (Some(&mut *options.observer), meaning)
         }
-        let document_ns = retrieve::elapsed_ns(started).saturating_sub(instant.snippets_ns);
-        let built = instant.built;
-        stage_log.record(
-            Emission::Instant,
-            SearchStage::Document,
-            document_ns,
-            Some(instant_units),
-            built.hits.len(),
-        );
+        None => (None, None),
+    };
+    // R31: no read of the store is kept while the model runs.
+    let release_reads = || params.hydration.release_reads();
+    let (first, meaning) = beside(meaning, release_reads, || {
+        let mut retrieval = retrieve::retrieve(
+            &RetrievalRequest {
+                analysis: &analysis,
+                query_vector: query_vector.as_deref(),
+                depths: instant_depths,
+                first_stage,
+                hydration: params.hydration,
+                length: &ranking.length,
+                filename_scoring: ranking.filename_scoring,
+                every_word: measure.as_ref().is_some_and(|measure| !measure.limits),
+                unit_filter,
+            },
+            cancel,
+        )?;
+        // The counts of the words, for the score (R84).
+        let mut evidence = Evidence::new(std::mem::take(&mut retrieval.evidence));
+        let mut score_log = ScoreLog::default();
+        // One list of words for the whole pass, as the full text searched them.
+        let words = words_for(&analysis, &retrieval.by_start);
+        // An index that can serve has answered when no file is left to rank.
+        retrieval.answered |= no_file_passes
+            && ((depths.lexical > 0 && first_stage.lexical.ready().is_some())
+                || (depths.filename > 0 && first_stage.filename.ready().is_some())
+                || (depths.dense > 0 && first_stage.vector.ready().is_some()));
+        // The exact set needs the full text also when its depth is zero.
+        if analysis.boolean.is_some()
+            && let IndexState::Unavailable(cause) = first_stage.lexical
+        {
+            retrieval.unanswered.record(RetrieverKind::Lexical, cause);
+        }
+        // When no index can answer any more, fail before the first list.
+        if !(progressive && depths.dense > 0 && first_stage.vector.ready().is_some()) {
+            retrieval.unanswered.require_an_answer(retrieval.answered)?;
+        }
+        retrieval.unanswered.report(Emission::Instant, &mut events);
+        let instant_units = retrieval.filename.len() + retrieval.lexical.len();
         record_event(
             &mut events,
             Emission::Instant,
-            RankingStage::Document,
+            RankingStage::Retrieve,
             StageSwitch::Enabled,
+            None,
             Some(instant_units),
-            Some(built.hits.len()),
-            document_ns,
+            retrieval.timings.lexical_ns + retrieval.timings.filename_ns,
         );
-        record_first_list_snippets(
-            &mut events,
-            &mut stage_log,
+        stage_log.record(
             Emission::Instant,
-            ranking.snippets.enabled,
-            built.hits.len(),
-            instant.snippets_ns,
+            SearchStage::Lexical,
+            retrieval.timings.lexical_ns,
+            None,
+            retrieval.lexical.len(),
         );
-        snippet_reuse = reusable_snippets(&built, &hydrated, score_log.shown());
-        let is_final = budget.max_stage < MaxStage::Hybrid;
-        emit_payload(
-            options,
-            &events,
-            &mut stage_log,
-            EmissionPayload {
-                emission: Emission::Instant,
-                is_final,
-                hits: built.hits.clone(),
-                snippets: built.snippets,
-                marks: words.marks().to_vec(),
-                reasons: score_log.reasons(&analysis, instant.filter.as_ref(), &built.units),
-                depth: instant.depth,
-                filter: instant.filter.clone(),
-                events: Vec::new(),
-                stages: Vec::new(),
-                semantic_used: false,
-                query_embedding: None,
-            },
-        )?;
-        if is_final {
-            return Ok(partial_outcome(
-                built.hits,
-                built.report,
-                instant.depth,
-                instant.filter,
-                events,
-                stage_log,
-                analysis,
-                depths,
-                ranking,
+        stage_log.record(
+            Emission::Instant,
+            SearchStage::Filename,
+            retrieval.timings.filename_ns,
+            None,
+            retrieval.filename.len(),
+        );
+
+        // The Instant emission: analysis, the two Instant retrievers, and grouping.
+        // It never waits for the model, so S1 measures what is beside it, not
+        // behind it.
+        //
+        // The contexts it hydrates and decompresses are carried into the Hybrid
+        // stage, which then hydrates only the passage ids this map does not hold —
+        // the dense candidates — instead of the whole pool again (S3.2).
+        let mut hydrated: HashMap<UnitRef, ChunkContext> = HashMap::new();
+        // The snippets of the last list, for the one that follows it (S3.4).
+        let mut snippet_reuse: Option<HashMap<UnitRef, outcome::ReusedSnippet>> = None;
+        let mut ended = None;
+        if let Some(observer) = observer {
+            let started = Instant::now();
+            let before = retrieval.unanswered.clone();
+            let instant = instant_emission(
+                params,
+                &analysis,
+                &words,
+                &mut retrieval,
+                &depths,
+                &filters,
+                filter_files.as_deref(),
+                &strict_files,
                 limit,
-                score_log.lists,
-            ));
+                cancel,
+                ranking,
+                &mut hydrated,
+                &mut evidence,
+                &mut score_log,
+                &mut events,
+            )?;
+            retrieval
+                .unanswered
+                .report_since(&before, Emission::Instant, &mut events);
+            if instant.hydration.requested > 0 {
+                stage_log.record(
+                    Emission::Instant,
+                    SearchStage::Hydrate,
+                    instant.hydration.duration_ns,
+                    Some(instant.hydration.requested),
+                    instant.hydration.returned,
+                );
+            }
+            let document_ns = retrieve::elapsed_ns(started).saturating_sub(instant.snippets_ns);
+            let built = instant.built;
+            stage_log.record(
+                Emission::Instant,
+                SearchStage::Document,
+                document_ns,
+                Some(instant_units),
+                built.hits.len(),
+            );
+            record_event(
+                &mut events,
+                Emission::Instant,
+                RankingStage::Document,
+                StageSwitch::Enabled,
+                Some(instant_units),
+                Some(built.hits.len()),
+                document_ns,
+            );
+            record_first_list_snippets(
+                &mut events,
+                &mut stage_log,
+                Emission::Instant,
+                ranking.snippets.enabled,
+                built.hits.len(),
+                instant.snippets_ns,
+            );
+            snippet_reuse = reusable_snippets(&built, &hydrated, score_log.shown());
+            let is_final = budget.max_stage < MaxStage::Hybrid;
+            emit_payload(
+                observer,
+                &events,
+                &mut stage_log,
+                EmissionPayload {
+                    emission: Emission::Instant,
+                    is_final,
+                    hits: built.hits.clone(),
+                    snippets: built.snippets,
+                    marks: words.marks().to_vec(),
+                    reasons: score_log.reasons(&analysis, instant.filter.as_ref(), &built.units),
+                    depth: instant.depth,
+                    filter: instant.filter.clone(),
+                    events: Vec::new(),
+                    stages: Vec::new(),
+                    semantic_used: false,
+                    query_embedding: None,
+                },
+            )?;
+            if is_final {
+                ended = Some((built.hits, built.report, instant.depth, instant.filter));
+            }
         }
+        Ok(FirstLists {
+            retrieval,
+            words,
+            evidence,
+            score_log,
+            hydrated,
+            snippet_reuse,
+            ended,
+        })
+    })?;
+    let FirstLists {
+        mut retrieval,
+        words,
+        evidence,
+        mut score_log,
+        mut hydrated,
+        mut snippet_reuse,
+        ended,
+    } = first;
+    if let Some((hits, report, depth, filter)) = ended {
+        return Ok(partial_outcome(
+            hits,
+            report,
+            depth,
+            filter,
+            events,
+            stage_log,
+            analysis,
+            depths,
+            ranking,
+            limit,
+            score_log.lists,
+        ));
     }
 
-    // Hybrid's own Retrieve stage: the dense channel, embedded lazily so the
-    // Instant emission is never delayed by the model (SPEC-0002-R28).
+    // Hybrid's own Retrieve stage: the dense channel, which ran beside the
+    // first searches.
     retrieve::poll(cancel)?;
     if depths.dense > 0
         && !no_file_passes
@@ -562,24 +690,15 @@ fn run_layered(
     {
         retrieval.unanswered.record(RetrieverKind::Dense, cause);
     }
-    if let Some(options) = progress.as_mut()
-        && depths.dense > 0
-        && !no_file_passes
-        && !retrieval.unanswered.contains(RetrieverKind::Dense)
-        && let Some(query) = options.dense.dense_query()
-    {
-        retrieve::poll(cancel)?;
+    let mut semantic_used = false;
+    let mut query_embedding: Option<QueryEmbeddingTiming> = None;
+    if let Some(found) = meaning.flatten() {
         let started = Instant::now();
-        let dense = retrieve::dense::retrieve(
-            first_stage.vector.ready(),
-            Some(&query.vector),
-            depths.dense,
-            unit_filter,
-            params.hydration,
-            &ranking.length,
-        );
+        let dense = found.hits.and_then(|hits| {
+            retrieve::dense::calibrate(hits, depths.dense, params.hydration, &ranking.length)
+        });
         let dense = retrieval.unanswered.settle(RetrieverKind::Dense, dense)?;
-        let dense_ns = retrieve::elapsed_ns(started);
+        let dense_ns = found.scan_ns.saturating_add(retrieve::elapsed_ns(started));
         retrieval.dense = dense.iter().map(|hit| hit.unit).collect();
         retrieval.rankings[2] = retrieve::SourceRanking {
             tag: seeky_core::RankingTag {
@@ -593,10 +712,10 @@ fn run_layered(
         retrieval.candidate_cap_reached |= retrieval.dense.len() == depths.dense;
         retrieval.timings.dense_ns = Some(dense_ns);
         semantic_used = !retrieval.unanswered.contains(RetrieverKind::Dense);
-        retrieval.answered |= semantic_used && first_stage.vector.ready().is_some();
-        query_vector = Some(query.vector);
-        usual_difference = query.usual_difference;
-        query_embedding = query.timing;
+        retrieval.answered |= semantic_used;
+        query_vector = Some(found.vector);
+        usual_difference = found.usual_difference;
+        query_embedding = found.timing;
         stage_log.record(
             Emission::Hybrid,
             SearchStage::Dense,
@@ -1046,7 +1165,7 @@ fn run_layered(
             None
         };
         emit_payload(
-            options,
+            &mut *options.observer,
             &events,
             &mut stage_log,
             EmissionPayload {
@@ -1306,7 +1425,7 @@ fn run_layered(
                 });
             }
             emit_payload(
-                options,
+                &mut *options.observer,
                 &events,
                 &mut stage_log,
                 EmissionPayload {
@@ -1339,7 +1458,7 @@ fn run_layered(
             ));
         }
         emit_payload(
-            options,
+            &mut *options.observer,
             &events,
             &mut stage_log,
             EmissionPayload {
@@ -1903,7 +2022,7 @@ fn run_reranked_stage(
             Emission::Refined
         };
         emit_payload(
-            options,
+            &mut *options.observer,
             &events,
             &mut stage_log,
             EmissionPayload {
@@ -1975,7 +2094,7 @@ fn words_for(analysis: &QueryAnalysis, by_start: &[bool]) -> QueryWords {
 /// Hand one emission to the observer after attaching its own events and
 /// telemetry (SPEC-0002 §10.5.2).
 fn emit_payload(
-    options: &mut crate::progressive::ProgressiveOptions<'_>,
+    observer: &mut dyn EmissionObserver,
     events: &[RankingEvent],
     stage_log: &mut StageLog,
     mut payload: crate::progressive::EmissionPayload,
@@ -2006,7 +2125,7 @@ fn emit_payload(
         Emission::Reranked => tracing::info_span!("search.reranked"),
     };
     let _entered = span.enter();
-    if !options.observer.emit(payload) {
+    if !observer.emit(payload) {
         // The engine already made the session terminal; no later update may
         // reach the consumer (SPEC-0002-R32).
         return Err(RankingError::Cancelled);

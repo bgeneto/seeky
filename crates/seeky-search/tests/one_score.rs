@@ -117,6 +117,15 @@ impl Fake {
 
     /// One search with all its lists: what it returns, and the lists.
     fn progressive(&self, config: &RankingConfig) -> (RankingOutcome, Vec<EmissionPayload>) {
+        self.progressive_with(config, &mut Embeds(None))
+    }
+
+    /// The same with `dense` as the model.
+    fn progressive_with(
+        &self,
+        config: &RankingConfig,
+        dense: &mut Embeds,
+    ) -> (RankingOutcome, Vec<EmissionPayload>) {
         let mut observer = Payloads(Vec::new());
         let outcome = search_progressive(
             &self.params(None),
@@ -133,7 +142,7 @@ impl Fake {
             &SnippetWiring::none(),
             &mut ProgressiveOptions {
                 observer: &mut observer,
-                dense: &mut Embeds,
+                dense,
                 stop_after: None,
                 started: Instant::now(),
                 handoff: None,
@@ -153,14 +162,15 @@ impl EmissionObserver for Payloads {
     }
 }
 
-struct Embeds;
+/// A model with this usual difference.
+struct Embeds(Option<f64>);
 
 impl DenseQuerySource for Embeds {
     fn dense_query(&mut self) -> Option<DenseQuery> {
         Some(DenseQuery {
             vector: vec![1.0, 0.0],
             timing: None,
-            usual_difference: None,
+            usual_difference: self.0,
         })
     }
 }
@@ -604,4 +614,32 @@ fn a_document_outside_the_reranked_ones_can_stay_above() {
             "{doc}"
         );
     }
+}
+
+// SPEC-0002-R82, SPEC-0010-R84: the vector brings the usual difference of its
+// model from the thread of the embedding to the score.
+#[test]
+fn the_usual_difference_of_the_model_reaches_the_score() {
+    let fake = Fake::new(8);
+    let config = RankingConfig::default();
+    let scores = |outcome: RankingOutcome| -> Vec<(String, f64)> {
+        outcome
+            .hits
+            .into_iter()
+            .map(|hit| (hit.doc_id.clone(), hit.score))
+            .collect()
+    };
+    // Far above the difference of the list, so that meaning counts less.
+    let usual = Some(100.0);
+    let vector = [1.0, 0.0];
+    let params = SearchParameters {
+        usual_difference: usual,
+        ..fake.params(Some(&vector))
+    };
+    let blocking = scores(search_with_ranking(&params, &config, None).expect("search"));
+
+    let progressive = scores(fake.progressive_with(&config, &mut Embeds(usual)).0);
+
+    assert_eq!(progressive, blocking);
+    assert_ne!(progressive, scores(fake.progressive(&config).0));
 }

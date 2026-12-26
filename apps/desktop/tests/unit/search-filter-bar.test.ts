@@ -211,6 +211,8 @@ describe("the filter bar shows what is applied (SPEC-0014-R142)", () => {
       max_bytes: null,
     });
 
+    // Another text: Enter does not start the running search again (R148).
+    controller.setDraft("needles");
     await controller.submit();
     assert.equal(fake.calls.length, 2);
     assert.deepEqual(sent()?.extensions, ["pdf"]);
