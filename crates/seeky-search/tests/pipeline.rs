@@ -1960,7 +1960,7 @@ fn every_ranking_knob_is_threaded_from_config() {
     // only for a query that contains filter syntax.
     type Threaded = (&'static str, &'static str, fn(&mut RankingConfig));
     let threaded: Vec<Threaded> = vec![
-        ("version", "any", |config| config.version = 3),
+        ("version", "any", |config| config.version = 4),
         ("candidate.filename", "any", |config| {
             config.candidate.filename = 1;
         }),
@@ -2147,6 +2147,11 @@ fn every_ranking_knob_is_threaded_from_config() {
         ("length.buckets", "chunk text", |config| {
             config.length.dense_min_tokens = Some(1);
             config.length.buckets[0].factor = 0.25;
+        }),
+        // The values of the score need the counts of a real index; the test
+        // `every_value_of_the_score_reaches_it` of `seeky-engine` probes them.
+        ("score.enabled", "chunk text", |config| {
+            config.score.enabled = true;
         }),
     ];
     let threaded_names: Vec<&str> = threaded.iter().map(|(name, _, _)| *name).collect();

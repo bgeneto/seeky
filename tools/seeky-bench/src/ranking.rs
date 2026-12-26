@@ -188,6 +188,27 @@ mod tests {
         over_shipped(&json!({"rerank": {"enabled": false}})).expect("nothing is reranked");
     }
 
+    // SPEC-0010-R93
+    #[test]
+    fn an_old_ranking_config_is_refused_by_name() {
+        let failure = over_shipped(&json!({"version": 2})).expect_err("an old document");
+        assert_eq!(failure.code, 2);
+        assert!(
+            failure.message.contains("ranking version must be 3"),
+            "{}",
+            failure.message
+        );
+        let ranking = over_shipped(&json!({"version": 3, "score": {"enabled": true}}))
+            .expect("the score is a section of the ranking");
+        assert!(ranking.score.enabled);
+        let failure = over_shipped(&json!({"score": {"weight": 1}})).expect_err("no knob");
+        assert!(
+            failure.message.contains("`score.weight`"),
+            "{}",
+            failure.message
+        );
+    }
+
     // SPEC-0003-R42
     #[test]
     fn an_unknown_ranking_knob_is_refused_by_name() {

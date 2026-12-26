@@ -124,6 +124,25 @@ pub fn dedupe_passages(
     config: &DedupeConfig,
     vectors: Option<&HashMap<PassageId, Vec<f32>>>,
 ) -> DedupeOutcome {
+    dedupe(candidates, config, vectors, Canonical::ByKey)
+}
+
+/// [`dedupe_passages`] for candidates that are in their order already
+/// (SPEC-0010-R89): the first of equal passages is kept.
+pub(crate) fn dedupe_passages_in_order(
+    candidates: &[Candidate],
+    config: &DedupeConfig,
+    vectors: Option<&HashMap<PassageId, Vec<f32>>>,
+) -> DedupeOutcome {
+    dedupe(candidates, config, vectors, Canonical::AsRanked)
+}
+
+fn dedupe(
+    candidates: &[Candidate],
+    config: &DedupeConfig,
+    vectors: Option<&HashMap<PassageId, Vec<f32>>>,
+    canonical: Canonical,
+) -> DedupeOutcome {
     let mut passage_collapsed = 0;
     let mut passage_vector_unavailable = 0;
     if !config.enabled || candidates.len() < 2 {
@@ -177,12 +196,13 @@ pub fn dedupe_passages(
         let root = find(&mut parent, index);
         match best.get(&root) {
             Some(&current)
-                if !better(
-                    candidates[index].score,
-                    candidates[index].unit,
-                    candidates[current].score,
-                    candidates[current].unit,
-                ) => {}
+                if canonical == Canonical::AsRanked
+                    || !better(
+                        candidates[index].score,
+                        candidates[index].unit,
+                        candidates[current].score,
+                        candidates[current].unit,
+                    ) => {}
             _ => {
                 best.insert(root, index);
             }
@@ -252,6 +272,34 @@ pub fn collapse_documents(
     config: &DedupeConfig,
     protected: &HashSet<DocId>,
 ) -> CollapseOutcome {
+    collapse(ranked, digests, config, protected, Canonical::ByKey)
+}
+
+/// [`collapse_documents`] for a list whose order says which member of a
+/// cluster stands: the first one (SPEC-0010-R87, R88).
+pub(crate) fn collapse_documents_in_order(
+    ranked: &[ScoredDocument<'_>],
+    digests: &HashMap<DocId, DocumentDigest>,
+    config: &DedupeConfig,
+    protected: &HashSet<DocId>,
+) -> CollapseOutcome {
+    collapse(ranked, digests, config, protected, Canonical::AsRanked)
+}
+
+/// How the member of a cluster that stands is chosen.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Canonical {
+    ByKey,
+    AsRanked,
+}
+
+fn collapse(
+    ranked: &[ScoredDocument<'_>],
+    digests: &HashMap<DocId, DocumentDigest>,
+    config: &DedupeConfig,
+    protected: &HashSet<DocId>,
+    canonical: Canonical,
+) -> CollapseOutcome {
     let mut report = CollapseReport::default();
     if !config.enabled {
         return CollapseOutcome {
@@ -284,16 +332,19 @@ pub fn collapse_documents(
         })
         .collect();
 
-    // Canonical order: the R28 key over the ranked set.
+    // Canonical order: the R28 key over the ranked set, or the order of the
+    // list itself.
     let mut order: Vec<usize> = (0..ranked.len()).collect();
-    order.sort_by(|&left, &right| {
-        canonical_order(
-            ranked[left],
-            &identities[left],
-            ranked[right],
-            &identities[right],
-        )
-    });
+    if canonical == Canonical::ByKey {
+        order.sort_by(|&left, &right| {
+            canonical_order(
+                ranked[left],
+                &identities[left],
+                ranked[right],
+                &identities[right],
+            )
+        });
+    }
 
     let mut cluster_of: Vec<Option<usize>> = vec![None; ranked.len()];
     let mut clusters: Vec<DuplicateCluster> = Vec::new();
@@ -473,6 +524,23 @@ mod tests {
 
     fn hash(value: u8) -> [u8; 32] {
         [value; 32]
+    }
+
+    /// SPEC-0010-R89: of equal passages in their order, the first is kept, not
+    /// the one with the lower number.
+    #[test]
+    fn passages_in_order_keep_the_first_of_equal_ones() {
+        let candidates = [
+            candidate(9, "a", 0.5, Some(hash(1))),
+            candidate(2, "a", 0.5, Some(hash(1))),
+        ];
+        let config = DedupeConfig::default();
+        let kept = dedupe_passages_in_order(&candidates, &config, None).candidates;
+        assert_eq!(kept, candidates[..1]);
+        assert_eq!(
+            dedupe_passages(&candidates, &config, None).candidates,
+            candidates[1..]
+        );
     }
 
     fn candidate(passage: i64, doc: &str, score: f64, hash: Option<[u8; 32]>) -> Candidate {

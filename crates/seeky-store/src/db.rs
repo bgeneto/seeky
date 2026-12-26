@@ -17,7 +17,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
     COPIES_NAMED, CopyGroup, Coverage, DocumentDigest, EntityKind, FileId, FileSet, FilenameQuery,
     IndexError, IndexKind, JobErrorKind, Locator, Modality, PartialReason, PassageDigest,
-    PassageId, ResolvedFilter, Root, StoreComponent, UnitRef, VectorSpace, path_quality_cmp,
+    PassageId, ResolvedFilter, Root, StoreComponent, UnitPlace, UnitRef, VectorSpace,
+    path_quality_cmp,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -2137,10 +2138,11 @@ fn equal_passage(
 }
 
 /// Order the members that are equal in the score of the name and in date by
-/// their path, then by their document ID. The table does not hold either.
+/// their relative path, then by their full path (SPEC-0010-R76, R89). The
+/// table does not hold either.
 fn order_equal_members(conn: &Connection, members: &mut [CopyMember]) -> Result<()> {
     let mut statement = conn
-        .prepare_cached("SELECT rel_path, doc_id FROM files WHERE id = ?1")
+        .prepare_cached("SELECT rel_path, path FROM files WHERE id = ?1")
         .map_err(sqlite_to_store_error)?;
     for equal in members.chunk_by_mut(|left, right| {
         left.score.total_cmp(&right.score).is_eq() && left.modified == right.modified
@@ -2155,14 +2157,98 @@ fn order_equal_members(conn: &Connection, members: &mut [CopyMember]) -> Result<
                 .map_err(sqlite_to_store_error)?;
             keyed.push((key, *member));
         }
-        keyed.sort_by(|((left_path, left_doc), _), ((right_path, right_doc), _)| {
-            path_quality_cmp(left_path, right_path).then_with(|| left_doc.cmp(right_doc))
-        });
+        keyed.sort_by(
+            |((left_path, left_full), _), ((right_path, right_full), _)| {
+                path_quality_cmp(left_path, right_path).then_with(|| left_full.cmp(right_full))
+            },
+        );
         for (slot, (_, member)) in equal.iter_mut().zip(keyed) {
             *slot = member;
         }
     }
     Ok(())
+}
+
+/// Which of the passages `ids` have a vector in the instance, in one statement
+/// for each [`MAX_INLINE_FILE_BINDS`] of them (SPEC-0010-R86).
+pub(crate) fn passages_with_vector(
+    conn: &Connection,
+    space: &VectorSpace,
+    instance_id: i64,
+    ids: &[i64],
+) -> Result<HashSet<i64>> {
+    let mut found = HashSet::with_capacity(ids.len());
+    for window in ids.chunks(MAX_INLINE_FILE_BINDS) {
+        let sql = format!(
+            "SELECT ve.unit_id
+             FROM vector_entries ve
+             JOIN embedding_cache c
+               ON c.space_key = ? AND c.embed_key = ve.embed_key
+             WHERE ve.instance_id = ? AND ve.unit_kind = 'passage' AND ve.unit_id IN ({})",
+            vec!["?"; window.len()].join(",")
+        );
+        let mut statement = conn.prepare_cached(&sql).map_err(sqlite_to_store_error)?;
+        let values = std::iter::once(rusqlite::types::Value::Text(space.space_key.clone()))
+            .chain([rusqlite::types::Value::Integer(instance_id)])
+            .chain(window.iter().map(|&id| rusqlite::types::Value::Integer(id)));
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(values), |row| row.get(0))
+            .map_err(sqlite_to_store_error)?;
+        for row in rows {
+            found.insert(row.map_err(sqlite_to_store_error)?);
+        }
+    }
+    Ok(found)
+}
+
+/// Where each of `units` stands (SPEC-0010-R84, R89): one statement for the
+/// passages and one for the files, for each [`MAX_INLINE_FILE_BINDS`] units.
+pub(crate) fn unit_places(conn: &Connection, units: &[UnitRef]) -> Result<Vec<UnitPlace>> {
+    let passages: Vec<i64> = units
+        .iter()
+        .filter_map(|unit| unit.passage())
+        .map(|passage| passage.0)
+        .collect();
+    let files: Vec<i64> = units
+        .iter()
+        .filter_map(|unit| unit.file())
+        .map(|file| file.0)
+        .collect();
+    let mut places = Vec::with_capacity(units.len());
+    type Read<'a> = (&'a [i64], &'a str, fn(i64) -> UnitRef);
+    let reads: [Read<'_>; 2] = [
+        (
+            &passages,
+            "SELECT p.id, p.file_id, p.ordinal, f.rel_path
+             FROM passages p JOIN files f ON f.id = p.file_id WHERE p.id",
+            |id| UnitRef::Passage(PassageId(id)),
+        ),
+        (
+            &files,
+            "SELECT f.id, f.id, 0, f.rel_path FROM files f WHERE f.id",
+            |id| UnitRef::File(FileId(id)),
+        ),
+    ];
+    for (ids, sql, unit) in reads {
+        for window in ids.chunks(MAX_INLINE_FILE_BINDS) {
+            let sql = format!("{sql} IN ({})", vec!["?"; window.len()].join(","));
+            let mut statement = conn.prepare_cached(&sql).map_err(sqlite_to_store_error)?;
+            let rows = statement
+                .query_map(rusqlite::params_from_iter(window), |row| {
+                    Ok(UnitPlace {
+                        unit: unit(row.get(0)?),
+                        file: FileId(row.get(1)?),
+                        ordinal: row.get(2)?,
+                        rel_path: row.get(3)?,
+                    })
+                })
+                .map_err(sqlite_to_store_error)?;
+            for row in rows {
+                places.push(row.map_err(sqlite_to_store_error)?);
+            }
+        }
+    }
+    Ok(places)
 }
 
 /// The copies among the files of `units` (SPEC-0010-R76). `units` are the best

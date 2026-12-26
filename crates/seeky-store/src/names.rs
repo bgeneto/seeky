@@ -526,6 +526,9 @@ struct NameQuery<'q> {
     last: Option<char>,
     /// The extension that the text ends in.
     ext: Option<String>,
+    /// The concepts whose number orders the files before their score: the
+    /// codes, when the query asks for them first (SPEC-0010-R88); else none.
+    first: u64,
 }
 
 impl<'q> NameQuery<'q> {
@@ -565,7 +568,13 @@ impl<'q> NameQuery<'q> {
             .map_or(stem.as_str(), |(_, base)| base)
             .trim()
             .to_owned();
+        let first = concepts
+            .iter()
+            .enumerate()
+            .filter(|(_, concept)| query.codes_first && concept.kind.is_code())
+            .fold(0, |mask, (at, _)| mask | (1 << at));
         Some(Self {
+            first,
             concepts,
             forms: NameForms {
                 inside: Forms::new(inside),
@@ -754,6 +763,8 @@ pub(crate) struct NameTable {
     /// The words of all names without their extension, divided by the number
     /// of files (SPEC-0006-R75).
     average_words: f64,
+    /// The files that have a passage.
+    with_text: u64,
     /// The entries whose title ends in its extension, as `a.pdf.pdf` gives,
     /// in their order. There are few, so nothing is kept for each file.
     doubled: Vec<usize>,
@@ -877,8 +888,14 @@ impl NameTable {
             roots,
             copies,
             average_words: 0.0,
+            with_text: 0,
             doubled: Vec::new(),
         };
+        table.with_text = table
+            .entries
+            .iter()
+            .filter(|entry| entry.passage_id.is_some())
+            .count() as u64;
         let mut words = 0;
         let mut doubled = Vec::new();
         for at in 0..table.entries.len() {
@@ -1223,13 +1240,21 @@ impl NameTable {
         let cap = limit.clamp(1, 200);
         let weighed = self.weigh(&query, files);
 
+        // How many of the codes that come first a file has.
+        let codes = |at: usize| {
+            if query.first == 0 {
+                return 0;
+            }
+            let (title, dir) = self.masks(&weighed, at);
+            ((title | dir) & query.first).count_ones()
+        };
         // A score and the number of its entry.
         let order = |left: &(f32, usize), right: &(f32, usize)| {
             let left_entry = &self.entries[left.1];
             let right_entry = &self.entries[right.1];
-            right
-                .0
-                .total_cmp(&left.0)
+            codes(right.1)
+                .cmp(&codes(left.1))
+                .then_with(|| right.0.total_cmp(&left.0))
                 .then_with(|| right_entry.modified.cmp(&left_entry.modified))
                 .then_with(|| {
                     self.raw_titles
@@ -1665,6 +1690,7 @@ mod tests {
             text: words.join(" "),
             concepts: concepts.to_vec(),
             scoring: FilenameScoring::Scored,
+            codes_first: false,
         }
     }
 
@@ -1699,6 +1725,7 @@ mod tests {
             text: text.to_owned(),
             concepts,
             scoring: FilenameScoring::Scored,
+            codes_first: false,
         }
     }
 
@@ -2012,6 +2039,7 @@ mod tests {
             words: vec![0; asked.len()],
             in_names: vec![0; asked.len() * k],
             in_folders: vec![0; asked.len() * k],
+            files_with_text: read.iter().filter(|file| file.passage.is_some()).count() as u64,
             ..NameCounts::default()
         };
         let mut all_words = 0;
@@ -3270,7 +3298,7 @@ mod tests {
     #[test]
     fn the_table_of_names_answers_for_words_folders_and_copies() {
         // SPEC-0006-R72, SPEC-0010-R76: which files have one identity, and in
-        // which order (name, date, path, ID).
+        // which order (name, date, path below the root, full path).
         let named = CopyFile {
             title: "final report",
             ..copy_file("final report.pdf", 50, Some(7))
@@ -3310,7 +3338,8 @@ mod tests {
         );
 
         // The name that was searched is first; then the newest; then the better
-        // path; then the lower document ID (`doc-095` for file 5).
+        // path; then the lower full path (`C:/r1` for file 2, although file 5
+        // has the lower document ID).
         let by_name = ask(&conn, "final", &[passage(10)], None);
         assert_eq!(
             by_name,
@@ -3318,20 +3347,20 @@ mod tests {
                 units: vec![(passage(10), Some(passage(40)))],
                 joined: 1,
                 others: 4,
-                named: files(&[5, 2, 3, 1]),
+                named: files(&[2, 5, 3, 1]),
             }]
         );
-        let by_date = ask(&conn, "nothing", &[passage(10), passage(21)], None);
+        let by_date = ask(&conn, "nothing", &[passage(10), passage(51)], None);
         assert_eq!(
             by_date,
             [CopyGroup {
                 units: vec![
-                    (passage(10), Some(passage(50))),
-                    (passage(21), Some(passage(51))),
+                    (passage(10), Some(passage(20))),
+                    (passage(51), Some(passage(21))),
                 ],
                 joined: 2,
                 others: 4,
-                named: files(&[2, 3, 1, 4]),
+                named: files(&[5, 3, 1, 4]),
             }]
         );
 

@@ -19,6 +19,7 @@ pub mod dedupe;
 pub mod group;
 pub mod length;
 
+pub(crate) use aggregate::report_without_signals;
 pub use aggregate::{
     AggregateInput, DocumentLayerReport, DocumentSignal, PassageEvidence, RankingEvidence,
     SignalMask, aggregate, order_by_best_passage_scoped,
@@ -27,5 +28,7 @@ pub use dedupe::{
     CollapseOutcome, CollapseReason, CollapseReport, DedupeOutcome, DuplicateCluster,
     ScoredDocument, collapse_documents, dedupe_passages, down_weight_boilerplate,
 };
+pub(crate) use dedupe::{collapse_documents_in_order, dedupe_passages_in_order};
+pub(crate) use group::group_in_order;
 pub use group::{Candidate, DocumentGroup, Grouping, group};
 pub use length::{LengthBiasReport, LengthBucketRow};

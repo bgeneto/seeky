@@ -1004,6 +1004,53 @@ impl VectorIndex for FlatInt8MmapIndex {
         &self.space
     }
 
+    /// One pass over the rows of the snapshot, which are mapped: no statement
+    /// and no read of the database.
+    fn has_vectors(&self, units: &[UnitRef]) -> std::result::Result<Option<Vec<bool>>, IndexError> {
+        let mut wanted: Vec<i64> = units
+            .iter()
+            .filter_map(|unit| unit.passage())
+            .map(|passage| passage.0)
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let mut found = vec![false; wanted.len()];
+        let mut left = wanted.len();
+        for segment in &self.snapshot.segments {
+            if left == 0 {
+                break;
+            }
+            let rows = segment.rows.bytes().as_chunks::<ROW_BYTES>().0;
+            for (local, bytes) in rows.iter().take(segment.row_count).enumerate() {
+                let Some(Ok(id)) = bytes
+                    .first_chunk::<8>()
+                    .map(|raw| wanted.binary_search(&i64::from_le_bytes(*raw)))
+                else {
+                    continue;
+                };
+                let global = u64::try_from(segment.base.saturating_add(local)).unwrap_or(u64::MAX);
+                if found[id]
+                    || self.snapshot.tombstones.binary_search(&global).is_ok()
+                    || Row::decode(bytes).is_ok_and(Row::tombstoned)
+                {
+                    continue;
+                }
+                found[id] = true;
+                left -= 1;
+            }
+        }
+        Ok(Some(
+            units
+                .iter()
+                .map(|unit| {
+                    unit.passage()
+                        .and_then(|id| wanted.binary_search(&id.0).ok())
+                        .is_some_and(|at| found[at])
+                })
+                .collect(),
+        ))
+    }
+
     fn search(
         &self,
         query: &QueryVector<'_>,
@@ -2560,6 +2607,43 @@ mod tests {
         assert!(
             Arc::ptr_eq(&first.snapshot, &second.snapshot),
             "the second read snapshot reuses the cached mmaps"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn has_vectors_answers_for_many_units_without_the_deleted() -> Result<()> {
+        // SPEC-0010-R86: units of two segments, one deleted, one absent.
+        let directory = tempfile::tempdir().unwrap();
+        let space = space(8);
+        let row = |id| (UnitRef::Passage(PassageId(id)), FileId(1), vec![0.5; 8]);
+        build_component(directory.path(), &space, &[row(7), row(8)])?;
+        let mut writer = FlatInt8MmapWriter::open(directory.path(), &space)?;
+        writer.upsert(
+            UnitRef::Passage(PassageId(6)),
+            FileId(1),
+            &[0.5; 8],
+            &space.space_key,
+        )?;
+        writer.delete(UnitRef::Passage(PassageId(8)));
+        writer.commit(ChangeSeq(2))?;
+        invalidate_snapshot_cache(directory.path());
+        let index = FlatInt8MmapIndex::open(
+            directory.path(),
+            space,
+            1,
+            descriptor(),
+            SharedConnection::new(Connection::open_in_memory().unwrap()),
+        )
+        .unwrap();
+        let units = [9, 8, 7, 6, 7].map(|id| UnitRef::Passage(PassageId(id)));
+        assert_eq!(
+            index.has_vectors(&units).unwrap(),
+            Some(vec![false, false, true, true, true])
+        );
+        assert_eq!(
+            index.has_vectors(&[UnitRef::File(FileId(7))]).unwrap(),
+            Some(vec![false])
         );
         Ok(())
     }

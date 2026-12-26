@@ -22,6 +22,7 @@ pub fn retrieve(
     analysis: &QueryAnalysis,
     depth: usize,
     identifier_context: IdentifierContext,
+    codes_first: bool,
     unit_filter: UnitFilter<'_>,
     length: &LengthConfig,
 ) -> Result<LexicalAnswer, RankingError> {
@@ -38,6 +39,7 @@ pub fn retrieve(
             k1: length.bm25_k1,
             b: length.bm25_b,
         },
+        codes_first,
     };
     let answer = index
         .search(&query, unit_filter, depth)
@@ -122,6 +124,7 @@ mod tests {
                 &analysis(),
                 10,
                 IdentifierContext::Dropped,
+                false,
                 UnitFilter::All,
                 &length,
             )
@@ -154,6 +157,7 @@ mod tests {
                 analysis,
                 depth,
                 IdentifierContext::Scored,
+                false,
                 UnitFilter::All,
                 &LengthConfig::default(),
             )

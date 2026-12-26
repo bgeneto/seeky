@@ -5,13 +5,19 @@ use seeky_core::{
     FilenameIndex, FilenameQuery, FilenameScoring, NameAnswer, QueryAnalysis, UnitFilter,
 };
 
-/// The query as the filename index gets it.
+/// The query as the filename index gets it. `codes_first` is that of
+/// [`FilenameQuery`].
 #[must_use]
-pub fn names_query(analysis: &QueryAnalysis, scoring: FilenameScoring) -> FilenameQuery {
+pub fn names_query(
+    analysis: &QueryAnalysis,
+    scoring: FilenameScoring,
+    codes_first: bool,
+) -> FilenameQuery {
     FilenameQuery {
         text: analysis.normalized.clone(),
         concepts: analysis.concepts.clone(),
         scoring,
+        codes_first,
     }
 }
 
@@ -28,6 +34,7 @@ pub fn search(
     analysis: &QueryAnalysis,
     depth: usize,
     scoring: FilenameScoring,
+    codes_first: bool,
     unit_filter: UnitFilter<'_>,
 ) -> Result<NameAnswer, RankingError> {
     if depth == 0 {
@@ -38,7 +45,11 @@ pub fn search(
     };
     let _span = tracing::info_span!("search.filename", limit = depth).entered();
     let answer = index
-        .search(&names_query(analysis, scoring), unit_filter, depth)
+        .search(
+            &names_query(analysis, scoring, codes_first),
+            unit_filter,
+            depth,
+        )
         .map_err(RankingError::Index)?;
     for hit in &answer.files {
         if !hit.score.is_finite() {

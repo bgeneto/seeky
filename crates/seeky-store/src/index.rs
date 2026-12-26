@@ -284,7 +284,8 @@ impl SqliteLexicalIndex {
         let has_code = concepts.iter().any(|concept| concept.kind.is_code());
         // SPEC-0010-R70: with `Dropped`, only the codes of a query with a code
         // are searched.
-        let codes_only = has_code && query.context == IdentifierContext::Dropped;
+        let codes_only =
+            has_code && !query.codes_first && query.context == IdentifierContext::Dropped;
         let searched = |concept: &Concept| !codes_only || concept.kind.is_code();
         // The trigram variant matches parts of words as it is: it has no start
         // of a word, and its vocabulary holds no words to call common.
@@ -292,7 +293,8 @@ impl SqliteLexicalIndex {
             decide_starts(connection, &table, concepts, &searched, by_start)?;
         }
         // A query that must have its context keeps every word (SPEC-0010-R63).
-        let required = has_code && query.context == IdentifierContext::Required;
+        let required =
+            has_code && !query.codes_first && query.context == IdentifierContext::Required;
         let high_df = self.high_df_terms().filter(|_| !required);
         let none = CommonTerms::default();
         let kept = high_df.as_ref().map_or(&none, |terms| &terms.common).apply(
@@ -325,13 +327,32 @@ impl SqliteLexicalIndex {
             let found = evidence::unmatched(connection, &table)?;
             return Ok((Vec::new(), kept_for(found, &[])));
         }
-        let needs = needs(concepts, query.context, &expression.concept_of);
+        let needs = if query.codes_first {
+            Vec::new()
+        } else {
+            needs(concepts, query.context, &expression.concept_of)
+        };
         let phrases = Phrases {
             expression: &expression.text,
             concept_of: &expression.concept_of,
         };
         let found = evidence::read(connection, &table, &phrases)?;
-        let rows = evidence::best(connection, found.scores(query.bm25, &needs), files, limit)?;
+        let scores = found.scores(query.bm25, &needs);
+        let codes = if query.codes_first {
+            code_mask(concepts)
+        } else {
+            0
+        };
+        // Those with more codes of the query first (SPEC-0010-R88); within one
+        // number of codes by score, then by ID.
+        let mut rows = Vec::new();
+        for scores in found.by_codes(scores, codes) {
+            let room = limit - rows.len();
+            rows.extend(evidence::best(connection, scores, files, room)?);
+            if rows.len() == limit {
+                break;
+            }
+        }
         Ok((rows, kept_for(found, &expression.concept_of)))
     }
 }
@@ -439,6 +460,15 @@ fn decide_starts(
     failure
         .into_inner()
         .map_or(Ok(()), |error| Err(sqlite_to_store_error(error)))
+}
+
+/// The concepts that are codes, one bit for each.
+fn code_mask(concepts: &[Concept]) -> u64 {
+    concepts
+        .iter()
+        .enumerate()
+        .filter(|(_, concept)| concept.kind.is_code())
+        .fold(0, |mask, (number, _)| mask | (1 << number))
 }
 
 /// What a passage must have of a query with a code, as masks of which it needs
@@ -663,6 +693,26 @@ impl VectorIndex for ExactF32VectorIndex {
 
     fn space(&self) -> &VectorSpace {
         &self.space
+    }
+
+    fn has_vectors(&self, units: &[UnitRef]) -> std::result::Result<Option<Vec<bool>>, IndexError> {
+        let ids: Vec<i64> = units
+            .iter()
+            .filter_map(|unit| unit.passage())
+            .map(|passage| passage.0)
+            .collect();
+        let found = self
+            .connection
+            .with(|connection| {
+                db::passages_with_vector(connection, &self.space, self.instance_id, &ids)
+            })
+            .map_err(|error| index_error(self.descriptor.backend, IndexKind::Vector, error))?;
+        Ok(Some(
+            units
+                .iter()
+                .map(|unit| unit.passage().is_some_and(|id| found.contains(&id.0)))
+                .collect(),
+        ))
     }
 
     fn search(
@@ -929,6 +979,13 @@ impl VectorIndex for VectorBackend {
         match self {
             Self::Exact(index) => index.search(query, filter, limit),
             Self::Flat(index) => index.search(query, filter, limit),
+        }
+    }
+
+    fn has_vectors(&self, units: &[UnitRef]) -> std::result::Result<Option<Vec<bool>>, IndexError> {
+        match self {
+            Self::Exact(index) => index.has_vectors(units),
+            Self::Flat(index) => index.has_vectors(units),
         }
     }
 }
@@ -1513,6 +1570,24 @@ mod tests {
             assert!((hits[0].score - 1.0).abs() < 1e-6, "dimension {dimension}");
             drop_instance(&shared, instance_id, dimension);
         }
+    }
+
+    #[test]
+    fn has_vectors_answers_for_many_units_at_once() {
+        // SPEC-0010-R86: a unit with a vector of the instance, a passage
+        // without one, and a unit that can have none.
+        let shared = memory();
+        let instance_id = db(&shared, |connection| insert_instance(connection, 4));
+        let index = ExactF32VectorIndex::new(shared.clone(), &instance_ref(instance_id, 4));
+        let units = [
+            UnitRef::Passage(PassageId(2)),
+            UnitRef::Passage(PassageId(1)),
+            UnitRef::File(seeky_core::FileId(1)),
+        ];
+        assert_eq!(
+            index.has_vectors(&units).expect("read"),
+            Some(vec![false, true, false])
+        );
     }
 
     #[test]

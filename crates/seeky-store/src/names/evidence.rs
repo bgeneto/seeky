@@ -68,6 +68,7 @@ impl NameEvidence for Evidence {
         let mut counts = NameCounts {
             files: self.table.entries.len() as u64,
             average_words: self.table.average_words,
+            files_with_text: self.table.with_text,
             with: self.with.clone(),
             words: vec![0; files.len()],
             in_names: vec![0; files.len() * concepts],

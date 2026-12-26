@@ -1,0 +1,314 @@
+//! The candidates of one list with the score of SPEC-0010-R85, in the order of
+//! §5.9. It takes the place of the fusion: the three lists only say which
+//! passages and files are candidates, and the cosines.
+
+use super::evidence::{Evidence, answered};
+use super::order::{Key, Keys};
+use super::{Meaning, MeaningList, ScoreConcept, TextInput, score};
+use crate::RankingError;
+use crate::document::copies::by_place;
+use crate::retrieve::{FusionRanking, Unanswered};
+use seeky_core::{
+    ChunkContext, Concept, CosineRange, DocId, Emission, Hydration, MAX_CONCEPTS, Modality,
+    QueryWords, RankingConfig, ResultScore, RetrieverKind, RetrieverRank, ScoreDiagnostics,
+    SearchHit, UnitRef, VectorIndex,
+};
+use std::collections::HashMap;
+
+/// What the score of one list is made of.
+pub(crate) struct PoolRequest<'a> {
+    /// The lists of the retrievers.
+    pub rankings: &'a [FusionRanking],
+    /// The context of every candidate that the snapshot has.
+    pub contexts: &'a HashMap<UnitRef, ChunkContext>,
+    /// Whether the request may return a candidate. One that it may not takes
+    /// no part in the values of the list.
+    pub keep: &'a dyn Fn(&ChunkContext) -> bool,
+    pub hydration: &'a dyn Hydration,
+    /// Whether the list by meaning takes part.
+    pub meaning: bool,
+    /// Says which candidates outside that list have a vector.
+    pub vectors: Option<&'a dyn VectorIndex>,
+    pub concepts: &'a [Concept],
+    /// The matcher of the highlights, for the words that a limit left out.
+    pub words: &'a QueryWords,
+    pub config: &'a RankingConfig,
+}
+
+/// The candidates of one list, best first.
+pub(crate) struct Pool {
+    pub units: Vec<(UnitRef, f64)>,
+    pub keys: Keys,
+    pub parts: ScoreParts,
+}
+
+/// The candidates: the units of text of all lists, each once. A visual unit
+/// has no text to show (ADR-0023).
+pub(crate) fn candidates(rankings: &[FusionRanking]) -> Vec<UnitRef> {
+    let mut units = by_place(rankings);
+    units.retain(|unit| unit.modality() == Modality::Text);
+    units
+}
+
+/// The place of each unit in each list that has it (R43).
+pub(crate) fn ranks(rankings: &[FusionRanking]) -> HashMap<UnitRef, Vec<RetrieverRank>> {
+    let mut ranks: HashMap<UnitRef, Vec<RetrieverRank>> = HashMap::new();
+    for list in rankings {
+        for (place, unit) in list.units.iter().enumerate() {
+            let places = ranks.entry(*unit).or_default();
+            if places.iter().all(|rank| rank.kind != list.tag.retriever) {
+                places.push(RetrieverRank {
+                    kind: list.tag.retriever,
+                    rank: u32::try_from(place + 1).unwrap_or(u32::MAX),
+                });
+            }
+        }
+    }
+    ranks
+}
+
+/// Score every candidate and order them.
+///
+/// # Errors
+///
+/// A cancelled search, a failed read of the contexts, or a cosine that is not
+/// finite.
+pub(crate) fn scored(
+    request: &PoolRequest<'_>,
+    evidence: &mut Evidence,
+    unanswered: &mut Unanswered,
+) -> Result<Pool, RankingError> {
+    let units = candidates(request.rankings);
+    evidence.read(&units, request.hydration, unanswered)?;
+    let (kept, dropped): (Vec<&ChunkContext>, Vec<&ChunkContext>) = units
+        .iter()
+        .filter_map(|unit| request.contexts.get(unit))
+        .partition(|context| (request.keep)(context));
+    let concepts = &request.concepts[..request.concepts.len().min(MAX_CONCEPTS)];
+    let rows = evidence.rows(&kept, concepts, request.words);
+    let score_concepts: Vec<ScoreConcept<'_>> = concepts
+        .iter()
+        .zip(&rows.rarity)
+        .map(|(concept, &rarity)| ScoreConcept {
+            first_form: concept.forms.first().unwrap_or(&concept.word),
+            rarity,
+        })
+        .collect();
+
+    // The cosine of each passage of the list by meaning.
+    let mut cosines: HashMap<UnitRef, f64> = HashMap::new();
+    for list in request.rankings {
+        if !request.meaning || list.tag.retriever != RetrieverKind::Dense {
+            continue;
+        }
+        for (&unit, &cosine) in list.units.iter().zip(&list.scores) {
+            if unit.modality() == Modality::Text {
+                let best = cosines.entry(unit).or_insert(f64::from(cosine));
+                *best = best.max(f64::from(cosine));
+            }
+        }
+    }
+    let range = cosines
+        .values()
+        .fold(None, |range: Option<CosineRange>, &cosine| {
+            Some(range.map_or(
+                CosineRange {
+                    lowest: cosine,
+                    highest: cosine,
+                },
+                |range| CosineRange {
+                    lowest: range.lowest.min(cosine),
+                    highest: range.highest.max(cosine),
+                },
+            ))
+        });
+    let meaning = match range {
+        Some(_) => meanings(&kept, &cosines, request.vectors, unanswered)?,
+        None => Vec::new(),
+    };
+    // The manifest of the model has the usual difference of its cosines; the
+    // search does not get it yet.
+    let usual_difference = None;
+    let list = range.map(|range| MeaningList {
+        lowest: range.lowest,
+        highest: range.highest,
+        usual_difference,
+        candidates: &meaning,
+    });
+    let scores = score(
+        &TextInput {
+            concepts: &score_concepts,
+            counts: &rows.counts,
+            lengths: &rows.lengths,
+            averages: rows.averages,
+            config: &request.config.score,
+            b: request.config.length.bm25_b,
+        },
+        list.as_ref(),
+    )?;
+
+    // The codes that a file has: a passage of it, its name, or a folder (R88).
+    let mut has: HashMap<&DocId, u64> = HashMap::new();
+    for (at, context) in kept.iter().enumerate() {
+        let row = &rows.counts[at * concepts.len()..][..concepts.len()];
+        let codes = has.entry(&context.doc_id).or_insert(0);
+        for (number, (concept, count)) in concepts.iter().zip(row).enumerate() {
+            let any = count.passage > 0 || count.name > 0 || count.folder > 0 || count.document > 0;
+            if concept.kind.is_code() && any {
+                *codes |= 1 << number;
+            }
+        }
+    }
+
+    let mut keys = Keys::default();
+    let mut parts = ScoreParts {
+        cover: scores.cover,
+        meaning_share: scores.meaning_share,
+        meaning_list: range,
+        usual_difference,
+        of: HashMap::with_capacity(kept.len()),
+    };
+    let mut ordered = Vec::with_capacity(units.len());
+    for (context, candidate) in kept.iter().zip(&scores.candidates) {
+        let codes = has
+            .get(&context.doc_id)
+            .map_or(0, |codes| codes.count_ones());
+        keys.insert(
+            context.unit,
+            Key::of(context, evidence.place(context.unit), codes),
+        );
+        parts
+            .of
+            .insert(context.unit, (candidate.text, candidate.meaning, codes));
+        ordered.push((context.unit, candidate.score));
+    }
+    for context in dropped {
+        keys.insert(
+            context.unit,
+            Key::of(context, evidence.place(context.unit), 0),
+        );
+        ordered.push((context.unit, 0.0));
+    }
+    ordered.sort_by(|&left, &right| keys.compare(left, right));
+    Ok(Pool {
+        units: ordered,
+        keys,
+        parts,
+    })
+}
+
+/// What is known of the meaning of each candidate. The vector index is asked
+/// once for all that the list does not have.
+fn meanings(
+    contexts: &[&ChunkContext],
+    cosines: &HashMap<UnitRef, f64>,
+    vectors: Option<&dyn VectorIndex>,
+    unanswered: &mut Unanswered,
+) -> Result<Vec<Meaning>, RankingError> {
+    let outside: Vec<UnitRef> = contexts
+        .iter()
+        .map(|context| context.unit)
+        .filter(|unit| unit.passage().is_some() && !cosines.contains_key(unit))
+        .collect();
+    let mut without: Vec<UnitRef> = Vec::new();
+    if let Some(vectors) = vectors
+        && !outside.is_empty()
+        && let Some(Some(has)) = answered(
+            vectors.has_vectors(&outside),
+            RetrieverKind::Dense,
+            unanswered,
+        )?
+    {
+        without = outside
+            .iter()
+            .zip(has)
+            .filter(|&(_, has)| !has)
+            .map(|(&unit, _)| unit)
+            .collect();
+        without.sort_unstable();
+    }
+    Ok(contexts
+        .iter()
+        .map(|context| match cosines.get(&context.unit) {
+            Some(&cosine) => Meaning::InList(cosine),
+            None if context.unit.passage().is_none() => Meaning::NoVector,
+            None if without.binary_search(&context.unit).is_ok() => Meaning::NoVector,
+            None => Meaning::OutsideList,
+        })
+        .collect())
+}
+
+/// The values of the score of one list, kept for the diagnostics (R92).
+/// Numbers only.
+#[derive(Clone, Debug)]
+pub(crate) struct ScoreParts {
+    cover: f64,
+    meaning_share: f64,
+    meaning_list: Option<CosineRange>,
+    usual_difference: Option<f64>,
+    /// The text part, the meaning part, and the number of codes of each.
+    of: HashMap<UnitRef, (f64, f64, u32)>,
+}
+
+impl ScoreParts {
+    /// What the diagnostics say of the results of the list `emission`.
+    pub(crate) fn diagnostics(
+        &self,
+        emission: Emission,
+        hits: &[SearchHit],
+        units: &[UnitRef],
+    ) -> ScoreDiagnostics {
+        ScoreDiagnostics {
+            emission,
+            cover: self.cover,
+            meaning_share: self.meaning_share,
+            meaning_list: self.meaning_list,
+            usual_difference: self.usual_difference,
+            results: hits
+                .iter()
+                .zip(units)
+                .filter_map(|(hit, unit)| {
+                    let &(text, meaning, codes) = self.of.get(unit)?;
+                    Some(ResultScore {
+                        doc_id: hit.doc_id.clone(),
+                        passage_id: seeky_core::PassageId(hit.chunk_id),
+                        text,
+                        meaning,
+                        codes,
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What one pass keeps of its score for the diagnostics (R92): the values of
+/// the list that was scored last, and one entry for each list that it ordered.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScoreLog {
+    parts: Option<ScoreParts>,
+    pub lists: Vec<ScoreDiagnostics>,
+}
+
+impl ScoreLog {
+    /// Keep the values of the list that was just scored.
+    pub(crate) fn scored(&mut self, parts: ScoreParts) {
+        self.parts = Some(parts);
+    }
+
+    /// Note a list that the score ordered. A list of an emission that was
+    /// noted before takes its place.
+    pub(crate) fn note(&mut self, emission: Emission, hits: &[SearchHit], units: &[UnitRef]) {
+        if let Some(parts) = &self.parts {
+            self.lists.retain(|list| list.emission != emission);
+            self.lists.push(parts.diagnostics(emission, hits, units));
+        }
+    }
+
+    /// Bytes that it holds, roughly.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let parts = self.parts.as_ref().map_or(0, |parts| parts.of.len() * 48);
+        let lists: usize = self.lists.iter().map(|list| list.results.len() * 96).sum();
+        parts + lists
+    }
+}

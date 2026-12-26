@@ -146,6 +146,26 @@ impl Evidence {
         self.with.get(usize::from(concept)).copied().unwrap_or(0)
     }
 
+    /// `scores` in groups by how many of the concepts of `codes` the passage
+    /// has, the most first (SPEC-0010-R88). One group without codes.
+    pub(crate) fn by_codes(&self, scores: Vec<(i64, f64)>, codes: u64) -> Vec<Vec<(i64, f64)>> {
+        if codes == 0 {
+            return vec![scores];
+        }
+        let mut groups = vec![Vec::new(); codes.count_ones() as usize + 1];
+        for (id, score) in scores {
+            let has = self.row(id).map_or(0, |(_, counts)| {
+                counts
+                    .iter()
+                    .filter(|count| codes & (1 << count.concept) != 0)
+                    .count()
+            });
+            let last = groups.len() - 1;
+            groups[last - has.min(last)].push((id, score));
+        }
+        groups
+    }
+
     /// BM25 of every passage that has one of the concepts of each mask of
     /// `needs` (all passages when there is no mask), larger is better.
     pub(crate) fn scores(&self, parameters: Bm25Parameters, needs: &[u64]) -> Vec<(i64, f64)> {

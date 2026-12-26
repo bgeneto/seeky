@@ -8,7 +8,8 @@ use seeky_core::{
     CancelToken, ChunkContext, DedupeReport, DegradeReason, DepthReport, DocId, DocumentSignals,
     FilterReport, HitUnit, Locator, PassageId, PassageSpan, QueryAnalysis, QueryWords, RankedHit,
     RankingCandidateDepths, RankingDiagnostics, RankingEvent, RerankOutcome, RetrieverRank,
-    SearchHit, SnippetConfig, SnippetError, SnippetQuery, SnippetScorer, StageTiming, UnitRef,
+    ScoreDiagnostics, SearchHit, SnippetConfig, SnippetError, SnippetQuery, SnippetScorer,
+    StageTiming, UnitRef,
 };
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -82,6 +83,8 @@ pub struct RankingOutcome {
     pub config_version: u32,
     /// Canonical hash of the configuration the pass used.
     pub config_hash: String,
+    /// The values of the score of each list that it ordered (R92).
+    pub score: Vec<ScoreDiagnostics>,
 }
 
 impl RankingOutcome {
@@ -124,6 +127,7 @@ impl RankingOutcome {
             rerank: self.rerank,
             shortfall: self.shortfall,
             hits: self.ranked_hits.clone(),
+            score: self.score.clone(),
         }
     }
 }
@@ -266,6 +270,39 @@ pub fn build_hits(
     snippets: &SnippetPass<'_>,
     held: &[(UnitRef, usize)],
 ) -> Result<BuiltHits, RankingError> {
+    built(top, query, sources, snippets, Order::ByScore(held))
+}
+
+/// [`build_hits`] for results that are in their order already, as the score of
+/// SPEC-0010-R85 leaves them: nothing sorts them again.
+pub(crate) fn build_hits_in_order(
+    top: Vec<(ChunkContext, f64)>,
+    query: &str,
+    sources: &HitSources<'_>,
+    snippets: &SnippetPass<'_>,
+) -> Result<BuiltHits, RankingError> {
+    built(top, query, sources, snippets, Order::AsGiven)
+}
+
+/// Where each result of a list stands.
+#[derive(Clone, Copy)]
+enum Order<'a> {
+    /// By score; a held file at the place that it has.
+    ByScore(&'a [(UnitRef, usize)]),
+    AsGiven,
+}
+
+fn built(
+    top: Vec<(ChunkContext, f64)>,
+    query: &str,
+    sources: &HitSources<'_>,
+    snippets: &SnippetPass<'_>,
+    order: Order<'_>,
+) -> Result<BuiltHits, RankingError> {
+    let held = match order {
+        Order::ByScore(held) => held,
+        Order::AsGiven => &[],
+    };
     let lexical: HashSet<UnitRef> = sources.lexical.iter().copied().collect();
     let dense: HashSet<UnitRef> = sources.dense.iter().copied().collect();
     let filename: HashSet<UnitRef> = sources.filename.iter().copied().collect();
@@ -388,7 +425,9 @@ pub fn build_hits(
         .map(|(((context, score), text), detail)| (context, score, text, detail))
         .collect();
     // The score as computed orders the list, once: it is rounded afterwards.
-    rows.sort_by(|left, right| shown_order((&left.0, left.1), (&right.0, right.1)));
+    if let Order::ByScore(_) = order {
+        rows.sort_by(|left, right| shown_order((&left.0, left.1), (&right.0, right.1)));
+    }
     let (mut placed, mut rows): (Vec<_>, Vec<_>) = rows
         .into_iter()
         .partition(|row| place_of(row.0.unit).is_some());
@@ -484,6 +523,24 @@ fn passage_locator(context: &ChunkContext) -> Locator {
     })
 }
 
+/// The ranked view of hits whose order is the order of the list, as the score
+/// of SPEC-0010-R85 leaves them.
+pub(crate) fn ranked_hits_in_order(
+    hits: &[SearchHit],
+    units: &[UnitRef],
+    ranks: &std::collections::HashMap<UnitRef, Vec<RetrieverRank>>,
+) -> Vec<RankedHit> {
+    hits.iter()
+        .zip(units)
+        .map(|(hit, unit)| RankedHit {
+            doc_id: hit.doc_id.clone(),
+            passage_id: PassageId(hit.chunk_id),
+            score: hit.score as f32,
+            ranks: ranks.get(unit).cloned().unwrap_or_default(),
+        })
+        .collect()
+}
+
 /// Build the R8-ranked view of the returned hits.
 ///
 /// The hits are in their order already, so the view keeps it. Only the passages
@@ -498,19 +555,10 @@ pub fn ranked_hits(
     scores: &[f64],
     ranks: &std::collections::HashMap<UnitRef, Vec<RetrieverRank>>,
 ) -> Vec<RankedHit> {
-    let mut ranked: Vec<(f64, RankedHit)> = hits
+    let mut ranked: Vec<(f64, RankedHit)> = scores
         .iter()
-        .zip(units)
-        .zip(scores)
-        .map(|((hit, unit), computed)| {
-            let ranked = RankedHit {
-                doc_id: hit.doc_id.clone(),
-                passage_id: PassageId(hit.chunk_id),
-                score: hit.score as f32,
-                ranks: ranks.get(unit).cloned().unwrap_or_default(),
-            };
-            (*computed, ranked)
-        })
+        .copied()
+        .zip(ranked_hits_in_order(hits, units, ranks))
         .collect();
     for tied in ranked.chunk_by_mut(|left, right| {
         left.0.total_cmp(&right.0).is_eq() && left.1.doc_id == right.1.doc_id

@@ -81,9 +81,29 @@ impl Grouping {
 /// (§5.4).
 #[must_use]
 pub fn group(candidates: Vec<Candidate>, config: &DocumentConfig) -> Grouping {
+    let mut documents = gathered(candidates);
+    for document in &mut documents {
+        // R23: fused score descending, then the R8 unit tie-break.
+        document.candidates.sort_by(|left, right| {
+            right
+                .score
+                .total_cmp(&left.score)
+                .then_with(|| left.unit.cmp(&right.unit))
+        });
+    }
+    capped(documents, config)
+}
+
+/// [`group`] for candidates that are in their order already (SPEC-0010-R87):
+/// each document keeps the order in which they are given.
+pub(crate) fn group_in_order(candidates: Vec<Candidate>, config: &DocumentConfig) -> Grouping {
+    capped(gathered(candidates), config)
+}
+
+/// The candidates of each document, the documents by their first one.
+fn gathered(candidates: Vec<Candidate>) -> Vec<DocumentGroup> {
     let mut documents: Vec<DocumentGroup> = Vec::new();
     let mut index_of: HashMap<DocId, usize> = HashMap::new();
-    let mut dropped_by_cap = 0;
     for candidate in candidates {
         let position = match index_of.get(&candidate.doc_id) {
             Some(position) => *position,
@@ -101,14 +121,13 @@ pub fn group(candidates: Vec<Candidate>, config: &DocumentConfig) -> Grouping {
         };
         documents[position].candidates.push(candidate);
     }
+    documents
+}
+
+/// Apply the passage cap of each document, when the layer is on.
+fn capped(mut documents: Vec<DocumentGroup>, config: &DocumentConfig) -> Grouping {
+    let mut dropped_by_cap = 0;
     for document in &mut documents {
-        // R23: fused score descending, then the R8 unit tie-break.
-        document.candidates.sort_by(|left, right| {
-            right
-                .score
-                .total_cmp(&left.score)
-                .then_with(|| left.unit.cmp(&right.unit))
-        });
         if config.enabled && document.candidates.len() > config.passages_per_document {
             let dropped = document.candidates.len() - config.passages_per_document;
             document.candidates.truncate(config.passages_per_document);

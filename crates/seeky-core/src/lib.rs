@@ -102,15 +102,15 @@ pub use provision::{
     coverage_ratio, sha256_from_hex, sha256_hex,
 };
 pub use ranking::{
-    ClassWeights, DateLocale, DedupeConfig, DedupeReport, DegradeReason, DiversityConfig,
-    DocumentConfig, DocumentSignals, DocumentWeights, Emission, FilterFragment, FusionConfig,
-    FusionKind, FusionWeights, IdentifierContext, LengthBucket, LengthConfig, MaxStage,
-    QueryAnalysis, QueryClass, QueryClassRules, QueryConfig, QueryRule, RANKING_CONFIG_VERSION,
-    RERANK_PAIR_FLOOR, RankedHit, RankedOutcome, RankingCandidateDepths, RankingConfig,
-    RankingConfigError, RankingDiagnostics, RankingEvent, RankingStage, RerankConfig,
-    RerankOutcome, RetrieverEmphasis, RetrieverRank, S6_RERANK_BUDGET_MS, ScoreConfig,
-    SimilarityFallback, SkipReason, SnippetConfig, StageBudget, StageEvent, StageSwitch,
-    TypedFilter, sha256_hex_bytes,
+    ClassWeights, CosineRange, DateLocale, DedupeConfig, DedupeReport, DegradeReason,
+    DiversityConfig, DocumentConfig, DocumentSignals, DocumentWeights, Emission, FilterFragment,
+    FusionConfig, FusionKind, FusionWeights, IdentifierContext, LengthBucket, LengthConfig,
+    MaxStage, QueryAnalysis, QueryClass, QueryClassRules, QueryConfig, QueryRule,
+    RANKING_CONFIG_VERSION, RERANK_PAIR_FLOOR, RankedHit, RankedOutcome, RankingCandidateDepths,
+    RankingConfig, RankingConfigError, RankingDiagnostics, RankingEvent, RankingStage,
+    RerankConfig, RerankOutcome, ResultScore, RetrieverEmphasis, RetrieverRank,
+    S6_RERANK_BUDGET_MS, ScoreConfig, ScoreDiagnostics, SimilarityFallback, SkipReason,
+    SnippetConfig, StageBudget, StageEvent, StageSwitch, TypedFilter, sha256_hex_bytes,
 };
 pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;
@@ -131,9 +131,9 @@ pub use storage::{
     IndexKind, LexicalAnswer, LexicalIndex, LexicalIndexWriter, LexicalQuery, Locator, NameAnswer,
     NameCounts, NameEvidence, NameHit, PassageChange, PassageDigest, PassageId, QueryVector,
     RankingTag, RetrieverKind, Scored, StorageEvent, StoreComponent, StoreError, TaggedRanking,
-    TextCounts, TextEvidence, UnavailableReason, UnitFilter, UnitRef, VectorChange, VectorChoice,
-    VectorIndex, VectorIndexWriter, VectorSpace, VisualUnit, VisualUnitId, VisualUnitKind,
-    path_quality_cmp,
+    TextCounts, TextEvidence, UnavailableReason, UnitFilter, UnitPlace, UnitRef, VectorChange,
+    VectorChoice, VectorIndex, VectorIndexWriter, VectorSpace, VisualUnit, VisualUnitId,
+    VisualUnitKind, path_quality_cmp,
 };
 
 pub type RootId = String;

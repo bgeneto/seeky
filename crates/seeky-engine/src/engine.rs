@@ -7671,6 +7671,22 @@ impl seeky_core::VectorIndex for LeasedVector<'_> {
             })?;
         index.search(query, filter, limit)
     }
+
+    fn has_vectors(
+        &self,
+        units: &[seeky_core::UnitRef],
+    ) -> std::result::Result<Option<Vec<bool>>, seeky_core::IndexError> {
+        let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Vector)?;
+        let index = snapshot
+            .vector(seeky_core::Modality::Text)
+            .map_err(|_| seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Vector,
+            })?
+            .ok_or(seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Vector,
+            })?;
+        index.has_vectors(units)
+    }
 }
 
 impl seeky_core::Hydration for LeasedReader<'_> {
@@ -7694,6 +7710,13 @@ impl seeky_core::Hydration for LeasedReader<'_> {
         filter: &seeky_core::ResolvedFilter,
     ) -> std::result::Result<seeky_core::FileSet, seeky_core::StoreError> {
         self.read_phase(|snapshot| snapshot.filter_file_set(filter))
+    }
+
+    fn places(
+        &self,
+        units: &[seeky_core::UnitRef],
+    ) -> std::result::Result<Vec<seeky_core::UnitPlace>, seeky_core::StoreError> {
+        self.read_phase(|snapshot| seeky_core::Hydration::places(snapshot, units))
     }
 }
 

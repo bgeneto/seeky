@@ -59,6 +59,7 @@ impl Corpus {
             function_words: analysis.function_words,
             context,
             bm25: Bm25Parameters::FTS5_DEFAULT,
+            codes_first: false,
         };
         let snapshot = self.store.read()?;
         let index = snapshot.lexical()?.ok_or("no lexical index")?;

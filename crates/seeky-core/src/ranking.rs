@@ -16,9 +16,10 @@ use serde::{Deserialize, Serialize};
 
 /// Shape version of [`RankingConfig`] at SPEC-0010 v0.2 (R4).
 ///
-/// Version 2 adds the SPEC-0011 snippet keys to [`SnippetConfig`]; a field
-/// added, removed, or retyped bumps this value, a value change never does.
-pub const RANKING_CONFIG_VERSION: u32 = 2;
+/// Version 2 adds the SPEC-0011 snippet keys to [`SnippetConfig`], version 3
+/// the section `score` (ADR-0110). A field added, removed, or retyped bumps
+/// this value, a value change never does.
+pub const RANKING_CONFIG_VERSION: u32 = 3;
 
 /// Floor of the configured rerank depth, in pairs (SPEC-0010-R44; ADR-0027
 /// decision 3).
@@ -69,6 +70,9 @@ pub struct RankingConfig {
     pub snippets: SnippetConfig,
     /// Query analysis, filters, and class rules (WP-4.2).
     pub query: QueryConfig,
+    /// The one relevance score and its switch (SPEC-0010-R85, R93).
+    #[serde(default)]
+    pub score: ScoreConfig,
     /// Scoring mode of the `sql-filename` backend (SPEC-0006-R23, R57; ADR-0083).
     #[serde(default)]
     pub filename_scoring: FilenameScoring,
@@ -87,6 +91,7 @@ impl Default for RankingConfig {
             diversity: DiversityConfig::default(),
             snippets: SnippetConfig::default(),
             query: QueryConfig::default(),
+            score: ScoreConfig::default(),
             filename_scoring: FilenameScoring::Scored,
         }
     }
@@ -684,7 +689,7 @@ impl Default for QueryClassRules {
 }
 
 /// The values of the one relevance score (SPEC-0010 §4.2 `score.*`, R85;
-/// ADR-0110). `RankingConfig` gets it with plan step S4.6.
+/// ADR-0110).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScoreConfig {
     /// Whether the score orders the results. False until it is proven.
@@ -794,6 +799,7 @@ impl RankingConfig {
         self.diversity.validate()?;
         self.snippets.validate()?;
         self.query.validate()?;
+        self.score.validate()?;
         Ok(())
     }
 }
@@ -1121,6 +1127,7 @@ impl RankingConfig {
             ("length", self.length.canonical()),
             ("query", self.query.canonical()),
             ("rerank", self.rerank.canonical()),
+            ("score", self.score.canonical()),
             ("snippets", self.snippets.canonical()),
             ("version", integer(self.version)),
         ];
@@ -1166,6 +1173,24 @@ impl RankingCandidateDepths {
             ("filename", integer(self.filename)),
             ("lexical", integer(self.lexical)),
             ("visual", integer(self.visual)),
+        ])
+    }
+}
+
+impl ScoreConfig {
+    fn canonical(&self) -> String {
+        object(vec![
+            ("cover_saturation", number(self.cover_saturation)),
+            ("document_weight", number(self.document_weight)),
+            ("enabled", self.enabled.to_string()),
+            ("folder_weight", number(self.folder_weight)),
+            ("meaning_height", number(self.meaning_height)),
+            ("name_weight", number(self.name_weight)),
+            ("saturation", number(self.saturation)),
+            ("share_max", number(self.share_max)),
+            ("share_min", number(self.share_min)),
+            ("share_slope", number(self.share_slope)),
+            ("text_power", number(self.text_power)),
         ])
     }
 }
@@ -2203,6 +2228,54 @@ pub struct RankingDiagnostics {
     pub shortfall: Option<usize>,
     /// Ranked units in R8 order.
     pub hits: Vec<RankedHit>,
+    /// The parts of the score of each list that it ordered (R92), in the order
+    /// of the emissions; empty while `score.enabled` is false.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub score: Vec<ScoreDiagnostics>,
+}
+
+/// The values of the score of one list (SPEC-0010-R92). Numbers and ids only
+/// (R55).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScoreDiagnostics {
+    /// The list that the score ordered.
+    pub emission: Emission,
+    /// `cover` of §5.9; 0 means that no candidate has a word of the query.
+    pub cover: f64,
+    /// `a`, the share of meaning.
+    pub meaning_share: f64,
+    /// The cosines of the list by meaning; absent without a list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meaning_list: Option<CosineRange>,
+    /// The usual difference of the model that was used; absent without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usual_difference: Option<f64>,
+    /// One entry for each result of the list, in its order.
+    pub results: Vec<ResultScore>,
+}
+
+/// The lowest and the highest cosine of a list by meaning.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CosineRange {
+    /// The lowest cosine.
+    pub lowest: f64,
+    /// The highest cosine.
+    pub highest: f64,
+}
+
+/// The parts of the score of one result (SPEC-0010-R92).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ResultScore {
+    /// The document of the result.
+    pub doc_id: DocId,
+    /// Its shown passage; 0 for a file without text.
+    pub passage_id: PassageId,
+    /// The text part.
+    pub text: f64,
+    /// The meaning part.
+    pub meaning: f64,
+    /// How many codes of the query the file has (R88).
+    pub codes: u32,
 }
 
 impl RankingDiagnostics {
@@ -2233,7 +2306,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "1bd2f9e45ae6653ee274d0927a56bf0d4d0129a7c303364b3044c9e0df2e5726";
+        "1b53cc4552d6324a81d22fd754a78bce37ab007f65d3be4de92736e8e499dd11";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -2742,6 +2815,7 @@ mod tests {
             "length",
             "query",
             "rerank",
+            "score",
             "snippets",
             "version",
         ]

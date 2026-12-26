@@ -12,8 +12,8 @@
 
 ## Current state
 
-- **Next:** S4.6, S4.7 and S4.9 (the pipeline uses the one score), then S4.10, S4.8 (the weights, on the `dev` half),
-  S4.11, S4.12 and S5.5. S4.1 and S4.3 to S4.5 are done.
+- **Next:** S4.10 (the reranker adds to the score), S4.8 (the weights, on the `dev` half), and S5.5 (why a row is
+  there)   run at the same time in separate worktrees; then S4.11 and S4.12. S4.1, S4.3 to S4.7, and S4.9 are done.
 - **Work in progress:** none on this branch. Every step of Waves 1, 2, 3, and 5 is done, but S5.5: it needs the score
   and comes with Wave 4 (D33), whose branch `-4` starts from this one.
 - **Who checks:** hosted models, also the public files of `sdc-desk` (ADR-0108, D29). The model on the computer of the
@@ -361,16 +361,16 @@ other tests that SPEC-0002, SPEC-0010, and SPEC-0014 name for these steps.
 - [x] S4.5 The score as one pure function, with the rules for the cases without a value. The
   model manifest gets the optional field for the usual difference of meaning, measured by
   `seeky-bench` for each model
-- [ ] S4.6 The pipeline uses it behind a switch, for every query. The type of a query only
+- [x] S4.6 The pipeline uses it behind a switch, for every query. The type of a query only
   decides how long a search may take. Files that have a code of the query come first, and the
   others stay below
-- [ ] S4.7 Equal scores: newer first, then the better path; never a hash
+- [x] S4.7 Equal scores: newer first, then the better path; never a hash
 - [ ] S4.8 Fit on the `dev` split of `sdc-desk`; the full-text query with the limits of ADR-0070
   and ADR-0104 and without them. Guards, on groups with at least 50 distinct questions: no kind
   of query beyond Q2; *conceptual* questions within 2 points; questions in another language not
   below today. The old sets are reported beside them, and so are questions without an answer.
   Among the settings that pass, take the middle, not the peak
-- [ ] S4.9 The quick list uses the same score without meaning, and joins copies like the final list
+- [x] S4.9 The quick list uses the same score without meaning, and joins copies like the final list
 - [ ] S4.10 With the reranker on, its result is added to the score and does not replace it; the
   weight comes from `dev`. This comes before the new default: the rule of today would throw the
   new order away, and it uses the name signal that S4.11 removes
@@ -1411,3 +1411,8 @@ for new indexing; a tie keeps what exists.
   802 MB for an A4 page, 904 to 956 MB for RGB pictures of 16.7 and 40 million pixels, and above the limit for
   transparency (1,067) and progressive JPEG (1,021 and 1,140). After: at most 986 MB; progressive JPEG and 16-bit
   pictures that need more than 200 MB are refused (ADR-0113).
+- 2026-12-26 — llm:claude-opus-5-6 — S4.6, S4.7, S4.9: with `score.enabled` one score orders every list, also the quick
+  one; the files with   more codes of the query come first; equal scores follow date, path, and place, never a number of
+  the database. The   switch is off, and without it the golden files are the same. On 50,000 synthetic passages (busy
+  computer, from the   lists to the ordered documents, p50/p95): two words 12.7/15.4 ms without and 11.1/16.8 ms with
+  the switch, twelve   words 12.1/13.4 and 20.6/35.9 ms.

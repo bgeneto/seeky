@@ -445,6 +445,8 @@ pub struct NameCounts {
     /// Average number of words of a file name without its extension; 0 without
     /// a file.
     pub average_words: f64,
+    /// Files of the index that have a passage.
+    pub files_with_text: u64,
     /// For each concept, in the order of the query, the files whose name or
     /// folders have it.
     pub with: Vec<u64>,
@@ -594,6 +596,11 @@ pub struct LexicalQuery {
     pub context: IdentifierContext,
     /// `k1` and `b` of the scorer (SPEC-0010-R34).
     pub bm25: Bm25Parameters,
+    /// The score of SPEC-0010-R85 orders the results: no concept is required,
+    /// also no code, and `context` requires none. The cut at the depth takes
+    /// the passages with more codes of the query first (R88), then by score,
+    /// then by ID.
+    pub codes_first: bool,
 }
 
 impl LexicalQuery {
@@ -616,6 +623,7 @@ impl LexicalQuery {
             function_words: Vec::new(),
             context: IdentifierContext::default(),
             bm25: Bm25Parameters::FTS5_DEFAULT,
+            codes_first: false,
         }
     }
 }
@@ -629,6 +637,7 @@ impl fmt::Debug for LexicalQuery {
             .field("function_words", &self.function_words.len())
             .field("context", &self.context)
             .field("bm25", &self.bm25)
+            .field("codes_first", &self.codes_first)
             .finish()
     }
 }
@@ -764,6 +773,10 @@ pub struct FilenameQuery {
     /// Scoring mode for `sql-filename` (SPEC-0006-R23, R57; ADR-0083).
     /// External challengers ignore this field.
     pub scoring: FilenameScoring,
+    /// The score of SPEC-0010-R85 orders the results: the cut at the depth
+    /// takes the files whose name or folders have more codes of the query
+    /// first (R88), then by the order of the names.
+    pub codes_first: bool,
 }
 
 impl FilenameQuery {
@@ -774,6 +787,7 @@ impl FilenameQuery {
             text: text.into(),
             concepts: Vec::new(),
             scoring: FilenameScoring::Substring,
+            codes_first: false,
         }
     }
 
@@ -805,6 +819,7 @@ impl FilenameQuery {
             text,
             concepts,
             scoring: FilenameScoring::Scored,
+            codes_first: false,
         }
     }
 }
@@ -817,6 +832,7 @@ impl fmt::Debug for FilenameQuery {
             .field("text_len", &self.text.len())
             .field("concepts", &self.concepts)
             .field("scoring", &self.scoring)
+            .field("codes_first", &self.codes_first)
             .finish()
     }
 }
@@ -955,6 +971,18 @@ pub trait VectorIndex: Send + Sync {
         filter: UnitFilter<'_>,
         limit: usize,
     ) -> Result<Vec<Scored<UnitRef>>, IndexError>;
+
+    /// For each of `units`, whether the instance has its vector, in their order
+    /// and asked once for all of them (SPEC-0010-R86). `None` when the backend
+    /// cannot say; the score then takes it that a passage has one.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn has_vectors(&self, units: &[UnitRef]) -> Result<Option<Vec<bool>>, IndexError> {
+        let _ = units;
+        Ok(None)
+    }
 }
 
 /// One prepared passage change (writer side, SPEC-0006 section 4.4).
@@ -1079,12 +1107,51 @@ pub trait VectorIndexWriter: Send {
     fn applied_through(&self) -> ChangeSeq;
 }
 
+/// Where a unit stands in the index (SPEC-0010-R84, R89).
+#[derive(Clone, Eq, PartialEq)]
+pub struct UnitPlace {
+    /// The unit.
+    pub unit: UnitRef,
+    /// Its file.
+    pub file: FileId,
+    /// The number of the passage in its file; 0 for a file without text.
+    pub ordinal: u32,
+    /// The path below the root, with `/`.
+    pub rel_path: String,
+}
+
+/// The path stays out of logs (SPEC-0017).
+impl fmt::Debug for UnitPlace {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("UnitPlace")
+            .field("unit", &self.unit)
+            .field("file", &self.file)
+            .field("ordinal", &self.ordinal)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Hydration seam the search pipeline uses after first-stage retrieval
 /// (SPEC-0006 section 4.5, R11).
 ///
 /// This is not first-stage retrieval: the store implements it for a read
 /// snapshot so the search crate never sees SQL or a `rusqlite` type (R20).
 pub trait Hydration {
+    /// Where each of `units` stands: its file, for a passage its ordinal, and
+    /// the path below the root. One statement for passages and one for files,
+    /// not one for each unit. A unit that the snapshot does not have is left
+    /// out. A store without this keeps the default: the score then has no
+    /// counts of names and of whole files.
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures.
+    fn places(&self, units: &[UnitRef]) -> Result<Vec<UnitPlace>, StoreError> {
+        let _ = units;
+        Ok(Vec::new())
+    }
+
     /// Passage contexts in input order; units absent from the snapshot are
     /// dropped (R11).
     ///

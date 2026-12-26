@@ -17,7 +17,7 @@ use seeky_core::{
     ChangeSeq, ChannelId, ChunkContext, CopyGroup, Coverage, FileId, FileSet, FilenameIndex,
     FilenameQuery, GenerationId, GenerationRecipe, Hydration, IndexKind, LexicalIndex,
     MetadataFilter, Metric, Modality, PassageId, ResolvedFilter, Root, StoreComponent,
-    UnavailableReason, UnitRef, VectorIndex,
+    UnavailableReason, UnitPlace, UnitRef, VectorIndex,
 };
 use std::collections::HashMap;
 
@@ -1467,6 +1467,10 @@ impl Hydration for ReadSnapshot {
 
     fn matching_files(&self, filter: &ResolvedFilter) -> Result<FileSet> {
         self.filter_file_set(filter)
+    }
+
+    fn places(&self, units: &[UnitRef]) -> Result<Vec<UnitPlace>> {
+        self.with(|connection| db::unit_places(connection, units))
     }
 }
 

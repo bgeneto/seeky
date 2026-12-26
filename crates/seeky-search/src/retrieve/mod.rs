@@ -14,9 +14,10 @@ pub use availability::{IndexState, Unanswered};
 
 use crate::RankingError;
 use seeky_core::{
-    CancelToken, ChannelId, LengthConfig, Modality, NameHit, PassageId, RankingCandidateDepths,
-    RankingTag, RetrieverKind, StoreError, UnitRef,
+    CancelToken, ChannelId, LengthConfig, Modality, NameEvidence, NameHit, PassageId,
+    RankingCandidateDepths, RankingTag, RetrieverKind, StoreError, TextEvidence, UnitRef,
 };
+use std::sync::Arc;
 use std::time::Instant;
 
 /// The first-stage backends of one read snapshot (SPEC-0006 §4.4).
@@ -117,6 +118,29 @@ pub struct Retrieval {
     pub unanswered: Unanswered,
     /// Whether any enabled retriever answered.
     pub answered: bool,
+    /// What the two word indexes kept of the search, for the score. The pass
+    /// takes it out at once: it can hold a read transaction.
+    pub evidence: SourceEvidence,
+}
+
+/// The counts that the two word indexes can give of any candidate (R84).
+#[derive(Clone, Default)]
+pub struct SourceEvidence {
+    /// Of the full text; `None` when it did not answer or cannot give them.
+    pub text: Option<Arc<dyn TextEvidence>>,
+    /// Of the names; `None` when they did not answer or cannot give them.
+    pub names: Option<Arc<dyn NameEvidence>>,
+}
+
+/// Only which of the two are there (SPEC-0017).
+impl std::fmt::Debug for SourceEvidence {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SourceEvidence")
+            .field("text", &self.text.is_some())
+            .field("names", &self.names.is_some())
+            .finish()
+    }
 }
 
 /// Inputs of one retrieval pass.
@@ -138,6 +162,9 @@ pub struct RetrievalRequest<'a> {
     pub filename_scoring: seeky_core::FilenameScoring,
     /// Identifier lexical clause mode (SPEC-0010-R70).
     pub identifier_context: seeky_core::IdentifierContext,
+    /// The score of R85 orders the results, so the two word indexes cut at
+    /// their depth with more codes of the query first (R88).
+    pub codes_first: bool,
     /// Unit restriction derived from the request filter.
     pub unit_filter: seeky_core::UnitFilter<'a>,
 }
@@ -169,6 +196,7 @@ pub fn retrieve(
     let filename_depth = request.depths.filename;
     let filename_scoring = request.filename_scoring;
     let identifier_context = request.identifier_context;
+    let codes_first = request.codes_first;
     let both_enabled = lexical_depth > 0
         && lexical_index.is_some()
         && filename_depth > 0
@@ -184,6 +212,7 @@ pub fn retrieve(
                         analysis,
                         lexical_depth,
                         identifier_context,
+                        codes_first,
                         unit_filter,
                         length,
                     )
@@ -196,6 +225,7 @@ pub fn retrieve(
                         analysis,
                         filename_depth,
                         filename_scoring,
+                        codes_first,
                         unit_filter,
                     )
                 })
@@ -212,6 +242,7 @@ pub fn retrieve(
                     analysis,
                     lexical_depth,
                     identifier_context,
+                    codes_first,
                     unit_filter,
                     length,
                 )
@@ -222,6 +253,7 @@ pub fn retrieve(
                     analysis,
                     filename_depth,
                     filename_scoring,
+                    codes_first,
                     unit_filter,
                 )
             }),
@@ -274,12 +306,17 @@ pub fn retrieve(
     }
     // The lexical failure keeps its v1 precedence over a filename one.
     let mut by_start = Vec::new();
+    let mut evidence = SourceEvidence::default();
     let lexical = lexical.map(|answer| {
         by_start = answer.by_start;
+        evidence.text = answer.evidence;
         answer.passages
     });
     let lexical = unanswered.settle(RetrieverKind::Lexical, lexical)?;
-    let filename = filename.map(|answer| answer.files);
+    let filename = filename.map(|answer| {
+        evidence.names = answer.evidence;
+        answer.files
+    });
     let filename = unanswered.settle(RetrieverKind::Filename, filename)?;
     let dense = unanswered.settle(RetrieverKind::Dense, dense)?;
 
@@ -333,6 +370,7 @@ pub fn retrieve(
         },
         unanswered,
         answered,
+        evidence,
     })
 }
 
@@ -642,6 +680,7 @@ mod tests {
             length: &length,
             filename_scoring: seeky_core::FilenameScoring::Substring,
             identifier_context: seeky_core::IdentifierContext::Required,
+            codes_first: false,
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");
@@ -741,6 +780,7 @@ mod tests {
             length: &length,
             filename_scoring: seeky_core::FilenameScoring::Substring,
             identifier_context: seeky_core::IdentifierContext::Required,
+            codes_first: false,
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");
@@ -928,6 +968,7 @@ mod tests {
             &analysis,
             depths.lexical,
             seeky_core::IdentifierContext::Required,
+            false,
             UnitFilter::All,
             &length,
         )
@@ -938,6 +979,7 @@ mod tests {
             &analysis,
             depths.filename,
             seeky_core::FilenameScoring::Substring,
+            false,
             UnitFilter::All,
         )
         .expect("reference filename")
@@ -966,6 +1008,7 @@ mod tests {
             length: &length,
             filename_scoring: seeky_core::FilenameScoring::Substring,
             identifier_context: seeky_core::IdentifierContext::Required,
+            codes_first: false,
             unit_filter: UnitFilter::All,
         };
         let retrieval = retrieve(&request, None).expect("retrieval");

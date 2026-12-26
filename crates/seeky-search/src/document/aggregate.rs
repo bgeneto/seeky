@@ -99,6 +99,13 @@ impl SignalMask {
         Self { enabled }
     }
 
+    /// No signal enabled.
+    pub(crate) const fn none() -> Self {
+        Self {
+            enabled: [false; 6],
+        }
+    }
+
     /// Every signal enabled.
     #[must_use]
     pub const fn every() -> Self {
@@ -311,7 +318,26 @@ pub fn aggregate(
             .iter()
             .map(|document| document.dropped)
             .sum::<usize>(),
-        length: length_bias(documents, input),
+        length: length_bias(
+            documents,
+            |unit| input.evidence.get(&unit).map(|evidence| evidence.text),
+            input.length,
+        ),
+    }
+}
+
+/// The report of the document layer for documents that the score of
+/// SPEC-0010-R85 ordered: no signal of the layer takes part (R87).
+pub(crate) fn report_without_signals<'a>(
+    documents: &[DocumentGroup],
+    text_of: impl Fn(UnitRef) -> Option<&'a str>,
+    length: &LengthConfig,
+) -> DocumentLayerReport {
+    DocumentLayerReport {
+        enabled_signals: SignalMask::none(),
+        documents: documents.len(),
+        dropped_by_cap: documents.iter().map(|document| document.dropped).sum(),
+        length: length_bias(documents, text_of, length),
     }
 }
 
@@ -321,14 +347,18 @@ pub fn aggregate(
 /// `tokens(d)` the length prior uses (§5.4); its rank ratio is its position in
 /// the ordered list, so a positive bucket bias means that bucket ranks worse
 /// than the pool average.
-fn length_bias(documents: &[DocumentGroup], input: &AggregateInput<'_>) -> LengthBiasReport {
+fn length_bias<'a>(
+    documents: &[DocumentGroup],
+    text_of: impl Fn(UnitRef) -> Option<&'a str>,
+    config: &LengthConfig,
+) -> LengthBiasReport {
     let count = documents.len();
     let samples = documents.iter().enumerate().map(|(index, document)| {
         let tokens: usize = document
             .candidates
             .iter()
-            .filter_map(|candidate| input.evidence.get(&candidate.unit))
-            .map(|evidence| length::tokens(evidence.text))
+            .filter_map(|candidate| text_of(candidate.unit))
+            .map(length::tokens)
             .sum();
         let rank_ratio = if count > 1 {
             index as f64 / (count - 1) as f64
@@ -337,7 +367,7 @@ fn length_bias(documents: &[DocumentGroup], input: &AggregateInput<'_>) -> Lengt
         };
         (tokens, rank_ratio)
     });
-    length::bias_report(samples, input.length)
+    length::bias_report(samples, config)
 }
 
 /// Order the document list by score descending, then document ID (R8).

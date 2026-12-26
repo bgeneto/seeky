@@ -126,11 +126,27 @@ impl Unanswered {
     /// Adds one `Degraded` event for each index that the list of `emission`
     /// lacks. The Instant list asks no vectors.
     pub(crate) fn report(&self, emission: Emission, events: &mut Vec<RankingEvent>) {
+        self.report_since(&Self::default(), emission, events);
+    }
+
+    /// Adds the events of the indexes that `before` did not have yet.
+    pub(crate) fn report_since(
+        &self,
+        before: &Self,
+        emission: Emission,
+        events: &mut Vec<RankingEvent>,
+    ) {
         let dense = self.dense.is_some() && emission != Emission::Instant;
         let missing = [
-            (self.lexical.is_some(), DegradeReason::NoLexical),
-            (self.filename.is_some(), DegradeReason::NoNames),
-            (dense, DegradeReason::NoVectors),
+            (
+                self.lexical.is_some() && before.lexical.is_none(),
+                DegradeReason::NoLexical,
+            ),
+            (
+                self.filename.is_some() && before.filename.is_none(),
+                DegradeReason::NoNames,
+            ),
+            (dense && before.dense.is_none(), DegradeReason::NoVectors),
         ];
         events.extend(
             missing

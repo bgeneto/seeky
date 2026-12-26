@@ -4,7 +4,7 @@
   "backend": "cpu",
   "semantic": false,
   "ranking": {
-    "version": 2,
+    "version": 3,
     "candidate": {
       "filename": 100,
       "lexical": 100,

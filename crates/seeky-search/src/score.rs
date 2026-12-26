@@ -1,7 +1,8 @@
 //! The one relevance score of a candidate (SPEC-0010-R85, R86, §5.9; ADR-0110).
 //!
 //! No I/O, no clock, no state: counts and cosines come in, the parts and the
-//! score go out. Nothing calls it yet.
+//! score go out. `evidence` reads the counts, `pool` scores the candidates of
+//! a list, and `order` is the one order of §5.9.
 //!
 //! For each candidate, with the values of `score.*` at their initial values
 //! and `b` = `length.bm25_b`:
@@ -23,6 +24,10 @@
 //! `0.3` is `saturation`; the power `2` is `text_power`; `0.5` is
 //! `meaning_height`; `0.8`, `0.1`, `3` are `share_max`, `share_min`,
 //! `share_slope`; `1.2` is `cover_saturation`.
+
+pub(crate) mod evidence;
+pub(crate) mod order;
+pub(crate) mod pool;
 
 use crate::RankingError;
 use seeky_core::ScoreConfig;
