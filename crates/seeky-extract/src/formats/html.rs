@@ -515,6 +515,32 @@ mod tests {
         );
     }
 
+    // SPEC-0008-R2: a character written by its name is the character, also the
+    // ones without width, which the reader keeps as when a file holds them.
+    #[test]
+    fn letters_written_by_name_are_read() {
+        let raw = build(
+            "<p>Renova&ccedil;&atilde;o e informa&ccedil;&otilde;es</p>\
+             <p>d&eacute;j&agrave; tr&egrave;s &OElig;uvre, Stra&szlig;e &uuml;ber</p>\
+             <p>&Atilde;&Ccedil;&Eacute;&Ouml;</p>\
+             <p>&ldquo;a&rdquo; &mdash; 5&nbsp;&euro; &plusmn; 1&deg; &sect;2 &copy;</p>\
+             <p>pa&shy;la&zwnj;vra&zwj;</p>",
+        );
+        assert_eq!(
+            raw.text,
+            "Renovação e informações\ndéjà très Œuvre, Straße über\nÃÇÉÖ\n\
+             “a” — 5\u{A0}€ ± 1° §2 ©\npa\u{AD}la\u{200C}vra\u{200D}"
+        );
+    }
+
+    // SPEC-0008-R2: what is not in the table stays as the file has it, and so
+    // does a name without its `;`.
+    #[test]
+    fn an_unknown_name_stays_as_it_is_written() {
+        let written = "&foo; &CCEDIL; &Amp; &nbsp2; &thetasymm; &; &eacute fim";
+        assert_eq!(build(&format!("<p>{written}</p>")).text, written);
+    }
+
     // SPEC-0008-R2: a body with no text is recorded as image-only material.
     #[test]
     fn image_only_body_still_reports_a_body() {

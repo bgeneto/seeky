@@ -24,8 +24,7 @@
 - **Wave 3** is on `plan/2026-12-25-search-ranking-3`, which starts at the branch of Wave 2. All its steps are done:
   the words of a query are read once, with their forms, and the full text, the names, the snippet, the coverage, the
   marks, and the previews read them. Next are its gates and its pull request.
-- **Wave 5** is on `plan/2026-12-25-search-ranking-5`, which starts at the branch of Wave 3 (D33). Next in it: S5.14
-  and S5.6.
+- **Wave 5** is on `plan/2026-12-25-search-ranking-5`, which starts at the branch of Wave 3 (D33). Next in it: S5.6.
 - **Who checks:** a hosted model the questions about synthetic files, a model on this computer the others (D16).
 - **The corpus:** `sdc-desk` is built with the commands of
   [`bench/corpora/sdc/README.md`](../../../bench/corpora/sdc/README.md) (about 80 seconds, 450 MB).
@@ -428,7 +427,7 @@ them; on the desk copy, p95 not above today's; R1 and R2.
 - [x] S5.11 Enter keeps the finished list
 - [x] S5.12 "Show more" after the rows that Settings asks for
 - [x] S5.13 The history keeps finished searches only; an old timer cannot start a search
-- [ ] S5.14 A character that a web page writes by its name (`&ccedil;`, `&mdash;`) is read as the character, in the index and in the preview (B38; added on 2026-12-26: both had a short list of their own)
+- [x] S5.14 A character that a web page writes by its name (`&ccedil;`, `&mdash;`) is read as the character, in the index and in the preview (B38; added on 2026-12-26: both had a short list of their own)
 
 **Acceptance:** the view-model tests; a manual check in both themes and languages (queue).
 **Tests:** `a_better_passage_keeps_selection_and_preview`,
@@ -1306,3 +1305,5 @@ for new indexing; a tie keeps what exists.
   objects. The engine and the screen find the passage by the same rules and pass one file of examples, in
   `tests/fixtures/`. The sanitizer of web pages now ends the head at `<body>`, and no `<` of a style sheet can start a
   tag.
+- 2026-12-26 — llm:claude-opus-5-6 — S5.14 is done: one table of 253 names for the index and the preview. The recipes of
+  HTML, EPUB, and mail have version 2.

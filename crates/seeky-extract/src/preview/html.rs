@@ -18,6 +18,7 @@
 //!   the visible text, and drops that name from the document itself.
 
 use crate::preview::markdown::read_bounded_source;
+use crate::xml::decode_entities;
 use seeky_core::{Mark, Marker, PreviewHtml, find_passage};
 use std::fs::File;
 use std::io::Read;
@@ -133,9 +134,9 @@ pub fn sanitize_and_highlight_html_with_base(
                 external_resources_blocked |= blocked;
                 out.push_str(&cleaned);
             } else if in_title || in_head {
-                out.push_str(&escape_html_text(&decode_html_entities(text_chunk)));
+                out.push_str(&escape_html_text(&decode_entities(text_chunk)));
             } else {
-                let decoded = decode_html_entities(text_chunk);
+                let decoded = decode_entities(text_chunk);
                 if let Some(visible) = visible.as_mut() {
                     visible.push(&decoded, out.len());
                 }
@@ -581,7 +582,7 @@ fn sanitize_attribute(
 
     let raw_val = match value {
         None => return Some(None),
-        Some(v) => decode_html_entities(v),
+        Some(v) => decode_entities(v).into_owned(),
     };
     // A fragment leads to an `id` or a `name`: the anchor's name is ours.
     if matches!(attr_name, "id" | "name") && raw_val == PASSAGE_ID {
@@ -642,13 +643,13 @@ fn handle_link_tag(
         if name == "rel"
             && let Some(v) = val
         {
-            for tok in decode_html_entities(v).split_whitespace() {
+            for tok in decode_entities(v).split_whitespace() {
                 rel_tokens.push(tok.to_ascii_lowercase());
             }
         } else if name == "href"
             && let Some(v) = val
         {
-            href = Some(decode_html_entities(v));
+            href = Some(decode_entities(v).into_owned());
         }
     }
     let Some(href_val) = href else {
@@ -1251,72 +1252,13 @@ fn escape_attr_value(text: &str) -> String {
     out
 }
 
-fn decode_html_entities(input: &str) -> String {
-    if !input.contains('&') {
-        return input.to_string();
-    }
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0usize;
-    while i < input.len() {
-        let ch = input[i..].chars().next().unwrap_or(' ');
-        if ch == '&'
-            && let Some(semi_rel) = input[i + 1..].find(';')
-            && semi_rel > 0
-            && semi_rel <= 12
-        {
-            let entity = &input[i + 1..i + 1 + semi_rel];
-            if let Some(decoded) = decode_entity(entity) {
-                out.push(decoded);
-                i += semi_rel + 2;
-                continue;
-            }
-        }
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
-}
-
-fn decode_entity(entity: &str) -> Option<char> {
-    if let Some(rest) = entity.strip_prefix('#') {
-        let code = if let Some(hex) = rest.strip_prefix('x').or_else(|| rest.strip_prefix('X')) {
-            u32::from_str_radix(hex, 16).ok()?
-        } else {
-            rest.parse::<u32>().ok()?
-        };
-        return char::from_u32(code);
-    }
-    match entity {
-        "amp" => Some('&'),
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "quot" => Some('"'),
-        "apos" => Some('\''),
-        "nbsp" => Some('\u{00A0}'),
-        "aacute" => Some('á'),
-        "agrave" => Some('à'),
-        "acirc" => Some('â'),
-        "atilde" => Some('ã'),
-        "ccedil" => Some('ç'),
-        "eacute" => Some('é'),
-        "ecirc" => Some('ê'),
-        "iacute" => Some('í'),
-        "oacute" => Some('ó'),
-        "ocirc" => Some('ô'),
-        "otilde" => Some('õ'),
-        "uacute" => Some('ú'),
-        "Aacute" => Some('Á'),
-        "Ccedil" => Some('Ç'),
-        "Eacute" => Some('É'),
-        "Oacute" => Some('Ó'),
-        "Uacute" => Some('Ú'),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blocks::Builder;
+    use crate::formats::html::build_html;
+    use crate::xml::NAMED_CHARACTERS;
+    use seeky_core::DocumentFormat;
 
     // SPEC-0002-R67
     #[test]
@@ -1596,6 +1538,29 @@ mod tests {
                     assert!(!result.html.contains(ANCHOR), "{name}");
                 }
             }
+        }
+    }
+
+    // SPEC-0008-R2, SPEC-0002-R67: a result found by a word must show that word.
+    #[test]
+    fn the_preview_and_the_index_read_the_same_names() {
+        let named = NAMED_CHARACTERS
+            .iter()
+            .map(|&(name, read)| (format!("&{name};"), read.to_string()));
+        // Neither reads a number this long, or a name that is not one.
+        let as_written =
+            ["&#x000000e9;", "&foo;"].map(|written| (written.to_owned(), written.to_owned()));
+        for (written, read) in named.chain(as_written) {
+            let page = format!("<p>a{written}b</p>");
+            let expected = format!("a{read}b");
+
+            let mut builder = Builder::new(DocumentFormat::Html, 1_000);
+            build_html(&mut builder, &page).expect("html");
+            assert_eq!(builder.finish().expect("raw").text, expected, "{written}");
+
+            let (shown, _, _) = sanitize_and_highlight_html(&page, &[]);
+            let paragraph = format!("<p>{}</p>", escape_html_text(&expected));
+            assert!(shown.contains(&paragraph), "{written}: {shown}");
         }
     }
 
