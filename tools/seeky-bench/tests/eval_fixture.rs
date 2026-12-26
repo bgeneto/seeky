@@ -81,7 +81,7 @@ fn index_writes_metadata_and_disables_watching() {
     index(&fixture, &data, &fixture.config("default.json"), &output);
 
     let sidecar = read_json(&data.join("index.metadata.json"));
-    assert_eq!(sidecar["schema_version"], 1);
+    assert_eq!(sidecar["schema_version"], 2);
     assert_eq!(sidecar["corpus_id"], "tiny");
     assert_eq!(sidecar["code_enabled"], false);
     assert_eq!(sidecar["roots"], serde_json::json!(["data/files"]));
@@ -429,7 +429,9 @@ fn ranking_config_is_carried_into_the_combined_hash() {
     assert_eq!(applied.candidate.filename, 0);
     assert_eq!(applied.candidate.dense, 0);
     let settings = dev_settings();
-    let ranked = adapter.measured_system(&config, Some(&settings)).unwrap();
+    let ranked = adapter
+        .measured_system(&config, Some(&settings), adapter.readers())
+        .unwrap();
     adapter.shutdown().unwrap();
 
     let value: Value = serde_json::from_str(&ranked.snapshot_json).unwrap();
@@ -450,7 +452,9 @@ fn ranking_config_is_carried_into_the_combined_hash() {
         ..config
     };
     let adapter = EngineAdapter::open(&data, &config).expect("open");
-    let shipped = adapter.measured_system(&config, Some(&settings)).unwrap();
+    let shipped = adapter
+        .measured_system(&config, Some(&settings), adapter.readers())
+        .unwrap();
     adapter.shutdown().unwrap();
     assert_ne!(ranked.info.config_hash, shipped.info.config_hash);
 }
@@ -480,10 +484,17 @@ fn eval_records_the_ranking_variant_digest() {
     let config = environment::load_run_config(&config_path).unwrap();
     let derived_sets: Vec<seeky_eval::DerivedSetInfo> =
         serde_json::from_value(results["system"]["pipeline"]["derived_sets"].clone()).unwrap();
-    let expected =
-        environment::combined_config(&snapshot, &config, Some(&dev_settings()), &derived_sets)
-            .unwrap()
-            .sha256();
+    let readers: seeky_eval::IndexReaders =
+        serde_json::from_value(results["system"]["pipeline"]["readers"].clone()).unwrap();
+    let expected = environment::combined_config(
+        &snapshot,
+        &config,
+        Some(&dev_settings()),
+        &derived_sets,
+        readers,
+    )
+    .unwrap()
+    .sha256();
     assert_eq!(results["system"]["config_hash"], expected);
     let trec = std::fs::read_to_string(output.join("run.trec")).unwrap();
     assert!(!trec.trim().is_empty(), "the ranked run returned no rows");
@@ -565,9 +576,10 @@ fn semantic_changes_change_config_hash() {
     let config = environment::load_run_config(&fixture.config("default.json")).unwrap();
     let adapter = EngineAdapter::open(&data, &config).expect("open");
     let snapshot = adapter.engine().config_snapshot().unwrap().canonical_json();
+    let readers = adapter.readers();
     adapter.shutdown().unwrap();
     let settings = dev_settings();
-    let first = environment::combined_config(&snapshot, &config, Some(&settings), &[])
+    let first = environment::combined_config(&snapshot, &config, Some(&settings), &[], readers)
         .unwrap()
         .sha256();
     let changed = environment::combined_config(
@@ -581,6 +593,7 @@ fn semantic_changes_change_config_hash() {
         },
         Some(&settings),
         &[],
+        readers,
     )
     .unwrap()
     .sha256();

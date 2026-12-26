@@ -1,6 +1,0 @@
-{
-  "schema_version": 1,
-  "name": "vector-screen",
-  "backend": "cpu",
-  "semantic": false
-}

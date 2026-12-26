@@ -149,7 +149,10 @@ So decisions rest on numbers of a search and a corpus that no longer exist, and 
 ## Evidence
 
 - The gate of the CI on both searches, build of pull request 233, `sdc-smoke-v1` `dev`, 40 questions,
-  configuration `ci-smoke-lexical`: nDCG@10 41.89 and 57.00, MRR@10 51.5 and 70.2, first place 45 and 65 %.
+  configuration `ci-smoke-lexical`: nDCG@10 41.89 and 57.00, MRR@10 51.5 and 70.2, first place 45 and 65 %. Neither
+  run read the text of a PDF file, which was found later (step S1.3 of the plan). With it, the
+  application scores nDCG@10 69.77, MRR@10 78.8, and first place 72.5 %; its recall@100 goes from
+  67.7 to 83.8 %.
 - `eval --code-enabled` on `sdc-smoke-v1` `dev` with the same build and configuration: macro nDCG@10 5.12
   over 45 questions, and 46.12 over the five of `code_search`, the only ones in the run file.
 - The proportions of a real index and the questions asked inside it:

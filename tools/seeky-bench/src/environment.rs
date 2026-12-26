@@ -6,7 +6,7 @@
 
 use crate::{Failure, Result, ranking};
 use seeky_engine::RankingConfig;
-use seeky_eval::{DerivedSetInfo, EvaluationConfiguration, Split};
+use seeky_eval::{DerivedSetInfo, EvaluationConfiguration, IndexReaders, Split};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -184,6 +184,7 @@ pub fn combined_config(
     config: &RunConfig,
     settings: Option<&EvaluationSettings>,
     derived_sets: &[DerivedSetInfo],
+    readers: IndexReaders,
 ) -> Result<CombinedConfig> {
     let evaluation = settings.map(|settings| {
         json!({
@@ -201,6 +202,7 @@ pub fn combined_config(
             "name": PIPELINE_NAME,
             "version": seeky_engine::PIPELINE_VERSION,
             "derived_sets": derived_sets,
+            "readers": readers,
         },
         "run": {
             "name": config.name,
@@ -604,12 +606,16 @@ mod tests {
                 version: version.into(),
             }]
         };
-        let hashes = |snapshot: &str, run: &RunConfig, words: &[DerivedSetInfo]| {
-            let config =
-                combined_config(snapshot, run, Some(&settings), words).expect("a configuration");
+        let read = |pdf, ocr| IndexReaders { pdf, ocr };
+        let hashes_of = |snapshot: &str, run: &RunConfig, words: &[DerivedSetInfo], readers| {
+            let config = combined_config(snapshot, run, Some(&settings), words, readers)
+                .expect("a configuration");
             assert!(!config.canonical_json().contains(": "));
             assert!(!config.canonical_json().contains('\n'));
             (config.sha256(), config.base_sha256())
+        };
+        let hashes = |snapshot: &str, run: &RunConfig, words: &[DerivedSetInfo]| {
+            hashes_of(snapshot, run, words, read(true, false))
         };
 
         let first = hashes(&shipped, &run("default", false), &words("1"));
@@ -631,6 +637,13 @@ mod tests {
             (snapshot(60, "other text", "one"), false, "1"),
         ] {
             let changed = hashes(&snapshot, &run("default", semantic), &words(version));
+            assert_ne!(first.0, changed.0);
+            assert_ne!(first.1, changed.1);
+        }
+
+        // So is the same search of an index that has read other files.
+        for readers in [read(false, false), read(true, true)] {
+            let changed = hashes_of(&shipped, &run("default", false), &words("1"), readers);
             assert_ne!(first.0, changed.0);
             assert_ne!(first.1, changed.1);
         }

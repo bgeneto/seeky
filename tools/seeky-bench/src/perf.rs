@@ -22,9 +22,8 @@ use crate::environment::{self, EvaluationSettings};
 use crate::{Failure, Result};
 use budget::{Eligibility, HostFacts, QuietWindow, TierDeclaration};
 use seeky_engine::{
-    ComponentRole, ComponentStatus, Emission, Engine, EngineEvents, IndexHealth, IndexProgress,
-    QueryEmbeddingProbe, SearchMode, SearchOptions, SearchRequest, SearchSessionOptions,
-    SearchStage,
+    Emission, Engine, EngineEvents, IndexHealth, IndexProgress, QueryEmbeddingProbe, SearchMode,
+    SearchOptions, SearchRequest, SearchSessionOptions, SearchStage,
 };
 use seeky_eval::{
     Artifacts, Decision, DecisionStatus, PerformanceReport, QueryEmbeddingMetrics, Report,
@@ -181,6 +180,8 @@ pub struct PerfOptions {
     pub stage: Option<Emission>,
     /// Query-embedding cache condition of every search measurement.
     pub query_cache: QueryCacheMode,
+    /// Read no PDF file, also when the run has a reader.
+    pub without_pdf: bool,
     /// An optional independent indexing corpus and its manifest hash.
     pub interference_corpus: Option<(Corpus, String)>,
     /// Fixed-set repetitions.
@@ -385,18 +386,29 @@ pub(crate) fn run(
         "stage": stage_label(options.stage),
     });
 
-    let adapter = EngineAdapter::open(data_dir, config)?;
+    let adapter = EngineAdapter::open_choosing_pdf(data_dir, config, options.without_pdf)?;
     require_rerank_reachable(
         options.stage,
         adapter.engine().ranking_config().rerank.enabled,
     )?;
-    engine::verify_index(
+    let index = engine::verify_index(
         adapter.engine(),
         &sidecar,
         corpus,
         &dataset.info.corpus_hash,
         corpus.code_enabled,
     )?;
+    // These suites make indexes of their own. The record names one reading, so
+    // theirs has to be that of the searched index; refuse before any time.
+    if options.suites.indexing || options.suites.interference {
+        let mut roots = corpus.roots.clone();
+        if let Some((background, _)) = &options.interference_corpus {
+            roots.extend_from_slice(&background.roots);
+        }
+        let run = adapter.readers();
+        engine::require_pdf_reader(&roots, run.pdf, options.without_pdf)?;
+        engine::require_same_readers(index.readers, run)?;
+    }
     let settings = EvaluationSettings {
         split: Split::Dev,
         configuration: dataset.info.configuration,
@@ -407,7 +419,7 @@ pub(crate) fn run(
     let MeasuredSystem {
         snapshot_json,
         info: system,
-    } = adapter.measured_system(config, Some(&settings))?;
+    } = adapter.measured_system(config, Some(&settings), index.readers)?;
     let commit = crate::commit_info(&paths.root)?;
     let dataset_info = dataset.info.clone();
 
@@ -472,17 +484,7 @@ pub(crate) fn run(
     // runs during bulk indexing); this suite does not time its pages. Ask the
     // engine, so the report never claims no pack is installed when one is
     // (SPEC-0012-R62, SPEC-0009-R14).
-    let ocr_installed = adapter
-        .engine()
-        .component_routing()
-        .into_iter()
-        .any(|entry| {
-            entry.role == ComponentRole::Ocr
-                && matches!(
-                    entry.status,
-                    ComponentStatus::Active | ComponentStatus::Ready
-                )
-        });
+    let ocr_installed = engine::recognizes_text(adapter.engine());
     adapter.shutdown()?;
     // R4 (SPEC-0003 section 4.10): walk the data directory only after the
     // store has checkpointed its WAL, and skip the runtime artifact caches.
@@ -851,7 +853,12 @@ fn fresh_index_suites(
     let workspace = Workspace::create()?;
     let progress = Arc::new(ProgressCounter::default());
     let events: Arc<dyn EngineEvents> = progress.clone();
-    let adapter = EngineAdapter::open_with_events(&workspace.0.join("data"), config, events)?;
+    let adapter = EngineAdapter::open_with_events(
+        &workspace.0.join("data"),
+        config,
+        events,
+        options.without_pdf,
+    )?;
     let engine = adapter.engine();
 
     // Bulk indexing throughput over the corpus roots.

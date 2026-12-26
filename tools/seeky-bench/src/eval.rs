@@ -25,7 +25,7 @@ pub(crate) fn execute(
         ));
     }
     let adapter = EngineAdapter::open(&input.data_dir, config)?;
-    engine::verify_index(
+    let index = engine::verify_index(
         adapter.engine(),
         &sidecar,
         corpus,
@@ -43,7 +43,7 @@ pub(crate) fn execute(
     let MeasuredSystem {
         snapshot_json,
         info: mut system,
-    } = adapter.measured_system(config, Some(&settings))?;
+    } = adapter.measured_system(config, Some(&settings), index.readers)?;
     let dataset_info = seeky_eval::DatasetInfo::of(dataset, &corpus.visibility);
     // A baseline that cannot be compared stops the run before it measures, and
     // before the one exposure of a test split.

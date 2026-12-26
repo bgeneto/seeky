@@ -288,7 +288,7 @@ starts. Conditions: A4 page at 300 dpi, T1 CPU-only, background priority.
 
 | ID | Gate |
 |---|---|
-| Q1 | The default pipeline beats BM25-only, the PoC baseline (B0), and the best single retriever on SDC-test weighted nDCG@10, statistically significant. B0 is the first search; since ADR-0105 it is a build (tag `v0.7.9`, configuration `b0-poc-cpu`), no longer a mode of the engine |
+| Q1 | The default pipeline beats BM25-only, the PoC baseline (B0), and the best single retriever on SDC-test weighted nDCG@10, statistically significant. B0 is the first search; since ADR-0105 it is a build (tag `v0.7.9` with its configuration `b0-poc-cpu`), no longer a mode of the engine. That file is now `app-cpu` and measures the search of the application |
 | Q2 | No language slice or query category regresses by more than 2.0 nDCG@10 points versus the current default, read on groups with at least 50 distinct questions; a smaller group is reported and joined with its parent (SPEC-0003-R45, [ADR-0105](../adr/0105-a-measurement-names-what-it-measured-and-expires.md)); code search is compared only between `code_enabled` configurations |
 | Q3 | Candidate generation document Recall@100 ≥ 0.95 on known-item, identifier, and needle slices |
 | Q4 | Collapsible duplicate rate@10 ≤ 5 % on the duplicate-heavy slice, with family Recall@10 not lower than the same system with dedupe off ([ADR-0036](../adr/0036-q4-gate-counts-collapsible-duplicates.md); metrics in SPEC-0003-R33). The all-kinds duplicate rate and literal Recall@10 are still reported, but do not decide the gate |

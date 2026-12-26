@@ -671,7 +671,7 @@ fn run_engine_system(
     let started = Instant::now();
     let adapter = EngineAdapter::open(&input.data_dir, &config)?;
     let load_ms = started.elapsed().as_secs_f64() * 1000.0;
-    engine::verify_index(
+    let index = engine::verify_index(
         adapter.engine(),
         &sidecar,
         corpus,
@@ -685,7 +685,9 @@ fn run_engine_system(
         metrics: crate::metric_ids(),
         seed: DEFAULT_SEED.to_string(),
     };
-    let mut system = adapter.measured_system(&config, Some(&settings))?.info;
+    let mut system = adapter
+        .measured_system(&config, Some(&settings), index.readers)?
+        .info;
     let mut exposure_started = None;
     if let Some(confirmation) = input.confirmation.as_deref() {
         let began = crate::gate::begin_test_run(

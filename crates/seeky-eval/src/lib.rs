@@ -35,8 +35,8 @@ pub use metrics::{
 pub use report::{
     Artifacts, CommitInfo, ComparedCommits, ComparisonMetric, ComparisonReport, DatasetInfo,
     Decision, DecisionStatus, DerivedSetInfo, DiversitySummary, DuplicateSummary, GateResult,
-    GateStatus, GroupReport, IndexingMetrics, InterferenceRatio, JoinedSet, KnobValues,
-    LatencyMetrics, ModelInfo, PerformanceReport, PipelineInfo, QualityReport,
+    GateStatus, GroupReport, IndexReaders, IndexingMetrics, InterferenceRatio, JoinedSet,
+    KnobValues, LatencyMetrics, ModelInfo, PerformanceReport, PipelineInfo, QualityReport,
     QueryEmbeddingMetrics, QueryMetrics, RankingOrigin, Report, ReportKind, ReportMetadata,
     ResourceMetrics, SCHEMA_VERSION, SearchMeasurement, SearchableLatency, SliceGroups,
     SliceMetrics, StageLatency, StartupMetrics, SystemInfo, TimeToSearchable, ToolInfo,

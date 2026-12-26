@@ -2,6 +2,7 @@
 //! rendering (SPEC-0003 R19-R21; the WP-1.8 gate rules live in `smoke_gate`).
 
 use crate::corpus::{BenchPaths, Corpus};
+use crate::engine;
 use crate::environment::{EvaluationSettings, RERANKER_TASK, sha256_hex};
 use crate::{Failure, Result};
 use seeky_eval::{
@@ -661,6 +662,14 @@ fn search_difference(baseline: &SystemInfo, candidate: &SystemInfo) -> Option<St
             "the pipelines differ (baseline {}, candidate {})",
             versions(left),
             versions(right)
+        ));
+    }
+    if let Some(difference) = engine::reader_difference(
+        ("the baseline", left.readers),
+        ("the candidate", right.readers),
+    ) {
+        return Some(format!(
+            "the indexes have read different files: {difference}"
         ));
     }
     if left.derived_sets != right.derived_sets {

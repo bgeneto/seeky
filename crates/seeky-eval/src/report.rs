@@ -185,6 +185,15 @@ pub struct DerivedSetInfo {
     pub version: String,
 }
 
+/// What an index could read besides plain documents (SPEC-0003-R43).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct IndexReaders {
+    /// The text of PDF files.
+    pub pdf: bool,
+    /// The text in images, by recognition.
+    pub ocr: bool,
+}
+
 /// The search that a run measured (SPEC-0003-R43).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PipelineInfo {
@@ -208,6 +217,8 @@ pub struct PipelineInfo {
     pub base_config_hash: String,
     /// The derived sets of the index, sorted by name.
     pub derived_sets: Vec<DerivedSetInfo>,
+    /// What the searched index has read.
+    pub readers: IndexReaders,
 }
 
 /// One query's metrics.
@@ -1437,11 +1448,14 @@ fn render_pipeline(pipeline: &PipelineInfo) -> String {
         .iter()
         .map(|set| format!("`{}` `{}`", set.name, set.version))
         .collect();
+    let yes = |read: bool| if read { "yes" } else { "no" };
     format!(
-        "- Pipeline: `{}` version {}; ranking: {}.\n- Derived sets: {}; configuration without the ranking: `{}`.\n",
+        "- Pipeline: `{}` version {}; ranking: {}; the index read: text of PDFs {}, text in images {}.\n- Derived sets: {}; configuration without the ranking: `{}`.\n",
         escape(&pipeline.name),
         pipeline.version,
         escape(&ranking),
+        yes(pipeline.readers.pdf),
+        yes(pipeline.readers.ocr),
         escape(&sets.join(", ")),
         escape(&pipeline.base_config_hash),
     )

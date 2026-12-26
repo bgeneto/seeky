@@ -296,6 +296,25 @@ impl EngineConfig {
     }
 }
 
+/// The paths of `config`, without everything that a model needs.
+fn resolve_without_model(config: &EngineConfig) -> Result<ResolvedEngineConfig> {
+    resolve_with_provider_paths(config, None, None, None)
+}
+
+/// The paths of `config`, with the model and runtime paths of the caller.
+fn resolve_with_provider_paths(
+    config: &EngineConfig,
+    model_dir: Option<PathBuf>,
+    ort_lib: Option<PathBuf>,
+    webgpu_lib: Option<PathBuf>,
+) -> Result<ResolvedEngineConfig> {
+    let mut resolved = config.resolve()?;
+    resolved.model_dir = model_dir;
+    resolved.ort_lib = ort_lib;
+    resolved.webgpu_lib = webgpu_lib;
+    Ok(resolved)
+}
+
 /// A documented development override, honoured only where `allow` is true.
 ///
 /// The value is the resolved environment value, passed in rather than read here,
@@ -2948,16 +2967,25 @@ impl Engine {
         Self::open_lexical(config, events)
     }
 
-    /// Open a lexical-only engine: no semantic model, PDFium disabled.
+    /// Open an engine without a model: no text model, no ONNX Runtime, no
+    /// `WebGPU`. It reads PDF files as `open` does, with the reader that
+    /// `config` resolves.
     ///
-    /// This is the supported headless lexical mode used by `seeky-bench` and by
-    /// hardware-free tests. It is additive and does not change `open`.
+    /// `seeky-bench` uses it for a run without a model, because a measurement
+    /// has to read what the application reads.
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_without_model(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+    ) -> Result<Engine> {
+        Self::open_resolved(resolve_without_model(&config)?, events, true, None)
+    }
+
+    /// Open without a model and without a PDF reader, so that a hardware-free
+    /// test does not depend on a library of the machine.
     #[allow(clippy::needless_pass_by_value)] // mirrors `open`
     pub fn open_lexical(config: EngineConfig, events: Arc<dyn EngineEvents>) -> Result<Engine> {
-        let mut resolved = config.resolve()?;
-        resolved.model_dir = None;
-        resolved.ort_lib = None;
-        resolved.webgpu_lib = None;
+        let mut resolved = resolve_without_model(&config)?;
         resolved.pdfium_dll = None;
         Self::open_resolved(resolved, events, true, None)
     }
@@ -2972,10 +3000,7 @@ impl Engine {
         events: Arc<dyn EngineEvents>,
         extraction: Arc<dyn ExtractionService>,
     ) -> Result<Engine> {
-        let mut resolved = config.resolve()?;
-        resolved.model_dir = None;
-        resolved.ort_lib = None;
-        resolved.webgpu_lib = None;
+        let mut resolved = resolve_without_model(&config)?;
         resolved.pdfium_dll = None;
         Self::open_resolved_with_ocr(resolved, events, true, None, None, Some(extraction))
     }
@@ -3079,10 +3104,23 @@ impl Engine {
         ort_lib: Option<PathBuf>,
         webgpu_lib: Option<PathBuf>,
     ) -> Result<Engine> {
-        let mut resolved = config.resolve()?;
-        resolved.model_dir = model_dir;
-        resolved.ort_lib = ort_lib;
-        resolved.webgpu_lib = webgpu_lib;
+        let resolved = resolve_with_provider_paths(&config, model_dir, ort_lib, webgpu_lib)?;
+        Self::open_resolved(resolved, events, false, None)
+    }
+
+    /// The same without a PDF reader, also when `config` resolves one
+    /// (`seeky-bench --without-pdf`).
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_with_provider_paths_without_pdf_for_test(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+        model_dir: Option<PathBuf>,
+        ort_lib: Option<PathBuf>,
+        webgpu_lib: Option<PathBuf>,
+    ) -> Result<Engine> {
+        let mut resolved = resolve_with_provider_paths(&config, model_dir, ort_lib, webgpu_lib)?;
+        resolved.pdfium_dll = None;
         Self::open_resolved(resolved, events, false, None)
     }
 
@@ -6101,6 +6139,14 @@ impl Engine {
     /// A typed read failure.
     pub fn derived_sets(&self) -> Result<Vec<seeky_store::DerivedSet>> {
         Ok(self.inner.store.derived_sets()?)
+    }
+
+    /// Whether this engine has a reader for the text of PDF files.
+    ///
+    /// For a measurement, which records it. Never a Tauri command.
+    #[must_use]
+    pub fn reads_pdf_text(&self) -> bool {
+        pdfium_library(&self.inner).is_some()
     }
 
     /// Wait until the rules of this build have made each derived set at the
@@ -9431,6 +9477,70 @@ mod tests {
             serde_json::to_vec(&metadata).expect("metadata serializes"),
         )
         .expect("write metadata");
+    }
+
+    // SPEC-0003-R17: a measurement without a model reads PDF files as the
+    // application does.
+    #[test]
+    fn only_the_lexical_open_has_no_pdf_reader() {
+        struct NoopEvents;
+        impl EngineEvents for NoopEvents {
+            fn index_progress(&self, _progress: &IndexProgress) {}
+            fn index_health(&self, _health: &IndexHealth) {}
+        }
+        type Open = fn(EngineConfig, Arc<dyn EngineEvents>) -> Result<Engine>;
+
+        let root = scratch_dir("pdf-reader");
+        let data_dir = root.join("data");
+        let (model, _) = install_fixture_asset(
+            &data_dir,
+            seeky_core::AssetClass::EmbeddingModel,
+            "model/fixture",
+            "1.0.0",
+            &[(seeky_core::FileRole::ModelJson, "model.json", b"{}")],
+        );
+        write_fixture_metadata(&data_dir, vec![model]);
+        // The reader is loaded when a PDF is read, so its name is enough.
+        let resources = root.join("resources");
+        std::fs::create_dir_all(&resources).expect("resource dir");
+        std::fs::write(resources.join(pdfium_library_name()), b"not a library")
+            .expect("the reader");
+        let config = EngineConfig {
+            data_dir,
+            resource_dir: Some(resources),
+        };
+        assert!(
+            config.resolve().expect("paths").model_dir.is_some(),
+            "there is a model to leave out"
+        );
+
+        let cases: [(&str, Open, bool); 4] = [
+            ("without a model", Engine::open_without_model, true),
+            ("lexical", Engine::open_lexical, false),
+            (
+                "with paths",
+                |config, events| {
+                    Engine::open_with_provider_paths_for_test(config, events, None, None, None)
+                },
+                true,
+            ),
+            (
+                "with paths, without PDF",
+                |config, events| {
+                    Engine::open_with_provider_paths_without_pdf_for_test(
+                        config, events, None, None, None,
+                    )
+                },
+                false,
+            ),
+        ];
+        for (name, open, reads) in cases {
+            let engine = open(config.clone(), Arc::new(NoopEvents)).expect("engine");
+            assert_eq!(engine.reads_pdf_text(), reads, "{name}");
+            assert!(!engine.status().expect("status").model_ready, "{name}");
+            engine.shutdown().expect("shutdown");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // SPEC-0013-R22: a release build resolves the ONNX Runtime library and

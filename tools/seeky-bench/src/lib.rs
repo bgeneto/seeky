@@ -138,12 +138,13 @@ impl Parsed {
     }
 }
 
-const BOOL_FLAGS: [&str; 5] = [
+const BOOL_FLAGS: [&str; 6] = [
     "--help",
     "--code-enabled",
     "--fresh",
     "--require-clean",
     "--overwrite",
+    "--without-pdf",
 ];
 
 const REPEATABLE: [&str; 3] = ["--candidate", "--pair", "--gate-id"];
@@ -224,9 +225,9 @@ fn print_usage() {
     println!(
         "seeky-bench (internal, never shipped)\n\n\
          Usage:\n\
-           seeky-bench index   --corpus <id> --data-dir <dir> --config <path> --output <dir> [--code-enabled] [--fresh]\n\
+           seeky-bench index   --corpus <id> --data-dir <dir> --config <path> --output <dir> [--code-enabled] [--fresh] [--without-pdf]\n\
            seeky-bench eval    --corpus <id> --split <dev|test> --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--system-id <id>] [--limit <1..=1000>] [--code-enabled] [--purpose <screen|deploy|confirm>] [--confirmation <path>] [--baseline <results.json>] [--require-clean] [--seed <seed>]\n\
-           seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <single|instant|hybrid|refined|reranked>] [--query-cache <cold|warm>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]\n\
+           seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <single|instant|hybrid|refined|reranked>] [--query-cache <cold|warm>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled] [--without-pdf]\n\
            seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench compare --pair <baseline.json>,<candidate.json> [--pair ...] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--judgment-set <id>] [--tier <T0|T1|T1-emulated|T2>] [--config <path>] [--data-dir <dir>] [--confirmation <manifest.json>] [--cpus <list>] [--memory-limit <bytes>]\n\
@@ -327,6 +328,7 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
         "--output",
         "--fresh",
         "--code-enabled",
+        "--without-pdf",
     ];
     common_metadata_allowed(&mut allowed);
     let parsed = parse_flags(args, &allowed)?;
@@ -336,6 +338,7 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
     let output = PathBuf::from(parsed.required("--output")?);
     let code_enabled = parsed.flag("--code-enabled");
     let fresh = parsed.flag("--fresh");
+    let without_pdf = parsed.flag("--without-pdf");
 
     let config = environment::load_run_config(&config_path)?;
     let corpus = corpus::resolve(paths, &corpus_id, code_enabled)?;
@@ -359,20 +362,28 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
         ));
     }
 
+    engine::require_pdf_reader(
+        &corpus.roots,
+        engine::finds_pdf_reader(&data_dir)?,
+        without_pdf,
+    )?;
+
     let started = std::time::Instant::now();
-    let adapter = engine::EngineAdapter::open(&data_dir, &config)?;
+    let adapter = engine::EngineAdapter::open_choosing_pdf(&data_dir, &config, without_pdf)?;
+    let readers = adapter.readers();
     let snapshot = adapter
         .engine()
         .config_snapshot()
         .map_err(|error| Failure::engine(error.to_string()))?;
     if nonempty {
-        engine::verify_index(
+        let existing = engine::verify_index(
             adapter.engine(),
             &sidecar_path,
             &corpus,
             &corpus_hash,
             code_enabled,
         )?;
+        engine::require_same_readers(existing.readers, readers)?;
     }
     let root_labels = adapter.index_roots(&corpus)?;
     let status = adapter
@@ -386,7 +397,7 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
         .map_err(|error| Failure::engine(error.to_string()))?;
 
     let metadata = engine::IndexMetadata {
-        schema_version: 1,
+        schema_version: engine::SIDECAR_SCHEMA,
         corpus_id: corpus.id.clone(),
         corpus_hash: corpus_hash.clone(),
         code_enabled,
@@ -398,6 +409,7 @@ fn command_index(paths: &BenchPaths, args: &[String]) -> Result<()> {
         },
         timings: engine::IndexTimings { elapsed_ms },
         roots: root_labels,
+        readers,
     };
     engine::write_sidecar(&sidecar_path, &metadata)?;
 
@@ -587,6 +599,7 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
         "--cpus",
         "--memory-limit",
         "--code-enabled",
+        "--without-pdf",
     ];
     common_metadata_allowed(&mut allowed);
     let parsed = parse_flags(args, &allowed)?;
@@ -664,6 +677,7 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
         suites,
         stage,
         query_cache,
+        without_pdf: parsed.flag("--without-pdf"),
         interference_corpus,
         repetitions,
         queries,
@@ -732,16 +746,15 @@ fn command_ocr(paths: &BenchPaths, args: &[String]) -> Result<()> {
                 Some(value) => perf::parse_positive("--queries", value, 10_000)? as usize,
                 None => 100,
             };
-            let adapter = engine::EngineAdapter::open(Path::new(data_dir), &config)?;
-            Some(ocr::SearchSide {
-                system: adapter.measured_system(&config, None)?.info,
-                adapter,
-                queries: dataset.queries.iter().take(limit).cloned().collect(),
-                repetitions: match parsed.value("--search-repetitions") {
+            Some(ocr::SearchSide::open(
+                Path::new(data_dir),
+                &config,
+                dataset.queries.iter().take(limit).cloned().collect(),
+                match parsed.value("--search-repetitions") {
                     Some(value) => perf::parse_positive("--search-repetitions", value, 1_000)?,
                     None => 3,
                 },
-            })
+            )?)
         }
     };
     let result = ocr::run(&options, search)?;

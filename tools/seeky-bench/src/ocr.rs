@@ -28,6 +28,9 @@ use seeky_engine::indexing::ocr_benchmark::{
 use seeky_engine::{ProviderPolicy, SearchOptions, SearchRequest};
 use serde_json::{Value, json};
 
+use crate::engine::{self, EngineAdapter};
+use crate::environment::RunConfig;
+
 use crate::perf::platform::current_rss_bytes;
 use crate::perf::stats::{interference_ratio, latency_metrics};
 use crate::{Failure, Result};
@@ -436,13 +439,38 @@ fn recognize(engine: &dyn OcrEngine, page: &Page) -> Result<Recognized> {
 /// Optional search side for S2/S5 while OCR runs.
 pub struct SearchSide {
     /// Engine over an existing `seeky-bench index` data directory.
-    pub adapter: crate::engine::EngineAdapter,
+    pub adapter: EngineAdapter,
     /// The search that this side measures (SPEC-0003-R43).
     pub system: seeky_eval::SystemInfo,
     /// Fixed dev query texts.
     pub queries: Vec<String>,
     /// Repetitions of the query set per condition.
     pub repetitions: u64,
+}
+
+impl SearchSide {
+    /// Open the search side over an index of `seeky-bench index`. The record
+    /// names what that index has read, not what this run could read.
+    ///
+    /// # Errors
+    ///
+    /// A directory without the metadata of an index, and a failure to open.
+    pub fn open(
+        data_dir: &Path,
+        config: &RunConfig,
+        queries: Vec<String>,
+        repetitions: u64,
+    ) -> Result<Self> {
+        let index = engine::read_sidecar(&engine::sidecar_path(data_dir))?;
+        let adapter = EngineAdapter::open(data_dir, config)?;
+        let system = adapter.measured_system(config, None, index.readers)?.info;
+        Ok(Self {
+            adapter,
+            system,
+            queries,
+            repetitions,
+        })
+    }
 }
 
 /// The time of each search, after one pass that is not timed.
@@ -697,10 +725,9 @@ pub fn run(options: &OcrOptions, search: Option<SearchSide>) -> Result<serde_jso
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::EngineAdapter;
-    use crate::environment::RunConfig;
 
-    // SPEC-0003-R41, SPEC-0003-R43: the search side needs no OCR pack.
+    // SPEC-0003-R41, SPEC-0003-R43: the search side needs no OCR pack, and its
+    // record takes the readers from the index, not from the run.
     #[test]
     fn the_search_side_runs_and_names_the_app_pipeline() {
         let folder = tempfile::tempdir().expect("temporary directory");
@@ -711,15 +738,35 @@ mod tests {
             measured_auto: false,
             ranking: None,
         };
-        let adapter = EngineAdapter::open(folder.path(), &config).expect("open");
-        let side = SearchSide {
-            system: adapter.measured_system(&config, None).expect("system").info,
-            adapter,
-            queries: vec!["one".into(), "two".into()],
-            repetitions: 3,
+        let queries = vec!["one".to_string(), "two".to_string()];
+        let without_index = SearchSide::open(folder.path(), &config, queries.clone(), 3);
+        let failure = without_index.err().expect("no index");
+        assert!(failure.message.contains("INDEX_INCOMPATIBLE"));
+        // No run of this test has an OCR pack, but the index says it had one.
+        let readers = seeky_eval::IndexReaders {
+            pdf: false,
+            ocr: true,
         };
+        let index = engine::IndexMetadata {
+            schema_version: engine::SIDECAR_SCHEMA,
+            corpus_id: "tiny".into(),
+            corpus_hash: String::new(),
+            code_enabled: false,
+            config_hash: String::new(),
+            models: Vec::new(),
+            counts: engine::IndexCounts {
+                documents: 0,
+                chunks: 0,
+            },
+            timings: engine::IndexTimings { elapsed_ms: 0 },
+            roots: Vec::new(),
+            readers,
+        };
+        engine::write_sidecar(&engine::sidecar_path(folder.path()), &index).expect("sidecar");
+        let side = SearchSide::open(folder.path(), &config, queries, 3).expect("search side");
         let pipeline = side.system.pipeline.as_ref().expect("a pipeline");
         assert_eq!(pipeline.version, seeky_engine::PIPELINE_VERSION);
+        assert_eq!(pipeline.readers, readers);
         assert_eq!(run_queries(&side, None).expect("samples").len(), 6);
     }
 

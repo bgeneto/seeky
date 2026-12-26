@@ -408,6 +408,17 @@ fn compare_refuses_two_pipelines_without_an_adr() {
             }),
         ),
         (
+            "the indexes have read different files: the text of PDFs only in the candidate",
+            &baseline,
+            changed_record(&fixture, &baseline, "other-readers", |value| {
+                let pdf = &mut value["system"]["pipeline"]["readers"]["pdf"];
+                assert_eq!(pdf, false, "no PDF reader in this run");
+                *pdf = json!(true);
+                value["system"]["pipeline"]["base_config_hash"] = json!(other);
+                value["system"]["config_hash"] = json!(other);
+            }),
+        ),
+        (
             "common_terms",
             &baseline,
             changed_record(&fixture, &baseline, "other-words", |value| {

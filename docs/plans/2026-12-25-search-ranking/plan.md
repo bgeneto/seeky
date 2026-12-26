@@ -12,7 +12,7 @@
 
 ## Current state
 
-- **Next:** S1.3 is written and gets its amendment of the spec; S1.5 and S1.15 are being written.
+- **Next:** S1.5 and S1.15 (the corpus) are being written, in parts; then S1.7.
 - **Work in progress:** none is pushed. A step that stays `[~]` without a commit starts again.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py 2026-12-25-search-ranking`
   and `python tools/spec-tests/spec_tests.py --check`
@@ -192,7 +192,7 @@ splits the steps that are still too big for one sitting (AGENTS §4.7).
 - [x] S1.14 `compare` joins several sets and counts a question once, with the judgments of the
   newest set; small groups are joined with their parent; an exact copy counts as the file it
   copies where the set says so. The record gives the kind of each question
-- [~] S1.3 The nine configurations that measure the frozen pipeline by accident are repaired or
+- [x] S1.3 The nine configurations that measure the frozen pipeline by accident are repaired or
   deleted, and the quality gate of the CI measures the application. This moves its baseline:
   the pull request names the ADR of S1.1, and the maintainer applies the label (queue)
 - [x] S1.4 A table under `docs/benchmarks/` lists the decisions that rest on measurements and
@@ -683,6 +683,25 @@ for new indexing; a tie keeps what exists.
 - The write in the test of the barrier is the deletion of the history. To index a file would prove
   nothing, because indexing pauses while a query runs (SPEC-0007-R6).
 
+### D13 — A measurement reads PDF files, or says that it does not (2026-12-26)
+
+- By: llm:claude-opus-5-6
+- Found in S1.3: `seeky-bench` opened the engine without a PDF reader whenever a run had no model. All 17
+  PDF files of `sdc-smoke` were indexed without text, also in the gate of the CI, which downloads a
+  reader for them. A note of 2026-11-29 called it a gap that nobody had decided.
+- Decision: a run without a model opens the engine as the application does, only without the model
+  (`Engine::open_without_model`). `open_lexical` stays without a reader, for tests that must not
+  depend on a library of the machine. Both are functions of the engine for tools; no command of the
+  application changes, and an old index stays valid.
+- An index says what it could read (`readers`), the record of a run repeats it, and it is part of the
+  hash of the configuration. A corpus with PDF files and a run without a reader is an error, with a
+  flag for who wants that. An index made before has no such entry, so it has to be made again.
+- Of the nine configurations, four were copies of one and are deleted, and two have the name of what
+  they measure now: `app-cpu` and `app-lexical`. `ci-smoke-lexical` keeps its name, because the workflow
+  reads it from two commits.
+- With the text of the PDF files, the application scores nDCG@10 69.77 on the 40 questions of the
+  gate, not 57.00; first place 72.5 %, not 65; recall@100 83.8 %, not 67.7.
+
 ## Log
 
 - 2026-12-25 — llm:claude-opus-5-6 — plan written after the audit of the engine and of the
@@ -725,3 +744,6 @@ for new indexing; a tie keeps what exists.
   a fuzz target that the check did not know, one had nothing to test (SPEC-0009-R2 amended), and two
   fail today and wait for S2.3 and S2.8 (D12). They show a third defect, in the blocking search (S7.2).
   Errors put back on purpose were found by the tests that name them. Next: S1.3.
+- 2026-12-26 — llm:claude-opus-5-6 — S1.3: the configurations measure the search of the application, also in
+  the gate of the CI, and a run without a model reads PDF files (D13). Twenty errors put back on
+  purpose were found by the tests that name them. Next: S1.5.

@@ -10,7 +10,9 @@ use seeky_engine::{
     RankingConfig, SearchOptions, SearchOutcome, SearchPoll, SearchRequest, SearchSessionOptions,
     SearchUpdate, SessionOutcome,
 };
-use seeky_eval::{DerivedSetInfo, ModelInfo, PipelineInfo, RankingOrigin, SystemInfo};
+use seeky_eval::{
+    DerivedSetInfo, IndexReaders, ModelInfo, PipelineInfo, RankingOrigin, SystemInfo,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,6 +20,8 @@ use std::time::Duration;
 
 /// Sidecar filename inside the data directory.
 pub const SIDECAR_NAME: &str = "index.metadata.json";
+/// Version of the sidecar. 2 added what the index has read.
+pub(crate) const SIDECAR_SCHEMA: u32 = 2;
 /// How long a run waits until the derived sets of its index are current.
 const DERIVED_SETS_LIMIT: Duration = Duration::from_secs(600);
 
@@ -79,6 +83,8 @@ pub struct IndexMetadata {
     pub timings: IndexTimings,
     /// Corpus-relative root labels.
     pub roots: Vec<String>,
+    /// What the index could read besides plain documents.
+    pub readers: IndexReaders,
 }
 
 struct NoopEvents;
@@ -204,7 +210,16 @@ pub struct MeasuredSystem {
 impl EngineAdapter {
     /// Open the engine for the configured capabilities.
     pub fn open(data_dir: &Path, config: &RunConfig) -> Result<Self> {
-        Self::open_with_events(data_dir, config, Arc::new(NoopEvents))
+        Self::open_choosing_pdf(data_dir, config, false)
+    }
+
+    /// The same, but without a PDF reader when the run asked for that.
+    pub(crate) fn open_choosing_pdf(
+        data_dir: &Path,
+        config: &RunConfig,
+        without_pdf: bool,
+    ) -> Result<Self> {
+        Self::open_with_events(data_dir, config, Arc::new(NoopEvents), without_pdf)
     }
 
     /// Open the engine and forward its index events to `events` (perf uses
@@ -213,25 +228,30 @@ impl EngineAdapter {
         data_dir: &Path,
         config: &RunConfig,
         events: Arc<dyn EngineEvents>,
+        without_pdf: bool,
     ) -> Result<Self> {
-        let engine_config = EngineConfig {
-            data_dir: data_dir.to_path_buf(),
-            resource_dir: harness_resource_dir(),
-        };
+        let engine_config = engine_config(data_dir);
         let engine = if config.semantic {
             // The harness is non-shipping tooling (AGENTS section 3) and a
             // release build of the engine ignores path overrides
             // (SPEC-0013-R22), so the harness passes its documented development
             // inputs explicitly instead of relying on the engine to read them.
-            Engine::open_with_provider_paths_for_test(
+            let open = if without_pdf {
+                Engine::open_with_provider_paths_without_pdf_for_test
+            } else {
+                Engine::open_with_provider_paths_for_test
+            };
+            open(
                 engine_config,
                 events,
                 dev_path("SEEKY_MODEL_DIR"),
                 dev_path("SEEKY_ORT_LIB"),
                 dev_path("SEEKY_WEBGPU_LIB"),
             )
-        } else {
+        } else if without_pdf {
             Engine::open_lexical(engine_config, events)
+        } else {
+            Engine::open_without_model(engine_config, events)
         }
         .map_err(|error| Failure::engine(error.to_string()))?;
         if config.backend != "auto" {
@@ -249,6 +269,14 @@ impl EngineAdapter {
     /// The underlying engine.
     pub fn engine(&self) -> &Engine {
         &self.engine
+    }
+
+    /// What an index that this run makes could read besides plain documents.
+    pub fn readers(&self) -> IndexReaders {
+        IndexReaders {
+            pdf: self.engine.reads_pdf_text(),
+            ocr: recognizes_text(&self.engine),
+        }
     }
 
     /// Search as the application does, and give each list to `each` as it
@@ -343,8 +371,9 @@ impl EngineAdapter {
     }
 
     /// The system that a run measures, as its record names it (SPEC-0003-R43).
-    /// `settings` are those of an evaluation. A run asks for it before its
-    /// first query, because it waits for the derived sets.
+    /// `settings` are those of an evaluation, and `readers` those of the index
+    /// that the run searches. A run asks for it before its first query, because
+    /// it waits for the derived sets.
     ///
     /// # Errors
     ///
@@ -354,6 +383,7 @@ impl EngineAdapter {
         &self,
         config: &RunConfig,
         settings: Option<&EvaluationSettings>,
+        readers: IndexReaders,
     ) -> Result<MeasuredSystem> {
         self.wait_for_derived_sets()?;
         let applied = self.engine.ranking_config();
@@ -378,7 +408,7 @@ impl EngineAdapter {
             .map_err(engine_failure)?
             .canonical_json();
         let combined =
-            environment::combined_config(&snapshot_json, config, settings, &derived_sets)?;
+            environment::combined_config(&snapshot_json, config, settings, &derived_sets, readers)?;
         let config_hash = combined.sha256();
         let ranking_config = ranking::document(&applied);
         let changed = ranking::changed(&ranking_config);
@@ -410,6 +440,7 @@ impl EngineAdapter {
                 ranking_config,
                 base_config_hash: combined.base_sha256(),
                 derived_sets,
+                readers,
             }),
         };
         Ok(MeasuredSystem {
@@ -466,6 +497,110 @@ impl EngineAdapter {
     }
 }
 
+/// The paths of the engine of a run.
+fn engine_config(data_dir: &Path) -> EngineConfig {
+    EngineConfig {
+        data_dir: data_dir.to_path_buf(),
+        resource_dir: harness_resource_dir(),
+    }
+}
+
+/// Whether the engine can read the text in images: the recognition is in use,
+/// or it loads when an image needs it.
+pub(crate) fn recognizes_text(engine: &Engine) -> bool {
+    engine.component_routing().iter().any(|entry| {
+        entry.role == ComponentRole::Ocr
+            && matches!(
+                entry.status,
+                ComponentStatus::Active | ComponentStatus::Ready
+            )
+    })
+}
+
+/// Whether a run that opens `data_dir` finds a PDF reader, asked before the
+/// open so that a refused run creates nothing.
+pub(crate) fn finds_pdf_reader(data_dir: &Path) -> Result<bool> {
+    let resolved = engine_config(data_dir).resolve().map_err(engine_failure)?;
+    Ok(resolved.pdfium_dll.is_some())
+}
+
+/// Refuse to make an index of `roots` that would miss the text of their PDF
+/// files without a word. Every command that makes an index of a corpus asks
+/// here before it indexes.
+///
+/// # Errors
+///
+/// `PDF_READER_MISSING` when the roots hold PDF files, the run has no reader,
+/// and `--without-pdf` did not ask for that.
+pub(crate) fn require_pdf_reader(
+    roots: &[PathBuf],
+    reads_pdf: bool,
+    without_pdf: bool,
+) -> Result<()> {
+    if reads_pdf || without_pdf {
+        return Ok(());
+    }
+    let files = count_pdf_files(roots)?;
+    if files == 0 {
+        return Ok(());
+    }
+    Err(Failure::engine(format!(
+        "PDF_READER_MISSING: the corpus has {files} PDF files and this run has no PDF reader; set \
+         SEEKY_PDFIUM_DLL to the PDFium library, or pass --without-pdf to index without their text"
+    )))
+}
+
+fn count_pdf_files(roots: &[PathBuf]) -> Result<usize> {
+    let unreadable = |error: std::io::Error| {
+        Failure::dataset(format!("cannot list the corpus files: {}", error.kind()))
+    };
+    let mut folders = roots.to_vec();
+    let mut files = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            let path = entry.path();
+            if entry.file_type().map_err(unreadable)?.is_dir() {
+                folders.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+            {
+                files += 1;
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// How two readings differ, in words, or `None` when they are equal. `left` and
+/// `right` name the side that alone has read something.
+pub(crate) fn reader_difference(
+    (left, first): (&str, IndexReaders),
+    (right, second): (&str, IndexReaders),
+) -> Option<String> {
+    let differences: Vec<_> = [
+        ("the text of PDFs", first.pdf, second.pdf),
+        ("the text in images", first.ocr, second.ocr),
+    ]
+    .into_iter()
+    .filter(|(_, first, second)| first != second)
+    .map(|(what, first, _)| format!("{what} only in {}", if first { left } else { right }))
+    .collect();
+    (!differences.is_empty()).then(|| differences.join(", "))
+}
+
+/// Refuse to put files into an index, or to time indexing beside it, when this
+/// run reads other files than the index has read.
+pub(crate) fn require_same_readers(index: IndexReaders, run: IndexReaders) -> Result<()> {
+    match reader_difference(("the index", index), ("this run", run)) {
+        None => Ok(()),
+        Some(difference) => Err(Failure::engine(format!(
+            "INDEX_INCOMPATIBLE: this run reads other files than the index has read: {difference}"
+        ))),
+    }
+}
+
 #[allow(clippy::needless_pass_by_value)] // used as a `map_err` adapter
 pub(crate) fn engine_failure(error: seeky_engine::EngineError) -> Failure {
     Failure::engine(error.to_string())
@@ -502,17 +637,20 @@ pub fn read_sidecar(path: &Path) -> Result<IndexMetadata> {
             "INDEX_INCOMPATIBLE: cannot read index metadata: {error}"
         ))
     })?;
-    let metadata: IndexMetadata = serde_json::from_str(&text).map_err(|error| {
+    let invalid = |error: serde_json::Error| {
         Failure::engine(format!(
             "INDEX_INCOMPATIBLE: invalid index metadata: {error}"
         ))
-    })?;
-    if metadata.schema_version != 1 {
+    };
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(invalid)?;
+    // Before the fields: an older sidecar lacks some of them.
+    if value["schema_version"] != SIDECAR_SCHEMA {
         return Err(Failure::engine(
-            "INDEX_INCOMPATIBLE: unsupported index metadata schema",
+            "INDEX_INCOMPATIBLE: unsupported index metadata schema; make the index again with \
+             `seeky-bench index` in an empty data directory",
         ));
     }
-    Ok(metadata)
+    serde_json::from_value(value).map_err(invalid)
 }
 
 /// Write the sidecar atomically.

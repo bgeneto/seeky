@@ -621,7 +621,7 @@ fn bakeoff_confirm_writes_guarded_test_results() {
     let config = environment::load_run_config(&fixture.config("default.json")).unwrap();
     let adapter = EngineAdapter::open(&data, &config).expect("open");
     let config_hash = adapter
-        .measured_system(&config, Some(&settings))
+        .measured_system(&config, Some(&settings), adapter.readers())
         .unwrap()
         .info
         .config_hash;

@@ -94,7 +94,10 @@ pub(crate) fn command(args: &[String]) -> Result<()> {
     engine.add_root(&folder).map_err(engine_error)?;
     engine.index_path(&folder).map_err(engine_error)?;
     settled(engine)?;
-    let system = adapter.measured_system(&config, None)?.info;
+    // This command makes its own index, so it names its own readers.
+    let system = adapter
+        .measured_system(&config, None, adapter.readers())?
+        .info;
     if seconds > 0 {
         std::thread::sleep(SETTLE);
     }
